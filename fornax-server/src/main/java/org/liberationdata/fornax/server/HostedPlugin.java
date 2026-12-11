@@ -33,7 +33,7 @@ final class HostedPlugin implements PluginContext {
     HostedPlugin(Plugins.Loaded plugin, Plugins.Host host) {
         this.plugin = plugin;
         this.auth = new Auth(host.keys());
-        InetSocketAddress listen = plugin.entry.listen();
+        InetSocketAddress listen = plugin.spec.listen();
         this.guard = new Checks(listen.getAddress().isLoopbackAddress(), host.origins(), host.keys(), () -> {
             if (listen.getPort() != 0) return listen.getPort();
             URI url = plugin.url();
@@ -44,13 +44,13 @@ final class HostedPlugin implements PluginContext {
 
     @Override public Fornax fornax() { return plugin.fornax; }
 
-    @Override public Map<String, String> config() { return plugin.entry.config(); }
+    @Override public Map<String, String> config() { return plugin.spec.config(); }
 
     @Override public System.Logger log() { return log; }
 
     @Override public PluginAuth auth() { return auth; }
 
-    @Override public InetSocketAddress listenAddress() { return plugin.entry.listen(); }
+    @Override public InetSocketAddress listenAddress() { return plugin.spec.listen(); }
 
     @Override public PluginGuard guard() { return guard; }
 

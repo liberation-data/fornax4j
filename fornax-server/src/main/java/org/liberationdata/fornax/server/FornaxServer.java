@@ -254,7 +254,7 @@ public final class FornaxServer implements AutoCloseable {
         this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys);
         this.pluginStopTimeout = b.pluginStopTimeout;
         // a plugin refused (its jar not the one pinned): before the port is taken and the model pool made
-        this.plugins = b.pluginsFile == null ? Plugins.none() : Plugins.load(PluginsFile.read(b.pluginsFile), keys != null, log);
+        this.plugins = b.pluginsFile == null ? Plugins.none() : Plugins.load(PluginsFile.read(b.pluginsFile).stream().map(Plugins.Spec::of).toList(), keys != null, log);
         Engines made = null;   // the engines made here, closed if the build fails after them (a test's own are its own)
         try {
             this.maxBody = Math.min(b.maxBodyBytes, Integer.MAX_VALUE - 8);   // an array's most

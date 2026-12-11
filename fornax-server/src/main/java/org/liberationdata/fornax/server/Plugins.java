@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.URL;
 import java.net.URLClassLoader;
@@ -20,9 +21,11 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -99,11 +102,59 @@ final class Plugins implements AutoCloseable {
     /** Where the plugins are as a whole: the steps between them are in the class's Javadoc. */
     enum State { NEW, STARTING, RUNNING, CLOSING, CLOSED }
 
+    /**
+     * A plugin to run: its name, where its own listener binds, its own settings, and where its instance comes from
+     * ({@link Source}). The plugins file's entries are made into these, so that everything after an instance is
+     * obtained (the listen check, the start order, its context, its stop, and what each failure says) is one path,
+     * whatever the source.
+     *
+     * @param listen null for {@link PluginsFile#DEFAULT_LISTEN}
+     * @param config copied, read-only
+     */
+    record Spec(String name, InetSocketAddress listen, Map<String, String> config, Source source) {
+        Spec {
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(source, "source");
+            if (!PluginsFile.NAME.matcher(name).matches())
+                throw new IllegalArgumentException("a plugin is named " + HostedPlugin.Log.oneLine(name) + ": a name is from 1 "
+                        + "to 64 lower-case letters, digits and hyphens, starting with a letter or a digit");
+            if (listen == null) listen = PluginsFile.DEFAULT_LISTEN;
+            else if (listen.isUnresolved())
+                throw new IllegalArgumentException("plugin " + name + " is set to listen on " + listen.getHostString()
+                        + ", which isn't resolved: give an address");
+            config = Collections.unmodifiableMap(new LinkedHashMap<>(config));
+            for (var e : config.entrySet())
+                if (e.getKey() == null || e.getValue() == null)
+                    throw new NullPointerException("plugin " + name + "'s settings hold a null key or value");
+        }
+
+        /** The plugins file's {@code entry}. */
+        static Spec of(PluginsFile.Entry entry) {
+            return new Spec(entry.name(), entry.listen(), entry.config(), new Source.Jar(entry.jar(), entry.sha256()));
+        }
+    }
+
+    /** Where a plugin's instance comes from: the one step that differs between plugins. */
+    sealed interface Source {
+        /**
+         * A jar the plugins file names, pinned by its SHA-256: copied, checked against the pin, and loaded from the copy
+         * in a class loader of its own ({@link ApiOnly}).
+         */
+        record Jar(Path jar, byte[] sha256) implements Source {
+            public Jar { sha256 = sha256.clone(); }
+
+            @Override public byte[] sha256() { return sha256.clone(); }
+        }
+    }
+
     /** One plugin loaded. */
     static final class Loaded {
-        final PluginsFile.Entry entry;
+        final Spec spec;
         final ServerPlugin plugin;
-        final URLClassLoader loader;
+        /** Its context class loader as it starts and stops: its jar's, or the class's own for one given. */
+        final ClassLoader loader;
+        /** The loader made for its jar, which closing the plugins closes; null for none. */
+        private final URLClassLoader owned;
         /** Its version, read once, as {@code /health} shows it. */
         final String version;
         /** Made as it starts; null before. */
@@ -115,14 +166,15 @@ final class Plugins implements AutoCloseable {
         /** The thread running its start while STARTING, for stopping to interrupt at its deadline: under the lock. */
         private Thread starting;
 
-        private Loaded(PluginsFile.Entry entry, ServerPlugin plugin, URLClassLoader loader, String version) {
-            this.entry = entry;
+        private Loaded(Spec spec, ServerPlugin plugin, ClassLoader loader, URLClassLoader owned, String version) {
+            this.spec = spec;
             this.plugin = plugin;
             this.loader = loader;
+            this.owned = owned;
             this.version = version;
         }
 
-        String name() { return entry.name(); }
+        String name() { return spec.name(); }
 
         Phase phase() { return phase; }
 
@@ -163,27 +215,29 @@ final class Plugins implements AutoCloseable {
     static Plugins none() { return new Plugins(List.of(), null, s -> {}); }
 
     /**
-     * Loads every plugin {@code entries} list, starting none.
+     * Loads every plugin {@code specs} list, starting none; they start in the order of their names.
      *
      * @param keyed whether the server has API keys, without which a plugin may listen on loopback alone
-     * @throws IllegalArgumentException naming the plugin and its jar, for a plugin set to listen past loopback on a
-     *                                  server without keys, a jar that isn't there, isn't the one pinned, packs
-     *                                  fornax-api, has a {@code Class-Path}, or holds no plugin, more than one, or one
-     *                                  by another name; nothing stays loaded then
+     * @throws IllegalArgumentException naming the plugin (and its jar, for one), for a plugin set to listen past
+     *                                  loopback on a server without keys, a jar that isn't there, isn't the one pinned,
+     *                                  packs fornax-api, has a {@code Class-Path}, or holds no plugin, more than one, or
+     *                                  one by another name; nothing stays loaded then
      */
-    static Plugins load(List<PluginsFile.Entry> entries, boolean keyed, Consumer<String> log) {
-        if (entries.isEmpty()) return none();
-        for (PluginsFile.Entry e : entries)
-            if (!keyed && !e.listen().getAddress().isLoopbackAddress())
-                throw new IllegalArgumentException("plugin " + e.name() + " is set to listen on "
-                        + e.listen().getAddress().getHostAddress() + ", which other machines can reach: give the server an "
+    static Plugins load(List<Spec> specs, boolean keyed, Consumer<String> log) {
+        if (specs.isEmpty()) return none();
+        List<Spec> sorted = specs.stream().sorted(Comparator.comparing(Spec::name)).toList();
+        for (Spec s : sorted)
+            if (!keyed && !s.listen().getAddress().isLoopbackAddress())
+                throw new IllegalArgumentException("plugin " + s.name() + " is set to listen on "
+                        + s.listen().getAddress().getHostAddress() + ", which other machines can reach: give the server an "
                         + "API key (--api-key or --keys), which its listener then requires, or let it listen on loopback");
-        Path copies;
-        try { copies = Files.createTempDirectory("fornax-plugins-"); }   // the owner's alone, on POSIX
-        catch (IOException e) { throw new UncheckedIOException("can't make a folder for the plugins' jars", e); }
+        Path copies = null;
+        if (sorted.stream().anyMatch(s -> s.source() instanceof Source.Jar))
+            try { copies = Files.createTempDirectory("fornax-plugins-"); }   // the owner's alone, on POSIX
+            catch (IOException e) { throw new UncheckedIOException("can't make a folder for the plugins' jars", e); }
         List<Loaded> made = new ArrayList<>();
         try {
-            for (PluginsFile.Entry e : entries) made.add(load(e, copies));
+            for (Spec s : sorted) made.add(load(s, copies));
         } catch (RuntimeException | Error e) {
             new Plugins(made, copies, log).close();
             throw e;
@@ -192,16 +246,27 @@ final class Plugins implements AutoCloseable {
         return new Plugins(made, copies, log);
     }
 
-    private static Loaded load(PluginsFile.Entry e, Path copies) {
-        String jar = e.jar().toString(), named = "plugin " + e.name() + " (" + jar + ")";
-        Path copy = copies.resolve(e.name() + ".jar");
-        byte[] digest = copy(e.jar(), copy, named);
-        if (!MessageDigest.isEqual(digest, e.sha256()))
+    /** {@code s}'s instance, by its source, and its version, read as each plugin's is. */
+    private static Loaded load(Spec s, Path copies) {
+        return switch (s.source()) {
+            case Source.Jar j -> jar(s, j, copies);
+        };
+    }
+
+    /**
+     * {@code s}'s plugin from its jar: copied to {@code copies} as it is hashed, checked against the pin and for what
+     * a jar mustn't hold, and loaded from the copy in a class loader of its own, which the plugins' close closes.
+     */
+    private static Loaded jar(Spec s, Source.Jar j, Path copies) {
+        String named = "plugin " + s.name() + " (" + j.jar() + ")";
+        Path copy = copies.resolve(s.name() + ".jar");
+        byte[] digest = copy(j.jar(), copy, named);
+        if (!MessageDigest.isEqual(digest, j.sha256()))
             throw new IllegalArgumentException(named + ": its SHA-256 is " + HexFormat.of().formatHex(digest)
-                    + ", not the one pinned (" + HexFormat.of().formatHex(e.sha256()) + "): refusing to load it");
+                    + ", not the one pinned (" + HexFormat.of().formatHex(j.sha256()) + "): refusing to load it");
         check(copy, named);
         URLClassLoader loader;
-        try { loader = new URLClassLoader("fornax-plugin-" + e.name(), new URL[]{copy.toUri().toURL()}, ApiOnly.INSTANCE); }
+        try { loader = new URLClassLoader("fornax-plugin-" + s.name(), new URL[]{copy.toUri().toURL()}, ApiOnly.INSTANCE); }
         catch (java.net.MalformedURLException ex) { throw new IllegalStateException(ex); }
         try {
             List<ServerPlugin> found = new ArrayList<>();
@@ -210,7 +275,7 @@ final class Plugins implements AutoCloseable {
             try {
                 for (ServerPlugin p : ServiceLoader.load(ServerPlugin.class, loader)) found.add(p);
             } catch (ServiceConfigurationError | RuntimeException | LinkageError ex) {
-                throw new IllegalArgumentException(named + " can't be loaded: " + HostedPlugin.Log.oneLine(ex.toString()), ex);
+                throw unloadable(named, ex);
             } finally {
                 Thread.currentThread().setContextClassLoader(before);
             }
@@ -218,21 +283,27 @@ final class Plugins implements AutoCloseable {
                 throw new IllegalArgumentException(named + " holds " + found.size() + " plugins: a plugin's jar holds one, "
                         + "named in META-INF/services/" + ServerPlugin.class.getName());
             ServerPlugin p = found.getFirst();
-            String name, version;
-            try {
-                name = p.name();
-                version = p.version();
-            } catch (RuntimeException | LinkageError ex) {
-                throw new IllegalArgumentException(named + " can't be loaded: " + HostedPlugin.Log.oneLine(ex.toString()), ex);
-            }
-            if (!e.name().equals(name))
+            String name;
+            try { name = p.name(); }
+            catch (RuntimeException | LinkageError ex) { throw unloadable(named, ex); }
+            if (!s.name().equals(name))
                 throw new IllegalArgumentException(named + " holds a plugin named "
                         + HostedPlugin.Log.oneLine(String.valueOf(name)) + ": the plugins file lists it by its own name");
-            return new Loaded(e, p, loader, version);
+            return new Loaded(s, p, loader, loader, version(p, named));
         } catch (RuntimeException | Error ex) {
             try { loader.close(); } catch (IOException ignored) { }
             throw ex;
         }
+    }
+
+    /** Its version, as {@code /health} shows it: asked once, as it loads, and what it throws refuses it. */
+    private static String version(ServerPlugin p, String named) {
+        try { return p.version(); }
+        catch (RuntimeException | LinkageError ex) { throw unloadable(named, ex); }
+    }
+
+    private static IllegalArgumentException unloadable(String named, Throwable ex) {
+        return new IllegalArgumentException(named + " can't be loaded: " + HostedPlugin.Log.oneLine(ex.toString()), ex);
     }
 
     /** Copies the jar to {@code copy}, hashing what is copied: the bytes loaded are the bytes checked. */
@@ -431,7 +502,8 @@ final class Plugins implements AutoCloseable {
     @Override public void close() {
         synchronized (lock) { state = State.CLOSED; }
         for (Loaded l : loaded) {
-            try { l.loader.close(); } catch (IOException ignored) { }
+            if (l.owned == null) continue;
+            try { l.owned.close(); } catch (IOException ignored) { }
         }
         if (copies == null) return;
         try (Stream<Path> files = Files.walk(copies)) {

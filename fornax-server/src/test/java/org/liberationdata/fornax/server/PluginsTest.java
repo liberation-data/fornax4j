@@ -547,7 +547,8 @@ class PluginsTest {
     }
 
     Plugins plugins(List<String> lines) throws Exception {
-        return Plugins.load(PluginsFile.read(PluginJars.file(dir, lines)), false, logged::add);
+        var entries = PluginsFile.read(PluginJars.file(dir, lines));
+        return Plugins.load(entries.stream().map(Plugins.Spec::of).toList(), false, logged::add);
     }
 
     /** {@code p.start(host)} on a thread of its own: what it threw, or null. */
