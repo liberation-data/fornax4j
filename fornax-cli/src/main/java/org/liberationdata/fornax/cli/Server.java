@@ -94,8 +94,9 @@ final class Server {
                                    engine on the GPU through TornadoVM (needs TORNADOVM_HOME; no tools, JSON
                                    schemas, images, --parallel or BERT embedding models such as bge-m3)
               --allow-downloads    let a request name any model, downloading it on first use (default: only the -m
-                                   models and catalogue models already downloaded); with --load explicit, any model
-                                   on disk, as nothing is downloaded then but the -m models
+                                   models and models already downloaded: catalogue models, and GGUFs in the cache
+                                   by org/name:TAG); with --load explicit, any model on disk, as nothing is
+                                   downloaded then but the -m models
               --no-download-route  refuse POST /v1/models/ID/download (404): for a host that manages its models
                                    another way
               --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its
