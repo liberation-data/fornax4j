@@ -729,6 +729,54 @@ class StudioServerTest {
         assertFalse(studio.isLoaded("image:flux2-klein"), "nothing loaded");
     }
 
+    /** An edit here takes another text encoder too: its reference images go to the variant of the set that draws it. */
+    @Test void anEditIsDrawnWithACachedTextEncoder() throws Exception {
+        ownTextEncoder();
+        Path encoder = cachedEncoder("enc-GGUF", 2560, 36);
+        var r = call("POST", "/api/image", Json.write(Json.obj("model", "image:flux2-klein", "prompt", "make it night",
+                "steps", 1, "width", 256, "height", 256, "image", List.of(pngDataUrl(64, 64)), "textEncoder", "someone/enc-GGUF:Q8_0")));
+        assertEquals(200, r.statusCode(), r.body());
+        var done = event(r.body(), "done");
+        assertEquals(1L, done.get("refImages"), r.body());
+        assertEquals("someone/enc-GGUF:Q8_0", done.get("textEncoder"));
+        assertTrue(studio.isLoaded(LocalModels.variantKey("image:flux2-klein", "llm", encoder.toRealPath())));
+    }
+
+    /** A model with no text encoder of its own has none to replace: a 400's words, not a failure further on. */
+    @Test void aModelWithNoTextEncoderOfItsOwnTakesNoOther() throws Exception {
+        Path encoder = cachedEncoder("enc-GGUF", 2560, 36);
+        var none = new Catalog.Model("image:bare", Catalog.Kind.image, "Bare", "stable-diffusion.cpp", List.of(), Map.of(), null);
+        var e = assertThrows(IllegalArgumentException.class, () -> studio.withTextEncoder(none, encoder));
+        assertTrue(e.getMessage().contains("Bare has no text encoder of its own"), e.getMessage());
+    }
+
+    /**
+     * A variant the pool has no room for is refused by its set's id, as every listing names it: never by its pool key,
+     * which has the encoder's path in it.
+     */
+    @Test void aVariantThatDoesntFitIsNamedByItsSet() throws Exception {
+        ownTextEncoder();
+        Path encoder = cachedEncoder("enc-GGUF", 2560, 36);
+        // the encoder made 8 TiB, sparse: past the 1 GiB budget, so the pool refuses before the engine is asked
+        try (var f = new java.io.RandomAccessFile(encoder.toRealPath().toFile(), "rw")) { f.setLength(8L << 40); }
+        var real = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null,
+                EnumSet.complementOf(EnumSet.of(Catalog.Kind.image)), dir.resolve("outputs"));
+        var bare = new StudioServer(real, 0, null);
+        bare.start();
+        try {
+            var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + bare.port() + "/api/image"))
+                    .POST(HttpRequest.BodyPublishers.ofString(Json.write(Json.obj("model", "image:flux2-klein",
+                            "prompt", "a cat", "steps", 1, "width", 256, "height", 256, "textEncoder", "someone/enc-GGUF:Q8_0"))))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            String said = (String) event(r.body(), "error").get("message");
+            assertTrue(said.startsWith("image:flux2-klein needs "), said);
+            assertFalse(said.contains(LocalModels.VARIANT) || said.contains(encoder.getFileName().toString()), said);
+        } finally {
+            bare.stop();
+            real.close();
+        }
+    }
+
     /** "" alone or in a list is no reference image, as a blank first frame is none. */
     @Test void anEmptyReferenceInAListIsNone() throws Exception {
         var done = event(call("POST", "/api/image", "{\"model\": \"image:flux2-klein\", \"prompt\": \"a cat\", \"steps\": 1,"

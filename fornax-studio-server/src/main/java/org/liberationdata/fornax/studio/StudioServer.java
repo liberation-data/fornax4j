@@ -2115,11 +2115,20 @@ public final class StudioServer {
     /**
      * What went wrong, in words: the cause's, where Fornax wrapped a native failure in a RuntimeException of its own, or
      * where an engine's class failed to load before (NoClassDefFoundError, whose cause holds the first failure's words).
+     * A refusal for memory names a variant with another text encoder by its model ({@link LocalModels#variantOf}), as
+     * every listing does: its pool key has the encoder's path in it (#813).
      */
     private static String message(Throwable e) {
         Throwable t = e;
         while (t.getCause() != null && (t instanceof LinkageError || t.getMessage() == null
                 || t.getMessage().equals(t.getCause().toString()))) t = t.getCause();
+        if (t instanceof NoRoomException n && n.getMessage() != null) {
+            String said = n.getMessage();
+            List<String> keys = new ArrayList<>(List.of(n.key()));
+            for (var h : n.holders()) keys.add(h.id());
+            for (String k : keys) said = said.replace(k, LocalModels.variantOf(k));
+            return said;
+        }
         return t.getMessage() != null ? t.getMessage() : t.toString();
     }
 
