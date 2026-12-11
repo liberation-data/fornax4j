@@ -401,6 +401,7 @@ final class Studio implements AutoCloseable, ModelListing {
             variantLoaded.add(of);
             if (e.inUse()) variantInUse.add(of);
         }
+        Set<String> loadingNow = loading.stream().map(LocalModels::variantOf).collect(Collectors.toSet());   // as loaded
         for (var v : variants.values())
             if (!v.id().contains(LocalModels.VARIANT) && entries.containsKey(v.id()) && entries.get(v.id()).loaded()) all.add(v);
         for (Catalog.Model m : all) {
@@ -411,7 +412,7 @@ final class Studio implements AutoCloseable, ModelListing {
             models.add(Json.obj(
                     "id", m.id(), "kind", m.kind().name(), "name", m.name(), "engine", m.engine(),
                     "available", m.available(), "sizeBytes", m.sizeBytes(), "parts", parts, "defaults", m.defaults(),
-                    "loaded", loaded, "inUse", e != null && e.inUse() && e.loaded() || variantInUse.contains(m.id()), "loading", loading.contains(m.id()),
+                    "loaded", loaded, "inUse", e != null && e.inUse() && e.loaded() || variantInUse.contains(m.id()), "loading", loadingNow.contains(m.id()),
                     "lastUsed", e == null ? null : e.lastUsed().toString(), "loadSeconds", loadSeconds.get(m.id()),
                     "stub", stubbed(m.kind()), "license", m.license(),
                     // a chat model whose card says it is a text encoder for image models: which presets take it (#758)
