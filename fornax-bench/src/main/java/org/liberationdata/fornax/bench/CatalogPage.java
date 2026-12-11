@@ -148,6 +148,7 @@ public final class CatalogPage {
             Map.entry("grounding-dino-tiny", "Finds what a text names in a photo, as boxes."),
             Map.entry("sam2.1-tiny", "Outlines what a box marks in a photo, as a mask."),
             Map.entry("sam2.1-small", "Outlines what a box marks in a photo, a little more closely than tiny."),
+            Map.entry("florence-2-base", "Finds and names the things in a photo, captions it, and reads its text."),
             Map.entry("silero-vad", "Finds the speech in a recording, so Whisper hears only that."));
 
     /**

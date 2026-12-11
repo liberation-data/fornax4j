@@ -118,6 +118,7 @@ The catalogue's ids, each with its kind and the other names `ModelCatalog.byName
 | `grounding-dino-tiny` | `DETECTION` |  |
 | `sam2.1-tiny` | `SEGMENTATION` |  |
 | `sam2.1-small` | `SEGMENTATION` |  |
+| `florence-2-base` | `DETECTION` |  |
 | `silero-vad` | `VAD` |  |
 
 <!-- /catalogue:ids -->

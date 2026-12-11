@@ -94,26 +94,63 @@ public record Rgb(int width, int height, byte[] rgb) {
         return new Rgb(image.getWidth(), image.getHeight(), GreyLevels.rgb(image));
     }
 
-    /**
-     * Resized to {@code w} by {@code h}, as Pillow's {@code Image.resize(..., BILINEAR)} does it, which is what Hugging
-     * Face's image processors call: a triangle filter whose support widens with the scale when shrinking (so it
-     * averages, rather than skipping pixels), horizontal pass first, each pass rounded to 8 bits, with Pillow's 22-bit
-     * fixed-point weights.
-     */
+    /** Pillow's resampling filters that the vision models' processors use, with the reach of each, in source pixels. */
+    public enum Filter {
+        /** {@code Image.BILINEAR}: a triangle; Grounding DINO's and SAM 2's processors. */
+        BILINEAR(1.0) {
+            @Override
+            double weight(double x) {
+                x = Math.abs(x);
+                return x < 1.0 ? 1.0 - x : 0.0;
+            }
+        },
+        /** {@code Image.BICUBIC}: Keys' cubic with a = -0.5, as Pillow has it; CLIP's processor, and so Florence-2's. */
+        BICUBIC(2.0) {
+            @Override
+            double weight(double x) {
+                final double a = -0.5;
+                x = Math.abs(x);
+                if (x < 1.0) return ((a + 2.0) * x - (a + 3.0)) * x * x + 1;
+                if (x < 2.0) return (((x - 5) * x + 8) * x - 4) * a;
+                return 0.0;
+            }
+        };
+
+        final double support;
+
+        Filter(double support) {
+            this.support = support;
+        }
+
+        abstract double weight(double x);
+    }
+
+    /** Resized to {@code w} by {@code h} with Pillow's bilinear filter: {@link #resize(int, int, Filter)}. */
     public Rgb resize(int w, int h) {
+        return resize(w, h, Filter.BILINEAR);
+    }
+
+    /**
+     * Resized to {@code w} by {@code h}, as Pillow's {@code Image.resize(..., filter)} does it, which is what Hugging
+     * Face's image processors call: the filter's support widens with the scale when shrinking (so it averages, rather
+     * than skipping pixels), horizontal pass first, each pass rounded to 8 bits, with Pillow's 22-bit fixed-point
+     * weights. Bicubic's negative lobes can overshoot; each pass clamps to 0..255, as Pillow's does.
+     */
+    public Rgb resize(int w, int h, Filter filter) {
         if (w == width && h == height) return this;
-        byte[] horizontal = pass(rgb, width, height, w, true);
-        return new Rgb(w, h, pass(horizontal, w, height, h, false));
+        byte[] horizontal = pass(rgb, width, height, w, true, filter);
+        return new Rgb(w, h, pass(horizontal, w, height, h, false, filter));
     }
 
     private static final int PRECISION_BITS = 32 - 8 - 2;
 
     /** One of Pillow's two separable passes: along x ({@code across}) or along y. */
-    private static byte[] pass(byte[] in, int inW, int inH, int outSize, boolean across) {
+    private static byte[] pass(byte[] in, int inW, int inH, int outSize, boolean across, Filter filter) {
         int inSize = across ? inW : inH;
         double scale = (double) inSize / outSize;
         double filterScale = Math.max(scale, 1.0);
-        double support = 1.0 * filterScale;   // the triangle filter's support is 1
+        double support = filter.support * filterScale;
+        double ss = 1.0 / filterScale;   // multiplied by, not divided by the scale, as Pillow does, for its bits
         int window = (int) Math.ceil(support) * 2 + 1;
         int[] starts = new int[outSize], counts = new int[outSize];
         int[][] weights = new int[outSize][window];
@@ -124,7 +161,7 @@ public record Rgb(int width, int height, byte[] rgb) {
             double[] k = new double[max];
             double total = 0;
             for (int i = 0; i < max; i++) {
-                double v = triangle((i + min - center + 0.5) / filterScale);
+                double v = filter.weight((i + min - center + 0.5) * ss);
                 k[i] = v;
                 total += v;
             }
@@ -155,11 +192,6 @@ public record Rgb(int width, int height, byte[] rgb) {
             }
         }
         return out;
-    }
-
-    private static double triangle(double x) {
-        x = Math.abs(x);
-        return x < 1.0 ? 1.0 - x : 0.0;
     }
 
     /** ImageNet's per-channel mean and standard deviation, which both vision models' processors normalise with. */

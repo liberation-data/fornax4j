@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.onnx;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_FLOAT;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static java.lang.foreign.ValueLayout.JAVA_LONG;
 import static org.liberationdata.fornax.onnx.Ort.SIZE_T;
@@ -9,6 +10,7 @@ import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandle;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -32,10 +34,76 @@ import org.liberationdata.fornax.NativeLibrary;
  */
 public final class OrtSession implements AutoCloseable {
 
-    /** How a session is set up. {@code threads} 0 leaves ORT's default. */
-    public record Options(int threads) {
+    /**
+     * How a session is set up.
+     *
+     * @param threads      0 leaves ORT's default
+     * @param initializers tensors that replace the model's own initializers of these names, given to ORT through
+     *                     {@code AddInitializer}: for a model whose file has a wrong constant baked in. ORT ignores a
+     *                     name the model doesn't have, so a caller checks the model's outputs, not this.
+     */
+    public record Options(int threads, Map<String, Initializer> initializers) {
+        public Options {
+            initializers = Map.copyOf(initializers);
+        }
+
+        public Options(int threads) {
+            this(threads, Map.of());
+        }
+
         public static Options defaults() {
             return new Options(0);
+        }
+
+        /** These options with {@code more} initializers replaced as well; a name given twice keeps the later one. */
+        public Options withInitializers(Map<String, Initializer> more) {
+            var all = new LinkedHashMap<>(initializers);
+            all.putAll(more);
+            return new Options(threads, all);
+        }
+    }
+
+    /**
+     * A float tensor to stand in for a model's initializer, held on the heap: options outlive a session, and a worker
+     * that restarts opens its model with them again.
+     */
+    public record Initializer(long[] shape, float[] values) {
+        public Initializer {
+            shape = shape.clone();
+            values = values.clone();
+            if (shape.length > Tensor.MAX_RANK) throw new IllegalArgumentException("an initializer's rank is out of range");
+            for (long d : shape) if (d < 0) throw new IllegalArgumentException("an initializer's shape has a negative size");
+            if (Tensor.elements(shape) != values.length) throw new IllegalArgumentException("an initializer's values don't match its shape");
+        }
+
+        /** A scalar: shape {@code []}. */
+        public static Initializer scalar(float value) {
+            return new Initializer(new long[0], new float[] {value});
+        }
+
+        @Override
+        public long[] shape() {
+            return shape.clone();
+        }
+
+        @Override
+        public float[] values() {
+            return values.clone();
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof Initializer i && Arrays.equals(shape, i.shape) && Arrays.equals(values, i.values);
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * Arrays.hashCode(shape) + Arrays.hashCode(values);
+        }
+
+        @Override
+        public String toString() {
+            return "Initializer" + Arrays.toString(shape);
         }
     }
 
@@ -56,6 +124,7 @@ public final class OrtSession implements AutoCloseable {
     private boolean closed;
     private String broken;
     private final long expectedBytes;
+    private final Overrides overrides;
 
     // OrtErrorCode, onnxruntime_error_code.h at 1.29.
     static final int ORT_INVALID_ARGUMENT = 2, ORT_NOT_IMPLEMENTED = 9;
@@ -68,10 +137,11 @@ public final class OrtSession implements AutoCloseable {
         return code > 0 && code != ORT_INVALID_ARGUMENT && code != ORT_NOT_IMPLEMENTED;
     }
 
-    private OrtSession(Ort ort, MemorySegment session, long expectedBytes) {
+    private OrtSession(Ort ort, MemorySegment session, long expectedBytes, Overrides overrides) {
         this.ort = ort;
         this.session = session;
         this.expectedBytes = expectedBytes;
+        this.overrides = overrides;
         run = ort.status(Ort.RUN, ADDRESS, ADDRESS, ADDRESS, ADDRESS, SIZE_T, ADDRESS, SIZE_T, ADDRESS);
         createTensor = ort.status(Ort.CREATE_TENSOR_WITH_DATA_AS_ORT_VALUE,
                 ADDRESS, ADDRESS, SIZE_T, ADDRESS, SIZE_T, JAVA_INT, ADDRESS);
@@ -151,7 +221,9 @@ public final class OrtSession implements AutoCloseable {
             var out = arena.allocate(ADDRESS);
             ort.check((MemorySegment) ort.status(Ort.CREATE_SESSION_OPTIONS, ADDRESS).invokeExact(out));
             var opts = out.get(ADDRESS, 0);
+            Overrides overrides = null;
             try {
+                if (!options.initializers().isEmpty()) overrides = Overrides.add(ort, opts, options.initializers());
                 if (options.threads() > 0) {
                     ort.check((MemorySegment) ort.status(Ort.SET_INTRA_OP_NUM_THREADS, ADDRESS, JAVA_INT)
                             .invokeExact(opts, options.threads()));
@@ -178,9 +250,12 @@ public final class OrtSession implements AutoCloseable {
                         .invokeExact(env(ort), model, model.byteSize(), opts, out));
                 long expected = model.byteSize();
                 for (var b : siblings.values()) expected += b.byteSize();
-                return new OrtSession(ort, out.get(ADDRESS, 0), expected);
+                var made = overrides;
+                overrides = null; // the session owns them now, and its constructor closes them if it fails
+                return new OrtSession(ort, out.get(ADDRESS, 0), expected, made);
             } finally {
                 ort.release(Ort.RELEASE_SESSION_OPTIONS).invokeExact(opts);
+                if (overrides != null) overrides.close();
             }
         } catch (RuntimeException | Error e) {
             throw e;
@@ -406,6 +481,67 @@ public final class OrtSession implements AutoCloseable {
             ort.release(Ort.RELEASE_SESSION).invokeExact(session);
         } catch (Throwable t) {
             throw new IllegalStateException(t);
+        } finally {
+            if (overrides != null) overrides.close();
+        }
+    }
+
+    /**
+     * The values given to {@code AddInitializer}, which ORT doesn't copy: they must outlive the session, so the session
+     * owns them and releases them after itself.
+     */
+    private static final class Overrides implements AutoCloseable {
+        private final Ort ort;
+        private final Arena arena = Arena.ofShared();
+        private final List<MemorySegment> values = new ArrayList<>();
+        private MemorySegment memoryInfo = MemorySegment.NULL;
+
+        private Overrides(Ort ort) {
+            this.ort = ort;
+        }
+
+        static Overrides add(Ort ort, MemorySegment opts, Map<String, Initializer> initializers) throws Throwable {
+            var o = new Overrides(ort);
+            try {
+                var p = o.arena.allocate(ADDRESS);
+                ort.check((MemorySegment) ort.status(Ort.CREATE_CPU_MEMORY_INFO, JAVA_INT, JAVA_INT, ADDRESS)
+                        .invokeExact(ORT_DEVICE_ALLOCATOR, ORT_MEM_TYPE_DEFAULT, p));
+                o.memoryInfo = p.get(ADDRESS, 0);
+                var create = ort.status(Ort.CREATE_TENSOR_WITH_DATA_AS_ORT_VALUE,
+                        ADDRESS, ADDRESS, SIZE_T, ADDRESS, SIZE_T, JAVA_INT, ADDRESS);
+                var addInitializer = ort.status(Ort.ADD_INITIALIZER, ADDRESS, ADDRESS, ADDRESS);
+                for (var e : initializers.entrySet()) {
+                    float[] v = e.getValue().values();
+                    long[] shape = e.getValue().shape();
+                    var data = o.arena.allocate(JAVA_FLOAT, Math.max(1, v.length)).asSlice(0, (long) v.length * Float.BYTES);
+                    MemorySegment.copy(v, 0, data, JAVA_FLOAT, 0, v.length);
+                    var dims = o.arena.allocate(JAVA_LONG, Math.max(1, shape.length));
+                    for (int d = 0; d < shape.length; d++) dims.setAtIndex(JAVA_LONG, d, shape[d]);
+                    ort.check((MemorySegment) create.invokeExact(o.memoryInfo, data, data.byteSize(), dims,
+                            (long) shape.length, ElementType.FLOAT32.onnx, p));
+                    var value = p.get(ADDRESS, 0);
+                    o.values.add(value);
+                    ort.check((MemorySegment) addInitializer.invokeExact(opts, o.arena.allocateFrom(e.getKey()), value));
+                }
+                return o;
+            } catch (RuntimeException | Error e) {
+                o.close();
+                throw e;
+            }
+        }
+
+        @Override
+        public void close() {
+            try {
+                for (var v : values) ort.release(Ort.RELEASE_VALUE).invokeExact(v);
+                if (!memoryInfo.equals(MemorySegment.NULL)) ort.release(Ort.RELEASE_MEMORY_INFO).invokeExact(memoryInfo);
+            } catch (Throwable t) {
+                throw new IllegalStateException(t);
+            } finally {
+                values.clear();
+                memoryInfo = MemorySegment.NULL;
+                if (arena.scope().isAlive()) arena.close();
+            }
         }
     }
 }

@@ -1,9 +1,9 @@
 ---
 title: "Detection and segmentation (ONNX)"
-description: Find things in an image by name with Grounding DINO, outline each with SAM 2.1, and measure them in square metres, from Java on the CPU through ONNX Runtime. Roofs, pools and solar panels from an aerial photo, as an example.
+description: Find things in an image by name with Grounding DINO, outline each with SAM 2.1, and measure them in square metres; caption an image, find what's in it and read its text with Florence-2. From Java on the CPU through ONNX Runtime. Roofs, pools and solar panels from an aerial photo, as an example.
 ---
 
-Fornax4j's `fornax-onnx` module runs two vision models that are not language models:
+Fornax4j's `fornax-onnx` module runs three vision models that are not chat models:
 
 - **Grounding DINO tiny, an object detector.** Give it an image and the names of what to look for (`"roof"`,
   `"swimming pool"`, `"solar panel"`) and it gives back a box round each one it finds, with the label and a score. The
@@ -12,6 +12,8 @@ Fornax4j's `fornax-onnx` module runs two vision models that are not language mod
 - **SAM 2.1, a segmentation model** (tiny or small). Give it an image and a box and it gives back the exact pixels of
   the thing in the box: a `Mask`. With the image's ground size per pixel, a mask is an area in square metres, and two
   masks tell you how much of one the other covers.
+- **Florence-2 base, one model for several tasks.** Ask it for a caption, for the things in the image with their
+  names (without being told what to look for), or for the image's text, line by line with each line's corners.
 
 Together they turn a photo into measurements: find with Grounding DINO, outline each find with SAM 2.1, and measure the
 outlines. Both run in your JVM through [ONNX Runtime](https://onnxruntime.ai/), with no Python and no model server. They
@@ -36,6 +38,7 @@ Fetch the models ahead of time with the [`fornax` command](/docs/guides/cli/), o
 fornax pull grounding-dino-tiny     # about 720 MB: the model and its tokenizer
 fornax pull sam2.1-tiny             # about 160 MB: an image encoder and a mask decoder
 fornax pull sam2.1-small            # about 185 MB, if you want the larger SAM 2.1
+fornax pull florence-2-base         # about 1.1 GB: a vision encoder, a text encoder, a decoder and a tokenizer
 ```
 
 They go into the Hugging Face cache. Each file is pinned in Fornax4j's catalogue to a commit and a sha256, and checked
@@ -106,6 +109,51 @@ Grounding DINO is surer of some words than others. On aerial photos, `"tree"` an
 0.3, while `"trampoline"` and `"shed"` are mostly wrong below 0.4. A box covering most of the image is usually the
 model's guess at the whole scene, and its area would be the whole image's.
 
+## Caption, find and read: Florence-2
+
+Florence-2 answers a fixed set of tasks, each a `Florence2.Task`, and gives each its kind of answer: a caption
+(`CAPTION`, `DETAILED_CAPTION`, `MORE_DETAILED_CAPTION`) or the image's text run together (`OCR`) as `Florence2.Text`;
+the things in the image (`OD`), or regions each with a caption of its own (`DENSE_REGION_CAPTION`), as
+`Florence2.Boxes`; the text line by line with each line's four corners (`OCR_WITH_REGION`) as `Florence2.Lines`.
+
+<!-- snippet: DetectionGuide#florence -->
+```java
+import org.liberationdata.fornax.onnx.vision.Florence2;
+
+try (var florence = Florence2.open(VisionWeights.FLORENCE_2_BASE, OrtSession.Options.defaults())) {
+    var caption = (Florence2.Text) florence.run(photo, Florence2.Task.CAPTION).answer();
+    System.out.println(caption.text());                  // "A brick oven with a fire inside of it."
+
+    var things = (Florence2.Boxes) florence.run(photo, Florence2.Task.OD).answer();
+    for (var t : things.boxes()) {
+        System.out.println(t.label() + " " + t.box());   // no score: Florence-2 writes boxes, it doesn't score them
+    }
+
+    var text = (Florence2.Lines) florence.run(photo, Florence2.Task.OCR_WITH_REGION).answer();
+    for (var line : text.lines()) {
+        System.out.println(line.text() + " " + line.quad());   // four corners, in the photo's pixels
+    }
+}
+```
+
+Boxes and corners are in the photo's own pixels. Unlike Grounding DINO, Florence-2 picks the names itself and gives no
+score, so it suits a first look at an image ("what's here?") better than a search for something you name.
+
+It writes its answer a token at a time, with 3 beams by default, as its generation config asks. A run takes about a
+second on eight CPU threads, and two or three for a paragraph. `Florence2.Options` sets the beams and a limit on the
+tokens:
+
+<!-- snippet: DetectionGuide#florence-options -->
+```java
+var quick = florence.run(photo, Florence2.Task.DETAILED_CAPTION, Florence2.Options.greedy());   // one beam
+var shortOne = florence.run(photo, Florence2.Task.CAPTION, new Florence2.Options(3, 20));       // 3 beams, 20 tokens at most
+```
+
+Fornax4j runs it as transformers does: the same preprocessing (Pillow's bicubic resize to 768 by 768, checked tensor
+for tensor against the processor), the same beam search, and the same reading of the answer. On the images Fornax4j
+tests with, every task gives the same tokens as transformers' Florence-2, greedy and with beams, and the same boxes to
+the pixel.
+
 ## Outline and measure
 
 <!-- snippet: DetectionGuide#segment -->
@@ -160,9 +208,9 @@ try {
 }
 ```
 
-Both models prepare an image as Hugging Face's image processors do, down to Pillow's bilinear resize (checked byte for
-byte against Pillow, and tensor for tensor against Grounding DINO's processor), so a model sees the input it would see
-in Python.
+Each model prepares an image as its Hugging Face image processor does, down to Pillow's resize (bilinear for Grounding
+DINO and SAM 2.1, bicubic for Florence-2; checked byte for byte against Pillow, and tensor for tensor against the
+processors), so a model sees the input it would see in Python.
 
 ## CPU only, for now
 
@@ -232,6 +280,6 @@ machine, so the images never leave it.
 
 ## Licenses
 
-Grounding DINO (IDEA-Research) and SAM 2.1 (Meta) are Apache-2.0. The files Fornax4j pins are onnx-community's ONNX
-conversions, which state the same license on their model cards. `VisionWeights.license()` gives it, as the
+Grounding DINO (IDEA-Research) and SAM 2.1 (Meta) are Apache-2.0, and Florence-2 (Microsoft) is MIT. The files
+Fornax4j pins are onnx-community's ONNX conversions, which state the same licenses on their model cards. `VisionWeights.license()` gives it, as the
 [catalogue](/docs/guides/models/) records it.
