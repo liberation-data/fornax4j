@@ -359,7 +359,11 @@ project(':fornax-examples') {
 }
 
 project(':fornax-core') {
-    dependencies { api project(':fornax-api') }   // the capability types its pooling and the providers implement; the one Json
+    dependencies {
+        api project(':fornax-api')   // the capability types its pooling and the providers implement; the one Json
+        // XZ for Java (pure Java, 0BSD): unpacks a natives jar's natives.tar.xz (#794), as the JDK has no xz decoder
+        implementation 'org.tukaani:xz:1.12'
+    }
     // ./gradlew :fornax-core:workerBench: per-call overhead of an isolated worker vs in-process, with a trivial service
     tasks.register('workerBench', JavaExec) {
         group = 'fornax examples'
