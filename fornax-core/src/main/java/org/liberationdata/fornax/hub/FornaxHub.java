@@ -238,7 +238,7 @@ public final class FornaxHub {
      * A model pulled by reference as the cache has it, for {@link #planEviction} and {@link #evict}, which remove a
      * reference's files as they do a catalogue set's: with a tag, the files {@link ModelRef#pick} takes (a file by its
      * path or name, a split GGUF's parts together); with none, every file of the repo in the cache, from any snapshot,
-     * except its model card ({@link ModelCard#FILE}), which goes with the last of them.
+     * except its model card ({@link ModelCard#FILE}), which goes with the last of them (a card alone in the cache is the set).
      * From the disk alone, never the Hub. Empty when the cache has none of it. At a commit, the files are that snapshot's,
      * but evict takes a path from every snapshot of the repo, so another commit's version of the same file goes too.
      *
