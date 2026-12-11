@@ -33,13 +33,13 @@ final class Remove {
               --dry-run   list each file it would delete and each model it would break; delete nothing
               --yes       don't ask before removing files another downloaded model needs
 
-            Deletes the model's files from the Hugging Face cache, and any partial download of them. A model
-            pulled by reference goes the same way: org/name[:TAG] removes the files that reference names
-            (unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M, or a file by its path), and org/name alone every file
-            of that repo in the cache. A file another downloaded model also uses is kept (ACE-Step's VAE, say) while that
-            model has files of its own there. A model all of whose files this one shares (ace-step-turbo, removing ace-step) would lose them:
-            rm names it and asks first, or without a terminal refuses unless given --yes. Files in FORNAX_MODEL_DIRS
-            are never touched.""";
+            Deletes the model's files from the Hugging Face cache, and any partial download of them. A model pulled by
+            reference goes the same way: org/name[:TAG] removes the files that reference names
+            (unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M, or a file by its path), and org/name alone every file of that
+            repo in the cache. A file another downloaded model also uses is kept (ACE-Step's VAE, say) while that model
+            has files of its own there. A model all of whose files this one shares (ace-step-turbo, removing ace-step)
+            would lose them: rm names it and asks first, or without a terminal refuses unless given --yes. Files in
+            FORNAX_MODEL_DIRS are never touched.""";
 
     static int run(Args a, FornaxHub hub, PrintStream out, BufferedReader in, boolean interactive) throws IOException {
         if (a.positional().size() != 1 || !a.options().isEmpty())
