@@ -882,6 +882,17 @@ public final class LocalRuntime implements AutoCloseable {
     }
 
     /**
+     * The files of a catalogue set a call runs beside its model ({@link LocalModels#companion}), as {@link #forCall}
+     * finds a model: downloaded first if need be, where downloads are allowed; when models load only when told to
+     * ({@link Loading#EXPLICIT}), only if it is on disk already.
+     *
+     * @throws UnknownModelException as {@link LocalModels#companion} throws it
+     */
+    public Map<String, Path> companionForCall(String id, ModelSet.Kind kind) {
+        return models.companion(id, kind, settings.loading() != Loading.EXPLICIT);
+    }
+
+    /**
      * How a call leases the model {@link #forCall} gave it: loaded on demand ({@link ModelPool.Admission#ON_DEMAND}),
      * or, when models load only when told to, only if it is loaded already ({@link ModelPool.Admission#EXISTING}), so
      * that a model unloaded since it was found isn't loaded again by the call.
