@@ -12,6 +12,8 @@
 # It gets the docs as Markdown too, fornax4j-docs-<version>.zip (its format is in RELEASING.md), built by the docs job
 # from the tagged tree, with its line in SHA256SUMS and its own .sha256.
 # After a release, verify-central waits for repo1.maven.org to serve it and builds samples/hello-fornax from there.
+# ONNX Runtime's natives jars (fornax-onnxruntime-<os>-<arch>) have a version of their own and are published only when
+# Maven Central hasn't got it: see the onnxruntime-central job.
 #
 # NO SECRETS WHERE THIRD-PARTY CODE BUILDS. The natives job builds llama.cpp, stable-diffusion.cpp, acestep.cpp,
 # yue2.cpp, whisper.cpp and stems.cpp (fetched by native/build.sh at the commits native/engines.properties pins), so it gets no
@@ -246,10 +248,31 @@ jobs:
           .github/metal-smoke/check.sh "fornax-api/build/libs/fornax-api-$VERSION.jar:fornax-core/build/libs/fornax-core-$VERSION.jar:fornax-llama/build/libs/fornax-llama-$VERSION.jar" \
               build/native/macos-arm64-metal
 
-  # ONNX Runtime for fornax-onnx's natives jars: the workflow of its own, called here (cached by its commit).
+  # ONNX Runtime's natives jars, fornax-onnxruntime-<os>-<arch>, are published at artifact.version
+  # (native/onnxruntime/onnxruntime.properties), not this release's, and only once (#793). When Maven Central has them
+  # there, each must be the jar this commit pins (the library's SHA-256, and SOURCE.txt's version, commit and inputs):
+  # then this release neither builds nor publishes them. When it has none, this release builds and publishes them, and
+  # prints the SHA-256 lines to record. Anything else stops the release here, before anything is built. No secrets.
+  onnxruntime-central:
+    name: ONNX Runtime's jars on Maven Central?
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      on_central: ${{ steps.check.outputs.on_central }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: check
+        run: scripts/onnxruntime-central.sh check
+
+  # ONNX Runtime for fornax-onnx's natives jars: the workflow of its own, called here (cached by its inputs), when the
+  # release publishes them.
   onnxruntime:
     # After the version job, like the natives, so a release that fails its checks there builds nothing.
-    needs: version
+    needs: [version, onnxruntime-central]
+    if: needs.onnxruntime-central.outputs.on_central == 'false'
     uses: ./.github/workflows/onnxruntime.yml
 
   # The docs as Markdown, from this tree: website/scripts/docs-markdown.ts, which needs Node alone (no npm install).
@@ -287,9 +310,12 @@ jobs:
   # build, and gets no secrets.
   gradle-deps:
     name: Gradle and Maven dependencies
-    needs: version
+    needs: [version, onnxruntime-central]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      # As publish passes it: with Central's ONNX Runtime jars, fornax-onnx's tests resolve the host's from there.
+      ORT: -Pfornax.onnxruntime.central=${{ needs.onnxruntime-central.outputs.on_central }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -318,7 +344,8 @@ jobs:
 
       # resolveDependencies (build.gradle) resolves every configuration of every project, and the plugins as the build
       # configures; spotlessCheck fetches the formatter, which no configuration holds. Empty natives and ONNX Runtime
-      # directories make settings.gradle include those projects, as in publish; nothing builds them here. The sample
+      # directories make settings.gradle include those projects, as in publish (ONNX Runtime's only when this release
+      # builds them); nothing builds them here. The sample
       # configures with its own wrapper. Maven fetches the plugins the sample's mvn step runs, into the repository that
       # step uses, through the sample's POM at the release it names (its BOM import needs one that is on Central); that
       # release's own files are deleted after.
@@ -328,9 +355,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p build/native/linux-x86_64-vulkan build/native/macos-arm64-metal
-          for p in $(sed -n 's/^platforms=//p' native/onnxruntime/onnxruntime.properties | tr ',' ' '); do mkdir -p "build/onnxruntime/$p"; done
+          if [ "$ORT" = -Pfornax.onnxruntime.central=false ]; then
+            for p in $(sed -n 's/^platforms=//p' native/onnxruntime/onnxruntime.properties | tr ',' ' '); do mkdir -p "build/onnxruntime/$p"; done
+          fi
           fetch() {
-            ./gradlew --no-daemon "$@" resolveDependencies spotlessCheck \
+            ./gradlew --no-daemon "$ORT" "$@" resolveDependencies spotlessCheck \
               && samples/hello-fornax/gradlew --no-daemon "$@" -p samples/hello-fornax help \
               && mvn -B -ntp -f samples/hello-fornax/pom.xml "${RESOLVE%:*}:resolve-plugins" -Dmaven.repo.local="$RUNNER_TEMP/m2"
           }
@@ -395,7 +424,15 @@ jobs:
 
   publish:
     name: Publish ${{ needs.version.outputs.version }}${{ needs.version.outputs.dry_run == 'true' && ' (dry run)' || '' }}
-    needs: [version, natives, metal-smoke, onnxruntime, docs, gradle-deps]
+    needs: [version, natives, metal-smoke, onnxruntime-central, onnxruntime, docs, gradle-deps]
+    # Every job before it passed, but onnxruntime may be skipped, when Maven Central has ONNX Runtime's jars (and only
+    # then): a skipped job would skip this one too without the condition.
+    if: >-
+      ${{ !cancelled()
+      && needs.version.result == 'success' && needs.natives.result == 'success' && needs.metal-smoke.result == 'success'
+      && needs.docs.result == 'success' && needs.gradle-deps.result == 'success' && needs.onnxruntime-central.result == 'success'
+      && (needs.onnxruntime.result == 'success'
+      || (needs.onnxruntime.result == 'skipped' && needs.onnxruntime-central.outputs.on_central == 'true')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     # A real release waits in the `release` environment for a maintainer to approve the upload; it allows main and v* tags.
@@ -404,6 +441,10 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
       DRY_RUN: ${{ needs.version.outputs.dry_run }}
+      ORT_ON_CENTRAL: ${{ needs.onnxruntime-central.outputs.on_central }}
+      # On every Gradle command: with it true, settings.gradle has no projects for ONNX Runtime's jars, so they are
+      # neither built nor published, and fornax-onnx's tests run on the host's jar from Central.
+      ORT: -Pfornax.onnxruntime.central=${{ needs.onnxruntime-central.outputs.on_central }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -439,25 +480,28 @@ jobs:
           name: natives-macos-aarch64-metal
           path: build/native/macos-arm64-metal
 
-      # ONNX Runtime's libraries, built from source without telemetry, into build/onnxruntime/<os>-<arch>
+      # ONNX Runtime's libraries, built from source without telemetry, into build/onnxruntime/<os>-<arch>, when this
+      # release publishes them
       - uses: actions/download-artifact@v8
+        if: env.ORT_ON_CENTRAL == 'false'
         with:
           pattern: onnxruntime-*
           path: build/onnxruntime-artifacts
       - name: ONNX Runtime's libraries into place
+        if: env.ORT_ON_CENTRAL == 'false'
         run: |
           for d in build/onnxruntime-artifacts/onnxruntime-*; do
             p=${d##*/onnxruntime-}; mkdir -p "build/onnxruntime/$p"; cp "$d"/* "build/onnxruntime/$p/"
           done
 
       # The Java modules' unit tests; the engine tests skip themselves without models. fornax-onnx's run on ONNX Runtime
-      # from its natives jar, and fail rather than skip if it isn't there.
+      # from its natives jar (built here, or Central's), and fail rather than skip if it isn't there.
       - name: Build and test
-        run: ./gradlew --no-daemon --offline build -Pversion="$VERSION" -Pfornax.natives.require=true -Pfornax.onnx.require=true
+        run: ./gradlew --no-daemon --offline build -Pversion="$VERSION" "$ORT" -Pfornax.natives.require=true -Pfornax.onnx.require=true
 
       # The same tests on Java 22, which the jars are compiled for (options.release in build.gradle).
       - name: Test on Java 22
-        run: ./gradlew --no-daemon --offline test -Pversion="$VERSION" -Pfornax.natives.require=true -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64
+        run: ./gradlew --no-daemon --offline test -Pversion="$VERSION" "$ORT" -Pfornax.natives.require=true -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64
 
       # Everything signed, into a local repository: what a release uploads, and what a dry run stops at.
       - name: Sign into a local repository
@@ -466,20 +510,44 @@ jobs:
           ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_PASSWORD }}
         run: |
           set -euo pipefail
-          ./gradlew --no-daemon --offline publishToMavenLocal -Pversion="$VERSION" -Pfornax.natives.require=true -Dmaven.repo.local="$RUNNER_TEMP/m2"
+          ./gradlew --no-daemon --offline publishToMavenLocal -Pversion="$VERSION" "$ORT" -Pfornax.natives.require=true -Dmaven.repo.local="$RUNNER_TEMP/m2"
           repo="$RUNNER_TEMP/m2/org/fornax4j"
-          for a in fornax fornax-api fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-server fornax-cli \
-                   fornax-natives-linux-x86_64-vulkan fornax-natives-macos-aarch64-metal \
-                   fornax-onnxruntime-linux-x86_64 fornax-onnxruntime-linux-aarch64 fornax-onnxruntime-macos-aarch64; do
-            for f in "$a-$VERSION.pom" "$a-$VERSION.jar" "$a-$VERSION-sources.jar" "$a-$VERSION-javadoc.jar"; do
-              [ -f "$repo/$a/$VERSION/$f" ] || { echo "::error::$f was not built"; exit 1; }
-              [ -f "$repo/$a/$VERSION/$f.asc" ] || { echo "::error::$f was not signed"; exit 1; }
+          signed() {   # <artifact> <version>: its POM, jar, sources and javadoc, each signed
+            for f in "$1-$2.pom" "$1-$2.jar" "$1-$2-sources.jar" "$1-$2-javadoc.jar"; do
+              [ -f "$repo/$1/$2/$f" ] || { echo "::error::$f was not built"; exit 1; }
+              [ -f "$repo/$1/$2/$f.asc" ] || { echo "::error::$f was not signed"; exit 1; }
             done
+          }
+          for a in fornax fornax-api fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-server fornax-cli \
+                   fornax-natives-linux-x86_64-vulkan fornax-natives-macos-aarch64-metal; do
+            signed "$a" "$VERSION"
           done
           for a in fornax-bom fornax-natives fornax-onnxruntime; do   # POMs only
             [ -f "$repo/$a/$VERSION/$a-$VERSION.pom" ] || { echo "::error::$a-$VERSION.pom was not built"; exit 1; }
             [ -f "$repo/$a/$VERSION/$a-$VERSION.pom.asc" ] || { echo "::error::$a-$VERSION.pom was not signed"; exit 1; }
           done
+          # ONNX Runtime's jars, at their own version: built and signed when this release publishes them, and absent when
+          # Central has them, so they are never uploaded again. The selector POM and the BOM name them at that version.
+          ort=$(sed -n 's/^artifact\.version=//p' native/onnxruntime/onnxruntime.properties)
+          for p in $(sed -n 's/^platforms=//p' native/onnxruntime/onnxruntime.properties | tr ',' ' '); do
+            a="fornax-onnxruntime-$p"
+            if [ "$ORT_ON_CENTRAL" = false ]; then
+              signed "$a" "$ort"
+            elif [ -e "$repo/$a" ]; then
+              echo "::error::$a was built, though Maven Central has it at $ort"; exit 1
+            fi
+            for pom in "fornax-onnxruntime/$VERSION/fornax-onnxruntime-$VERSION.pom" "fornax-bom/$VERSION/fornax-bom-$VERSION.pom"; do
+              grep -A1 "<artifactId>$a</artifactId>" "$repo/$pom" | grep -q "<version>$ort</version>" \
+                || { echo "::error::$pom doesn't name $a at $ort"; exit 1; }
+            done
+          done
+          # The SHA-256 lines to record in onnxruntime.properties once these jars are on Central (RELEASING.md).
+          if [ "$ORT_ON_CENTRAL" = false ]; then
+            pins=$(scripts/onnxruntime-central.sh pins "$RUNNER_TEMP/m2")
+            if [ "$DRY_RUN" = true ]; then note="a dry run: record the release's lines, not these"; else note="record them in native/onnxruntime/onnxruntime.properties"; fi
+            echo "::notice::ONNX Runtime's jars $ort are published by this release; $note:%0A${pins//$'\n'/%0A}"
+            printf '### ONNX Runtime %s: %s\n\n```\n%s\n```\n' "$ort" "$note" "$pins" >> "$GITHUB_STEP_SUMMARY"
+          fi
           du -ah "$repo" | grep -E '\.jar$' | sort -k2
           # The Central Portal takes deployments of up to 1 GB.
           total=$(du -sb "$repo" | cut -f1)
@@ -512,7 +580,7 @@ jobs:
           out="$RUNNER_TEMP/cli-dist"
           mkdir -p "$out"
           for p in linux-x86_64-vulkan macos-aarch64-metal; do
-            ./gradlew --no-daemon --offline -q :fornax-cli:distZip -Pversion="$VERSION" -Pfornax.natives="$p" -Pfornax.natives.require=true
+            ./gradlew --no-daemon --offline -q :fornax-cli:distZip -Pversion="$VERSION" "$ORT" -Pfornax.natives="$p" -Pfornax.natives.require=true
             zip="fornax-cli-$VERSION-$p.zip"
             cp "fornax-cli/build/distributions/fornax-cli-$VERSION.zip" "$out/$zip"
             natives=$(unzip -Z1 "$out/$zip" | grep -o 'fornax-natives-[^/]*\.jar$' || true)
@@ -564,14 +632,15 @@ jobs:
           fi
           # Not --offline: the cache gradle-deps saved serves what this resolves, and the upload keeps the network it
           # has always had.
-          ./gradlew --no-daemon publishAndReleaseToMavenCentral -Pversion="$VERSION" -Pfornax.natives.require=true
+          ./gradlew --no-daemon publishAndReleaseToMavenCentral -Pversion="$VERSION" "$ORT" -Pfornax.natives.require=true
 
   # After the upload to Maven Central: the fornax-cli downloads and their SHA256SUMS, which install.sh fetches, and the
   # docs zip with its .sha256, onto the GitHub release. The only job that writes to the repository, and it runs no build.
   release-assets:
     name: Attach the fornax-cli downloads and the docs zip to v${{ needs.version.outputs.version }}
     needs: [version, publish]
-    if: needs.version.outputs.dry_run != 'true'
+    # publish's result, not the implicit success(), which would skip this when onnxruntime was skipped, two jobs back
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.version.outputs.dry_run != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -601,7 +670,8 @@ jobs:
   verify-central:
     name: Resolve ${{ needs.version.outputs.version }} from Maven Central
     needs: [version, publish]
-    if: needs.version.outputs.dry_run != 'true'
+    # as release-assets
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.version.outputs.dry_run != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -622,9 +692,14 @@ jobs:
           base=https://repo1.maven.org/maven2/org/fornax4j
           files=()
           for a in fornax fornax-api fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-server fornax-cli \
-                   fornax-natives-linux-x86_64-vulkan fornax-natives-macos-aarch64-metal \
-                   fornax-onnxruntime-linux-x86_64 fornax-onnxruntime-linux-aarch64 fornax-onnxruntime-macos-aarch64; do
+                   fornax-natives-linux-x86_64-vulkan fornax-natives-macos-aarch64-metal; do
             files+=("$base/$a/$VERSION/$a-$VERSION.pom" "$base/$a/$VERSION/$a-$VERSION.jar")
+          done
+          # ONNX Runtime's jars at their own version, which the selector POM and the BOM name: this release's, or an earlier one's
+          ort=$(sed -n 's/^artifact\.version=//p' native/onnxruntime/onnxruntime.properties)
+          for p in $(sed -n 's/^platforms=//p' native/onnxruntime/onnxruntime.properties | tr ',' ' '); do
+            a="fornax-onnxruntime-$p"
+            files+=("$base/$a/$ort/$a-$ort.pom" "$base/$a/$ort/$a-$ort.jar")
           done
           files+=("$base/fornax-bom/$VERSION/fornax-bom-$VERSION.pom" "$base/fornax-natives/$VERSION/fornax-natives-$VERSION.pom"
                   "$base/fornax-onnxruntime/$VERSION/fornax-onnxruntime-$VERSION.pom")

@@ -42,6 +42,40 @@ after 7 days unused, or sooner when the repository's caches pass 10 GB (the leas
 upload job then fails at once on a missing cache, "Re-run failed jobs" fails the same way: re-run `gradle-deps` instead,
 which runs the upload job again after it.
 
+## ONNX Runtime's jars
+
+`org.fornax4j:fornax-onnxruntime-<os>-<arch>` hold the same ONNX Runtime release after release, about 25 MB of it, so
+they are published at a version of their own, `artifact.version` in `native/onnxruntime/onnxruntime.properties`
+(ONNX Runtime's version and a build number, such as `1.29.0-1`), and only once
+([#793](https://github.com/liberation-data/fornax4j/issues/793)). The selector POM `fornax-onnxruntime` and the BOM
+stay at Fornax4j's version and name those jars at `artifact.version`, so a user's dependencies resolve as before.
+
+**How a release decides.** Its `onnxruntime-central` job runs `scripts/onnxruntime-central.sh check` before anything
+is built:
+
+- Maven Central has none of the jars at `artifact.version`: the release builds them from source (the onnxruntime
+  workflow) and publishes them. The upload job's "Sign into a local repository" step prints the
+  `artifact.sha256.<platform>` lines, in its log and its summary.
+- Central has all of them: each is downloaded, and its library's SHA-256 must be the pinned `artifact.sha256.<platform>`,
+  and its `SOURCE.txt` must name the pinned version, repository, commit and `artifact.inputs`. Then the release neither
+  builds nor publishes them (Gradle runs with `-Pfornax.onnxruntime.central=true`), and fornax-onnx's tests run on
+  Central's jar.
+- Anything else stops the release before the build: a jar unlike the pins (the inputs changed without a new
+  `artifact.version`), some platforms there and some not, a pin missing, or pins left beside a version Central hasn't
+  got.
+
+**After a release that published them,** record the lines it printed in `onnxruntime.properties`, in a pull request
+of their own, before the next release; that one fails until they are there. Check that each matches the library in the
+jar on Maven Central (`unzip -p <jar> org/fornax4j/natives/<platform>/libonnxruntime.so | sha256sum`, `.dylib` on
+macOS). A dry run prints them too, from its own build: record the release's.
+
+**Changing ONNX Runtime** (its version, the source repository or commit, `platforms`, the build flags or `LICENSE`):
+every build fails until `artifact.inputs` is the hash of the new inputs, and its message gives the hash. In the same
+pull request, raise `artifact.version` (a new ONNX Runtime version starts again at `-1`; anything else raises the build
+number), set `artifact.inputs`, and delete the `artifact.sha256` lines. The onnxruntime workflow then builds the new
+libraries on the pull request, and the next release publishes them. A change to how `build.gradle` packs the jars
+changes no input: raise `artifact.version` for it by hand.
+
 ## The docs zip
 
 Each release attaches `fornax4j-docs-<version>.zip`: the docs pages of fornax4j.org (`website/src/content/docs/docs/`)

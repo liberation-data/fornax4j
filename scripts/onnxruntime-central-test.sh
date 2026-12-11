@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# onnxruntime-central.sh against a Maven Central made up here (file: URLs, and a stand-in for on-central.sh): when the
+# release builds ONNX Runtime's jars, when it takes Central's, and each way it refuses to.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
+v=1.29.0-1
+# on-central.sh's answers: 0 there, 1 not, 2 couldn't tell (when $d/throttled exists)
+cat > "$d/on-central" <<EOF
+#!/bin/sh
+[ -e "$d/throttled" ] && exit 2
+[ -f "$d/central/\${1%%.*}/fornax4j/\$2/\$3/\$2-\$3.jar" ]
+EOF
+chmod +x "$d/on-central"
+props() {
+  cat > "$d/onnxruntime.properties" <<EOF
+# a comment, with artifact.version=0 in it
+version=1.29.0
+source.repository=https://example.invalid/onnxruntime
+source.commit=c0ffee
+platforms=linux-x86_64,macos-aarch64
+artifact.version=$v
+artifact.inputs=1nputs
+EOF
+  for pin in "$@"; do echo "$pin" >> "$d/onnxruntime.properties"; done
+}
+# a jar as the release publishes it: the library under org/fornax4j/natives/<platform>/, and SOURCE.txt
+jar() {   # <repository> <platform> <library bytes, or - for none> [SOURCE.txt]
+  local dir="$1/org/fornax4j/fornax-onnxruntime-$2/$v" lib=libonnxruntime.so w="$d/work/$2"
+  case $2 in macos-*) lib=libonnxruntime.dylib ;; esac
+  rm -rf "$w"; mkdir -p "$dir" "$w/org/fornax4j/natives/$2" "$w/META-INF/onnxruntime"
+  [ "$3" = - ] || printf '%s' "$3" > "$w/org/fornax4j/natives/$2/$lib"
+  printf '%s\n' "${4-ONNX Runtime 1.29.0, built from source without telemetry.
+repository: https://example.invalid/onnxruntime
+commit: c0ffee
+flags: --config Release
+inputs: 1nputs
+runner: test}" > "$w/META-INF/onnxruntime/SOURCE.txt"
+  rm -f "$dir/fornax-onnxruntime-$2-$v.jar"
+  (cd "$w" && zip -qr "$dir/fornax-onnxruntime-$2-$v.jar" .)
+}
+sha() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
+pins=("artifact.sha256.linux-x86_64=$(sha linux-lib)" "artifact.sha256.macos-aarch64=$(sha mac-lib)")
+on_central() { rm -rf "$d/central"; jar "$d/central" linux-x86_64 linux-lib; jar "$d/central" macos-aarch64 mac-lib; }
+expect() {
+  local want=$1 text=$2 got=0 out
+  : > "$d/github-output"
+  out=$(ONNXRUNTIME_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central CENTRAL_REPOS="file://$d/elsewhere file://$d/central" \
+        GITHUB_OUTPUT=$d/github-output "$here/onnxruntime-central.sh" "${@:3}" 2>&1) || got=$?
+  [ "$got" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: expected $want and '$text', got $got: $out"; exit 1; }
+}
+
+# Central hasn't got it: build and publish
+rm -rf "$d/central"; props; expect 0 "on_central=false" check
+grep -qx 'on_central=false' "$d/github-output" || { echo "FAILED: no on_central=false in GITHUB_OUTPUT"; exit 1; }
+# ... but pins were left from the version before
+props "${pins[@]}"; expect 1 "delete those lines" check
+
+# Central has it, and each jar is the one pinned: take Central's
+on_central; props "${pins[@]}"; expect 0 "on_central=true" check
+grep -qx 'on_central=true' "$d/github-output" || { echo "FAILED: no on_central=true in GITHUB_OUTPUT"; exit 1; }
+expect 0 "doesn't build or publish it" check
+# the pins not recorded yet: Central's SHA-256 is named, for checking against what the release printed
+props "${pins[0]}"; expect 1 "artifact.sha256.macos-aarch64 as the release that published it printed it (RELEASING.md), after checking it is $(sha mac-lib)" check
+props; expect 1 "pins none" check
+# a library unlike the pinned one
+props "${pins[0]}" "artifact.sha256.macos-aarch64=$(sha other)"; expect 1 "has library SHA-256 $(sha mac-lib), not the pinned $(sha other)" check
+# a jar without its library (a Linux library in the macOS jar isn't it)
+props "${pins[@]}"; jar "$d/central" macos-aarch64 -; expect 1 "has no org/fornax4j/natives/macos-aarch64/libonnxruntime.dylib" check
+# a jar built from other inputs, though its library is the pinned one: the inputs changed without a new version
+for line in 'inputs: 0ther' 'commit: decaf' 'repository: https://example.invalid/fork'; do
+  src=$(printf 'ONNX Runtime 1.29.0, built.\nrepository: https://example.invalid/onnxruntime\ncommit: c0ffee\ninputs: 1nputs\n' | sed "s|^${line%%:*}: .*|$line|")
+  on_central; jar "$d/central" linux-x86_64 linux-lib "$src"; expect 1 "SOURCE.txt has no '${line%%:*}: " check
+done
+on_central; jar "$d/central" linux-x86_64 linux-lib 'ONNX Runtime 1.28.0, built.
+repository: https://example.invalid/onnxruntime
+commit: c0ffee
+inputs: 1nputs'; expect 1 "isn't ONNX Runtime 1.29.0" check
+on_central; jar "$d/central" linux-x86_64 linux-lib ''; expect 1 "isn't ONNX Runtime 1.29.0" check
+
+# some platforms there and some not: a platform added without a new version
+on_central; rm -rf "$d/central/org/fornax4j/fornax-onnxruntime-macos-aarch64"; expect 1 "but not for macos-aarch64: raise artifact.version" check
+# couldn't tell, or couldn't download: neither build nor reuse, but try again
+on_central; touch "$d/throttled"; expect 2 "couldn't tell" check; rm "$d/throttled"
+on_central; printf '#!/bin/sh\nexit 0\n' > "$d/on-central-yes"; chmod +x "$d/on-central-yes"
+rm -rf "$d/central/org/fornax4j/fornax-onnxruntime-linux-x86_64"
+out=$(ONNXRUNTIME_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central-yes CENTRAL_REPOS="file://$d/central" "$here/onnxruntime-central.sh" check 2>&1) && rc=0 || rc=$?
+[ "$rc" = 2 ] && [[ $out == *"couldn't download"* ]] || { echo "FAILED: a download that fails: $rc $out"; exit 1; }
+
+# pins: the lines to record, from the jars a release signed into its local repository
+rm -rf "$d/m2"; jar "$d/m2" linux-x86_64 linux-lib; jar "$d/m2" macos-aarch64 mac-lib; props
+expect 0 "${pins[0]}"$'\n'"${pins[1]}" pins "$d/m2"
+rm "$d/m2/org/fornax4j/fornax-onnxruntime-macos-aarch64/$v/fornax-onnxruntime-macos-aarch64-$v.jar"; expect 1 "no $d/m2/org/fornax4j/fornax-onnxruntime-macos-aarch64" pins "$d/m2"
+jar "$d/m2" macos-aarch64 -; expect 1 "has no org/fornax4j/natives/macos-aarch64/libonnxruntime.dylib" pins "$d/m2"
+expect 2 "usage" nonsense
+
+# the onnxruntime.properties that is here is one it reads: its version, platforms and pins
+real=$here/../native/onnxruntime/onnxruntime.properties
+rv=$(sed -n 's/^artifact\.version=//p' "$real") rp=$(sed -n 's/^platforms=//p' "$real")
+rm -rf "$d/central"
+out=$(ONNXRUNTIME_PROPERTIES=$real ON_CENTRAL=$d/on-central "$here/onnxruntime-central.sh" check 2>&1) && rc=0 || rc=$?
+if grep -q '^artifact\.sha256\.' "$real"; then want=1 text="delete those lines"; else want=0 text="fornax-onnxruntime-* $rv isn't on Maven Central"; fi
+[ "$rc" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: the real onnxruntime.properties: $rc $out"; exit 1; }
+out=$(ONNXRUNTIME_PROPERTIES=$real "$here/onnxruntime-central.sh" pins "$d/none" 2>&1) && rc=0 || rc=$?
+[ "$rc" = 1 ] && [ "$out" = "no $d/none/org/fornax4j/fornax-onnxruntime-${rp%%,*}/$rv/fornax-onnxruntime-${rp%%,*}-$rv.jar" ] \
+    || { echo "FAILED: pins for the real onnxruntime.properties: $rc $out"; exit 1; }
+echo "onnxruntime-central.sh: all pass"

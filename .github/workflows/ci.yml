@@ -54,6 +54,13 @@ jobs:
       - name: Check install.sh
         run: shellcheck website/public/install.sh
 
+      # How the release decides whether to build ONNX Runtime's jars or take Maven Central's (#793), against a made-up
+      # Central. The release runs it with no chance to try it first.
+      - name: Test the release's ONNX Runtime check
+        run: |
+          shellcheck -S warning scripts/onnxruntime-central.sh scripts/onnxruntime-central-test.sh
+          scripts/onnxruntime-central-test.sh
+
       # The format check (.editorconfig, and the spotless block in build.gradle): unused imports, tab indents, trailing
       # whitespace and final newlines. First, so a formatting slip fails in seconds, by name. `build` runs it again as
       # part of `check`, which costs nothing once it has passed. Fix with ./gradlew spotlessApply.
