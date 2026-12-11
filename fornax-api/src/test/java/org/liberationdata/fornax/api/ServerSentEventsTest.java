@@ -67,6 +67,10 @@ class ServerSentEventsTest {
         assertThrows(TooLarge.class, () -> events("data:xxxxx\ndata:xxxxx\n\n", 10).next(c -> {}));
         assertEquals("x".repeat(10), events("data:" + "x".repeat(10) + "\n\n", 10).next(c -> {}));
         assertThrows(TooLarge.class, () -> events("data:" + "x".repeat(11) + "\n\n", 10).next(c -> {}));
+        // the cap is in bytes, not characters: four of 3 bytes each pass 10
+        assertEquals("€€€", events("data:€€€\n\n", 10).next(c -> {}));
+        assertThrows(TooLarge.class, () -> events("data:€€€€\n\n", 10).next(c -> {}));
+        assertThrows(TooLarge.class, () -> events("data:€€\ndata:€€\n\n", 10).next(c -> {}));
     }
 
     /** A line is capped whatever it holds, so a line without end, a comment's or a field's, is refused as it comes. */

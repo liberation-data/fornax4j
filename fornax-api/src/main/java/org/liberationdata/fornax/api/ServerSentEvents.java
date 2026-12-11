@@ -46,8 +46,10 @@ final class ServerSentEvents {
         long size = 0;
         for (String l; (l = line()) != null; ) {
             if (l.startsWith("data:")) {
-                String d = l.startsWith("data: ") ? l.substring(6) : l.substring(5);
-                size += (event == null ? 0 : 1) + d.length();   // chars, at most the bytes they came as
+                int field = l.startsWith("data: ") ? 6 : 5;
+                String d = l.substring(field);
+                // in bytes as they came, the line's still held: a character may have taken up to four
+                size += (event == null ? 0 : 1) + line.size() - field;
                 if (size > max) throw tooLarge.apply(max);
                 event = event == null ? new StringBuilder(d) : event.append('\n').append(d);
             } else if (l.startsWith(":")) comment.accept(l.substring(1).strip());
