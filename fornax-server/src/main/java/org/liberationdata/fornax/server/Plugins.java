@@ -552,7 +552,10 @@ final class Plugins implements AutoCloseable {
         return late;
     }
 
-    /** Closes the class loaders, deletes the jars' copies and lets the given instances go. Stop the plugins first. */
+    /**
+     * Closes the class loaders, deletes the jars' copies and lets the given instances go, but those LATE. Stop the
+     * plugins first.
+     */
     @Override public void close() {
         boolean first;
         synchronized (lock) {
@@ -560,8 +563,9 @@ final class Plugins implements AutoCloseable {
             state = State.CLOSED;
         }
         for (Loaded l : loaded) {
-            // once: a second close mustn't let go of an instance another server has taken since
-            if (first && l.spec.source() instanceof Source.Given)
+            // once: a second close mustn't let go of an instance another server has taken since; nor of one LATE, its
+            // start or stop still running on a thread of this server's, so held for good
+            if (first && l.spec.source() instanceof Source.Given && l.phase != Phase.LATE)
                 synchronized (GIVEN_IN_USE) { GIVEN_IN_USE.remove(l.plugin); }
             if (l.owned == null) continue;
             try { l.owned.close(); } catch (IOException ignored) { }

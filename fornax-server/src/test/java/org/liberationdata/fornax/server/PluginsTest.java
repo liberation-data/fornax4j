@@ -566,7 +566,7 @@ class PluginsTest {
     // ---- plugins given to the builder ----
 
     /** A plugin of the test's own code, given to the builder: it tells what happens in {@link #events}, as a jar does. */
-    final class Own implements ServerPlugin {
+    class Own implements ServerPlugin {
         final String name;
         final boolean fail;
         volatile PluginContext ctx;
@@ -704,6 +704,41 @@ class PluginsTest {
         assertThrows(IllegalArgumentException.class, () -> builder(null).plugin(own, null, Map.of()).build());
         server.close();
         assertEquals(List.of("start own", "stop own"), events.stream().filter(x -> x.endsWith(" own")).toList());
+    }
+
+    @Test void aGivenInstanceWhoseStopRunsPastItsDeadlineStaysHeld() throws Exception {
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var slow = new Own("slow") {
+            @Override public void stop() {
+                super.stop();
+                boolean done = false;
+                while (!done) {   // its stop still runs past the deadline's interrupt
+                    try { done = release.await(10, java.util.concurrent.TimeUnit.SECONDS); }
+                    catch (InterruptedException ignored) { }
+                }
+            }
+        };
+        try {
+            var first = builder(null).plugin(slow, null, Map.of()).pluginStopTimeout(Duration.ofMillis(200)).build().start();
+            first.close();
+            assertTrue(logged.contains("plugin slow didn't stop within 200 ms: going on without it"), logged.toString());
+            // still in its stop on the first server's thread: no second server may start it
+            assertThrows(IllegalArgumentException.class, () -> builder(null).plugin(slow, null, Map.of()).build());
+        } finally {
+            release.countDown();
+        }
+    }
+
+    @Test void aGivenInstanceIsLetGoWhenALaterPluginFailsToLoad() throws Exception {
+        var own = new Own("a-own");
+        Path jar = PluginJars.jar(dir, "b-jar");
+        var lines = new ArrayList<>(PluginJars.entry("b-jar", jar, key));
+        lines.set(1, "plugin.b-jar.sha256 = " + "0".repeat(64));
+        var file = PluginJars.file(dir, lines);
+        var e = assertThrows(IllegalArgumentException.class, () -> builder(file).plugin(own, null, Map.of()).build());
+        assertTrue(e.getMessage().contains("not the one pinned"), e.getMessage());
+        server = builder(null).plugin(own, null, Map.of()).build();   // free again
+        server.close();
     }
 
     @Test void theBuilderRefusesAPluginItCantRun() {
