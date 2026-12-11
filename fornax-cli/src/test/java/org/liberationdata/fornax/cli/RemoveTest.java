@@ -156,6 +156,33 @@ class RemoveTest {
     }
 
     @Test
+    void aReferenceAtACommitRemovesThatSnapshotsFile() throws Exception {
+        pulled("Thing-Q4_K_M.gguf");
+        Path repoDir = root.resolve("hub/models--someone--Thing-GGUF"), commit = repoDir.resolve("snapshots/" + "c".repeat(40));
+        java.nio.file.Files.move(repoDir.resolve("snapshots/abc"), commit);
+        assertEquals(0, rm("", false, REPO + "@" + "c".repeat(40) + ":Q4_K_M"));
+        assertFalse(java.nio.file.Files.exists(repoDir), "its only file gone, the repo's folder goes too");
+    }
+
+    @Test
+    void aSplitGgufsPartsGoTogether() throws Exception {
+        pulled("Thing-Q6_K-00001-of-00002.gguf", "Thing-Q6_K-00002-of-00002.gguf", "Thing-Q8_0.gguf");
+        assertEquals(0, rm("", false, REPO + ":Q6_K"));
+        assertFalse(java.nio.file.Files.exists(snapshot("Thing-Q6_K-00001-of-00002.gguf"), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        assertFalse(java.nio.file.Files.exists(snapshot("Thing-Q6_K-00002-of-00002.gguf"), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        assertTrue(java.nio.file.Files.isRegularFile(snapshot("Thing-Q8_0.gguf")));
+    }
+
+    @Test
+    void aTagMatchingSeveralModelsInTheCacheNamesThemAndRemovesNothing() throws Exception {
+        pulled("Thing-Q4_K_M.gguf", "Thing-UD-Q4_K_M.gguf");
+        var e = assertThrows(Main.Failure.class, () -> rm("", false, REPO + ":Q4_K_M"));
+        assertTrue(e.getMessage().contains(REPO + ":Thing-Q4_K_M.gguf") && e.getMessage().contains(REPO + ":Thing-UD-Q4_K_M.gguf"),
+                e.getMessage());
+        assertTrue(java.nio.file.Files.isRegularFile(snapshot("Thing-Q4_K_M.gguf")));
+    }
+
+    @Test
     void aReferenceToACatalogueModelsFileKeepsItWhileThatModelIsDownloaded() throws Exception {
         String vae = ModelCatalog.require("ace-step").parts().stream().filter(p -> p.role().equals("vae")).findFirst()
                 .orElseThrow().primary().file();
@@ -173,6 +200,8 @@ class RemoveTest {
         assertTrue(noQuant.getMessage().contains("isn't in the Hugging Face cache"), noQuant.getMessage());
         var branch = assertThrows(Main.Failure.class, () -> rm("", false, REPO + "@dev:Q4_K_M"));
         assertTrue(branch.getMessage().contains("without the revision, or at a commit"), branch.getMessage());
+        var commit = assertThrows(Main.Failure.class, () -> rm("", false, REPO + "@" + "c".repeat(40) + ":Q4_K_M"));
+        assertTrue(commit.getMessage().contains("isn't in the Hugging Face cache"), commit.getMessage());
         var alias = assertThrows(Main.Failure.class, () -> rm("", false, "no-such-alias"));
         assertTrue(alias.getMessage().contains("org/name[:file]"), alias.getMessage());
         assertTrue(java.nio.file.Files.isRegularFile(snapshot("Thing-Q4_K_M.gguf")));

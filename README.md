@@ -422,6 +422,7 @@ fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF   # lists the repo's GGUF models
 fornax pull bartowski/google_gemma-3-4b-it-GGUF:Q4_K_M
 fornax list                                       # the catalogue, what is downloaded, sizes
 fornax rm flux2-klein                             # delete a model's files from the cache; --dry-run lists them
+fornax rm bartowski/google_gemma-3-4b-it-GGUF:Q4_K_M   # or one pulled by reference
 fornax chat qwen3-4b "Write a haiku about a fornax"
 fornax chat qwen3-4b                              # interactive; /reset, /exit
 fornax image flux2-klein "a brick kiln at dusk"   # -> image.png; --width --height --steps --cfg --seed --out

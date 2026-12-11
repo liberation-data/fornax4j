@@ -235,7 +235,8 @@ public final class FornaxHub {
      * A model pulled by reference as the cache has it, for {@link #planEviction} and {@link #evict}, which remove a
      * reference's files as they do a catalogue set's: with a tag, the files {@link ModelRef#pick} takes (a file by its
      * path or name, a split GGUF's parts together); with none, every file of the repo in the cache, from any snapshot.
-     * From the disk alone, never the Hub. Empty when the cache has none of it.
+     * From the disk alone, never the Hub. Empty when the cache has none of it. At a commit, the files are that snapshot's,
+     * but evict takes a path from every snapshot of the repo, so another commit's version of the same file goes too.
      *
      * @throws IllegalArgumentException for a reference on a branch or tag ({@code @dev}), whose files only the Hub can
      *                                  name, or a tag that matches several models in the cache, naming them

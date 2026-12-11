@@ -62,10 +62,12 @@ class MainTest {
     }
 
     @Test
-    void rmTakesOnlyAnAlias() {
-        assertEquals(1, run("rm", "Qwen/Qwen3-0.6B-GGUF"));   // a repo is left to `hf cache rm`, never deleted here
-        assertTrue(err.toString().contains("hf cache rm"), err.toString());
-        assertEquals(1, run("rm", "--dry-run", "Qwen/Qwen3-0.6B-GGUF", "--yes"));   // its flags, anywhere: not a usage mistake
+    void rmOfAReferenceNotInTheCacheFails() {
+        // a repo no cache has: this runs against the real cache, so never name one that could be there (RemoveTest removes)
+        String none = "fornax4j-test/No-Such-Repo-" + java.util.UUID.randomUUID();
+        assertEquals(1, run("rm", none));
+        assertTrue(err.toString().contains("isn't in the Hugging Face cache"), err.toString());
+        assertEquals(1, run("rm", "--dry-run", none, "--yes"));   // its flags, anywhere: not a usage mistake
     }
 
     @Test
