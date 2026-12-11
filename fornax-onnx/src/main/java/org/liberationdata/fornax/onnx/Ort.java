@@ -81,6 +81,27 @@ final class Ort {
         return shared;
     }
 
+    /** What {@link #unavailable} found: null until it is asked, then the empty string for a library that loaded. */
+    private static String why;
+
+    /**
+     * Why the library can't run here, or null where it loads ({@link #shared}): not found, or found but refused (older
+     * than the binding's API, or not a library this platform opens). Asked once for the process, as a server asks at
+     * each request for it and a library found later would need the process started again anyway: the library a process
+     * loads is the one it keeps.
+     */
+    static synchronized String unavailable() {
+        if (why == null) {
+            try {
+                shared();
+                why = "";
+            } catch (UnsatisfiedLinkError | RuntimeException e) {   // not found; or refused, or lacking OrtGetApiBase
+                why = String.valueOf(e.getMessage());
+            }
+        }
+        return why.isEmpty() ? null : why;
+    }
+
     /** Loads the library at {@code library}, which stays loaded for the life of the process. */
     static Ort load(Path library) {
         NativeLibrary.applyTunables();   // ORT_DISABLE_TELEMETRY must be set before the library initialises

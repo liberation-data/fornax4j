@@ -13,6 +13,8 @@ import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.spi.LocalProvider;
+import org.liberationdata.fornax.internal.LoadListener;
+import org.liberationdata.fornax.onnx.internal.ObjectDetections;
 import org.liberationdata.fornax.onnx.vision.Detection;
 import org.liberationdata.fornax.onnx.vision.GroundingDino;
 import org.liberationdata.fornax.onnx.vision.Rgb;
@@ -22,11 +24,12 @@ import org.liberationdata.fornax.onnx.vision.Rgb;
  * the catalogue's detection sets ({@code grounding-dino-tiny}) in the one pool its other engines share, and runs them as
  * fornax-api's {@link Detector}, so a detector is found, admitted, loaded, pinned and unloaded as every engine's model
  * is. {@link InProcessProvider} has the rest: names, downloads, the pool, closing. Catalogue sets only: an ONNX file
- * named by reference or path is no detector it can tell how to prompt.
+ * named by reference or path is no detector it can tell how to prompt. Fornax4j Server runs it too, through
+ * {@link ObjectDetections}, for {@code /v1/detections}.
  *
  * <p>Public only for {@link java.util.ServiceLoader}, which finds its {@link Factory}.
  */
-public final class OnnxProvider extends InProcessProvider {
+public final class OnnxProvider extends InProcessProvider implements ObjectDetections {
 
     /** Makes the provider for a {@code Fornax}: registered in {@code META-INF/services}. */
     public static final class Factory implements LocalProvider.Factory {
@@ -70,15 +73,22 @@ public final class OnnxProvider extends InProcessProvider {
     @Override
     protected void stop(AutoCloseable model) {}
 
+    /** ONNX Runtime's library, found and loaded once for the process ({@link Ort#unavailable}). */
+    @Override
+    public String unavailable() {
+        return Ort.unavailable();
+    }
+
     /**
      * The request checked as a server checks it ({@link Requests#detect}), its image decoded upright within the same
      * limits, then the model's run on it.
      */
-    Detections detect(String model, DetectRequest request) {
+    @Override
+    public Detections detect(String model, DetectRequest request, LoadListener loads) {
         Requests.detect(request);
         Rgb image = Rgb.decodeUpright(request.image(), LIMITS);
         GroundingDino.Options options = options(request);
-        return call(model, Capability.DETECTION,
+        return call(model, Capability.DETECTION, loads,
                 (GroundingDino d) -> detections(image, d.detect(image, request.labels(), options)));
     }
 

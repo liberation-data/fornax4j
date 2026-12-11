@@ -289,9 +289,11 @@ class CommandsTest {
         assertEquals("Try it: fornax song yue2 \"acoustic folk, warm male vocal\"", Pull.tryIt(ModelCatalog.require("yue2")));
         assertTrue(Pull.tryIt(ModelCatalog.require("ltx-2.5-distilled"))
                 .startsWith("Try it: fornax server -m ltx-2.5-distilled --budget-gb 64, then POST /v1/videos"));   // #554
-        assertEquals("Load it from Java with fornax-onnx (VisionWeights); the fornax command doesn't run it yet.",
+        // the server detects (#751); segmentation still runs from Java alone
+        assertEquals("Try it: fornax server -m grounding-dino-tiny, then POST /v1/detections",
                 Pull.tryIt(ModelCatalog.require("grounding-dino-tiny")));
-        assertTrue(Pull.tryIt(ModelCatalog.require("sam2.1-tiny")).contains("fornax-onnx"));
+        assertEquals("Load it from Java with fornax-onnx (VisionWeights); the fornax command doesn't run it yet.",
+                Pull.tryIt(ModelCatalog.require("sam2.1-tiny")));
         assertEquals("Try it: fornax transcribe --vad speech.wav", Pull.tryIt(ModelCatalog.require("silero-vad")));
         // no fornax command embeds: the server does (#671)
         assertEquals("Try it: fornax server -m bge-m3, then POST /v1/embeddings", Pull.tryIt(ModelCatalog.require("bge-m3")));
@@ -315,15 +317,16 @@ class CommandsTest {
         Audio.ofMono(new float[32000], 16000).writeWav(files.get("speech.wav").toFile());   // long enough to be heard
         var hub = FornaxHub.builder().cacheRoot(tmp.resolve("hub")).modelFolders(ModelFolders.none()).offline(true)
                 .token(null).build();
-        Map<Kind, String> runs = Map.of(Kind.CHAT, "chat", Kind.VISION, "see", Kind.EMBEDDING, "server", Kind.RERANK, "server",
-                Kind.SPEECH, "speak", Kind.TRANSCRIPTION, "transcribe", Kind.IMAGE, "image", Kind.SONG, "song",
-                Kind.VIDEO, "server", Kind.VAD, "transcribe");
+        Map<Kind, String> runs = Map.ofEntries(Map.entry(Kind.CHAT, "chat"), Map.entry(Kind.VISION, "see"),
+                Map.entry(Kind.EMBEDDING, "server"), Map.entry(Kind.RERANK, "server"), Map.entry(Kind.SPEECH, "speak"),
+                Map.entry(Kind.TRANSCRIPTION, "transcribe"), Map.entry(Kind.IMAGE, "image"), Map.entry(Kind.SONG, "song"),
+                Map.entry(Kind.VIDEO, "server"), Map.entry(Kind.VAD, "transcribe"), Map.entry(Kind.DETECTION, "server"));
         var kinds = java.util.EnumSet.noneOf(Kind.class);
         int asked = 0, ran = 0;   // the supplied hub is the one each command is run with
         for (ModelSet m : ModelCatalog.all()) {
             kinds.add(m.kind());
             var hint = Pull.command(m);
-            if (m.kind() == Kind.DETECTION || m.kind() == Kind.SEGMENTATION) {
+            if (m.kind() == Kind.SEGMENTATION) {
                 assertTrue(hint.isEmpty(), m.id());
                 continue;
             }
@@ -343,6 +346,10 @@ class CommandsTest {
             String said = err.toString(StandardCharsets.UTF_8);
             assertEquals(1, code, m.id() + ": " + said);
             asked += count[0];
+            // a detector, where ONNX Runtime's library isn't here (no natives jar in this build), is refused before
+            // it is downloaded, saying why, as the server's route refuses a detection
+            if (m.kind() == Kind.DETECTION && said.contains("this server can't detect objects: detection runs on ONNX Runtime"))
+                continue;
             // --vad fetches the Whisper model it runs with first
             String fetched = m.kind() == Kind.VAD ? Transcribe.MODEL : m.id();
             assertTrue(said.contains("[fornax] downloading " + fetched + ": "), m.id() + ": " + said);
@@ -538,8 +545,7 @@ class CommandsTest {
         assertEquals(1, run("server", "-m", "sam2.1-tiny", "--port", "0"));   // refused before anything is downloaded
         assertTrue(err.toString().contains("sam2.1-tiny is a segmentation model; fornax server serves"), err.toString());
         assertTrue(err.toString().contains("stem-separation, song and video models"), err.toString());
-        assertEquals(1, run("server", "-m", "grounding-dino-tiny", "--port", "0"));
-        assertTrue(err.toString().contains("grounding-dino-tiny is an object detector; fornax server serves"), err.toString());
+        assertTrue(err.toString().contains("stem-separation, song and video models, and object detectors"), err.toString());
         assertEquals(1, run("server", "--host", "no-such-host.invalid", "--port", "0"));
         assertTrue(err.toString().contains("no such address"), err.toString());
     }

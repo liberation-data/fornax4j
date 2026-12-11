@@ -78,11 +78,12 @@ class RemoteModelsTest extends ModelsContract {
      * On a server that loads models only when told to ({@code --load explicit}), a call of each kind on a model not
      * loaded is its 409 {@code model_not_loaded}: {@link NotLoadedException}, naming the model and what loading it takes
      * as the listing says it, and nothing is loaded for it. Chat, embeddings, transcription, images (drawn and awaited
-     * alike), speech, and the kinds the server's own routes run: reranking, image edits, songs, stems and video, a
-     * video's before its job is queued. (In-process, fornax-api loads a model on its first call.)
+     * alike), speech, and the kinds the server's own routes run: reranking, image edits, songs, stems, video (a video's
+     * before its job is queued) and detection. (In-process, fornax-api loads a model on its first call.)
      */
     @Test void eachKindIsRefusedForAModelNotLoadedWhereModelsLoadOnlyWhenTold() throws Exception {
         onDisk(VIDEO);
+        onDisk(DETECTION);
         reopen(LocalRuntime.Loading.EXPLICIT);
         String reranker = reranker().toString(), separator = separator().toString(), embedder = embedder().toString();
         Image picture = Image.of(FornaxServerTest.picture("png", 64, 48));
@@ -102,7 +103,8 @@ class RemoteModelsTest extends ModelsContract {
                 new Call(SONG, () -> fornax.songMaker(SONG).song(SongRequest.of("lo-fi").withSeconds(1))),
                 new Call(separator, () -> fornax.stemSeparator(separator).separate(new Track(new float[1], new float[1], 44100))),
                 new Call(ASR, () -> fornax.transcriber(ASR).transcribe(new float[16000], 16000)),
-                new Call(VIDEO, () -> fornax.videoMaker(VIDEO).video(VideoRequest.of("a kiln"))));
+                new Call(VIDEO, () -> fornax.videoMaker(VIDEO).video(VideoRequest.of("a kiln"))),
+                new Call(DETECTION, () -> fornax.detector(DETECTION).detect(picture.png(), List.of("kiln"))));
         var listed = listed();
         for (Call c : calls) {
             var e = assertThrows(NotLoadedException.class, c.call(), c.model());
@@ -134,6 +136,79 @@ class RemoteModelsTest extends ModelsContract {
                 () -> fornax.transcriber("lfm3-audio-asr").transcribe(new float[16000], 16000, "xx"));
         assertTrue(e.getMessage().contains("lfm3-audio-asr doesn't know the language xx: it knows "), e.getMessage());
         assertEquals(List.of(), fake.heard);
+    }
+
+    /**
+     * The server's own reply to a detection: what fornax-api's client reads ({@code model}, {@code width},
+     * {@code height}, {@code detections} of {@code label}, {@code score} and {@code box}), and {@code timings}, where the
+     * call's time went as the pool measured it, in milliseconds: a first call loads the model, a second doesn't. An
+     * image as a {@code data:} URL is taken as its base64 is, and a field of the wrong type is a 400 on that field.
+     */
+    @Test void aDetectionsReplySaysWhereItsTimeWent() throws Exception {
+        onDisk(DETECTION);
+        String png = java.util.Base64.getEncoder().encodeToString(FornaxServerTest.picture("png", 64, 48));
+        var first = post("/v1/detections", Json.write(Json.obj("model", DETECTION, "image", png, "labels", List.of("cup"))));
+        assertEquals(200, first.statusCode(), first.body());
+        var reply = Json.object(first.body());
+        assertEquals(DETECTION, reply.get("model"));
+        assertEquals(64L, reply.get("width"));
+        assertEquals(48L, reply.get("height"));
+        assertEquals(List.of(java.util.Map.of("label", "cup", "score", (double) 0.9f, "box", List.of(0.0, 0.0, 64.0, 48.0))),
+                reply.get("detections"));
+        var loaded = Json.map(reply.get("timings"));
+        assertEquals(java.util.Set.of("waited_ms", "loaded_ms", "elapsed_ms"), loaded.keySet());
+        assertTrue(((Number) loaded.get("elapsed_ms")).doubleValue() >= ((Number) loaded.get("loaded_ms")).doubleValue(), loaded.toString());
+        var again = Json.object(post("/v1/detections", Json.write(Json.obj("model", DETECTION,
+                "image", "data:image/png;base64," + png, "labels", List.of("cup")))).body());
+        assertEquals(0.0, ((Number) Json.map(again.get("timings")).get("loaded_ms")).doubleValue(), "loaded already");
+        for (var bad : List.of(java.util.Map.of("labels", "cup", "param", "labels"),
+                java.util.Map.of("labels", List.of("cup"), "threshold", "high", "param", "threshold"),
+                java.util.Map.of("labels", List.of("cup"), "max_detections", 2.5, "param", "max_detections"))) {
+            var body = new java.util.LinkedHashMap<String, Object>(bad);
+            Object param = body.remove("param");
+            body.put("model", DETECTION);
+            body.put("image", png);
+            var refused = post("/v1/detections", Json.write(body));
+            assertEquals(400, refused.statusCode(), refused.body());
+            assertEquals(param, Json.map(Json.object(refused.body()).get("error")).get("param"), refused.body());
+        }
+        assertEquals(2, fake.looked.size(), "nothing refused was looked at");
+    }
+
+    /**
+     * Where ONNX Runtime's library isn't here, the server runs on: {@code /health}'s {@code detection} says false, the
+     * detection set is listed with no capabilities, so fornax-api's client opens no detector of it, and a detection or a
+     * load of it is the 400 {@code onnxruntime_unavailable} that says what to do. Nothing is loaded for it.
+     */
+    @Test void withoutOnnxRuntimeADetectionIsRefusedAndHealthSaysSo() throws Exception {
+        onDisk(DETECTION);
+        assertEquals(true, Json.object(get("/health").body()).get("detection"));
+        fake.unavailable = "no libonnxruntime.so here";
+        assertEquals(false, Json.object(get("/health").body()).get("detection"));
+        assertEquals(java.util.Set.of(), listed().get(DETECTION).capabilities());
+        String png = java.util.Base64.getEncoder().encodeToString(FornaxServerTest.picture("png", 64, 48));
+        var refused = post("/v1/detections", Json.write(Json.obj("model", DETECTION, "image", png, "labels", List.of("cup"))));
+        assertEquals(400, refused.statusCode(), refused.body());
+        var error = Json.map(Json.object(refused.body()).get("error"));
+        assertEquals("onnxruntime_unavailable", error.get("code"));
+        assertEquals(ProviderEngines.UNAVAILABLE, error.get("message"));
+        assertThrows(org.liberationdata.fornax.api.UnsupportedCapabilityException.class, () -> fornax.detector(DETECTION),
+                "listed with no capabilities, as a reranker where nothing reranks is");
+        assertThrows(IllegalArgumentException.class, () -> fornax.load(DETECTION));
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    private java.net.http.HttpResponse<String> get(String path) throws Exception {
+        return java.net.http.HttpClient.newHttpClient().send(java.net.http.HttpRequest.newBuilder(
+                URI.create("http://127.0.0.1:" + server.port() + path)).header("Authorization", "Bearer " + KEY).build(),
+                java.net.http.HttpResponse.BodyHandlers.ofString());
+    }
+
+    private java.net.http.HttpResponse<String> post(String path, String json) throws Exception {
+        return java.net.http.HttpClient.newHttpClient().send(java.net.http.HttpRequest.newBuilder(
+                URI.create("http://127.0.0.1:" + server.port() + path)).header("Authorization", "Bearer " + KEY)
+                .header("Content-Type", "application/json").POST(java.net.http.HttpRequest.BodyPublishers.ofString(json)).build(),
+                java.net.http.HttpResponse.BodyHandlers.ofString());
     }
 
     @Override void closeSide() { if (server != null) server.close(); }

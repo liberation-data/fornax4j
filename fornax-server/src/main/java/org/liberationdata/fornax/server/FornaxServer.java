@@ -7,7 +7,9 @@ import org.liberationdata.fornax.Budget;
 import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.ModelPool;
+import org.liberationdata.fornax.api.CallTiming;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.DetectRequest;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Model;
@@ -116,6 +118,9 @@ import java.util.function.Consumer;
  *   <li>{@code POST /v1/videos}, {@code GET /v1/videos}, {@code GET} and {@code DELETE /v1/videos/{id}}, and
  *       {@code GET /v1/videos/{id}/content}: a clip with sound by a catalogue video set (LTX-2.5), made as a job that
  *       is polled, then fetched as an mp4, as OpenAI's videos API has it ({@link #createVideo}, {@link VideoJobs})</li>
+ *   <li>{@code POST /v1/detections}: what labels name found in a PNG or JPEG (base64, or a data: URL) by a catalogue
+ *       detection set (Grounding DINO), each a label, a score and a box in the image's pixels, best first
+ *       ({@link #detections})</li>
  * </ul>
  *
  * A request may name the models given to {@link Builder#model}, which are downloaded and loaded at {@link #start}
@@ -218,6 +223,8 @@ public final class FornaxServer implements AutoCloseable {
     private final java.util.concurrent.Semaphore editing = new java.util.concurrent.Semaphore(1);
     /** Held while a song is made and sent: one at a time (see {@link #songs}). */
     private final java.util.concurrent.Semaphore singing = new java.util.concurrent.Semaphore(1);
+    /** Held while an image is decoded and looked through: one at a time (see {@link #detections}). */
+    private final java.util.concurrent.Semaphore detecting = new java.util.concurrent.Semaphore(1);
     /** The video jobs, made one at a time in the order asked, their clips kept for an hour ({@link #createVideo}). */
     private final VideoJobs videos;
     /** The chat generations running, which {@link #close} stops. */
@@ -489,12 +496,14 @@ public final class FornaxServer implements AutoCloseable {
         // idle_minutes: how long a model stays loaded unused, null for never (fornax-api's idleTimeout)
         // devices: what models run on (deviceList)
         // video: whether a clip can be made here, which takes ffmpeg as well as the route (POST /v1/videos)
+        // detection: whether a detection can run here, which takes ONNX Runtime's library (POST /v1/detections)
         // budget: the model pool's, and where it came from (set, worked out from the machine, or the default)
         // plugins: each one's name, version and the URL of its own listener (null for none)
         if (path.equals("/health"))
             return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading),
                     "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout),
-                    "devices", deviceList(engines), "video", engines.makesVideo(), "budget", budget.json(),
+                    "devices", deviceList(engines), "video", engines.makesVideo(), "detection", engines.detects(),
+                    "budget", budget.json(),
                     "plugins", plugins.list())) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
         if (path.startsWith("/v1/models/")) {
@@ -532,6 +541,7 @@ public final class FornaxServer implements AutoCloseable {
             case "/v1/audio/transcriptions" -> post ? this::transcriptions : null;
             case "/v1/audio/stems" -> post ? this::stems : null;
             case "/v1/audio/songs" -> post ? this::songs : null;
+            case "/v1/detections" -> post ? this::detections : null;
             default -> throw new ApiError(404, "invalid_request_error", "no such endpoint: " + method + " " + path, null, "not_found");
         };
     }
@@ -1098,6 +1108,94 @@ public final class FornaxServer implements AutoCloseable {
         if (document instanceof String s) return s;
         return Json.map(document) instanceof Map<String, Object> m && m.get("text") instanceof String s ? s : null;
     }
+
+    // ---- /v1/detections ----
+
+    /**
+     * Finds what the labels name in an image, in the shape fornax-api's client sends and reads: {@code model} (no
+     * default but the first detection set the server was started with), {@code image}, a PNG or JPEG as base64 or a
+     * {@code data:} URL, {@code labels}, what to look for, and the optional {@code threshold}, {@code max_detections} and
+     * {@code nms_iou}, each checked as fornax-api's clients and in-process detectors check them ({@link #detectRequest}),
+     * before any model is looked up. The reply is {@code model}, the image's {@code width} and {@code height} (upright,
+     * as its EXIF orientation turns it), {@code detections}, each its {@code label}, {@code score} and {@code box}
+     * ({@code [x0, y0, x1, y1]} in the image's pixels), best first, and {@code timings}, where the call's time went
+     * ({@link #timings}). One image at a time is decoded and looked through; others wait with their bytes.
+     */
+    private void detections(HttpExchange ex) throws IOException {
+        Map<String, Object> body = Json.object(body(ex));
+        String model = ChatRequest.model(body, engines.defaultModel(Capability.DETECTION));
+        DetectRequest request = detectRequest(body);
+        body = null;   // its base64 isn't held while the image is decoded, only the image's bytes
+        Engines.Detected found;
+        enter(detecting);
+        try { found = engines.detect(model, request); }
+        finally { detecting.release(); }
+        List<Object> detections = found.detections().detections().stream().map(d -> (Object) Json.obj("label", d.label(),
+                "score", (double) d.score(), "box", List.of((double) d.x0(), (double) d.y0(), (double) d.x1(), (double) d.y1())))
+                .toList();
+        json(ex, 200, Json.obj("model", model, "width", found.detections().width(), "height", found.detections().height(),
+                "detections", detections, "timings", timings(found.timing())));
+    }
+
+    /**
+     * A detection's request, checked as fornax-api checks it ({@link Requests#detect}), each refusal a 400 on its field:
+     * the labels first, an array of strings, as they cost nothing to check; then the image, decoded from its base64 and
+     * checked by its type, bytes and the size its header gives; then the rest. A value of the wrong JSON type is refused
+     * in the same words as one out of range.
+     */
+    static DetectRequest detectRequest(Map<String, Object> body) {
+        Object l = body.get("labels");
+        List<Object> items = l == null ? List.of() : Json.list(l);
+        if (items == null || items.stream().anyMatch(i -> !(i instanceof String)))
+            throw ApiError.badRequest("labels must be an array of strings", "labels");
+        List<String> labels = ProviderEngines.checkedField("labels",
+                () -> Requests.detectLabels(items.stream().map(String.class::cast).toList()));
+        byte[] image = detectImage(body.get("image"));
+        ProviderEngines.checkField("image", () -> Requests.detectImage(image));
+        Object max = body.get("max_detections");
+        var r = new DetectRequest(image, labels, share(body.get("threshold")),
+                max == null ? null : (int) Math.min(ChatRequest.whole(max, "max_detections", 1), Integer.MAX_VALUE),
+                share(body.get("nms_iou")));
+        try { return Requests.detect(r); }
+        catch (IllegalArgumentException e) {   // threshold or nms_iou: each of Requests' words starts with its field's name
+            String m = e.getMessage();
+            throw ApiError.badRequest(m, m.substring(0, m.indexOf(' ')));
+        }
+    }
+
+    /** A share's value: null for none, NaN for one that isn't a number, which {@link Requests#detect} refuses. */
+    private static Float share(Object v) {
+        if (v == null) return null;
+        return v instanceof Number n ? n.floatValue() : Float.NaN;
+    }
+
+    /**
+     * The image's bytes, from base64 (standard or URL-safe, whitespace ignored) or a {@code data:} URL's, as a chat's
+     * {@code image_url} carries one; the type is the bytes' to say, not the URL's.
+     */
+    private static byte[] detectImage(Object v) {
+        if (!(v instanceof String s) || s.isBlank())
+            throw ApiError.badRequest("image is required: a PNG or JPEG file, as base64 or a data: URL", "image");
+        if (s.startsWith("data:")) {
+            int at = s.indexOf(";base64,");
+            if (at < 0) throw ApiError.badRequest("image must be a base64 data: URL (data:image/png;base64,...)", "image");
+            s = s.substring(at + ";base64,".length());
+        }
+        try { return Base64.getDecoder().decode(s.replaceAll("\\s", "").replace('-', '+').replace('_', '/')); }
+        catch (IllegalArgumentException e) { throw ApiError.badRequest("image isn't valid base64", "image"); }
+    }
+
+    /**
+     * Where a call's time went, as fornax-api's {@code CallTiming} has it, in milliseconds: {@code waited_ms} for the
+     * model (its slots in use, or another call loading it), {@code loaded_ms} loading it for this call, and
+     * {@code elapsed_ms} the whole call; null where the engine measured none.
+     */
+    static Map<String, Object> timings(CallTiming t) {
+        if (t == null) return null;
+        return Json.obj("waited_ms", millis(t.waited()), "loaded_ms", millis(t.loaded()), "elapsed_ms", millis(t.elapsed()));
+    }
+
+    private static double millis(Duration d) { return d.toNanos() / 1e6; }
 
     // ---- /v1/images/generations ----
 

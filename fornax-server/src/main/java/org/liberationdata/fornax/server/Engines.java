@@ -3,7 +3,10 @@ package org.liberationdata.fornax.server;
 import org.liberationdata.fornax.hub.ModelFacts;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.ModelPool;
+import org.liberationdata.fornax.api.CallTiming;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.DetectRequest;
+import org.liberationdata.fornax.api.Detections;
 import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.Speech;
@@ -222,6 +225,26 @@ interface Engines extends AutoCloseable {
 
     /** Whether a clip can be made here: a provider that makes them, and an ffmpeg to write their mp4. */
     default boolean makesVideo() { return false; }
+
+    /**
+     * What a detection found, by the model's id as listed, and where the call's time went, as the model pool measured
+     * it (null where the engine measured none).
+     */
+    record Detected(String model, Detections detections, CallTiming timing) {}
+
+    /**
+     * What the model finds in the request's image, the request checked by the route first ({@code Requests.detect}). A
+     * name that names nothing here is a 404; a model that isn't a detector, or a detection where none can run (ONNX
+     * Runtime's library not here, {@code onnxruntime_unavailable}), a 400 on {@code model}, before anything is
+     * downloaded or loaded; an image whose header reads but which doesn't decode, a 400 on {@code image}. None but
+     * {@link ProviderEngines} detects.
+     */
+    default Detected detect(String model, DetectRequest request) {
+        throw ApiError.badRequest("this server detects no objects", "model");
+    }
+
+    /** Whether a detection can run here: a provider that detects, and ONNX Runtime's library loaded for it. */
+    default boolean detects() { return false; }
 
     /**
      * The clip of a job {@link #checkVideo} gave, on the calling thread, {@code progress} told how far it has got.

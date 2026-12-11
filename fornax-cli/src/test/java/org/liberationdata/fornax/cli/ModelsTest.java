@@ -323,16 +323,19 @@ class ModelsTest {
         assertFalse(s.contains("\u001b"), s);
     }
 
-    /** A detection or segmentation model has no command to run it: listed under its kind, as one run from Java. */
+    /**
+     * A detection model is listed under the server's route, which runs it (#751); a segmentation model has no command to
+     * run it: listed under its kind, as one run from Java.
+     */
     @Test
-    void listShowsDetectionAndSegmentationModelsAsRunFromJava() throws Exception {
+    void listShowsDetectionUnderTheServerAndSegmentationAsRunFromJava() throws Exception {
         var hub = hub();
         put(hub.cacheRoot(), "onnx-community/grounding-dino-tiny-ONNX", "tokenizer.json");
         put(hub.cacheRoot(), "onnx-community/sam2.1-hiera-tiny-ONNX", "onnx/vision_encoder.onnx");
         var out = new ByteArrayOutputStream();
         assertEquals(0, Listing.run(hub, new PrintStream(out, true, StandardCharsets.UTF_8)));
         String s = out.toString(StandardCharsets.UTF_8);
-        assertTrue(s.contains("Detection (from Java):\n  grounding-dino-tiny"), s);
+        assertTrue(s.contains("Detection (fornax server -m <alias>, then POST /v1/detections):\n  grounding-dino-tiny"), s);
         assertTrue(s.contains("Segmentation (from Java):\n  sam2.1-tiny"), s);
     }
 

@@ -1133,9 +1133,9 @@ final class RemoteServer {
         }
 
         /**
-         * {@code POST /v1/detections}, the route #751 adds to a Fornax4j Server: the image as base64 in a JSON body, with
-         * the labels, and what the request leaves to the model left out for the server's model to choose, as
-         * in-process.
+         * {@code POST /v1/detections}: the image as base64 in a JSON body, with the labels, and what the request leaves to
+         * the model left out for the server's model to choose, as in-process. The reply's {@code timings} aren't read:
+         * {@link Detections} carries none.
          */
         @Override public Detections detect(DetectRequest request) {
             need(Capability.DETECTION);

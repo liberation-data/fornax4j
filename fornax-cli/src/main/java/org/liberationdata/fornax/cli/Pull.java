@@ -173,7 +173,8 @@ final class Pull {
             case SONG -> new Hint(List.of("song", id, "acoustic folk, warm male vocal"), "");
             case VIDEO -> new Hint(List.of("server", "-m", id, "--budget-gb", "64"), ", then POST /v1/videos (with "
                     + "ffmpeg installed); or from Java with fornax-sd (" + m.engine() + ").");
-            case DETECTION, SEGMENTATION -> null;
+            case DETECTION -> server(id, "/v1/detections");
+            case SEGMENTATION -> null;
             case VAD -> id.equals(Transcribe.VAD) ? new Hint(List.of("transcribe", "--vad", "speech.wav"), "") : null;
         });
     }
@@ -186,7 +187,7 @@ final class Pull {
     /** What to try once a catalogue set is pulled: {@link #command}'s line, or what does run it; null for nothing. */
     static String tryIt(ModelSet m) {
         return command(m).map(Hint::line).orElse(switch (m.kind()) {
-            case DETECTION, SEGMENTATION -> "Load it from Java with fornax-onnx (VisionWeights); the fornax command doesn't run it yet.";
+            case SEGMENTATION -> "Load it from Java with fornax-onnx (VisionWeights); the fornax command doesn't run it yet.";
             default -> null;
         });
     }

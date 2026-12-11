@@ -5,9 +5,9 @@ import java.util.List;
 /**
  * A model that finds the things a text names in an image ({@link Capability#DETECTION}): an open-vocabulary object
  * detector (Grounding DINO), given the labels to look for rather than a fixed list of classes it was trained on, which
- * answers with a box for each thing it finds, in the image's own pixels. Runs in-process through fornax-onnx; a
- * Fornax4j Server's route for it, {@code POST /v1/detections}, comes with #751. Thread-safe; one image at a time per
- * model, so calls wait their turn.
+ * answers with a box for each thing it finds, in the image's own pixels. Runs in-process through fornax-onnx, and on
+ * a Fornax4j Server at {@code POST /v1/detections}. Thread-safe; one image at a time per model, so calls wait their
+ * turn.
  */
 public interface Detector extends Model {
 

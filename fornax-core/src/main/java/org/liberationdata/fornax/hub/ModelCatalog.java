@@ -290,14 +290,14 @@ public final class ModelCatalog {
 
     /**
      * Whether fornax server's OpenAI-compatible API has an endpoint for this kind (chat, embeddings, reranking, images,
-     * speech, transcriptions, and Fornax4j's own songs and video jobs). Detection and segmentation have none, so the
-     * server neither lists nor loads them, and {@code fornax server} refuses one before downloading it; they run from
-     * Java. Nor has a voice activity detector, which a transcription uses rather than a request naming it.
+     * speech, transcriptions, and Fornax4j's own songs, video jobs and detections). Segmentation has none, so the server
+     * neither lists nor loads it, and {@code fornax server} refuses one before downloading it; it runs from Java. Nor has
+     * a voice activity detector, which a transcription uses rather than a request naming it.
      */
     public static boolean hasServerEndpoint(Kind kind) {
         return switch (kind) {
-            case CHAT, VISION, EMBEDDING, RERANK, SPEECH, TRANSCRIPTION, IMAGE, SONG, VIDEO -> true;
-            case DETECTION, SEGMENTATION, VAD -> false;
+            case CHAT, VISION, EMBEDDING, RERANK, SPEECH, TRANSCRIPTION, IMAGE, SONG, VIDEO, DETECTION -> true;
+            case SEGMENTATION, VAD -> false;
         };
     }
 

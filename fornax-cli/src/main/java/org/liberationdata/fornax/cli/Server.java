@@ -49,6 +49,8 @@ final class Server {
               POST /v1/videos              (a clip with sound by a catalogue video set, LTX-2.5, as a job: poll
                                            GET /v1/videos/ID, then GET /v1/videos/ID/content for its mp4; needs
                                            ffmpeg, and about 45 GB of --budget-gb)
+              POST /v1/detections          (boxes round what labels name in a PNG or JPEG, by a catalogue detection
+                                           set, Grounding DINO; needs ONNX Runtime's library: GET /health says)
 
             The -m models are downloaded if need be, and loaded, before it starts; the first chat one answers
             requests that name no model. A request may also name a catalogue model already downloaded, which is
@@ -227,7 +229,8 @@ final class Server {
             var set = ModelCatalog.byName(spec);
             if (set.isPresent() && !ModelCatalog.hasServerEndpoint(set.get().kind()))
                 throw new Main.Failure(set.get().id() + " is " + set.get().kind().aNoun() + "; fornax server serves chat, "
-                        + "vision-language, embedding, reranker, image, speech, speech-to-text, stem-separation, song and video models");
+                        + "vision-language, embedding, reranker, image, speech, speech-to-text, stem-separation, song and video models, "
+                        + "and object detectors");
             // else it would be downloaded first, and only then refused as the server warms it
             if (set.isPresent() && set.get().kind() == Kind.VISION && engine == FornaxServer.LanguageEngine.JITLLM)
                 throw new Main.Failure(set.get().id() + " is " + Kind.VISION.aNoun() + ", which --engine jitllm doesn't run; vision-language "

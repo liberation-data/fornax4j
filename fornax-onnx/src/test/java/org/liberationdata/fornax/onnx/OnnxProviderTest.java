@@ -159,6 +159,27 @@ class OnnxProviderTest {
     }
 
     /**
+     * Whether detection can run is whether ONNX Runtime's library loads: where it doesn't (the build's default, with no
+     * natives jar or library named), the provider says why, naming the library, rather than failing; and says the same
+     * when asked again.
+     */
+    @Test
+    void saysWhyDetectionCantRunOnlyWithoutTheLibrary() {
+        var p = provider();
+        boolean loads;
+        try {
+            Ort.shared();
+            loads = true;
+        } catch (UnsatisfiedLinkError | RuntimeException e) {
+            loads = false;
+        }
+        String why = p.unavailable();
+        assertEquals(loads, why == null, why);
+        if (!loads) assertTrue(why.contains("onnxruntime"), why);
+        assertEquals(why, p.unavailable());
+    }
+
+    /**
      * A JPEG a phone stored turned is looked at the way it is seen, so its boxes are in the pixels of the picture a
      * person sees: 40 by 30 stored, with EXIF orientation 6 (a quarter turn), is 30 by 40.
      */

@@ -13,6 +13,8 @@ import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.ModelRefusedException;
 import org.liberationdata.fornax.UnknownModelException;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.DetectRequest;
+import org.liberationdata.fornax.api.Detections;
 import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.ImageMaker;
@@ -41,6 +43,7 @@ import org.liberationdata.fornax.internal.Songs;
 import org.liberationdata.fornax.internal.Stopper;
 import org.liberationdata.fornax.jitllm.JitLlmProvider;
 import org.liberationdata.fornax.llama.LlamaProvider;
+import org.liberationdata.fornax.onnx.internal.ObjectDetections;
 import org.liberationdata.fornax.sd.VideoGeneration;
 import org.liberationdata.fornax.whisper.Transcript;
 import org.liberationdata.fornax.whisper.internal.Transcripts;
@@ -440,8 +443,13 @@ class ProviderEnginesTest {
         }
     }
 
-    /** Detection and segmentation models run from Java (fornax-onnx); downloaded, the server doesn't list them. */
-    @Test void aDownloadedDetectionOrSegmentationModelIsNotListed() throws Exception {
+    /**
+     * A downloaded detection set is listed, as kind {@code detection}, by fornax-onnx's provider; a segmentation set,
+     * which runs from Java alone, isn't. Where ONNX Runtime's library isn't here (the build's default, with no natives
+     * jar), the server still starts: the set is listed with no capabilities, and a detection or a load of it is a 400,
+     * {@code onnxruntime_unavailable}, that says what to do, before anything loads; the reason goes to the log, once.
+     */
+    @Test void aDownloadedDetectionSetIsListedAndSaysWhenItCantRun() throws Exception {
         for (String id : List.of("grounding-dino-tiny", "sam2.1-tiny")) {
             var set = ModelCatalog.require(id);
             for (var part : set.parts()) {
@@ -452,9 +460,27 @@ class ProviderEnginesTest {
             }
             assertTrue(hub().status(set).available(), id);
         }
-        try (var e = engines(false)) {
-            assertTrue(e.models().stream().noneMatch(m -> m.id().equals("grounding-dino-tiny") || m.id().startsWith("sam2")),
-                    e.models().toString());
+        List<String> log = new CopyOnWriteArrayList<>();
+        try (var e = engines(hub(), List.of(), 0, 1, PullListener.NONE, log::add, false)) {
+            var listed = e.models().stream().filter(m -> m.id().equals("grounding-dino-tiny")).findFirst().orElseThrow();
+            assertEquals("detection", listed.kind());
+            assertTrue(e.models().stream().noneMatch(m -> m.id().startsWith("sam2")), e.models().toString());
+            assertEquals(e.detects() ? List.of("detection") : List.of(), listed.capabilities());
+            org.junit.jupiter.api.Assumptions.assumeFalse(e.detects(), "ONNX Runtime's library is here");
+            byte[] png = FornaxServerTest.picture("png", 64, 48);
+            List<org.junit.jupiter.api.function.Executable> routes = List.of(
+                    () -> e.detect("grounding-dino-tiny", DetectRequest.of(png, List.of("cup"))),
+                    () -> e.manage("grounding-dino-tiny", LocalProvider.Action.LOAD));
+            for (var route : routes) {
+                ApiError refused = assertThrows(ApiError.class, route);
+                assertEquals(400, refused.status);
+                assertEquals("onnxruntime_unavailable", refused.code);
+                assertEquals(ProviderEngines.UNAVAILABLE, refused.getMessage());
+            }
+            var told = log.stream().filter(l -> l.startsWith("detection can't run: ")).toList();
+            assertEquals(1, told.size(), log.toString());
+            assertTrue(told.getFirst().contains("onnxruntime"), told.getFirst());
+            assertTrue(e.runtime().pool().entries().stream().noneMatch(ModelPool.Entry::loaded), "nothing loaded");
         }
     }
 
@@ -1026,14 +1052,14 @@ class ProviderEnginesTest {
     }
 
     /**
-     * Every catalogue set of a kind the server has no endpoint for (detection, segmentation, voice activity), on
+     * Every catalogue set of a kind the server has no endpoint for (segmentation, voice activity), on
      * disk: one rule for them all, so the listing leaves each out and every route that names it, a download's cancel
      * among them, is the same 400 on model. A cancel answered with the model would list one {@code GET /v1/models/{id}}
      * says isn't here.
      */
     @Test void everySetOfAKindWithNoRouteIsRefusedAlikeByEveryRoute() throws Exception {
         var noRoute = ModelCatalog.all().stream().filter(m -> !ModelCatalog.hasServerEndpoint(m.kind())).toList();
-        assertEquals(Set.of(ModelSet.Kind.DETECTION, ModelSet.Kind.SEGMENTATION, ModelSet.Kind.VAD),
+        assertEquals(Set.of(ModelSet.Kind.SEGMENTATION, ModelSet.Kind.VAD),
                 noRoute.stream().map(ModelSet::kind).collect(java.util.stream.Collectors.toSet()));
         downloaded(noRoute.stream().map(ModelSet::id).toArray(String[]::new));
         try (var e = engines(false)) {
@@ -1099,7 +1125,8 @@ class ProviderEnginesTest {
      * and fornax-whisper's are four: an engine that loads nothing, and that blocks, when asked to, until close() or the
      * request's Stopper stops it. No native library.
      */
-    static final class Fake extends InProcessProvider implements Transcripts, JsonChat, Separations, Songs, ImageEdits {
+    static final class Fake extends InProcessProvider implements Transcripts, JsonChat, Separations, Songs, ImageEdits,
+            ObjectDetections {
         static final String REPLY = "{\"message\": {\"role\": \"assistant\", \"content\": \"Hi.\"}, \"finish_reason\": \"stop\"}";
         final List<String> loaded = new CopyOnWriteArrayList<>();
         final CountDownLatch started = new CountDownLatch(1);
@@ -1143,7 +1170,7 @@ class ProviderEnginesTest {
         /** What it runs unless a test says: every use a route here runs. */
         static final Set<Capability> CAPABILITIES = Set.copyOf(EnumSet.of(Capability.CHAT, Capability.EMBEDDING,
                 Capability.RERANK, Capability.IMAGE, Capability.IMAGE_EDIT, Capability.SPEECH, Capability.TRANSCRIPTION,
-                Capability.STEMS, Capability.SONG, Capability.VIDEO));
+                Capability.STEMS, Capability.SONG, Capability.VIDEO, Capability.DETECTION));
 
         Fake(Shared shared) { this(shared, CAPABILITIES); }
 
@@ -1303,6 +1330,33 @@ class ProviderEnginesTest {
         final List<ImageRequest> editRequests = new CopyOnWriteArrayList<>();
         /** The requests song was given, as the engine is. */
         final List<Songs.Request> sung = new CopyOnWriteArrayList<>();
+        /** Why detection can't run, as ONNX Runtime's library missing is told: null, it can, unless a test says. */
+        volatile String unavailable;
+        /** What detect was asked: "model|labels". */
+        final List<String> looked = new CopyOnWriteArrayList<>();
+
+        @Override public String unavailable() { return unavailable; }
+
+        /**
+         * As fornax-onnx's: the request checked first, then a box of the whole image for each label, the first scoring
+         * 0.9 and each after a tenth less, so best first; the image's size read as the engine reads it.
+         */
+        @Override public Detections detect(String model, DetectRequest request, LoadListener loads) {
+            Requests.detect(request);
+            java.awt.image.BufferedImage image;
+            try { image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(request.image())); }
+            catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+            if (image == null) throw new IllegalArgumentException("the image can't be read");
+            int w = image.getWidth(), h = image.getHeight();
+            return call(model, Capability.DETECTION, loads, (Engine e) -> {
+                looked.add(model + "|" + String.join(",", request.labels()));
+                List<Detections.Detection> found = new java.util.ArrayList<>();
+                for (int i = 0; i < request.labels().size(); i++)
+                    found.add(new Detections.Detection(request.labels().get(i), (9 - i) / 10f, 0, 0, w, h));
+                return run(e, new Detections(w, h, found));
+            });
+        }
+
         /** What a transcriber's handle heard: "model|samples|rate|language". */
         final List<String> heard = new CopyOnWriteArrayList<>();
 
@@ -1364,14 +1418,19 @@ class ProviderEnginesTest {
 
         /**
          * A model as fornax-api's interfaces, through the provider's own calls as the engines' handles go through theirs:
-         * its reranking, edits, songs and stems by the internal interfaces' fornax-api defaults, which the engines'
+         * its reranking, edits, songs, stems and detections by the internal interfaces' fornax-api defaults, which the engines'
          * handles call too.
          */
         final class Handle extends InProcessProvider.Handle implements ImageMaker, Speaker,
                 org.liberationdata.fornax.api.Reranker, org.liberationdata.fornax.api.ImageEditor,
                 org.liberationdata.fornax.api.SongMaker, org.liberationdata.fornax.api.StemSeparator,
-                org.liberationdata.fornax.api.Transcriber, VideoMaker {
+                org.liberationdata.fornax.api.Transcriber, VideoMaker, org.liberationdata.fornax.api.Detector {
             Handle(String id, Set<Capability> traits) { super(id, traits); }
+
+            @Override public Detections detect(DetectRequest request) {
+                need(Capability.DETECTION);
+                return Fake.this.detect(id(), request);
+            }
 
             @Override public Video video(VideoRequest request) {
                 need(Capability.VIDEO);
@@ -1607,7 +1666,7 @@ class ProviderEnginesTest {
                     .collect(java.util.stream.Collectors.toSet()));
             assertTrue(e.models().stream().anyMatch(m -> m.id().equals("qwen3-0.6b") && m.loaded()), "listed from that pool");
             assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.IMAGE,
-                    Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS, Capability.SONG, Capability.VIDEO),
+                    Capability.SPEECH, Capability.TRANSCRIPTION, Capability.STEMS, Capability.SONG, Capability.VIDEO, Capability.DETECTION),
                     e.runtime().leasable(), "every use leases from a provider");
         }
     }
@@ -2417,7 +2476,7 @@ class ProviderEnginesTest {
             assertSame(pulls, s.pulls());
             assertSame(log, s.log());
             assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.IMAGE, Capability.SPEECH,
-                    Capability.TRANSCRIPTION, Capability.STEMS, Capability.SONG, Capability.VIDEO), r.leasable());
+                    Capability.TRANSCRIPTION, Capability.STEMS, Capability.SONG, Capability.VIDEO, Capability.DETECTION), r.leasable());
         }
     }
 

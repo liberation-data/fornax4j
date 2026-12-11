@@ -11,6 +11,8 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ContextEstimate;
 import org.liberationdata.fornax.api.ContextLengthException;
 import org.liberationdata.fornax.api.ContextMismatchException;
+import org.liberationdata.fornax.api.DetectRequest;
+import org.liberationdata.fornax.api.Detections;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.ImageEditRequest;
@@ -55,8 +57,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * What fornax-api's {@link Fornax#load}, {@link Fornax#unload}, {@link Fornax#pin}, {@link Fornax#unpin} and
- * {@link Fornax#models} do, and its calls of the kinds a server's own routes run (reranking, image edits, songs, stems
- * and video), wherever the model runs: in-process ({@link InProcessModelsTest}) and on a Fornax4j Server
+ * {@link Fornax#models} do, and its calls of the kinds a server's own routes run (reranking, image edits, songs, stems,
+ * video and detection), wherever the model runs: in-process ({@link InProcessModelsTest}) and on a Fornax4j Server
  * through fornax-api's client ({@link RemoteModelsTest}). Both run on the real runtime and pool, and on Fornax4j
  * Server's own routes for the remote side, with a provider that loads nothing ({@link ProviderEnginesTest.Fake}), so
  * that they run without models or natives. Four catalogue models are "downloaded" (files of a header, in a model folder
@@ -73,6 +75,8 @@ abstract class ModelsContract {
     static final String VIDEO = "ltx-2.5-distilled";
     /** A song set, on disk too. */
     static final String SONG = "ace-step-turbo";
+    /** A detection set: on disk only where a test puts it there. */
+    static final String DETECTION = "grounding-dino-tiny";
     /** Qwen3-ASR's sets, on disk too: transcription as text alone, through llama.cpp (#553). */
     static final String ASR = "qwen3-asr-0.6b", ASR_LARGE = "qwen3-asr-1.7b";
     /**
@@ -705,6 +709,35 @@ abstract class ModelsContract {
                 () -> fornax.stemSeparator(separator().toString()).separate(new Track(new float[1], new float[1], 4000)),
                 "a rate a server's form refuses, refused before anything is sent or loaded");
         assertEquals(List.of("STEMS:" + separator()), fake.loaded);
+    }
+
+    /**
+     * A detection set finds what the labels name, in the image's pixels, best first: the fake's one box of the whole
+     * image for each label, a tenth less for each after the first. Its scores and boxes come back as they were found,
+     * through a server's JSON as in-process; a request refused (no labels, a WebP, a threshold of 0) is refused before
+     * anything is sent or loaded, in the same words on both sides. Loaded, it is listed as kind {@code detection}.
+     */
+    @Test void aDetectionSetFindsWhatTheLabelsName() throws Exception {
+        onDisk(DETECTION);
+        byte[] png = FornaxServerTest.picture("png", 64, 48);
+        Detections found = fornax.detector(DETECTION).detect(png, List.of("cup", "swimming pool"));
+        assertEquals(new Detections(64, 48, List.of(new Detections.Detection("cup", 0.9f, 0, 0, 64, 48),
+                new Detections.Detection("swimming pool", 0.8f, 0, 0, 64, 48))), found);
+        assertEquals(List.of(DETECTION + "|cup,swimming pool"), fake.looked);
+        var refused = List.of(DetectRequest.of(png, List.of()),
+                DetectRequest.of("RIFF....WEBPVP8 ".getBytes(java.nio.charset.StandardCharsets.US_ASCII), List.of("cup")),
+                DetectRequest.of(png, List.of("cup")).withThreshold(0));
+        for (DetectRequest r : refused) {
+            var e = assertThrows(IllegalArgumentException.class, () -> fornax.detector(DETECTION).detect(r));
+            assertEquals(assertThrows(IllegalArgumentException.class,
+                    () -> org.liberationdata.fornax.api.internal.Requests.detect(r)).getMessage(), e.getMessage());
+        }
+        assertEquals(1, fake.looked.size(), "nothing more sent to the model");
+        assertEquals(List.of("DETECTION:" + DETECTION), fake.loaded);
+        ModelInfo listed = listed().get(DETECTION);
+        assertEquals("detection", listed.kind());
+        assertEquals(ModelInfo.State.LOADED, listed.state());
+        assertEquals(Set.of(Capability.DETECTION), listed.capabilities());
     }
 
     /**

@@ -485,6 +485,7 @@ project(':fornax-server') {
         implementation project(':fornax-demucs')
         implementation project(':fornax-acestep')
         implementation project(':fornax-yue2')
+        implementation project(':fornax-onnx')   // /v1/detections; without ONNX Runtime's library the route says so
     }
     // The server's streams, read by the OpenAI clients Java applications use (#392): OpenAI's SDK, Spring AI's and
     // LangChain4j's. Their own source set, so their jars stay out of the library's and its tests' classpaths; the tests
