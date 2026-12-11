@@ -208,6 +208,21 @@ class SpeechStreamTest {
         }
     }
 
+    /** A server that closes stops a stream under way: no piece is started after that. */
+    @Test void closingTheServerStopsTheSpeech() throws Exception {
+        engines.speakMillis = 200;
+        String input = String.join(" ", java.util.stream.IntStream.range(0, 30).mapToObj(i -> "Line " + i + ".").toList());
+        var streaming = http.sendAsync(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/audio/speech"))
+                .POST(HttpRequest.BodyPublishers.ofString("{\"input\": \"" + input + "\", \"stream_format\": \"sse\"}")).build(),
+                HttpResponse.BodyHandlers.ofInputStream()).get(5, TimeUnit.SECONDS);
+        try (InputStream in = streaming.body()) {
+            assertTrue(in.read(new byte[200]) > 0, "the stream started");
+            server.close();   // 6 seconds before the speech would end
+            int settled = settled();
+            assertTrue(settled < 15, settled + " pieces spoken of 30");
+        }
+    }
+
     /** How many pieces the engines spoke, once they have stopped speaking (none more in 500 ms). */
     private int settled() throws InterruptedException {
         int last = -1;

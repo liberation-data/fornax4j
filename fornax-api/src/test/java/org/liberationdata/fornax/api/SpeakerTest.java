@@ -131,6 +131,34 @@ class SpeakerTest {
         assertTrue(s.asked.size() <= 2, s.asked.toString());
     }
 
+    /**
+     * Barge-in from another thread: a cancel while a chunk is being given waits for the callback to return, and then no
+     * chunk comes, though the next piece is spoken by then.
+     */
+    @Test
+    void aCancelFromAnotherThreadWaitsForTheChunkBeingGiven() throws Exception {
+        Recording s = new Recording();
+        List<String> got = new CopyOnWriteArrayList<>();
+        var inCallback = new CountDownLatch(1);
+        var letGo = new CountDownLatch(1);
+        var f = s.speakAsync("One. Two. Three.", null, 0, 0, c -> {
+            got.add(c.text());
+            inCallback.countDown();
+            try { letGo.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        });
+        assertTrue(inCallback.await(5, TimeUnit.SECONDS));
+        var cancelled = new java.util.concurrent.CompletableFuture<Boolean>();
+        Thread.ofVirtual().start(() -> cancelled.complete(f.cancel(true)));
+        Thread.sleep(200);
+        assertFalse(cancelled.isDone(), "cancel waits for the chunk being given to be taken");
+        letGo.countDown();
+        assertTrue(cancelled.get(5, TimeUnit.SECONDS));
+        assertThrows(CancellationException.class, () -> f.get(5, TimeUnit.SECONDS));
+        Thread.sleep(100);
+        assertEquals(List.of("One."), got, "nothing once cancel has returned");
+        assertTrue(s.asked.size() <= 2, s.asked.toString());
+    }
+
     @Test
     void aFailingCallbackFailsTheFutureAndStopsTheSpeech() throws Exception {
         Recording s = new Recording();

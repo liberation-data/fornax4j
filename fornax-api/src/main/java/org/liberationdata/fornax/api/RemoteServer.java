@@ -683,8 +683,25 @@ final class RemoteServer {
      * future fails with.
      */
     private CompletableFuture<Reply> chatStream(HttpRequest req, ChatAssembly into, UnaryOperator<Reply> finish) {
+        return streamed(req, new CompletableFuture<>(), "fornax-chat-stream", into::cancel,
+                (res, in) -> finish.apply(events(in, into)));
+    }
+
+    /** How {@link #streamed} reads a 2xx reply's body into its future's value. */
+    private interface StreamReader<T> {
+        T read(HttpResponse<InputStream> res, InputStream in) throws IOException;
+    }
+
+    /**
+     * A streamed exchange, a chat's or speech's: sent, and its 2xx reply read by {@code read} on a virtual thread of its
+     * own, named {@code thread}, into {@code out}; another status is the exception it stands for, its body read up to
+     * {@link #MAX_ERROR_BYTES}. Cancelling {@code out} runs {@code onCancel}, aborts the exchange and closes the response's
+     * body, whether the headers have come yet or not, so the server's next write fails and it stops; a body still being
+     * read then fails, which leaves {@code out} cancelled.
+     */
+    private <T> CompletableFuture<T> streamed(HttpRequest req, CompletableFuture<T> out, String thread, Runnable onCancel,
+            StreamReader<T> read) {
         checkOpen();
-        var out = new CompletableFuture<Reply>();
         var body = new AtomicReference<InputStream>();
         var sent = http.sendAsync(req, HttpResponse.BodyHandlers.ofInputStream());
         sent.whenComplete((res, e) -> {
@@ -692,17 +709,18 @@ final class RemoteServer {
             if (c != null) { out.completeExceptionally(c instanceof IOException io ? unreachable(io) : c); return; }
             body.set(res.body());
             if (out.isDone()) { quietlyClose(res.body()); return; }   // cancelled while the headers came
-            Thread.ofVirtual().name("fornax-chat-stream").start(() -> {
+            Thread.ofVirtual().name(thread).start(() -> {
                 try (InputStream in = res.body()) {
-                    if (res.statusCode() / 100 != 2) reply(res.statusCode(), new String(in.readAllBytes(), StandardCharsets.UTF_8));
-                    out.complete(finish.apply(events(in, into)));
+                    if (res.statusCode() / 100 != 2)
+                        reply(res.statusCode(), new String(in.readNBytes(MAX_ERROR_BYTES), StandardCharsets.UTF_8));
+                    out.complete(read.read(res, in));
                 } catch (IOException x) { out.completeExceptionally(out.isDone() ? x : unreachable(x)); }
                 catch (RuntimeException | Error x) { out.completeExceptionally(x); }
             });
         });
         out.whenComplete((r, e) -> {
             if (!(e instanceof CancellationException)) return;
-            into.cancel();
+            onCancel.run();
             sent.cancel(true);
             InputStream in = body.get();
             if (in != null) quietlyClose(in);
@@ -800,40 +818,19 @@ final class RemoteServer {
      * out and it speaks no more; so does an exception from the caller's callback, which the future fails with.
      */
     private CompletableFuture<Void> speechStream(HttpRequest req, String text, SpeechStream out) {
-        checkOpen();
-        var body = new AtomicReference<InputStream>();
-        var sent = http.sendAsync(req, HttpResponse.BodyHandlers.ofInputStream());
-        sent.whenComplete((res, e) -> {
-            Throwable c = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
-            if (c != null) { out.completeExceptionally(c instanceof IOException io ? unreachable(io) : c); return; }
-            body.set(res.body());
-            if (out.isDone()) { quietlyClose(res.body()); return; }   // cancelled while the headers came
-            Thread.ofVirtual().name("fornax-speech-stream").start(() -> {
-                try (InputStream in = res.body()) {
-                    if (res.statusCode() / 100 != 2)
-                        reply(res.statusCode(), new String(in.readNBytes(MAX_ERROR_BYTES), StandardCharsets.UTF_8));
-                    if (res.headers().firstValue("Content-Type").orElse("").startsWith("text/event-stream")) {
-                        speechEvents(in, sampleRate(res), out);
-                    } else {
-                        Speech whole;
-                        try { whole = Wav.speech(in.readAllBytes()); }
-                        catch (IllegalArgumentException x) {
-                            throw new UnexpectedReplyException(shown, "answered with something that isn't speech: " + x.getMessage());
-                        }
-                        out.give(new SpeechChunk(whole.samples(), whole.sampleRate(), text.strip()));
-                    }
-                    out.complete(null);
-                } catch (IOException x) { out.completeExceptionally(out.isDone() ? x : unreachable(x)); }
-                catch (RuntimeException | Error x) { out.completeExceptionally(x); }
-            });
+        return streamed(req, out, "fornax-speech-stream", () -> {}, (res, in) -> {
+            if (res.headers().firstValue("Content-Type").orElse("").startsWith("text/event-stream")) {
+                speechEvents(in, sampleRate(res), out);
+            } else {
+                Speech whole;
+                try { whole = Wav.speech(in.readAllBytes()); }
+                catch (IllegalArgumentException x) {
+                    throw new UnexpectedReplyException(shown, "answered with something that isn't speech: " + x.getMessage());
+                }
+                out.give(new SpeechChunk(whole.samples(), whole.sampleRate(), text.strip()));
+            }
+            return null;
         });
-        out.whenComplete((r, e) -> {
-            if (!(e instanceof CancellationException)) return;
-            sent.cancel(true);
-            InputStream in = body.get();
-            if (in != null) quietlyClose(in);
-        });
-        return out;
     }
 
     /** The rate a speech stream says its samples are at ({@link SpeechStream#SAMPLE_RATE_HEADER}); without one, it isn't speech. */

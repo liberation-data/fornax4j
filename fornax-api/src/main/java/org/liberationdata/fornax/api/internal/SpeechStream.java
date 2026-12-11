@@ -7,6 +7,7 @@ import org.liberationdata.fornax.api.SpeechChunk;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 
 /**
@@ -16,8 +17,10 @@ import java.util.function.Consumer;
  * <p>A chunk is given under the lock that {@link #cancel} takes, so that once {@code cancel} has returned no chunk
  * comes: a voice agent that stops speaking when its user talks over it (barge-in) must not then play a sentence more.
  * (Chat's pieces don't promise that, as a stray piece of text costs nothing.) The price is that a cancel from another
- * thread waits for a chunk being given to be taken; a callback should hand it on (to a player's queue) and return. A
- * callback may cancel from inside itself, as the lock is its own thread's already.
+ * thread waits for a chunk being given to be taken; a callback should hand it on (to a player's queue) and return. The
+ * lock is fair, so that a waiting cancel comes before the next chunk rather than after the rest of a stream whose chunks
+ * are ready at once (buffered events, a fast model). A callback may cancel from inside itself, as the lock is its own
+ * thread's already.
  *
  * <p>Internal: it is public only so Fornax's own modules can share it, and may change in any release.
  */
@@ -29,7 +32,7 @@ public final class SpeechStream extends CompletableFuture<Void> {
     public static final String SAMPLE_RATE_HEADER = "X-Sample-Rate";
 
     private final Consumer<SpeechChunk> onChunk;
-    private final Object lock = new Object();
+    private final ReentrantLock lock = new ReentrantLock(true);
 
     public SpeechStream(Consumer<SpeechChunk> onChunk) { this.onChunk = Objects.requireNonNull(onChunk, "onChunk"); }
 
@@ -80,7 +83,8 @@ public final class SpeechStream extends CompletableFuture<Void> {
      * @return whether the work goes on: false once this is done, so that it stops
      */
     public boolean give(SpeechChunk chunk) {
-        synchronized (lock) {
+        lock.lock();
+        try {
             if (isDone()) return false;
             try { onChunk.accept(chunk); }
             catch (RuntimeException | Error e) {
@@ -88,11 +92,13 @@ public final class SpeechStream extends CompletableFuture<Void> {
                 return false;
             }
             return !isDone();
-        }
+        } finally { lock.unlock(); }
     }
 
     /** Cancels it under the lock a chunk is given under: once this returns, no chunk comes. */
     @Override public boolean cancel(boolean mayInterruptIfRunning) {
-        synchronized (lock) { return super.cancel(mayInterruptIfRunning); }
+        lock.lock();
+        try { return super.cancel(mayInterruptIfRunning); }
+        finally { lock.unlock(); }
     }
 }
