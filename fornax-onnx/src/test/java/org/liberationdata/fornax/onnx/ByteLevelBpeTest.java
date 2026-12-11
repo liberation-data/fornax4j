@@ -40,6 +40,25 @@ class ByteLevelBpeTest {
         assertThrows(IllegalStateException.class, () -> bpe.encode("c"), "a byte the vocabulary doesn't have");
     }
 
+    /** é is two bytes, written Ã©; two added tokens where one starts the other. */
+    static final String ACCENT = """
+            {"normalizer": null, "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false}, "decoder": {"type": "ByteLevel"},
+             "added_tokens": [
+               {"id": 3, "content": "<a>", "single_word": false, "lstrip": false, "rstrip": false, "special": true},
+               {"id": 4, "content": "<a>b", "single_word": false, "lstrip": false, "rstrip": false, "special": true}],
+             "model": {"type": "BPE", "vocab": {"Ã": 0, "©": 1, "Ã©": 2}, "merges": ["Ã ©"]}}""";
+
+    @Test
+    void bytesOfOneCharacterMergeAndTheLongestAddedTokenWins() {
+        var bpe = ByteLevelBpe.fromTokenizerJson(ACCENT);
+        assertArrayEquals(new long[0], bpe.encode(""));
+        assertArrayEquals(new long[] {2}, bpe.encode("é"));
+        assertArrayEquals(new long[] {4, 3}, bpe.encode("<a>b<a>"));
+        assertEquals("é", bpe.decode(new long[] {2}));
+        assertEquals("\uFFFD", bpe.decode(new long[] {0}), "half a character is malformed UTF-8");
+        assertEquals("", bpe.decode(new long[0]));
+    }
+
     @Test
     void anyOtherConfigurationIsRefused() {
         for (String odd : List.of(
