@@ -119,7 +119,9 @@ class WhisperListenIT {
         double spoken = speech.seconds();
         assertTrue(f.end() < spoken + SILENCE, "the Final reads no further than the speech's tail: " + f);
 
-        var ended = (ListenEvent.SpeechEnded) events.stream().filter(e -> e instanceof ListenEvent.SpeechEnded).findFirst().orElseThrow();
+        // the last end of speech before the Final: the one that ends the turn, not a pause within it (at the comma)
+        var ended = (ListenEvent.SpeechEnded) events.subList(0, fin).reversed().stream()
+                .filter(e -> e instanceof ListenEvent.SpeechEnded).findFirst().orElseThrow();
         var partial = (ListenEvent.Partial) events.get(firstPartial);
         double partialLatency = seconds(heard.get(firstPartial).at() - start) - partial.end();
         double endpoint = ended.at() + ListenOptions.DEFAULT_ENDPOINTING_MS / 1000.0;
