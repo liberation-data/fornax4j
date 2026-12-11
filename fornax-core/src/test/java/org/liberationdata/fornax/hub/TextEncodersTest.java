@@ -184,6 +184,9 @@ class TextEncodersTest {
         assertEquals(Optional.of(cached), TextEncoders.onDisk("someone/enc-GGUF:Q8_0", hub));
         assertEquals(Optional.of(cached), TextEncoders.cached("someone/enc-GGUF:Q8_0", hub));
         assertEquals(Optional.empty(), TextEncoders.onDisk("someone/enc-GGUF@main:Q8_0", hub), "a branch needs the Hub");
+        assertEquals(Optional.of(cached), TextEncoders.cached("someone/enc-GGUF@0123456789abcdef0123456789abcdef01234567:Q8_0", hub),
+                "a commit is read from its own snapshot");
+        assertEquals(Optional.empty(), TextEncoders.cached("someone/enc-GGUF@" + "f".repeat(40) + ":Q8_0", hub), "another commit");
         assertEquals(Optional.empty(), TextEncoders.onDisk("qwen3-vl-4b", hub), "a chat model not downloaded");
         for (var part : ModelCatalog.require("qwen3-vl-4b").parts())
             Files.write(Files.createDirectories(folder).resolve(part.primary().file()), GgufHeaderTest.gguf("general.architecture", "qwen3vl"));

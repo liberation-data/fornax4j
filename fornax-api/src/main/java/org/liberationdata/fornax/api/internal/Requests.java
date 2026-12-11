@@ -694,8 +694,7 @@ public final class Requests {
      */
     public static String textEncoder(String textEncoder) {
         if (textEncoder.isBlank())
-            throw new IllegalArgumentException("text_encoder must name a file or an org/name:TAG reference, or be left out"
-                    + " for the model's own");
+            throw new IllegalArgumentException("text_encoder must not be blank: leave it out for the model's own");
         if (textEncoder.length() > MAX_TEXT_ENCODER)
             throw new IllegalArgumentException("text_encoder can be at most " + MAX_TEXT_ENCODER + " characters");
         if (textEncoder.chars().anyMatch(Character::isISOControl))

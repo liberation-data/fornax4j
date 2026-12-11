@@ -98,7 +98,7 @@ class RequestsTest {
         var ok = ImageRequest.of("a kiln");
         assertEquals("org/enc-GGUF:Q8_0", Requests.image(ok.withTextEncoder("org/enc-GGUF:Q8_0")).textEncoder());
         Requests.textEncoder("/models/\u00e9ncoder " + "a".repeat(Requests.MAX_TEXT_ENCODER - 18));
-        String blank = "text_encoder must name a file or an org/name:TAG reference, or be left out for the model's own";
+        String blank = "text_encoder must not be blank: leave it out for the model's own";
         assertEquals(blank, refused(() -> Requests.image(ok.withTextEncoder(" "))));
         assertEquals(blank, refused(() -> Requests.image(ok.withTextEncoder(""))));
         assertEquals("text_encoder can be at most 4096 characters",

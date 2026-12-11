@@ -103,9 +103,10 @@ own encoder has the same shape and prints `Try it: fornax image <model> "…" --
 say the same; from Java, `TextEncoders.imageSets(gguf)`.
 
 A Fornax4j Server takes another text encoder as `text_encoder` on both image routes, and fornax-api as
-`ImageRequest.withTextEncoder(...)` (and `ImageEditRequest`'s), in-process or on a server, with the same check. There
-the encoder must be on disk already: a request never downloads one, so `fornax pull` it first; one that isn't there is
-refused as an unknown model.
+`ImageRequest.withTextEncoder(...)` (and `ImageEditRequest`'s), in-process or on a server, with the same check. The
+encoder must be on disk already: a request never downloads one, so `fornax pull` it first; one that isn't there is
+refused as an unknown model. In-process it may be named by path too; a server takes only an `org/name[@commit][:TAG]`
+reference or a chat model's alias from the files it has cached, and refuses a path.
 
 ## Qwen-Image
 

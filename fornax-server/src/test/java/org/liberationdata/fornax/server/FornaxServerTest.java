@@ -1369,7 +1369,7 @@ class FornaxServerTest {
         assertTrue(engines.requests.getLast().endsWith(", textEncoder=someone/enc-GGUF:Q8_0]"), engines.requests.getLast());
         int asked = engines.requests.size();
         String notAString = "text_encoder must be a string: an org/name:TAG reference or a chat model's alias";
-        String blank = "text_encoder must name a file or an org/name:TAG reference, or be left out for the model's own";
+        String blank = "text_encoder must not be blank: leave it out for the model's own";
         for (String[] bad : new String[][] {{"5", notAString}, {"[\"a.gguf\"]", notAString}, {"{}", notAString},
                 {"true", notAString}, {"\" \"", blank}, {"\"a\\nb\"", "text_encoder has a control character in it"},
                 {"\"" + "a".repeat(4097) + "\"", "text_encoder can be at most 4096 characters"}}) {
