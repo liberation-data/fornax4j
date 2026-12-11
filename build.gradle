@@ -113,7 +113,12 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
     }
 
     tasks.withType(JavaCompile).configureEach { options.compilerArgs += ['-Xlint:all,-restricted'] }
-    tasks.withType(Javadoc).configureEach { options.addBooleanOption('Xdoclint:none', true) }
+    tasks.withType(Javadoc).configureEach {
+        options.addBooleanOption('Xdoclint:none', true)
+        // No web fonts: JDK 23+ copies about 4 MB of them into every javadoc jar, which Maven Central keeps for each
+        // module of each release; the pages fall back to the system's fonts (#792)
+        options.addBooleanOption('-no-fonts', true)
+    }
 
     dependencies {
         testImplementation platform('org.junit:junit-bom:5.13.4')
