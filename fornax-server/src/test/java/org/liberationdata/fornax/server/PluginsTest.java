@@ -16,6 +16,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -29,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.liberationdata.fornax.server.Plugins.Phase.*;
 
 /**
@@ -582,6 +584,7 @@ class PluginsTest {
 
     @Test void thePluginsFileReadsListenAddressesAndSettings() throws Exception {
         String pin = "a".repeat(64);
+        Files.createDirectories(dir.resolve("jars"));   // a dir set is checked, so it must be there
         Path f = PluginJars.file(dir, List.of("dir = jars", "plugin.b.jar = /abs/b.jar", "plugin.b.sha256 = " + pin,
                 "plugin.b.listen = [::1]:8095", "plugin.a.jar = a.jar", "plugin.a.sha256 = " + pin.toUpperCase(),
                 "plugin.a.voice = calm"));
@@ -594,6 +597,138 @@ class PluginsTest {
         assertEquals(0, entries.get(0).listen().getPort());
         assertEquals("::1", entries.get(1).listen().getHostString().replace("0:0:0:0:0:0:0:1", "::1"));
         assertEquals(8095, entries.get(1).listen().getPort());
+    }
+
+    // ---- who may write it: the keys file's rule (OwnedFile) ----
+
+    String readError(Path f) { return assertThrows(IllegalArgumentException.class, () -> PluginsFile.read(f)).getMessage(); }
+
+    static void chmod(Path p, String mode) throws java.io.IOException {
+        Files.setPosixFilePermissions(p, PosixFilePermissions.fromString(mode));
+    }
+
+    /** A directory on the path that group or others can write, in the plugins file's words. */
+    static String sharedOnPath(Path dir, String who, String chmod, String file) {
+        return "has a directory on its path, " + dir + ", that " + who + " can write: they could put a directory or file of "
+                + "their own in its place; chmod " + chmod + "-w " + dir + ", or keep " + file + " elsewhere";
+    }
+
+    /** Whoever may write the file, or its folder, could name a plugin of their own: the server doesn't start. */
+    @Test void aPluginsFileOrFolderOthersMayWriteIsAStartupError() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX only");
+        Path jar = PluginJars.jar(dir, "echo");
+        Path f = PluginJars.file(dir, PluginJars.entry("echo", jar, key));
+        Path real = f.toRealPath();
+        for (var c : List.of(List.of("rw--w----", "group", "g-w"), List.of("rw-----w-", "others", "o-w"),
+                List.of("rw--w--w-", "group and others", "go-w"))) {
+            chmod(f, c.get(0));
+            assertEquals("plugins file " + f + " can be written by " + c.get(1) + ", who could name a plugin of their own: "
+                    + "chmod " + c.get(2) + " " + real, readError(f));
+        }
+        var e = assertThrows(IllegalArgumentException.class, () -> builder(f).build(), "the server too");
+        assertEquals("plugins file " + f + " can be written by group and others, who could name a plugin of their own: "
+                + "chmod go-w " + real, e.getMessage());
+        chmod(f, "rw-r--r--");   // others may read it: it names jars, not secrets
+        assertEquals(1, PluginsFile.read(f).size());
+        chmod(dir, "rwxrwx---");
+        try {
+            assertEquals("plugins file " + f + " is in a directory writable by group (" + real.getParent() + "), who could "
+                    + "put a file of their own in its place: keep the plugins file in a directory only its owner can write, "
+                    + "such as the plugins folder in the server's data folder (0700), or chmod g-w " + real.getParent(),
+                    readError(f));
+        } finally {
+            chmod(dir, "rwx------");
+        }
+        assertTrue(events.isEmpty(), "nothing started");
+    }
+
+    /**
+     * A folder above the file's that group or others may write stops it too, though the file's own is 0700: whoever
+     * may write it could rename the file's folder away and put their own in its place. A sticky one (as /tmp) is
+     * passed through.
+     */
+    @Test void aFolderAboveOthersMayWriteIsAStartupErrorUnlessSticky() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX only");
+        Path shared = Files.createDirectories(dir.resolve("shared"));
+        Path own = Files.createDirectories(shared.resolve("own"));
+        chmod(own, "rwx------");
+        Path f = PluginJars.file(own, List.of("# none yet"));
+        try {
+            for (var c : List.of(List.of("rwxrwx---", "group", "g"), List.of("rwx---rwx", "others", "o"))) {
+                chmod(shared, c.get(0));
+                assertEquals("plugins file " + f + " " + sharedOnPath(shared.toRealPath(), c.get(1), c.get(2),
+                        "the plugins file"), readError(f));
+            }
+            ApiKeysTest.chmod("1777", shared);
+            assertEquals(List.of(), PluginsFile.read(f), "sticky: passed through");
+        } finally {
+            chmod(shared, "rwx------");
+        }
+    }
+
+    /**
+     * A {@code dir} set in the file is held to the rule for a folder on the path, as each jar is looked up in it: one
+     * group or others may write is refused (a jar put in place of a pinned one would stop the server starting), a
+     * sticky one isn't, and neither is the server user's own.
+     */
+    @Test void aDirOthersMayWriteIsAStartupErrorUnlessSticky() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX only");
+        Path jars = Files.createDirectories(dir.resolve("jars"));
+        chmod(jars, "rwx------");
+        Path jar = PluginJars.jar(jars, "echo");
+        Path f = PluginJars.file(dir, List.of("dir = jars", "plugin.echo.jar = echo.jar",
+                "plugin.echo.sha256 = " + PluginJars.sha256(jar), "plugin.echo.events = " + key));
+        assertEquals(1, PluginsFile.read(f).size());
+        try {
+            for (var c : List.of(List.of("rwxrwx---", "group", "g"), List.of("rwx---rwx", "others", "o"),
+                    List.of("rwxrwxrwx", "group and others", "go"))) {
+                chmod(jars, c.get(0));
+                assertEquals("plugins file " + f + ": dir " + jars + " " + sharedOnPath(jars.toRealPath(), c.get(1), c.get(2),
+                        "the jars"), readError(f));
+            }
+            ApiKeysTest.chmod("1777", jars);
+            assertEquals(1, PluginsFile.read(f).size(), "sticky: no one else can replace a jar that isn't theirs");
+        } finally {
+            chmod(jars, "rwx------");
+        }
+        Path gone = PluginJars.file(dir, List.of("dir = gone"));
+        assertEquals("plugins file " + gone + ": dir " + dir.resolve("gone") + " doesn't exist", readError(gone));
+    }
+
+    /**
+     * Every folder on the path must be root's or the server's user's: one someone else owns stops it. Shown with the
+     * server taken to run as another user, so that this user's own temporary folder is someone else's to it.
+     */
+    @Test void aFolderOnThePathSomeoneElseOwnsIsAStartupError() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX owners");
+        int other = 4242;
+        assumeTrue(ApiKeys.processUid() != other && ApiKeys.processUid() != 0, "not run as root, or as the other user");
+        Path f = PluginJars.file(dir, List.of("# none yet"));
+        String me = Files.getOwner(dir).getName();
+        var e = assertThrows(IllegalArgumentException.class, () -> PluginsFile.read(f, other));
+        assertTrue(e.getMessage().startsWith("plugins file " + f + " has a directory on its path, "), e.getMessage());
+        assertTrue(e.getMessage().contains(", that belongs to " + me + ", not root or "), e.getMessage());
+        assertEquals(List.of(), PluginsFile.read(f), "this user's own, as the server's user: read");
+    }
+
+    /**
+     * A link on the path must be root's or the server's user's, as its owner could point it anywhere. Only root can
+     * make a link another user owns (lchown), so this runs as root alone, with the server taken to run as root.
+     */
+    @Test void aLinkOnThePathSomeoneElseOwnsIsAStartupError() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX owners");
+        assumeTrue(ApiKeys.processUid() == 0, "making a link another user owns needs root");
+        var nobody = dir.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName("nobody");
+        Path real = Files.createDirectories(dir.resolve("real"));
+        chmod(real, "rwx------");
+        PluginJars.file(real, List.of("# none yet"));
+        Path link = Files.createSymbolicLink(dir.resolve("link"), real);
+        Files.getFileAttributeView(link, java.nio.file.attribute.PosixFileAttributeView.class,
+                java.nio.file.LinkOption.NOFOLLOW_LINKS).setOwner(nobody);
+        Path f = link.resolve("plugins.properties");
+        assertEquals("plugins file " + f + " has a symbolic link on its path, " + dir.toRealPath().resolve("link")
+                + ", that belongs to nobody, not root or " + System.getProperty("user.name") + ": nobody could point it "
+                + "anywhere", assertThrows(IllegalArgumentException.class, () -> PluginsFile.read(f, 0)).getMessage());
     }
 
     private HttpResponse<Void> send(URI url, String authorization) throws Exception {

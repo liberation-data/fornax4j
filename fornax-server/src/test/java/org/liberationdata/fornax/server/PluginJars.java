@@ -160,9 +160,14 @@ final class PluginJars {
         catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
     }
 
-    /** A plugins file with these lines. */
+    /**
+     * A plugins file with these lines, written by its owner alone, as the server requires whatever the test's umask
+     * ({@link OwnedFile#unsafe}).
+     */
     static Path file(Path dir, List<String> lines) throws IOException {
-        return Files.writeString(dir.resolve("plugins.properties"), String.join("\n", lines) + "\n");
+        Path f = Files.writeString(dir.resolve("plugins.properties"), String.join("\n", lines) + "\n");
+        if (ApiKeys.posix()) Files.setPosixFilePermissions(f, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+        return f;
     }
 
     /** The lines that load {@code jar} as plugin {@code name}, pinned to its SHA-256, with these settings of its own. */

@@ -1851,10 +1851,14 @@ public final class FornaxServer implements AutoCloseable {
         /**
          * The plugins file: which plugins to load ({@link org.liberationdata.fornax.api.plugin.ServerPlugin}), each
          * by name with its jar and the jar's pinned SHA-256, where its own listener binds, and its own settings
-         * ({@link PluginsFile}); null (the default) loads none. {@link #build} reads it and loads each jar, failing,
-         * naming the plugin and its jar, for one that isn't the jar pinned, packs fornax-api, or is set to listen on an
-         * address other than loopback while the server has no API key; {@link FornaxServer#start} starts them once
-         * its models have loaded, and closing stops them before the models unload. {@code /health} lists them.
+         * ({@link PluginsFile}); null (the default) loads none: the builder looks for no file of its own accord, and an
+         * app that runs the server decides where its plugins come from ({@code fornax server} looks in its data
+         * directory). {@link #build} reads it and loads each jar, failing, naming the plugin and its jar, for one that
+         * isn't the jar pinned, packs fornax-api, or is set to listen on an address other than loopback while the
+         * server has no API key; and, on POSIX, for a file, or a {@code dir} in it, that someone other than root or the
+         * server's user could write, or that is on a path they could change, as for the {@link #keysFile}.
+         * {@link FornaxServer#start} starts them once its models have loaded, and closing stops them before the models
+         * unload. {@code /health} lists them.
          */
         public Builder plugins(java.nio.file.Path file) { this.pluginsFile = file; return this; }
 
