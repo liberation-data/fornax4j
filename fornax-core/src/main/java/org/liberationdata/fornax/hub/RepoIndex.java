@@ -56,7 +56,7 @@ public final class RepoIndex {
     private final HttpClient http;
 
     /**
-     * The Hub at {@code endpoint}, with {@code token} (or null) for private and gated repos, online. An endpoint
+     * The Hub at {@code endpoint}, with {@code token} for private and gated repos (trimmed; null or blank: none), online. An endpoint
      * {@link #endpoint(URI)} refuses is refused by {@link #info}, not here.
      */
     public RepoIndex(URI endpoint, String token) { this(endpoint, token, false); }

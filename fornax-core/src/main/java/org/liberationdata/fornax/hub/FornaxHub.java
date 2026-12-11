@@ -117,8 +117,9 @@ public final class FornaxHub {
 
     /**
      * Whether this hub sends the Hub a token: the one its builder was given, or with none given, the one
-     * {@link HubToken#find()} found ({@code HF_TOKEN}, or the token file {@code hf auth login} writes). An app that is
-     * refused can then tell a token's refusal from a repo's.
+     * {@link HubToken#find()} found ({@code HF_TOKEN}, or the token file {@code hf auth login} writes); for a
+     * {@linkplain Builder#token(java.util.function.Supplier, String) token that changes}, whether it gives one now. An
+     * app that is refused can then tell a token's refusal from a repo's.
      */
     public boolean sendsToken() { return http.hasToken(); }
 
