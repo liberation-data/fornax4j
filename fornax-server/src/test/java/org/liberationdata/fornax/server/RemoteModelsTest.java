@@ -254,6 +254,27 @@ class RemoteModelsTest extends ModelsContract {
         assertEquals(List.of(), fake.loaded);
     }
 
+    /**
+     * A detection whose model failed (ONNX Runtime failing in its run, as fornax-onnx's provider throws it) is the 503
+     * {@code model_failed}, with fornax-api's fixed message and none of the runtime's words, which may name the server's
+     * paths; fornax-api's client throws it as {@code ModelFailedException}.
+     */
+    @Test void aDetectionWhoseModelFailedIsA503WithoutTheRuntimesWords() throws Exception {
+        onDisk(FLORENCE);
+        String ort = "ONNX Runtime failed: Failed to allocate memory in /home/someone/models/decoder.onnx";
+        fake.failure = new org.liberationdata.fornax.ModelFailedException("Florence-2 base failed: " + ort);
+        String png = java.util.Base64.getEncoder().encodeToString(FornaxServerTest.picture("png", 64, 48));
+        var failed = post("/v1/detections", Json.write(Json.obj("model", FLORENCE, "image", png)));
+        assertEquals(503, failed.statusCode(), failed.body());
+        var error = Json.map(Json.object(failed.body()).get("error"));
+        assertEquals("model_failed", error.get("code"));
+        assertEquals(org.liberationdata.fornax.api.ModelFailedException.FAILED, error.get("message"));
+        assertFalse(failed.body().contains("ONNX") || failed.body().contains("/home/someone"), failed.body());
+        var e = assertThrows(org.liberationdata.fornax.api.ModelFailedException.class,
+                () -> fornax.detector(FLORENCE).detect(FornaxServerTest.picture("png", 64, 48)));
+        assertEquals(org.liberationdata.fornax.api.ModelFailedException.FAILED, e.getMessage());
+    }
+
     private java.net.http.HttpResponse<String> get(String path) throws Exception {
         return java.net.http.HttpClient.newHttpClient().send(java.net.http.HttpRequest.newBuilder(
                 URI.create("http://127.0.0.1:" + server.port() + path)).header("Authorization", "Bearer " + KEY).build(),
