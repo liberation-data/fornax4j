@@ -165,6 +165,45 @@ class HubFilesTest {
         assertFalse(Files.exists(cache.resolve(FOLDER)), "the repo it emptied goes too");
     }
 
+    /** A model card pulled beside a model (#758) goes with the model's last file, as it says nothing alone. */
+    @Test void deletingAModelsLastFileTakesItsCardAndTheRepo() throws Exception {
+        fake.add(REPO, "one-Q4_0.gguf", 4_000, true);
+        fake.add(REPO, "two-Q4_0.gguf", 3_000, true);
+        fake.add(REPO, ModelCard.FILE, 100, false);
+        FornaxHub hub = hub();
+        Path one = hub.fetch(REPO + ":one-Q4_0.gguf", PullListener.NONE).get("gguf");
+        hub.fetch(REPO + ":two-Q4_0.gguf", PullListener.NONE);
+        Path card = one.resolveSibling(ModelCard.FILE);
+        assertTrue(Files.isRegularFile(card));
+
+        assertEquals(4_000, hub.deleteFile(REPO, "one-Q4_0.gguf").bytesFreed());
+        assertTrue(Files.isRegularFile(card), "another model of the snapshot keeps it");
+        Removal r = hub.deleteFile(REPO, "two-Q4_0.gguf");
+        assertEquals(3_100, r.bytesFreed());
+        assertTrue(r.removed().contains(card), r.removed().toString());
+        assertFalse(Files.exists(cache.resolve(FOLDER)), "the repo it emptied goes too");
+    }
+
+    /** {@code fornax rm org/name:file} evicts a set by reference: the card pulled beside it goes with its last file. */
+    @Test void evictingAModelsLastFileTakesItsCardAndPlansIt() throws Exception {
+        fake.add(REPO, "one-Q4_0.gguf", 4_000, true);
+        fake.add(REPO, "two-Q4_0.gguf", 3_000, true);
+        fake.add(REPO, ModelCard.FILE, 100, false);
+        FornaxHub hub = hub();
+        Path one = hub.fetch(REPO + ":one-Q4_0.gguf", PullListener.NONE).get("gguf");
+        hub.fetch(REPO + ":two-Q4_0.gguf", PullListener.NONE);
+        Path card = one.resolveSibling(ModelCard.FILE);
+
+        hub.evict(set("one-Q4_0.gguf"), List.of());
+        assertTrue(Files.isRegularFile(card), "another model of the snapshot keeps it");
+        var plan = hub.planEviction(set("two-Q4_0.gguf"), List.of());
+        assertTrue(plan.files().contains(card), plan.files().toString());
+        Eviction e = hub.evict(set("two-Q4_0.gguf"), List.of());
+        assertEquals(3_100, e.bytesFreed());
+        assertTrue(e.removed().contains(card), e.removed().toString());
+        assertFalse(Files.exists(cache.resolve(FOLDER)), "the repo it emptied goes too");
+    }
+
     @Test void aBlobAnotherEntryLinksStays() throws Exception {
         var f = fake.add(REPO, "bad.gguf", 4_000, true);
         FornaxHub hub = hub();

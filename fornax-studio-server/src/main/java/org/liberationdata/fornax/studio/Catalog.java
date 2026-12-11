@@ -8,6 +8,7 @@ import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelKinds;
 import org.liberationdata.fornax.hub.ModelSet;
+import org.liberationdata.fornax.hub.TextEncoders;
 import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.llama.SpeechRecognition;
 import org.liberationdata.fornax.sd.VideoGeneration;
@@ -135,6 +136,25 @@ final class Catalog {
         if (use != Capability.CHAT || LocalModels.declares(use, set)) return LocalModels.traits(use, set, Set.of());
         Path gguf = m.path("gguf");
         return LocalModels.traits(use, set, gguf == null ? Set.of() : template.apply(gguf));
+    }
+
+    /**
+     * The image presets a chat model found in the cache is a text encoder for, by their ids ({@code image:flux3-klein}),
+     * when the model card pulled beside its GGUF says it is one ({@link TextEncoders#imageSets}): a fine-tune of an image
+     * model's own encoder, published as a language model, whose header alone reads as chat's (#758). It stays a chat
+     * model here, as it is one to llama.cpp; this is for the page to say what it is for, and which image models take it.
+     * An empty list for a text encoder that fits none of them; null for any other model, a catalogue set's included.
+     */
+    List<String> textEncoderFor(Model m) {
+        Path gguf = m.path("gguf");
+        if (m.kind() != Kind.chat || gguf == null || set(m) != null) return null;
+        return TextEncoders.imageSets(gguf, header(gguf)).map(Catalog::presetIds).orElse(null);
+    }
+
+    /** Image sets by the ids of the presets the studio lists them as: each set's {@code image:} alias. */
+    static List<String> presetIds(List<ModelSet> sets) {
+        return sets.stream().map(s -> s.aliases().stream().filter(a -> a.startsWith("image:")).findFirst()
+                .orElse("image:" + s.id())).toList();
     }
 
     /**

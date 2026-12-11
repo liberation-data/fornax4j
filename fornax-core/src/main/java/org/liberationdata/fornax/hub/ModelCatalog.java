@@ -267,6 +267,28 @@ public final class ModelCatalog {
     public static boolean needsRefImage(ModelSet m) { return m.id().equals("qwen-image-edit"); }
 
     /**
+     * Each image set's own text encoder's shape ({@link TextEncoders#shape}), as its file's header gives it, recorded so
+     * that a replacement encoder pulled by reference can be named for the sets it fits before any of theirs is
+     * downloaded (#758). Width and layers are read from the catalogue's files: Qwen3-VL 4B's GGUF, Comfy-Org's Qwen3 4B and
+     * Qwen2.5-VL 7B safetensors, and Ministral 3 3B's GGUF. The architecture is each model's GGUF name (qwen3vl, qwen3,
+     * qwen2vl, mistral3), recorded for the two safetensors as well, which name none: so a pulled GGUF is named only for
+     * the sets of its own model, never for another of the same width and depth (a Qwen3-VL fine-tune isn't FLUX.2's
+     * Qwen3). {@code ModelCatalogTest} checks each against its file where the cache has it.
+     */
+    private static final Map<String, TextEncoders.Shape> TEXT_ENCODER_SHAPES = Map.of(
+            "flux2-klein", new TextEncoders.Shape("qwen3", 2560, 36),
+            "flux3-klein", new TextEncoders.Shape("qwen3vl", 2560, 36),
+            "qwen-image", new TextEncoders.Shape("qwen2vl", 3584, 28),
+            "qwen-image-edit", new TextEncoders.Shape("qwen2vl", 3584, 28),
+            "z-image-turbo", new TextEncoders.Shape("qwen3", 2560, 36),
+            "ernie-image-turbo", new TextEncoders.Shape("mistral3", 3072, 26));
+
+    /** The shape of an image set's own text encoder ({@link #TEXT_ENCODER_SHAPES}); empty for a set of another kind. */
+    public static Optional<TextEncoders.Shape> textEncoderShape(ModelSet m) {
+        return ALL.contains(m) ? Optional.ofNullable(TEXT_ENCODER_SHAPES.get(m.id())) : Optional.empty();
+    }
+
+    /**
      * Whether an image set takes reference images ({@code DiffusionModel.Request.withRefImages}): one it edits or composes
      * from. Qwen-Image-Edit needs one ({@link #needsRefImage}); FLUX.2 [klein] and FLUX 3 Image Klein may have them. Others draw from the prompt alone.
      */

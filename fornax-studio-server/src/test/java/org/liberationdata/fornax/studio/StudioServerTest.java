@@ -293,6 +293,24 @@ class StudioServerTest {
     }
 
     /**
+     * A chat model in the cache whose card says it is a text encoder for image models is listed as a chat model, with
+     * {@code textEncoderFor} naming the image presets that take it (#758); every other model has the field, null.
+     */
+    @Test void aTextEncoderIsListedAsChatWithTheImagePresetsThatTakeIt() throws Exception {
+        Path cache = dir.resolve("hub");
+        ModelFiles.put(cache, "someone/Klein-TE-GGUF", "te-Q4_K_M.gguf", org.liberationdata.fornax.hub.GgufHeaderTest.gguf(
+                "general.architecture", "qwen3vl", "qwen3vl.embedding_length", 2560L, "qwen3vl.block_count", 36L,
+                "tokenizer.ggml.model", "gpt2"));
+        ModelFiles.put(cache, "someone/Klein-TE-GGUF", "README.md",
+                "---\npipeline_tag: text-to-image\ntags: [text-encoder]\n---\n".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var te = model("chat:someone/Klein-TE-GGUF/te-Q4_K_M.gguf");
+        assertEquals("chat", te.get("kind"));
+        assertEquals(List.of("image:flux3-klein"), te.get("textEncoderFor"));
+        var chat = model("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf");
+        assertTrue(chat.containsKey("textEncoderFor") && chat.get("textEncoderFor") == null, chat.toString());
+    }
+
+    /**
      * Each model says what it can do, as a Fornax4j Server's {@code /v1/models} would (fornax4j#540): a catalogue chat
      * model what the catalogue declares, {@code tools} among it, though its chat is a stub; a preset its set's; and Get
      * models each set's declaration, the website's Tools segment's data.

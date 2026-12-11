@@ -383,4 +383,26 @@ class ModelCatalogTest {
         assertEquals("a reranker", Kind.RERANK.aNoun());
         assertTrue(ModelCatalog.hasServerEndpoint(Kind.RERANK), "/v1/rerank");
     }
+
+    /**
+     * Every image set records its own text encoder's shape (#758), and each is its file's, read from the header where
+     * the cache has the file: nothing is downloaded, so a machine without them checks only that each is recorded, with
+     * an architecture (so that a match is never width and depth alone).
+     */
+    @Test void everyImageSetRecordsItsTextEncodersShapeAsItsFileHasIt() {
+        for (ModelSet m : ModelCatalog.of(Kind.IMAGE)) {
+            var shape = ModelCatalog.textEncoderShape(m);
+            assertTrue(shape.isPresent() && shape.get().architecture() != null, m.id());
+            for (Source s : m.part("llm").orElseThrow().sources()) {
+                var file = org.liberationdata.fornax.HfCache.find(s);
+                if (file.isEmpty()) continue;
+                var read = TextEncoders.shape(file.get()).orElseThrow();
+                assertEquals(shape.get().width(), read.width(), m.id() + ": " + file.get());
+                assertEquals(shape.get().layers(), read.layers(), m.id() + ": " + file.get());
+                // a safetensors file names no architecture: the recorded one is its model's GGUF name
+                if (read.architecture() != null) assertEquals(shape.get().architecture(), read.architecture(), m.id());
+            }
+        }
+        assertEquals(Optional.empty(), ModelCatalog.textEncoderShape(ModelCatalog.require("qwen3-4b")));
+    }
 }

@@ -17,6 +17,7 @@ import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.hub.ModelSet.Part;
 import org.liberationdata.fornax.hub.ModelSet.Source;
+import org.liberationdata.fornax.hub.TextEncoders;
 
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -108,7 +109,11 @@ final class Pull {
         var models = GgufFiles.models(files.stream().map(RepoFile::path).toList());
         if (models.size() == 1) {
             String file = models.keySet().iterator().next();
-            String hint = tryIt(repo, file, pulled.get(models.get(file).get(0)), kind);
+            Path gguf = pulled.get(models.get(file).get(0));
+            // the card beside it, for what it says that the header can't (a text encoder's, #758): a pull downloading
+            // the GGUF has pulled it already; this pulls it for one downloaded before
+            if (gguf != null) hub.pullCard(repo, gguf);
+            String hint = tryIt(repo, file, gguf, kind);
             if (hint != null) out.println(hint);
         }
         return 0;
@@ -199,8 +204,10 @@ final class Pull {
      * chat for a language model llama.cpp's chat path loads, or the server's endpoint for an embedding, reranking or
      * stem-separation model. A file that is no model to run by reference ({@link LocalModels#noUse}: an encoder, an
      * image, video or speech model's weights, or one whose header doesn't say) gets a line that says what it is, and so
-     * does a file whose header can't be read: Fornax4j says it can't tell rather than call it a chat model (#707). Null
-     * when no command fits, or the file's name isn't one to put in a command ({@link Fmt#plain}).
+     * does a file whose header can't be read: Fornax4j says it can't tell rather than call it a chat model (#707). A
+     * language model whose model card, pulled beside it, says it is a text encoder for an image model
+     * ({@link TextEncoders#imageSets}) gets {@link #textEncoder}'s lines instead of chat's. Null when no command fits,
+     * or the file's name isn't one to put in a command ({@link Fmt#plain}).
      *
      * @param kind the kind {@code --kind} gave, which overrides what the files say; null for none
      */
@@ -215,6 +222,8 @@ final class Pull {
         else {
             Map<String, Object> header = gguf == null ? Map.of() : ModelKinds.beside(GgufHeader.read(gguf), gguf);
             if (header.isEmpty()) return "Fornax4j can't tell what " + ref + " is for: its GGUF header can't be read; --kind KIND says what it is for.";
+            var forImages = TextEncoders.imageSets(gguf, header);
+            if (forImages.isPresent()) return textEncoder(ref, forImages.get());
             var none = LocalModels.noUse(header);
             if (none.isPresent()) return "No command runs " + ref + " on its own: it is " + none.get() + ".";
             use = LocalModels.use(ref, header);
@@ -227,6 +236,24 @@ final class Pull {
             default -> null;
         };
         return hint == null ? null : hint.line();
+    }
+
+    /**
+     * What a text encoder for image models is ({@code sets}: the image sets it fits, as {@link TextEncoders#imageSets}
+     * names them, best first), as its model card says, and the command that draws with it in place of the first set's
+     * own: {@code fornax image <set> "..." --text-encoder <ref>}. One that fits no set here says so, and no command: it
+     * can't stand in for any encoder Fornax4j has.
+     */
+    static String textEncoder(String ref, List<ModelSet> sets) {
+        if (sets.isEmpty()) return ref + " is a text encoder (no matching image model here), as its model card says: no image "
+                + "model Fornax4j has takes a text encoder of its shape.";
+        List<String> ids = sets.stream().map(ModelSet::id).toList();
+        String names = ids.size() == 1 ? ids.get(0)
+                : String.join(", ", ids.subList(0, ids.size() - 1)) + " and " + ids.get(ids.size() - 1);
+        var argv = new ArrayList<>(command(sets.get(0)).orElseThrow().argv());
+        argv.addAll(List.of("--text-encoder", ref));
+        return ref + " is a text encoder for " + names + ", as its model card says." + System.lineSeparator()
+                + new Hint(argv, "").line();
     }
 
     /** {@link #tryIt(String, String, Path, Kind)} by what the files say, with no {@code --kind}. */

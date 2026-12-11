@@ -360,6 +360,8 @@ final class Studio implements AutoCloseable, ModelListing {
                     "loaded", loaded, "inUse", e != null && e.inUse() && loaded, "loading", loading.contains(m.id()),
                     "lastUsed", e == null ? null : e.lastUsed().toString(), "loadSeconds", loadSeconds.get(m.id()),
                     "stub", stubbed(m.kind()), "license", m.license(),
+                    // a chat model whose card says it is a text encoder for image models: which presets take it (#758)
+                    "textEncoderFor", catalog.textEncoderFor(m),
                     "capabilities", Catalog.wire(Catalog.traits(m, templates)), "takesContext", takesContext(m),
                     "contextLength", takesContext(m) ? (e != null && e.variant() instanceof Integer n ? n : defaultContext(m)) : null,
                     "maxContextLength", takesContext(m) && window(m) > 0 ? window(m) : null));

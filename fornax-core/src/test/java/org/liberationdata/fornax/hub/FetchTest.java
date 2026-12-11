@@ -256,8 +256,113 @@ class FetchTest {
         assertFalse(Files.exists(repoDir), "refs/ and .no_exist/ go with the last file");
     }
 
+    /** A pull's card isn't one of the model's parts, so the first part is the GGUF; a card left alone is its own set. */
+    @Test void aWholeReposCachedSetLeavesItsCardOutUnlessTheCardIsAllThereIs() throws Exception {
+        hub().fetch(REPO + ":Q8_0", PullListener.NONE);
+        Path snap = cache.resolve("models--org--Model-GGUF/snapshots/" + FakeHub.commit(REPO));
+        assertTrue(Files.exists(snap.resolve(ModelCard.FILE)));
+        FornaxHub hub = builder().offline(true).build();
+        ModelSet set = hub.cachedSet(ModelRef.parse(REPO)).orElseThrow();
+        assertEquals(List.of("m-Q8_0.gguf"), files(set));
+        assertEquals("gguf", set.parts().get(0).role());
+        ModelSet atCommit = hub.cachedSet(ModelRef.parse(REPO + "@" + FakeHub.commit(REPO))).orElseThrow();
+        assertEquals(List.of("m-Q8_0.gguf"), files(atCommit));
+        assertEquals(hub.planEviction(set).files(), hub.planEviction(atCommit).files());
+        assertTrue(hub.planEviction(set).files().stream().anyMatch(p -> p.endsWith(ModelCard.FILE)), "the card goes with the model");
+
+        Files.delete(snap.resolve("m-Q8_0.gguf"));
+        ModelSet card = hub.cachedSet(ModelRef.parse(REPO)).orElseThrow();
+        assertEquals(List.of(ModelCard.FILE), files(card));
+        hub.evict(card);
+        assertFalse(Files.exists(snap.resolve(ModelCard.FILE)));
+    }
+
     @Test void offlineWithNothingCachedSaysSo() {
         var e = assertThrows(HubException.class, () -> builder().offline(true).build().fetch(REPO + ":Q8_0", PullListener.NONE));
         assertEquals(HubException.Reason.OFFLINE, e.reason());
+    }
+
+    /**
+     * A GGUF pulled by reference brings its repo's model card into the same snapshot, at the commit the GGUF was
+     * downloaded at (#758): what it says a header can't, such as that a language model is a text encoder.
+     */
+    @Test void aReferencesPullBringsItsCardIntoTheSameSnapshot() throws Exception {
+        fake.add("enc/Klein-TE-GGUF", "te-Q4_K_M.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3vl",
+                "qwen3vl.embedding_length", 2560L, "qwen3vl.block_count", 36L, "tokenizer.ggml.model", "gpt2"), true);
+        fake.add("enc/Klein-TE-GGUF", "README.md", ModelCardTest.ENCODER.getBytes(java.nio.charset.StandardCharsets.UTF_8), false);
+        Path gguf = hub().fetch("enc/Klein-TE-GGUF", PullListener.NONE).get("gguf");
+        Path card = gguf.resolveSibling(ModelCard.FILE);
+        assertEquals(cache.resolve("models--enc--Klein-TE-GGUF/snapshots/" + FakeHub.commit("enc/Klein-TE-GGUF")), card.getParent());
+        assertEquals(ModelCardTest.ENCODER, Files.readString(card));
+        assertEquals(List.of("flux3-klein"),
+                TextEncoders.imageSets(gguf).orElseThrow().stream().map(ModelSet::id).toList());
+
+        int heads = fake.heads.get();   // a model already here is fetched without the Hub: no card asked for either
+        hub().fetch("enc/Klein-TE-GGUF", PullListener.NONE);
+        assertEquals(heads, fake.heads.get());
+    }
+
+    @Test void aRepoWithoutACardIsPulledAllTheSameAndAskedOnce() throws Exception {
+        fake.add("solo/NoCard-GGUF", "one-Q4_0.gguf", 1_000, true);
+        FornaxHub hub = hub();
+        Path gguf = hub.fetch("solo/NoCard-GGUF", PullListener.NONE).get("gguf");
+        assertEquals(1_000, Files.size(gguf));
+        assertFalse(Files.exists(gguf.resolveSibling(ModelCard.FILE)));
+        int heads = fake.heads.get();
+        assertEquals(Optional.empty(), hub.pullCard("solo/NoCard-GGUF", gguf));
+        assertEquals(heads, fake.heads.get(), "a card the Hub hasn't is asked for once by a hub");
+        assertEquals(Optional.empty(), hub().pullCard("solo/NoCard-GGUF", gguf));
+        assertEquals(heads + 1, fake.heads.get(), "another hub asks again");
+    }
+
+    @Test void aCardOverTheCapIsLeftOnTheHub() throws Exception {
+        fake.add("big/Card-GGUF", "one-Q4_0.gguf", 1_000, true);
+        var readme = fake.add("big/Card-GGUF", "README.md", (int) ModelCard.MAX_BYTES + 1, false);
+        Path gguf = hub().fetch("big/Card-GGUF", PullListener.NONE).get("gguf");
+        assertTrue(Files.isRegularFile(gguf));
+        assertFalse(Files.exists(gguf.resolveSibling(ModelCard.FILE)));
+        assertEquals(0, fake.gets(readme), "never downloaded");
+    }
+
+    @Test void pullCardBringsTheCardOfAModelDownloadedBefore() throws Exception {
+        Path gguf = hub().fetch(REPO + ":Q8_0", PullListener.NONE).get("gguf");
+        Path card = gguf.resolveSibling(ModelCard.FILE);
+        assertTrue(Files.isRegularFile(card));
+        Files.delete(card);   // as a pull from before cards were pulled left it
+        assertEquals(Optional.of(card), hub().pullCard(REPO, gguf));
+        assertEquals(100, Files.size(card));
+        assertEquals(Optional.empty(), builder().offline(true).build().pullCard("other/Repo", gguf), "not that repo's snapshot");
+        Path loose = Files.writeString(dir.resolve("loose.gguf"), "x");
+        assertEquals(Optional.empty(), hub().pullCard(REPO, loose), "in no snapshot");
+        Files.delete(card);
+        assertEquals(Optional.empty(), builder().offline(true).build().pullCard(REPO, gguf), "offline: none pulled");
+    }
+
+    @Test void aCatalogueReposCardIsntPulled() throws Exception {
+        var vlm = ModelSet.of("tiny-vl", Kind.VISION, "Tiny VL", "llama.cpp", Part.of("gguf", REPO, "m-Q4_K_M.gguf"));
+        FornaxHub hub = builder().catalogue(List.of(vlm)).build();
+        Path gguf = hub.fetch(REPO + ":Q8_0", PullListener.NONE).get("gguf");
+        assertFalse(Files.exists(gguf.resolveSibling(ModelCard.FILE)));
+        assertEquals(Optional.empty(), hub.pullCard(REPO, gguf), "nor by pullCard, as fornax pull of the repo asks");
+        assertFalse(Files.exists(gguf.resolveSibling(ModelCard.FILE)));
+    }
+
+    /** A Hub that answers with another commit than the weights' snapshot gives no card, rather than one in another snapshot. */
+    @Test void aCardOfAnotherCommitIsntTaken() throws Exception {
+        Path gguf = hub().fetch(REPO + ":Q8_0", PullListener.NONE).get("gguf");
+        Files.delete(gguf.resolveSibling(ModelCard.FILE));
+        fake.commitHeader = "b".repeat(40);
+        assertEquals(Optional.empty(), hub().pullCard(REPO, gguf));
+        assertFalse(Files.exists(cache.resolve("models--org--Model-GGUF/snapshots/" + "b".repeat(40))));
+    }
+
+    /** A gated repo's card, asked for without a token (a model pulled before with one), is none: never a failure. */
+    @Test void aGatedReposCardWithoutATokenIsNone() throws Exception {
+        fake.gate(REPO);
+        Path gguf = builder().token(fake.token).build().fetch(REPO + ":Q8_0", PullListener.NONE).get("gguf");
+        Path card = gguf.resolveSibling(ModelCard.FILE);
+        assertTrue(Files.isRegularFile(card), "pulled with the token");
+        Files.delete(card);
+        assertEquals(Optional.empty(), hub().pullCard(REPO, gguf));
     }
 }

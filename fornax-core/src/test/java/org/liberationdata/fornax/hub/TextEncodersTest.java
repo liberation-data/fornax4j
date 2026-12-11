@@ -9,6 +9,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -103,5 +104,55 @@ class TextEncodersTest {
         String why = TextEncoders.mismatch(own, Files.writeString(dir.resolve("notes.txt"), "hello")).orElseThrow();
         assertTrue(why.startsWith("notes.txt isn't a text encoder Fornax4j can read"), why);
         assertEquals(Optional.empty(), TextEncoders.mismatch(Files.writeString(dir.resolve("odd.bin"), "?"), own));
+    }
+
+    /** A GGUF of this shape in a snapshot of {@code repo}, with {@code card} as the snapshot's README (null for none). */
+    Path pulled(String repo, String arch, long width, long layers, String card) throws Exception {
+        Path snap = Files.createDirectories(dir.resolve("hub/models--" + repo.replace("/", "--") + "/snapshots/" + "c".repeat(40)));
+        if (card != null) Files.writeString(snap.resolve(ModelCard.FILE), card);
+        return Files.write(snap.resolve("enc-Q4_K_M.gguf"), GgufHeaderTest.gguf("general.architecture", arch,
+                arch + ".embedding_length", width, arch + ".block_count", layers, "tokenizer.ggml.model", "gpt2"));
+    }
+
+    static final String CARD = "---\npipeline_tag: text-to-image\ntags:\n- text-encoder\nbase_model: Qwen/Qwen3-VL-4B-Instruct\n---\n";
+
+    static List<String> ids(Optional<List<ModelSet>> sets) { return sets.orElseThrow().stream().map(ModelSet::id).toList(); }
+
+    /**
+     * A language model whose card says it is a text encoder for image models is named for the image sets its shape fits
+     * (#758): only those whose own encoder is its own model, by the architecture the catalogue records for each, so a
+     * Qwen3-VL fine-tune isn't named for FLUX.2's Qwen3 of the same width and depth.
+     */
+    @Test void aCardsTextEncoderIsNamedForTheImageSetsItsShapeFits() throws Exception {
+        assertEquals(List.of("flux3-klein"), ids(TextEncoders.imageSets(pulled("a/Klein-TE-GGUF", "qwen3vl", 2560, 36, CARD))));
+        assertEquals(List.of("ernie-image-turbo"), ids(TextEncoders.imageSets(pulled("b/Ernie-TE-GGUF", "mistral3", 3072, 26, CARD))));
+        assertEquals(List.of("qwen-image", "qwen-image-edit"), ids(TextEncoders.imageSets(pulled("c/Qwen-TE-GGUF", "qwen2vl", 3584, 28, CARD))));
+        // a Qwen3 4B text model is FLUX.2 [klein]'s and Z-Image's, not FLUX 3's qwen3vl
+        assertEquals(List.of("flux2-klein", "z-image-turbo"), ids(TextEncoders.imageSets(pulled("d/Q3-TE-GGUF", "qwen3", 2560, 36, CARD))));
+    }
+
+    @Test void aCardsTextEncoderOfNoSetsShapeFitsNone() throws Exception {
+        assertEquals(Optional.of(List.of()), TextEncoders.imageSets(pulled("a/Small-TE-GGUF", "qwen3", 1024, 28, CARD)));
+        Path snap = pulled("a/Odd-TE-GGUF", "qwen3", 1024, 28, CARD).getParent();
+        assertEquals(Optional.of(List.of()), TextEncoders.imageSets(Files.writeString(snap.resolve("odd.gguf"), "no header")),
+                "a shape that can't be read fits nothing: never guessed");
+    }
+
+    @Test void withoutACardThatSaysTextEncoderAndAnImagePipelineItIsNone() throws Exception {
+        assertEquals(Optional.empty(), TextEncoders.imageSets(pulled("a/NoCard-GGUF", "qwen3vl", 2560, 36, null)));
+        assertEquals(Optional.empty(), TextEncoders.imageSets(pulled("a/Chat-GGUF", "qwen3vl", 2560, 36,
+                "---\npipeline_tag: text-generation\ntags: [text-encoder]\n---\n")));
+        assertEquals(Optional.empty(), TextEncoders.imageSets(pulled("a/Image-GGUF", "qwen3vl", 2560, 36,
+                "---\npipeline_tag: text-to-image\ntags: [flux]\n---\n")));
+        assertEquals(Optional.empty(), TextEncoders.imageSets(gguf("loose.gguf", "qwen3vl", 2560, 36)), "in no snapshot: no card");
+    }
+
+    @Test void aHeaderAlreadyReadIsUsed() throws Exception {
+        Path f = pulled("a/Klein-TE-GGUF", "qwen3vl", 2560, 36, CARD);
+        var header = java.util.Map.<String, Object>of("general.architecture", "mistral3", "mistral3.embedding_length", 3072L,
+                "mistral3.block_count", 26L);
+        assertEquals(List.of("ernie-image-turbo"), ids(TextEncoders.imageSets(f, header)));
+        assertEquals(List.of("flux3-klein"), ids(TextEncoders.imageSets(f, java.util.Map.of())),
+                "an empty header: read from the file");
     }
 }

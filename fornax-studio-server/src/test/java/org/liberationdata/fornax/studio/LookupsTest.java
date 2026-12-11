@@ -282,6 +282,30 @@ class LookupsTest {
     }
 
     /**
+     * A language model whose card says it is a text encoder for image models is looked up as the chat model llama.cpp
+     * loads, with the image presets its shape fits beside it (#758): {@code textEncoderFor}, from the card's front
+     * matter as the Hub gives it and the start of the GGUF's header; null for any other model.
+     */
+    @Test void aTextEncodersLookupNamesTheImagePresetsItFits() throws Exception {
+        repo("acme/te-GGUF", "te-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3vl", "qwen3vl.embedding_length", 2560L,
+                "qwen3vl.block_count", 36L, "tokenizer.ggml.model", "gpt2", "tokenizer.ggml.tokens", new String[] {"a", "b"}), "qwen3vl");
+        cards.put("acme/te-GGUF", Map.of("gated", false, "gguf", Map.of("architecture", "qwen3vl"), "cardData",
+                Map.of("pipeline_tag", "text-to-image", "tags", List.of("text-encoder"), "base_model", "Qwen/Qwen3-VL-4B-Instruct")));
+        var b = Json.object(lookup("acme/te-GGUF:Q8_0").body());
+        assertEquals("chat", b.get("kind"), b.toString());
+        assertEquals(List.of("image:flux3-klein"), b.get("textEncoderFor"), b.toString());
+        var tiny = Json.object(lookup("acme/tiny-GGUF:Q8_0").body());
+        assertTrue(tiny.containsKey("textEncoderFor") && tiny.get("textEncoderFor") == null, tiny.toString());
+
+        Map<String, Object> card = Map.of("cardData", Map.of("pipeline_tag", "text-to-image", "tags", List.of("text-encoder")));
+        assertEquals(List.of(), Lookups.textEncoderFor(card, Map.of("general.architecture", "qwen3", "qwen3.embedding_length", 1024L,
+                "qwen3.block_count", 28L)), "no preset of its shape");
+        assertEquals(List.of(), Lookups.textEncoderFor(card, null), "a header that can't be read fits none: never guessed");
+        assertNull(Lookups.textEncoderFor(Map.of("cardData", Map.of("pipeline_tag", "text-generation", "tags", List.of("text-encoder"))), null));
+        assertNull(Lookups.textEncoderFor(null, null));
+    }
+
+    /**
      * An embedding model a server knows by a short name is looked up as its pinned reference, in any case: the sheet
      * gets that reference, with its licence and kind said as for any other (#598).
      */

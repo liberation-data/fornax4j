@@ -50,6 +50,12 @@ Qwen/Qwen2.5-1.5B-Instruct-GGUF @ 91cad51170dc in ~/.cache/huggingface/hub
 Try it: fornax chat Qwen/Qwen2.5-1.5B-Instruct-GGUF:qwen2.5-1.5b-instruct-q4_k_m.gguf
 ```
 
+The repo's model card (`README.md`) comes with a GGUF it pulls, into the same snapshot, for what it says that the
+GGUF's header can't: a repo whose card says its language model is a text encoder for image models
+(`pipeline_tag: text-to-image` and the tag `text-encoder`) gets `Try it: fornax image <model> "…" --text-encoder <ref>`
+for the image models it fits, not `fornax chat` ([Another text encoder](/docs/guides/images/#another-text-encoder)). A
+repo without a card, or with one over 1 MiB, is pulled all the same.
+
 Or **pick files** by name or glob, which also fetches files that aren't models, such as the licence or the model card.
 A file already in the cache isn't downloaded again:
 
