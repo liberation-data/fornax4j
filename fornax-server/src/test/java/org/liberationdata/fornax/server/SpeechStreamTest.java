@@ -208,6 +208,21 @@ class SpeechStreamTest {
         }
     }
 
+    /**
+     * An Error mid SSE stream ends it with no error event, as a chat stream's does, and never with
+     * {@code speech.audio.done}: a client doesn't take it for whole.
+     */
+    @Test void anErrorMidStreamEndsAnSseStreamWithoutDone() throws Exception {
+        engines.speakFailure = new LinkageError("the native library went away");
+        engines.speakFailAfter = 1;
+        var r = post("{\"input\": \"" + THREE + "\", \"stream_format\": \"sse\"}");
+        assertEquals(200, r.statusCode());
+        List<Object> events = events(r.body());
+        assertEquals(1, events.size(), events.toString());
+        assertEquals("speech.audio.delta", get(events.getFirst(), "type"));
+        assertTrue(logged.stream().anyMatch(l -> l.contains("the native library went away")), logged.toString());
+    }
+
     /** A client that hangs up is noticed at the next piece's write: no piece is started after that. */
     @Test void aClientThatGoesAwayStopsTheSpeech() throws Exception {
         for (String format : List.of("sse", "audio")) {
