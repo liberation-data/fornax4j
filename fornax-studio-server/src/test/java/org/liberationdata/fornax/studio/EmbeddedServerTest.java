@@ -30,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * so. A real {@link FornaxServer}, given a stand-in transcriber, so that no engine loads.
  */
 class EmbeddedServerTest {
+    static final String KEY = "embedded-key-" + java.util.UUID.randomUUID();
     @TempDir Path dir;
     private FornaxServer inside;
     private Studio studio;
@@ -81,12 +82,13 @@ class EmbeddedServerTest {
     }
 
     @Test void thePlacementSaysTheServerIsInThisBackend() throws Exception {
-        serve(new Ears(), StudioServer.madeKey());
+        serve(new Ears(), KEY);
         Map<String, Object> p = Json.object(call("GET", "/api/placement", null).body());
         assertEquals("server", p.get("placement"));
         assertEquals(true, p.get("inProcess"));
         assertEquals(true, p.get("provided"));
         assertEquals("http://127.0.0.1:" + inside.port(), p.get("server"));
+        assertFalse(p.containsKey("key") || p.toString().contains(KEY), "never the key");
     }
 
     @Test void aHostedPlacementIsOnThisComputerOnly() throws Exception {

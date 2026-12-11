@@ -315,13 +315,14 @@ final class Placement implements AutoCloseable {
      * unpinned model stays loaded unused there, or null when it never unloads one for being idle ({@link Idle}). Absent
      * where that isn't known. {@code devices}: what models run on there, as its health says ({@link #devices}), empty
      * where it doesn't. {@code inProcess}: true for a server running in this backend ({@link #hosted}), which is
-     * {@code placement} {@code server} too. Never the key. The server's health is asked once for all of it.
+     * {@code placement} {@code server} too; absent otherwise. Never the key. The server's health is asked once for all of it.
      */
     Map<String, Object> status() {
         Health health = onServer() ? health() : Health.UNKNOWN;
         Map<String, Object> out = Json.obj("placement", onServer() ? "server" : "local", "server", shown,
                 "provided", provided, "valid", problem == null, "problem", problem, "local", local ? "on" : "off",
-                "features", Features.of(this, health), "devices", health.devices(), "inProcess", inProcess);
+                "features", Features.of(this, health), "devices", health.devices());
+        if (inProcess) out.put("inProcess", true);
         if (health.idle().said()) out.put("idleMinutes", health.idle().minutes());
         return out;
     }
