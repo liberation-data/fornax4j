@@ -54,8 +54,8 @@ final class ServerDownloads implements ModelDownloads {
      * a route of the server runs it ({@link ModelCatalog#hasServerEndpoint}, the server's own check, which refuses any
      * other set with a 400 before anything downloads). Every set of those kinds, Qwen3-ASR's, the embedding sets and
      * the reranker among them (#553, #671, #745); not
-     * video (served since #554, but not a kind Studio lists on a server yet), detection, segmentation or a voice
-     * activity detector.
+     * video (served since #554, but not a kind Studio lists on a server yet), detection (served since #751, but not a
+     * kind Studio lists at all yet), segmentation or a voice activity detector.
      */
     static boolean offered(ModelSet s) {
         Catalog.Kind kind = kind(s.kind());

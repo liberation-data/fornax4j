@@ -490,6 +490,7 @@ project(':fornax-server') {
         implementation project(':fornax-demucs')
         implementation project(':fornax-acestep')
         implementation project(':fornax-yue2')
+        implementation project(':fornax-onnx')   // /v1/detections; without ONNX Runtime's library the route says so
     }
     // The server's streams, read by the OpenAI clients Java applications use (#392): OpenAI's SDK, Spring AI's and
     // LangChain4j's. Their own source set, so their jars stay out of the library's and its tests' classpaths; the tests
@@ -527,6 +528,11 @@ project(':fornax-cli') {
     def hostPlatform = os != 'macos' ? 'linux-x86_64-vulkan' : 'macos-aarch64-metal'  // no Intel Mac natives (#123)
     def natives = publishedNatives ? ["org.fornax4j:fornax-natives-${hostPlatform}:${publishedNatives}".toString()]
                                    : gradle.nativesDirs.keySet().collect { project(":fornax-natives-${it}") }
+    // ONNX Runtime, for the server's detections, as fornax-onnx's tests find it: every fornax-onnxruntime jar this build
+    // has (settings.gradle includes a platform when its library is built, or always with Microsoft's). Without one, the
+    // server still starts, and /v1/detections and /health say detection can't run.
+    def onnxRuntimes = gradle.onnxruntime.getProperty('platforms').split(',')*.trim()
+            .findAll { findProject(":fornax-onnxruntime-$it") }.collect { project(":fornax-onnxruntime-$it") }
     dependencies {
         implementation project(':fornax-llama')
         implementation project(':fornax-jitllm')
@@ -537,9 +543,11 @@ project(':fornax-cli') {
         implementation project(':fornax-whisper')
         implementation project(':fornax-demucs')
         implementation project(':fornax-server')
+        implementation project(':fornax-onnx')
         testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, to write test headers
         // 0.1.0's natives jar says Java 25 in its metadata (it holds no classes), so ask for it as 25
         natives.each { n -> runtimeOnly(n) { attributes { attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 25) } } }
+        onnxRuntimes.each { runtimeOnly(it) }
     }
     // ./gradlew :fornax-cli:installDist  ->  fornax-cli/build/install/fornax-cli/bin/fornax, with its jars in lib/.
     // The launchers are src/dist/bin/fornax and fornax.cmd, not Gradle's: their inputs (the java, the jars folder, the
@@ -552,23 +560,27 @@ project(':fornax-cli') {
     tasks.named('startScripts') { enabled = false }
     // `jbang org.fornax4j:fornax-cli:<version>` runs the jar's Main-Class.
     tasks.named('jar', Jar) { manifest { attributes 'Main-Class': application.mainClass.get() } }
-    // Published, the CLI takes the host's natives through org.fornax4j:fornax-natives, whose profiles Maven (and JBang,
-    // which resolves as Maven does) activate by OS and arch; not the natives jars this build happened to have.
-    // Gradle Module Metadata would name this build's natives jar for every platform: without it, Gradle reads the POM.
+    // Published, the CLI takes the host's natives through org.fornax4j:fornax-natives and fornax-onnxruntime, whose
+    // profiles Maven (and JBang, which resolves as Maven does) activate by OS and arch; not the natives jars this build
+    // happened to have. Gradle Module Metadata would name this build's jars for every platform: without it, Gradle reads
+    // the POM.
     tasks.withType(GenerateModuleMetadata).configureEach { enabled = false }
     ext.hostNatives = { Node pom ->
         def deps = pom.dependencies[0]
-        deps.dependency.findAll { it.artifactId.text().startsWith('fornax-natives-') }.each { deps.remove(it) }
+        def hosts = ['fornax-natives', 'fornax-onnxruntime']
+        deps.dependency.findAll { d -> hosts.any { d.artifactId.text().startsWith(it + '-') } }.each { deps.remove(it) }
         // A module of this build that isn't published would be a dependency nobody (JBang, Maven) can resolve
         def unpublished = deps.dependency.findAll { it.groupId.text() == 'org.fornax4j' }*.artifactId*.text()
                 .findAll { !rootProject.ext.published.containsKey(it) }
         if (unpublished) throw new GradleException("fornax-cli depends on $unpublished, which aren't published: add them to published")
-        def n = deps.appendNode('dependency')
-        n.appendNode('groupId', 'org.fornax4j')
-        n.appendNode('artifactId', 'fornax-natives')
-        n.appendNode('version', project.version.toString())
-        n.appendNode('type', 'pom')
-        n.appendNode('scope', 'runtime')
+        hosts.each { host ->
+            def n = deps.appendNode('dependency')
+            n.appendNode('groupId', 'org.fornax4j')
+            n.appendNode('artifactId', host)
+            n.appendNode('version', project.version.toString())
+            n.appendNode('type', 'pom')
+            n.appendNode('scope', 'runtime')
+        }
     }
     distributions {
         main {

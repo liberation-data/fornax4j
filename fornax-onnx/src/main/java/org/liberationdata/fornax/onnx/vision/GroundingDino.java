@@ -1,12 +1,14 @@
 package org.liberationdata.fornax.onnx.vision;
 
 import java.lang.foreign.Arena;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Function;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.onnx.OnnxModel;
 import org.liberationdata.fornax.onnx.OrtSession;
@@ -95,6 +97,17 @@ public final class GroundingDino implements AutoCloseable {
         if (weights.set().kind() != ModelSet.Kind.DETECTION) throw new IllegalArgumentException(weights.title() + " isn't a detector");
         var tokenizer = weights.tokenizer();
         return new GroundingDino(OnnxModel.open(weights.source("model"), options), tokenizer, weights.title());
+    }
+
+    /**
+     * A catalogue detection set opened from its files where they were found, each by its role ({@code model},
+     * {@code tokenizer}) and checked against the catalogue's pin: for a provider that finds a set through its own hub,
+     * which may not be the default Hugging Face cache {@link #open(VisionWeights, OrtSession.Options)} reads.
+     */
+    public static GroundingDino open(ModelSet set, Function<String, Path> files, OrtSession.Options options) {
+        if (set.kind() != ModelSet.Kind.DETECTION) throw new IllegalArgumentException(set.title() + " isn't a detector");
+        var tokenizer = VisionWeights.tokenizer(set, files);
+        return new GroundingDino(OnnxModel.open(VisionWeights.source(set, "model", files), options), tokenizer, set.title());
     }
 
     /** A model and its tokenizer opened by the caller; {@code title} names it to people. */

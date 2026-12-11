@@ -560,8 +560,8 @@ class ServerDownloadsTest {
     }
 
     /**
-     * A set no server serves, so not offered there, isn't got there either: video (#554), detection, segmentation and
-     * a voice activity detector.
+     * A set Studio doesn't list on a server, so not offered there, isn't got there either: video (#554) and detection
+     * (#751), which a server serves but Studio doesn't list there yet, segmentation and a voice activity detector.
      */
     @Test void aSetNothingRunsOnTheServerIsntGotThere() throws Exception {
         for (String id : List.of("ltx-2.5-distilled", "video:ltx-2.5-distilled", "grounding-dino-tiny", "sam2.1-tiny",

@@ -290,6 +290,7 @@ public final class ModelKinds {
             case SPEECH -> Kind.SPEECH;
             case TRANSCRIPTION -> Kind.TRANSCRIPTION;
             case SONG -> Kind.SONG;
+            case DETECTION -> Kind.DETECTION;
             default -> null;
         });
     }

@@ -66,6 +66,10 @@ final class NoEngines implements Engines {
 
     @Override public VideoJob checkVideo(String model, org.liberationdata.fornax.api.VideoRequest request) { throw none(model); }
 
+    @Override public Detected detect(String model, org.liberationdata.fornax.api.DetectRequest request) { throw none(model); }
+
+    @Override public void checkDetect(String model) { throw none(model); }
+
     @Override public List<Listed> models() { return List.of(); }
 
     /** None: listing them would load the engine library. */

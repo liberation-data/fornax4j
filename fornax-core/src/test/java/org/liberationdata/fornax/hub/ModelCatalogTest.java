@@ -317,10 +317,11 @@ class ModelCatalogTest {
 
     /**
      * The kinds the server has no endpoint for: these run from Java, so the server neither lists nor loads them. Songs
-     * have one, Fornax4j's own {@code /v1/audio/songs}, and video its jobs, {@code /v1/videos} (#554).
+     * have one, Fornax4j's own {@code /v1/audio/songs}, video its jobs, {@code /v1/videos} (#554), and detection
+     * {@code /v1/detections} (#751).
      */
-    @Test void detectionSegmentationAndVadHaveNoServerEndpoint() {
-        assertEquals(Set.of(Kind.DETECTION, Kind.SEGMENTATION, Kind.VAD),
+    @Test void segmentationAndVadHaveNoServerEndpoint() {
+        assertEquals(Set.of(Kind.SEGMENTATION, Kind.VAD),
                 Set.copyOf(java.util.Arrays.stream(Kind.values()).filter(k -> !ModelCatalog.hasServerEndpoint(k)).toList()));
     }
 

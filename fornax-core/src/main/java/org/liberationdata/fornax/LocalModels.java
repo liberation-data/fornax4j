@@ -65,7 +65,8 @@ public final class LocalModels {
             Capability.TRANSCRIPTION, "transcription",
             Capability.STEMS, "stem separation",
             Capability.SONG, "song generation",
-            Capability.VIDEO, "video generation"));
+            Capability.VIDEO, "video generation",
+            Capability.DETECTION, "detection"));
     /**
      * The catalogue kind whose models each use takes (chat's with vision's). Embeddings' and reranking's sets are found
      * by name, not as sets ({@link #BY_FILE}).
@@ -78,7 +79,8 @@ public final class LocalModels {
             Capability.SPEECH, Kind.SPEECH,
             Capability.TRANSCRIPTION, Kind.TRANSCRIPTION,
             Capability.SONG, Kind.SONG,
-            Capability.VIDEO, Kind.VIDEO));
+            Capability.VIDEO, Kind.VIDEO,
+            Capability.DETECTION, Kind.DETECTION));
     /** The uses a model is found for: {@link #find} refuses the other capabilities, which are traits, not uses. */
     public static final Set<Capability> USES = Collections.unmodifiableSet(WHAT.keySet());
     /**
@@ -369,6 +371,7 @@ public final class LocalModels {
             case TRANSCRIPTION -> Capability.TRANSCRIPTION;
             case SONG -> Capability.SONG;
             case VIDEO -> Capability.VIDEO;
+            case DETECTION -> Capability.DETECTION;
             default -> Capability.CHAT;
         };
         return ModelKinds.use(name, header).orElse(Capability.CHAT);   // the rule every caller shares
@@ -520,7 +523,7 @@ public final class LocalModels {
         String transcriptionRole = "model";
         // needs a catalogue set, not one file
         boolean needsSet = use == Capability.IMAGE || use == Capability.SPEECH || use == Capability.SONG
-                || use == Capability.VIDEO;
+                || use == Capability.VIDEO || use == Capability.DETECTION;
         if (ModelReferences.isPath(name)) {
             if (needsSet)
                 throw new IllegalArgumentException(name + ": " + what(use) + " needs several files; name one by its alias: "

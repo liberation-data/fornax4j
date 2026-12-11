@@ -501,7 +501,8 @@ class FornaxTest {
                 () -> m.generate(ImageRequest.of("a kiln")),
                 () -> unwrap(m.generateAsync(ImageRequest.of("a kiln"))),
                 () -> m.speak("Hi"),
-                () -> m.video(VideoRequest.of("a kiln")));
+                () -> m.video(VideoRequest.of("a kiln")),
+                () -> m.detect(png(32, 16), List.of("kiln")));
     }
 
     /** A server with a password in its URL, as {@link #aRefusedKeyIsServerRefusedExceptionFromEveryCall} has one. */
@@ -805,7 +806,10 @@ class FornaxTest {
                                     // a stem at another rate, or of another length, than the song's
                                     "{\"stems\":{\"a\":\"" + b64Wav(22050, 1) + "\"}}",
                                     "{\"stems\":{\"a\":\"" + b64Wav(44100, 1) + "\",\"b\":\"" + b64Wav(44100, 2) + "\"}}")),
-                    new Route(null, List.of(() -> m.separate(song)), List.of("{\"stems\":{\"a\":\"AAAA\"}}")))) {
+                    new Route(null, List.of(() -> m.separate(song)), List.of("{\"stems\":{\"a\":\"AAAA\"}}")),
+                    new Route("detections", List.of(() -> m.detect(png(32, 16), List.of("kiln"))),
+                            List.of("{}", "[]", "{\"width\":32,\"height\":16}", "{\"width\":32,\"height\":16,\"detections\":5}",
+                                    "{\"width\":32,\"height\":16,\"detections\":[{\"label\":\"cup\",\"score\":1,\"box\":[0,0,1,1]}]}")))) {
                 for (String reply : r.replies()) {
                     body.set(reply);
                     for (Executable call : r.calls()) {
@@ -834,17 +838,19 @@ class FornaxTest {
      * cast rather than given, the same; and in-process with no engine for it, naming the module to add.
      */
     @Test
-    void rerankEditSongAndStemsAreRefusedForAModelWithoutTheirTrait() {
+    void rerankEditSongStemsAndDetectionAreRefusedForAModelWithoutTheirTrait() {
         assertEquals(Capability.RERANK, Capability.of(Reranker.class));
         assertEquals(Capability.IMAGE_EDIT, Capability.of(ImageEditor.class));
         assertEquals(Capability.SONG, Capability.of(SongMaker.class));
         assertEquals(Capability.STEMS, Capability.of(StemSeparator.class));
+        assertEquals(Capability.DETECTION, Capability.of(Detector.class));
         try (Fornax fornax = remote()) {
             Map<Capability, Executable> lookups = new LinkedHashMap<>();
             lookups.put(Capability.RERANK, () -> fornax.reranker("qwen3-4b"));
             lookups.put(Capability.IMAGE_EDIT, () -> fornax.imageEditor("qwen3-4b"));
             lookups.put(Capability.SONG, () -> fornax.open("qwen3-4b").as(SongMaker.class));
             lookups.put(Capability.STEMS, () -> fornax.stemSeparator("qwen3-4b"));
+            lookups.put(Capability.DETECTION, () -> fornax.detector("qwen3-4b"));
             lookups.forEach((trait, e) -> {
                 var x = assertThrows(UnsupportedCapabilityException.class, e, trait.name());
                 assertEquals("qwen3-4b", x.model());
@@ -859,7 +865,7 @@ class FornaxTest {
             for (Executable e : List.<Executable>of(() -> chat.rerank("q", List.of("a")),
                     () -> chat.edit(ImageEditRequest.of("p", List.of(Image.of(png(64, 48))))),
                     () -> chat.song(SongRequest.of("lo-fi")), () -> chat.songAsync(SongRequest.of("lo-fi")),
-                    () -> chat.separate(song)))
+                    () -> chat.separate(song), () -> chat.detect(png(64, 48), List.of("cup"))))
                 assertEquals("qwen3-4b", assertThrows(UnsupportedCapabilityException.class, e).model());
         } finally { server.close(); }
         try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
@@ -870,6 +876,8 @@ class FornaxTest {
             modules.put("SONG: add org.fornax4j:fornax-acestep for ACE-Step or org.fornax4j:fornax-yue2 for YuE2 (or ",
                     () -> fornax.songMaker("ace-step-turbo"));
             modules.put("STEMS: add org.fornax4j:fornax-demucs", () -> fornax.stemSeparator("htdemucs"));
+            // fornax-onnx alone: org.fornax4j:fornax doesn't carry it, nor ONNX Runtime's library
+            modules.put("DETECTION: add org.fornax4j:fornax-onnx, or set fornax.server", () -> fornax.detector("grounding-dino-tiny"));
             modules.forEach((message, e) -> {
                 String m = assertThrows(IllegalStateException.class, e).getMessage();
                 assertTrue(m.startsWith("No local provider for " + message), m);
@@ -958,9 +966,9 @@ class FornaxTest {
 
     @Test
     void aTraitNoPublishedModuleRunsSaysSo() {
-        assertNull(Capability.DETECTION.module());
-        assertEquals("DETECTION isn't available in-process yet: set fornax.server to use a Fornax4j Server that has it",
-                Fornax.noProvider(Capability.DETECTION).getMessage());
+        assertNull(Capability.SEGMENTATION.module());
+        assertEquals("SEGMENTATION isn't available in-process yet: set fornax.server to use a Fornax4j Server that has it",
+                Fornax.noProvider(Capability.SEGMENTATION).getMessage());
         try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
             assertFalse(fornax.open("echo").is(String.class), "a check is false for a class that isn't a capability");
         }

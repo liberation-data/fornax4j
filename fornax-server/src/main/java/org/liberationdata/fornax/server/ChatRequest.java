@@ -194,9 +194,7 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
      * JPEG, GIF or BMP.
      */
     static long pixels(String base64) {
-        byte[] bytes;
-        try { bytes = Base64.getDecoder().decode(base64.replaceAll("\\s", "").replace('-', '+').replace('_', '/')); }
-        catch (IllegalArgumentException e) { throw ApiError.badRequest("an image_url's data isn't valid base64", "messages"); }
+        byte[] bytes = base64(base64, "an image_url's data isn't valid base64", "messages");
         try (var in = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
             var readers = in == null ? null : ImageIO.getImageReaders(in);
             if (readers != null && readers.hasNext()) {
@@ -220,6 +218,15 @@ record ChatRequest(String model, String engineJson, boolean stream, boolean incl
     private static long screen(byte[] b) {
         if (b.length < 10 || b[0] != 'G' || b[1] != 'I' || b[2] != 'F') return 0;
         return (long) (b[6] & 0xff | (b[7] & 0xff) << 8) * (b[8] & 0xff | (b[9] & 0xff) << 8);
+    }
+
+    /**
+     * The bytes of an image a request sends as base64, standard or URL-safe, whitespace ignored: a 400 on {@code param},
+     * saying {@code refused}, for what isn't base64.
+     */
+    static byte[] base64(String base64, String refused, String param) {
+        try { return Base64.getDecoder().decode(base64.replaceAll("\\s", "").replace('-', '+').replace('_', '/')); }
+        catch (IllegalArgumentException e) { throw ApiError.badRequest(refused, param); }
     }
 
     /** The image formats the engine decodes (stb_image) that ImageIO can read the size of, by ImageIO's names. */

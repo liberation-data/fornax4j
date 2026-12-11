@@ -8,6 +8,7 @@ import javax.imageio.ImageIO;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
 import org.liberationdata.fornax.GreyLevels;
+import org.liberationdata.fornax.internal.ExifOrientation;
 
 /**
  * An 8-bit RGB image, row by row, three bytes a pixel: what the vision models' preprocessing starts from.
@@ -46,6 +47,20 @@ public record Rgb(int width, int height, byte[] rgb) {
 
     /** Decodes a PNG or JPEG, within {@code limits}. */
     public static Rgb decode(byte[] encoded, Limits limits) {
+        return decode(encoded, limits, false);
+    }
+
+    /**
+     * {@link #decode}, a JPEG whose EXIF header says it is stored turned (a phone's picture) put the way it is seen
+     * ({@link ExifOrientation}), as Fornax4j Server takes the images it is sent to edit: for boxes in the pixels of the
+     * picture a person sees. Hugging Face's processors don't turn it, so a reference comparison decodes with
+     * {@link #decode}.
+     */
+    public static Rgb decodeUpright(byte[] encoded, Limits limits) {
+        return decode(encoded, limits, true);
+    }
+
+    private static Rgb decode(byte[] encoded, Limits limits, boolean upright) {
         if (encoded.length > limits.maxBytes()) throw new Refused("the image is larger than allowed");
         try (ImageInputStream in = ImageIO.createImageInputStream(new ByteArrayInputStream(encoded))) {
             var readers = ImageIO.getImageReaders(in);
@@ -57,7 +72,8 @@ public record Rgb(int width, int height, byte[] rgb) {
                 if (w <= 0 || h <= 0 || w > limits.maxSide() || h > limits.maxSide() || (long) w * h > limits.maxPixels()) {
                     throw new Refused("the image's width or height is over the limit");
                 }
-                return of(reader.read(0));
+                var image = reader.read(0);
+                return of(upright ? ExifOrientation.upright(image, ExifOrientation.of(encoded)) : image);
             } finally {
                 reader.dispose();
             }

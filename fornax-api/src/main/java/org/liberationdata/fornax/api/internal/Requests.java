@@ -3,6 +3,7 @@ package org.liberationdata.fornax.api.internal;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ChatRequest;
 import org.liberationdata.fornax.api.DecideRequest;
+import org.liberationdata.fornax.api.DetectRequest;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.ImageEditRequest;
 import org.liberationdata.fornax.api.ImageRequest;
@@ -14,6 +15,7 @@ import org.liberationdata.fornax.api.ToolChoice;
 import org.liberationdata.fornax.api.Track;
 import org.liberationdata.fornax.api.VideoRequest;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HexFormat;
@@ -801,9 +803,17 @@ public final class Requests {
      *
      * @throws IllegalArgumentException for more than {@link #MAX_EDIT_IMAGE_BYTES}
      */
-    public static void editImageBytes(String name, long bytes) {
+    public static void editImageBytes(String name, long bytes) { imageBytes(name, bytes, "an image to edit"); }
+
+    /**
+     * An image of this many bytes, named {@code name} in the message and {@code what} ("an image to edit") in its limit:
+     * the one byte limit of the images a request sends to be read, edited or searched.
+     *
+     * @throws IllegalArgumentException for more than {@link #MAX_EDIT_IMAGE_BYTES}
+     */
+    private static void imageBytes(String name, long bytes, String what) {
         if (bytes > MAX_EDIT_IMAGE_BYTES)
-            throw new IllegalArgumentException(name + " is " + bytes + " bytes; an image to edit can be at most "
+            throw new IllegalArgumentException(name + " is " + bytes + " bytes; " + what + " can be at most "
                     + MAX_EDIT_IMAGE_BYTES / (1 << 20) + " MB");
     }
 
@@ -813,9 +823,138 @@ public final class Requests {
      * @throws IllegalArgumentException for more than {@link #MAX_EDIT_IMAGE_PIXELS}
      */
     public static void editImagePixels(String name, int width, int height) {
+        imagePixels(name, width, height, "an image to edit");
+    }
+
+    /**
+     * An image of this size, as its header gives it, named as {@link #imageBytes} names it: the one pixel limit of the
+     * images a request sends, as the bytes don't bound it.
+     *
+     * @throws IllegalArgumentException for more than {@link #MAX_EDIT_IMAGE_PIXELS}
+     */
+    private static void imagePixels(String name, int width, int height, String what) {
         if ((long) width * height > MAX_EDIT_IMAGE_PIXELS)
-            throw new IllegalArgumentException(name + " is " + width + "x" + height + "; an image to edit can have at most "
+            throw new IllegalArgumentException(name + " is " + width + "x" + height + "; " + what + " can have at most "
                     + MAX_EDIT_IMAGE_PIXELS / 1_000_000 + " megapixels (4096x4096): scale it down first");
+    }
+
+    // ---- detection ----
+
+    /**
+     * The most labels one detection looks for. Grounding DINO runs once for each, with the image prepared once, so a
+     * request's work grows with them: 64 is more than a scene has kinds of things worth naming, and a list longer than
+     * that is a vocabulary to split over several requests.
+     */
+    public static final int MAX_DETECT_LABELS = 64;
+
+    /**
+     * The longest label, in characters: a bound on the text tokenized before the model's own check, as a label is a word
+     * or a short phrase, and Grounding DINO's text encoder reads at most 256 tokens of a prompt anyway.
+     */
+    public static final int MAX_DETECT_LABEL = 256;
+
+    /** What an image to detect in is called in a limit's message, as {@link #editImageBytes}' is "an image to edit". */
+    private static final String DETECT_IMAGE = "an image to detect in";
+
+    /**
+     * A detection's request, checked as a server checks it: the labels first, as they cost nothing to check; then the
+     * image, by its bytes and the size its header gives, before it is decoded ({@link #detectImage}); then the
+     * threshold, the cap and the overlap. What the model's tokenizer can't read of a label is the model's to check.
+     *
+     * @throws IllegalArgumentException for the first value refused
+     */
+    public static DetectRequest detect(DetectRequest r) {
+        detectLabels(r.labels());
+        detectImage(r.image());
+        if (r.threshold() != null) share(r.threshold(), "threshold");
+        if (r.maxDetections() != null && r.maxDetections() < 1)
+            throw new IllegalArgumentException("max_detections must be a whole number (1 or more)");
+        if (r.nmsIou() != null) share(r.nmsIou(), "nms_iou");
+        return r;
+    }
+
+    /**
+     * The labels a detection looks for, as a server refuses its {@code labels}: a NUL would cut the tokenizer's text
+     * short, and a blank label names nothing to find.
+     *
+     * @throws IllegalArgumentException for none, more than {@link #MAX_DETECT_LABELS}, or one that is blank, longer
+     *         than {@link #MAX_DETECT_LABEL} or has a NUL in it
+     */
+    public static List<String> detectLabels(List<String> labels) {
+        if (labels.isEmpty()) throw new IllegalArgumentException("labels is required: at least one thing to look for");
+        if (labels.size() > MAX_DETECT_LABELS)
+            throw new IllegalArgumentException("labels can have at most " + MAX_DETECT_LABELS
+                    + " items; split it into several requests");
+        for (String l : labels) {
+            if (l.isBlank()) throw new IllegalArgumentException("labels can't have a blank label: it names nothing to find");
+            if (l.length() > MAX_DETECT_LABEL)
+                throw new IllegalArgumentException("labels can have at most " + MAX_DETECT_LABEL + " characters each");
+            noNul(l, "labels");
+        }
+        return List.copyOf(labels);
+    }
+
+    /**
+     * An image to detect in, as a server checks its {@code image}: a PNG or a JPEG by its first bytes, under the byte
+     * and pixel limits of an image to edit, the size read from its header (a PNG's IHDR, a JPEG's frame header) before
+     * anything decodes it, as a small file can be a vast image. A JPEG's EXIF orientation turns it a quarter at most,
+     * which leaves its pixels as many. WebP is refused here as a server's image edits refuse it: the JDK reads none.
+     *
+     * @throws IllegalArgumentException for another type, more than {@link #MAX_EDIT_IMAGE_BYTES}, a header that doesn't
+     *         read, or more than {@link #MAX_EDIT_IMAGE_PIXELS}
+     */
+    public static void detectImage(byte[] image) {
+        imageBytes("image", image.length, DETECT_IMAGE);
+        int[] size = pngSize(image);
+        if (size == null) size = jpegSize(image);
+        if (size == null) {
+            boolean webp = image.length >= 12 && new String(image, 0, 4, StandardCharsets.ISO_8859_1).equals("RIFF")
+                    && new String(image, 8, 4, StandardCharsets.ISO_8859_1).equals("WEBP");
+            throw new IllegalArgumentException("image must be a PNG or JPEG file" + (webp ? ", not WebP, which isn't read"
+                    + " here yet: convert it first, e.g. ffmpeg -i in.webp in.png" : ", whose header gives its size"));
+        }
+        imagePixels("image", size[0], size[1], DETECT_IMAGE);
+    }
+
+    /** A PNG's width and height from its header ({@link Image#of}), or null for bytes that aren't a PNG's. */
+    private static int[] pngSize(byte[] b) {
+        try {
+            Image i = Image.of(b);
+            return new int[] {i.width(), i.height()};
+        } catch (IllegalArgumentException notAPng) { return null; }
+    }
+
+    /**
+     * A JPEG's width and height from its frame header (a SOF marker, which comes before the scan), or null for bytes that
+     * aren't a JPEG's or whose markers end before one: the markers are walked as {@code ExifOrientation} walks them.
+     */
+    private static int[] jpegSize(byte[] b) {
+        if (b.length < 4 || (b[0] & 255) != 0xFF || (b[1] & 255) != 0xD8) return null;
+        for (int at = 2; at + 4 <= b.length && (b[at] & 255) == 0xFF; ) {
+            int marker = b[at + 1] & 255;
+            if (marker == 0xFF) { at++; continue; }   // a fill byte
+            if (marker == 0x01 || marker >= 0xD0 && marker <= 0xD7) { at += 2; continue; }   // no length
+            int length = (b[at + 2] & 255) << 8 | b[at + 3] & 255;
+            if (marker == 0xDA || length < 2) return null;   // the scan, with no frame header before it
+            // SOF0 to SOF15, but DHT (C4), JPG (C8) and DAC (CC), which share the range: precision, height, width
+            if (marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC) {
+                if (at + 9 > b.length) return null;
+                int height = (b[at + 5] & 255) << 8 | b[at + 6] & 255, width = (b[at + 7] & 255) << 8 | b[at + 8] & 255;
+                return width > 0 && height > 0 ? new int[] {width, height} : null;
+            }
+            at += 2 + length;
+        }
+        return null;
+    }
+
+    /**
+     * A share, as {@code threshold} and {@code nms_iou} are: above 0 (a threshold of 0 keeps every one of the model's
+     * 900 queries, an overlap of 0 merges any two boxes that touch) and at most 1.
+     *
+     * @throws IllegalArgumentException for one outside that, NaN among them
+     */
+    private static void share(float v, String name) {
+        if (!(v > 0 && v <= 1)) throw new IllegalArgumentException(name + " must be a number above 0 and at most 1");
     }
 
     // ---- video ----

@@ -28,6 +28,11 @@ final class SyntheticScene {
     private SyntheticScene() {}
 
     static Rgb draw() {
+        return Rgb.of(image());
+    }
+
+    /** The scene as an image, to encode: what an app would send a detector as a PNG. */
+    static BufferedImage image() {
         var img = new BufferedImage(SIDE, SIDE, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = img.createGraphics();
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
@@ -80,7 +85,7 @@ final class SyntheticScene {
             }
         }
         g.dispose();
-        return Rgb.of(img);
+        return img;
     }
 
     /** The pool's water as a mask. */

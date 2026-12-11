@@ -64,8 +64,10 @@ public class LocalRuntimeSeamTest {
             try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
                 assertNotNull(fornax.chat("qwen3-4b"), "makes the providers; loads nothing");
                 LocalRuntime r = LocalRuntime.in(seen);
+                // DETECTION: fornax-onnx's provider, on the test classpath with fornax-server, which depends on it (#751)
                 assertEquals(EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.TRANSCRIPTION, Capability.IMAGE,
-                        Capability.VIDEO, Capability.SPEECH, Capability.STEMS, Capability.SONG), r.leasable(), "every engine's provider on this one runtime, so one pool");
+                        Capability.VIDEO, Capability.SPEECH, Capability.STEMS, Capability.SONG, Capability.DETECTION), r.leasable(),
+                        "every engine's provider on this one runtime, so one pool");
                 var s = r.settings();
                 assertEquals(Budget.ofThisMachine().bytes(), s.budgetBytes());
                 assertEquals(Duration.ofMinutes(15), s.idleTimeout());

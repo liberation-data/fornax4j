@@ -17,6 +17,7 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ContextEstimate;
 import org.liberationdata.fornax.api.ContextLengthException;
 import org.liberationdata.fornax.api.ContextMismatchException;
+import org.liberationdata.fornax.api.DetectRequest;
 import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.Image;
@@ -51,6 +52,9 @@ import org.liberationdata.fornax.jitllm.JitLlmProvider;
 import org.liberationdata.fornax.llama.Devices;
 import org.liberationdata.fornax.llama.LlamaProvider;
 import org.liberationdata.fornax.llama.SpeechRecognitionProvider;
+import org.liberationdata.fornax.onnx.OnnxProvider;
+import org.liberationdata.fornax.onnx.internal.ObjectDetections;
+import org.liberationdata.fornax.onnx.vision.Rgb;
 import org.liberationdata.fornax.sd.DiffusionProvider;
 import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.sd.Mp4;
@@ -86,8 +90,8 @@ import java.util.stream.Stream;
  * each capability has one implementation: chat and embeddings run on fornax-llama's provider (or fornax-jitllm's, when
  * jitllm is the language engine), reranking and deciding on fornax-llama's (jitllm does neither), images and their
  * edits, speech, transcription and stem separation on fornax-sd's, fornax-tts's, fornax-whisper's and fornax-demucs'
- * (and Qwen3-ASR's transcription on fornax-llama's), songs on fornax-acestep's and fornax-yue2's (each its own engine's sets), and video
- * on fornax-sd's {@link VideoProvider}, all made here over one
+ * (and Qwen3-ASR's transcription on fornax-llama's), songs on fornax-acestep's and fornax-yue2's (each its own engine's
+ * sets), video on fornax-sd's {@link VideoProvider}, and detection on fornax-onnx's, all made here over one
  * {@link LocalRuntime} with the server's settings. Nothing is loaded here: the providers load
  * their own models. What stays is the server's: each request's model looked up first (a name that names nothing is a
  * 404 before anything is downloaded), what the providers throw as HTTP errors, and the listing.
@@ -117,14 +121,14 @@ final class ProviderEngines implements Engines {
     static final String RERANK = "qwen3-reranker-0.6b";
 
     /**
-     * The providers the server runs transcription, images, speech, stem separation, songs and video on, made from their factories
+     * The providers the server runs transcription, images, speech, stem separation, songs, video and detection on, made from their factories
      * rather than found with {@link java.util.ServiceLoader}: the server depends on these engine modules, and a provider
      * found on the classpath besides would serve a route the server's own code doesn't.
      */
     static final List<LocalProvider.Factory> PROVIDERS = List.of(new WhisperProvider.Factory(),
             new SpeechRecognitionProvider.Factory(), new DiffusionProvider.Factory(), new TtsProvider.Factory(),
             new DemucsProvider.Factory(), new AceStepProvider.Factory(), new Yue2Provider.Factory(),
-            new VideoProvider.Factory());
+            new VideoProvider.Factory(), new OnnxProvider.Factory());
 
     /**
      * The language engine's provider, for chat and embeddings, then {@link #PROVIDERS}: fornax-llama's, or fornax-jitllm's
@@ -156,6 +160,11 @@ final class ProviderEngines implements Engines {
     private final List<Songs> songs;
     /** The provider that makes video, as fornax-api's {@link VideoMaker}; null where none does (a test's providers). */
     private final LocalProvider videoProvider;
+    /**
+     * The provider that detects objects, through {@link ObjectDetections}: fornax-onnx's; null where none does (a test's
+     * providers). Made whether ONNX Runtime's library is here or not: it says which ({@link ObjectDetections#unavailable}).
+     */
+    private final ObjectDetections detector;
     /** The ffmpeg that writes a clip's mp4, looked for at each check ({@link Mp4#find}), as the provider looks: null for none. */
     private volatile Supplier<String> ffmpeg = () -> Mp4.find(null);
     private final JsonChat chats, embedder;
@@ -254,6 +263,11 @@ final class ProviderEngines implements Engines {
             this.edits = e;
             this.videoProvider = providers.stream().filter(p -> p.capabilities().contains(Capability.VIDEO)).findFirst()
                     .orElse(null);
+            LocalProvider detecting = providers.stream().filter(p -> p.capabilities().contains(Capability.DETECTION))
+                    .findFirst().orElse(null);
+            if (detecting != null && !(detecting instanceof ObjectDetections))
+                throw new IllegalStateException("the detection provider gives no detections (ObjectDetections)");
+            this.detector = (ObjectDetections) detecting;
         } catch (RuntimeException e) {   // nobody else could close what was made: the runtime's pool has a reaper thread
             RuntimeException c = state.closeAfter(made);
             if (c != null) e.addSuppressed(c);
@@ -283,8 +297,9 @@ final class ProviderEngines implements Engines {
      * Loads (downloading first if need be) each model the server was started with, for what {@link LocalModels#use}
      * says it is: {@link LocalRuntime#warm}, through the provider for that use, which logs each "loaded ... in ...s". A
      * chat, embedding or reranking model this server's language engine can't run (a vision model on jitllm, a BERT model
-     * whose file is here, or a reranker on jitllm), and a catalogue set of a kind no route here runs
-     * ({@link #requireRoute}), fails first, before anything is downloaded. What the lookup refuses fails as the HTTP
+     * whose file is here, or a reranker on jitllm), a detector where ONNX Runtime can't run ({@link #checkDetection}),
+     * and a catalogue set of a kind no route here runs ({@link #requireRoute}), fails first, before anything is
+     * downloaded. What the lookup refuses fails as the HTTP
      * error a request would get ({@link #apiError}), which {@link FornaxServer#start} reports by its message.
      */
     void warm() { warm(WarmListener.NONE); }
@@ -297,6 +312,7 @@ final class ProviderEngines implements Engines {
             if (use == Capability.CHAT) checkChat(name, false, false);
             else if (use == Capability.EMBEDDING) checkEmbedding(find(name, use, false));
             else if (use == Capability.RERANK) checkReranker(find(name, use, false).id());
+            else if (use == Capability.DETECTION) checkDetection();   // a server started with a detector it can't run
         }
         try { runtime.warm(listener); }
         catch (IllegalArgumentException | UncheckedIOException e) { throw apiError(e); }
@@ -647,6 +663,65 @@ final class ProviderEngines implements Engines {
         return e;
     }
 
+    // ---- detection ----
+
+    /**
+     * Why this server can't detect objects, or null where it can: no provider detects (a test's providers), or
+     * fornax-onnx's can't, as ONNX Runtime's library wasn't found or didn't load. The reason, which can name the server's
+     * own paths, goes to the server's log once; a client is told what to do ({@link #UNAVAILABLE}).
+     */
+    private String detectionUnavailable() {
+        if (detector == null) return "no engine of this server detects objects";
+        String why = detector.unavailable();
+        if (why != null && !toldWhy) {
+            toldWhy = true;
+            runtime.settings().log().accept("detection can't run: " + why);
+        }
+        return why;
+    }
+
+    /** Whether the reason detection can't run has gone to the log: once, whenever it is first asked. */
+    private volatile boolean toldWhy;
+
+    /** What a request for a detection is told where ONNX Runtime can't run: a 400, as video without ffmpeg is. */
+    static final String UNAVAILABLE = "this server can't detect objects: detection runs on ONNX Runtime, whose library "
+            + "wasn't found where the server runs, or didn't load (the server's log says which). Give the server the "
+            + "fornax-onnxruntime natives jar for its platform, or name the library with -Dfornax.onnxruntime.lib";
+
+    @Override public boolean detects() { return detectionUnavailable() == null; }
+
+    /**
+     * Refuses a detection where none can run: a 400 on {@code model}, {@code onnxruntime_unavailable}, before the model
+     * is downloaded or loaded, as a clip without ffmpeg is refused ({@link #checkVideo}).
+     */
+    private void checkDetection() {
+        if (detector == null) throw ApiError.badRequest("no engine of this server detects objects", "model");
+        if (detectionUnavailable() != null)
+            throw new ApiError(400, "invalid_request_error", UNAVAILABLE, "model", "onnxruntime_unavailable");
+    }
+
+    /**
+     * fornax-onnx's provider, through {@link ObjectDetections}: the model found with nothing downloaded or loaded, then
+     * refused where detection can't run here ({@link #checkDetection}), then found and leased as every route's is
+     * ({@link #find}, through the runtime's {@link LocalRuntime#forCall}), so a model of another kind is a 400 on
+     * {@code model}, and one not loaded where models load only when told to a 409. An image whose header reads but
+     * which doesn't decode is a 400 on {@code image} ({@link Rgb.Refused}); a label the model's tokenizer can't read as
+     * one (a '.' in it), a 400 on {@code labels}. The call's timing is the pool's, as in-process.
+     */
+    @Override public Detected detect(String model, DetectRequest request) {
+        checkDetect(model);
+        Found f = find(model, Capability.DETECTION, true);
+        var timing = new LoadListener.Timing();
+        try { return new Detected(f.id(), detector.detect(f.id(), request, timing), timing.get()); }
+        catch (RuntimeException e) { throw provided(e, e instanceof Rgb.Refused ? "image" : "labels"); }
+    }
+
+    /** {@link #detect}'s refusals that come before the model is downloaded or loaded: the lookup's, and {@link #checkDetection}. */
+    @Override public void checkDetect(String model) {
+        find(model, Capability.DETECTION, false);
+        checkDetection();
+    }
+
     // ---- video ----
 
     /** Where the ffmpeg is looked for at each check: for tests, which run with a stand-in engine and no ffmpeg, or none. */
@@ -962,6 +1037,7 @@ final class ProviderEngines implements Engines {
             catch (RuntimeException e) { throw provided(e, "model"); }
         } else if (f.use() == Capability.EMBEDDING) checkEmbedding(f);
         else if (f.use() == Capability.RERANK) checkReranker(f.id());
+        else if (f.use() == Capability.DETECTION) checkDetection();
     }
 
     /**
@@ -992,7 +1068,8 @@ final class ProviderEngines implements Engines {
      * catalogue chat model declares, or what any other chat model's template can do once its GGUF is on disk
      * ({@link JsonChat#templateTraits}: {@code tools}, {@code thinking}), where the language engine reads templates
      * ({@link JsonChat#readsTemplates}), but nothing of a vision model when jitllm, which check() refuses it for, runs
-     * the language models, nor of a reranker where nothing reranks, nor {@code decide} where nothing decides.
+     * the language models, nor of a reranker where nothing reranks, nor of a detector where detection can't run, nor
+     * {@code decide} where nothing decides.
      */
     private List<String> capabilities(String id, Capability use) {
         // a model known by name is no set here, as LocalModels lists it
@@ -1001,6 +1078,7 @@ final class ProviderEngines implements Engines {
         Set<Capability> traits = models.traits(id, use, set, chats.readsTemplates() ? chats::templateTraits : null);
         if (traits.contains(Capability.VISION) && jitllm) return List.of();   // as check() refuses
         if (traits.contains(Capability.RERANK) && reranker == null) return List.of();   // as checkReranker() refuses
+        if (traits.contains(Capability.DETECTION) && detectionUnavailable() != null) return List.of();   // as checkDetection()
         return traits.stream().filter(c -> c != Capability.DECIDE || decider != null)   // as decide() refuses
                 .map(c -> c.name().toLowerCase(Locale.ROOT)).toList();
     }
