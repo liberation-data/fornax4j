@@ -36,10 +36,10 @@ final class Image {
                                    a folder, or a name ending in /, puts image.png in it)
               --width N            default 1024, or the --ref image's; a multiple of 16
               --height N           default 1024, or the --ref image's; a multiple of 16
-              --steps N            default 20 (8 for z-image-turbo and ernie-image-turbo)
-              --cfg X              guidance scale (default 4.0 for flux2-klein, 2.5 for the Qwen-Image models, 1.0 for the Turbos)
+              --steps N            default 20 (8 for z-image-turbo and ernie-image-turbo, 16 for flux3-klein)
+              --cfg X              guidance scale (default 4.0 for flux2-klein, 2.5 for the Qwen-Image models, 1.0 for flux3-klein and the Turbos)
               --seed N             default random; the seed is printed, to make the same image again
-              --ref FILE           an image to edit (qwen-image-edit needs one; flux2-klein may have one)
+              --ref FILE           an image to edit (qwen-image-edit needs one; flux2-klein and flux3-klein may have one)
               --force              load it even if it looks too big for the memory there is""".formatted(Models.ids(Kind.IMAGE));
 
     /** What to draw, with every default filled in. */

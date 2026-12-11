@@ -101,6 +101,7 @@ The catalogue's ids, each with its kind and the other names `ModelCatalog.byName
 | `qwen3-asr-1.7b` | `TRANSCRIPTION` | `transcription:qwen3-asr-1.7b` |
 | `lfm3-audio-asr` | `TRANSCRIPTION` | `transcription:lfm3-audio` |
 | `flux2-klein` | `IMAGE` | `image:flux2-klein` |
+| `flux3-klein` | `IMAGE` | `image:flux3-klein` |
 | `qwen-image` | `IMAGE` | `image:qwen-image-2512` |
 | `qwen-image-edit` | `IMAGE` | `image:qwen-image-edit` |
 | `z-image-turbo` | `IMAGE` | `image:z-image-turbo` |
