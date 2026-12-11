@@ -12,8 +12,8 @@ import java.nio.file.Path;
 import java.util.List;
 import javax.imageio.ImageIO;
 import org.junit.jupiter.api.Test;
-import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.api.DetectRequest;
+import org.liberationdata.fornax.onnx.OrtAvailable;
 import org.liberationdata.fornax.api.Detections;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
@@ -30,7 +30,7 @@ class DetectorIT {
 
     @Test
     void findsThePoolAndTheRoofThroughTheApi() throws Exception {
-        assumeTrue(NativeLibrary.locate("onnxruntime").isPresent(), "no ONNX Runtime: -Pfornax.onnx.library");
+        OrtAvailable.assume();
         var weights = VisionWeights.GROUNDING_DINO_TINY;
         assumeTrue(weights.downloaded(), weights.id() + " not downloaded: " + weights.downloadCommand());
         var png = new ByteArrayOutputStream();
@@ -54,7 +54,7 @@ class DetectorIT {
 
     @Test
     void florenceFindsWithoutLabelsThroughTheApi() throws Exception {
-        assumeTrue(NativeLibrary.locate("onnxruntime").isPresent(), "no ONNX Runtime: -Pfornax.onnx.library");
+        OrtAvailable.assume();
         var weights = VisionWeights.FLORENCE_2_BASE;
         assumeTrue(weights.downloaded(), weights.id() + " not downloaded: " + weights.downloadCommand());
         byte[] jpeg = Files.readAllBytes(Path.of("..").toAbsolutePath().normalize().resolve("website/src/assets/splash.jpg"));
