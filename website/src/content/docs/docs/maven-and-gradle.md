@@ -106,7 +106,8 @@ version from the BOM).
 `fornax-onnx` runs ONNX models through ONNX Runtime 1.29.0, in process through FFM, on the CPU for now. ONNX Runtime
 comes in natives jars of its own, `fornax-onnxruntime-<os>-<arch>`, for `linux-x86_64`, `linux-aarch64` and
 `macos-aarch64`: built from ONNX Runtime's release commit without telemetry. One jar serves every backend, so it is
-found whatever `fornax.backend` says.
+found whatever `fornax.backend` says. Their version is ONNX Runtime's and a build number, such as `1.29.0-1`, not
+Fornax4j's: the BOM has it, so leave it out as for the other modules.
 
 - **Maven:** add `org.fornax4j:fornax-onnxruntime` (type `pom`, scope `runtime`) beside `fornax-onnx`. Its profiles
   pick the jar for the machine, as `fornax-natives` does.

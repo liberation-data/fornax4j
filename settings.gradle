@@ -64,7 +64,35 @@ if (!(ortSource in ['build', 'microsoft'])) throw new GradleException("fornax.on
 gradle.ext.onnxruntime = ort
 gradle.ext.onnxruntimeSource = ortSource
 gradle.ext.onnxruntimeDirs = [:]  // platform -> build/onnxruntime/<platform>, for source=build
-ort.getProperty('platforms').split(',')*.trim().each { platform ->
+
+// The jars are published at artifact.version, apart from Fornax4j's version, and only when Maven Central hasn't got it
+// (#793). What goes into them is hashed, each key's line then LICENSE's bytes, and pinned as artifact.inputs: a change
+// to any of it without a new artifact.version would make jars unlike the ones already on Central at that version, so
+// every build fails until both are changed. The release then finds the new version missing from Central and builds it.
+def ortVersion = ort.getProperty('version')
+def ortArtifactVersion = ort.getProperty('artifact.version', '')
+if (!(ortArtifactVersion ==~ /${java.util.regex.Pattern.quote(ortVersion)}-[0-9]+/)) {
+    throw new GradleException("onnxruntime.properties: artifact.version is ONNX Runtime's version and a build number, such as $ortVersion-1, not '$ortArtifactVersion'")
+}
+def ortInputs = java.security.MessageDigest.getInstance('SHA-256').with { md ->
+    ['version', 'source.repository', 'source.commit', 'platforms', 'flags', 'flags.macos'].each { k ->
+        md.update("$k=${ort.getProperty(k, '')}\n".getBytes('UTF-8'))
+    }
+    md.update(file('native/onnxruntime/LICENSE').bytes)
+    md.digest().encodeHex().toString()
+}
+if (ortInputs != ort.getProperty('artifact.inputs')) {
+    throw new GradleException("ONNX Runtime's inputs in native/onnxruntime/ changed: their hash is $ortInputs, not the pinned " +
+            "${ort.getProperty('artifact.inputs')}. Raise artifact.version's build number (from $ortArtifactVersion), set " +
+            "artifact.inputs=$ortInputs and delete the artifact.sha256 lines in onnxruntime.properties (RELEASING.md)")
+}
+
+// -Pfornax.onnxruntime.central=true (the release, when scripts/onnxruntime-central.sh found artifact.version on Maven
+// Central and checked it there): no projects for the jars, so nothing builds or publishes them again; fornax-onnx's
+// tests take the host's jar from Central instead.
+def ortFromCentral = providers.gradleProperty('fornax.onnxruntime.central').getOrElse('false').toBoolean()
+gradle.ext.onnxruntimeFromCentral = ortFromCentral
+if (!ortFromCentral) ort.getProperty('platforms').split(',')*.trim().each { platform ->
     def built = file("build/onnxruntime/$platform")
     if (ortSource == 'build' && !built.isDirectory()) {
         // a release ships every platform's: one missing is a failed build, not a missing jar

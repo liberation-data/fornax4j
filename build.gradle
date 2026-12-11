@@ -159,6 +159,13 @@ ext.published = [
     'fornax-server' : 'Fornax server: an OpenAI-compatible HTTP API (chat, embeddings, images, speech, transcription) over the Fornax engines, on the JDK\'s HTTP server (and org.tukaani:xz, through fornax-core)',
     'fornax-cli'    : 'Fornax CLI: the fornax command (chat, image, song, speak, transcribe, see, pull, server), runnable with JBang: jbang fornax@fornax4j',
 ]
+// ONNX Runtime's natives jars are published at a version of their own, artifact.version in onnxruntime.properties
+// (#793): they hold the same library release after release, so a release publishes them only when Central hasn't got
+// that version. Set here, before the coordinates below read it, and over -Pversion, which sets every project's.
+// A -SNAPSHOT build keeps them at its own version, as before: a local publishToMavenLocal (or one with
+// -Pfornax.onnxruntime.source=microsoft) never puts a jar at artifact.version, the one on Central, where builds resolve it.
+ext.onnxruntimeJarVersion = version.toString().endsWith('-SNAPSHOT') ? version.toString() : gradle.onnxruntime.getProperty('artifact.version')
+configure(subprojects.findAll { it.name.startsWith('fornax-onnxruntime-') }) { version = rootProject.onnxruntimeJarVersion }
 configure(subprojects.findAll { published.containsKey(it.name) || it.name.startsWith('fornax-natives') || it.name.startsWith('fornax-onnxruntime') || it.name == 'fornax-bom' }) { p ->
     if (p.name in pomOnly) apply plugin: 'java-platform'  // before the publishing plugin's configure below
     apply plugin: 'com.vanniktech.maven.publish'
@@ -226,7 +233,7 @@ configure(subprojects.findAll { it.name.startsWith('fornax-onnxruntime-') }) { p
         from(rootProject.file('native/onnxruntime/LICENSE')) { into notes }
     }
     if (gradle.onnxruntimeSource == 'build') {
-        // the onnxruntime workflow leaves the library, ThirdPartyNotices.txt and SOURCE.txt (repository, commit, flags)
+        // the onnxruntime workflow leaves the library, ThirdPartyNotices.txt and SOURCE.txt (repository, commit, flags, inputs)
         def dir = gradle.onnxruntimeDirs[platform]
         tasks.named('jar', Jar) {
             from(dir) { include libFile; into "org/fornax4j/natives/$platform" }
@@ -235,6 +242,10 @@ configure(subprojects.findAll { it.name.startsWith('fornax-onnxruntime-') }) { p
                 ['SOURCE.txt', libFile].each { if (!new File(dir, it).isFile()) throw new GradleException("$platform: no $it in $dir") }
                 def source = new File(dir, 'SOURCE.txt').text
                 if (!source.contains(ort.getProperty('source.commit'))) throw new GradleException("$platform: $dir wasn't built at ${ort.getProperty('source.commit')}")
+                // the jar is published at artifact.version, so its library must be built from the inputs pinned for it
+                if (!source.readLines().contains("inputs: ${ort.getProperty('artifact.inputs')}".toString())) {
+                    throw new GradleException("$platform: $dir wasn't built from the inputs pinned as artifact.inputs (its SOURCE.txt has no 'inputs: ${ort.getProperty('artifact.inputs')}')")
+                }
             }
         }
     } else {
@@ -468,6 +479,9 @@ project(':fornax-onnx') {
     def hostArch = System.getProperty('os.arch') in ['amd64', 'x86_64'] ? 'x86_64' : 'aarch64'
     if (findProject(":fornax-onnxruntime-$hostOs-$hostArch")) {
         dependencies { testRuntimeOnly project(":fornax-onnxruntime-$hostOs-$hostArch") }
+    } else if (gradle.onnxruntimeFromCentral) {
+        // the release, reusing the jars on Maven Central (settings.gradle): the tests run on the one users get
+        dependencies { testRuntimeOnly "org.fornax4j:fornax-onnxruntime-$hostOs-$hostArch:${gradle.onnxruntime.getProperty('artifact.version')}" }
     }
 }
 
@@ -564,10 +578,13 @@ project(':fornax-cli') {
     def natives = publishedNatives ? ["org.fornax4j:fornax-natives-${hostPlatform}:${publishedNatives}".toString()]
                                    : gradle.nativesDirs.keySet().collect { project(":fornax-natives-${it}") }
     // ONNX Runtime, for the server's detections, as fornax-onnx's tests find it: every fornax-onnxruntime jar this build
-    // has (settings.gradle includes a platform when its library is built, or always with Microsoft's). Without one, the
-    // server still starts, and /v1/detections and /health say detection can't run.
-    def onnxRuntimes = gradle.onnxruntime.getProperty('platforms').split(',')*.trim()
-            .findAll { findProject(":fornax-onnxruntime-$it") }.collect { project(":fornax-onnxruntime-$it") }
+    // has (settings.gradle includes a platform when its library is built, or always with Microsoft's), or, in a release
+    // that reuses the jars on Maven Central (settings.gradle), every platform's from there. Without one, the server
+    // still starts, and /v1/detections and /health say detection can't run.
+    def ortPlatforms = gradle.onnxruntime.getProperty('platforms').split(',')*.trim()
+    def onnxRuntimes = gradle.onnxruntimeFromCentral
+            ? ortPlatforms.collect { "org.fornax4j:fornax-onnxruntime-$it:${gradle.onnxruntime.getProperty('artifact.version')}".toString() }
+            : ortPlatforms.findAll { findProject(":fornax-onnxruntime-$it") }.collect { project(":fornax-onnxruntime-$it") }
     dependencies {
         implementation project(':fornax-llama')
         implementation project(':fornax-jitllm')
