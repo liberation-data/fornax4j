@@ -319,7 +319,29 @@ class FetchTest {
 
     @Test void aCatalogueReposCardIsntPulled() throws Exception {
         var vlm = ModelSet.of("tiny-vl", Kind.VISION, "Tiny VL", "llama.cpp", Part.of("gguf", REPO, "m-Q4_K_M.gguf"));
-        Path gguf = builder().catalogue(List.of(vlm)).build().fetch(REPO + ":Q8_0", PullListener.NONE).get("gguf");
+        FornaxHub hub = builder().catalogue(List.of(vlm)).build();
+        Path gguf = hub.fetch(REPO + ":Q8_0", PullListener.NONE).get("gguf");
         assertFalse(Files.exists(gguf.resolveSibling(ModelCard.FILE)));
+        assertEquals(Optional.empty(), hub.pullCard(REPO, gguf), "nor by pullCard, as fornax pull of the repo asks");
+        assertFalse(Files.exists(gguf.resolveSibling(ModelCard.FILE)));
+    }
+
+    /** A Hub that answers with another commit than the weights' snapshot gives no card, rather than one in another snapshot. */
+    @Test void aCardOfAnotherCommitIsntTaken() throws Exception {
+        Path gguf = hub().fetch(REPO + ":Q8_0", PullListener.NONE).get("gguf");
+        Files.delete(gguf.resolveSibling(ModelCard.FILE));
+        fake.commitHeader = "b".repeat(40);
+        assertEquals(Optional.empty(), hub().pullCard(REPO, gguf));
+        assertFalse(Files.exists(cache.resolve("models--org--Model-GGUF/snapshots/" + "b".repeat(40))));
+    }
+
+    /** A gated repo's card, asked for without a token (a model pulled before with one), is none: never a failure. */
+    @Test void aGatedReposCardWithoutATokenIsNone() throws Exception {
+        fake.gate(REPO);
+        Path gguf = builder().token(fake.token).build().fetch(REPO + ":Q8_0", PullListener.NONE).get("gguf");
+        Path card = gguf.resolveSibling(ModelCard.FILE);
+        assertTrue(Files.isRegularFile(card), "pulled with the token");
+        Files.delete(card);
+        assertEquals(Optional.empty(), hub().pullCard(REPO, gguf));
     }
 }

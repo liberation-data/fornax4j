@@ -426,10 +426,12 @@ public final class FornaxHub {
      * model is a text encoder for an image model ({@link TextEncoders#imageSets}). A pull downloads it itself beside
      * any GGUF it downloads from a repo outside the catalogue; this is for a caller that has the model already, as
      * {@code fornax pull} of a model downloaded before this was. Empty when {@code weights} isn't in one of the repo's
-     * snapshots in this cache, and as the card's pull is (see {@link #card}).
+     * snapshots in this cache, or the repo is one a set in this hub's catalogue uses, and as the card's pull is (see
+     * {@link #card}).
      */
     public Optional<Path> pullCard(String repo, Path weights) {
         requireRepo(repo);
+        if (inCatalogue(repo)) return Optional.empty();
         Path root = weights == null ? null : ModelKinds.snapshotRoot(weights.toAbsolutePath().normalize());
         if (root == null || !root.getParent().equals(cache.snapshots(repo).toAbsolutePath().normalize())) return Optional.empty();
         String commit = String.valueOf(root.getFileName());
@@ -453,12 +455,14 @@ public final class FornaxHub {
         try {   // planned here, not by plan(), which would take a README.md in a model folder for this repo's
             Source s = part.primary();
             RemoteFile rf = http.head(s, cancel);
-            if (rf.size() < 0 || rf.size() > ModelCard.MAX_BYTES) return Optional.empty();
+            // another commit's card would go into another snapshot than the weights'
+            if (!rf.commit().equals(commit) || rf.size() < 0 || rf.size() > ModelCard.MAX_BYTES) return Optional.empty();
             Path blob = cache.blob(repo, rf.etag());
             long onDisk = isComplete(blob, rf.size()) ? sizeOf(blob) : sizeOrZero(cache.incomplete(repo, rf.etag()));
             PullPlan plan = new PullPlan(set, List.of(new PullPlan.Item(part, null, s, rf.commit(), rf.etag(), rf.size(), onDisk)));
             return Optional.of(fetch(plan.items().get(0), 0, new Progress(set, PullListener.NONE, plan), cancel));
         } catch (CancellationException e) {
+            cardsAsked.remove(repo + "@" + commit);   // not asked to the end: the next pull asks again
             throw e;
         } catch (IOException | RuntimeException e) {   // no card, or none to be had: the model is what its files say
             return Optional.empty();
@@ -594,14 +598,16 @@ public final class FornaxHub {
      * a file that isn't a catalogue set's, such as a GGUF whose header can't be read; a set's files go with
      * {@link #evict}. Nothing is deleted while a pull is downloading the blob ({@link Removal#downloading}). Files in
      * model folders are never touched, nor a copy into a snapshot not yet whole ({@code <path>.copying}: a pull may be
-     * making it). Where links fail, an entry is a copy that names no blob, so the copy goes and its blob stays.
+     * making it). Where links fail, an entry is a copy that names no blob, so the copy goes and its blob stays. A model
+     * card ({@link ModelCard#FILE}) that would be all that is left of a snapshot goes too ({@link #cardsLeftAlone}).
      *
      * @throws IllegalArgumentException when {@code repo} isn't a repo's name, or {@code path} isn't a relative path in
      *                                  it ({@code ..}, absolute, empty), or leads out of its snapshot through a link
      */
     public Removal deleteFile(String repo, String path) throws IOException {
         requireRepo(repo);
-        List<Path> entries = entriesOf(repo, path);
+        List<Path> entries = new ArrayList<>(entriesOf(repo, path));
+        entries.addAll(cardsLeftAlone(repo, entries));
         Set<Path> blobs = new LinkedHashSet<>();
         for (Path e : entries) {   // a blob is named by its etag: a link to blobs/<etag>.incomplete names no blob, and its lock isn't the pull's
             Path b = cache.blobOf(repo, e);
@@ -654,6 +660,25 @@ public final class FornaxHub {
             }
         }
         return out;
+    }
+
+    /**
+     * The model cards ({@link ModelCard#FILE}) that would be all that is left of their snapshots once {@code entries}
+     * go: a card is pulled beside a model ({@link #pullCard}) and says nothing without it, so it goes with the model's
+     * last file rather than keep the repo in the cache for ever, as {@code hf cache rm} takes a revision whole (#758).
+     */
+    private List<Path> cardsLeftAlone(String repo, List<Path> entries) throws IOException {
+        Path snaps = cache.snapshots(repo);
+        Set<Path> going = new HashSet<>(entries), out = new LinkedHashSet<>();
+        for (Path e : entries) {
+            Path snap = snaps.resolve(snaps.relativize(e).getName(0)), card = snap.resolve(ModelCard.FILE);
+            if (going.contains(card) || !Files.exists(card, LinkOption.NOFOLLOW_LINKS)) continue;
+            try (Stream<Path> w = Files.walk(snap)) {
+                if (w.filter(p -> !Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS)).allMatch(p -> going.contains(p) || p.equals(card)))
+                    out.add(card);
+            }
+        }
+        return List.copyOf(out);
     }
 
     private static final Pattern REPO = Pattern.compile("[\\w.-]+/[\\w.-]+");

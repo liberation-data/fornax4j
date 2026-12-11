@@ -80,21 +80,23 @@ public record ModelCard(String pipelineTag, List<String> tags, List<String> base
 
     /**
      * The front matter of a card's text: the lines between a first line of {@code ---} and the next {@code ---} (or
-     * {@code ...}), after a byte-order mark, with any line ends. Empty for a text without it, one that never closes it,
+     * {@code ...}), after a byte-order mark and any blank lines (as the Hub's own reader takes it), with any line ends. Empty for a text without it, one that never closes it,
      * or one over {@link #MAX_BYTES} characters; a key it doesn't have is null or an empty list.
      */
     public static Optional<ModelCard> parse(String text) {
         if (text == null || text.length() > MAX_BYTES) return Optional.empty();
         if (text.startsWith("﻿")) text = text.substring(1);
         List<String> lines = text.lines().toList();
-        if (lines.isEmpty() || !lines.get(0).stripTrailing().equals("---")) return Optional.empty();
+        int start = 0;
+        while (start < lines.size() && lines.get(start).isBlank()) start++;
+        if (start == lines.size() || !lines.get(start).strip().equals("---")) return Optional.empty();
         int end = -1;
-        for (int i = 1; i < lines.size() && end < 0; i++) {
+        for (int i = start + 1; i < lines.size() && end < 0; i++) {
             String l = lines.get(i).stripTrailing();
             if (l.equals("---") || l.equals("...")) end = i;
         }
         if (end < 0) return Optional.empty();
-        List<String> front = lines.subList(1, end);
+        List<String> front = lines.subList(start + 1, end);
         List<String> pipeline = values(front, "pipeline_tag");
         return Optional.of(new ModelCard(pipeline.isEmpty() ? null : pipeline.get(0), values(front, "tags"),
                 values(front, "base_model")));

@@ -65,7 +65,32 @@ class ModelCardTest {
         assertEquals(Optional.empty(), ModelCard.parse("---\npipeline_tag: text-to-image\ntags: [text-encoder]\n"));
         assertEquals(Optional.empty(), ModelCard.parse(""));
         assertEquals(Optional.empty(), ModelCard.parse(null));
-        assertEquals(Optional.empty(), ModelCard.parse("\n---\npipeline_tag: text-to-image\n---\n"), "not on the first line");
+        assertEquals(Optional.empty(), ModelCard.parse("# Title\n---\npipeline_tag: text-to-image\n---\n"), "after prose");
+    }
+
+    /** The Hub reads front matter after blank lines (its {@code ^\s*---}), so a card it shows as a text encoder's is one here too. */
+    @Test void frontMatterAfterBlankLinesOrWithSpacesAfterItsDashesIsRead() {
+        assertEquals("text-to-image", ModelCard.parse("\n  \n---  \npipeline_tag: text-to-image\n---\n").orElseThrow().pipelineTag());
+    }
+
+    @Test void oddButValidShapesNeverThrow() {
+        var card = ModelCard.parse("""
+                ---
+                pipeline_tag: text-to-image
+                tags: text-encoder
+                model-index:
+                  - name: x
+                    tags: [not, these]
+                base_model: [org/a, ]
+                widget: "%s"
+                ---
+                """.formatted("y".repeat(200_000))).orElseThrow();
+        assertEquals(List.of("text-encoder"), card.tags(), "a scalar is a list of one; a nested key isn't read");
+        assertEquals(List.of("org/a"), card.baseModels());
+        assertTrue(card.textEncoder());
+        for (String odd : List.of("---\ntags:\n---\n", "---\ntags: [\n---\n", "---\ntags: []\n---\n", "---\ntags: '\n---\n",
+                "---\n:\n---\n", "---\ntags: -\n---\n", "---\ntags:\n-\n- ''\n---\n"))
+            assertDoesNotThrow(() -> ModelCard.parse(odd), odd);
     }
 
     @Test void malformedValuesAreNoneRatherThanAFailure() {
