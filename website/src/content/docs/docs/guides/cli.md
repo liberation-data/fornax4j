@@ -229,7 +229,9 @@ chat model and names the image models.
   multiples of 16. `qwen-image-edit` edits the image given with `--ref`, at that image's size unless told otherwise;
   `flux2-klein` and `flux3-klein` may have one to compose from, and the other image models refuse a `--ref` rather than drop it.
   The seed is random unless given, and printed, so a good image can be made again. The prompt may be at most 4000
-  characters, as a server takes.
+  characters, as a server takes. `--text-encoder` loads another text encoder in place of the model's own (a path, an
+  `org/name:TAG` reference or a chat model's alias), checked first against the one the model was trained with
+  ([Another text encoder](/docs/guides/images/#another-text-encoder)).
 - **song** takes a song alias and a description of the style: genre, instruments, voice, mood. `--lyrics` reads the
   words from a file (`-` for stdin), with section tags such as `[Verse]` and `[Chorus]`. Without it, `ace-step`
   and `ace-step-xl` (which have the 4B lyric LM) and `yue2` write their own words, and `ace-step-turbo` and
