@@ -795,7 +795,8 @@ public final class FornaxHub {
      * whose files this one shares (ACE-Step turbo, evicting ACE-Step) isn't kept whole, so call
      * {@link #planEviction} first to see which sets would break.
      * Files in model folders are never touched. A blob another pull is downloading (its lock is held) is left, and so
-     * is a copy into a snapshot that a pull is making where links fail.
+     * is a copy into a snapshot that a pull is making where links fail. A model card ({@link ModelCard#FILE}) left alone
+     * in a snapshot goes with the last file ({@link #cardsLeftAlone}), as {@link #deleteFile} does.
      */
     @SuppressWarnings("try")
     public Eviction evict(ModelSet set, Collection<ModelSet> others) throws IOException {
@@ -955,6 +956,10 @@ public final class FornaxHub {
                     repos.add(s.repo());
                 }
             }
+        }
+        for (String repo : gone.stream().map(Gone::repo).distinct().toList()) {   // a card goes with the model's last file
+            List<Path> paths = entries.stream().filter(e -> e.repo().equals(repo)).map(Entry::path).toList();
+            for (Path card : cardsLeftAlone(repo, paths)) entries.add(new Entry(repo, card, cache.blobOf(repo, card)));
         }
         return new Doomed(kept, gone, entries, partials, repos, pinnedBlobs, partCopies);
     }
