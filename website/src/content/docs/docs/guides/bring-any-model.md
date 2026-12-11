@@ -257,22 +257,26 @@ curl -s localhost:54154/v1/chat/completions -H 'Content-Type: application/json' 
  "logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":43,"completion_tokens":23,"total_tokens":66}}
 ```
 
-A server started without it serves only its `-m` models and catalogue models already downloaded, so a request or a
-load for this one is a 404 that says how to allow it:
+A server started without it serves it too once it is in the Hugging Face cache, pulled with `fornax pull` or any
+Hugging Face tool: `GET /v1/models` lists every GGUF model there by the reference `fornax pull`'s "Try it" line gives
+(`org/name:file`), with no `-m` or restart, and a request may name it by that reference or by the one you pulled it
+with. One not downloaded yet is a 404 that says how to allow it:
 
 ```sh
 curl -s -X POST localhost:54154/v1/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF:Q4_K_M/load
 ```
 
 ```text
-{"error":{"message":"no model Qwen/Qwen2.5-1.5B-Instruct-GGUF:Q4_K_M here: it isn't one this server was started with,
-and this server only serves the models it was started with and catalogue models already downloaded. Start it with
--m Qwen/Qwen2.5-1.5B-Instruct-GGUF:Q4_K_M, or with --allow-downloads to let requests name any model (downloaded on
-first use). GET /v1/models lists what is here", ...,"code":"model_not_found"}, ...}
+{"error":{"message":"no model Qwen/Qwen2.5-1.5B-Instruct-GGUF:Q4_K_M here: it isn't downloaded, and this server only
+serves the models it was started with and models already downloaded (catalogue models, and GGUFs in the Hugging Face
+cache by org/name:TAG reference). Start it with -m Qwen/Qwen2.5-1.5B-Instruct-GGUF:Q4_K_M, or with --allow-downloads
+to let requests name any model (downloaded on first use). GET /v1/models lists what is here", ...,
+"code":"model_not_found"}, ...}
 ```
 
-Started with `fornax server --allow-downloads`, the same load answers 200 with the model loaded. `--allow-downloads`
-lets any caller name any model, so run it with workers (`FORNAX_ISOLATION=process`) unless you trust every caller
+Once it is downloaded (`fornax pull Qwen/Qwen2.5-1.5B-Instruct-GGUF:Q4_K_M`, or `POST /v1/models/{id}/download`),
+the same load answers 200 with the model loaded. `--allow-downloads` lets a request download it instead, and any
+caller name any model, so run it with workers (`FORNAX_ISOLATION=process`) unless you trust every caller
 ([Models](/docs/guides/openai-server/#models)). From Java, `FornaxServer.builder().model(...)` takes the reference as
 `-m` does.
 
@@ -291,4 +295,7 @@ model then shows in the list as any chat model does, and under **Added by you**,
 
 With a Fornax4j Server set in Studio's settings, the model downloads to the server's disk, with the server's own
 Hugging Face token, rather than to this computer. Studio and `fornax` share the cache, so a model you pulled with
-`fornax pull` is already in Studio's list.
+`fornax pull` is already in Studio's list. Connected to a server, Studio's list is the server's `GET /v1/models`,
+which lists every GGUF model in the server's cache by reference
+([what it lists](/docs/guides/openai-server/#what-get-v1models-lists)): one pulled there with `fornax pull` or any
+Hugging Face tool shows without a load or a restart, and stays in the list once unloaded.

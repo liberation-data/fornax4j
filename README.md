@@ -514,7 +514,8 @@ disk for a host that manages memory (`POST /v1/models/{id}/load`, `/unload`, `/p
 a load or pin may ask for a chat model's `context_length`, and `GET /v1/models/{id}/estimate?context_length=N` says
 what each size would take first, as a load and as a pin; pins are saved in `--data-dir`, with their sizes, and outlast a restart), and downloads one to its cache when a client asks
 (`POST /v1/models/{id}/download`, with its progress in `GET /v1/models`; off with `--no-download-route`; a model so downloaded, or loaded, by `org/name:TAG` reference is saved in `--data-dir` too and served again after a restart while its files are on disk). A request may name the `-m`
-models and catalogue models already downloaded (with `--allow-downloads`, any model Fornax loads: alias,
+models and models already downloaded, which `GET /v1/models` lists: catalogue models, and any GGUF model in the
+Hugging Face cache by `org/name:TAG` (with `--allow-downloads`, any model Fornax loads: alias,
 `org/name:TAG` or path, downloaded on first use), kept loaded in a `ModelPool` within `--budget-gb`; with
 `--load explicit`, a request loads nothing (a model not loaded is a 409) and only `/load` and `/pin` load one. It listens on 127.0.0.1, refuses a foreign `Host` (DNS rebinding) and web pages unless `--cors`
 allows their origin, and with `--keys` (named keys, made with `fornax server keys add`) or `--api-key` needs
