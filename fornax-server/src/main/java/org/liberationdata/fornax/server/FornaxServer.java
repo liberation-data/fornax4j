@@ -254,6 +254,7 @@ public final class FornaxServer implements AutoCloseable {
         this.pluginStopTimeout = b.pluginStopTimeout;
         // a plugin refused (its jar not the one pinned): before the port is taken and the model pool made
         this.plugins = b.pluginsFile == null ? Plugins.none() : Plugins.load(PluginsFile.read(b.pluginsFile), keys != null, log);
+        Engines made = null;   // the engines made here, closed if the build fails after them (a test's own are its own)
         try {
             this.maxBody = Math.min(b.maxBodyBytes, Integer.MAX_VALUE - 8);   // an array's most
             if (b.maxBufferedBytes < b.maxBodyBytes)
@@ -265,8 +266,8 @@ public final class FornaxServer implements AutoCloseable {
             this.budget = b.budget();
             log.accept((budget.source() == Budget.Source.DEFAULT ? "warning: " : "") + budget.describe());
             // stand-ins: no engine at all, so nothing native loads; the routes serve no model, the plugins the stand-ins
-            this.engines = b.engines != null ? b.engines : b.standInProvider != null ? new NoEngines(List.of(b.standInProvider))
-                    : new ProviderEngines(b.settings(), b.languageEngine);
+            this.engines = b.engines != null ? b.engines : (made = b.standInProvider != null ? new NoEngines(List.of(b.standInProvider))
+                    : new ProviderEngines(b.settings(), b.languageEngine));
             // the pool's own, which a test's engines set apart from the builder's
             this.idleTimeout = engines instanceof ProviderEngines provided ? provided.runtime().settings().idleTimeout() : b.idleTimeout;
             // a test's own ProviderEngines too, with the models its settings start with, as the server's own are
@@ -290,7 +291,10 @@ public final class FornaxServer implements AutoCloseable {
             http.createContext("/", this::handle);
             this.fornax = Hosting.over(engines.providers());
         } catch (IOException | RuntimeException | Error e) {   // the plugins' jars' copies, else left behind
-            plugins.close();
+            // and the model pool's reaper thread: a port in use fails here, and a caller that tries another port
+            // (Fornax4j Studio's server in its backend, #734) would leave one behind for each port it tried
+            try { if (made != null) made.close(); }
+            finally { plugins.close(); }
             throw e;
         }
     }

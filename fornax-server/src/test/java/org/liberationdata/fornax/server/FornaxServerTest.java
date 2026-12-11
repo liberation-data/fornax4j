@@ -69,6 +69,29 @@ class FornaxServerTest {
         waiter.join();
     }
 
+    /**
+     * A port in use fails the build with a BindException, which a caller can tell apart and try another port after
+     * (Fornax4j Studio's server in its backend, #734): so the model pool the build made is closed, its reaper thread
+     * with it, and no try leaves one behind.
+     */
+    @Test void aPortInUseFailsTheBuildAndLeavesNoModelPool() throws Exception {
+        long before = reapers();
+        try (var taken = new java.net.ServerSocket(0, 0, InetAddress.getByName("127.0.0.1"))) {
+            var b = FornaxServer.builder().port(taken.getLocalPort()).budgetBytes(1L << 30)
+                    .idleTimeout(Duration.ofMinutes(5)).log(s -> {});
+            assertThrows(java.net.BindException.class, b::build);
+        }
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);   // shutdownNow() ends the thread soon after
+        while (reapers() > before && System.nanoTime() < deadline) Thread.sleep(10);
+        assertEquals(before, reapers(), "the failed build's model pool was closed");
+    }
+
+    /** The model pools' reaper threads alive in this JVM. */
+    private static long reapers() {
+        return Thread.getAllStackTraces().keySet().stream()
+                .filter(t -> t.isAlive() && t.getName().equals("fornax-model-pool-reaper")).count();
+    }
+
     HttpResponse<String> post(String path, String body) throws Exception {
         return http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path))
                 .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body)).build(),
