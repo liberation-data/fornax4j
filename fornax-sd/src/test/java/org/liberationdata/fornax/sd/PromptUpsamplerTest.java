@@ -56,6 +56,17 @@ class PromptUpsamplerTest {
         assertEquals(List.of(), model.images.getLast());
     }
 
+    @Test void aRequestWithQuotesNewlinesBackslashesAndUnicodeReachesTheModelUnchanged() {
+        var model = new StandIn();
+        String request = "a \"fox\" \\ on\ta\nhill, 100% \u72d0\u72f8 \ud83e\udd8a %s";
+        new PromptUpsampler(PROMPTS, model).upsample(request, List.of());
+        assertEquals(request, model.get("messages", 1, "content"), "drawing: the request as text");
+        model.requests.clear();
+        new PromptUpsampler(PROMPTS, model).upsample(request, List.of(new BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB)));
+        assertEquals(PromptUpsampler.EDIT_SCAFFOLD.formatted(request), model.get("messages", 1, "content", 1, "text"),
+                "editing: inside the scaffold, with a % or %s in it left alone");
+    }
+
     @Test void editingPutsTheReferencesFirstThenTheScaffold() {
         var model = new StandIn();
         var a = new BufferedImage(2000, 1000, BufferedImage.TYPE_INT_RGB);
