@@ -284,6 +284,19 @@ class CatalogPageTest {
         assertTrue(tools > 0, "no model in the Tools segment");
     }
 
+    /** The reranker is on the website's Embeddings segment, with its card line, as the segments say it (#745). */
+    @Test
+    void theRerankerIsInTheEmbeddingsSegmentWithACardLine() throws Exception {
+        JsonNode catalog = JSON.readTree(repo().resolve(CatalogPage.CATALOG).toFile());
+        JsonNode reranker = null;
+        for (JsonNode n : catalog.path("models")) if (n.path("id").asText().equals("qwen3-reranker-0.6b")) reranker = n;
+        assertNotNull(reranker, "in catalog.json");
+        assertEquals(List.of("embeddings"), strings(reranker.path("segments")));
+        assertEquals(List.of("rerank"), strings(reranker.path("capabilities")));
+        assertTrue(reranker.path("line").asText().startsWith("Reranks search results"), reranker.toString());
+        assertTrue(CatalogPage.FEATURED.contains("qwen3-reranker-0.6b"));
+    }
+
     @Test
     void aStaleListIsCaught() throws Exception {
         Path root = repo();
