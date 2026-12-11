@@ -141,7 +141,7 @@ MPT) no longer ends the process.
   context passed the length check, and llama.cpp then read a position past the table's end: ggml's bounds check
   stopped the process. One such `/v1/embeddings`, rerank or chat request ended a Fornax4j Server; in-process, it ended
   the JVM. Now such a text is refused, as any text longer than the context is, and the model keeps working. Other
-  architectures place tokens by rotation or bias and weren't affected. (fornax-llama)
+  architectures place tokens by rotation or bias and weren't affected. (fornax-llama) (GHSA-p9c7-c42x-rfrj)
   ([#759](https://github.com/liberation-data/fornax4j/issues/759), [#762](https://github.com/liberation-data/fornax4j/issues/762))
 
 ## 0.3.13 (2026-12-10)
