@@ -22,8 +22,8 @@ import java.util.Optional;
  *   <li>system property {@code fornax.NAME.lib}: an exact file path</li>
  *   <li>each directory in system property {@code fornax.library.path}</li>
  *   <li>each directory in env {@code FORNAX_LIBRARY_PATH}</li>
- *   <li>a Fornax natives jar on the classpath ({@code org.fornax4j:fornax-natives-<os>-<arch>-<backend>}), extracted to
- *   a per-version cache directory; with several backends there, {@code -Dfornax.backend} or {@code FORNAX_BACKEND}
+ *   <li>a Fornax natives jar on the classpath ({@code org.fornax4j:fornax-natives-<os>-<arch>-<backend>}), unpacked to
+ *   a per-version cache directory ({@link BundledNatives}); with several backends there, {@code -Dfornax.backend} or {@code FORNAX_BACKEND}
  *   picks one, else Metal, CUDA, HIP, Vulkan, CPU in that order. Set {@code -Dfornax.cache.dir} (or
  *   {@code FORNAX_CACHE_DIR}) to move the cache; by default it is {@code ~/.cache/fornax}, {@code ~/Library/Caches/fornax} or
  *   {@code %LOCALAPPDATA%\fornax\cache}</li>

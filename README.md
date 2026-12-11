@@ -182,9 +182,11 @@ dependencies {
 }
 ```
 
-Run with `--enable-native-access=ALL-UNNAMED`. The first time an engine loads, Fornax extracts its library from the
-natives jar into a per-version cache (`~/.cache/fornax/<version>/` on Linux, `~/Library/Caches/fornax/<version>/` on
-macOS; move it with `-Dfornax.cache.dir`) and loads it from there.
+Run with `--enable-native-access=ALL-UNNAMED`. The first time an engine loads, Fornax unpacks the natives jar's
+libraries into a per-version cache (`~/.cache/fornax/<version>/` on Linux, `~/Library/Caches/fornax/<version>/` on
+macOS; move it with `-Dfornax.cache.dir`) and loads them from there. A natives jar holds them as one `natives.tar.xz`,
+under a quarter of the jar's old size, which takes a few seconds to unpack, once per version; `fornax-core` reads it with
+[XZ for Java](https://tukaani.org/xz/java.html) (`org.tukaani:xz`, 0BSD), its one dependency outside the JDK.
 
 **Choosing a backend.** Each natives jar is one platform and one GPU backend, so the jar you add is the choice.
 Natives jars for different platforms can sit side by side (to ship one build for every platform, add both);
@@ -485,7 +487,7 @@ It needs either `fornax` (0.3.7 or newer) on your `PATH` or JBang, and has been 
 
 ## The OpenAI-compatible server
 
-`fornax server` (or `FornaxServer`, in the `fornax-server` module, JDK only) serves Fornax's models over an
+`fornax server` (or `FornaxServer`, in the `fornax-server` module: the JDK, and `org.tukaani:xz` through fornax-core) serves Fornax's models over an
 OpenAI-compatible HTTP API, so any OpenAI client, agent framework or tool can use them with no Java code:
 
 ```sh
@@ -549,8 +551,8 @@ second argument. The request formats are the engines' own (see
 ## Fornax4j Studio
 
 `fornax-studio-server` is the backend of [Fornax4j Studio](https://github.com/liberation-data/fornax-studio), a desktop app for
-trying models: a JDK-only HTTP server on localhost (`com.sun.net.httpserver`, replies streamed as server-sent events)
-that lists what in the Hugging Face cache Fornax can run, downloads Fornax's model sets into it (`FornaxHub`), keeps
+trying models: an HTTP server on localhost with no framework (`com.sun.net.httpserver`, and `org.tukaani:xz` through
+fornax-core; replies streamed as server-sent events) that lists what in the Hugging Face cache Fornax can run, downloads Fornax's model sets into it (`FornaxHub`), keeps
 models in a `ModelPool`, and serves chat (with a tool-calling demo through `chatJson`), images, songs (ACE-Step and
 YuE2), video clips with sound (LTX-2.5, whose .mp4 needs ffmpeg) and questions about an image for a vision model
 (Qwen3-VL, PaddleOCR-VL, MedGemma, OCRia-1), as text or held to a JSON schema. It transcribes a WAV too, with Whisper

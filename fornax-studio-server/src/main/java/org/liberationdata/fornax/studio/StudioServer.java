@@ -88,7 +88,8 @@ import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
- * The backend Fornax Studio (the desktop app) starts: Fornax's engines behind a small HTTP API on localhost, JDK only.
+ * The backend Fornax Studio (the desktop app) starts: Fornax's engines behind a small HTTP API on localhost, on the
+ * JDK's HTTP server ({@code org.tukaani:xz}, through fornax-core, is its one other dependency).
  *
  * <pre>
  * GET  /api/health                 {"ok": true, "fornaxVersion", "gpuBackend", "fornaxCommit", "engines": [{"name", "version"}],

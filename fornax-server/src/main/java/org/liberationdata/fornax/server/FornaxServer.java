@@ -72,7 +72,8 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 
 /**
- * An OpenAI-compatible HTTP server over Fornax's engines, JDK only ({@code com.sun.net.httpserver}), so any OpenAI
+ * An OpenAI-compatible HTTP server over Fornax's engines, on the JDK's {@code com.sun.net.httpserver} with no framework
+ * (its one other dependency is {@code org.tukaani:xz}, through fornax-core, to unpack the natives jar), so any OpenAI
  * client, agent framework or tool can use local models with no Java code of its own:
  *
  * <pre>{@code

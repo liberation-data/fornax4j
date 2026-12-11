@@ -12,7 +12,7 @@ pluginManagement {
 rootProject.name = 'fornax'
 
 include 'fornax-api'      // the capability interfaces, Fornax.open() and a Fornax4j Server client: JDK only
-include 'fornax-core'     // native library loading, Hugging Face cache lookup, audio
+include 'fornax-core'     // native library loading (natives jars unpacked with org.tukaani:xz), Hugging Face cache lookup, audio
 include 'fornax-llama'    // llama.cpp: GGUF language models
 include 'fornax-jitllm'   // jitllm: GGUF language models in Java, on the GPU through TornadoVM
 include 'fornax-tts'      // llama.cpp text to speech: Kokoro, ZONOS3, LFM3-Audio, ...
@@ -26,7 +26,7 @@ include 'fornax'          // every engine at once, for Fornax.open() in-process:
 include 'fornax-bom'      // the BOM: every published module's version, imported once
 include 'fornax-natives'  // the natives jar for the host: Maven picks it by OS profile
 include 'fornax-onnxruntime' // ONNX Runtime's natives jar for the host, for fornax-onnx: Maven picks it by OS profile
-include 'fornax-server'   // an OpenAI-compatible HTTP server for the engines, JDK only
+include 'fornax-server'   // an OpenAI-compatible HTTP server for the engines: the JDK's, and org.tukaani:xz through fornax-core
 include 'fornax-cli'      // the fornax command: pull, list, chat, test, info, server
 include 'fornax-examples' // runnable demos (not published)
 include 'fornax-bench'    // A/B against ComfyUI's HTTP API (not published)
