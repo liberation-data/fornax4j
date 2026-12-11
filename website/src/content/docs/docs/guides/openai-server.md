@@ -774,7 +774,7 @@ still [download a model](#downloading-a-model) on purpose, unless `--no-download
 (`.allowDownloads(true)`) lets a request name anything Fornax4j loads: a catalogue alias, an `org/name[:TAG]` reference
 or a path to a GGUF, downloaded the first time it's asked for. A model file is trusted as a native library is
 ([trusting a model file](/docs/guides/models/#trusting-a-model-file)), and a caller may load any GGUF in the cache:
-with GGUFs there from repos you don't trust, or `--allow-downloads`, and callers you don't trust, run the server
+with GGUFs there from repos you don't trust, or with `--allow-downloads` and callers you don't trust, run the server
 with `FORNAX_ISOLATION=process`.
 
 An alias in any case (`QWEN3-4B`) is the same model as its catalogue id (`qwen3-4b`), loaded once; an
