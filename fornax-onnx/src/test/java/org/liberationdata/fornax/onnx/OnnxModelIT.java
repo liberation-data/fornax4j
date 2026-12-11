@@ -82,6 +82,39 @@ class OnnxModelIT {
         }
     }
 
+    /** Mul(x, k) -> y, k a scalar initializer of 2. */
+    static byte[] timesTwo() {
+        byte[] two = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putFloat(2).array();
+        var k = new Pb().varint(2, 1).str(8, "k").bytes(9, two);
+        var vector = new Pb().msg(1, new Pb().varint(1, 1).msg(2, new Pb().msg(1, new Pb().str(2, "n"))));
+        var graph = new Pb().msg(1, new Pb().str(1, "x").str(1, "k").str(2, "y").str(4, "Mul"))
+                .str(2, "g").msg(5, k).msg(11, new Pb().str(1, "x").msg(2, vector))
+                .msg(12, new Pb().str(1, "y").msg(2, new Pb().msg(1, new Pb().varint(1, 1))));
+        return new Pb().varint(1, 8).msg(8, new Pb().str(1, "").varint(2, 17)).msg(7, graph).build();
+    }
+
+    /** An initializer given in the options stands in for the model's own, in process and in a worker. */
+    @Test
+    void anInitializerIsReplaced(@TempDir Path dir) throws Exception {
+        var source = write(dir, "k.onnx", timesTwo());
+        var three = OrtSession.Options.defaults().withInitializers(Map.of("k", OrtSession.Initializer.scalar(3)));
+        for (var isolation : List.of(Isolation.IN_PROCESS, Isolation.PROCESS)) {
+            try (var arena = Arena.ofConfined()) {
+                try (var model = OnnxModel.open(source, OrtSession.Options.defaults(), isolation, n -> {})) {
+                    assertArrayEquals(new float[] {2, 4}, model.run(floats(arena, 1, 2), arena).get("y").floats(), isolation.name());
+                }
+                try (var model = OnnxModel.open(source, three, isolation, n -> {})) {
+                    assertArrayEquals(new float[] {3, 6}, model.run(floats(arena, 1, 2), arena).get("y").floats(), isolation.name());
+                }
+                // a name the model doesn't have is ignored by ORT, as the options' notes say
+                var stray = OrtSession.Options.defaults().withInitializers(Map.of("nothing", OrtSession.Initializer.scalar(3)));
+                try (var model = OnnxModel.open(source, stray, isolation, n -> {})) {
+                    assertArrayEquals(new float[] {2, 4}, model.run(floats(arena, 1, 2), arena).get("y").floats(), isolation.name());
+                }
+            }
+        }
+    }
+
     @Test
     void theMemoryCheckFindsTheLibraryTheModelLoads(@TempDir Path dir) throws Exception {
         var notices = new java.util.ArrayList<String>();

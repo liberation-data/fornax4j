@@ -3,6 +3,8 @@ package org.liberationdata.fornax.onnx;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -32,7 +34,28 @@ public final class OnnxService implements WorkerService {
         int n = in.integer();
         var siblings = new ArrayList<OnnxModel.Pinned>();
         for (int i = 0; i < n; i++) siblings.add(new OnnxModel.Pinned(Path.of(in.string()), in.string()));
-        session = OnnxModel.load(new OnnxModel.Source(model, siblings), new OrtSession.Options(in.integer()));
+        int threads = in.integer();
+        session = OnnxModel.load(new OnnxModel.Source(model, siblings), new OrtSession.Options(threads, initializers(in)));
+    }
+
+    static Map<String, OrtSession.Initializer> initializers(Wire.In in) {
+        int n = in.integer();
+        if (n < 0) throw new IllegalArgumentException("a negative count of initializers");
+        var out = new LinkedHashMap<String, OrtSession.Initializer>();
+        for (int i = 0; i < n; i++) {
+            String name = in.string();
+            int rank = in.integer();
+            if (rank < 0 || rank > Tensor.MAX_RANK) throw new IllegalArgumentException("an initializer's rank is out of range");
+            long[] shape = new long[rank];
+            for (int d = 0; d < rank; d++) shape[d] = in.longValue();
+            // read as bytes, so the count of values is what crossed, not what a shape says
+            byte[] bytes = in.bytes();
+            if (bytes == null || bytes.length % Float.BYTES != 0) throw new IllegalArgumentException("an initializer's bytes aren't floats");
+            float[] values = new float[bytes.length / Float.BYTES];
+            ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(values);
+            out.put(name, new OrtSession.Initializer(shape, values));
+        }
+        return out;
     }
 
     @Override
@@ -64,7 +87,17 @@ public final class OnnxService implements WorkerService {
         var out = new Wire.Out().string(source.model().path().toString()).string(source.model().sha256())
                 .integer(source.siblings().size());
         for (var s : source.siblings()) out.string(s.path().toString()).string(s.sha256());
-        return out.integer(options.threads()).toBytes();
+        out.integer(options.threads()).integer(options.initializers().size());
+        options.initializers().forEach((name, init) -> {
+            long[] shape = init.shape();
+            out.string(name).integer(shape.length);
+            for (long d : shape) out.longValue(d);
+            float[] values = init.values();
+            var bytes = ByteBuffer.allocate(values.length * Float.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+            bytes.asFloatBuffer().put(values);
+            out.bytes(bytes.array());
+        });
+        return out.toBytes();
     }
 
     static void encodeSpecs(Wire.Out out, List<TensorSpec> specs) {

@@ -5,8 +5,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.lang.foreign.Arena;
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.Wire;
 
@@ -40,6 +42,29 @@ class OnnxServiceTest {
             assertArrayEquals(new long[0], back.get("b").shape());
             assertArrayEquals(new long[] {7}, back.get("b").longs());
         }
+    }
+
+    @Test
+    void initializersCrossInTheConfig() {
+        var source = new OnnxModel.Source(new OnnxModel.Pinned(Path.of("m.onnx"), "0".repeat(64)));
+        var k = new OrtSession.Initializer(new long[] {2}, new float[] {0.25f, -1e-9f});
+        var options = new OrtSession.Options(3, Map.of("k", k, "s", OrtSession.Initializer.scalar(1 / 192f)));
+        var in = new Wire.In(OnnxService.config(source, options));
+        assertEquals("m.onnx", in.string());
+        assertEquals("0".repeat(64), in.string());
+        assertEquals(0, in.integer());
+        assertEquals(3, in.integer());
+        assertEquals(options.initializers(), OnnxService.initializers(in));
+    }
+
+    @Test
+    void anInitializersValuesMustMatchItsShape() {
+        assertThrows(IllegalArgumentException.class, () -> new OrtSession.Initializer(new long[] {3}, new float[2]));
+        assertThrows(IllegalArgumentException.class, () -> new OrtSession.Initializer(new long[] {-1}, new float[0]));
+        var bad = new Wire.Out().integer(1).string("k").integer(1).longValue(2).bytes(new byte[4]).toBytes();
+        assertThrows(IllegalArgumentException.class, () -> OnnxService.initializers(new Wire.In(bad)));
+        var odd = new Wire.Out().integer(1).string("k").integer(0).bytes(new byte[3]).toBytes();
+        assertThrows(IllegalArgumentException.class, () -> OnnxService.initializers(new Wire.In(odd)));
     }
 
     /** One tensor's encoding with these fields, as the other side might send it. */
