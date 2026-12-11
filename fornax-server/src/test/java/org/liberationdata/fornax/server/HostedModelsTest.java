@@ -21,19 +21,28 @@ import static org.junit.jupiter.api.Assertions.*;
 class HostedModelsTest extends ModelsContract {
     private FornaxServer server;
     private ProviderEngines engines;
+    private LocalRuntime.Settings settings;
+    private MemoryReader machine;
 
     @Override Fornax open(LocalRuntime.Settings settings, MemoryReader machine) throws Exception {
-        LocalProvider.Factory factory = (config, shared) -> {
-            var f = new ProviderEnginesTest.Fake(shared);
-            made(f);
-            return f;
-        };
-        engines = new ProviderEngines(settings, FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory), machine);
+        this.settings = settings;
+        this.machine = machine;
+        engines = engines();
         engines.ffmpeg(() -> "ffmpeg");   // the stand-in engine writes no mp4: an ffmpeg to say there is one
         server = FornaxServer.builder().port(0).engines(engines).log(s -> {}).build().start();
         for (String m : settings.models()) engines.manage(m, LocalProvider.Action.UNLOAD);
         fake.loaded.clear();
         return server.fornax();
+    }
+
+    /** Its own engines over the stand-in provider, made with the side's settings, as {@link #fake}. */
+    private ProviderEngines engines() {
+        LocalProvider.Factory factory = (config, shared) -> {
+            var f = new ProviderEnginesTest.Fake(shared);
+            made(f);
+            return f;
+        };
+        return new ProviderEngines(settings, FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory), machine);
     }
 
     @Override LocalModels.Wording wording() { return ProviderEngines.WORDING; }
@@ -65,5 +74,19 @@ class HostedModelsTest extends ModelsContract {
         server.close();
         var e = assertThrows(IllegalStateException.class, hosted::models);
         assertTrue(e.getMessage().contains("closed"), e.getMessage());
+    }
+
+    /** There from the build: a server never started loads through it, and its close (which starts it to stop it) ends it. */
+    @Test void aServerNeverStartedEndsItAsItCloses() throws Exception {
+        closeSide();
+        FornaxServer built = FornaxServer.builder().port(0).engines(engines()).log(s -> {}).build();
+        try {
+            Fornax hosted = built.fornax();
+            hosted.load(CHAT);
+            assertEquals(List.of("CHAT:" + CHAT), fake.loaded);
+        } finally {
+            built.close();
+        }
+        assertThrows(IllegalStateException.class, () -> built.fornax().models());
     }
 }

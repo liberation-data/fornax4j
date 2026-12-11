@@ -353,7 +353,8 @@ public final class FornaxServer implements AutoCloseable {
      * inside itself and calls its models too, so that it doesn't load a second copy of them. The same one each time,
      * there from {@link Builder#build} (a model is loaded by the first call that needs it, as through a route). Closing
      * it does nothing: the server's {@link #close} ends it, after its plugins stop and before the models unload, and a
-     * call on it throws from then on (one under way runs to its end, or is stopped with the generations).
+     * call on it throws from then on. One under way isn't stopped, as a route's chat is: unloading waits for it, as for
+     * a plugin's ({@link #close(Duration)} at most its timeout).
      */
     public Fornax fornax() { return fornax; }
 

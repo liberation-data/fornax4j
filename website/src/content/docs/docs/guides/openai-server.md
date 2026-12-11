@@ -37,6 +37,10 @@ try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().s
 }
 ```
 
+An app that runs a server inside itself and calls its models too takes `server.fornax()`: a `Fornax` over the server's
+own engines and model pool, in-process, without HTTP or keys, so a model is loaded once for both. The server owns it:
+its `close()` does nothing, and the server's `close` ends it.
+
 ## Endpoints
 
 | Endpoint | What it does |
