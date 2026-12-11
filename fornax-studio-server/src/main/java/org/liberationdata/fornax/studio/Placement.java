@@ -123,6 +123,7 @@ final class Placement implements AutoCloseable {
     private final String problem;  // why the server set in Settings can't be used, in fixed words; null when it can
     private final String key;      // for /health alone (health()); fornax-api's client holds its own
     private final boolean inProcess;   // the server runs in this backend: its Fornax is its own, no HTTP (hosted())
+    private final Integer portTaken;   // the port the server in this backend wanted, in use by another program; else null
     /** What asks the server's {@code /health}: redirects not followed, so the key goes nowhere else. */
     private final HttpClient health = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
             .connectTimeout(Duration.ofSeconds(5)).build();
@@ -156,10 +157,11 @@ final class Placement implements AutoCloseable {
         this.problem = null;
         this.key = this.server == null ? null : blankToNull(key);
         this.inProcess = false;
+        this.portTaken = null;
     }
 
     /** A server running in this backend ({@link #hosted}). */
-    private Placement(URI server, String key, Fornax fornax) {
+    private Placement(URI server, String key, Fornax fornax, Integer portTaken) {
         this.server = server;
         this.shown = shown(server);
         this.provided = true;
@@ -168,6 +170,7 @@ final class Placement implements AutoCloseable {
         this.problem = null;
         this.key = key;
         this.inProcess = true;
+        this.portTaken = portTaken;
     }
 
     /**
@@ -176,10 +179,18 @@ final class Placement implements AutoCloseable {
      * HTTP; its {@code /health} is asked at {@code server} (its base URL, on this computer) with {@code key}. Provided:
      * the backend chose it, so Studio's settings don't offer to change it.
      */
-    static Placement hosted(URI server, String key, Fornax fornax) {
+    static Placement hosted(URI server, String key, Fornax fornax) { return hosted(server, key, fornax, null); }
+
+    /**
+     * {@link #hosted(URI, String, Fornax)}, for a server that listens on {@code server}'s port because
+     * {@code portTaken}, the one it wanted, is in use by another program ({@code StudioServer.ServerPort}); null when
+     * it listens on the port it wanted. The status says so ({@code portTaken}), for the app to tell the person that
+     * other apps find the server at this address, not that one.
+     */
+    static Placement hosted(URI server, String key, Fornax fornax, Integer portTaken) {
         if (!"http".equalsIgnoreCase(server.getScheme()) || !loopback(server.getHost()))
             throw new IllegalArgumentException("a server in this backend listens on this computer, over http");
-        return new Placement(server, blankToNull(key), java.util.Objects.requireNonNull(fornax, "fornax"));
+        return new Placement(server, blankToNull(key), java.util.Objects.requireNonNull(fornax, "fornax"), portTaken);
     }
 
     /** A server set in Settings that can't be used, for {@code problem}: shown as far as it is a URL, never asked. */
@@ -192,6 +203,7 @@ final class Placement implements AutoCloseable {
         this.problem = problem;
         this.key = null;
         this.inProcess = false;
+        this.portTaken = null;
     }
 
     /** Every model here. */
@@ -315,7 +327,9 @@ final class Placement implements AutoCloseable {
      * unpinned model stays loaded unused there, or null when it never unloads one for being idle ({@link Idle}). Absent
      * where that isn't known. {@code devices}: what models run on there, as its health says ({@link #devices}), empty
      * where it doesn't. {@code inProcess}: true for a server running in this backend ({@link #hosted}), which is
-     * {@code placement} {@code server} too; absent otherwise. Never the key. The server's health is asked once for all of it.
+     * {@code placement} {@code server} too; absent otherwise. {@code portTaken}: for that server, the port it wanted,
+     * which another program holds, so it listens on the one in {@code server} instead; absent otherwise. Never the key.
+     * The server's health is asked once for all of it.
      */
     Map<String, Object> status() {
         Health health = onServer() ? health() : Health.UNKNOWN;
@@ -323,6 +337,7 @@ final class Placement implements AutoCloseable {
                 "provided", provided, "valid", problem == null, "problem", problem, "local", local ? "on" : "off",
                 "features", Features.of(this, health), "devices", health.devices());
         if (inProcess) out.put("inProcess", true);
+        if (portTaken != null) out.put("portTaken", portTaken);
         if (health.idle().said()) out.put("idleMinutes", health.idle().minutes());
         return out;
     }

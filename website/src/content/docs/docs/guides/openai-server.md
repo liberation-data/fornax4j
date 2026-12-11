@@ -1158,6 +1158,13 @@ fornax server [-m MODEL]... [options]
 
 `fornax server keys add|revoke|list` manages the keys file (see [API keys](#api-keys)).
 
+A port in use stops `fornax server` at start (`can't listen on 127.0.0.1:54154 …; try another --port`), before any
+model is downloaded or loaded. The server inside Fornax4j Studio's backend (`FORNAX_STUDIO_ENGINE=server`) also
+listens on 54154, and when that is taken (by a `fornax server`, or a second Studio) it listens on a free port instead,
+on 127.0.0.1 still: its log and Studio's `GET /api/placement` give the address. An app that embeds the server can do
+the same: a busy port fails `FornaxServer.Builder.build()` with a `java.net.BindException`, leaving nothing running,
+and `port(0)` then picks a free port, which `port()` and `url()` give.
+
 ### Run it as a child process: `--exit-on-stdin-eof`
 
 An app that starts `fornax server` itself (a desktop app bundling it, say) wants it gone when the app goes. If the app

@@ -120,7 +120,7 @@ import java.util.regex.Pattern;
  * POST /api/models/files/delete {repo, file} | {repo, etag}  deletes a cached file, or discards an interrupted download: {bytesFreed, removed}; 409 (code DOWNLOADING) while a download holds it, (IN_USE) for a loaded model's file, 404 when nothing was there, 400 with a server or for a bad repo or path
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
- * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "inProcess" (true for a server in this backend, FORNAX_STUDIO_ENGINE=server; else absent), "valid", "problem", "local": "on" | "off", "features", "devices" (what models run on there, as the server's health says: empty with no server, or one that doesn't say), and "idleMinutes" where the server's health says it (minutes, or null for never)} ({@link Placement#status}, {@link Features})
+ * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "inProcess" (true for a server in this backend, FORNAX_STUDIO_ENGINE=server; else absent), "portTaken" (the port that server wanted, in use by another program, so it listens on the one in "server" instead; else absent), "valid", "problem", "local": "on" | "off", "features", "devices" (what models run on there, as the server's health says: empty with no server, or one that doesn't say), and "idleMinutes" where the server's health says it (minutes, or null for never)} ({@link Placement#status}, {@link Features})
  * GET  /api/settings/memory       the model budget: {budgetBytes (in force), source (property, environment, settings, machine or default), savedGb, automatic (the machine's budget: bytes, source, reason)} ({@link MemorySetting})
  * POST /api/settings/memory/budget {budgetGb}  saves the budget Settings chose for the next start (null clears it): the status as GET has it; 400 for one that isn't a number of GB above 0; 500, saving nothing, where settings.json is there but can't be read
  * GET  /api/models/about?id=   a model's description, notes and usage, Studio's own with a server too: {key (what follows the kind in the id, lower-cased: chat: and vision: of one model share it), description ({text, repo, url}: its Hugging Face card's summary, read from the Hub at the first ask or when its download completes, never under HF_HUB_OFFLINE, and kept in the home; null for a card with no prose, or none read), descriptionProblem (why none was read, or null), notes ("" for none), usage ({uses, lastUsed, tokensPerSecond, firstTokenSeconds}, the speeds null for a model never timed; null when unused)} ({@link ModelAbout}); 400 with no id
@@ -171,6 +171,9 @@ import java.util.regex.Pattern;
  * {@code FORNAX_STUDIO_ENGINE} ({@code studio}, the default: Studio's own pool runs the models; {@code server}: a
  * Fornax4j Server started in this backend runs them, in-process, and other apps on this computer can use the same
  * loaded models through it ({@link #embeddedServer}); not with {@code FORNAX_SERVER}),
+ * {@code fornax.studio.server.port} / {@code FORNAX_STUDIO_SERVER_PORT} (the port that server listens on, from 0 to
+ * 65535, 0 for any free one; unset, {@link FornaxServer#DEFAULT_PORT}, or a free port when that is in use, and a port
+ * set here that is in use fails the start instead: {@link ServerPort}),
  * {@code FORNAX_STUDIO_PARENT_PID}: the pid of the app that started it, whose exit ends the server too (at once, if it has
  * gone already), so a model never stays on the GPU after the app has gone; blank is none ({@link #parentPid}), and
  * {@code FORNAX_STUDIO_SECRET} (environment only; see below). A malformed setting fails the start before anything
@@ -416,8 +419,10 @@ public final class StudioServer {
         Path home;
         Duration idle, shutdown;
         boolean embeds;
+        ServerPort serverPort;
         try {
             embeds = embedsServer(System.getenv(ENGINE), System.getenv("FORNAX_SERVER"));
+            serverPort = ServerPort.setting(FornaxServer.DEFAULT_PORT);
             parent = parentPid(System.getenv("FORNAX_STUDIO_PARENT_PID"));
             port = setting("fornax.studio.port", "FORNAX_STUDIO_PORT", "5191", "a port, from 0 to 65535",
                     v -> (int) within(v, 0, 65535));
@@ -446,14 +451,14 @@ public final class StudioServer {
         if (embeds) {
             String key = serverKey(secret);
             try {
-                embedded = embeddedServer(home, budget, idle, key, pulls, studio.catalog().root(),
+                embedded = embeddedServer(home, budget, idle, key, pulls, studio.catalog().root(), serverPort,
                         m -> System.err.println("[fornax-studio] server: " + m));
-            } catch (IOException | RuntimeException e) {   // a keys file refused, or a saved pin that fails
+            } catch (IOException | RuntimeException e) {   // a keys file refused, a port set that is in use, or a saved pin that fails
                 System.err.println("[fornax-studio] the Fornax4j Server in this backend didn't start: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
                 System.exit(1);
                 return;
             }
-            placement = Placement.hosted(java.net.URI.create("http://127.0.0.1:" + embedded.port()), key, embedded.fornax());
+            placement = hostedPlacement(embedded, key, serverPort);
         } else {
             placement = Placement.fromEnvironment();
         }
@@ -540,29 +545,102 @@ public final class StudioServer {
 
     /**
      * The Fornax4j Server that runs Studio's models in this backend ({@link #ENGINE}), started: on this computer only
-     * (127.0.0.1, any free port), its pins and saved state in {@code home/server}, Studio's budget and idle time, and the
-     * Hub token the app gives ({@link Pulls#token}), read as each download asks, else the Hub's own (HF_TOKEN, or the
-     * token file) as found at start ({@link #serverHubToken}). Never without a key: {@code key}, the app's secret for
-     * this launch, else one made here, which only this backend knows. A keys file at {@code home/server/keys} (the app
-     * writes it, for other apps on this computer) gives more keys, read only when there at start. No plugins yet: they
-     * come with step 5 of #728.
+     * (127.0.0.1, on {@code port}: {@link ServerPort#listen}), its pins and saved state in {@code home/server},
+     * Studio's budget and idle time, and the Hub token the app gives ({@link Pulls#token}), read as each download asks,
+     * else the Hub's own (HF_TOKEN, or the token file) as found at start ({@link #serverHubToken}). Never without a
+     * key: {@code key}, the app's secret for this launch, else one made here, which only this backend knows. A keys
+     * file at {@code home/server/keys} (the app writes it, for other apps on this computer) gives more keys, read only
+     * when there at start. No plugins yet: they come with step 5 of #728.
      *
      * @param key  what a request to it must carry: never null ({@link #serverKey})
      *
      * @param idle Studio's idle time: zero unloads a model as soon as it is idle, as Studio's own pool does
+     *
+     * @param log  the server's log, which also says the address it listens on, and why, when not on the port it wanted
+     *
+     * @throws java.net.BindException for a port set that is in use, naming the setting to change
      */
     static FornaxServer embeddedServer(Path home, Budget budget, Duration idle, String key, Pulls pulls, Path cache,
-                                       java.util.function.Consumer<String> log) throws IOException {
+                                       ServerPort port, java.util.function.Consumer<String> log) throws IOException {
         Path dir = home.resolve("server");
         Files.createDirectories(dir);
         FornaxHub hub = FornaxHub.builder().cacheRoot(cache).endpoint(pulls.endpoint())
                 .token(serverHubToken(pulls, HubToken.find().orElse(null)), "Fornax4j Studio's settings, or HF_TOKEN")
                 .build();
-        var b = FornaxServer.builder().host("127.0.0.1").port(0)
+        var b = FornaxServer.builder().host("127.0.0.1")
                 .apiKey(java.util.Objects.requireNonNull(key, "key"))
                 .dataDir(dir).budget(budget).idleTimeout(idle.isZero() ? Duration.ofMillis(1) : idle).hub(hub).log(log);
         if (Files.exists(dir.resolve("keys"))) b.keysFile(dir.resolve("keys"));
-        return b.build().start();
+        FornaxServer server = port.listen(b).start();
+        Integer taken = port.taken(server.port());
+        // one line, with the address: the app's log shows a backend's lines as they come, and this is what to look for
+        log.accept("listening on http://127.0.0.1:" + server.port() + (taken == null ? "" : ", not on " + taken
+                + ", which is in use (by another Fornax4j Server or Studio, perhaps): other apps on this computer find it "
+                + "at this address instead"));
+        return server;
+    }
+
+    /**
+     * The port the Fornax4j Server in this backend listens on ({@link #embeddedServer}), and whether it may take another.
+     * Unset, it is the server's own default, {@link FornaxServer#DEFAULT_PORT}, so that other apps on this computer find
+     * the server where they would find a {@code fornax server}, at the same address from one launch to the next; but a
+     * second Studio, or a {@code fornax server} already there, mustn't stop this one starting, so then it takes a free
+     * port, which the log and {@code /api/placement} give ({@link #taken}). A port set with
+     * {@code FORNAX_STUDIO_SERVER_PORT} is one someone chose for other apps to find: listening elsewhere would leave them
+     * calling whatever holds it, so one in use fails the start, as {@code fornax server --port} does.
+     *
+     * @param port     the port to listen on, 0 for any free one
+     * @param fallBack whether a free port is taken when {@code port} is in use
+     */
+    record ServerPort(int port, boolean fallBack) {
+        static final String PROPERTY = "fornax.studio.server.port", ENV = "FORNAX_STUDIO_SERVER_PORT";
+
+        /**
+         * The port the setting gives ({@link #PROPERTY}, else {@link #ENV}), taken whatever holds it; unset or blank,
+         * {@code dflt}, falling back to a free port: the server's default in {@link #main}, a test's own in tests, so
+         * that none depends on {@link FornaxServer#DEFAULT_PORT} being free on the machine it runs on.
+         *
+         * @throws IllegalArgumentException for a value that isn't a port, in one line naming the setting and the value
+         */
+        static ServerPort setting(int dflt) {
+            return StudioServer.setting(PROPERTY, ENV, "", "a port, from 0 to 65535 (0 for any free one)",
+                    v -> v.isEmpty() ? new ServerPort(dflt, true) : new ServerPort((int) within(v, 0, 65535), false));
+        }
+
+        /**
+         * {@code b} built on this port; when it is in use and this may fall back, on a free one ({@link #taken} says so).
+         * The bind is what finds out: a check beforehand would race whatever else starts on the port meanwhile. Only the
+         * port changes, never the host, so the server stays on loopback.
+         *
+         * @throws java.net.BindException for a port in use that this may not fall back from, naming the setting
+         */
+        FornaxServer listen(FornaxServer.Builder b) throws IOException {
+            try { return b.port(port).build(); }
+            catch (java.net.BindException e) {
+                if (port == 0) throw e;   // no port of its own to be in use
+                if (!fallBack) {
+                    var set = new java.net.BindException("can't listen on 127.0.0.1:" + port + " (" + e.getMessage() + "), "
+                            + "which " + ENV + " or " + PROPERTY + " sets: set another port, or unset it for "
+                            + FornaxServer.DEFAULT_PORT + ", or a free port when that is in use");
+                    set.initCause(e);
+                    throw set;
+                }
+            }
+            return b.port(0).build();
+        }
+
+        /** The port wanted, when the server listens on {@code bound} because that one was in use; else null. */
+        Integer taken(int bound) { return fallBack && port != 0 && bound != port ? port : null; }
+    }
+
+    /**
+     * Where Studio's models run with {@code server} in this backend: at the address it listens on, the port it bound
+     * (which {@code GET /api/placement}'s {@code server} gives the app), and {@code portTaken} when that isn't the port
+     * it wanted ({@link ServerPort#taken}).
+     */
+    static Placement hostedPlacement(FornaxServer server, String key, ServerPort port) {
+        return Placement.hosted(java.net.URI.create("http://127.0.0.1:" + server.port()), key, server.fornax(),
+                port.taken(server.port()));
     }
 
     /**
