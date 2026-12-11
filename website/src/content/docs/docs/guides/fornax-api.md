@@ -466,6 +466,7 @@ whose reply begins at once and goes on as long as the answer does; a Fornax4j Se
 
 <!-- snippet: FornaxApi#timeouts -->
 ```java
+import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.ServerUnreachableException;
 

@@ -950,10 +950,18 @@ final class RemoteServer {
         IOException said = jdk instanceof HttpConnectTimeoutException
                 ? new HttpConnectTimeoutException("not connected within " + FornaxConfig.span(timeouts.connect())
                         + "; FornaxConfig.Builder.connectTimeout sets how long to wait")
-                : new HttpTimeoutException("no reply within " + FornaxConfig.span(req.timeout().orElse(timeouts.request()))
-                        + "; FornaxConfig.Builder.requestTimeout sets how long to wait");
+                : noReply(req.timeout().orElse(timeouts.request()));
         said.initCause(e);
         return said;
+    }
+
+    /**
+     * A request that had no reply in time. The setting is named only when it set the bound: a call with a shorter one
+     * of its own ({@link #HEALTH_TIMEOUT}, {@link #VIDEO_DELETE_TIMEOUT}) isn't lengthened by it.
+     */
+    private HttpTimeoutException noReply(Duration bound) {
+        return new HttpTimeoutException("no reply within " + FornaxConfig.span(bound) + (bound.equals(timeouts.request())
+                ? "; FornaxConfig.Builder.requestTimeout sets how long to wait" : ""));
     }
 
     private Object reply(HttpResponse<String> res) {

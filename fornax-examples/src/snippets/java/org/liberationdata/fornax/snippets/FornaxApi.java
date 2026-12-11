@@ -48,6 +48,7 @@ import org.liberationdata.fornax.api.Download;
 import org.liberationdata.fornax.api.NoDiskSpaceException;
 // --8<-- [end:download]
 // --8<-- [start:timeouts]
+import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
 import org.liberationdata.fornax.api.ServerUnreachableException;
 

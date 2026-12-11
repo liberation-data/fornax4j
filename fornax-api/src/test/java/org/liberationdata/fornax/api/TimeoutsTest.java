@@ -291,4 +291,14 @@ class TimeoutsTest {
             assertTrue(e.getCause().getMessage().contains("nothing from it for 300 ms"), e.getCause().getMessage());
         }
     }
+
+    /** A reply cut off at the read timeout leaves no connection behind for the next call to use: it goes through. */
+    @Test
+    void aCallAfterOneCutOffAtTheReadTimeoutGoesThrough() {
+        try (Fornax fornax = Fornax.open(config().readTimeout(SHORT).build())) {
+            assertThrows(ServerUnreachableException.class, () -> fornax.chat("silent")
+                    .chat(ChatRequest.of(List.of(Message.user("Hi"))), d -> { }));
+            assertEquals("p0p1p2p3p4", fornax.chat("steady").chat(ChatRequest.of(List.of(Message.user("Hi"))), d -> { }).text());
+        }
+    }
 }
