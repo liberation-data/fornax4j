@@ -56,7 +56,8 @@ public final class WhisperModel implements FailableModel {
      */
     static final int DEAD = -104;
 
-    private static final NativeLibrary LIB = NativeLibrary.load("fornax_whisper");
+    /** libfornax_whisper: {@link SileroVad} binds its detector from it too. */
+    static final NativeLibrary LIB = NativeLibrary.load("fornax_whisper");
     private static final MethodHandle LAST_ERROR = LIB.function("fornax_whisper_last_error", FunctionDescriptor.of(ADDRESS));
     private static final MethodHandle CREATE = LIB.function("fornax_whisper_create",
             FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
@@ -64,6 +65,7 @@ public final class WhisperModel implements FailableModel {
     private static final MethodHandle MODEL_TYPE = LIB.function("fornax_whisper_model_type", FunctionDescriptor.of(ADDRESS, ADDRESS));
     private static final MethodHandle PARAMS_LAYOUT = LIB.function("fornax_whisper_params_layout",
             FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, JAVA_INT));
+    private static final MethodHandle KNOWS_LANGUAGE = LIB.function("fornax_whisper_knows_language", FunctionDescriptor.of(JAVA_INT, ADDRESS));
     private static final MethodHandle TRANSCRIBE = LIB.function("fornax_whisper_transcribe", FunctionDescriptor.of(JAVA_INT,
             ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
     private static final MethodHandle N_VAD_SEGMENTS = LIB.function("fornax_whisper_n_vad_segments", FunctionDescriptor.of(JAVA_INT, ADDRESS));
@@ -339,6 +341,16 @@ public final class WhisperModel implements FailableModel {
 
     public WhisperModel(Weights w) { this(w.path(), w.alignment, true); }
 
+    /**
+     * Whether whisper knows the language by this code ({@code en}, {@code de}), as a transcription checks it: one it
+     * doesn't is refused with "unknown language: xx". No model is needed to ask.
+     */
+    public static boolean knowsLanguage(String code) {
+        try (Arena a = Arena.ofConfined()) {
+            return (int) KNOWS_LANGUAGE.invokeExact(NativeLibrary.cString(a, code)) != 0;
+        } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+    }
+
     /** False for an English-only model (".en"), which always transcribes English. */
     public boolean multilingual() { return multilingual; }
 
@@ -461,7 +473,8 @@ public final class WhisperModel implements FailableModel {
         } catch (Throwable t) { callbackError = t; cancel(); }
     }
 
-    private static String error() {
+    /** What the shim last said went wrong, on this thread (fornax_whisper_last_error). */
+    static String error() {
         try { return NativeLibrary.string((MemorySegment) LAST_ERROR.invokeExact()); }
         catch (Throwable t) { return t.toString(); }
     }
