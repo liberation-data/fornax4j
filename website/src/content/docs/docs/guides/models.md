@@ -330,7 +330,9 @@ you don't know can end the process. Two things protect you:
   it contains a crash, and it isn't a sandbox.
 
 A server that loads models its callers name, as [`fornax-server --allow-downloads`](/docs/guides/openai-server/#models)
-does, should run them in workers unless you trust every caller.
+does, should run them in workers unless you trust every caller. Fornax4j Server serves every GGUF model in its
+Hugging Face cache, so with GGUFs there from repos you don't trust, run it in workers too, or give it a cache of its
+own (`HF_HUB_CACHE`).
 
 ## Settings
 

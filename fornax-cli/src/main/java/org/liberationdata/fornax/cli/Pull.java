@@ -202,7 +202,8 @@ final class Pull {
      * it is: the hint of a catalogue set that uses the file ({@link ModelKinds#set}); else, for the file by reference
      * ({@code repo:file}), what its header says it is for, as the server decides it ({@link LocalModels#use(String, Map)}):
      * chat for a language model llama.cpp's chat path loads, or the server's endpoint for an embedding, reranking or
-     * stem-separation model. A file that is no model to run by reference ({@link LocalModels#noUse}: an encoder, an
+     * stem-separation model, then, by what the files say, the server's route for it ({@link #served}), as a server
+     * lists it by that reference once it is in the cache (#747). A file that is no model to run by reference ({@link LocalModels#noUse}: an encoder, an
      * image, video or speech model's weights, or one whose header doesn't say) gets a line that says what it is, and so
      * does a file whose header can't be read: Fornax4j says it can't tell rather than call it a chat model (#707). A
      * language model whose model card, pulled beside it, says it is a text encoder for an image model
@@ -235,7 +236,24 @@ final class Pull {
             case STEMS -> server(ref, "/v1/audio/stems");
             default -> null;
         };
-        return hint == null ? null : hint.line();
+        if (hint == null) return null;
+        // what the files say is what a server reads too, so it lists the model by this reference; --kind it doesn't read
+        return kind == null ? hint.line() + System.lineSeparator() + served(ref, use) : hint.line();
+    }
+
+    /**
+     * The line after a reference's "Try it" that names the server's route for it: a Fornax4j Server using this cache
+     * lists the model in {@code GET /v1/models} and serves it, running already or not, with no {@code -m} (#747).
+     */
+    static String served(String ref, Capability use) {
+        String route = switch (use) {
+            case CHAT -> "/v1/chat/completions";
+            case EMBEDDING -> "/v1/embeddings";
+            case RERANK -> "/v1/rerank";
+            default -> "/v1/audio/stems";
+        };
+        return "A Fornax4j Server lists it in GET /v1/models, without -m or a restart: POST " + route
+                + " with \"model\": \"" + ref + "\"";
     }
 
     /**

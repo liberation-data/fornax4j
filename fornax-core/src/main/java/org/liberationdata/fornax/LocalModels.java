@@ -157,6 +157,8 @@ public final class LocalModels {
      * encoder for another model to use, an image, video or speech model's file, or one whose header doesn't say.
      */
     private final Map<String, String> noUse = new ConcurrentHashMap<>();
+    /** The GGUF models in the hub's cache that run by reference, which {@link #here} lists and {@link #find} serves (#747). */
+    private final CachedGgufs cached;
 
     /** A model name, found: its key in the pool, its files by role, and its catalogue set (null for a file or reference). */
     public record Found(String key, String id, Capability use, Map<String, Path> files, ModelSet set) {
@@ -247,6 +249,7 @@ public final class LocalModels {
         this.pulls = Objects.requireNonNull(pulls, "pulls");
         this.log = Objects.requireNonNull(log, "log");
         this.wording = Objects.requireNonNull(wording, "wording");
+        this.cached = new CachedGgufs(hub.cacheRoot());
     }
 
     // ---- what a model is for ----
@@ -582,13 +585,21 @@ public final class LocalModels {
         if (needsSet)
             throw new IllegalArgumentException(name + ": " + what(use) + " loads a model set from the catalogue ("
                     + ids(KIND.get(use)) + "), not a reference");
-        Optional<Path> downloaded = knownByName ? fileByName(name) : Optional.empty();
-        if (!servable(name) && downloaded.isEmpty())
-            throw notServed(name, knownByName ? "isn't downloaded"
+        Optional<Path> downloaded = knownByName ? fileByName(name) : servable(name) ? Optional.empty() : inCache(name);
+        if (!servable(name) && downloaded.isEmpty()) {
+            // a branch's file is the one the Hub names now, which the cache can't say: on disk or not, that name isn't served
+            var branch = knownByName ? Optional.<ModelRef>empty() : ModelRef.tryParse(name).filter(ModelRef::onBranch);
+            throw notServed(name, branch.isPresent() ? "is on a branch or tag, whose file only the Hub can name, so it is"
+                    + " served from the cache only as " + new ModelRef(branch.get().repo(), null, branch.get().tag())
+                    + " (or at a commit)"
+                    : knownByName || ModelRef.tryParse(name).isPresent() ? "isn't downloaded"
                     : "isn't one " + wording.serves() + " was started with");
+        }
         if (!fetch) return new Found(key(use, name), name, use, Map.of(), null);
         // the file found, which may be the pinned one under another commit: fetching the reference would want the Hub
-        if (downloaded.isPresent()) return new Found(key(use, name), name, use, Map.of("gguf", downloaded.get()), null);
+        if (downloaded.isPresent())
+            return new Found(key(use, name), name, use,
+                    Map.of(use == Capability.TRANSCRIPTION ? transcriptionRole : "gguf", downloaded.get()), null);
         Map<String, Path> files;
         // a pinned one is pulled as its Source, so the download is checked against its sha256, not the Hub's hash
         ModelSet.Source pinned = knownByName ? sourceByName(name).filter(ModelSet.Source::pinned).orElse(null) : null;
@@ -763,6 +774,19 @@ public final class LocalModels {
     }
 
     /**
+     * The GGUF a reference names in the cache, which is served without downloads allowed or the server started with it,
+     * as a catalogue set already downloaded is (#747): what is put in the cache, by {@code fornax pull} or any other
+     * Hugging Face tool, is there to use, and {@link #here} lists it. Found on disk, and served from there, never
+     * fetched: a file gone since is refused as not served, not downloaded. Not for a reference on a branch or tag
+     * ({@code @main}), whose file only the Hub can name, nor for a file that isn't a GGUF (a whisper.cpp {@code .bin}),
+     * which the listing doesn't name either.
+     */
+    private Optional<Path> inCache(String name) {
+        return ModelRef.tryParse(name).filter(r -> !r.onBranch()).flatMap(hub::cached)
+                .filter(p -> GgufFiles.isGguf(p.getFileName().toString()));
+    }
+
+    /**
      * Whether a name may be served whether or not it is downloaded: downloads are allowed, or this was started with it,
      * or it was downloaded here when asked to ({@link #requested}).
      */
@@ -817,7 +841,8 @@ public final class LocalModels {
 
     private UnknownModelException notServed(String name, String why) {
         return new UnknownModelException("no model " + name + " here: it " + why + ", and " + wording.serves() + " only serves the "
-                + "models it was started with and catalogue models already downloaded. "
+                + "models it was started with and models already downloaded (catalogue models, and GGUFs in the Hugging Face cache by "
+                + "org/name:TAG reference). "
                 + wording.howToServe().apply(name, downloadName(name)) + ". "
                 + wording.whereListed());
     }
@@ -854,8 +879,12 @@ public final class LocalModels {
      * The models here for these uses, each once: those loaded now or loading, then the catalogue's downloaded models of the
      * kinds these uses take (none of a kind no use takes, such as detection's; its embedding and reranker sets are
      * listed as the models known by name, which they are), then the models known by name (embedding models, rerankers)
-     * that are downloaded, then those downloaded because a caller asked ({@link #requested(String)}). The server's {@code /v1/models} and the in-process providers' {@code Fornax.models()} list
-     * these, so the two list the same models; each adds its own (the server, the models it was started with).
+     * that are downloaded, then those downloaded because a caller asked ({@link #requested(String)}), then every other
+     * GGUF model in the hub's cache that runs by reference, by that reference ({@link CachedGgufs}: pulled with
+     * {@code fornax pull org/name:TAG} or by any other Hugging Face tool, #747), unless a model listed before it is the
+     * same file by another name (a reference by its quant, {@code org/name:Q4_K_M}, a pool's or a caller's). The
+     * server's {@code /v1/models} and the in-process providers' {@code Fornax.models()} list these, so the two list the
+     * same models; each adds its own (the server, the models it was started with).
      */
     public List<Here> here(Set<Capability> uses) { return here(uses, null); }
 
@@ -896,7 +925,33 @@ public final class LocalModels {
             if (uses.contains(use) && !out.containsKey(id))
                 out.put(id, new Here(id, use, traits(id, use, ModelCatalog.byName(id).orElse(null), template), false));
         }
+        Set<Path> listedFiles = null;   // read only if the cache has a model to list
+        for (CachedGgufs.Listed c : cached.scan()) {
+            String id = c.reference();
+            if (!uses.contains(c.use()) || out.containsKey(id)) continue;
+            if (listedFiles == null) listedFiles = files(out.values());
+            if (!listedFiles.add(c.file())) continue;   // listed already, by another name
+            // as the scan read its header now, which a request for it then needn't read again
+            read.put(id, c.use());
+            noUse.remove(id);
+            out.put(id, new Here(id, c.use(), traits(id, c.use(), null, template), false));
+        }
         return List.copyOf(out.values());
+    }
+
+    /**
+     * The files of these models that are on disk as one GGUF ({@link #gguf}), as the disk has them
+     * ({@link CachedGgufs#real}): what a model in the cache is compared with, so the same file isn't listed twice. Not
+     * a catalogue set's, whose files the cache's listing leaves out already.
+     */
+    private Set<Path> files(java.util.Collection<Here> listed) {
+        Set<Path> out = new java.util.HashSet<>();
+        for (Here h : listed) {
+            if (ModelCatalog.byName(h.id()).isPresent()) continue;
+            try { gguf(h.id(), h.use()).map(CachedGgufs::real).ifPresent(out::add); }
+            catch (RuntimeException e) { /* nothing to compare: its name is its own */ }
+        }
+        return out;
     }
 
     /**

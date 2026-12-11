@@ -131,8 +131,9 @@ import java.util.function.Consumer;
  * </ul>
  *
  * A request may name the models given to {@link Builder#model}, which are downloaded and loaded at {@link #start}
- * (the first chat one answers a request that names no model), and catalogue models already downloaded; any other is
- * a 404 ({@code model_not_found}) unless {@link Builder#allowDownloads} lets a request name any model Fornax can load
+ * (the first chat one answers a request that names no model), catalogue models already downloaded, and GGUF models
+ * in the Hugging Face cache by {@code org/name:TAG} reference (pulled with {@code fornax pull} or any Hugging Face
+ * tool), which {@code GET /v1/models} lists too (#747); any other is a 404 ({@code model_not_found}) unless {@link Builder#allowDownloads} lets a request name any model Fornax can load
  * (a catalogue alias, an {@code org/name[:TAG]} reference or a path), downloaded the first time. Models are kept
  * loaded in a {@link ModelPool} (least recently used unloaded to stay within the budget, and idle ones after the idle
  * timeout). With {@link Builder#loading} {@link LocalRuntime.Loading#EXPLICIT}, a request loads nothing: one for a

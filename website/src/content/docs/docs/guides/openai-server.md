@@ -46,7 +46,7 @@ its `close()` does nothing, and the server's `close` ends it.
 | Endpoint | What it does |
 |---|---|
 | `POST /v1/chat/completions` | chat with a language or vision model, streamed or not |
-| `GET /v1/models` | the models it was started with, those loaded, and those downloaded |
+| `GET /v1/models` | the models it was started with, those loaded, and those downloaded: catalogue models, and every GGUF model in the Hugging Face cache by `org/name:file` reference ([below](#what-get-v1models-lists)) |
 | `POST /v1/models/{id}/load` | loads a model on disk ahead of its first request ([below](#load-unload-and-pin)) |
 | `POST /v1/models/{id}/unload` | unloads it once its requests are done, and unpins it |
 | `POST /v1/models/{id}/pin`, `DELETE /v1/models/{id}/pin` | keeps it loaded, or lets it go |
@@ -822,13 +822,18 @@ fornax-api's `Detector` for a model on a server asks this route ([fornax-api](/d
 A request's `model` is one of the `-m` models, or a [catalogue model](/docs/guides/models/#the-catalogue) that is
 already downloaded (`fornax pull`), the embedding models `all-minilm-l6-v2`, `bge-small-en-v1.5`,
 `nomic-embed-text-v1.5`, `qwen3-embedding-0.6b` and `bge-m3` among them
-(`fornax pull bge-m3`). Any other is refused with a 404 (`model_not_found`, whose message says how to
+(`fornax pull bge-m3`), or a GGUF model already in the Hugging Face cache, by `org/name:TAG` reference
+(`fornax pull org/name:Q4_K_M`, or any Hugging Face tool). So what is in the server's cache is what it serves, not only
+what it was started with or asked to download: to keep a model from being served, remove it from the cache, or give
+the server a cache of its own (`HF_HUB_CACHE`); a reference on a branch or tag (`@main`), whose file only the Hub can
+name, is served only by `-m` or `--allow-downloads`. Any other is refused with a 404 (`model_not_found`, whose message says how to
 allow it), so that a request naming a model can't quietly make the server download many gigabytes (a client can
 still [download a model](#downloading-a-model) on purpose, unless `--no-download-route`). `--allow-downloads`
 (`.allowDownloads(true)`) lets a request name anything Fornax4j loads: a catalogue alias, an `org/name[:TAG]` reference
 or a path to a GGUF, downloaded the first time it's asked for. A model file is trusted as a native library is
-([trusting a model file](/docs/guides/models/#trusting-a-model-file)): with `--allow-downloads` and callers you don't
-trust, run the server with `FORNAX_ISOLATION=process`.
+([trusting a model file](/docs/guides/models/#trusting-a-model-file)), and a caller may load any GGUF in the cache:
+with GGUFs there from repos you don't trust, or with `--allow-downloads` and callers you don't trust, run the server
+with `FORNAX_ISOLATION=process`.
 
 An alias in any case (`QWEN3-4B`) is the same model as its catalogue id (`qwen3-4b`), loaded once; an
 `org/name:TAG` reference or a path is taken as given, as the Hub and the filesystem may care about its case.
@@ -842,6 +847,32 @@ header keeps OpenAI's clients from sending it again by themselves: it goes throu
 memory less that floor (120 on a 121 GB machine, whose floor is 16 GB) is allowed, but the server logs a warning at
 start: loads within the budget aren't held to the floor, so they can leave less than it free. A model answers one
 request at a time; others wait for it, unless it has slots (below).
+
+### What `GET /v1/models` lists
+
+`GET /v1/models` lists every model a request may name here, each once, whether or not it is loaded: the `-m` models;
+those loaded or loading; the catalogue's models that are downloaded, by alias; the embedding models and rerankers
+known by name that are downloaded; models downloaded or loaded through the routes, by the name they were asked for;
+and every other GGUF model in the server's Hugging Face cache, by the `org/name:file` reference `fornax pull`'s "Try
+it" line gives (`unsloth/Qwen3-4B-GGUF:Qwen3-4B-Q4_K_M.gguf`), with its `kind` read from its header. So a model pulled
+with `fornax pull org/name:TAG`, or fetched by `hf download` or another Hugging Face tool, is listed and served at once,
+with no `-m` or restart, and stays listed once unloaded, as a catalogue model does.
+
+From the cache, only a model a request can run by reference is listed. Left out are:
+
+- a download still under way, and a split GGUF (`-00001-of-00003.gguf`) until every part is there, listed then once,
+  by its first part;
+- a vision or audio projector (`mmproj`), which loads only beside its model;
+- a file a catalogue set uses, listed as that set, by its alias, once the whole set is downloaded;
+- a file whose GGUF header can't be read;
+- a file that is no model to run on its own: an encoder for another model (a text encoder image and video models
+  use), an embedding model's encoder that sets no pooling type, an image, video or speech model's weights, or one
+  whose header doesn't say what it is for;
+- a file listed already by another name: the same file, loaded or asked for as `org/name:Q4_K_M`, is listed once,
+  by that name.
+
+Headers are read once per file and kept until the file changes, so listing a cache of many models again costs a walk
+of its folders, not a read of every file.
 
 ### Load, unload and pin
 
@@ -938,10 +969,11 @@ Each save writes a temporary file beside it and renames it into place, so a cras
 that fails (a read-only or full disk) is logged as a warning, and the route still answers `200`: the pin holds until
 the server stops, and the next pin or unpin saves the whole set again.
 
-Models named by Hub reference outlast a restart too. A catalogue model is listed whenever it is on disk, but a model
-named only by its `org/name:TAG` reference (a reranker, a stems model, any GGUF) is served because it was asked for:
-downloaded with [`POST /download`](#downloading-a-model), or loaded or pinned with `POST /load` or `/pin` (with
-`--allow-downloads`, which lets any reference on disk be). The server saves each such model in the same data
+Models named by Hub reference outlast a restart too, by the name they were asked for. Every GGUF model in the cache
+is listed and served by its `org/name:file` reference whether or not it was asked for
+([below](#what-get-v1models-lists)), but a model downloaded with [`POST /download`](#downloading-a-model), or loaded
+or pinned with `POST /load` or `/pin`, by another reference to the same file (`org/name:Q8_0`) is listed by that one
+instead, and kept so across a restart: the server saves each such model in the same data
 directory, as `requested.json` (`{"requested": ["org/name:Q8_0"]}`, each by its id as `GET /v1/models` lists it),
 once its download has finished or its load has succeeded; a download that fails or is stopped, or a load that is
 refused, saves nothing, and neither does a model given with `-m`, which is served whenever it is given. At start,
@@ -1199,8 +1231,9 @@ fornax server [-m MODEL]... [options]
                        engine on the GPU through TornadoVM (needs TORNADOVM_HOME; no tools, JSON
                        schemas, images, --parallel or BERT embedding models such as bge-m3)
   --allow-downloads    let a request name any model, downloading it on first use (default: only the -m
-                       models and catalogue models already downloaded); with --load explicit, any model
-                       on disk, as nothing is downloaded then but the -m models
+                       models and models already downloaded: catalogue models, and GGUFs in the cache
+                       by org/name:TAG); with --load explicit, any model on disk, as nothing is
+                       downloaded then but the -m models
   --no-download-route  refuse POST /v1/models/ID/download (404): for a host that manages its models
                        another way
   --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its

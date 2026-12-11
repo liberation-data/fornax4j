@@ -1042,8 +1042,8 @@ class ModelRoutesTest {
         var reference = chat("someone/some-model-GGUF:Q4_K_M", false);
         assertEquals(404, reference.statusCode(), reference.body());
         message = (String) get(json(reference), "error", "message");
-        assertTrue(message.contains("Start it with -m someone/some-model-GGUF:Q4_K_M (loaded at start), or with "
-                + "--allow-downloads to let one on disk be loaded or pinned"), message);
+        assertTrue(message.contains("Download it first (fornax pull someone/some-model-GGUF:Q4_K_M), then load or pin it: "
+                + "POST /v1/models/{id}/load or /pin"), message);
         assertFalse(message.contains("on first use"), message);
         assertEquals(List.of(), fake.loaded);
 
@@ -2516,9 +2516,9 @@ class ModelRoutesTest {
     }
 
     /**
-     * A model named by reference that a model route loads (here with --allow-downloads, which lets any one on disk be)
-     * is saved once loaded, and served after a restart without --allow-downloads; one the server was started with
-     * isn't saved by its load, as -m serves it whenever it is given. A refused load saves nothing.
+     * A model named by reference that a model route loads is saved once loaded, and served after a restart without
+     * --allow-downloads; one the server was started with isn't saved by its load, as -m serves it whenever it is given.
+     * A refused load saves nothing.
      */
     @Test void aModelLoadedByReferenceIsSavedOnceLoaded() throws Exception {
         Path keep = data;
@@ -2543,10 +2543,11 @@ class ModelRoutesTest {
 
         restart(LocalRuntime.Loading.EXPLICIT);
         assertTrue(isListed(RANK_REF));
-        assertFalse(isListed(STEMS_REF), "not started with it now, nor saved");
         assertEquals(200, post("/v1/models/" + RANK_REF + "/load").statusCode());
         assertEquals(200, rerank(RANK_REF).statusCode());
-        assertEquals(404, post("/v1/models/" + STEMS_REF + "/load").statusCode(), "not served without -m");
+        // not saved, but in the cache: served and listed by its file's reference without -m all the same (#747)
+        assertTrue(isListed(STEMS_REF));
+        assertEquals(200, post("/v1/models/" + STEMS_REF + "/load").statusCode());
     }
 
     /** An unload doesn't remove a model from the file: its files are on disk and it is still served. */
@@ -2557,6 +2558,52 @@ class ModelRoutesTest {
         assertEquals(200, post("/v1/models/" + RANK_REF + "/unload").statusCode());
         assertEquals(List.of(RANK_REF, STEMS_REF), savedRequested());
         assertTrue(isListed(RANK_REF));
+    }
+
+    /** A file of a repo in the server's Hugging Face cache, as {@code fornax pull} leaves it. */
+    private void pulled(String repo, String file, byte[] bytes) throws Exception {
+        Path folder = dir.resolve("hf/models--" + repo.replace("/", "--"));
+        String commit = "c".repeat(40);
+        Files.createDirectories(folder.resolve("snapshots/" + commit));
+        Files.createDirectories(folder.resolve("refs"));
+        Files.writeString(folder.resolve("refs/main"), commit);
+        Files.write(folder.resolve("snapshots/" + commit + "/" + file), bytes);
+    }
+
+    /**
+     * A model pulled into the server's cache with fornax pull (or any Hugging Face tool) is listed by its reference with
+     * its kind from its header, though the server wasn't started with it, downloads aren't allowed and it is running
+     * already; it loads, serves and unloads as any model does, and stays listed once unloaded (#747). Its projector, an
+     * encoder for another model and a file that isn't a GGUF aren't listed.
+     */
+    @Test void aModelPulledIntoTheCacheIsListedServedAndStaysListedOnceUnloaded() throws Exception {
+        String ref = "someone/pulled-GGUF:pulled-Q4_K_M.gguf";
+        assertFalse(isListed(ref));
+        pulled("someone/pulled-GGUF", "pulled-Q4_K_M.gguf", ProviderEnginesTest.header(1024));
+        pulled("someone/pulled-GGUF", "mmproj-F16.gguf", org.liberationdata.fornax.hub.GgufHeaderTest.gguf("general.architecture", "clip"));
+        pulled("someone/umt5-GGUF", "umt5-Q8_0.gguf", org.liberationdata.fornax.hub.GgufHeaderTest.gguf(
+                "general.architecture", "t5encoder", "tokenizer.ggml.model", "t5"));
+        pulled("someone/broken-GGUF", "broken-Q8_0.gguf", "not a gguf".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+
+        var ids = ((List<?>) get(json(send("GET", "/v1/models")), "data")).stream().map(m -> (String) get(m, "id"))
+                .filter(id -> id.startsWith("someone/")).toList();
+        assertEquals(List.of(ref), ids, "listed on the next poll, without a restart");
+        assertEquals("chat", get(listed(ref), "kind"));
+        assertEquals("not_loaded", get(listed(ref), "state", "status"));
+
+        assertEquals(200, post("/v1/models/" + ref + "/load").statusCode());
+        assertEquals(List.of("CHAT:" + ref), fake.loaded);
+        var answer = chat(ref, false);
+        assertEquals(200, answer.statusCode(), answer.body());
+        assertEquals(200, post("/v1/models/" + ref + "/unload").statusCode());
+        assertTrue(isListed(ref), "listed once unloaded");
+        assertEquals("not_loaded", get(listed(ref), "state", "status"));
+
+        pulled("someone/pulled-GGUF", "pulled-Q8_0.gguf", ProviderEnginesTest.header(1024));
+        assertTrue(isListed("someone/pulled-GGUF:pulled-Q8_0.gguf"));
+        assertEquals(200, post("/v1/models/someone/pulled-GGUF:Q8_0/load").statusCode(), "by its quant, the same file");
+        assertTrue(isListed("someone/pulled-GGUF:Q8_0"));
+        assertFalse(isListed("someone/pulled-GGUF:pulled-Q8_0.gguf"), "once, by the name it is loaded and saved by");
     }
 
     /**
@@ -2579,8 +2626,9 @@ class ModelRoutesTest {
     }
 
     /**
-     * A file of these that can't be read, or isn't one, is logged, and the server starts serving none of them; it is
-     * left alone until the next model added replaces it.
+     * A file of these that can't be read, or isn't one, is logged, and the server starts serving none of them by the
+     * names saved (the models are in the cache, so served by their files' references all the same, #747); it is left
+     * alone until the next model added replaces it.
      */
     @Test void aCorruptFileOfModelsDownloadedByReferenceIsLoggedAndTheServerStarts() throws Exception {
         downloadRankAndStems();
@@ -2591,8 +2639,9 @@ class ModelRoutesTest {
             assertEquals(200, send("GET", "/health").statusCode(), content);
             assertTrue(logged.stream().anyMatch(l -> l.startsWith("can't read the models downloaded by reference in " + file)),
                     content + ": " + logged);
-            assertFalse(isListed(RANK_REF), content);
-            assertFalse(isListed(STEMS_REF), content);
+            // the models in the cache are listed by their files' references all the same (#747)
+            assertTrue(isListed(RANK_REF), content);
+            assertTrue(isListed(STEMS_REF), content);
             assertEquals(content, Files.readString(file), "left alone");
         }
         download(RANK_REF);   // on disk: served at once, and saved
@@ -2632,7 +2681,7 @@ class ModelRoutesTest {
             assertTrue(logged.stream().anyMatch(l -> l.startsWith("not serving " + bad + " again, as saved in " + file
                     + ": it isn't a model named by org/name:TAG reference")), bad + ": " + logged);
         assertTrue(isListed(RANK_REF));
-        assertFalse(isListed(STEMS_REF), "not saved now");
+        assertTrue(isListed(STEMS_REF), "not saved now, but in the cache (#747)");
         assertEquals(List.of(RANK_REF), savedRequested(), "dropped, and the duplicate saved once");
     }
 

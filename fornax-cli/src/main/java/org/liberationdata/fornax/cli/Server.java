@@ -56,8 +56,9 @@ final class Server {
                                            Florence-2 finds and names; needs ONNX Runtime's library: GET /health says)
 
             The -m models are downloaded if need be, and loaded, before it starts; the first chat one answers
-            requests that name no model. A request may also name a catalogue model already downloaded, which is
-            loaded on first use and kept loaded within --budget-gb; any other is refused (404) unless
+            requests that name no model. A request may also name a catalogue model already downloaded, or any GGUF
+            in the Hugging Face cache by org/name:TAG, which is loaded on first use and kept loaded within
+            --budget-gb; any other is refused (404) unless
             --allow-downloads lets a request name any model (an alias, org/name:TAG or a path), downloaded on first use.
             With --load explicit, a request loads nothing: load models first with POST /v1/models/ID/load or /pin.
             POST /v1/models/ID/download downloads a model to the cache (an alias or org/name:TAG), with its progress
@@ -95,8 +96,9 @@ final class Server {
                                    engine on the GPU through TornadoVM (needs TORNADOVM_HOME; no tools, JSON
                                    schemas, images, --parallel or BERT embedding models such as bge-m3)
               --allow-downloads    let a request name any model, downloading it on first use (default: only the -m
-                                   models and catalogue models already downloaded); with --load explicit, any model
-                                   on disk, as nothing is downloaded then but the -m models
+                                   models and models already downloaded: catalogue models, and GGUFs in the cache
+                                   by org/name:TAG); with --load explicit, any model on disk, as nothing is
+                                   downloaded then but the -m models
               --no-download-route  refuse POST /v1/models/ID/download (404): for a host that manages its models
                                    another way
               --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its

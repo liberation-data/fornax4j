@@ -1,6 +1,7 @@
 package org.liberationdata.fornax;
 
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelSet;
@@ -12,6 +13,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -252,6 +254,63 @@ public final class HfCache {
                     .sorted().toList())   // follows links; drops dangling ones
                 out.put(snapshot.relativize(f).toString().replace('\\', '/'), f);
         } catch (IOException e) { throw new UncheckedIOException(e); }
+        return out;
+    }
+
+    /**
+     * A GGUF model in the cache: its repo, the file to load (a split model's first part) by its path in the repo, and
+     * every file it needs, by path, in order.
+     *
+     * @param named whether {@link #reference} names this model alone, so {@code fornax} loads it by that reference: not
+     *              a file at the repo's root whose name a file in one of its folders shares, as a reference's tag that is
+     *              a file's name takes either ({@link GgufFiles#match})
+     */
+    public record GgufModel(String repo, String file, Map<String, Path> parts, boolean named) {
+        /**
+         * The reference that loads it, {@code org/name:file}: the form {@code fornax pull}'s "Try it" line,
+         * {@code fornax list} and a load by reference all take, at the cache's default revision ({@link #files}).
+         */
+        public String reference() { return repo + ":" + file; }
+
+        /** The file to load, on disk. */
+        public Path gguf() { return parts.get(file); }
+    }
+
+    /**
+     * Every complete GGUF model in the cache at {@code root}, by repo and then path, as {@link #files} has each repo's
+     * files: a split model once, by its first part, and only with every part there; a vision or audio model's projector
+     * ({@link GgufFiles#isAuxiliary}) not as a model of its own, as no loader takes one alone. What {@code fornax list}
+     * and {@code LocalModels}' listing (#747) both start from, so the two find the same models.
+     *
+     * @throws UncheckedIOException when the cache, or a repo in it, can't be read
+     */
+    public static List<GgufModel> ggufModels(Path root) { return ggufModels(root, false); }
+
+    /**
+     * {@link #ggufModels(Path)}, passing over a repo that can't be read (its permissions, or removed while this walks
+     * it) with {@code skipUnreadable}, as a listing that says what it can does, so one repo doesn't hide the others.
+     *
+     * @throws UncheckedIOException when the cache can't be read, or, without {@code skipUnreadable}, a repo in it
+     */
+    public static List<GgufModel> ggufModels(Path root, boolean skipUnreadable) {
+        List<GgufModel> out = new ArrayList<>();
+        for (String repo : repos(root)) {
+            Map<String, Path> files;
+            try { files = files(root, repo); }
+            catch (UncheckedIOException e) {
+                if (skipUnreadable) continue;
+                throw e;
+            }
+            Map<String, List<String>> models = GgufFiles.models(files.keySet());
+            for (var e : models.entrySet()) {
+                List<String> all = GgufFiles.allParts(e.getValue());
+                if (!files.keySet().containsAll(all)) continue;   // a split model with a part still to come
+                Map<String, Path> parts = new LinkedHashMap<>();
+                for (String p : all) parts.put(p, files.get(p));
+                boolean named = GgufFiles.match(models, e.getKey()).equals(List.of(e.getKey()));
+                out.add(new GgufModel(repo, e.getKey(), Collections.unmodifiableMap(parts), named));
+            }
+        }
         return out;
     }
 

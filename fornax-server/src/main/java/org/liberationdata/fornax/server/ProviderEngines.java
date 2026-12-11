@@ -182,11 +182,12 @@ final class ProviderEngines implements Engines {
             "GET /v1/models lists what is here");
     /**
      * {@link #WORDING} for a server that loads models only when told to ({@code --load explicit}), where no request
-     * downloads or loads one: a catalogue model (or an embedding model known by name) is pulled and then loaded or
-     * pinned; a reference or path is named at start, or let in by --allow-downloads to be loaded once on disk.
+     * downloads or loads one: a catalogue model, an embedding model known by name or a reference is pulled and then
+     * loaded or pinned, as one in the cache is served (#747); a path is named at start, or let in by --allow-downloads
+     * to be loaded.
      */
     static final LocalModels.Wording EXPLICIT_WORDING = new LocalModels.Wording(WORDING.serves(),
-            (name, download) -> ModelReferences.isPath(name) || ModelRef.tryParse(name).isPresent()
+            (name, download) -> ModelReferences.isPath(name)
                     ? "Start it with -m " + name + " (loaded at start), or with --allow-downloads to let one on disk be "
                     + "loaded or pinned: POST /v1/models/{id}/load or /pin"
                     : "Download it first (fornax pull " + download + "), then load or pin it: "

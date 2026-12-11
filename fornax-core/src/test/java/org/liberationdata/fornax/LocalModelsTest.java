@@ -690,13 +690,17 @@ class LocalModelsTest {
         return e;
     }
 
-    /** By default, only the models it was started with and catalogue models already downloaded; none is "bad input". */
+    /**
+     * By default, only the models it was started with and models already downloaded (catalogue models, and GGUFs in the
+     * cache by reference); none is "bad input". A path isn't downloaded, whatever is there: only -m serves one.
+     */
     @Test void aModelItWasntStartedWithIsUnknown() throws Exception {
-        Path file = Files.write(dir.resolve("model.gguf"), new byte[] {0});
+        Path file = Files.write(dir.resolve("model.gguf"), GgufHeaderTest.gguf(CHAT_HEADER));
         var m = models(false);
         assertTrue(notServed(() -> m.find("qwen3-4b", Capability.CHAT, false)).getMessage().contains("isn't downloaded"));
-        assertTrue(notServed(() -> m.find(REF, Capability.CHAT, false)).getMessage().contains("isn't one this server was started with"));
-        notServed(() -> m.find(file.toString(), Capability.CHAT, false));
+        assertTrue(notServed(() -> m.find(REF, Capability.CHAT, false)).getMessage().contains("isn't downloaded"));
+        assertTrue(notServed(() -> m.find(file.toString(), Capability.CHAT, false)).getMessage()
+                .contains("isn't one this server was started with"));
         notServed(() -> m.find(REF, Capability.EMBEDDING, false));
         assertTrue(notServed(() -> m.find("tiny-embed", Capability.EMBEDDING, false)).getMessage().contains("isn't downloaded"));
         // an UnknownModelException is still an IllegalArgumentException, for a caller that only wants "bad input"
@@ -1171,5 +1175,137 @@ class LocalModelsTest {
         String server = assertThrows(UnknownModelException.class, () -> models(false).find("tiny-embed", Capability.EMBEDDING, false))
                 .getMessage();
         assertTrue(server.contains("Start it with -m tiny-embed,"), server);
+    }
+
+    // ---- what the cache has (#747) ----
+
+    static final Object[] CHAT_HEADER = {"general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"};
+
+    /**
+     * A file of a repo in a Hugging Face cache under {@code root}, in the snapshot {@code refs/main} names, as a pull
+     * leaves it; null bytes for none written.
+     */
+    static Path cached(Path root, String repo, String file, byte[] bytes) throws IOException {
+        Path folder = root.resolve("models--" + repo.replace("/", "--"));
+        String commit = "c".repeat(40);
+        Files.createDirectories(folder.resolve("refs"));
+        Files.writeString(folder.resolve("refs/main"), commit);
+        Path f = folder.resolve("snapshots/" + commit).resolve(file);
+        Files.createDirectories(f.getParent());
+        return Files.write(f, bytes);
+    }
+
+    private Path cached(String repo, String file, Object... header) throws IOException {
+        return cached(dir.resolve("hf"), repo, file, GgufHeaderTest.gguf(header));
+    }
+
+    private List<String> listed(LocalModels m) {
+        return m.here(LocalModels.USES).stream().map(LocalModels.Here::id).toList();
+    }
+
+    /**
+     * Every GGUF model in the cache that runs by reference is listed by it, with its use from its header, though this
+     * was started with none of them and downloads aren't allowed: a chat model, an embedding model, a split model once
+     * by its first part. Not a download still under way (a link to no blob, a copy not yet whole), a split model with a
+     * part to come, a projector, an encoder for another model, an embedding encoder that pools nothing (#748), a file
+     * whose header can't be read, nor a file of a catalogue set, which is that set's (listed by its alias, once whole).
+     */
+    @Test void theCacheListsEveryGgufModelThatRunsByReference() throws Exception {
+        cached("someone/chat-GGUF", "chat-Q4_K_M.gguf", CHAT_HEADER);
+        cached("someone/chat-GGUF", "mmproj-F16.gguf", "general.architecture", "clip");
+        cached("someone/embed-GGUF", "embed-Q8_0.gguf", "general.architecture", "bert", "bert.pooling_type", 2L);
+        cached("someone/big-GGUF", "Q8_0/big-Q8_0-00001-of-00002.gguf", CHAT_HEADER);
+        cached("someone/big-GGUF", "Q8_0/big-Q8_0-00002-of-00002.gguf");
+        cached("someone/big-GGUF", "Q4_0/big-Q4_0-00001-of-00002.gguf", CHAT_HEADER);   // its second part to come
+        Path partial = cached("someone/partial-GGUF", "partial-Q8_0.gguf.copying", CHAT_HEADER);
+        Files.createSymbolicLink(partial.resolveSibling("linked-Q8_0.gguf"), dir.resolve("hf/blobs-missing/x.incomplete"));
+        cached("someone/umt5-GGUF", "umt5-Q8_0.gguf", "general.architecture", "t5encoder", "tokenizer.ggml.model", "t5");
+        cached("someone/minilm-GGUF", "minilm-Q8_0.gguf", "general.architecture", "bert", "tokenizer.ggml.model", "bert");
+        cached(dir.resolve("hf"), "someone/broken-GGUF", "broken-Q8_0.gguf", "not a gguf".getBytes());
+        var qwen = ModelCatalog.require("qwen3-0.6b").parts().get(0).primary();
+        cached(qwen.repo(), qwen.file(), CHAT_HEADER);
+
+        var m = models(false);
+        String big = "someone/big-GGUF:Q8_0/big-Q8_0-00001-of-00002.gguf";
+        assertEquals(List.of(big, "someone/chat-GGUF:chat-Q4_K_M.gguf", "someone/embed-GGUF:embed-Q8_0.gguf"), listed(m));
+        var uses = m.here(LocalModels.USES).stream().collect(java.util.stream.Collectors.toMap(LocalModels.Here::id, LocalModels.Here::use));
+        assertEquals(Capability.CHAT, uses.get(big));
+        assertEquals(Capability.EMBEDDING, uses.get("someone/embed-GGUF:embed-Q8_0.gguf"), "by its header's pooling type");
+        assertEquals(List.of("someone/embed-GGUF:embed-Q8_0.gguf"),
+                m.here(Set.of(Capability.EMBEDDING)).stream().map(LocalModels.Here::id).toList(), "only the uses asked for");
+    }
+
+    /**
+     * A model in the cache is served as a catalogue model already downloaded is, downloads allowed or not: found with
+     * its file from the disk, by its listed reference or another that names the same file (its quant), loaded and pinned
+     * through {@link LocalModels#findDownloaded}. One not in the cache is refused as not downloaded, saying how to get it.
+     */
+    @Test void aModelInTheCacheIsServedWithoutDownloadsAllowed() throws Exception {
+        Path file = cached("someone/some-model-GGUF", "some-model-Q4_K_M.gguf", CHAT_HEADER);
+        var m = models(false);
+        for (String ref : List.of("someone/some-model-GGUF:some-model-Q4_K_M.gguf", REF)) {
+            assertEquals(file, m.find(ref, Capability.CHAT, true).file("gguf"), ref);
+            assertEquals(file, m.findDownloaded(ref, Capability.CHAT).file("gguf"), ref);
+        }
+        var missing = notServed(() -> m.find("someone/other-GGUF:Q4_K_M", Capability.CHAT, false));
+        assertTrue(missing.getMessage().startsWith("no model someone/other-GGUF:Q4_K_M here: it isn't downloaded"), missing.getMessage());
+        assertTrue(missing.getMessage().contains("models already downloaded (catalogue models, and GGUFs in the Hugging Face cache"),
+                missing.getMessage());
+        String branch = "someone/some-model-GGUF@main:Q4_K_M";
+        var onBranch = notServed(() -> m.find(branch, Capability.CHAT, false));   // its file only the Hub can name
+        assertTrue(onBranch.getMessage().startsWith("no model " + branch + " here: it is on a branch or tag, whose file only"
+                + " the Hub can name, so it is served from the cache only as " + REF + " (or at a commit)"), onBranch.getMessage());
+        // nothing outside the cache, by a reference that climbs out of its repo or the cache
+        Path outside = Files.write(dir.resolve("outside-Q4_K_M.gguf"), GgufHeaderTest.gguf(CHAT_HEADER));
+        for (String climbs : List.of("someone/some-model-GGUF:../../../../" + outside.getFileName(),
+                "../..:" + outside.getFileName(), "someone/some-model-GGUF:" + outside))
+            assertThrows(IllegalArgumentException.class, () -> m.find(climbs, Capability.CHAT, true), climbs);
+        Files.delete(file);
+        notServed(() -> models(false).find(REF, Capability.CHAT, true));   // gone: refused, never downloaded
+    }
+
+    /**
+     * A model pulled into the cache is listed without a load, listed as loaded while it is, and still listed once
+     * unloaded: the listing is the cache's, not the pool's.
+     */
+    @Test void aPulledModelStaysListedOnceUnloaded() throws Exception {
+        String ref = "someone/some-model-GGUF:some-model-Q4_K_M.gguf";
+        cached("someone/some-model-GGUF", "some-model-Q4_K_M.gguf", CHAT_HEADER);
+        var pool = new ModelPool(1L << 30, null);
+        var m = models(hub(), pool, false);
+        assertEquals(List.of(ref), listed(m), "listed before any load");
+        var f = m.findDownloaded(ref, Capability.CHAT);
+        try (var lease = m.<AutoCloseable>lease(f, 0, 1, found -> () -> {})) {
+            assertEquals(List.of(new LocalModels.Here(ref, Capability.CHAT, Set.of(Capability.CHAT), true)),
+                    m.here(LocalModels.USES));
+        }
+        assertTrue(pool.unload(f.key()));
+        assertEquals(List.of(new LocalModels.Here(ref, Capability.CHAT, Set.of(Capability.CHAT), false)),
+                m.here(LocalModels.USES), "still listed, not loaded");
+    }
+
+    /**
+     * A file in the cache is listed once: by the name a model listed before it has, when that is the same file (a
+     * reference by its quant, asked for or loaded), not again by its file's reference; nor is a catalogue set's file
+     * listed by reference, whether the set is whole or not.
+     */
+    @Test void aFileListedByAnotherNameIsntListedAgain() throws Exception {
+        cached("someone/some-model-GGUF", "some-model-Q4_K_M.gguf", CHAT_HEADER);
+        cached("someone/some-model-GGUF", "some-model-Q8_0.gguf", CHAT_HEADER);
+        var pool = new ModelPool(1L << 30, null);
+        var m = models(hub(), pool, false);
+        m.requested(REF);
+        assertEquals(List.of(REF, "someone/some-model-GGUF:some-model-Q8_0.gguf"), listed(m));
+
+        var other = models(hub(), pool, false);   // a pool another LocalModels loaded the quant by its tag into
+        var f = other.findDownloaded("someone/some-model-GGUF:Q8_0", Capability.CHAT);
+        try (var lease = other.<AutoCloseable>lease(f, 0, 1, found -> () -> {})) {
+            assertEquals(List.of("someone/some-model-GGUF:Q8_0", "someone/some-model-GGUF:some-model-Q4_K_M.gguf"),
+                    listed(models(hub(), pool, false)));
+        }
+
+        var qwen = ModelCatalog.require("qwen3-0.6b").parts().get(0).primary();
+        cached(qwen.repo(), qwen.file(), CHAT_HEADER);
+        assertFalse(listed(m).contains(qwen.repo() + ":" + qwen.file()), "a part of qwen3-0.6b, not whole: not by reference");
     }
 }

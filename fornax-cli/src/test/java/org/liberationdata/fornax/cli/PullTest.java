@@ -408,7 +408,14 @@ class PullTest {
             else if (((String) c[0]).startsWith(NOT_RUN)) {
                 assertTrue(said.contains(c[0] + ""), said);
                 assertFalse(said.contains("Try it"), said);
-            } else assertTrue(said.contains(c[0] + "\n") || said.contains(c[0] + System.lineSeparator()), said);
+            } else {
+                assertTrue(said.contains(c[0] + "\n") || said.contains(c[0] + System.lineSeparator()), said);
+                // then the server's route for it, as a server lists it by this reference once it is in the cache (#747)
+                String route = ((String) c[0]).startsWith("Try it: fornax chat") ? "/v1/chat/completions"
+                        : ((String) c[0]).substring(server.length());
+                assertTrue(said.contains("A Fornax4j Server lists it in GET /v1/models, without -m or a restart: POST "
+                        + route + " with \"model\": \"" + ref + "\""), said);
+            }
             if (!"Try it: fornax chat ".concat(ref).equals(c[0])) assertFalse(said.contains("fornax chat"), said);
         }
     }
