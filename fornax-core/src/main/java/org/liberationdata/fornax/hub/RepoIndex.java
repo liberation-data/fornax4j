@@ -153,11 +153,12 @@ public final class RepoIndex {
     public RepoInfo info(String repo, String revision) throws IOException {
         if (offline) throw new HubException(Reason.OFFLINE, repo, repo + ": listing its files needs the Hub, and HF_HUB_OFFLINE "
                 + "is set. Unset it to download from " + repo + "; a model already in the cache is used without the Hub.");
+        HubToken.Found token = this.token.get();   // once: each hop, and a refusal's message, have the same one
         HttpResponse<InputStream> r = get(URI.create(this.endpoint.get() + "/api/models/" + repo + "/revision/" + encode(revision)
-                + "?blobs=true"), repo, null, null);
+                + "?blobs=true"), repo, null, null, token);
         byte[] body;
         try (InputStream in = r.body()) {
-            if (r.statusCode() != 200) throw failure(r.statusCode(), repo, revision);
+            if (r.statusCode() != 200) throw failure(r.statusCode(), repo, revision, token);
             body = in.readNBytes(MAX_LISTING_BYTES + 1);
         }
         if (body.length > MAX_LISTING_BYTES) throw new HubException(Reason.PROTOCOL, repo, repo + ": the Hub's file list is over "
@@ -217,12 +218,13 @@ public final class RepoIndex {
     Optional<Map<String, Object>> ggufMetadata(String repo, String commit, String path, Predicate<String> stop, Duration timeout)
             throws IOException {
         if (offline) throw new HubException(Reason.OFFLINE, repo, repo + ": reading " + path + "'s header needs the Hub, and HF_HUB_OFFLINE is set.");
+        HubToken.Found token = this.token.get();   // once: each hop, and a refusal's message, have the same one
         HttpResponse<InputStream> r = get(URI.create(this.endpoint.get() + "/" + repo + "/resolve/" + encode(commit) + "/"
-                + HubHttp.encodePath(path)), repo, "bytes=0-" + (MAX_HEADER_BYTES - 1), timeout);
+                + HubHttp.encodePath(path)), repo, "bytes=0-" + (MAX_HEADER_BYTES - 1), timeout, token);
         byte[] head;
         var late = new AtomicBoolean();
         try (InputStream in = r.body()) {   // closing it read to the cap drops the rest, from a server that sent it all
-            if (r.statusCode() != 200 && r.statusCode() != 206) throw failure(r.statusCode(), repo, commit);
+            if (r.statusCode() != 200 && r.statusCode() != 206) throw failure(r.statusCode(), repo, commit, token);
             var deadline = CompletableFuture.runAsync(() -> {
                 late.set(true);
                 try { r.body().close(); } catch (IOException e) { /* closed is all it is for */ }
@@ -238,17 +240,16 @@ public final class RepoIndex {
 
     /**
      * A GET of {@code uri} (with {@code range}, and waiting {@code timeout} for each answer, unless null), following
-     * redirects by hand: the Hub's own (a renamed repo) keep the token, others (the CDN) don't get it. A redirect's body
+     * redirects by hand: the Hub's own (a renamed repo) keep {@code token} (null for none), others (the CDN) don't get it. A redirect's body
      * is never read.
      */
-    private HttpResponse<InputStream> get(URI uri, String repo, String range, Duration timeout) throws IOException {
+    private HttpResponse<InputStream> get(URI uri, String repo, String range, Duration timeout, HubToken.Found token) throws IOException {
         URI endpoint = this.endpoint.get();
         for (int hops = 0; hops < 10; hops++) {
             HttpRequest.Builder req = HttpRequest.newBuilder(uri).header("User-Agent", "fornax");
             if (range != null) req.header("Range", range);
             if (timeout != null) req.timeout(timeout);
-            HubToken.Found t = token.get();
-            if (t != null && HubHttp.sendsToken(uri, endpoint)) HubHttp.authorize(req, t.token(), t.from());
+            if (token != null && HubHttp.sendsToken(uri, endpoint)) HubHttp.authorize(req, token.token(), token.from());
             HttpResponse<InputStream> r;
             try { r = http.send(req.build(), HttpResponse.BodyHandlers.ofInputStream()); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("interrupted", e); }
@@ -261,9 +262,9 @@ public final class RepoIndex {
         throw new HubException(Reason.PROTOCOL, repo, repo + ": too many redirects");
     }
 
-    private HubException failure(int code, String repo, String revision) {
+    /** {@code token}: the one the refused request was made with, null for none. */
+    private HubException failure(int code, String repo, String revision, HubToken.Found token) {
         String page = endpoint + "/" + repo;
-        HubToken.Found token = this.token.get();   // as now: the one the request sent, unless it changed since
         return switch (code) {
             case 401, 403 -> new HubException(Reason.ACCESS_DENIED, repo, repo + ": access denied (HTTP " + code + "). "
                     + (token == null ? "It may be private or gated: accept its terms on " + page + ", then set HF_TOKEN "

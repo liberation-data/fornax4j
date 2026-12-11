@@ -67,9 +67,10 @@ final class HubHttp {
     /** The file's commit, etag and size, following the Hub's own redirects (a renamed repo) but not the CDN's. */
     RemoteFile head(Source s, Cancel cancel) throws IOException {
         URI uri = URI.create(endpoint.get() + "/" + s.repo() + "/resolve/" + encode(s.revision()) + "/" + encodePath(s.file()));
+        HubToken.Found token = this.token.get();   // once: each hop, and a refusal's message, have the same one
         for (int hops = 0; hops < 10; hops++) {
             cancel.check();
-            HttpResponse<Void> r = send(request(uri).method("HEAD", HttpRequest.BodyPublishers.noBody()).build(),
+            HttpResponse<Void> r = send(request(uri, token).method("HEAD", HttpRequest.BodyPublishers.noBody()).build(),
                     HttpResponse.BodyHandlers.discarding(), cancel);
             int code = r.statusCode();
             HttpHeaders h = r.headers();
@@ -88,7 +89,7 @@ final class HubHttp {
                         new HubException(Reason.PROTOCOL, s.repo(), s.repo() + ": a redirect without a Location")));
                 continue;
             }
-            throw failure(code, s.repo(), s.file(), h);
+            throw failure(code, s.repo(), s.file(), h, token);
         }
         throw new HubException(Reason.PROTOCOL, s.repo(), s.repo() + " " + s.file() + ": too many redirects");
     }
@@ -143,8 +144,9 @@ final class HubHttp {
         }
 
         HttpResponse<InputStream> r = null;
+        HubToken.Found token = this.token.get();   // once: each hop, and a refusal's message, have the same one
         for (int hops = 0; hops < 10; hops++) {
-            HttpRequest.Builder req = request(uri);
+            HttpRequest.Builder req = request(uri, token);
             if (have > 0) req.header("Range", "bytes=" + have + "-");
             r = send(req.build(), HttpResponse.BodyHandlers.ofInputStream(), cancel);
             int code = r.statusCode();
@@ -158,7 +160,7 @@ final class HubHttp {
         if (code == 416 && f.size() >= 0 && have == f.size()) { r.body().close(); return; }
         if (code != 200 && code != 206) {
             r.body().close();
-            throw failure(code, f.source().repo(), f.source().file(), r.headers());
+            throw failure(code, f.source().repo(), f.source().file(), r.headers(), token);
         }
         boolean append = code == 206;
         if (append) {
@@ -192,10 +194,10 @@ final class HubHttp {
         if (f.size() >= 0 && have < f.size()) throw new IOException("the transfer ended at " + have + " of " + f.size() + " bytes");
     }
 
-    private HttpRequest.Builder request(URI uri) throws HubException {
+    /** A request to {@code uri}, with {@code token} (null for none) if it {@linkplain #sendsToken may carry it}. */
+    private HttpRequest.Builder request(URI uri, HubToken.Found token) throws HubException {
         HttpRequest.Builder b = HttpRequest.newBuilder(uri).header("User-Agent", userAgent());
-        HubToken.Found t = token.get();
-        if (t != null && sendsToken(uri, endpoint.get())) authorize(b, t.token(), t.from());
+        if (token != null && sendsToken(uri, endpoint.get())) authorize(b, token.token(), token.from());
         return b;
     }
 
@@ -228,11 +230,11 @@ final class HubHttp {
         }
     }
 
-    private HubException failure(int code, String repo, String path, HttpHeaders h) {
+    /** {@code token}: the one the refused request was made with, null for none. */
+    private HubException failure(int code, String repo, String path, HttpHeaders h, HubToken.Found token) {
         String what = repo + " " + path;
         String errorCode = h.firstValue("X-Error-Code").orElse("");
         String page = endpoint + "/" + repo;
-        HubToken.Found token = this.token.get();   // as now: the one the request sent, unless it changed since
         if ((code == 401 || code == 404) && errorCode.equals("RepoNotFound"))
             return new HubException(Reason.NOT_FOUND, repo, repo + ": no such repo on " + endpoint
                     + (token == null ? ", or it is private (set HF_TOKEN to a token that can read it)." : " that your token can read."));
