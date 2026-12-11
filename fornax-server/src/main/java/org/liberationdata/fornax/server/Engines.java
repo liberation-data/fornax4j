@@ -250,8 +250,9 @@ interface Engines extends AutoCloseable {
     /**
      * What the model finds in the request's image, the request checked by the route first ({@code Requests.detect}). A
      * name that names nothing here is a 404; a model that isn't a detector, or a detection where none can run (ONNX
-     * Runtime's library not here, {@code onnxruntime_unavailable}), a 400 on {@code model}, before anything is
-     * downloaded or loaded; an image whose header reads but which doesn't decode, a 400 on {@code image}. None but
+     * Runtime's library not here, {@code onnxruntime_unavailable}), a 400 on {@code model}, and what the model can't use
+     * of the request (labels or none, a threshold, an overlap) a 400 on that field, each before anything is downloaded or
+     * loaded; an image whose header reads but which doesn't decode, a 400 on {@code image}. None but
      * {@link ProviderEngines} detects.
      */
     default Detected detect(String model, DetectRequest request) {
@@ -259,10 +260,10 @@ interface Engines extends AutoCloseable {
     }
 
     /**
-     * {@link #detect}'s refusals of the model, with nothing downloaded or loaded: for the route, before it waits for
-     * another detection.
+     * {@link #detect}'s refusals of the model, and of what it can't use of the request, with nothing downloaded or
+     * loaded: for the route, before it waits for another detection.
      */
-    default void checkDetect(String model) {
+    default void checkDetect(String model, DetectRequest request) {
         throw ApiError.badRequest("this server detects no objects", "model");
     }
 

@@ -885,7 +885,8 @@ public final class Requests {
     /**
      * A detection's request, checked as a server checks it: the labels first, as they cost nothing to check; then the
      * image, by its bytes and the size its header gives, before it is decoded ({@link #detectImage}); then the
-     * threshold, the cap and the overlap. What the model's tokenizer can't read of a label is the model's to check.
+     * threshold, the cap and the overlap. What the model takes (labels or none, a threshold or none) and what its
+     * tokenizer can't read of a label are the model's to check.
      *
      * @throws IllegalArgumentException for the first value refused
      */
@@ -901,13 +902,14 @@ public final class Requests {
 
     /**
      * The labels a detection looks for, as a server refuses its {@code labels}: a NUL would cut the tokenizer's text
-     * short, and a blank label names nothing to find.
+     * short, and a blank label names nothing to find. None is a request too, for a model that names what it finds
+     * itself (Florence-2): whether the model takes labels, or needs them, is checked where the model is
+     * known (fornax-onnx's provider, in-process or on a server), before it is loaded.
      *
-     * @throws IllegalArgumentException for none, more than {@link #MAX_DETECT_LABELS}, or one that is blank, longer
-     *         than {@link #MAX_DETECT_LABEL} or has a NUL in it
+     * @throws IllegalArgumentException for more than {@link #MAX_DETECT_LABELS}, or one that is blank, longer than
+     *         {@link #MAX_DETECT_LABEL} or has a NUL in it
      */
     public static List<String> detectLabels(List<String> labels) {
-        if (labels.isEmpty()) throw new IllegalArgumentException("labels is required: at least one thing to look for");
         if (labels.size() > MAX_DETECT_LABELS)
             throw new IllegalArgumentException("labels can have at most " + MAX_DETECT_LABELS
                     + " items; split it into several requests");

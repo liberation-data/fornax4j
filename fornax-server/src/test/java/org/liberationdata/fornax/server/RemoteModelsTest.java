@@ -187,6 +187,51 @@ class RemoteModelsTest extends ModelsContract {
     }
 
     /**
+     * The route takes a request with no labels, as an empty array, a null or none at all, for a model that names what
+     * it finds itself (Florence-2), and answers with its labels and a {@code score} of null. What a model can't use is a
+     * 400 on its field before the model is loaded: labels, a threshold or an overlap for Florence-2, no labels for
+     * Grounding DINO, which takes them as before.
+     */
+    @Test void aDetectionWithNoLabelsGoesToAModelThatTakesNone() throws Exception {
+        onDisk(FLORENCE);
+        onDisk(DETECTION);
+        String png = java.util.Base64.getEncoder().encodeToString(FornaxServerTest.picture("png", 64, 48));
+        for (var bad : List.of(java.util.Map.of("model", FLORENCE, "labels", List.of("cup"), "message", "labels aren't taken by Florence-2 base"),
+                java.util.Map.of("model", FLORENCE, "threshold", 0.5, "message", "threshold isn't taken by Florence-2 base"),
+                java.util.Map.of("model", FLORENCE, "nms_iou", 0.5, "message", "nms_iou isn't taken by Florence-2 base"),
+                java.util.Map.of("model", DETECTION, "labels", List.of(), "message", "labels is required by Grounding DINO tiny"),
+                java.util.Map.of("model", DETECTION, "message", "labels is required by Grounding DINO tiny"))) {
+            var body = new java.util.LinkedHashMap<String, Object>(bad);
+            Object message = body.remove("message");
+            body.put("image", png);
+            var refused = post("/v1/detections", Json.write(body));
+            assertEquals(400, refused.statusCode(), refused.body());
+            var error = Json.map(Json.object(refused.body()).get("error"));
+            assertEquals(message, error.get("message"), refused.body());
+            assertEquals(((String) message).substring(0, ((String) message).indexOf(' ')), error.get("param"), refused.body());
+        }
+        assertEquals(List.of(), fake.loaded, "nothing refused was loaded");
+        for (var body : List.of(Json.obj("model", FLORENCE, "image", png, "labels", List.of()), Json.obj("model", FLORENCE, "image", png),
+                Json.obj("model", FLORENCE, "image", png, "labels", null))) {
+            var found = post("/v1/detections", Json.write(body));
+            assertEquals(200, found.statusCode(), found.body());
+            var reply = Json.object(found.body());
+            assertEquals(FLORENCE, reply.get("model"));
+            var detections = Json.list(reply.get("detections"));
+            assertEquals(2, detections.size(), found.body());
+            for (int i = 0; i < 2; i++) {
+                var d = Json.map(detections.get(i));
+                assertEquals(ProviderEnginesTest.Fake.NAMED.get(i), d.get("label"));
+                assertTrue(d.containsKey("score") && d.get("score") == null, found.body());
+                assertEquals(List.of(0.0, 0.0, 64.0, 48.0), d.get("box"));
+            }
+        }
+        var dino = post("/v1/detections", Json.write(Json.obj("model", DETECTION, "image", png, "labels", List.of("cup"))));
+        assertEquals(200, dino.statusCode(), dino.body());
+        assertEquals((double) 0.9f, Json.map(Json.list(Json.object(dino.body()).get("detections")).getFirst()).get("score"));
+    }
+
+    /**
      * Where ONNX Runtime's library isn't here, the server runs on: {@code /health}'s {@code detection} says false, the
      * detection set is listed with no capabilities, so fornax-api's client opens no detector of it, and a detection or a
      * load of it is the 400 {@code onnxruntime_unavailable} that says what to do. Nothing is loaded for it.
@@ -207,6 +252,27 @@ class RemoteModelsTest extends ModelsContract {
                 "listed with no capabilities, as a reranker where nothing reranks is");
         assertThrows(IllegalArgumentException.class, () -> fornax.load(DETECTION));
         assertEquals(List.of(), fake.loaded);
+    }
+
+    /**
+     * A detection whose model failed (ONNX Runtime failing in its run, as fornax-onnx's provider throws it) is the 503
+     * {@code model_failed}, with fornax-api's fixed message and none of the runtime's words, which may name the server's
+     * paths; fornax-api's client throws it as {@code ModelFailedException}.
+     */
+    @Test void aDetectionWhoseModelFailedIsA503WithoutTheRuntimesWords() throws Exception {
+        onDisk(FLORENCE);
+        String ort = "ONNX Runtime failed: Failed to allocate memory in /home/someone/models/decoder.onnx";
+        fake.failure = new org.liberationdata.fornax.ModelFailedException("Florence-2 base failed: " + ort);
+        String png = java.util.Base64.getEncoder().encodeToString(FornaxServerTest.picture("png", 64, 48));
+        var failed = post("/v1/detections", Json.write(Json.obj("model", FLORENCE, "image", png)));
+        assertEquals(503, failed.statusCode(), failed.body());
+        var error = Json.map(Json.object(failed.body()).get("error"));
+        assertEquals("model_failed", error.get("code"));
+        assertEquals(org.liberationdata.fornax.api.ModelFailedException.FAILED, error.get("message"));
+        assertFalse(failed.body().contains("ONNX") || failed.body().contains("/home/someone"), failed.body());
+        var e = assertThrows(org.liberationdata.fornax.api.ModelFailedException.class,
+                () -> fornax.detector(FLORENCE).detect(FornaxServerTest.picture("png", 64, 48)));
+        assertEquals(org.liberationdata.fornax.api.ModelFailedException.FAILED, e.getMessage());
     }
 
     private java.net.http.HttpResponse<String> get(String path) throws Exception {

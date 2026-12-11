@@ -1467,13 +1467,29 @@ class ProviderEnginesTest {
         @Override public String unavailable() { return unavailable; }
 
         /**
-         * As fornax-onnx's: the request checked first, then a box of the whole image for each label, the first scoring
-         * 0.9 and each after a tenth less, so best first; the image's size read as the engine reads it, and refused in
-         * its words where it doesn't decode; a label with a '.' refused once the model is loaded, as Grounding DINO's
-         * tokenizer refuses it.
+         * As fornax-onnx's, by the set's family ({@code Florence2.isFlorence2}): Grounding DINO's needs labels; Florence-2's
+         * takes none, nor a threshold or an overlap; each refusal begins with its field, as the provider's do.
+         */
+        @Override public void check(String model, DetectRequest request) {
+            var set = ModelCatalog.byName(model).orElse(null);
+            if (set == null) return;
+            if (org.liberationdata.fornax.onnx.vision.Florence2.isFlorence2(set)) {
+                if (!request.labels().isEmpty()) throw new IllegalArgumentException("labels aren't taken by " + set.title());
+                if (request.threshold() != null) throw new IllegalArgumentException("threshold isn't taken by " + set.title());
+                if (request.nmsIou() != null) throw new IllegalArgumentException("nms_iou isn't taken by " + set.title());
+            } else if (request.labels().isEmpty()) throw new IllegalArgumentException("labels is required by " + set.title());
+        }
+
+        /**
+         * As fornax-onnx's: the request checked first, as a server checks it and then for the model; then a box of the
+         * whole image for each label, the first scoring 0.9 and each after a tenth less, so best first; with no labels,
+         * the model's own ({@link #NAMED}) unscored, as Florence-2 names its finds, the first {@code maxDetections}. The
+         * image's size is read as the engine reads it, and refused in its words where it doesn't decode; a label with a
+         * '.' is refused once the model is loaded, as Grounding DINO's tokenizer refuses it.
          */
         @Override public Detections detect(String model, DetectRequest request, LoadListener loads) {
             Requests.detect(request);
+            check(model, request);
             java.awt.image.BufferedImage image;
             try { image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(request.image())); }
             catch (java.io.IOException e) { image = null; }
@@ -1486,9 +1502,15 @@ class ProviderEnginesTest {
                 List<Detections.Detection> found = new java.util.ArrayList<>();
                 for (int i = 0; i < request.labels().size(); i++)
                     found.add(new Detections.Detection(request.labels().get(i), (9 - i) / 10f, 0, 0, w, h));
+                if (request.labels().isEmpty())
+                    NAMED.stream().limit(request.maxDetections() == null ? NAMED.size() : request.maxDetections())
+                            .forEach(l -> found.add(new Detections.Detection(l, null, 0, 0, w, h)));
                 return run(e, new Detections(w, h, found));
             });
         }
+
+        /** What the fake finds with no labels, in its order: as Florence-2 names what it finds. */
+        static final List<String> NAMED = List.of("car", "person");
 
         /** What a transcriber's handle heard: "model|samples|rate|language". */
         final List<String> heard = new CopyOnWriteArrayList<>();

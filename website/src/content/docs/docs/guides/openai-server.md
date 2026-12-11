@@ -62,7 +62,7 @@ its `close()` does nothing, and the server's `close` ends it.
 | `POST /v1/audio/stems` | a song split into stems (vocals, drums, bass, other), each a base64 WAV ([below](#stems)) |
 | `POST /v1/audio/songs` | a song from a style and lyrics, by ACE-Step or YuE2, as a base64 WAV ([below](#songs)) |
 | `POST /v1/videos`, `GET /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content`, `DELETE /v1/videos/{id}` | a clip with sound by LTX-2.5, as a job: asked for, polled, its mp4 fetched, deleted ([below](#video)) |
-| `POST /v1/detections` | boxes round what labels name in a PNG or JPEG, by Grounding DINO ([below](#detections)) |
+| `POST /v1/detections` | boxes round the things in a PNG or JPEG: what labels name, by Grounding DINO, or with no labels what Florence-2 finds and names ([below](#detections)) |
 
 Each model in `GET /v1/models` has a `title` to show people: a language, embedding or reranking model's own name, as
 its GGUF's header gives it (`general.name`, "BGE M3"), read with the rest of the header below and kept until the file
@@ -326,7 +326,8 @@ than there are documents, every document is in the results. It must be 1 or more
 
 A request for a reranker that isn't loaded loads it, or is refused with `model_not_loaded` under
 [`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
-any model. `/v1/models/{id}/load`, `/pin` and `/unload` take a reranker too.
+any model. ONNX Runtime failing part-way through a detection (an allocation that failed, say) is a 503 `model_failed`,
+its own words only in the server's log, and the next request loads the set again. `/v1/models/{id}/load`, `/pin` and `/unload` take a reranker too.
 
 ### Decide
 
@@ -551,7 +552,8 @@ HTDemucs' own overlap (`DemucsModel.Options` isn't taken by the route).
 
 A request for a stems model that isn't loaded loads it, or is refused with `model_not_loaded` under
 [`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
-any model. `/v1/models/{id}/load`, `/pin` and `/unload` take a stems model too.
+any model. ONNX Runtime failing part-way through a detection (an allocation that failed, say) is a 503 `model_failed`,
+its own words only in the server's log, and the next request loads the set again. `/v1/models/{id}/load`, `/pin` and `/unload` take a stems model too.
 
 ### Songs
 
@@ -617,7 +619,8 @@ no commercial use of them or of what they make.
 
 A request for a song model that isn't loaded loads it, or is refused with `model_not_loaded` under
 [`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
-any model. `/v1/models/{id}/load`, `/pin` and `/unload` take a song model too.
+any model. ONNX Runtime failing part-way through a detection (an allocation that failed, say) is a 503 `model_failed`,
+its own words only in the server's log, and the next request loads the set again. `/v1/models/{id}/load`, `/pin` and `/unload` take a song model too.
 
 ### Video
 
@@ -708,8 +711,14 @@ take a video set too (a pin also needs `--pin-cap-gb`, half the budget by defaul
 
 ### Detections
 
-`POST /v1/detections` finds what labels name in an image, with a catalogue detection set: Grounding DINO
-(`grounding-dino-tiny`), which takes any words, not a fixed list of classes ([Detection](/docs/guides/detection/)).
+`POST /v1/detections` finds things in an image, with a catalogue detection set ([Detection](/docs/guides/detection/)).
+There are two kinds:
+
+- Grounding DINO (`grounding-dino-tiny`) finds what labels name. It takes any words, not a fixed list of classes, and
+  scores each find.
+- Florence-2 (`florence-2-base`) takes no labels. It finds the things in the image and names them itself (its `<OD>`
+  task), with no score.
+
 It takes JSON:
 
 ```bash
@@ -737,27 +746,62 @@ slot in use, or another call loading it), `loaded_ms` loading it for this call (
 `elapsed_ms` the whole call. The model runs once for each label, with the image prepared once, so three labels take
 about three times one.
 
+With Florence-2, leave `labels` out (or send `[]`):
+
+```bash
+fornax pull florence-2-base
+fornax server -m florence-2-base
+curl http://127.0.0.1:54154/v1/detections -H 'Content-Type: application/json' -d '{
+  "model": "florence-2-base",
+  "image": "'"$(base64 -w0 photo.jpg)"'"
+}'
+```
+
+```json
+{"model": "florence-2-base", "width": 1536, "height": 512,
+ "detections": [{"label": "human face", "score": null, "box": [297.0, 79.0, 390.0, 181.0]},
+                {"label": "man", "score": null, "box": [867.0, 26.0, 1363.0, 511.0]}],
+ "timings": {"waited_ms": 0.2, "loaded_ms": 0.0, "elapsed_ms": 3241.9}}
+```
+
+Each `label` is Florence-2's own name for what it found. Its `score` is `null`: Florence-2 writes its boxes as text and
+says nothing about how sure it is, so there is no number to give. The detections come in the order the model wrote
+them, not best first, and a detection takes one to three seconds on eight CPU threads, as the model writes its answer a
+token at a time.
+
 - `image` is a PNG or JPEG, as base64 or a `data:` URL (`data:image/jpeg;base64,...`), of at most 50 MB and 16
   megapixels, as for [image edits](#image-edits); its size is read from its header and checked before anything
   decodes it. A JPEG that a camera stored turned (its EXIF orientation) is looked at upright, and its boxes are in the
   upright picture's pixels. WebP isn't taken yet: the JDK doesn't read it, so convert it first
   (`ffmpeg -i in.webp in.png`). As base64 is 4/3 of the bytes, an image of more than about 48 MB is over the body limit
   (64 MB, `maxBodyBytes`), a 413.
-- `labels` are what to look for: 1 to 64 of them, each a word or a short phrase of at most 256 characters, not blank.
-  Grounding DINO's tokenizer reads a '.' as the end of a label, so a label with one in it is a 400 on `labels`, once
-  the model is loaded.
+- `labels` are what to look for: up to 64 of them, each a word or a short phrase of at most 256 characters, not blank.
+  Grounding DINO needs at least one; Florence-2 takes none. Grounding DINO's tokenizer reads a '.' as the end of a
+  label, so a label with one in it is a 400 on `labels`, once the model is loaded.
 - `threshold` (default 0.3) is the lowest score kept, `nms_iou` (default 0.5) how much two boxes of a label may overlap
   before the better is kept alone, each above 0 and at most 1; `max_detections` (default 100) is the most returned.
+  Florence-2 gives no scores and merges no boxes, so it takes no `threshold` or `nms_iou`; `max_detections` keeps the
+  first it wrote (by default, all of them).
 - `model` is a catalogue detection set on disk: one the server was started with (`-m`), or any downloaded one. A
   request that names none gets the first one the server was started with; with none, the request must name one.
 
 A request that breaks one of these is a 400 on its field, in the same words fornax-api's `Detector` uses in-process,
-before any model is looked up; any other kind of model is a 400 on `model`. A request for a set that isn't loaded loads
-it, or is refused with `model_not_loaded` under [`--load explicit`](#loading-only-when-told-to---load-explicit); one
-that doesn't fit is `insufficient_memory`, as for any model. `/v1/models/{id}/load`, `/pin` and `/unload` take a
+before any model is looked up; any other kind of model is a 400 on `model`. What the model can't use is a 400 on its
+field too, before the model is loaded: no `labels` for Grounding DINO, and `labels`, `threshold` or `nms_iou` for
+Florence-2. They are refused rather than ignored, so a request never seems to do something it doesn't:
+
+```json
+{"error": {"message": "labels aren't taken by Florence-2 base: it finds the things in an image and names them itself, so send none; to look for what labels name, use a model that takes them (Grounding DINO)",
+           "type": "invalid_request_error", "param": "labels", "code": null}}
+```
+
+A request for a set that isn't loaded loads it, or is refused with `model_not_loaded` under
+[`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
+any model. ONNX Runtime failing part-way through a detection (an allocation that failed, say) is a 503 `model_failed`,
+its own words only in the server's log, and the next request loads the set again. `/v1/models/{id}/load`, `/pin` and `/unload` take a
 detection set too. One image is decoded and looked through at a time; others wait with their bytes. In the model
-budget a detection set counts its files (719 MB for `grounding-dino-tiny`) and 3 GB besides, for what ONNX Runtime and
-decoding a large image take.
+budget a detection set counts its files and what ONNX Runtime and decoding a large image take besides, as measured on
+the CPU: 719 MB and 3 GB for `grounding-dino-tiny`, and 1,038 MB and 4 GB for `florence-2-base`.
 
 Detection runs on [ONNX Runtime](/docs/guides/onnx/), on the CPU, not on the engines the other routes use. The
 `fornax` command carries ONNX Runtime's library for Linux and macOS; a server without it (on Windows, or an embedded

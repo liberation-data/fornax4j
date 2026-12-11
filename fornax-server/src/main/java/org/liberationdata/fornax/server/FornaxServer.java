@@ -125,9 +125,9 @@ import java.util.function.Consumer;
  *   <li>{@code POST /v1/videos}, {@code GET /v1/videos}, {@code GET} and {@code DELETE /v1/videos/{id}}, and
  *       {@code GET /v1/videos/{id}/content}: a clip with sound by a catalogue video set (LTX-2.5), made as a job that
  *       is polled, then fetched as an mp4, as OpenAI's videos API has it ({@link #createVideo}, {@link VideoJobs})</li>
- *   <li>{@code POST /v1/detections}: what labels name found in a PNG or JPEG (base64, or a data: URL) by a catalogue
- *       detection set (Grounding DINO), each a label, a score and a box in the image's pixels, best first
- *       ({@link #detections})</li>
+ *   <li>{@code POST /v1/detections}: the things in a PNG or JPEG (base64, or a data: URL) found by a catalogue
+ *       detection set, each a label, a score and a box in the image's pixels: what labels name, best first (Grounding
+ *       DINO), or with no labels what the model finds and names itself, unscored (Florence-2) ({@link #detections})</li>
  * </ul>
  *
  * A request may name the models given to {@link Builder#model}, which are downloaded and loaded at {@link #start}
@@ -1120,27 +1120,29 @@ public final class FornaxServer implements AutoCloseable {
     // ---- /v1/detections ----
 
     /**
-     * Finds what the labels name in an image, in the shape fornax-api's client sends and reads: {@code model} (no
-     * default but the first detection set the server was started with), {@code image}, a PNG or JPEG as base64 or a
-     * {@code data:} URL, {@code labels}, what to look for, and the optional {@code threshold}, {@code max_detections} and
-     * {@code nms_iou}, each checked as fornax-api's clients and in-process detectors check them ({@link #detectRequest}),
-     * before any model is looked up. The reply is {@code model}, the image's {@code width} and {@code height} (upright,
-     * as its EXIF orientation turns it), {@code detections}, each its {@code label}, {@code score} and {@code box}
-     * ({@code [x0, y0, x1, y1]} in the image's pixels), best first, and {@code timings}, where the call's time went
-     * ({@link #timings}). One image at a time is decoded and looked through; others wait with their bytes.
+     * Finds the things in an image, in the shape fornax-api's client sends and reads: {@code model} (no default but the
+     * first detection set the server was started with), {@code image}, a PNG or JPEG as base64 or a {@code data:} URL,
+     * {@code labels}, what to look for (none, or left out, for a model that names what it finds itself), and the
+     * optional {@code threshold}, {@code max_detections} and {@code nms_iou}, each checked as fornax-api's clients and
+     * in-process detectors check them ({@link #detectRequest}), before any model is looked up; then what the model can't
+     * use of them ({@link Engines#checkDetect}). The reply is {@code model}, the image's {@code width} and {@code height}
+     * (upright, as its EXIF orientation turns it), {@code detections}, each its {@code label}, {@code score} (null from
+     * a model that gives none) and {@code box} ({@code [x0, y0, x1, y1]} in the image's pixels), best first or in the
+     * order an unscoring model wrote them, and {@code timings}, where the call's time went ({@link #timings}). One image
+     * at a time is decoded and looked through; others wait with their bytes.
      */
     private void detections(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
         String model = ChatRequest.model(body, engines.defaultModel(Capability.DETECTION));
         DetectRequest request = detectRequest(body);
         body = null;   // its base64 isn't held while the image is decoded, only the image's bytes
-        engines.checkDetect(model);   // refused before it waits for another detection, or its set downloads
+        engines.checkDetect(model, request);   // refused before it waits for another detection, or its set downloads
         Engines.Detected found;
         enter(detecting);
         try { found = engines.detect(model, request); }
         finally { detecting.release(); }
         List<Object> detections = found.detections().detections().stream().map(d -> (Object) Json.obj("label", d.label(),
-                "score", (double) d.score(), "box", List.of((double) d.x0(), (double) d.y0(), (double) d.x1(), (double) d.y1())))
+                "score", d.score() == null ? null : (double) d.score(), "box", List.of((double) d.x0(), (double) d.y0(), (double) d.x1(), (double) d.y1())))
                 .toList();
         json(ex, 200, Json.obj("model", model, "width", found.detections().width(), "height", found.detections().height(),
                 "detections", detections, "timings", timings(found.timing())));
@@ -1165,11 +1167,8 @@ public final class FornaxServer implements AutoCloseable {
         var r = new DetectRequest(image, labels, share(body.get("threshold")),
                 max == null ? null : (int) Math.min(ChatRequest.whole(max, "max_detections", 1), Integer.MAX_VALUE),
                 share(body.get("nms_iou")));
-        try { return Requests.detect(r); }
-        catch (IllegalArgumentException e) {   // threshold or nms_iou: each of Requests' words starts with its field's name
-            String m = e.getMessage();
-            throw ApiError.badRequest(m, m.substring(0, m.indexOf(' ')));
-        }
+        ProviderEngines.checkNamedFields(() -> Requests.detect(r));   // threshold or nms_iou
+        return r;
     }
 
     /** A share's value: null for none, NaN for one that isn't a number, which {@link Requests#detect} refuses. */

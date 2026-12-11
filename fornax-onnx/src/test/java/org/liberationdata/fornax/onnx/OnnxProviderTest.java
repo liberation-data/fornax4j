@@ -37,8 +37,8 @@ import org.liberationdata.fornax.onnx.vision.Rgb;
 
 /**
  * fornax-onnx's provider without ONNX Runtime or a model: what it opens and refuses, how a request becomes Grounding
- * DINO's options and its answer fornax-api's detections, and that a request is checked and its image decoded before
- * anything loads. {@code DetectorIT} runs the real model through it.
+ * DINO's options, what each model refuses of a request, how either's answer becomes fornax-api's detections, and that a
+ * request is checked and its image decoded before anything loads. {@code DetectorIT} runs the real models through it.
  */
 class OnnxProviderTest {
 
@@ -94,6 +94,7 @@ class OnnxProviderTest {
         try (var p = provider()) {
             assertEquals(Set.of(Capability.DETECTION), p.capabilities());
             assertEquals(Set.of(Capability.DETECTION), p.open("grounding-dino-tiny").capabilities());
+            assertEquals(Set.of(Capability.DETECTION), p.open("florence-2-base").capabilities());
             assertNull(p.open("sam2.1-tiny"));
             assertNull(p.open("qwen3-4b"));
             assertNull(p.open("no such model"));
@@ -103,22 +104,92 @@ class OnnxProviderTest {
 
     /**
      * A downloaded detection set is listed with its trait, as a server lists its models: its size its files and what a
-     * detection takes besides.
+     * detection by its family takes besides, Grounding DINO's and Florence-2's each at least what was measured.
      */
     @Test
     void listsADownloadedDetectionSet() throws Exception {
         try (var p = provider()) {
             assertTrue(p.models().stream().noneMatch(m -> m.id().equals("grounding-dino-tiny")), "not downloaded yet");
             downloaded("grounding-dino-tiny");
+            downloaded("florence-2-base");
             downloaded("sam2.1-tiny");
-            var listed = p.models();
-            assertEquals(List.of("grounding-dino-tiny"), listed.stream().map(m -> m.id()).toList(), "no segmentation set: " + listed);
-            assertEquals(Set.of(Capability.DETECTION), listed.getFirst().capabilities());
-            long files = ModelCatalog.require("grounding-dino-tiny").parts().size();   // a byte a file
-            assertEquals(files, listed.getFirst().diskBytes());
-            assertEquals(files + OnnxProvider.WORKING_BYTES, listed.getFirst().sizeBytes(), "its files and what a detection takes");
-            assertTrue(OnnxProvider.WORKING_BYTES >= (3809L - 140 - 719) << 20, "at least the growth measured: " + OnnxProvider.WORKING_BYTES);
+            var listed = p.models().stream().collect(java.util.stream.Collectors.toMap(m -> m.id(), m -> m));
+            assertEquals(Set.of("grounding-dino-tiny", "florence-2-base"), listed.keySet(), "no segmentation set: " + listed);
+            for (var family : Map.of("grounding-dino-tiny", OnnxProvider.GROUNDING_DINO_WORKING_BYTES,
+                    "florence-2-base", OnnxProvider.FLORENCE_2_WORKING_BYTES).entrySet()) {
+                var m = listed.get(family.getKey());
+                assertEquals(Set.of(Capability.DETECTION), m.capabilities());
+                long files = ModelCatalog.require(family.getKey()).parts().size();   // a byte a file
+                assertEquals(files, m.diskBytes());
+                assertEquals(files + family.getValue(), m.sizeBytes(), "its files and what a detection takes: " + family.getKey());
+            }
+            assertTrue(OnnxProvider.GROUNDING_DINO_WORKING_BYTES >= (3809L - 140 - 719) << 20,
+                    "at least the growth measured: " + OnnxProvider.GROUNDING_DINO_WORKING_BYTES);
+            assertTrue(OnnxProvider.FLORENCE_2_WORKING_BYTES >= FLORENCE_2_MEASURED, "at least the growth measured: "
+                    + OnnxProvider.FLORENCE_2_WORKING_BYTES);
         }
+    }
+
+    /**
+     * The most florence-2-base's process grew to beyond its idle size and its files, as measured on a server
+     * ({@link OnnxProvider#FLORENCE_2_WORKING_BYTES}), with half a GB for the decoder's cache of the longest answer.
+     */
+    static final long FLORENCE_2_MEASURED = (4368L - 142 - 1038 + 512) << 20;
+
+    /** A catalogue detection set's family is by its parts: Florence-2's has a decoder, Grounding DINO's none. */
+    @Test
+    void aSetsFamilyIsByItsParts() {
+        assertEquals(OnnxProvider.Family.GROUNDING_DINO, OnnxProvider.Family.of(ModelCatalog.require("grounding-dino-tiny")));
+        assertEquals(OnnxProvider.Family.FLORENCE_2, OnnxProvider.Family.of(ModelCatalog.require("florence-2-base")));
+    }
+
+    /**
+     * What each model can't use is refused from its catalogue entry, nothing downloaded, each refusal naming its field
+     * first as a server answers it: Grounding DINO needs labels; Florence-2 takes none, and no threshold or overlap, as it
+     * scores nothing, but a cap. A name that is no detection set is the lookup's to refuse.
+     */
+    @Test
+    void eachModelRefusesWhatItCantUse() throws Exception {
+        try (var p = provider()) {
+            byte[] png = png(40, 30);
+            p.check("grounding-dino-tiny", DetectRequest.of(png, List.of("cup")).withThreshold(0.4f).withNmsIou(0.6f));
+            assertEquals("labels is required by Grounding DINO tiny: it looks for what labels name, so give at least one; a "
+                    + "model that names what it finds itself (Florence-2) takes none",
+                    assertThrows(IllegalArgumentException.class, () -> p.check("grounding-dino-tiny", DetectRequest.of(png))).getMessage());
+            p.check("florence-2-base", DetectRequest.of(png).withMaxDetections(3));
+            p.check("FLORENCE-2-BASE", DetectRequest.of(png));
+            assertEquals("labels aren't taken by Florence-2 base: it finds the things in an image and names them itself, so "
+                    + "send none; to look for what labels name, use a model that takes them (Grounding DINO)",
+                    assertThrows(IllegalArgumentException.class, () -> p.check("florence-2-base", DetectRequest.of(png, List.of("cup")))).getMessage());
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> p.check("florence-2-base",
+                    DetectRequest.of(png).withThreshold(0.5f))).getMessage().startsWith("threshold isn't taken by Florence-2 base"));
+            assertTrue(assertThrows(IllegalArgumentException.class, () -> p.check("florence-2-base",
+                    DetectRequest.of(png).withNmsIou(0.5f))).getMessage().startsWith("nms_iou isn't taken by Florence-2 base"));
+            p.check("no such model", DetectRequest.of(png));
+            p.check("sam2.1-tiny", DetectRequest.of(png));
+        }
+    }
+
+    /**
+     * Florence-2's boxes as fornax-api's: its own labels, no score, in the order it wrote them, each corner in the image's
+     * pixels, clipped to it as Grounding DINO's are; a cap keeps the first.
+     */
+    @Test
+    void florencesBoxesAreTheApisWithNoScore() {
+        var image = new Rgb(40, 30, new byte[40 * 30 * 3]);
+        var boxes = new org.liberationdata.fornax.onnx.vision.Florence2.Boxes(List.of(
+                new org.liberationdata.fornax.onnx.vision.Florence2.Labelled("car", new Box(1, 2, 10.5f, 20)),
+                new org.liberationdata.fornax.onnx.vision.Florence2.Labelled("person", new Box(0, 0, 40, 30))));
+        assertEquals(new Detections(40, 30, List.of(new Detections.Detection("car", null, 1, 2, 10.5f, 20),
+                new Detections.Detection("person", null, 0, 0, 40, 30))), OnnxProvider.detections(image, boxes, DetectRequest.of(new byte[0])));
+        assertEquals(new Detections(40, 30, List.of(new Detections.Detection("car", null, 1, 2, 10.5f, 20))),
+                OnnxProvider.detections(image, boxes, DetectRequest.of(new byte[0]).withMaxDetections(1)));
+        assertEquals(2, OnnxProvider.detections(image, boxes, DetectRequest.of(new byte[0]).withMaxDetections(Integer.MAX_VALUE))
+                .detections().size(), "a cap above what it wrote keeps all");
+        var past = new org.liberationdata.fornax.onnx.vision.Florence2.Boxes(List.of(
+                new org.liberationdata.fornax.onnx.vision.Florence2.Labelled("car", new Box(30, 20, 1000, 2000))));
+        assertEquals(List.of(new Detections.Detection("car", null, 30, 20, 40, 30)),
+                OnnxProvider.detections(image, past, DetectRequest.of(new byte[0])).detections(), "clipped to the image");
     }
 
     /** What a request leaves out is Grounding DINO's own; what it gives is taken as it is. */
@@ -143,6 +214,40 @@ class OnnxProviderTest {
     }
 
     /**
+     * ONNX Runtime failing in a run (a broken session, as a failed allocation leaves it, or any other of its errors) fails
+     * the model as every engine's: fornax-core's ModelFailedException, which callers are told only as fornax-api's fixed
+     * message (a server's 503), and a model the pool sees has failed, so it closes it and loads it again rather than
+     * lending it broken. A run that works leaves it well.
+     */
+    @Test
+    void anOrtFailureFailsTheModelForThePoolToLoadAgain() {
+        var image = new Rgb(40, 30, new byte[40 * 30 * 3]);
+        var answer = new Detections(40, 30, List.of());
+        for (RuntimeException ort : List.of(new SessionBroken("the run broke the session (ONNX Runtime error code 6)"),
+                new RuntimeFailure("Failed to allocate memory"))) {
+            int[] runs = {0};
+            boolean[] closed = {false};
+            var loaded = new OnnxProvider.Loaded("Florence-2 base", () -> closed[0] = true, (i, r) -> {
+                if (runs[0]++ > 0) throw ort;
+                return answer;
+            });
+            assertEquals(answer, loaded.detect(image, DetectRequest.of(new byte[0])));
+            assertFalse(loaded.failed());
+            var e = assertThrows(org.liberationdata.fornax.ModelFailedException.class, () -> loaded.detect(image, DetectRequest.of(new byte[0])));
+            assertEquals(ort, e.getCause());
+            assertTrue(e.getMessage().startsWith("Florence-2 base failed: ONNX Runtime failed: "), e.getMessage());
+            assertTrue(loaded.failed());
+            assertTrue(loaded.failure().contains(ort.getMessage()), loaded.failure());
+            assertFalse(org.liberationdata.fornax.api.ModelFailedException.of(e).getMessage().contains(ort.getMessage()),
+                    "a caller isn't told the runtime's words");
+            assertThrows(org.liberationdata.fornax.ModelFailedException.class, () -> loaded.detect(image, DetectRequest.of(new byte[0])));
+            assertEquals(2, runs[0], "not run again once failed");
+            loaded.close();
+            assertTrue(closed[0]);
+        }
+    }
+
+    /**
      * A request is refused as a server refuses it, and an image that doesn't decode too, before the model is found or
      * loaded: a model that isn't there would fail otherwise. A good request gets as far as loading the stand-in, which
      * nothing here can load; a closed provider refuses the call.
@@ -151,8 +256,10 @@ class OnnxProviderTest {
     void aRequestIsCheckedBeforeAnythingLoads() throws Exception {
         var p = provider();
         byte[] png = png(40, 30);
-        assertEquals("labels is required: at least one thing to look for",
-                assertThrows(IllegalArgumentException.class, () -> p.detect("no such model", DetectRequest.of(png, List.of()))).getMessage());
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> p.detect("grounding-dino-tiny", DetectRequest.of(png)))
+                .getMessage().startsWith("labels is required by Grounding DINO tiny"), "not downloaded, and refused before it is looked for");
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> p.detect("florence-2-base", DetectRequest.of(png, List.of("cup"))))
+                .getMessage().startsWith("labels aren't taken by Florence-2 base"));
         assertThrows(IllegalArgumentException.class, () -> p.detect("no such model", DetectRequest.of(png, List.of("cup")).withThreshold(2)));
         byte[] header = java.util.Arrays.copyOf(png, 33);   // its signature and IHDR, and nothing to decode
         assertEquals("the image can't be read",
@@ -160,6 +267,9 @@ class OnnxProviderTest {
         downloaded("grounding-dino-tiny");
         Throwable loading = assertThrows(Throwable.class, () -> p.detect("grounding-dino-tiny", DetectRequest.of(png, List.of("cup"))));
         assertFalse(loading instanceof IllegalArgumentException, "found, and refused only as it loads: " + loading);
+        downloaded("florence-2-base");
+        loading = assertThrows(Throwable.class, () -> p.detect("florence-2-base", DetectRequest.of(png)));
+        assertFalse(loading instanceof IllegalArgumentException, "found with no labels, and refused only as it loads: " + loading);
         p.close();
         assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class,
                 () -> p.detect("grounding-dino-tiny", DetectRequest.of(png, List.of("cup")))).getMessage());

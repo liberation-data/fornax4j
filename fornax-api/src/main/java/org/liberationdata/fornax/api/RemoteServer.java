@@ -1210,9 +1210,9 @@ final class RemoteServer {
         }
 
         /**
-         * {@code POST /v1/detections}: the image as base64 in a JSON body, with the labels, and what the request leaves to
-         * the model left out for the server's model to choose, as in-process. The reply's {@code timings} aren't read:
-         * {@link Detections} carries none.
+         * {@code POST /v1/detections}: the image as base64 in a JSON body, with the labels (an empty array for a model
+         * that names what it finds itself), and what the request leaves to the model left out for the server's model to
+         * choose, as in-process. The reply's {@code timings} aren't read: {@link Detections} carries none.
          */
         @Override public Detections detect(DetectRequest request) {
             need(Capability.DETECTION);
@@ -1229,9 +1229,10 @@ final class RemoteServer {
 
         /**
          * {@code /v1/detections}' reply: the image's {@code width} and {@code height}, and each detection's
-         * {@code label}, {@code score} and {@code box} ({@code [x0, y0, x1, y1]}), best first, as the server orders them
-         * (and as in-process). A label not among those asked for, or a box with its corners the wrong way round, isn't
-         * one of this request's detections, as a stem at another rate isn't one of the song's.
+         * {@code label}, {@code score} and {@code box} ({@code [x0, y0, x1, y1]}), in the server's order (and as
+         * in-process). A label not among those asked for, or a box with its corners the wrong way round, isn't one of this
+         * request's detections, as a stem at another rate isn't one of the song's; a request with no labels takes the
+         * model's own. A score is null from a model that gives none (Florence-2).
          */
         private Detections detections(Object json, List<String> labels) {
             String what = "detections";
@@ -1240,8 +1241,9 @@ final class RemoteServer {
             List<Detections.Detection> out = new ArrayList<>();
             for (Object o : list(r.get("detections"), what)) {
                 Map<String, Object> d = object(o, what);
-                if (!(d.get("label") instanceof String label) || !labels.contains(label)) throw notA(what);
-                if (!(d.get("score") instanceof Number score)) throw notA(what);
+                if (!(d.get("label") instanceof String label) || !labels.isEmpty() && !labels.contains(label)) throw notA(what);
+                Object score = d.get("score");
+                if (score != null && !(score instanceof Number)) throw notA(what);
                 List<Object> box = list(d.get("box"), what);
                 if (box.size() != 4) throw notA(what);
                 float[] c = new float[4];
@@ -1249,7 +1251,7 @@ final class RemoteServer {
                     if (!(box.get(i) instanceof Number n)) throw notA(what);
                     c[i] = n.floatValue();
                 }
-                try { out.add(new Detections.Detection(label, score.floatValue(), c[0], c[1], c[2], c[3])); }
+                try { out.add(new Detections.Detection(label, score == null ? null : ((Number) score).floatValue(), c[0], c[1], c[2], c[3])); }
                 catch (IllegalArgumentException e) { throw notA(what); }
             }
             // a size that isn't a whole number of pixels, or none, isn't an image's

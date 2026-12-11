@@ -249,10 +249,11 @@ A `VideoMaker` makes a clip with sound from a prompt and, if given, a first fram
 
 ## Detection
 
-A `Detector` finds what labels name in an image: give it a PNG or JPEG and the words to look for, and it answers with
-a box round each thing it finds, in the image's own pixels, with the label and a score, best first. It runs the
-catalogue's `grounding-dino-tiny` in-process with `fornax-onnx` (and ONNX Runtime's natives jar), or on a server at
-`POST /v1/detections`. A request is checked before anything is sent or loaded, in the same words on either side: 1 to
+A `Detector` finds things in an image: give it a PNG or JPEG, and the words to look for if the model needs them, and it
+answers with a box round each thing it finds, in the image's own pixels, with its label. It runs the catalogue's
+detection sets in-process with `fornax-onnx` (and ONNX Runtime's natives jar), or on a server at
+`POST /v1/detections`: `grounding-dino-tiny` looks for what the labels name and scores each find, best first, and
+`florence-2-base` names what it finds itself, unscored, in the order it wrote them. A request is checked before anything is sent or loaded, in the same words on either side: up to
 64 labels, an image of at most 50 MB and 16 megapixels, and a `threshold` and `nmsIou` above 0 and at most 1. WebP
 isn't taken yet, as the JDK doesn't read it.
 
@@ -273,6 +274,20 @@ for (Detections.Detection d : found.detections()) {          // best first, in t
 `detections()`. `withMaxDetections(n)` caps how many come back (100 by default), and `withNmsIou(x)` how much two boxes
 of a label may overlap before the better is kept alone (0.5). [Detection](/docs/guides/detection/) has what the scores
 mean and how to choose the labels and thresholds.
+
+`florence-2-base` finds things without being told what to look for: give it no labels, and it names what it finds
+itself. Its `score()` is null, as Florence-2 writes its boxes without saying how sure it is, and the detections come in
+the order it wrote them. It takes no `threshold` or `nmsIou` either; `withMaxDetections(n)` keeps the first `n`. Labels,
+a threshold or an overlap sent to it, or no labels sent to Grounding DINO, are an `IllegalArgumentException` before the
+model is loaded, rather than ignored.
+
+<!-- snippet: FornaxApi#detect-florence -->
+```java
+Detections things = fornax.detector("florence-2-base").detect(photo);   // no labels: it names what it finds
+for (Detections.Detection d : things.detections()) {         // as it wrote them; d.score() is null
+    System.out.printf("%s [%.0f, %.0f, %.0f, %.0f]%n", d.label(), d.x0(), d.y0(), d.x1(), d.y1());
+}
+```
 
 ## Decisions
 
