@@ -12,8 +12,9 @@
 #   Exit 2 when it couldn't tell. on_central=... goes to $GITHUB_OUTPUT too, when that is set.
 # onnxruntime-central.sh inputs
 #   For a pull request that changes the inputs (the onnxruntime workflow): when Central has the jars at artifact.version,
-#   the first platform's SOURCE.txt must name these inputs, or artifact.version wasn't raised with them. Exit 0 when it
-#   does, or Central hasn't got that version; 1 when it doesn't; 2 when it couldn't tell. It downloads one jar, and
+#   the first platform's SOURCE.txt must name these inputs, or artifact.version wasn't raised with them; when it hasn't,
+#   there must be no artifact.sha256 lines, left from the version before. Exit 0 when that holds, 1 when it doesn't, 2
+#   when it couldn't tell. It downloads one jar, and
 #   compares no SHA-256: the release's check does that.
 # onnxruntime-central.sh pins <maven repository>
 #   The artifact.sha256.<platform> lines for the jars at artifact.version in a local Maven repository (the release's
@@ -85,7 +86,14 @@ check_source() {
 
 if [ "$1" = inputs ]; then
   p=${platforms[0]}
-  is_on_central || { echo "fornax-onnxruntime-$p $v isn't on Maven Central: nothing to compare these inputs with."; exit 0; }
+  if ! is_on_central; then
+    # as check: pins beside a version Central hasn't got were left from an earlier one, and the release would stop
+    if grep -q '^artifact\.sha256\.' "$props"; then
+      echo "::error::onnxruntime.properties pins artifact.sha256 lines, but Maven Central has no jars at artifact.version $v: delete those lines, which are for an earlier version"
+      exit 1
+    fi
+    echo "fornax-onnxruntime-$p $v isn't on Maven Central: nothing to compare these inputs with."; exit 0
+  fi
   download
   check_source
   [ "$fail" = 0 ] || exit 1

@@ -89,6 +89,8 @@ out=$(ONNXRUNTIME_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central-
 
 # inputs, for a pull request that changes them: Central's SOURCE.txt must name them, pins or none
 rm -rf "$d/central"; props; expect 0 "nothing to compare" inputs
+# artifact.version raised, but the pins for the one before left: caught on the pull request, not at the release
+props "${pins[@]}"; expect 1 "delete those lines" inputs
 on_central; props; expect 0 "was built from these inputs" inputs
 on_central; jar "$d/central" linux-x86_64 linux-lib 'ONNX Runtime 1.29.0, built.
 repository: https://example.invalid/onnxruntime
