@@ -265,6 +265,10 @@ class FetchTest {
         ModelSet set = hub.cachedSet(ModelRef.parse(REPO)).orElseThrow();
         assertEquals(List.of("m-Q8_0.gguf"), files(set));
         assertEquals("gguf", set.parts().get(0).role());
+        ModelSet atCommit = hub.cachedSet(ModelRef.parse(REPO + "@" + FakeHub.commit(REPO))).orElseThrow();
+        assertEquals(List.of("m-Q8_0.gguf"), files(atCommit));
+        assertEquals(hub.planEviction(set).files(), hub.planEviction(atCommit).files());
+        assertTrue(hub.planEviction(set).files().stream().anyMatch(p -> p.endsWith(ModelCard.FILE)), "the card goes with the model");
 
         Files.delete(snap.resolve("m-Q8_0.gguf"));
         ModelSet card = hub.cachedSet(ModelRef.parse(REPO)).orElseThrow();
