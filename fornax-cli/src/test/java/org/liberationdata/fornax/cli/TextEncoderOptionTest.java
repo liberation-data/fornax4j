@@ -52,6 +52,15 @@ class TextEncoderOptionTest {
                 + "Qwen3VL-4B-Instruct-Q4_K_M.gguf"), err.toString(StandardCharsets.UTF_8));
     }
 
+    @Test void aSafetensorsEncoderOfTheSameShapeIsTaken() throws Exception {
+        var json = new StringBuilder("{\"model.embed_tokens.weight\": {\"shape\": [10, 2560]}");
+        for (int i = 0; i < 36; i++) json.append(", \"model.layers.").append(i).append(".a\": {\"shape\": [1]}");
+        byte[] h = json.append('}').toString().getBytes(StandardCharsets.UTF_8);
+        var b = java.nio.ByteBuffer.allocate(8 + h.length).order(java.nio.ByteOrder.LITTLE_ENDIAN).putLong(h.length).put(h);
+        Path st = Files.write(root.resolve("enc.safetensors"), b.array());
+        assertEquals(st, Image.withEncoder(klein(), st.toString(), hub(), errStream()).get("llm"));
+    }
+
     @Test void anotherModelIsRefusedNamingBothShapes() throws Exception {
         Path text = gguf("Qwen3-4B-Q8_0.gguf", "qwen3", 2560, 36);
         var e = assertThrows(Main.Failure.class, () -> Image.withEncoder(klein(), text.toString(), hub(), errStream()));
