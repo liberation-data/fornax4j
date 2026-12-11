@@ -30,6 +30,9 @@ The first argument is a path to a `.gguf` file, or a model by name:
 - **a catalogue alias**, such as `qwen3-4b` or `qwen3-vl-4b`, which brings the model's mmproj too (see
   [Downloading models](/docs/guides/models/)).
 
+A model with a learnt table of positions, such as GPT-2 (1024), gets no more context than its own length, whatever
+size you ask for: a longer prompt is refused as too long, and a reply stops there.
+
 The first time, Fornax4j downloads the model into the Hugging Face cache, logging its progress (through
 `System.Logger` `org.liberationdata.fornax.hub`). After that, the model loads from the cache with no network, under
 `HF_HUB_OFFLINE` too. A path that names an existing file is always a path, and a URL is refused with the reference to
