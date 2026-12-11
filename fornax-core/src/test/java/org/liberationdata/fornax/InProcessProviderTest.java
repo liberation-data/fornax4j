@@ -144,6 +144,9 @@ class InProcessProviderTest {
                     (java.util.function.UnaryOperator<Found>) f -> f.withFile("mmproj", other), same));
             assertTrue(gone.getMessage().contains("has no mmproj"), gone.getMessage());
             assertEquals(2, p.loaded.size(), "nothing more loaded");
+            // unloading the model unloads its variants too: they have no name of their own to unload them by
+            p.manage(path, LocalProvider.Action.UNLOAD);
+            assertEquals(List.of(), p.pool().entries().stream().filter(ModelPool.Entry::loaded).map(ModelPool.Entry::key).toList());
         }
     }
 

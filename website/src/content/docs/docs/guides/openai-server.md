@@ -411,7 +411,8 @@ request, whether or not it was started with `--allow-downloads`, so one it can't
 (`model_not_found`); `fornax pull` it first. Its header is checked against the set's own encoder before anything loads:
 a file of another architecture, width or number of layers, or one that is no text encoder Fornax4j can read, is a
 `400` on `text_encoder` that names both. The set loaded with it is another model in memory from the set with its own,
-kept and unloaded as any model is, but not listed by `/v1/models`; under
+kept and unloaded as any model is, but not listed by `/v1/models`: unloading the set
+(`POST /v1/models/{id}/unload`) unloads it too; under
 [`--load explicit`](#loading-only-when-told-to---load-explicit) a request can't load it, so it is `model_not_loaded`.
 
 ### Image edits

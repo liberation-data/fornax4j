@@ -52,9 +52,25 @@ public final class ImageGeneration {
      * @throws IllegalArgumentException for a catalogue model's alias that is no language model
      */
     public static Path textEncoder(String name, FornaxHub hub) {
-        return TextEncoders.onDisk(name, hub).orElseThrow(() -> new UnknownModelException("no text encoder " + name
-                + " on disk here: a text encoder is a file by its path, or an org/name:TAG reference or a chat model's"
-                + " alias already downloaded (fornax pull), and a request's text encoder is never downloaded"));
+        return TextEncoders.onDisk(name, hub).orElseThrow(() -> noTextEncoder(name, "a file by its path, or "));
+    }
+
+    /**
+     * {@link #textEncoder(String, FornaxHub)} by an {@code org/name[@commit][:TAG]} reference or a chat model's alias
+     * alone, never a path ({@link TextEncoders#cached}): what a server takes from a client, whose request mustn't learn
+     * which files the server's machine has.
+     *
+     * @throws UnknownModelException    for a name that the cache hasn't
+     * @throws IllegalArgumentException for a catalogue model's alias that is no language model
+     */
+    public static Path cachedTextEncoder(String name, FornaxHub hub) {
+        return TextEncoders.cached(name, hub).orElseThrow(() -> noTextEncoder(name, ""));
+    }
+
+    private static UnknownModelException noTextEncoder(String name, String path) {
+        return new UnknownModelException("no text encoder " + name + " on disk here: a text encoder is " + path + "an "
+                + "org/name:TAG reference or a chat model's alias already downloaded (fornax pull), and a request's text "
+                + "encoder is never downloaded");
     }
 
     /**

@@ -699,7 +699,7 @@ class ProviderEnginesTest {
      * nothing downloaded though this server downloads models; one of another shape than the set's own a 400 there, in
      * the words the CLI gives, naming both; a catalogue model of another kind a 400 there too, and a path, which a
      * client never names (not even of a file that is there). All before anything loads, for a draw and an edit; one of
-     * the set's shape, named by its reference in the cache, reaches the provider as it was named (#758).
+     * the set's shape, named by its reference in the cache, reaches the provider as the file checked (#758).
      */
     @Test void aTextEncoderIsLookedUpOnDiskAndCheckedBeforeAnythingLoads() throws Exception {
         List<Object> pulled = new CopyOnWriteArrayList<>();
@@ -721,9 +721,12 @@ class ProviderEnginesTest {
             assertEquals(List.of(), pulled, "nothing downloaded");
             assertFalse(Files.exists(dir.resolve("hf")), "nothing in the cache");
 
+            // a path, there or not, is refused alike: whether a file is there is no answer a client gets
             var path = new Engines.ImageJob("p", 64, 64, 1, null, 0, 1, onDisk.toString());
+            var gone = new Engines.ImageJob("p", 64, 64, 1, null, 0, 1, dir.resolve("gone.gguf").toString());
             for (org.junit.jupiter.api.function.Executable call : List.<org.junit.jupiter.api.function.Executable>of(
-                    () -> e.images("flux2-klein", path), () -> e.checkEdit("flux2-klein", new Engines.EditJob(path, List.of(png(64, 64)), null)))) {
+                    () -> e.images("flux2-klein", path), () -> e.checkEdit("flux2-klein", new Engines.EditJob(path, List.of(png(64, 64)), null)),
+                    () -> e.images("flux2-klein", gone), () -> e.checkEdit("flux2-klein", new Engines.EditJob(gone, List.of(png(64, 64)), null)))) {
                 ApiError x = assertThrows(ApiError.class, call);
                 assertEquals(400, x.status, x.getMessage());
                 assertEquals("text_encoder", x.param);
@@ -732,7 +735,7 @@ class ProviderEnginesTest {
 
             Path big = cachedGguf("someone/Big-GGUF", "big-Q8_0.gguf", "general.architecture", "qwen3", "qwen3.embedding_length", 4096L,
                     "qwen3.block_count", 36L);
-            cachedGguf("someone/Tuned-GGUF", "tuned-Q8_0.gguf", "general.architecture", "qwen3", "qwen3.embedding_length", 2560L,
+            Path tuned = cachedGguf("someone/Tuned-GGUF", "tuned-Q8_0.gguf", "general.architecture", "qwen3", "qwen3.embedding_length", 2560L,
                     "qwen3.block_count", 36L);
 
             String words = org.liberationdata.fornax.hub.TextEncoders.refusal("flux2-klein", own, big).orElseThrow();
@@ -753,7 +756,8 @@ class ProviderEnginesTest {
 
             var fits = new Engines.ImageJob("p", 64, 64, 1, null, 0, 1, "someone/Tuned-GGUF:Q8_0");
             assertEquals(1, e.edit("flux2-klein", new Engines.EditJob(fits, List.of(png(64, 64)), null)).size());
-            assertEquals("someone/Tuned-GGUF:Q8_0", fake.editRequests.getLast().textEncoder(), "passed on to the provider as named");
+            assertEquals(tuned.toString(), fake.editRequests.getLast().textEncoder(),
+                    "passed on to the provider as the file checked, by its path");
             assertEquals(List.of(), pulled);
         }
     }
@@ -769,6 +773,23 @@ class ProviderEnginesTest {
         assertEquals("flux2-klein", x.model);
         assertTrue(x.getMessage().startsWith("flux2-klein (with llm enc.gguf) is not loaded"), x.getMessage());
         assertTrue(x.getMessage().endsWith("a model with another text encoder can't be: leave text_encoder out"), x.getMessage());
+    }
+
+    /**
+     * A variant holding memory is named in a 409's holders by its set's id, the name that unloads it, never by its
+     * encoder's path on the server's disk (#758).
+     */
+    @Test void aVariantHoldingMemoryIsNamedByItsSetsIdInTheHolders() {
+        String variant = "IMAGE:flux2-klein" + LocalModels.VARIANT + "llm /models/x/enc.gguf)";
+        try (var pool = new org.liberationdata.fornax.ModelPool(100, null)) {
+            pool.acquire(variant, 60, () -> (AutoCloseable) () -> {}).close();
+            var refused = assertThrows(org.liberationdata.fornax.NoRoomException.class, () -> pool.acquire("IMAGE:other", 60, 1,
+                    org.liberationdata.fornax.ModelPool.Admission.STRICT, () -> (AutoCloseable) () -> {}));
+            ApiError x = ApiError.insufficientMemory(refused);
+            assertEquals(List.of("flux2-klein"), ((List<?>) x.body().get("holders")).stream()
+                    .map(h -> ((Map<?, ?>) h).get("id")).toList());
+            assertFalse(x.getMessage().contains("/models/x"), x.getMessage());
+        }
     }
 
     /**

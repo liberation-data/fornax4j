@@ -148,7 +148,18 @@ public final class TextEncoders {
      *                                  speech model): it has no text encoder to give
      */
     public static Optional<Path> onDisk(String name, FornaxHub hub) {
-        if (ModelReferences.isPath(name)) return Optional.of(Path.of(name));
+        return ModelReferences.isPath(name) ? Optional.of(Path.of(name)) : cached(name, hub);
+    }
+
+    /**
+     * {@link #onDisk} for a name that is never taken for a path: a catalogue language model's alias or an
+     * {@code org/name[@commit][:TAG]} reference, looked up in the cache and model folders alone, as a server takes a
+     * client's {@code text_encoder}, so that no answer to a request says whether a file is on its machine. Empty for
+     * anything else, a path among them, without looking at the disk for it.
+     *
+     * @throws IllegalArgumentException as {@link #onDisk} throws it
+     */
+    public static Optional<Path> cached(String name, FornaxHub hub) {
         var alias = ModelCatalog.byName(name);
         if (alias.isPresent()) {
             ModelSet m = alias.get();

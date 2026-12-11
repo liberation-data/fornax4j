@@ -472,24 +472,26 @@ final class ProviderEngines implements Engines {
         Found f = checkImage(find(model, Capability.IMAGE, true));
         if (encoder != null) withTextEncoder(f, encoder);
         var request = new ImageRequest(job.prompt(), job.width(), job.height(), job.n(), job.steps(), job.cfg(), job.seed(),
-                job.textEncoder());
+                encoder == null ? null : encoder.toString());
         try { return opened(imageProvider, f.id(), ImageMaker.class).generate(request); }
         catch (RuntimeException e) { throw provided(e, "prompt"); }
     }
 
     /**
-     * The text encoder an image request names ({@code text_encoder}), on disk already ({@link ImageGeneration#textEncoder}):
-     * one that isn't is a 404 on {@code text_encoder}, and nothing is downloaded for it, whether or not this server
-     * downloads models, and however it loads them; a catalogue model of another kind named for it is a 400 there. A
-     * path is a 400 too, before the disk is looked at: a client names a model in this server's cache, never a file on
-     * its disk, so that a request can't learn which files the server's machine has (fornax-api's in-process
-     * {@code ImageRequest} takes a path: its caller is the machine's own).
+     * The text encoder an image request names ({@code text_encoder}), on disk already
+     * ({@link ImageGeneration#cachedTextEncoder}): one that isn't is a 404 on {@code text_encoder}, and nothing is
+     * downloaded for it, whether or not this server downloads models, and however it loads them; a catalogue model of
+     * another kind named for it is a 400 there. Anything but a reference or an alias (a path) is a 400 too, whether or
+     * not a file is there, the disk never looked at for it: a client names a model in this server's cache, never a file
+     * on its disk, so that a request can't learn which files the server's machine has (fornax-api's in-process
+     * {@code ImageRequest} takes a path: its caller is the machine's own). The file found is what the provider is
+     * given, by its path, so that it loads the file checked here.
      */
     private Path textEncoder(String name) {
-        if (ModelReferences.isPath(name))
+        if (ModelCatalog.byName(name).isEmpty() && ModelRef.tryParse(name).isEmpty())
             throw ApiError.badRequest("text_encoder names a model in this server's cache, by org/name:TAG or a chat model's "
                     + "alias, not a path: " + name, "text_encoder");
-        try { return ImageGeneration.textEncoder(name, runtime.settings().hub()); }
+        try { return ImageGeneration.cachedTextEncoder(name, runtime.settings().hub()); }
         catch (UnknownModelException e) { throw ApiError.noSuchModel(e.getMessage(), "text_encoder"); }
         catch (IllegalArgumentException e) { throw ApiError.badRequest(e.getMessage(), "text_encoder"); }
     }
@@ -537,7 +539,7 @@ final class ProviderEngines implements Engines {
         if (encoder != null) withTextEncoder(f, encoder);
         ImageJob j = job.image();
         var request = new ImageRequest(j.prompt(), j.width(), j.height(), j.n(), j.steps(), j.cfg(), j.seed(),
-                j.textEncoder());
+                encoder == null ? null : encoder.toString());
         try { return edits.edit(f.id(), request, images); }
         catch (RuntimeException e) { throw provided(e, "prompt"); }
     }

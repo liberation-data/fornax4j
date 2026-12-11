@@ -177,10 +177,12 @@ class TextEncodersTest {
         Path file = gguf("enc.gguf", "qwen3", 2560, 36);
         assertEquals(Optional.of(file), TextEncoders.onDisk(file.toString(), hub));
         assertEquals(Optional.empty(), TextEncoders.onDisk(dir.resolve("gone.gguf").toString(), hub));
+        assertEquals(Optional.empty(), TextEncoders.cached(file.toString(), hub), "cached: never a path, though it is there");
         assertEquals(Optional.empty(), TextEncoders.onDisk("someone/enc-GGUF:Q8_0", hub), "not in the cache");
         Path snap = Files.createDirectories(cache.resolve("models--someone--enc-GGUF/snapshots/0123456789abcdef0123456789abcdef01234567"));
         Path cached = Files.copy(file, snap.resolve("enc-Q8_0.gguf"));
         assertEquals(Optional.of(cached), TextEncoders.onDisk("someone/enc-GGUF:Q8_0", hub));
+        assertEquals(Optional.of(cached), TextEncoders.cached("someone/enc-GGUF:Q8_0", hub));
         assertEquals(Optional.empty(), TextEncoders.onDisk("someone/enc-GGUF@main:Q8_0", hub), "a branch needs the Hub");
         assertEquals(Optional.empty(), TextEncoders.onDisk("qwen3-vl-4b", hub), "a chat model not downloaded");
         for (var part : ModelCatalog.require("qwen3-vl-4b").parts())

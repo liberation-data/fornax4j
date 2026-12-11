@@ -549,7 +549,8 @@ public final class LocalRuntime implements AutoCloseable {
      * of here, checked by {@code check} first (a server's refusal of one no route of its runs, in its words), and goes
      * through {@link #load} or {@link #pin}, strictly; an
      * unload or unpin takes one in memory as well, and goes to the pool ({@link ModelPool#unload}, which waits for the
-     * model's calls to finish, and {@link ModelPool#unpin}). Nothing is downloaded.
+     * model's calls to finish, and {@link ModelPool#unpin}); an unload takes the model's variants with it
+     * ({@link LocalModels.Found#withFile}). Nothing is downloaded.
      *
      * @return the model found, for the caller to list as it lists models
      * @throws UnknownModelException  for a name that names nothing here, or a model not on disk (nor, to unload or
@@ -612,7 +613,13 @@ public final class LocalRuntime implements AutoCloseable {
                         throw takesContext(f) ? e.withMaxContextLength(window(f)) : e;
                     }
                 }
-                case UNLOAD -> pool.unload(f.key());
+                case UNLOAD -> {
+                    pool.unload(f.key());
+                    // and its variants (LocalModels.VARIANT: an image set with another text encoder), which no listing
+                    // names and so nothing else unloads: an unload is how a host gets the model's memory back
+                    for (ModelPool.Entry e : pool.entries())
+                        if (e.key().startsWith(f.key() + LocalModels.VARIANT)) pool.unload(e.key());
+                }
                 case UNPIN -> pool.unpin(f.key());
             }
             return f;
