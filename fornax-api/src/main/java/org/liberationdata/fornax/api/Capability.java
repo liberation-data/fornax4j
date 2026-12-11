@@ -89,8 +89,11 @@ public enum Capability {
     SONG(SongMaker.class, "fornax-acestep"),
     /** Separates a song into stems: {@link StemSeparator}. */
     STEMS(StemSeparator.class, "fornax-demucs"),
-    /** Finds what a text names in an image. */
-    DETECTION(null, null),
+    /**
+     * Finds what a text names in an image, a box for each: {@link Detector}. A catalogue detection set (Grounding DINO),
+     * in-process through fornax-onnx.
+     */
+    DETECTION(Detector.class, "fornax-onnx"),
     /** Masks what a box marks in an image. */
     SEGMENTATION(null, null),
     /**

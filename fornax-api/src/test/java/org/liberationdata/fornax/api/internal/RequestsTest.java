@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.api.internal;
 
 import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.api.DetectRequest;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.ImageEditRequest;
 import org.liberationdata.fornax.api.ImageRequest;
@@ -212,6 +213,84 @@ class RequestsTest {
         assertThrows(IllegalArgumentException.class, () -> Requests.imageEdit(ok.withSteps(0)));
         assertThrows(IllegalArgumentException.class, () -> Requests.imageEdit(ok.withCfgScale(-1)));
         assertThrows(IllegalArgumentException.class, () -> Requests.imageEdit(ok.withSeed(-1)));
+    }
+
+    /**
+     * A detection as a server checks it, each value at its bounds: the labels first, then the image by its bytes and
+     * the size its header gives (a PNG's or a JPEG's, never decoded), then the threshold, the cap and the overlap.
+     */
+    @Test
+    void refusesADetectionAServerWould() {
+        byte[] png = pngHeader(64, 48);
+        DetectRequest ok = DetectRequest.of(png, List.of("cup", "swimming pool"));
+        assertSame(ok, Requests.detect(ok));
+        assertEquals("labels is required: at least one thing to look for", refused(() -> Requests.detect(DetectRequest.of(png, List.of()))));
+        assertEquals("labels is required: at least one thing to look for", refused(() -> Requests.detect(DetectRequest.of(new byte[0], List.of()))),
+                "the labels first, before the image");
+        Requests.detect(DetectRequest.of(png, Collections.nCopies(Requests.MAX_DETECT_LABELS, "cup")));
+        assertEquals("labels can have at most 64 items; split it into several requests",
+                refused(() -> Requests.detect(DetectRequest.of(png, Collections.nCopies(Requests.MAX_DETECT_LABELS + 1, "cup")))));
+        for (String blank : List.of("", " ", "\t\n"))
+            assertEquals("labels can't have a blank label: it names nothing to find",
+                    refused(() -> Requests.detect(DetectRequest.of(png, List.of("cup", blank)))), "[" + blank + "]");
+        Requests.detect(DetectRequest.of(png, List.of("a".repeat(Requests.MAX_DETECT_LABEL))));
+        assertEquals("labels can have at most 256 characters each",
+                refused(() -> Requests.detect(DetectRequest.of(png, List.of("a".repeat(Requests.MAX_DETECT_LABEL + 1))))));
+        assertEquals("labels has a NUL character in it", refused(() -> Requests.detect(DetectRequest.of(png, List.of("c\0up")))));
+        assertThrows(NullPointerException.class, () -> DetectRequest.of(png, java.util.Arrays.asList("cup", null)));
+
+        assertEquals("image must be a PNG or JPEG file, whose header gives its size",
+                refused(() -> Requests.detect(DetectRequest.of(new byte[] {1, 2, 3}, List.of("cup")))));
+        byte[] webp = "RIFF\0\0\0\0WEBPVP8 ".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+        assertEquals("image must be a PNG or JPEG file, not WebP, which isn't read here yet: convert it first, e.g. ffmpeg -i"
+                + " in.webp in.png", refused(() -> Requests.detect(DetectRequest.of(webp, List.of("cup")))));
+        assertEquals("image is 4097x4096; an image to detect in can have at most 16 megapixels (4096x4096): scale it down first",
+                refused(() -> Requests.detect(DetectRequest.of(pngHeader(4097, 4096), List.of("cup")))));
+        Requests.detect(DetectRequest.of(pngHeader(4096, 4096), List.of("cup")));
+        assertEquals("image is 52428801 bytes; an image to detect in can be at most 50 MB",
+                refused(() -> Requests.detect(DetectRequest.of(new byte[Requests.MAX_EDIT_IMAGE_BYTES + 1], List.of("cup")))));
+
+        for (float bad : new float[] {0, -0.1f, 1.01f, Float.NaN, Float.POSITIVE_INFINITY}) {
+            assertEquals("threshold must be a number above 0 and at most 1", refused(() -> Requests.detect(ok.withThreshold(bad))), "" + bad);
+            assertEquals("nms_iou must be a number above 0 and at most 1", refused(() -> Requests.detect(ok.withNmsIou(bad))), "" + bad);
+        }
+        Requests.detect(ok.withThreshold(1).withNmsIou(1).withMaxDetections(1));
+        Requests.detect(ok.withThreshold(Float.MIN_VALUE).withNmsIou(Float.MIN_VALUE));
+        for (int bad : new int[] {0, -1})
+            assertEquals("max_detections must be a whole number (1 or more)", refused(() -> Requests.detect(ok.withMaxDetections(bad))));
+    }
+
+    /**
+     * A JPEG's size is read from its frame header as a server's decoder reads it: past the markers before it, of a file
+     * ImageIO wrote, and of one whose frame header is progressive's (SOF2); one cut short before it, or whose scan comes
+     * first, has no size to read.
+     */
+    @Test
+    void readsAJpegsSizeFromItsFrameHeader() throws Exception {
+        var image = new java.awt.image.BufferedImage(40, 30, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        var out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "jpeg", out);
+        byte[] jpeg = out.toByteArray();
+        Requests.detect(DetectRequest.of(jpeg, List.of("cup")));
+        // markers before the frame header: APP0 and a DHT (C4), which shares SOF's range, with a fill byte between
+        byte[] big = jpeg(0xC2, 4097, 4096, new byte[] {(byte) 0xFF, (byte) 0xE0, 0, 4, 'J', 'F', (byte) 0xFF,
+                (byte) 0xFF, (byte) 0xC4, 0, 3, 0});
+        assertEquals("image is 4097x4096; an image to detect in can have at most 16 megapixels (4096x4096): scale it down first",
+                refused(() -> Requests.detect(DetectRequest.of(big, List.of("cup")))));
+        Requests.detect(DetectRequest.of(jpeg(0xC0, 4096, 4096, new byte[0]), List.of("cup")));
+        String unread = "image must be a PNG or JPEG file, whose header gives its size";
+        assertEquals(unread, refused(() -> Requests.detect(DetectRequest.of(java.util.Arrays.copyOf(jpeg(0xC0, 40, 30, new byte[0]), 8), List.of("cup")))));
+        assertEquals(unread, refused(() -> Requests.detect(DetectRequest.of(new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF,
+                (byte) 0xDA, 0, 2, (byte) 0xFF, (byte) 0xC0, 0, 11, 8, 0, 30, 0, 40, 1, 1, 0x11, 0}, List.of("cup")))));
+        assertEquals(unread, refused(() -> Requests.detect(DetectRequest.of(jpeg(0xC0, 0, 30, new byte[0]), List.of("cup")))),
+                "a width of 0");
+    }
+
+    /** A JPEG's start, {@code before} it, and a frame header of this kind ({@code 0xC0}, baseline; {@code 0xC2}, progressive). */
+    static byte[] jpeg(int sof, int width, int height, byte[] before) {
+        return ByteBuffer.allocate(2 + before.length + 13).put((byte) 0xFF).put((byte) 0xD8).put(before)
+                .put((byte) 0xFF).put((byte) sof).putShort((short) 11).put((byte) 8).putShort((short) height)
+                .putShort((short) width).put((byte) 1).put((byte) 1).put((byte) 0x11).put((byte) 0).array();
     }
 
     /**

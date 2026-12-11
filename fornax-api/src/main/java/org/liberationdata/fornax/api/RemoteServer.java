@@ -62,8 +62,8 @@ import java.util.function.UnaryOperator;
  * the in-process one, and an error event of type {@code invalid_request_error} {@link IllegalArgumentException}. Any
  * other error of the server's (another status, a 404 {@code download_route_off}, another error event) is
  * {@link ServerFailedException}, carrying its status, code and words; a success that isn't what was asked for (not
- * JSON, not a model, a chat completion, embeddings, a ranking or a transcription, not the images, the speech, the song
- * or the stems asked for) {@link UnexpectedReplyException}, in this client's words;
+ * JSON, not a model, a chat completion, embeddings, a ranking or a transcription, not the images, the speech, the song,
+ * the stems or the detections asked for) {@link UnexpectedReplyException}, in this client's words;
  * and a server that can't be reached, or is lost during a call, {@link ServerUnreachableException} (an
  * {@link UncheckedIOException}). Each names the server as {@link #shown} has it. The fields beside an error are read
  * where they are there, and are -1, 0 or null where they aren't: the code alone picks the exception. A load, pin or
@@ -876,7 +876,7 @@ final class RemoteServer {
     // ---- the capabilities ----
 
     final class RemoteModel implements Chat, Embedder, Reranker, Transcriber, ImageMaker, ImageEditor, Speaker, SongMaker,
-            StemSeparator, VideoMaker {
+            StemSeparator, VideoMaker, Detector {
         private final String id;
         private final Set<Capability> traits;
 
@@ -1130,6 +1130,55 @@ final class RemoteServer {
                 out.put(name, stem);
             });
             return new Stems(out);
+        }
+
+        /**
+         * {@code POST /v1/detections}, the route #751 adds to a Fornax4j Server: the image as base64 in a JSON body, with
+         * the labels, and what the request leaves to the model left out for the server's model to choose, as
+         * in-process.
+         */
+        @Override public Detections detect(DetectRequest request) {
+            need(Capability.DETECTION);
+            Requests.detect(request);
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("model", id);
+            body.put("image", Base64.getEncoder().encodeToString(request.image()));
+            body.put("labels", request.labels());
+            if (request.threshold() != null) body.put("threshold", request.threshold());
+            if (request.maxDetections() != null) body.put("max_detections", request.maxDetections());
+            if (request.nmsIou() != null) body.put("nms_iou", request.nmsIou());
+            return detections(json(post("detections", body)), request.labels());
+        }
+
+        /**
+         * {@code /v1/detections}' reply: the image's {@code width} and {@code height}, and each detection's
+         * {@code label}, {@code score} and {@code box} ({@code [x0, y0, x1, y1]}), best first, as the server orders them
+         * (and as in-process). A label not among those asked for, or a box with its corners the wrong way round, isn't
+         * one of this request's detections, as a stem at another rate isn't one of the song's.
+         */
+        private Detections detections(Object json, List<String> labels) {
+            String what = "detections";
+            Map<String, Object> r = object(json, what);
+            if (!(r.get("width") instanceof Number w) || !(r.get("height") instanceof Number h)) throw notA(what);
+            List<Detections.Detection> out = new ArrayList<>();
+            for (Object o : list(r.get("detections"), what)) {
+                Map<String, Object> d = object(o, what);
+                if (!(d.get("label") instanceof String label) || !labels.contains(label)) throw notA(what);
+                if (!(d.get("score") instanceof Number score)) throw notA(what);
+                List<Object> box = list(d.get("box"), what);
+                if (box.size() != 4) throw notA(what);
+                float[] c = new float[4];
+                for (int i = 0; i < 4; i++) {
+                    if (!(box.get(i) instanceof Number n)) throw notA(what);
+                    c[i] = n.floatValue();
+                }
+                try { out.add(new Detections.Detection(label, score.floatValue(), c[0], c[1], c[2], c[3])); }
+                catch (IllegalArgumentException e) { throw notA(what); }
+            }
+            // a size that isn't a whole number of pixels, or none, isn't an image's
+            if (w.doubleValue() != w.intValue() || h.doubleValue() != h.intValue()) throw notA(what);
+            try { return new Detections(w.intValue(), h.intValue(), out); }
+            catch (IllegalArgumentException e) { throw notA(what); }
         }
 
         @Override public List<Image> generate(ImageRequest request) {

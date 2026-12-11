@@ -151,6 +151,9 @@ public final class Fornax implements AutoCloseable {
     /** {@code open(id).as(StemSeparator.class)}, refused first as {@link #chat} is. */
     public StemSeparator stemSeparator(String id) { return open(id, StemSeparator.class); }
 
+    /** {@code open(id).as(Detector.class)}, refused first as {@link #chat} is. */
+    public Detector detector(String id) { return open(id, Detector.class); }
+
     /**
      * {@code open(id).as(api)}, refused before anything else: in-process, where no engine here has the trait
      * ({@link #noProvider}); on a server, where no Fornax4j Server serves it ({@link RemoteServer#serves}), without
@@ -451,7 +454,8 @@ public final class Fornax implements AutoCloseable {
     /**
      * What to add when no engine here runs a model in-process: the trait's own module (both, for a trait two modules
      * split by engine: {@link #otherModule}), for an app that carries only what it uses, or org.fornax4j:fornax, which
-     * brings every engine.
+     * brings every engine but fornax-onnx: that one has ONNX Runtime's library to carry besides, in a natives jar of its
+     * own, so an app adds it by name.
      */
     static IllegalStateException noProvider(Capability c) {
         if (c == null)
@@ -460,8 +464,9 @@ public final class Fornax implements AutoCloseable {
                     + "Fornax4j Server");
         if (c.module() == null)
             return new IllegalStateException(c + " isn't available in-process yet: set fornax.server to use a Fornax4j Server that has it");
+        String every = c.module().equals("fornax-onnx") ? "" : " (or org.fornax4j:fornax, every engine)";
         return new IllegalStateException("No local provider for " + c + ": add org.fornax4j:" + c.module() + otherModule(c)
-                + " (or org.fornax4j:fornax, every engine), or set fornax.server to use a Fornax4j Server");
+                + every + ", or set fornax.server to use a Fornax4j Server");
     }
 
     /**
