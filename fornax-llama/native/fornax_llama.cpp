@@ -1112,11 +1112,14 @@ int decide_impl(fornax_llama * h, const char * request_json, const std::vector<m
                 return eval_chunks(h, chunks.get(), &pos, &cells);
             }
             // A sliding-window cache reuses the cells of positions its window has passed, so the prefix kept must
-            // still hold those the rest's first token attends to (positions after split - n_swa).
+            // still hold those the rest's first token attends to (positions after split - n_swa). Asked before the
+            // rest is taken off: after a request that ran past the window, its cache holds nothing before split, and
+            // taking the rest off empties it, which reads as no first position (-1) rather than a missing prefix.
             const int n_swa = llama_model_n_swa(h->model);
+            const llama_pos first = llama_memory_seq_pos_min(mem, 0);
             bool kept = reuse && split > 0 && held.size() >= split && std::equal(prompt.begin(), prompt.begin() + (ptrdiff_t) split, held.begin())
-                        && llama_memory_seq_rm(mem, 0, (llama_pos) split, -1)
-                        && llama_memory_seq_pos_min(mem, 0) <= (n_swa > 0 ? std::max(0, (int) split - n_swa + 1) : 0);
+                        && first >= 0 && first <= (n_swa > 0 ? std::max(0, (int) split - n_swa + 1) : 0)
+                        && llama_memory_seq_rm(mem, 0, (llama_pos) split, -1);
             held.clear();
             if (!kept) {
                 llama_memory_clear(mem, true);

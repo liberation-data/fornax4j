@@ -111,8 +111,9 @@ int fornax_llama_chat_json_images(fornax_llama * h, const char * request_json, c
 // end-of-sequence), so that labels sharing a beginning ("bug", "bug report") stand apart. 2 to 64 distinct labels, each
 // at most 64 tokens; 1 to 256 requests, run in order. "shared_messages": n (optional) says each request's first n
 // messages are shared (an instruction): its prompt is evaluated in two pieces, those messages' tokens and the rest, and
-// the first is kept from the request before when it is the same. A request scores the same alone or in a batch (to
-// within a millionth: where the kept tokens sit in the cache).
+// the first is kept from the request before when it is the same. A request scores the same alone or in a batch, to
+// within where its tokens sit in the cache, which moves the GPU's sums: under a millionth of a nat on Qwen3 0.6B, a
+// thousandth on Gemma 4 E4B after a long request.
 // Response JSON: {"decisions": [{"labels": [{"logprob"}, ...] in the labels' order, "prompt_tokens"}, ...] in the
 // requests' order, "usage": {"prompt_tokens", "label_tokens"}, "ends_with_turn_end": whether the turn's end was
 // scored}. cb (optional) is called with an empty piece between labels and between a long prompt's batches; returning
