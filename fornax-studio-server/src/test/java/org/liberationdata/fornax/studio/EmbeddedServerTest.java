@@ -308,6 +308,24 @@ class EmbeddedServerTest {
         assertTrue(StudioServer.portFree(port), "a connection in TIME_WAIT doesn't count");
     }
 
+    /**
+     * A restart gets the port back: closing the server lets it go, connections that were answered included, so the
+     * next launch listens on the default port again rather than fall back.
+     */
+    @Test void aServerClosedLetsItsPortGoSoTheNextLaunchGetsItBack() throws Exception {
+        Path home = dir.resolve("home");
+        int port = freePort();
+        inside = embedded(home, port, new CopyOnWriteArrayList<>());
+        assertEquals(200, statusWithHost("127.0.0.1:" + port));
+        assertEquals(200, client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/models"))
+                .header("Authorization", "Bearer the-key").build(), HttpResponse.BodyHandlers.ofString()).statusCode());
+        inside.close(Duration.ofSeconds(5));   // as main's shutdown hook does
+        var logged = new CopyOnWriteArrayList<String>();
+        inside = embedded(home, port, logged);
+        assertEquals(port, inside.port(), logged.toString());
+        assertFalse(StudioServer.hostedPlacement(inside, "the-key", port).status().containsKey("portTaken"));
+    }
+
     /** The port wanted is said taken only when the server listens on another; 0 wants any port. */
     @Test void thePortTakenIsTheOneWantedWhenItListensOnAnother() {
         assertNull(StudioServer.portTaken(4242, 4242));
