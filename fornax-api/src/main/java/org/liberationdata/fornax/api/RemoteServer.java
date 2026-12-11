@@ -114,6 +114,12 @@ final class RemoteServer {
      */
     static final String IDLE_MINUTES = "idle_minutes";
 
+    /**
+     * What a server would say to offer live transcription ({@link Transcriber#listen}), which none does yet: the
+     * feature an {@link UnsupportedByServerException} names for it.
+     */
+    static final String LISTEN = "listen";
+
     /** How often a download under way is asked after ({@code GET /v1/models/{id}}). */
     static final Duration DOWNLOAD_POLL = Duration.ofMillis(500);
 
@@ -974,11 +980,27 @@ final class RemoteServer {
         }
 
         /**
-         * verbose_json's {@code words}, {@code [{word, start, end}]} in seconds, which the server fills for a model that
-         * times its words (Whisper's) with nothing more asked for; none, for one that gives text alone (Qwen3-ASR) or a
-         * server from before words, is no words. A word is a piece of the text, so more words than the text has
-         * characters isn't a transcription, nor is a word that isn't one ({@link Transcription.Word}'s checks: a time
-         * negative or not finite, or an end before its start).
+         * No Fornax4j Server transcribes live audio yet, so this refuses before anything is sent, as a feature a server
+         * doesn't have is refused; the options were checked as they were made, as in-process.
+         *
+         * @throws UnsupportedCapabilityException for a model that doesn't transcribe
+         * @throws UnsupportedByServerException   for one that does
+         */
+        @Override public TranscriptionStream listen(ListenOptions options, Consumer<ListenEvent> onEvent) {
+            need(Capability.TRANSCRIPTION);
+            Objects.requireNonNull(options, "options");
+            Objects.requireNonNull(onEvent, "onEvent");
+            throw new UnsupportedByServerException(shown + " has no live transcription: transcribe whole audio with "
+                    + "transcribe(), or listen with the model in-process", shown, LISTEN);
+        }
+
+        /**
+         * verbose_json's {@code words}, {@code [{word, start, end, probability}]} in seconds, which the server fills for
+         * a model that times its words (Whisper's) with nothing more asked for; none, for one that gives text alone
+         * (Qwen3-ASR) or a server from before words, is no words. A word without {@code probability} (a server from
+         * before it) has none. A word is a piece of the text, so more words than the text has characters isn't a
+         * transcription, nor is a word that isn't one ({@link Transcription.Word}'s checks: a time negative or not
+         * finite, an end before its start, or a probability outside 0 to 1).
          */
         private List<Transcription.Word> words(Object words, String text) {
             if (words == null) return List.of();
@@ -990,7 +1012,10 @@ final class RemoteServer {
                 Map<String, Object> w = object(o, what);
                 if (!(w.get("word") instanceof String word) || !(w.get("start") instanceof Number start)
                         || !(w.get("end") instanceof Number end)) throw notA(what);
-                try { out.add(new Transcription.Word(word, start.doubleValue(), end.doubleValue())); }
+                Object p = w.get("probability");
+                if (p != null && !(p instanceof Number)) throw notA(what);
+                Double probability = p == null ? null : ((Number) p).doubleValue();
+                try { out.add(new Transcription.Word(word, start.doubleValue(), end.doubleValue(), probability)); }
                 catch (IllegalArgumentException e) { throw notA(what); }
             }
             return out;

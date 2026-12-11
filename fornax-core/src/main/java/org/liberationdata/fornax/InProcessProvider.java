@@ -5,8 +5,11 @@ import org.liberationdata.fornax.api.CallTiming;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Download;
 import org.liberationdata.fornax.api.DownloadProgress;
+import org.liberationdata.fornax.api.ListenEvent;
+import org.liberationdata.fornax.api.ListenOptions;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.ModelInfo;
+import org.liberationdata.fornax.api.TranscriptionStream;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
 import org.liberationdata.fornax.api.Voice;
 import org.liberationdata.fornax.api.spi.LocalProvider;
@@ -624,16 +627,23 @@ public abstract class InProcessProvider implements LocalProvider {
      */
     protected final <M extends AutoCloseable, R> CompletableFuture<R> callAsyncStopping(String id, Capability use,
             Function<? super M, ? extends R> work) {
-        return callAsync(id, use, (M m, CompletableFuture<R> out) -> {
-            Object lock = new Object();
-            boolean[] running = {true};
-            out.whenComplete((r, e) -> {
-                if (out.isCancelled()) synchronized (lock) { if (running[0]) stop(m); }
-            });
-            if (out.isCancelled()) throw new CancellationException("cancelled before it started");
-            try { return work.apply(m); }
-            finally { synchronized (lock) { running[0] = false; } }
+        return callAsync(id, use, (M m, CompletableFuture<R> out) -> stopping(m, out, work));
+    }
+
+    /**
+     * {@code work} on {@code m}, stopped ({@link #stop}) if {@code cancel} is cancelled while it runs, and only then;
+     * not started if it was cancelled before: {@link #callAsyncStopping}'s guard, and a live transcription's for each
+     * of its decodes.
+     */
+    private <M extends AutoCloseable, R> R stopping(M m, CompletableFuture<?> cancel, Function<? super M, ? extends R> work) {
+        Object lock = new Object();
+        boolean[] running = {true};
+        cancel.whenComplete((r, e) -> {
+            if (cancel.isCancelled()) synchronized (lock) { if (running[0]) stop(m); }
         });
+        if (cancel.isCancelled()) throw new CancellationException("cancelled before it started");
+        try { return work.apply(m); }
+        finally { synchronized (lock) { running[0] = false; } }
     }
 
     /**
@@ -674,11 +684,113 @@ public abstract class InProcessProvider implements LocalProvider {
      * @param doing what the call does, for the refusal: "separating 180 s of audio"
      */
     protected final <R> R holding(String id, Capability use, String doing, long bytes, java.util.function.Supplier<R> work) {
-        var admission = runtime.callAdmission() == ModelPool.Admission.ON_DEMAND
-                ? ModelPool.Admission.ON_DEMAND : ModelPool.Admission.STRICT;
-        try (ModelPool.Hold held = pool().hold(LocalModels.key(use, id) + " " + doing, bytes, admission)) {
+        try (ModelPool.Hold held = hold(id, use, doing, bytes)) {
             return work.get();
         }
+    }
+
+    /**
+     * {@code bytes} of the pool's budget held for work on the model by this name until the hold is closed, admitted as
+     * {@link #holding} admits it: for memory that outlives one call, as a live transcription's window does. Taken within
+     * {@link #call}'s work, as {@code holding} is, so that the model isn't unloaded for it.
+     *
+     * @param doing what it is held for, for the refusal: "listening at 48000 Hz"
+     * @throws NoRoomException if it doesn't fit
+     */
+    protected final ModelPool.Hold hold(String id, Capability use, String doing, long bytes) {
+        var admission = runtime.callAdmission() == ModelPool.Admission.ON_DEMAND
+                ? ModelPool.Admission.ON_DEMAND : ModelPool.Admission.STRICT;
+        return pool().hold(LocalModels.key(use, id) + " " + doing, bytes, admission);
+    }
+
+    /**
+     * The audio, in frames at {@code sampleRate}, that a live transcription ({@link #listening}) holds at most: its
+     * window, and the audio it may fall behind by. For the engine to size what it holds with, as it sizes a whole
+     * transcription's working memory by its frames.
+     */
+    protected static long listeningFrames(int sampleRate) { return Listening.heldFrames(sampleRate); }
+
+    /** Numbers the live transcriptions' threads. */
+    private static final java.util.concurrent.atomic.AtomicInteger LISTENINGS = new java.util.concurrent.atomic.AtomicInteger();
+
+    /**
+     * A live transcription ({@link org.liberationdata.fornax.api.Transcriber#listen}) on the model by this name, found
+     * for {@link Capability#TRANSCRIPTION}: everything but the engine's reading of a window, which {@code decoder} gives
+     * for the model leased. Done before it returns, so that its failures are thrown here: the model is loaded (downloaded
+     * first, if need be) by one call, which takes {@code bytes} of the budget for the stream ({@link #hold}) and keeps it
+     * once the call returns, until the stream is done. Each decode after is a call of its own, so another call can use
+     * the model between them, and the pool may unload it while the stream is quiet; closing the stream stops only its own
+     * decode ({@link #stop}, as {@link #callAsyncStopping} does). Closing this provider closes the stream.
+     *
+     * @param bytes   what the stream holds of the budget: the engine's working memory over {@link #listeningFrames} at
+     *                the options' rate, and its voice detector's
+     * @param vad     the stream's voice detector, made for it, and closed with it (or here, if this fails)
+     * @param decoder the engine's reading of a window, with the model leased for that decode
+     * @throws NoRoomException       if the model, or the stream's memory, doesn't fit
+     * @throws IllegalStateException if this provider is closed
+     */
+    protected final <M extends AutoCloseable> TranscriptionStream listening(String id, ListenOptions options,
+            Consumer<ListenEvent> onEvent, long bytes, SpeechProbabilities vad,
+            Function<? super M, ? extends WindowDecoder> decoder) {
+        Objects.requireNonNull(options, "options");
+        Objects.requireNonNull(onEvent, "onEvent");
+        Objects.requireNonNull(vad, "vad");
+        Objects.requireNonNull(decoder, "decoder");
+        Capability use = Capability.TRANSCRIPTION;
+        ModelPool.Hold[] taken = new ModelPool.Hold[1];   // given back if the call fails once it is taken: closed meanwhile
+        ModelPool.Hold held;
+        try {
+            held = this.<M, ModelPool.Hold>call(id, use,
+                    m -> taken[0] = hold(id, use, "listening at " + options.sampleRate() + " Hz", bytes));
+        } catch (RuntimeException | Error e) {
+            try { if (taken[0] != null) taken[0].close(); }
+            finally { vad.close(); }
+            throw e;
+        }
+        Listening.Decoder decodes = new Listening.Decoder() {
+            private CompletableFuture<Void> current;   // guarded by this: the decode under way's, to cancel it
+            private boolean stopped;                   // guarded by this
+
+            @Override public WindowDecoder.Decoded decode(float[] pcm16k, String prompt, String language) {
+                CompletableFuture<Void> cancel = new CompletableFuture<>();
+                synchronized (this) {
+                    if (stopped) throw new CancellationException("the transcription stream was stopped");
+                    current = cancel;
+                }
+                try {
+                    return InProcessProvider.this.<M, WindowDecoder.Decoded>call(id, use,
+                            m -> stopping(m, cancel, x -> decoder.apply(x).decode(pcm16k, prompt, language)));
+                } finally {
+                    synchronized (this) { current = null; }
+                }
+            }
+
+            @Override public synchronized void stop() {
+                stopped = true;
+                if (current != null) current.cancel(false);
+            }
+        };
+        Runnable[] closing = new Runnable[1];
+        Listening stream;
+        try {
+            stream = new Listening("fornax-listen-" + id + "-" + LISTENINGS.incrementAndGet(), decodes, vad, options,
+                    onEvent, () -> {
+                        held.close();
+                        running.remove(closing[0]);
+                    });
+        } catch (RuntimeException | Error e) {
+            held.close();
+            vad.close();
+            throw e;
+        }
+        closing[0] = stream::close;
+        running.add(closing[0]);
+        stream.start();
+        if (closed) {   // closed meanwhile: close() may have missed it
+            stream.close();
+            checkOpen();
+        }
+        return stream;
     }
 
     /** The pool its models are kept in: shared by the providers of its {@code Fornax}. */

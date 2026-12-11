@@ -1295,7 +1295,11 @@ public final class FornaxServer implements AutoCloseable {
                         segments.add(Json.obj("id", i, "start", s.start(), "end", s.end(), "text", s.text()));
                     }
                     // the words as fornax-api's Transcription has them in-process, which its client reads back
-                    for (var w : Transcripts.words(t)) words.add(Json.obj("word", w.text(), "start", w.start(), "end", w.end()));
+                    for (var w : Transcripts.words(t)) {
+                        var word = Json.obj("word", w.text(), "start", w.start(), "end", w.end());
+                        if (w.probability() != null) word.put("probability", w.probability());
+                        words.add(word);
+                    }
                     reply.put("segments", segments);
                     reply.put("words", words);
                 }
