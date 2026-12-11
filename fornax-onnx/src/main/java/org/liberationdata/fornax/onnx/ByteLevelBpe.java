@@ -3,9 +3,11 @@ package org.liberationdata.fornax.onnx;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.PriorityQueue;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.liberationdata.fornax.Json;
@@ -154,27 +156,50 @@ public final class ByteLevelBpe {
                 || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000;
     }
 
-    /** Merges one pre-token, already in the vocabulary's characters, and adds its ids. */
+    /** A pair that may merge: the symbol at {@code left} and the one after it, as they were when it was queued. */
+    private record Merge(int rank, int left, String a, String b) {}
+
+    /**
+     * Merges one pre-token, already in the vocabulary's characters, and adds its ids. The pairs wait in a queue by rank,
+     * then by place, as in {@code tokenizers}: a pair that a merge beside it has since changed is skipped when it comes
+     * up. So a pre-token of n characters takes O(n log n), however long a run of letters the text has.
+     */
     private void bpe(String word, List<Integer> out) {
-        var symbols = new ArrayList<String>();
-        word.codePoints().forEach(c -> symbols.add(Character.toString(c)));
-        while (symbols.size() > 1) {
-            int best = -1, bestRank = Integer.MAX_VALUE;
-            for (int i = 0; i + 1 < symbols.size(); i++) {
-                Integer r = ranks.get(symbols.get(i) + " " + symbols.get(i + 1));
-                if (r != null && r < bestRank) {
-                    bestRank = r;
-                    best = i;
-                }
-            }
-            if (best < 0) break;
-            symbols.set(best, symbols.get(best) + symbols.remove(best + 1));
+        int[] cps = word.codePoints().toArray();
+        int n = cps.length;
+        var symbols = new String[n];
+        var next = new int[n];
+        var prev = new int[n];
+        for (int i = 0; i < n; i++) {
+            symbols[i] = Character.toString(cps[i]);
+            next[i] = i + 1;
+            prev[i] = i - 1;
         }
-        for (String s : symbols) {
-            Integer id = vocab.get(s);
-            if (id == null) throw new IllegalStateException("the vocabulary has no " + s + ", which byte-level BPE needs");
+        var queue = new PriorityQueue<Merge>(
+                Comparator.comparingInt(Merge::rank).thenComparingInt(Merge::left));
+        for (int i = 0; i + 1 < n; i++) queue(queue, symbols, i, i + 1);
+        while (!queue.isEmpty()) {
+            var m = queue.poll();
+            int l = m.left(), r = l < n ? next[l] : n;
+            // skip a pair that is gone: its left symbol merged away or grown, or its right one changed
+            if (!m.a().equals(symbols[l]) || r >= n || !m.b().equals(symbols[r])) continue;
+            symbols[l] = m.a() + m.b();
+            symbols[r] = null;
+            next[l] = next[r];
+            if (next[r] < n) prev[next[r]] = l;
+            if (prev[l] >= 0) queue(queue, symbols, prev[l], l);
+            if (next[l] < n) queue(queue, symbols, l, next[l]);
+        }
+        for (int i = 0; i < n; i = next[i]) {
+            Integer id = vocab.get(symbols[i]);
+            if (id == null) throw new IllegalStateException("the vocabulary has no " + symbols[i] + ", which byte-level BPE needs");
             out.add(id);
         }
+    }
+
+    private void queue(PriorityQueue<Merge> queue, String[] symbols, int left, int right) {
+        Integer rank = ranks.get(symbols[left] + " " + symbols[right]);
+        if (rank != null) queue.add(new Merge(rank, left, symbols[left], symbols[right]));
     }
 
     /**

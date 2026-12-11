@@ -3,7 +3,9 @@ package org.liberationdata.fornax.onnx;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 
+import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -57,6 +59,54 @@ class ByteLevelBpeTest {
         assertEquals("é", bpe.decode(new long[] {2}));
         assertEquals("\uFFFD", bpe.decode(new long[] {0}), "half a character is malformed UTF-8");
         assertEquals("", bpe.decode(new long[0]));
+    }
+
+    /** a and b, with merges that compete: aa, ab, ba, then aaa, aab, abab and aaaa built on them. */
+    static final String RUNS = """
+            {"normalizer": null, "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false}, "decoder": {"type": "ByteLevel"},
+             "model": {"type": "BPE",
+               "vocab": {"a": 0, "b": 1, "ab": 2, "aa": 3, "ba": 4, "aab": 5, "abab": 6, "aaa": 7, "aaaa": 8},
+               "merges": ["a b", "a a", "b a", "a ab", "ab ab", "aa a", "aa aa"]}}""";
+
+    /** The merges applied one at a time, the lowest rank first and the leftmost among equals: what the queue must give. */
+    private static List<String> naive(String word, List<String> merges) {
+        var symbols = new java.util.ArrayList<String>();
+        for (char c : word.toCharArray()) symbols.add(String.valueOf(c));
+        while (true) {
+            int best = -1, bestRank = Integer.MAX_VALUE;
+            for (int i = 0; i + 1 < symbols.size(); i++) {
+                int r = merges.indexOf(symbols.get(i) + " " + symbols.get(i + 1));
+                if (r >= 0 && r < bestRank) {
+                    bestRank = r;
+                    best = i;
+                }
+            }
+            if (best < 0) return symbols;
+            symbols.set(best, symbols.get(best) + symbols.remove(best + 1));
+        }
+    }
+
+    @Test
+    void mergesAsTheRankOrderDoesOnAnyWord() {
+        var bpe = ByteLevelBpe.fromTokenizerJson(RUNS);
+        var merges = List.of("a b", "a a", "b a", "a ab", "ab ab", "aa a", "aa aa");
+        var vocab = List.of("a", "b", "ab", "aa", "ba", "aab", "abab", "aaa", "aaaa");
+        var random = new java.util.Random(752);
+        for (int t = 0; t < 2000; t++) {
+            var word = new StringBuilder();
+            for (int i = random.nextInt(1, 24); i > 0; i--) word.append(random.nextInt(4) == 0 ? 'b' : 'a');
+            long[] want = naive(word.toString(), merges).stream().mapToLong(vocab::indexOf).toArray();
+            assertArrayEquals(want, bpe.encode(word.toString()), word.toString());
+        }
+    }
+
+    /** One pre-token of 200,000 letters: merging it pair by pair from the left would take minutes. */
+    @Test
+    void aLongRunOfLettersTakesLinearithmicTime() {
+        var bpe = ByteLevelBpe.fromTokenizerJson(RUNS);
+        long[] ids = assertTimeout(Duration.ofSeconds(10), () -> bpe.encode("a".repeat(200_000)));
+        assertEquals(50_000, ids.length);
+        for (long id : ids) assertEquals(8, id);
     }
 
     @Test

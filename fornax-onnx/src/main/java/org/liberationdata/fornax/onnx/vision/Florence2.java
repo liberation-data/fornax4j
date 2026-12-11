@@ -109,7 +109,14 @@ public final class Florence2 implements AutoCloseable {
     /**
      * How to decode.
      *
-     * @param beams        1 for greedy search, more for beam search with that many beams
+     * <p>Memory grows with beams times tokens, beside the models' own. The decoder keeps 36 KiB of keys and values per
+     * beam per token it has written, and holds that up to four times over during a step while the beams are
+     * reordered; and 36 KiB per beam per encoded position (about 600) for the image and prompt. So the generation
+     * config's 3 beams at the full {@value #MAX_NEW_TOKENS} tokens need about 0.5 GB more, and 16 beams at
+     * {@value #MAX_NEW_TOKENS} tokens about 2.8 GB. The catalogue's memory estimate for {@code florence-2-base} is the
+     * models alone.
+     *
+     * @param beams       1 for greedy search, more for beam search with that many beams
      * @param maxNewTokens at most this many tokens are generated; the last is {@code </s>} if the limit is reached
      */
     public record Options(int beams, int maxNewTokens) {
