@@ -258,6 +258,22 @@ order, its `best()`, and its `coverage()`, how much of the model's probability t
 same instruction, labels and system prompt go to the engine as one call, which reads their shared system message once.
 A model loaded with slots (`parallel` above 1) can't decide yet.
 
+What it costs: the prompt, then one evaluation per label. Five labels for a short customer message, on a Radeon 8060S
+(Vulkan) in-process:
+
+| Model | One request at a time | 64 in one call | A chat reply of up to 8 tokens, for comparison |
+|---|---|---|---|
+| Qwen3 4B Instruct (Q4_K_M) | 181 ms a request | 120 ms a request | 81 ms |
+| Gemma 4 E4B (Q8_0) | 235 ms a request | 187 ms a request | 91 ms |
+
+A decision takes longer than a short reply, about as many evaluations as it has labels; what it gives for that is
+every label's probability, and an answer that is always one of them. Fewer labels cost less.
+
+Its logprobs are llama.cpp's own: on the CPU, each label's is within 3e-5 nats of llama-server's for the same prompt
+and GGUF, read a token at a time from its `/completion` (`DecideReferenceIT`). A request scores the same alone or in
+a batch, to within where its tokens sit in the cache, which moves the GPU's sums: under a millionth of a nat on Qwen3
+0.6B, about a thousandth on Gemma 4 E4B after a request longer than its sliding window.
+
 <!-- snippet: FornaxApi#decide -->
 ```java
 import org.liberationdata.fornax.api.DecideRequest;
