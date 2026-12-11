@@ -1061,9 +1061,12 @@ int decide_impl(fornax_llama * h, const char * request_json, const std::vector<m
         return fail("requests must be 1 to " + std::to_string(DECIDE_MAX_REQUESTS) + " chat requests", 2);
     const llama_token end = turn_end(h->vocab);
     const int n_ctx = (int) llama_n_ctx(h->ctx);
-    const int64_t shared = req.contains("shared_messages") && req.at("shared_messages").is_number_integer()
-                         ? req.at("shared_messages").get<int64_t>() : 0;
-    if (shared < 0) return fail("shared_messages must be 0 or more", 2);
+    int64_t shared = 0;
+    if (req.contains("shared_messages")) {
+        const common_json & n = req.at("shared_messages");
+        if (!n.is_number_integer() || n.get<int64_t>() < 0) return fail("shared_messages must be a whole number, 0 or more", 2);
+        shared = n.get<int64_t>();
+    }
     size_t longest = 0;
     for (const auto & l : labels) longest = std::max(longest, l.size());
     llama_memory_t mem = llama_get_memory(h->ctx);
@@ -1073,7 +1076,8 @@ int decide_impl(fornax_llama * h, const char * request_json, const std::vector<m
     int64_t prompt_tokens = 0, label_tokens = 0;
 
     for (auto & r : req.at("requests")) {
-        if (!r.is_object() || !r.contains("messages")) return fail("each request must be a chat request with messages", 2);
+        if (!r.is_object() || !r.contains("messages") || !r.at("messages").is_array() || r.at("messages").empty())
+            return fail("each request must be a chat request with messages", 2);
         request_media media;
         try { take_media(h, r.at("messages"), images, {}, media); }
         catch (const std::invalid_argument & e) { return fail(e.what(), 2); }
