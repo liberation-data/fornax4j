@@ -447,7 +447,7 @@ public final class StudioServer {
                 embedded = embeddedServer(home, budget, idle, key, pulls, studio.catalog().root(),
                         m -> System.err.println("[fornax-studio] server: " + m));
             } catch (IOException | RuntimeException e) {   // a keys file refused, or a saved pin that fails
-                System.err.println("[fornax-studio] the Fornax4j Server in this backend didn't start: " + e.getMessage());
+                System.err.println("[fornax-studio] the Fornax4j Server in this backend didn't start: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
                 System.exit(1);
                 return;
             }
