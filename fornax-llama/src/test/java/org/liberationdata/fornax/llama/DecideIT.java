@@ -121,4 +121,18 @@ class DecideIT {
         double[] after = decide(List.of(CAPITAL), List.of("Paris", "Berlin")).getFirst();
         assertTrue(after[0] > after[1], "and the model goes on: " + java.util.Arrays.toString(after));
     }
+
+    /**
+     * A request refused part-way through a batch (its prompt past the context), after the ones before it changed the
+     * cache: the call fails, and the next scores as it would have before, its shared part not taken from what was left.
+     */
+    @Test
+    void aRequestRefusedPartWayLeavesNothingTheNextCallReads() {
+        List<String> labels = List.of("bug", "feature");
+        String ask = "Classify the user's issue. Answer with one of: bug, feature.";
+        double[] before = decide(ask, List.of("The app crashes."), labels).getFirst();
+        String tooLong = request(ask, List.of("Please add dark mode.", "word ".repeat(4000)), labels);
+        assertThrows(IllegalArgumentException.class, () -> model.decideJson(tooLong, List.of()));
+        assertArrayEquals(before, decide(ask, List.of("The app crashes."), labels).getFirst(), 1e-5);
+    }
 }

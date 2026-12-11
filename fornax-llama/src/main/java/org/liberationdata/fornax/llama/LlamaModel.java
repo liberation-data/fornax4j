@@ -1417,15 +1417,17 @@ public final class LlamaModel implements FailableModel {
      * Each label's log-probability as the answer to each chat request, scored in one pass rather than sampled (#769). The
      * request and response are the shim's ({@code fornax_llama_decide_json}):
      * <pre>
-     * request:  {"requests": [{"messages": [...]}, ...], "labels": ["bug", "feature", "question"]}
+     * request:  {"requests": [{"messages": [...]}, ...], "labels": ["bug", "feature", "question"], "shared_messages": 1}
      * response: {"decisions": [{"labels": [{"logprob": -0.1}, ...], "prompt_tokens": n}, ...],
      *            "usage": {"prompt_tokens": n, "label_tokens": n}, "ends_with_turn_end": true}
      * </pre>
-     * Each label is scored with the token its turn ends with, so labels that share a beginning stand apart; each request
-     * reuses the prompt tokens it shares with the one before. Images as {@link #chatJson(String, List, Consumer)}'s.
+     * Each label is scored with the token its turn ends with, so labels that share a beginning stand apart; each request's
+     * first {@code shared_messages} messages are evaluated apart from the rest, and kept from the request before where
+     * they are the same. Images as {@link #chatJson(String, List, Consumer)}'s.
      *
      * @throws IllegalArgumentException for labels or requests the shim refuses (fewer than 2 or more than 64 labels, one
      *         given twice or longer than 64 tokens, a prompt and label past the context), before anything is computed
+     *         for the request refused (the labels, before any is)
      * @throws CancellationException if {@link #cancel()} stopped it
      * @throws IllegalStateException for a model loaded with slots, which can't decide yet
      */
