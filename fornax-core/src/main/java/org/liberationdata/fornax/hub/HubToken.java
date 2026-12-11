@@ -26,6 +26,12 @@ public final class HubToken {
         @Override public String toString() { return "Found[" + from + "]"; }   // a record's own would print the token
     }
 
+    /** {@code token} (null or blank: none) from {@code from}, never changing: as a {@link FornaxHub} reads its token. */
+    static java.util.function.Supplier<Found> fixed(String token, String from) {
+        Found f = token == null || token.isBlank() ? null : new Found(token.trim(), from == null || from.isBlank() ? null : from.trim());
+        return () -> f;
+    }
+
     /** {@link #find()}, with where it was. */
     static Optional<Found> found() {
         for (String name : new String[] {"HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"}) {

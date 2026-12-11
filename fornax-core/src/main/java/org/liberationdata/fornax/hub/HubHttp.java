@@ -43,17 +43,15 @@ final class HubHttp {
     private static final int ATTEMPTS = 5;
 
     private final RepoIndex.Endpoint endpoint;
-    private final String token;
-    /** Where the token came from, in words, or null when nobody said. */
-    private final String tokenFrom;
+    /** The token now and where it came from, or null for none: read as each request is made, so it may change. */
+    private final java.util.function.Supplier<HubToken.Found> token;
     private final HttpClient http;
     private final Duration retryDelay;
 
     /** An {@code endpoint} that was refused is refused again by {@link #head} and {@link #download}, not here. */
-    HubHttp(RepoIndex.Endpoint endpoint, String token, String tokenFrom, HttpClient http, Duration retryDelay) {
+    HubHttp(RepoIndex.Endpoint endpoint, java.util.function.Supplier<HubToken.Found> token, HttpClient http, Duration retryDelay) {
         this.endpoint = endpoint;
         this.token = token;
-        this.tokenFrom = tokenFrom;
         this.http = http;
         this.retryDelay = retryDelay;
     }
@@ -64,7 +62,7 @@ final class HubHttp {
 
     RepoIndex.Endpoint endpoint() { return endpoint; }
 
-    boolean hasToken() { return token != null; }
+    boolean hasToken() { return token.get() != null; }
 
     /** The file's commit, etag and size, following the Hub's own redirects (a renamed repo) but not the CDN's. */
     RemoteFile head(Source s, Cancel cancel) throws IOException {
@@ -196,7 +194,8 @@ final class HubHttp {
 
     private HttpRequest.Builder request(URI uri) throws HubException {
         HttpRequest.Builder b = HttpRequest.newBuilder(uri).header("User-Agent", userAgent());
-        if (token != null && sendsToken(uri, endpoint.get())) authorize(b, token, tokenFrom);
+        HubToken.Found t = token.get();
+        if (t != null && sendsToken(uri, endpoint.get())) authorize(b, t.token(), t.from());
         return b;
     }
 
@@ -233,6 +232,7 @@ final class HubHttp {
         String what = repo + " " + path;
         String errorCode = h.firstValue("X-Error-Code").orElse("");
         String page = endpoint + "/" + repo;
+        HubToken.Found token = this.token.get();   // as now: the one the request sent, unless it changed since
         if ((code == 401 || code == 404) && errorCode.equals("RepoNotFound"))
             return new HubException(Reason.NOT_FOUND, repo, repo + ": no such repo on " + endpoint
                     + (token == null ? ", or it is private (set HF_TOKEN to a token that can read it)." : " that your token can read."));
@@ -241,7 +241,7 @@ final class HubHttp {
                     + (token == null
                        ? repo + " is gated or private. Accept its terms on " + page + ", then set HF_TOKEN to a token from "
                          + endpoint + "/settings/tokens (or run `hf auth login`)."
-                       : theToken(tokenFrom) + " was sent. Check that you accepted " + repo + "'s terms on " + page + " and that the token can read it."));
+                       : theToken(token.from()) + " was sent. Check that you accepted " + repo + "'s terms on " + page + " and that the token can read it."));
             case 404 -> new HubException(Reason.NOT_FOUND, repo, what + ": not found on " + endpoint
                     + " (" + (errorCode.equals("RevisionNotFound") ? "no such revision" : "no such file at that revision") + ").");
             case 429 -> new HubException(Reason.RATE_LIMITED, repo, what + ": rate limited (HTTP 429). Try again later"

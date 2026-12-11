@@ -94,15 +94,14 @@ public final class FornaxHub {
         this.folders = b.folders != null ? b.folders : ModelFolders.configured();
         // refused at the Hub's first use, not here: what is on disk is still served
         RepoIndex.Endpoint endpoint = RepoIndex.Endpoint.of(() -> b.endpoint != null ? RepoIndex.endpoint(b.endpoint) : RepoIndex.endpoint());
-        HubToken.Found found = b.tokenSet ? null : HubToken.found().orElse(null);
-        String token = found != null ? found.token() : b.token;
-        String tokenFrom = found != null ? found.from() : b.tokenFrom;
+        HubToken.Found found = b.token != null ? null : HubToken.found().orElse(null);   // found once, as it is built
+        java.util.function.Supplier<HubToken.Found> token = b.token != null ? b.token : () -> found;
         HttpClient client = b.httpClient != null ? b.httpClient : HubHttp.defaultClient();
-        this.http = new HubHttp(endpoint, token, tokenFrom, client, b.retryDelay);
+        this.http = new HubHttp(endpoint, token, client, b.retryDelay);
         this.reserveBytes = b.reserveBytes;
         this.offline = b.offline != null ? b.offline : envFlag("HF_HUB_OFFLINE");
         this.catalogue = b.catalogue != null ? List.copyOf(b.catalogue) : ModelCatalog.all();
-        this.index = new RepoIndex(endpoint, token, tokenFrom, offline, client);   // one client: the builder's, if given
+        this.index = new RepoIndex(endpoint, token, offline, client);   // one client: the builder's, if given
     }
 
     /**
@@ -1007,9 +1006,8 @@ public final class FornaxHub {
         private Path cacheRoot;
         private ModelFolders folders;
         private URI endpoint;
-        private String token;
-        private String tokenFrom;
-        private boolean tokenSet;
+        /** The token as each request reads it; null for {@link HubToken#find()}'s, read once as it is built. */
+        private java.util.function.Supplier<HubToken.Found> token;
         private HttpClient httpClient;
         private long reserveBytes = 1_000_000_000L;
         private Boolean offline;
@@ -1040,7 +1038,19 @@ public final class FornaxHub {
          * {@link #token(String)}, with where it came from in words, such as "the app's settings": the message of a refusal
          * names it, so that the user knows which token to replace. Null or blank for nowhere worth naming.
          */
-        public Builder token(String token, String from) { this.tokenFrom = from == null || from.isBlank() ? null : from.trim(); this.token = token == null || token.isBlank() ? null : token.trim(); this.tokenSet = true; return this; }
+        public Builder token(String token, String from) { this.token = HubToken.fixed(token, from); return this; }
+
+        /**
+         * A token that may change while the hub is in use, as an app's settings change it: {@code token} is asked as each
+         * request to the Hub is made (null or blank: none, for that request), so a new one is used from the next request
+         * on, without a new hub. It is called on the threads that download, and must be quick and never throw.
+         * {@code from} names where it comes from, as {@link #token(String, String)}'s does.
+         */
+        public Builder token(java.util.function.Supplier<String> token, String from) {
+            java.util.Objects.requireNonNull(token, "token");
+            this.token = () -> HubToken.fixed(token.get(), from).get();
+            return this;
+        }
 
         /** The HTTP client; it must not follow redirects itself, since the token must not follow the Hub's to the CDN. */
         public Builder httpClient(HttpClient client) {

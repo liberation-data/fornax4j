@@ -24,7 +24,7 @@ class HubHttpTest {
     /** A refused address is made into a HubHttp, and refused again, with the same words, by a HEAD and a download. */
     @Test void aRefusedEndpointIsRefusedByEachRequest(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
         var refused = RepoIndex.Endpoint.of(() -> RepoIndex.endpoint("someone:pa55-in-the-endpoint@hub.example"));
-        var http = new HubHttp(refused, null, null, HubHttp.defaultClient(), java.time.Duration.ofMillis(1));
+        var http = new HubHttp(refused, HubToken.fixed(null, null), HubHttp.defaultClient(), java.time.Duration.ofMillis(1));
         assertEquals("an unusable Hub URL", http.endpoint().toString());
         var source = new ModelSet.Source("o/m", "m.gguf", "main");
         for (org.junit.jupiter.api.function.Executable request : java.util.List.<org.junit.jupiter.api.function.Executable>of(

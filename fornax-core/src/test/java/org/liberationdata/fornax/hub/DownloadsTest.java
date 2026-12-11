@@ -254,6 +254,40 @@ class DownloadsTest {
         }
     }
 
+    /**
+     * A token that changes as the hub is used, as an app's settings change it ({@link FornaxHub.Builder#token(
+     * java.util.function.Supplier, String)}): a gated repo is refused while there is none, and fetched with the one set
+     * after, by the same hub; the refusal names where a token comes from, and {@code sendsToken} follows it.
+     */
+    @Test void aTokenThatChangesIsUsedFromTheNextRequestOn() throws Exception {
+        fake.add(REPO, "a.gguf", 1_000, true);
+        fake.gate(REPO);
+        var now = new java.util.concurrent.atomic.AtomicReference<String>();
+        FornaxHub hub = hub().token(now::get, "the app's settings").build();
+        assertFalse(hub.sendsToken());
+        try (var downloads = new Downloads(2)) {
+            HubException refused = refusal(() -> downloads.start(set("a", "a.gguf"), hub).result().join());
+            assertEquals(HubException.Reason.ACCESS_DENIED, refused.reason());
+            assertTrue(refused.getMessage().contains("set HF_TOKEN"), refused.getMessage());
+            downloads.cancel("a", true);
+            now.set("wrong");
+            assertTrue(hub.sendsToken());
+            HubException wrong = refusal(() -> downloads.start(set("a", "a.gguf"), hub).result().join());
+            assertTrue(wrong.getMessage().contains("The token from the app's settings was sent"), wrong.getMessage());
+            downloads.cancel("a", true);
+            now.set(" " + fake.token + " ");
+            downloads.start(set("a", "a.gguf"), hub).result().join();
+        }
+    }
+
+    /** The HubException {@code call} fails with, as it is thrown or as the cause of the download's failure. */
+    static HubException refusal(org.junit.jupiter.api.function.Executable call) {
+        Throwable t = assertThrows(Exception.class, call);
+        while (t != null && !(t instanceof HubException)) t = t.getCause();
+        assertNotNull(t, "no HubException");
+        return (HubException) t;
+    }
+
     @Test void progressIsHeardAndAFailingListenerDoesntStopTheDownload() throws Exception {
         fake.add(REPO, "a.gguf", 300_000, true);
         fake.pauseMillis = 5;

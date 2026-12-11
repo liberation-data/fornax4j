@@ -207,7 +207,11 @@ enough). Give the token to Fornax4j in one of these ways:
 - run `hf auth login`, which saves it where Fornax4j looks for it (`HF_TOKEN_PATH`, else `$HF_HOME/token`, else
   `$XDG_CACHE_HOME/huggingface/token`, else `~/.cache/huggingface/token`);
 - pass it to the builder: `FornaxHub.builder().token("hf_...").build()`, or `.token("hf_...", "the app's settings")` to name
-  where it came from.
+  where it came from;
+- or, for a token that may change while the app runs, as its settings change it, a supplier:
+  `.token(settings::hfToken, "the app's settings")`. Each request to the Hub asks it for the token (null or blank: none),
+  so a new token is used from the next request on, with the same hub. It is called on the threads that download, so it
+  must be quick and must not throw.
 
 Without a token, or with a token that has not accepted the terms, the pull fails with `HubException` (reason
 `ACCESS_DENIED`). The message names the repo and the page where you accept its terms, and where the token came
