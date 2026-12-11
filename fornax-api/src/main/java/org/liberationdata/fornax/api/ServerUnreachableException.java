@@ -29,8 +29,8 @@ public class ServerUnreachableException extends UncheckedIOException {
      * @param cause  why it couldn't be reached: a {@link ConnectException} (refused, or a host that doesn't resolve), an
      *               {@link HttpConnectTimeoutException} or an {@link SSLHandshakeException} for one that can't be
      *               connected to (one not connected within {@link FornaxConfig#connectTimeout}), anything else (a
- *               reply not begun within {@link FornaxConfig#requestTimeout}, or silent for its
- *               {@link FornaxConfig#readTimeout}, say) for one lost during the call
+     *               reply not begun within {@link FornaxConfig#requestTimeout}, or silent for its
+     *               {@link FornaxConfig#readTimeout}, say) for one lost during the call
      */
     public ServerUnreachableException(String server, IOException cause) {
         super((neverConnected(cause) ? "can't connect to " : "lost the connection to ") + server

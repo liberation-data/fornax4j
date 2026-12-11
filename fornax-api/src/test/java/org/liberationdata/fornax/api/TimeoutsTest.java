@@ -263,14 +263,17 @@ class TimeoutsTest {
         }
     }
 
-    /** The bound is the server's silence: a caller slower over each piece than the bound isn't timed out. */
+    /**
+     * The bound is the server's silence: a caller slower over each piece than the bound isn't timed out. The bound is
+     * ten times the server's 50 ms between pieces, so a loaded machine's late write isn't taken for a stall.
+     */
     @Test
     void aCallerSlowOverEachPieceIsNotTimedOut() {
-        try (Fornax fornax = Fornax.open(config().readTimeout(Duration.ofMillis(150)).build())) {
+        try (Fornax fornax = Fornax.open(config().readTimeout(Duration.ofMillis(500)).build())) {
             List<String> pieces = new CopyOnWriteArrayList<>();
             Reply r = fornax.chat("steady").chat(ChatRequest.of(List.of(Message.user("Hi"))), d -> {
                 pieces.add(d.text());
-                try { Thread.sleep(400); }
+                try { Thread.sleep(700); }
                 catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             });
             assertEquals("p0p1p2p3p4", r.text());
