@@ -114,4 +114,67 @@ class RemoveTest {
         assertTrue(said().contains("kept"), said());
         assertTrue(available("ace-step"));
     }
+
+    // ---- a model pulled by reference (#758) ----
+
+    static final String REPO = "someone/Thing-GGUF";
+
+    Path snapshot(String file) { return root.resolve("hub/models--someone--Thing-GGUF/snapshots/abc/" + file); }
+
+    void pulled(String... files) throws Exception {
+        for (String f : files) ModelsTest.put(root.resolve("hub"), REPO, f);
+    }
+
+    @Test
+    void aReferenceWithATagRemovesOnlyThatModelsFiles() throws Exception {
+        pulled("Thing-Q4_K_M.gguf", "Thing-Q8_0.gguf");
+        assertEquals(0, rm("", false, REPO + ":Q4_K_M"));
+        assertTrue(said().contains(REPO + ":Q4_K_M: freed"), said());
+        assertFalse(java.nio.file.Files.exists(snapshot("Thing-Q4_K_M.gguf"), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        assertTrue(java.nio.file.Files.isRegularFile(snapshot("Thing-Q8_0.gguf")), "the other quant stays");
+        assertTrue(available("ace-step"), "catalogue models untouched");
+    }
+
+    @Test
+    void aFileByItsNameIsTakenAsTheTag() throws Exception {
+        pulled("Thing-Q4_K_M.gguf", "mmproj-Thing-F16.gguf");
+        assertEquals(0, rm("", false, REPO + ":mmproj-Thing-F16.gguf"));
+        assertFalse(java.nio.file.Files.exists(snapshot("mmproj-Thing-F16.gguf"), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        assertTrue(java.nio.file.Files.isRegularFile(snapshot("Thing-Q4_K_M.gguf")));
+    }
+
+    @Test
+    void aRepoAloneRemovesEveryFileOfItInTheCache() throws Exception {
+        pulled("Thing-Q4_K_M.gguf", "Thing-Q8_0.gguf", "mmproj-Thing-F16.gguf");
+        assertEquals(0, rm("", false, REPO, "--dry-run"));
+        for (String f : List.of("Thing-Q4_K_M.gguf", "Thing-Q8_0.gguf", "mmproj-Thing-F16.gguf"))
+            assertTrue(said().contains(f), said());
+        assertTrue(java.nio.file.Files.isRegularFile(snapshot("Thing-Q8_0.gguf")), "a dry run deletes nothing");
+        assertEquals(0, rm("", false, REPO));
+        assertFalse(java.nio.file.Files.exists(root.resolve("hub/models--someone--Thing-GGUF/blobs/Thing-Q8_0.gguf.blob")));
+        assertFalse(java.nio.file.Files.exists(snapshot("Thing-Q4_K_M.gguf"), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+    }
+
+    @Test
+    void aReferenceToACatalogueModelsFileKeepsItWhileThatModelIsDownloaded() throws Exception {
+        String vae = ModelCatalog.require("ace-step").parts().stream().filter(p -> p.role().equals("vae")).findFirst()
+                .orElseThrow().primary().file();
+        assertEquals(0, rm("", false, ACE + ":" + vae));
+        assertTrue(said().contains("kept"), said());
+        assertTrue(available("ace-step") && available("ace-step-turbo"));
+    }
+
+    @Test
+    void aReferenceNotInTheCacheOrOnABranchIsRefusedInWords() throws Exception {
+        pulled("Thing-Q4_K_M.gguf");
+        var missing = assertThrows(Main.Failure.class, () -> rm("", false, "someone/Other-GGUF"));
+        assertTrue(missing.getMessage().contains("isn't in the Hugging Face cache"), missing.getMessage());
+        var noQuant = assertThrows(Main.Failure.class, () -> rm("", false, REPO + ":Q2_K"));
+        assertTrue(noQuant.getMessage().contains("isn't in the Hugging Face cache"), noQuant.getMessage());
+        var branch = assertThrows(Main.Failure.class, () -> rm("", false, REPO + "@dev:Q4_K_M"));
+        assertTrue(branch.getMessage().contains("without the revision, or at a commit"), branch.getMessage());
+        var alias = assertThrows(Main.Failure.class, () -> rm("", false, "no-such-alias"));
+        assertTrue(alias.getMessage().contains("org/name[:file]"), alias.getMessage());
+        assertTrue(java.nio.file.Files.isRegularFile(snapshot("Thing-Q4_K_M.gguf")));
+    }
 }

@@ -72,8 +72,9 @@ file every time, pin the commit the pull printed, as the catalogue does:
 
 The files go into the Hugging Face cache (`~/.cache/huggingface/hub`, or where `HF_HUB_CACHE` or `HF_HOME` says),
 the one `hf download` uses, so `fornax`, `hf`, Fornax4j Studio and your own code share one copy. `fornax list` shows the
-model among "Other GGUF models in the cache". `fornax rm` removes catalogue models only, and points to the Hugging Face
-CLI for the rest: `hf cache rm model/Qwen/Qwen2.5-1.5B-Instruct-GGUF` (add `--dry-run` to see what it would delete).
+model among "Other GGUF models in the cache". `fornax rm Qwen/Qwen2.5-1.5B-Instruct-GGUF:Q4_K_M` removes that
+model's files again, and `fornax rm Qwen/Qwen2.5-1.5B-Instruct-GGUF` every file of the repo in the cache (add `--dry-run`
+to see what it would delete). A file a downloaded catalogue model also uses is kept, as when removing by alias.
 [Downloading models](/docs/guides/models/) has the details: resuming, checksums, and model folders such as ComfyUI's.
 
 ## Gated repos
