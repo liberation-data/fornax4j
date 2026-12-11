@@ -69,7 +69,7 @@ the file the `qwen3-vl-4b` chat model uses, so one download serves both.
 
 ```sh
 fornax image flux3-klein "A red fox sitting in fresh snow at dawn, soft golden light, photograph"
-fornax image flux3-klein "The same fox at night under a full moon" --ref fox.png
+fornax image flux3-klein "The same fox at night, under a starry sky" --ref fox.png
 ```
 
 On the Radeon 8060S with Vulkan, 1024x1024 took 67 s (4.2 s a step), and an edit from one reference image 160 s.
