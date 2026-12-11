@@ -90,14 +90,15 @@ class DecideIT {
      * A batch against one instruction keeps its tokens from one request to the next, and each request scores as it would
      * alone, to within a millionth: its prompt is evaluated in the same two pieces either way, so the GPU runs the same
      * kernels on it (evaluated whole instead, a reused prefix moved the logprobs by a tenth). What is left is where the
-     * kept tokens sit in the cache.
+     * kept tokens sit in the cache. The last input starts with a newline, which merges with the template's own before
+     * it: its shared part ends a token earlier than the one before's, so it is evaluated again rather than kept.
      */
     @Test
     void aBatchScoresEachRequestExactlyAsItWouldAlone() {
         List<String> labels = List.of("bug", "feature", "question");
         String ask = "Classify the user's issue as bug, feature or question. Answer with one of: bug, feature, question.";
         List<String> users = List.of("The app crashes when I click save.", "Please add dark mode.", "How do I export to CSV?",
-                "The app crashes when I click save.");
+                "The app crashes when I click save.", "\nPlease add dark mode.");
         List<double[]> batch = decide(ask, users, labels);
         for (int i = 0; i < users.size(); i++)
             assertArrayEquals(decide(ask, List.of(users.get(i)), labels).getFirst(), batch.get(i), 1e-5, "request " + i);

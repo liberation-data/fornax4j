@@ -639,10 +639,6 @@ int chat_logprobs_top(const common_json & req) {
 // llama-server, the lowest float stands for a probability of 0.
 float finite_logprob(double lp) { return std::isfinite(lp) ? (float) std::min(lp, 0.0) : -FLT_MAX; }
 
-// The token's log-probability and the top likeliest tokens', over the softmax of every token's logit as the model gave
-// them (the output at idx, -1 for the last): the model's own probabilities, before the sampler's penalties, biases,
-// temperature and truncation, as OpenAI's logprobs and llama-server's (its n_probs, without post_sampling_probs) are. One
-// pass for the softmax's sum and one for the top, which stays sorted (likeliest first; a tie goes to the lower id).
 // The log of the softmax's denominator over a vocabulary's logits, shifted by the largest so no exp overflows: a token's
 // log-probability is its logit less this.
 double log_sum_exp(const float * logits, int n_vocab) {
@@ -653,6 +649,10 @@ double log_sum_exp(const float * logits, int n_vocab) {
     return max + std::log(sum);
 }
 
+// The token's log-probability and the top likeliest tokens', over the softmax of every token's logit as the model gave
+// them (the output at idx, -1 for the last): the model's own probabilities, before the sampler's penalties, biases,
+// temperature and truncation, as OpenAI's logprobs and llama-server's (its n_probs, without post_sampling_probs) are. One
+// pass for the softmax's sum and one for the top, which stays sorted (likeliest first; a tie goes to the lower id).
 token_logprob token_logprobs(fornax_llama * h, int idx, llama_token tok, int top) {
     const float * logits = llama_get_logits_ith(h->ctx, idx);
     const int n_vocab = llama_vocab_n_tokens(h->vocab);
@@ -1088,6 +1088,7 @@ int decide_impl(fornax_llama * h, const char * request_json, const std::vector<m
     llama_memory_t mem = llama_get_memory(h->ctx);
     llama_memory_clear(mem, true);
     std::vector<llama_token> held;  // the text prompt the memory holds now (empty after media: nothing to reuse)
+    size_t held_split = 0;          // where held's shared part ended: kept only for a request split at the same token
     common_json decisions = common_json::array();
     int64_t prompt_tokens = 0, label_tokens = 0;
 
@@ -1117,7 +1118,10 @@ int decide_impl(fornax_llama * h, const char * request_json, const std::vector<m
             // taking the rest off empties it, which reads as no first position (-1) rather than a missing prefix.
             const int n_swa = llama_model_n_swa(h->model);
             const llama_pos first = llama_memory_seq_pos_min(mem, 0);
-            bool kept = reuse && split > 0 && held.size() >= split && std::equal(prompt.begin(), prompt.begin() + (ptrdiff_t) split, held.begin())
+            // The kept part must have been evaluated as this request's own first piece: the same tokens, split at the
+            // same place (an input that starts with a newline may merge it into the template's, ending the shared part
+            // a token earlier), or it would hold another piece length's sums.
+            bool kept = reuse && split > 0 && split == held_split && held.size() >= split && std::equal(prompt.begin(), prompt.begin() + (ptrdiff_t) split, held.begin())
                         && first >= 0 && first <= (n_swa > 0 ? std::max(0, (int) split - n_swa + 1) : 0)
                         && llama_memory_seq_rm(mem, 0, (llama_pos) split, -1);
             held.clear();
@@ -1133,6 +1137,7 @@ int decide_impl(fornax_llama * h, const char * request_json, const std::vector<m
             if (d == DECODE_STOPPED) return fail("cancelled", 13);
             if (d != 0) return fail("llama_process failed: " + std::to_string(d), 3);
             held = prompt;
+            held_split = split;
             pos = cells = (int) prompt.size();
             return 0;
         };
