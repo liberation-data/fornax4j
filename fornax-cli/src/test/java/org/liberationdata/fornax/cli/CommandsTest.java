@@ -688,6 +688,57 @@ class CommandsTest {
     }
 
     /**
+     * The plugins file: {@code --plugins}'s if given, else {@code plugins/plugins.properties} in the data directory when
+     * it is there (a link that leads nowhere included, to be refused as unreadable rather than skipped), else none.
+     */
+    @Test
+    void thePluginsFileIsInTheDataDirUnlessPluginsNamesOne() throws Exception {
+        Path data = Files.createDirectories(tmp.resolve("data"));
+        Path own = data.resolve("plugins").resolve("plugins.properties");
+        assertNull(Server.pluginsFile(null, data), "none there: none loaded");
+        assertNull(Server.pluginsFile(null, tmp.resolve("no-such-dir")));
+        Path other = tmp.resolve("other.properties");
+        assertEquals(other, Server.pluginsFile(other.toString(), data));
+        Files.createDirectories(own.getParent());
+        assertNull(Server.pluginsFile(null, data), "the folder alone: none loaded");
+        Files.writeString(own, "# none yet\n");
+        assertEquals(own, Server.pluginsFile(null, data));
+        assertEquals(other, Server.pluginsFile(other.toString(), data), "--plugins wins over the data directory's");
+        Files.delete(own);
+        try { Files.createSymbolicLink(own, tmp.resolve("gone")); }
+        catch (UnsupportedOperationException | java.io.IOException e) { return; }   // no links here (Windows without the right)
+        assertEquals(own, Server.pluginsFile(null, data), "a link that leads nowhere is there, to be refused");
+    }
+
+    /**
+     * {@code fornax server} reads the data directory's plugins file, and {@code --plugins FILE} in its place when given:
+     * shown by a malformed one in each, which the server refuses before it starts, naming the file it read.
+     */
+    @Test
+    void aServerReadsTheDataDirsPluginsFileUnlessPluginsNamesAnother() throws Exception {
+        Path data = Files.createDirectories(tmp.resolve("data"));
+        Path own = Files.createDirectories(data.resolve("plugins")).resolve("plugins.properties");
+        Files.writeString(own, "nonsense = 1\n");
+        Path other = Files.writeString(tmp.resolve("other.properties"), "more nonsense = 1\n");
+        if (java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix")) {
+            // the server's user's alone, whatever the test's umask
+            for (Path f : List.of(own, other))
+                Files.setPosixFilePermissions(f, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+            for (Path d : List.of(data, own.getParent()))
+                Files.setPosixFilePermissions(d, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        }
+        var hub = org.liberationdata.fornax.hub.FornaxHub.builder().cacheRoot(tmp.resolve("hub")).offline(true).build();
+        var ps = new PrintStream(err, true, StandardCharsets.UTF_8);
+        Set<String> options = Set.of("port", "api-key", "data-dir", "plugins");
+        var e = assertThrows(IllegalArgumentException.class, () -> Server.run(args(options, "--port", "0", "--api-key", "",
+                "--data-dir", data.toString()), hub, ps, ps));
+        assertTrue(e.getMessage().startsWith("plugins file " + own + ": nonsense isn't a setting here"), e.getMessage());
+        e = assertThrows(IllegalArgumentException.class, () -> Server.run(args(options, "--port", "0", "--api-key", "",
+                "--data-dir", data.toString(), "--plugins", other.toString()), hub, ps, ps));
+        assertTrue(e.getMessage().startsWith("plugins file " + other + ": more"), e.getMessage());
+    }
+
+    /**
      * {@code --load explicit} reaches the server: its {@code /health} says so. And {@code --data-dir} does: a pin saved
      * there is tried at start, one for a model that isn't here logged and kept, and the server starts all the same.
      */

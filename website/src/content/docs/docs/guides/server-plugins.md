@@ -18,8 +18,10 @@ server.
 A plugin is code in the server's JVM. The JDK has had no in-process sandbox since the SecurityManager was removed, so
 **a plugin is trusted the moment it loads**. The protection is in what gets loaded:
 
-- **Nothing loads by default.** A server loads plugins only from the plugins file its operator gives it
-  (`--plugins FILE`). Fornax4j never downloads code.
+- **Nothing loads unless its operator lists it.** A server loads plugins only from its plugins file:
+  `plugins/plugins.properties` in its data directory, if there is one, or the file `--plugins FILE` names. That file,
+  and every folder on its path, must be root's or the server's user's and written by no one else, as the keys file
+  must, or the server doesn't start. Fornax4j never downloads code.
 - **Each jar is pinned by its SHA-256** in that file. A jar that isn't the one pinned stops the server from starting,
   naming the plugin and the jar. The jar is copied to a folder of the server's own as it is hashed, and loaded from
   that copy, so the bytes checked are the bytes that run.
@@ -140,11 +142,15 @@ open, list or load a model through it as the pool closes; a model it opened befo
 
 ## Installing a plugin
 
-The operator lists each plugin, with its jar's SHA-256, in a plugins file, and starts the server with it:
+The operator puts each jar in the `plugins` folder of the server's data directory (`--data-dir`; by default
+`~/.local/share/fornax/server` on Linux and `~/Library/Application Support/fornax/server` on macOS) and lists it,
+with its SHA-256, in `plugins.properties` there. `fornax server` loads that file when it is there; `--plugins FILE`
+names another instead:
 
 ```sh
 sha256sum models-list-1.0.jar      # 3f5a...  models-list-1.0.jar
-fornax server -m qwen3-4b --plugins /etc/fornax/plugins.properties
+fornax server -m qwen3-4b                                            # DATA-DIR/plugins/plugins.properties
+fornax server -m qwen3-4b --plugins /etc/fornax/plugins.properties   # another file
 ```
 
 ```properties
@@ -161,11 +167,22 @@ plugin.models-list.greeting = hello
 
 It is a Java properties file, so a backslash escapes: write a Windows path with `/` (or `\\`). A line the server
 doesn't take is refused, rather than a misspelt one ignored, and so is a line given twice. A jar in `dir` that the file doesn't list isn't loaded.
-An app that starts the server itself gives the file to `FornaxServer.builder().plugins(path)`. Updating a plugin is
-replacing its jar and its pin, then restarting the server.
+An app that starts the server itself gives the file to `FornaxServer.builder().plugins(path)`: the builder loads no
+file of its own accord. Updating a plugin is replacing its jar and its pin, then restarting the server.
 
-The plugins file says what code runs in the server, so keep it, and the folder of jars, writable only by the server's
-operator.
+The plugins file says what code runs in the server, so it is held to the keys file's rules (see
+[API keys](/docs/guides/openai-server/#api-keys)). On Linux and macOS the server doesn't start when the file can be
+written by its group or others, is in a folder they can write, isn't root's or the server's user's, or has a folder or
+link on its path that isn't root's or the server's user's or that its group or others can write (a sticky one such as
+`/tmp` aside): whoever could would name a plugin of their own. The refusal says which, and the `chmod` that fixes it:
+
+```text
+plugins file /srv/fornax/plugins/plugins.properties can be written by group, who could name a plugin of their own: chmod g-w /srv/fornax/plugins/plugins.properties
+```
+
+A `dir` set in the file is held to the same rule for its folder and the folders on its path: no one else could run a
+jar from it, as each is pinned, but one put in place of a pinned jar would stop the server starting. Keep the file and
+its folders the server user's alone, such as `plugins` in the data directory (0700).
 
 `GET /health` lists the plugins running: `"plugins": [{"name": "models-list", "version": "1.0", "url":
 "http://127.0.0.1:8095/"}]`, and the server's log says each one as it starts.

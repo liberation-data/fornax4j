@@ -990,7 +990,9 @@ fornax server [-m MODEL]... [options]
                        FORNAX_KEYS_FILE, if set); with --api-key, either works
   --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
   --plugins FILE       load the plugins FILE lists, each jar pinned by its SHA-256, into this process,
-                       sharing its models (default: none); see the server guide's Plugins
+                       sharing its models (default: plugins/plugins.properties in --data-dir, if it
+                       is there); the file and its folders must be root's or the server's user's,
+                       written by no one else; see the server guide's Plugins
   --budget-gb N        memory for loaded models: their files and the KV caches of llama.cpp chat
                        models, Qwen3-ASR and LFM3-Audio (default: this machine's memory less the
                        free-memory floor, within what its GPU may hold; 24 where it can't be read)
@@ -1147,7 +1149,8 @@ off a long stream, or a request waiting for a model to load.
 
 A plugin runs inside the server's process and uses the server's loaded models and memory budget, rather than a second
 process that loads the same models again: a protocol or an endpoint added without forking the server. Nothing loads
-unless `--plugins FILE` lists it, with its jar's SHA-256. See [Server plugins](/docs/guides/server-plugins/).
+unless the plugins file lists it, with its jar's SHA-256: `plugins/plugins.properties` in the data directory
+(`--data-dir`), or the file `--plugins FILE` names. See [Server plugins](/docs/guides/server-plugins/).
 
 ## Who may call it
 
