@@ -25,9 +25,13 @@ env:
   VERSION: 0.0.0-ci
   # Resolves the sample's runtime dependencies too (its natives jar), which `mvn compile` alone never does.
   RESOLVE: org.apache.maven.plugins:maven-dependency-plugin:3.8.1:resolve
-  # Maven Central throttles (429) at times: every mvn call retries for a few minutes rather than Maven's few seconds.
-  # Maven 3.9's resolver keys (aether.connector.*; Maven 4 renamed them aether.transport.*); MAVEN_ARGS needs Maven 3.9+.
-  MAVEN_ARGS: -Daether.connector.http.retryHandler.count=8 -Daether.connector.http.retryHandler.interval=15000
+  # Maven Central throttles (429) at times: every mvn call retries a 429 or 503 (never a 404) 5 times, 10 s more apart
+  # each time (at most 2.5 minutes in all), rather than Maven's 3 over 30 s. Both spellings of the keys: the runner images'
+  # Maven 3.10 (resolver 2) reads only aether.transport.http.*, Maven 3.9 (resolver 1.9) only aether.connector.http.*.
+  # MAVEN_ARGS needs Maven 3.9+.
+  MAVEN_ARGS: >-
+    -Daether.transport.http.retryHandler.count=5 -Daether.transport.http.retryHandler.interval=10000
+    -Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000
 
 jobs:
   build:
