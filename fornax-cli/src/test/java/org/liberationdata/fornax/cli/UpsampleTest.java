@@ -161,6 +161,11 @@ class UpsampleTest {
         assertTrue(hub().status(klein).available());
     }
 
+    @Test void rmNamesABrokenGroupAsAPersonWouldRestoreIt() {
+        assertEquals("flux3-klein's pup (fornax pull flux3-klein --with pup)", Remove.name(klein.group(ModelCatalog.UPSAMPLER)));
+        assertEquals("flux3-klein", Remove.name(klein));
+    }
+
     @Test void aGroupNamedTwiceIsPulledOnce() {
         assertEquals(Pull.with(klein, "pup"), Pull.with(klein, "pup, pup,"));
     }

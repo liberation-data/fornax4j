@@ -47,7 +47,7 @@ final class Remove {
             throw new UsageException("give one alias or org/name[:file] (see fornax list)");
         ModelSet m = model(a.positional(0), hub);
         EvictionPlan plan = hub.planEviction(m);
-        String breaks = plan.breaks().stream().map(ModelSet::id).collect(Collectors.joining(", "));
+        String breaks = plan.breaks().stream().map(Remove::name).collect(Collectors.joining(", "));
         if (a.has("dry-run")) {
             out.println(m.id() + ": would free " + Fmt.bytes(plan.bytes()) + " (" + plan.files().size() + " files and links)");
             for (Path f : plan.files()) out.println("  " + f);
@@ -88,6 +88,17 @@ final class Remove {
         try {
             return hub.cachedSet(ref).orElseThrow(() -> new Main.Failure(ref + " isn't in the Hugging Face cache (see fornax list)."));
         } catch (IllegalArgumentException e) { throw new Main.Failure(e.getMessage()); }
+    }
+
+    /**
+     * A broken set as a person would restore it: its id, or for an optional group ({@link ModelSet#group}, id
+     * {@code set+group}) the group of its set with the pull that brings it back.
+     */
+    static String name(ModelSet set) {
+        int plus = set.id().indexOf('+');
+        if (plus < 0) return set.id();
+        String base = set.id().substring(0, plus), group = set.id().substring(plus + 1);
+        return base + "'s " + group + " (fornax pull " + base + " --with " + group + ")";
     }
 
     private static void kept(List<Part> kept, PrintStream out) {
