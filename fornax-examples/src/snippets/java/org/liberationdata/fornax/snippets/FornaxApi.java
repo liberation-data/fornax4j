@@ -161,6 +161,12 @@ class FornaxApi {
             System.out.printf("%s %.2f [%.0f, %.0f, %.0f, %.0f]%n", d.label(), d.score(), d.x0(), d.y0(), d.x1(), d.y1());
         }
         // --8<-- [end:detect]
+        // --8<-- [start:detect-florence]
+        Detections things = fornax.detector("florence-2-base").detect(photo);   // no labels: it names what it finds
+        for (Detections.Detection d : things.detections()) {         // as it wrote them; d.score() is null
+            System.out.printf("%s [%.0f, %.0f, %.0f, %.0f]%n", d.label(), d.x0(), d.y0(), d.x1(), d.y1());
+        }
+        // --8<-- [end:detect-florence]
     }
 
     void decide(Fornax fornax) {

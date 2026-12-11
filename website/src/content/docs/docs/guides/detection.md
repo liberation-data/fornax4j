@@ -229,7 +229,7 @@ the catalogue pins, and operators must be ONNX's or ONNX Runtime's own. ONNX Run
 ## From fornax-api, or on a server
 
 The same detector is a [fornax-api](/docs/guides/fornax-api/#detection) `Detector`, which runs `grounding-dino-tiny`
-in-process with `fornax-onnx`, in the model pool every engine's models share, or on a Fornax4j Server. The server's
+or `florence-2-base` in-process with `fornax-onnx`, in the model pool every engine's models share, or on a Fornax4j Server. The server's
 route is `POST /v1/detections`: the image as base64, the labels, and optionally `threshold`, `max_detections` and
 `nms_iou`, answered with each find's label, score and box ([OpenAI-compatible server](/docs/guides/openai-server/#detections)):
 
@@ -242,6 +242,19 @@ curl http://127.0.0.1:54154/v1/detections -H 'Content-Type: application/json' \
 Through either, a request takes `GroundingDino.Options`' threshold, overlap and cap, but not its per-label thresholds,
 largest box share or cross-label merging: for those, open `GroundingDino` as above. Images are PNG or JPEG; WebP isn't
 read yet, as the JDK has no decoder for it.
+
+`florence-2-base` is a `Detector` too, for its `OD` task: send no labels, and it answers with what it finds, named by
+itself, each with a `score` of null, as Florence-2 gives none, in the order it wrote them. It takes a cap
+(`max_detections`) but no threshold or overlap, and labels sent to it are refused before it loads:
+
+```sh
+fornax server -m florence-2-base
+curl http://127.0.0.1:54154/v1/detections -H 'Content-Type: application/json' \
+  -d '{"model": "florence-2-base", "image": "'"$(base64 -w0 photo.jpg)"'"}'
+```
+
+Its other tasks (captions, dense region captions and reading text) aren't served yet: run them with `Florence2` as
+above.
 
 ## Worked example: a property from the air
 
