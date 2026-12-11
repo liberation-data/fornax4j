@@ -55,8 +55,9 @@ final class Server {
                                            set, Grounding DINO; needs ONNX Runtime's library: GET /health says)
 
             The -m models are downloaded if need be, and loaded, before it starts; the first chat one answers
-            requests that name no model. A request may also name a catalogue model already downloaded, which is
-            loaded on first use and kept loaded within --budget-gb; any other is refused (404) unless
+            requests that name no model. A request may also name a catalogue model already downloaded, or any GGUF
+            in the Hugging Face cache by org/name:TAG, which is loaded on first use and kept loaded within
+            --budget-gb; any other is refused (404) unless
             --allow-downloads lets a request name any model (an alias, org/name:TAG or a path), downloaded on first use.
             With --load explicit, a request loads nothing: load models first with POST /v1/models/ID/load or /pin.
             POST /v1/models/ID/download downloads a model to the cache (an alias or org/name:TAG), with its progress

@@ -281,11 +281,26 @@ public final class HfCache {
      * files: a split model once, by its first part, and only with every part there; a vision or audio model's projector
      * ({@link GgufFiles#isAuxiliary}) not as a model of its own, as no loader takes one alone. What {@code fornax list}
      * and {@code LocalModels}' listing (#747) both start from, so the two find the same models.
+     *
+     * @throws UncheckedIOException when the cache, or a repo in it, can't be read
      */
-    public static List<GgufModel> ggufModels(Path root) {
+    public static List<GgufModel> ggufModels(Path root) { return ggufModels(root, false); }
+
+    /**
+     * {@link #ggufModels(Path)}, passing over a repo that can't be read (its permissions, or removed while this walks
+     * it) with {@code skipUnreadable}, as a listing that says what it can does, so one repo doesn't hide the others.
+     *
+     * @throws UncheckedIOException when the cache can't be read, or, without {@code skipUnreadable}, a repo in it
+     */
+    public static List<GgufModel> ggufModels(Path root, boolean skipUnreadable) {
         List<GgufModel> out = new ArrayList<>();
         for (String repo : repos(root)) {
-            Map<String, Path> files = files(root, repo);
+            Map<String, Path> files;
+            try { files = files(root, repo); }
+            catch (UncheckedIOException e) {
+                if (skipUnreadable) continue;
+                throw e;
+            }
             Map<String, List<String>> models = GgufFiles.models(files.keySet());
             for (var e : models.entrySet()) {
                 List<String> all = GgufFiles.allParts(e.getValue());

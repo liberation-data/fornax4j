@@ -560,9 +560,15 @@ public final class LocalModels {
             throw new IllegalArgumentException(name + ": " + what(use) + " loads a model set from the catalogue ("
                     + ids(KIND.get(use)) + "), not a reference");
         Optional<Path> downloaded = knownByName ? fileByName(name) : servable(name) ? Optional.empty() : inCache(name);
-        if (!servable(name) && downloaded.isEmpty())
-            throw notServed(name, knownByName || ModelRef.tryParse(name).isPresent() ? "isn't downloaded"
+        if (!servable(name) && downloaded.isEmpty()) {
+            // a branch's file is the one the Hub names now, which the cache can't say: on disk or not, that name isn't served
+            var branch = knownByName ? Optional.<ModelRef>empty() : ModelRef.tryParse(name).filter(ModelRef::onBranch);
+            throw notServed(name, branch.isPresent() ? "is on a branch or tag, whose file only the Hub can name, so it is"
+                    + " served from the cache only as " + new ModelRef(branch.get().repo(), null, branch.get().tag())
+                    + " (or at a commit)"
+                    : knownByName || ModelRef.tryParse(name).isPresent() ? "isn't downloaded"
                     : "isn't one " + wording.serves() + " was started with");
+        }
         if (!fetch) return new Found(key(use, name), name, use, Map.of(), null);
         // the file found, which may be the pinned one under another commit: fetching the reference would want the Hub
         if (downloaded.isPresent())

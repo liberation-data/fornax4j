@@ -765,13 +765,17 @@ A request's `model` is one of the `-m` models, or a [catalogue model](/docs/guid
 already downloaded (`fornax pull`), the embedding models `all-minilm-l6-v2`, `bge-small-en-v1.5`,
 `nomic-embed-text-v1.5`, `qwen3-embedding-0.6b` and `bge-m3` among them
 (`fornax pull bge-m3`), or a GGUF model already in the Hugging Face cache, by `org/name:TAG` reference
-(`fornax pull org/name:Q4_K_M`, or any Hugging Face tool). Any other is refused with a 404 (`model_not_found`, whose message says how to
+(`fornax pull org/name:Q4_K_M`, or any Hugging Face tool). So what is in the server's cache is what it serves, not only
+what it was started with or asked to download: to keep a model from being served, remove it from the cache, or give
+the server a cache of its own (`HF_HUB_CACHE`); a reference on a branch or tag (`@main`), whose file only the Hub can
+name, is served only by `-m` or `--allow-downloads`. Any other is refused with a 404 (`model_not_found`, whose message says how to
 allow it), so that a request naming a model can't quietly make the server download many gigabytes (a client can
 still [download a model](#downloading-a-model) on purpose, unless `--no-download-route`). `--allow-downloads`
 (`.allowDownloads(true)`) lets a request name anything Fornax4j loads: a catalogue alias, an `org/name[:TAG]` reference
 or a path to a GGUF, downloaded the first time it's asked for. A model file is trusted as a native library is
-([trusting a model file](/docs/guides/models/#trusting-a-model-file)): with `--allow-downloads` and callers you don't
-trust, run the server with `FORNAX_ISOLATION=process`.
+([trusting a model file](/docs/guides/models/#trusting-a-model-file)), and a caller may load any GGUF in the cache:
+with GGUFs there from repos you don't trust, or `--allow-downloads`, and callers you don't trust, run the server
+with `FORNAX_ISOLATION=process`.
 
 An alias in any case (`QWEN3-4B`) is the same model as its catalogue id (`qwen3-4b`), loaded once; an
 `org/name:TAG` reference or a path is taken as given, as the Hub and the filesystem may care about its case.

@@ -1252,7 +1252,14 @@ class LocalModelsTest {
         assertTrue(missing.getMessage().contains("models already downloaded (catalogue models, and GGUFs in the Hugging Face cache"),
                 missing.getMessage());
         String branch = "someone/some-model-GGUF@main:Q4_K_M";
-        notServed(() -> m.find(branch, Capability.CHAT, false));   // its file only the Hub can name
+        var onBranch = notServed(() -> m.find(branch, Capability.CHAT, false));   // its file only the Hub can name
+        assertTrue(onBranch.getMessage().startsWith("no model " + branch + " here: it is on a branch or tag, whose file only"
+                + " the Hub can name, so it is served from the cache only as " + REF + " (or at a commit)"), onBranch.getMessage());
+        // nothing outside the cache, by a reference that climbs out of its repo or the cache
+        Path outside = Files.write(dir.resolve("outside-Q4_K_M.gguf"), GgufHeaderTest.gguf(CHAT_HEADER));
+        for (String climbs : List.of("someone/some-model-GGUF:../../../../" + outside.getFileName(),
+                "../..:" + outside.getFileName(), "someone/some-model-GGUF:" + outside))
+            assertThrows(IllegalArgumentException.class, () -> m.find(climbs, Capability.CHAT, true), climbs);
         Files.delete(file);
         notServed(() -> models(false).find(REF, Capability.CHAT, true));   // gone: refused, never downloaded
     }

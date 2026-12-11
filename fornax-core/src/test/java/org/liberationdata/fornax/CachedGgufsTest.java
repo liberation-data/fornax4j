@@ -11,6 +11,7 @@ import java.nio.file.attribute.FileTime;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** The cache's GGUF models as a listing reads them: each header once, until its file changes (#747). */
 class CachedGgufsTest {
@@ -70,5 +71,18 @@ class CachedGgufsTest {
         put("someone/bidi-GGUF", "evil‮gguf.gguf", LocalModelsTest.CHAT_HEADER);
         assertEquals(List.of("someone/twice-GGUF:sub/twice.gguf"), references(new CachedGgufs(dir)));
         assertEquals(List.of(), new CachedGgufs(dir.resolve("none")).scan());
+    }
+
+    /** A repo that can't be read (its permissions, or removed mid-walk) is passed over: the others are still listed. */
+    @Test void aRepoThatCantBeReadDoesntHideTheOthers() throws Exception {
+        put("someone/a-GGUF", "a-Q8_0.gguf", LocalModelsTest.CHAT_HEADER);
+        Path locked = put("someone/locked-GGUF", "locked-Q8_0.gguf", LocalModelsTest.CHAT_HEADER).getParent().getParent();
+        put("someone/z-GGUF", "z-Q8_0.gguf", LocalModelsTest.CHAT_HEADER);
+        assumeTrue(locked.toFile().setReadable(false) && !Files.isReadable(locked), "a filesystem that honours permissions");
+        try {
+            assertEquals(List.of("someone/a-GGUF:a-Q8_0.gguf", "someone/z-GGUF:z-Q8_0.gguf"), references(new CachedGgufs(dir)));
+        } finally {
+            locked.toFile().setReadable(true);
+        }
     }
 }

@@ -51,11 +51,12 @@ final class CachedGgufs {
 
     /**
      * The models in the cache that run by reference, in the cache's order (by repo, then path). Empty for a cache that
-     * isn't there or can't be read: a listing says what it can, and never fails for the cache.
+     * isn't there or can't be read, and without a repo that can't be: a listing says what it can, and never fails for
+     * the cache.
      */
     synchronized List<Listed> scan() {
         List<HfCache.GgufModel> models;
-        try { models = HfCache.ggufModels(root); }
+        try { models = HfCache.ggufModels(root, true); }   // a repo that can't be read doesn't hide the others
         catch (UncheckedIOException e) { return List.of(); }
         seen.clear();
         List<Listed> out = new ArrayList<>();
