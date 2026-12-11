@@ -20,6 +20,7 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.jar.JarEntry;
+import java.util.stream.Stream;
 
 /**
  * Native libraries packaged in Fornax's natives jars ({@code org.fornax4j:fornax-natives-<os>-<arch>-<backend>}), found
@@ -32,6 +33,11 @@ import java.util.jar.JarEntry;
  * {@code org/fornax4j/natives/<os>-<arch>/} instead ({@link #directory}). Libraries are extracted to {@code <cache>/<fornax version>/<os>-<arch>-<backend>/}, where
  * {@code <cache>} is {@code -Dfornax.cache.dir} or {@code FORNAX_CACHE_DIR}, else the platform's user cache directory
  * ({@code ~/Library/Caches/fornax} on macOS, {@code $XDG_CACHE_HOME/fornax} or {@code ~/.cache/fornax} elsewhere).
+ *
+ * <p>Since 0.3.15 the engines' natives jars hold their libraries as one {@code natives.tar.xz} and a
+ * {@code natives.sha256} listing them ({@link NativesArchive}), under half the size; a folder with
+ * {@code natives.tar.xz} in it is unpacked whole ({@link #unpacked}). A folder without one holds the libraries
+ * themselves, as natives jars up to 0.3.14 and ONNX Runtime's do, and each is copied out alone ({@link #extract}).
  */
 final class BundledNatives {
     static final String ROOT = "org/fornax4j/natives/";
@@ -54,7 +60,10 @@ final class BundledNatives {
             boolean ours = makeOurs(root);
             Path versioned = root.toRealPath().resolve(version());
             ours &= makeOurs(versioned);
-            Path lib = extract(loader.getResource(ROOT + dir + "/" + file), versioned.resolve(dir), file, ours);
+            URL archive = loader.getResource(ROOT + dir + "/" + NativesArchive.ARCHIVE);
+            Path lib = archive != null
+                    ? unpacked(archive, loader.getResource(ROOT + dir + "/" + NativesArchive.LIST), versioned, dir, ours).resolve(file)
+                    : extract(loader.getResource(ROOT + dir + "/" + file), versioned.resolve(dir), file, ours);
             if (verbose()) System.err.println("fornax: " + name + " from " + dir + " natives, at " + lib);
             return Optional.of(lib);
         } catch (IOException e) {
@@ -90,11 +99,35 @@ final class BundledNatives {
         return loader.getResource(ROOT + platform + "/" + file) != null ? platform : null;
     }
 
-    /** The backends whose build of {@code file} is on the classpath for {@code platform}, in order of preference. */
+    /**
+     * The backends whose build of {@code file} is on the classpath for {@code platform}, in order of preference: the
+     * file itself, or a {@code natives.sha256} that lists it.
+     */
     static List<String> available(ClassLoader loader, String platform, String file) {
         List<String> found = new ArrayList<>();
-        for (String b : BACKENDS) if (loader.getResource(ROOT + platform + "-" + b + "/" + file) != null) found.add(b);
+        for (String b : BACKENDS) {
+            String dir = ROOT + platform + "-" + b + "/";
+            if (loader.getResource(dir + file) != null || listed(loader.getResource(dir + NativesArchive.LIST), file)) found.add(b);
+        }
         return found;
+    }
+
+    /** Whether the {@code natives.sha256} at {@code list} (null: none) lists {@code file}. */
+    private static boolean listed(URL list, String file) {
+        if (list == null) return false;
+        try {
+            return NativesArchive.list(read(list)).containsKey(file);
+        } catch (IOException e) {
+            throw new UnsatisfiedLinkError("Fornax could not read " + list + ": " + e.getMessage());
+        }
+    }
+
+    private static String read(URL resource) throws IOException {
+        URLConnection c = resource.openConnection();
+        c.setUseCaches(false);   // a jar file shared through the cache could be closed under another reader
+        try (InputStream in = c.getInputStream()) {
+            return new String(in.readNBytes(64 << 10), java.nio.charset.StandardCharsets.UTF_8);
+        }
     }
 
     /** The backend to load: {@code requested} if given (it must be available), else the most preferred. */
@@ -134,6 +167,89 @@ final class BundledNatives {
             Files.deleteIfExists(tmp);
         }
         return target;
+    }
+
+    /** One unpacking at a time in this JVM; a file lock keeps other JVMs out ({@link #unpacked}). */
+    private static final Object UNPACKING = new Object();
+
+    /**
+     * The folder {@code <versioned>/<dir>} holding every library of the natives jar's {@code archive}, unpacked if it
+     * isn't there already. What is there is used when it is complete: ours ({@link #makeOurs}), with the jar's
+     * {@code natives.sha256} beside libraries of the sizes it lists. That stands in for the stamp {@link #extract}
+     * writes; the hashes were checked when the folder was made, and checking 400 MB on every start would cost seconds.
+     *
+     * <p>Otherwise the archive is unpacked into a temporary folder beside it, every file checked against the list
+     * ({@link NativesArchive#unpack}), and the folder renamed into place, so no run ever sees part of one. A file lock
+     * beside it keeps two JVMs from doing that at once: the second waits, then finds the first's folder complete.
+     */
+    static Path unpacked(URL archive, URL list, Path versioned, String dir, boolean ours) throws IOException {
+        if (list == null) throw new IOException(dir + " has " + NativesArchive.ARCHIVE + " but no " + NativesArchive.LIST + " to check it against");
+        String text = read(list);
+        var expected = NativesArchive.list(text);
+        Path target = versioned.resolve(dir);
+        if (ours && complete(target, text, expected)) return target.toRealPath();
+        synchronized (UNPACKING) {
+            try (var lockFile = java.nio.channels.FileChannel.open(versioned.resolve("." + dir + ".lock"),
+                         java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
+                lockFile.lock();   // released as the channel closes
+                if (ours && complete(target, text, expected)) return target.toRealPath();
+                // what a run that died part way left: no one else is unpacking here while this holds the lock
+                try (var leftovers = Files.newDirectoryStream(versioned, "." + dir + ".part-*")) {
+                    for (Path p : leftovers) deleteTree(p);
+                }
+                Path tmp = posix(versioned)
+                        ? Files.createTempDirectory(versioned, "." + dir + ".part-", PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+                        : Files.createTempDirectory(versioned, "." + dir + ".part-");
+                try {
+                    URLConnection c = archive.openConnection();
+                    c.setUseCaches(false);
+                    long start = System.nanoTime();
+                    try (InputStream in = c.getInputStream()) {
+                        NativesArchive.unpack(in, expected, tmp);
+                    } catch (IOException e) {
+                        throw new IOException("the natives jar's " + dir + " natives: " + e.getMessage(), e);
+                    }
+                    if (verbose()) System.err.printf("fornax: unpacked %s natives in %d ms%n", dir, (System.nanoTime() - start) / 1_000_000);
+                    try (var out = NativesArchive.create(tmp.resolve(NativesArchive.LIST))) {
+                        out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    }
+                    if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {   // incomplete, or another jar's: out of the way first
+                        Path aside = Files.createTempDirectory(versioned, "." + dir + ".part-");
+                        Files.move(target, aside.resolve("old"), StandardCopyOption.ATOMIC_MOVE);
+                        deleteTree(aside);
+                    }
+                    Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE);
+                } finally {
+                    deleteTree(tmp);
+                }
+                return target.toRealPath();
+            }
+        }
+    }
+
+    /**
+     * Whether {@code target} is a folder of ours holding {@code text} as its {@code natives.sha256}, and each library
+     * that lists, of its size.
+     */
+    private static boolean complete(Path target, String text, java.util.Map<String, NativesArchive.Entry> expected) throws IOException {
+        if (!Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS) || !makeOurs(target)) return false;
+        Path list = target.resolve(NativesArchive.LIST);
+        if (!ours(list) || !Files.readString(list).equals(text)) return false;
+        for (var e : expected.values()) {
+            Path f = target.resolve(e.name());
+            if (!ours(f) || Files.size(f) != e.size()) return false;
+        }
+        return true;
+    }
+
+    private static boolean posix(Path p) { return p.getFileSystem().supportedFileAttributeViews().contains("posix"); }
+
+    /** Deletes {@code p} and what is in it, if it is there; links are deleted, not followed. */
+    private static void deleteTree(Path p) throws IOException {
+        if (!Files.exists(p, LinkOption.NOFOLLOW_LINKS)) return;
+        try (Stream<Path> all = Files.walk(p)) {
+            for (Path f : all.sorted(java.util.Comparator.reverseOrder()).toList()) Files.deleteIfExists(f);
+        }
     }
 
     private static final Set<PosixFilePermission> OTHERS_WRITE = Set.of(PosixFilePermission.GROUP_WRITE, PosixFilePermission.OTHERS_WRITE);

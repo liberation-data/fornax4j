@@ -335,7 +335,7 @@ on the GPU a `ModelFailedException` with the same message on either, and `close(
 
 ## fornax-server
 
-Package `org.liberationdata.fornax.server`, JDK only: an OpenAI-compatible HTTP server over the engines. Its routes:
+Package `org.liberationdata.fornax.server`, on the JDK's HTTP server (and `org.tukaani:xz`, through fornax-core): an OpenAI-compatible HTTP server over the engines. Its routes:
 `POST /v1/chat/completions`, `GET /v1/models` (and `/v1/models/{id}`), `POST /v1/models/{id}/load`, `/unload` and
 `/pin`, `DELETE /v1/models/{id}/pin`, `POST` and `DELETE /v1/models/{id}/download`, `POST /v1/embeddings`, `POST /v1/rerank` (llama-server's, Jina's and Cohere's
 shape: `model`, `query` (at most 32768 characters), `documents` (strings, or objects with `text`; at most 1000), `top_n`; `results` of `index` and
@@ -396,7 +396,7 @@ used end to end.
 | `-Dfornax.library.path`, `FORNAX_LIBRARY_PATH` | where to look for the native libraries |
 | `-Dfornax.<name>.lib` | one library's exact file; the names are `fornax_llama`, `fornax_tts`, `stable-diffusion`, `fornax_acestep`, `fornax_yue2`, `fornax_whisper`, `fornax_demucs` and `onnxruntime` |
 | `-Dfornax.backend`, `FORNAX_BACKEND` | which natives jar's backend to load when several for this platform are on the classpath |
-| `-Dfornax.cache.dir`, `FORNAX_CACHE_DIR` | where natives jars' libraries are extracted to |
+| `-Dfornax.cache.dir`, `FORNAX_CACHE_DIR` | where natives jars' libraries are unpacked to |
 | `-Dfornax.gpu.graphs` | ggml's CUDA and HIP graphs; `false` by default |
 | `-Dfornax.vulkan.maxNodesPerSubmit` | graph nodes per Vulkan submission |
 | `-Dfornax.onnxruntime.telemetry` | ONNX Runtime's telemetry, which Microsoft's builds send by default; `false` by default (see [Maven and Gradle](/docs/maven-and-gradle/#onnx-models)) |

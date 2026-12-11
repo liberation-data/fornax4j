@@ -121,4 +121,11 @@ final class ForkedMains {
     }
 
     private ForkedMains() {}
+
+    /** BundledNatives.find for the library named, from a natives jar on the classpath; prints the file it gives. */
+    static final class FindNatives {
+        public static void main(String[] args) {
+            System.out.println(BundledNatives.find(args[0]).orElseThrow());
+        }
+    }
 }

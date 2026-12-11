@@ -24,8 +24,8 @@ reply = client.chat.completions.create(model="qwen3-4b", messages=[{"role": "use
 print(reply.choices[0].message.content)
 ```
 
-It is the module `fornax-server`, JDK only (`com.sun.net.httpserver`, no framework), which an app can also start
-itself:
+It is the module `fornax-server`, on the JDK's `com.sun.net.httpserver` with no framework (its one other dependency is
+`org.tukaani:xz`, through fornax-core, to unpack the natives jar), which an app can also start itself:
 
 <!-- snippet: OpenAiServer#start -->
 ```java
