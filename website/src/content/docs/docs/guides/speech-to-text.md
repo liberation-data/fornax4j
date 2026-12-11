@@ -285,9 +285,9 @@ completes once your callback has had it. The stream goes on, so call it at the e
 decides on itself (a push-to-talk button let go), and once more before `close()` to keep the last words. `close()`
 drops whatever is under way.
 
-**Language and vocabulary.** `withLanguage("en")` fixes the language; without it Whisper detects it, and keeps the one
-it heard in the first Final with two seconds of speech. `withVocabulary` lists names and terms to spell as given:
-they go into Whisper's prompt after the text said so far, so they are a hint, not a rule.
+**Language and vocabulary.** `withLanguage("en")` fixes the language; without it (or with `"auto"`) Whisper detects
+it, and keeps the one it heard in the first Final with two seconds of speech. `withVocabulary` lists names and terms
+to spell as given: they go into Whisper's prompt after the text said so far, so they are a hint, not a rule.
 
 **Memory.** An open stream holds its window and up to 30 s of audio it hasn't read yet against the `Fornax`'s memory
 budget, as a call holds its own memory (about 19 MB at 16 kHz, 27 MB at 48 kHz, beside the model), and gives it back

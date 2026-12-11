@@ -108,7 +108,7 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
      * the Final doesn't change words the Partials agreed on.
      */
     static WhisperModel.Options windowOptions(String language, String prompt) {
-        return WhisperModel.Options.DEFAULT.withBeamSize(1).withLanguage(language).withInitialPrompt(prompt);
+        return options(language, prompt).withBeamSize(1);
     }
 
     /**
@@ -142,13 +142,15 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
         /**
          * Live, as {@link InProcessProvider#listening} runs it, with Silero VAD ({@code silero-vad}, downloaded first
          * where downloads are allowed, as the model is) on every frame and the model read greedily
-         * ({@link #windowOptions}). The language is checked first, then the detector's file found and
-         * the detector made, then the model loaded; each failure is thrown here, with nothing left held.
+         * ({@link #windowOptions}). The language ("auto" detects it, as null does) is checked first, then the
+         * detector's file found and the detector made, then the model loaded; each failure is thrown here, with
+         * nothing left held.
          */
         @Override public TranscriptionStream listen(ListenOptions options, Consumer<ListenEvent> onEvent) {
             need(Capability.TRANSCRIPTION);
             Objects.requireNonNull(options, "options");
             Objects.requireNonNull(onEvent, "onEvent");
+            options = options.withLanguage(WhisperParams.requested(options.language()));   // "auto" detects it, as in transcribe
             if (options.language() != null && !WhisperModel.knowsLanguage(options.language()))
                 throw new IllegalArgumentException("unknown language: " + options.language());
             Path vad = runtime().companionForCall(VAD, ModelSet.Kind.VAD).get("model");

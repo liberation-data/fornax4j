@@ -79,9 +79,12 @@ public final class SileroVad implements SpeechProbabilities {
      * @param pcm16k mono samples at 16 kHz, any number of them
      * @throws ModelFailedException  if its computation failed part-way: every later call throws it too
      * @throws IllegalStateException once closed, or if whisper.cpp couldn't run it
+     * @throws IllegalArgumentException for more samples than one call takes (with those kept, past {@code int})
      */
     @Override public float[] probs(float[] pcm16k) {
         if (closed) throw new IllegalStateException("the voice detector is closed");
+        if (pcm16k.length > Integer.MAX_VALUE - restLength)
+            throw new IllegalArgumentException("too many samples at once: " + pcm16k.length + ", with " + restLength + " kept");
         int total = restLength + pcm16k.length, frames = total / frame, whole = frames * frame;
         if (frames == 0) {
             System.arraycopy(pcm16k, 0, rest, restLength, pcm16k.length);

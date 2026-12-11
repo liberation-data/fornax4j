@@ -108,6 +108,20 @@ class WhisperProviderTest {
     }
 
     /**
+     * "auto" detects the language on Whisper, live as in a whole transcription: listen() takes it as no language, so
+     * it isn't checked (that would load the native library, which isn't here) and goes on to the detector's refusal.
+     */
+    @Test
+    void listenTakesAutoAsDetect() throws Exception {
+        Path model = Files.writeString(dir.resolve("my-whisper.bin"), "not loaded");
+        try (var p = providerWithoutDownloads(model.toString())) {
+            Transcriber t = p.open(model.toString()).as(Transcriber.class);
+            var e = assertThrows(UnknownModelException.class, () -> t.listen(ListenOptions.of(16_000).withLanguage("auto"), ev -> {}));
+            assertTrue(e.getMessage().startsWith("no model silero-vad here"), e.getMessage());
+        }
+    }
+
+    /**
      * Every window of a live transcription is read greedily, Partial or Final (the stream doesn't say which), with the
      * stream's language and its prompt; the rest are whisper's defaults, as a whole transcription has them.
      */
