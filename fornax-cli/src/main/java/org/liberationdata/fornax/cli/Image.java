@@ -6,6 +6,7 @@ import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
+import org.liberationdata.fornax.hub.TextEncoders;
 import org.liberationdata.fornax.sd.DiffusionModel;
 
 import javax.imageio.ImageIO;
@@ -14,6 +15,8 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -23,7 +26,7 @@ import java.util.concurrent.ThreadLocalRandom;
 /** {@code fornax image}: one image from a prompt, with an image model set (stable-diffusion.cpp). */
 final class Image {
     static final Set<String> FLAGS = Set.of(Fit.FLAG);
-    static final Set<String> OPTIONS = Set.of("out", "width", "height", "steps", "cfg", "seed", "ref");
+    static final Set<String> OPTIONS = Set.of("out", "width", "height", "steps", "cfg", "seed", "ref", "text-encoder");
 
     static final String USAGE = """
             usage: fornax image <model> "prompt" [options]
@@ -40,6 +43,9 @@ final class Image {
               --cfg X              guidance scale (default 4.0 for flux2-klein, 2.5 for the Qwen-Image models, 1.0 for flux3-klein and the Turbos)
               --seed N             default random; the seed is printed, to make the same image again
               --ref FILE           an image to edit (qwen-image-edit needs one; flux2-klein and flux3-klein may have one)
+              --text-encoder M     another text encoder in place of the model's own: a path, an org/name[:TAG]
+                                   reference, or a chat model's alias; refused unless it is the same
+                                   architecture, width and depth as the one the model was trained with
               --force              load it even if it looks too big for the memory there is""".formatted(Models.ids(Kind.IMAGE));
 
     /** What to draw, with every default filled in. */
@@ -59,12 +65,14 @@ final class Image {
         Job job = job(a, set.filter(m -> m.kind() == Kind.IMAGE).orElse(null), prompt, ref);
         Path file = OutFile.choose(a.option("out", null), Path.of(""), "image.png", ".png");
         var m = Models.fetch(spec, Kind.IMAGE, "image", false, hub, err, Main.terminal());
+        Map<String, Path> files = a.option("text-encoder", null) == null ? m.files()
+                : withEncoder(m, a.option("text-encoder", null), hub, err);
 
         boolean terminal = Main.terminal();
-        Fit.set(a, m.set(), m.files().values(), err);
+        Fit.set(a, m.set(), files.values(), err);
         err.println("[fornax] loading " + m.set().id() + ": " + m.set().title());
         long t0 = System.nanoTime();
-        try (var model = new DiffusionModel(config(m.files()))) {
+        try (var model = new DiffusionModel(config(files))) {
             err.printf(Locale.ROOT, "[fornax] loaded in %s%n", Fmt.seconds(secs(t0)));
             if (terminal) DiffusionModel.onProgress((s, n, t) -> {
                 err.printf(Locale.ROOT, "\r\033[K[fornax] step %d/%d (%.2fs/step)", s, n, t);
@@ -119,6 +127,24 @@ final class Image {
     static DiffusionModel.Config config(Map<String, Path> files) {
         return DiffusionModel.Config.builder().diffusionModel(files.get("diffusion_model").toString())
                 .vae(files.get("vae").toString()).llm(files.get("llm").toString()).build();
+    }
+
+    /**
+     * The image set's files with {@code spec}'s text encoder in place of its own: a path, a reference (downloaded first
+     * if need be) or a chat model's alias, checked against the set's own encoder before anything loads
+     * ({@link TextEncoders#mismatch}), as stable-diffusion.cpp would load one of another shape and fail inside its graph.
+     */
+    static Map<String, Path> withEncoder(Models.Fetched m, String spec, FornaxHub hub, PrintStream err) throws IOException {
+        Path own = m.file("llm");
+        Path encoder = Models.fetch(spec, EnumSet.of(Kind.CHAT, Kind.VISION), "image --text-encoder", true, hub, err,
+                Main.terminal()).file("gguf");
+        var why = TextEncoders.mismatch(own, encoder);
+        if (why.isPresent()) throw new Main.Failure(why.get() + ". " + m.set().id() + " needs a text encoder of the "
+                + "model it was trained with, or a fine-tune of it.");
+        err.println("[fornax] text encoder: " + encoder.getFileName() + ", in place of " + own.getFileName());
+        Map<String, Path> files = new LinkedHashMap<>(m.files());
+        files.put("llm", encoder);
+        return files;
     }
 
     private static BufferedImage read(Path file) throws IOException {

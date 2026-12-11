@@ -9,6 +9,7 @@ import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Decision;
+import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.LabelScore;
 import org.liberationdata.fornax.api.Model;
@@ -18,6 +19,7 @@ import org.liberationdata.fornax.api.Voice;
 import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.ContentTokens;
 import org.liberationdata.fornax.api.internal.Decisions;
+import org.liberationdata.fornax.api.internal.Hosting;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.Resampling;
@@ -193,6 +195,8 @@ public final class FornaxServer implements AutoCloseable {
     private final Set<String> origins;
     /** Its plugins ({@link Builder#plugins}), started after its models load and stopped before they unload. */
     private final Plugins plugins;
+    /** {@link #fornax()}: over the engines' providers, ended as it closes. */
+    private final Fornax fornax;
     /** How long stopping waits for the plugins, at most ({@link Plugins#STOP_TIMEOUT}). */
     private final Duration pluginStopTimeout;
     private final Consumer<String> log;
@@ -276,6 +280,7 @@ public final class FornaxServer implements AutoCloseable {
             });
             http.setExecutor(executor);
             http.createContext("/", this::handle);
+            this.fornax = Hosting.over(engines.providers());
         } catch (IOException | RuntimeException | Error e) {   // the plugins' jars' copies, else left behind
             plugins.close();
             throw e;
@@ -347,6 +352,17 @@ public final class FornaxServer implements AutoCloseable {
         return this;
     }
 
+    /**
+     * The models it serves, to the process it runs in, in-process: the same pool, models and memory budget as its
+     * routes and its plugins ({@code PluginContext.fornax()}), without HTTP or keys. For an app that runs the server
+     * inside itself and calls its models too, so that it doesn't load a second copy of them. The same one each time,
+     * there from {@link Builder#build} (a model is loaded by the first call that needs it, as through a route). Closing
+     * it does nothing: the server's {@link #close} ends it, after its plugins stop and before the models unload, and a
+     * call on it throws from then on. One under way isn't stopped, as a route's chat is: unloading waits for it, as for
+     * a plugin's ({@link #close(Duration)} at most its timeout).
+     */
+    public Fornax fornax() { return fornax; }
+
     /** The port it listens on (the one chosen, for port 0). */
     public int port() { return http.getAddress().getPort(); }
 
@@ -409,6 +425,7 @@ public final class FornaxServer implements AutoCloseable {
             if (left.compareTo(pluginTime) < 0) pluginTime = left.isNegative() ? Duration.ZERO : left;
         }
         plugins.stop(pluginTime);
+        Hosting.end(fornax);   // as the plugins' own are: before the models unload
         generating.forEach(Stopper::stop);   // else unloading waits for each to run to its end
         videos.close();   // the clip being made too, and the clips kept
         executor.shutdownNow();

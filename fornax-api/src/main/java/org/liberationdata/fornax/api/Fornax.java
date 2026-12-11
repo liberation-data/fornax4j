@@ -495,7 +495,8 @@ public final class Fornax implements AutoCloseable {
     /**
      * Closes the engines here, which cuts off their calls under way, then what they share (their models' pool, which
      * unloads what they loaded), and cuts off calls under way on servers. Models opened from it can't be used after.
-     * One a Fornax4j Server gives a plugin ({@code PluginContext.fornax()}) is the server's: closing it does nothing.
+     * One a Fornax4j Server gives a plugin ({@code PluginContext.fornax()}), or the app it runs in
+     * ({@code FornaxServer.fornax()}), is the server's: closing it does nothing.
      */
     @Override public synchronized void close() {
         if (closed || hosted) return;   // a host's: it closes the providers, and ends this (Hosting.end)

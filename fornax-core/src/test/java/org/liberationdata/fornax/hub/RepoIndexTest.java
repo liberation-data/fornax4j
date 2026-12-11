@@ -322,4 +322,15 @@ class RepoIndexTest {
             released.countDown();
         }
     }
+
+    /** A token that changes is read once for each listing, its redirects included, and the next listing sends the new one. */
+    @Test void aTokenThatChangesIsReadOnceForEachRequest() throws IOException {
+        var asked = new java.util.concurrent.atomic.AtomicInteger();
+        var index = new RepoIndex(RepoIndex.Endpoint.of(() -> URI.create("http://127.0.0.1:" + hub.getAddress().getPort())),
+                () -> new HubToken.Found("hf_" + asked.incrementAndGet(), null), false, HubHttp.defaultClient());
+        index.info("old/Name", "main");
+        index.info("old/Name", "main");
+        assertEquals(List.of("/api/models/old/Name/revision/main Bearer hf_1", "/api/models/new/Name/revision/main Bearer hf_1",
+                "/api/models/old/Name/revision/main Bearer hf_2", "/api/models/new/Name/revision/main Bearer hf_2"), hubAuth);
+    }
 }
