@@ -403,6 +403,7 @@ class CatalogTest {
         for (var m : new Catalog(root).imagePresets()) {
             var set = org.liberationdata.fornax.hub.ModelCatalog.require(m.id());
             assertEquals(set.title(), m.name(), m.id());
+            assertEquals(set.license(), m.license(), m.id());   // FLUX 3 Image Klein's shown before its download
             assertEquals(m.parts().stream().map(p -> p.role() + " " + p.repo() + "/" + p.file()).toList(),
                     set.parts().stream().map(p -> p.role() + " " + p.primary().repo() + "/" + p.primary().file()).toList(), m.id());
             String refs = org.liberationdata.fornax.hub.ModelCatalog.needsRefImage(set) ? "required"

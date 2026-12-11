@@ -1535,7 +1535,7 @@
       "name" : "stable-diffusion.cpp",
       "module" : "fornax-sd"
     },
-    "line" : "An image model, on stable-diffusion.cpp.",
+    "line" : "Black Forest Labs' distilled FLUX 3: draws and edits in 16 steps. Read its license.",
     "capabilities" : [ "image", "image_edit" ],
     "segments" : [ "image" ],
     "featured" : false,

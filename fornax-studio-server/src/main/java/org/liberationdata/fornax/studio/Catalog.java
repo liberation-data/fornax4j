@@ -349,7 +349,7 @@ final class Catalog {
                         refImages("flux3-klein", Json.obj("width", 1024L, "height", 1024L, "steps", 16L, "cfg", 1.0)),
                         part("diffusion_model", "leejet/flux-3-image-klein-GGUF", "flux3-image-klein-Q8_0.gguf"),
                         part("vae", "Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors"),
-                        part("llm", "Qwen/Qwen3-VL-4B-Instruct-GGUF", "Qwen3VL-4B-Instruct-Q4_K_M.gguf")),
+                        part("llm", "Qwen/Qwen3-VL-4B-Instruct-GGUF", "Qwen3VL-4B-Instruct-Q4_K_M.gguf")).licensed(ModelCatalog.FLUX_KOMMUNITY_LICENSE),
                 preset("image:qwen-image-2512", Kind.image, "Qwen-Image 2512", "stable-diffusion.cpp",
                         Json.obj("width", 1024L, "height", 1024L, "steps", 20L, "cfg", 2.5),
                         part("diffusion_model", "Comfy-Org/Qwen-Image_ComfyUI", "split_files/diffusion_models/qwen_image_2512_fp8_e4m3fn.safetensors"),

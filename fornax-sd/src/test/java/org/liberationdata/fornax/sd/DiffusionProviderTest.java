@@ -105,7 +105,7 @@ class DiffusionProviderTest {
         try (p) {
             var none = assertThrows(IllegalArgumentException.class, () -> p.edit("z-image-turbo", request, List.of(image)));
             assertEquals("z-image-turbo draws from a prompt alone and edits no image; the image sets that edit are flux2-klein, "
-                    + "qwen-image-edit", none.getMessage());
+                    + "flux3-klein, qwen-image-edit", none.getMessage());
             assertEquals("qwen-image-edit edits an image: give it at least one",
                     assertThrows(IllegalArgumentException.class, () -> p.edit("qwen-image-edit", request, List.of())).getMessage());
             assertEquals("qwen-image-edit takes at most 3 reference images, not 4", assertThrows(IllegalArgumentException.class,
