@@ -947,21 +947,24 @@ final class RemoteServer {
             if (jdk == null && t instanceof HttpTimeoutException h) jdk = h;
         }
         if (jdk == null) return e;
-        IOException said = jdk instanceof HttpConnectTimeoutException
+        Duration bound = req.timeout().orElse(timeouts.request());
+        // the request's bound runs from the start, the connect's included: the JDK says a connect it ends is a connect timeout
+        IOException said = !(jdk instanceof HttpConnectTimeoutException)
+                ? new HttpTimeoutException("no reply within " + FornaxConfig.span(bound) + requestSetting(bound))
+                : timeouts.connect().compareTo(bound) <= 0
                 ? new HttpConnectTimeoutException("not connected within " + FornaxConfig.span(timeouts.connect())
                         + "; FornaxConfig.Builder.connectTimeout sets how long to wait")
-                : noReply(req.timeout().orElse(timeouts.request()));
+                : new HttpConnectTimeoutException("not connected within " + FornaxConfig.span(bound) + requestSetting(bound));
         said.initCause(e);
         return said;
     }
 
     /**
-     * A request that had no reply in time. The setting is named only when it set the bound: a call with a shorter one
-     * of its own ({@link #HEALTH_TIMEOUT}, {@link #VIDEO_DELETE_TIMEOUT}) isn't lengthened by it.
+     * The request timeout's setting, named only when it set {@code bound}: a call with a shorter one of its own
+     * ({@link #HEALTH_TIMEOUT}, {@link #VIDEO_DELETE_TIMEOUT}) isn't lengthened by it.
      */
-    private HttpTimeoutException noReply(Duration bound) {
-        return new HttpTimeoutException("no reply within " + FornaxConfig.span(bound) + (bound.equals(timeouts.request())
-                ? "; FornaxConfig.Builder.requestTimeout sets how long to wait" : ""));
+    private String requestSetting(Duration bound) {
+        return bound.equals(timeouts.request()) ? "; FornaxConfig.Builder.requestTimeout sets how long to wait" : "";
     }
 
     private Object reply(HttpResponse<String> res) {

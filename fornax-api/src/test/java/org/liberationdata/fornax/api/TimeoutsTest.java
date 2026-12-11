@@ -186,6 +186,20 @@ class TimeoutsTest {
      */
     @Test
     void aConnectionNotMadeInTimeFailsAtTheConnectTimeout() throws IOException {
+        notConnected(FornaxConfig.builder().connectTimeout(SHORT), "connectTimeout");
+    }
+
+    /**
+     * A request timeout shorter than the connect timeout ends the connect too, and the JDK says so as a connect
+     * timeout: the message names the bound that ran out, the request timeout, not the connect timeout's longer one.
+     */
+    @Test
+    void aConnectionNotMadeWithinAShorterRequestTimeoutNamesTheRequestTimeout() throws IOException {
+        notConnected(FornaxConfig.builder().requestTimeout(SHORT), "requestTimeout");
+    }
+
+    /** {@code builder}'s client against a server whose connect waits: it fails at 300 ms, naming {@code setting}. */
+    private static void notConnected(FornaxConfig.Builder builder, String setting) throws IOException {
         List<Socket> filling = new ArrayList<>();
         try (var full = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
             var at = new InetSocketAddress(InetAddress.getLoopbackAddress(), full.getLocalPort());
@@ -197,14 +211,13 @@ class TimeoutsTest {
                 catch (SocketTimeoutException e) { waits = true; }
             }
             Assumptions.assumeTrue(waits, "this system doesn't hold a connection back from a full accept queue");
-            var config = FornaxConfig.builder().server(URI.create("http://127.0.0.1:" + full.getLocalPort()))
-                    .connectTimeout(SHORT).build();
+            var config = builder.server(URI.create("http://127.0.0.1:" + full.getLocalPort())).build();
             try (Fornax fornax = Fornax.open(config)) {
                 long t0 = System.nanoTime();
                 var e = assertThrows(ServerUnreachableException.class, fornax::models);
                 assertNear(SHORT, t0);
                 assertEquals("can't connect to http://127.0.0.1:" + full.getLocalPort() + "/v1: not connected within "
-                        + "300 ms; FornaxConfig.Builder.connectTimeout sets how long to wait", e.getMessage());
+                        + "300 ms; FornaxConfig.Builder." + setting + " sets how long to wait", e.getMessage());
                 assertInstanceOf(HttpConnectTimeoutException.class, e.getCause());
             }
         } finally {

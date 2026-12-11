@@ -96,8 +96,8 @@ final class IdleBound {
             last = System.nanoTime();
             inner.onSubscribe(new Flow.Subscription() {
                 @Override public void request(long n) {
+                    last = System.nanoTime();   // before the demand, so a check that sees the demand sees this too
                     if (n > 0) demand.accumulateAndGet(n, (a, b) -> a + b < 0 ? Long.MAX_VALUE : a + b);
-                    last = System.nanoTime();
                     subscription.request(n);
                 }
 
@@ -142,9 +142,10 @@ final class IdleBound {
         /** Fails the body if nothing has come for the bound while more was asked for; else looks again when it would. */
         private synchronized void check() {
             if (done) return;
+            long asked = demand.get();   // before last: a request seen here has set last already (see request)
             long silent = System.nanoTime() - last;
-            if (demand.get() == 0 || silent < bound) {   // the reader is busy, or something came: not silent yet
-                schedule(demand.get() == 0 ? bound : bound - silent);
+            if (asked == 0 || silent < bound) {   // the reader is busy, or something came: not silent yet
+                schedule(asked == 0 ? bound : bound - silent);
                 return;
             }
             done = true;
