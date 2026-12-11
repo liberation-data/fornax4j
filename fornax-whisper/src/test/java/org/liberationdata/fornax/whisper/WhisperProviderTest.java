@@ -10,6 +10,7 @@ import org.liberationdata.fornax.UnknownModelException;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.ListenOptions;
 import org.liberationdata.fornax.api.Transcriber;
 import org.liberationdata.fornax.api.Transcription;
 import org.liberationdata.fornax.api.internal.SharedState;
@@ -77,6 +78,71 @@ class WhisperProviderTest {
                     + "add org.fornax4j:fornax-llama"), asr.getMessage());
             assertThrows(IllegalStateException.class, () -> p.download("qwen3-asr-0.6b", d -> {}));
         }
+    }
+
+    /** {@link #provider()}'s, but downloading nothing it wasn't started with: an application's that turned them off. */
+    WhisperProvider providerWithoutDownloads(String... models) {
+        FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
+        var d = LocalRuntime.Settings.defaults(hub);
+        shared.get(LocalRuntime.class, () -> new LocalRuntime(new LocalRuntime.Settings(hub, d.budgetBytes(), d.idleTimeout(),
+                d.contextSize(), d.parallel(), List.of(models), false, d.embeddings(), d.embeddingSha256(), d.wording(), d.pulls(), d.log())));
+        return new WhisperProvider(shared);
+    }
+
+    /**
+     * A live transcription needs the catalogue's voice detector (#679): where it isn't downloaded and may not be, listen()
+     * says so as a model not served is refused, with the pull that fetches it, before the model is loaded (there is no
+     * native library here: a load would fail with UnsatisfiedLinkError) or anything is held.
+     */
+    @Test
+    void listenRefusesWithoutTheVoiceDetectorWhereNothingIsDownloaded() throws Exception {
+        Path model = Files.writeString(dir.resolve("my-whisper.bin"), "not loaded");
+        try (var p = providerWithoutDownloads(model.toString())) {
+            Transcriber t = p.open(model.toString()).as(Transcriber.class);
+            var e = assertThrows(UnknownModelException.class, () -> t.listen(ListenOptions.of(48_000), ev -> {}));
+            assertTrue(e.getMessage().startsWith("no model silero-vad here: it isn't downloaded")
+                    && e.getMessage().contains("fornax pull silero-vad"), e.getMessage());
+            assertThrows(NullPointerException.class, () -> t.listen(null, ev -> {}));
+            assertThrows(NullPointerException.class, () -> t.listen(ListenOptions.of(16_000), null));
+        }
+    }
+
+    /**
+     * Every window of a live transcription is read greedily, Partial or Final (the stream doesn't say which), with the
+     * stream's language and its prompt; the rest are whisper's defaults, as a whole transcription has them.
+     */
+    @Test
+    void listeningReadsEachWindowGreedilyWithTheLanguageAndPrompt() {
+        var o = WhisperProvider.windowOptions("en", "Earlier text. Fornax4j, kiln");
+        assertEquals(1, o.beamSize(), "greedy");
+        assertEquals(WhisperModel.Options.DEFAULT.withBeamSize(1).withLanguage("en").withInitialPrompt("Earlier text. Fornax4j, kiln"), o);
+        assertEquals(WhisperModel.Options.DEFAULT.withBeamSize(1), WhisperProvider.windowOptions(null, null), "detected, no prompt");
+    }
+
+    /** A window's reading gives its words as a whole transcription does: stripped, timed, each with its probability. */
+    @Test
+    void aWindowsReadingGivesItsWordsWithTheirProbabilitiesAndLanguage() {
+        var heard = new Transcript(" Hello there.", "en", List.of(
+                new Transcript.Segment(0.1, 0.92, " Hello there.", List.of(new Transcript.Word(0.1, 0.5, " Hello", 0.9f),
+                        new Transcript.Word(0.5, 0.92, " there.", 0.25f)))));
+        var d = WhisperProvider.decoded(heard);
+        assertEquals(List.of(new Transcription.Word("Hello", 0.1, 0.5, (double) 0.9f), new Transcription.Word("there.", 0.5, 0.92, (double) 0.25f)),
+                d.words());
+        assertEquals("en", d.language());
+        assertEquals("jw", WhisperProvider.decoded(new Transcript("", "jw", List.of())).language(), "whisper's own code, as transcribe gives it");
+        assertNull(WhisperProvider.decoded(new Transcript("", null, List.of())).language());
+        assertEquals(List.of(), WhisperProvider.decoded(new Transcript("", "en", List.of())).words());
+    }
+
+    /**
+     * A stream holds whisper's working memory over its window and backlog (60 s at the stream's rate), as a
+     * transcription of that much would, and its detector's few MB.
+     */
+    @Test
+    void listeningHoldsTheWorkingMemoryOfItsWindowAndBacklog() {
+        assertEquals(Transcripts.workingBytes(60L * 48_000, 48_000) + SileroVad.BYTES, WhisperProvider.listeningBytes(48_000));
+        long bytes = WhisperProvider.listeningBytes(16_000);
+        assertTrue(bytes > 10L << 20 && bytes < 40L << 20, "tens of MB, not hundreds: " + bytes);
     }
 
     @Test

@@ -402,6 +402,11 @@ project(':fornax-tts') {
 project(':fornax-whisper') {
     // the integration test speaks its own test audio with Kokoro
     dependencies { testImplementation project(':fornax-tts') }
+    // WhisperListenIT holds live transcription to its latency targets only on a free GPU: -Pfornax.gpu=true (or -D)
+    tasks.withType(Test).configureEach {
+        def gpu = providers.gradleProperty('fornax.gpu').orElse(providers.systemProperty('fornax.gpu')).orNull
+        if (gpu) systemProperty 'fornax.gpu', gpu
+    }
 }
 
 project(':fornax-onnx') {

@@ -3,19 +3,26 @@ package org.liberationdata.fornax.whisper;
 import org.liberationdata.fornax.Audio;
 import org.liberationdata.fornax.InProcessProvider;
 import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.WindowDecoder;
+import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.ListenEvent;
+import org.liberationdata.fornax.api.ListenOptions;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.Transcriber;
 import org.liberationdata.fornax.api.Transcription;
+import org.liberationdata.fornax.api.TranscriptionStream;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.whisper.internal.Transcripts;
 
 import java.nio.file.Path;
 import java.util.EnumSet;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /**
  * fornax-api's transcription in-process, through whisper.cpp: with fornax-whisper on the classpath,
@@ -80,6 +87,44 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
         return WhisperModel.Options.DEFAULT.withLanguage(language).withInitialPrompt(prompt);
     }
 
+    /** The catalogue's voice detector, which a live transcription runs on every frame ({@link Handle#listen}). */
+    static final String VAD = "silero-vad";
+
+    /**
+     * What a live transcription at {@code sampleRate} holds of the budget beside the model: whisper's working memory
+     * over the most audio the stream holds ({@link #listeningFrames}: its window and its backlog), as a transcription of
+     * that much audio would hold ({@link Transcripts#workingBytes}), and its voice detector's ({@link SileroVad#BYTES}).
+     */
+    static long listeningBytes(int sampleRate) {
+        return Transcripts.workingBytes(listeningFrames(sampleRate), sampleRate) + SileroVad.BYTES;
+    }
+
+    /**
+     * How a live transcription reads each window: greedily (beam size 1), for its Partials and Finals alike, with the
+     * stream's language (null to detect it) and its prompt, the earlier text then the vocabulary (null for none).
+     * The stream doesn't tell a reading for a Partial from one for a Final (a Final is often the reading made ahead
+     * as speech stopped, before the endpoint is known), and greedy keeps the reading that settles a turn as quick as
+     * the Partials before it, which a beam of five would make several times slower, and from the same decoder, so
+     * the Final doesn't change words the Partials agreed on.
+     */
+    static WhisperModel.Options windowOptions(String language, String prompt) {
+        return WhisperModel.Options.DEFAULT.withBeamSize(1).withLanguage(language).withInitialPrompt(prompt);
+    }
+
+    /**
+     * A window's reading, as a live transcription takes it: its words, each without the space before it and with its
+     * probability, and its language, as {@link Transcripts#transcription} gives them for a whole transcription.
+     */
+    static WindowDecoder.Decoded decoded(Transcript t) {
+        Transcription heard = Transcripts.transcription(t);
+        return new WindowDecoder.Decoded(heard.words(), heard.language());
+    }
+
+    /** The model reading windows of a live transcription: one at a time, on the lease each decode takes. */
+    static WindowDecoder decoder(WhisperModel m) {
+        return (pcm16k, prompt, language) -> decoded(m.transcribe(pcm16k, windowOptions(language, prompt), null));
+    }
+
     /** A Whisper model as a {@link Transcriber}. */
     final class Handle extends InProcessProvider.Handle implements Transcriber {
         Handle(String id, Set<Capability> traits) { super(id, traits); }
@@ -92,6 +137,23 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
             var timing = new LoadListener.Timing();
             Transcript t = transcribed(id(), audio, options, timing);
             return Transcripts.transcription(t).withTiming(timing.get());
+        }
+
+        /**
+         * Live, as {@link InProcessProvider#listening} runs it, with Silero VAD ({@code silero-vad}, downloaded first
+         * where downloads are allowed, as the model is) on every frame and the model read greedily
+         * ({@link #windowOptions}). The language is checked first, then the detector's file found and
+         * the detector made, then the model loaded; each failure is thrown here, with nothing left held.
+         */
+        @Override public TranscriptionStream listen(ListenOptions options, Consumer<ListenEvent> onEvent) {
+            need(Capability.TRANSCRIPTION);
+            Objects.requireNonNull(options, "options");
+            Objects.requireNonNull(onEvent, "onEvent");
+            if (options.language() != null && !WhisperModel.knowsLanguage(options.language()))
+                throw new IllegalArgumentException("unknown language: " + options.language());
+            Path vad = runtime().companionForCall(VAD, ModelSet.Kind.VAD).get("model");
+            return listening(id(), options, onEvent, listeningBytes(options.sampleRate()), new SileroVad(vad.toString()),
+                    WhisperProvider::decoder);
         }
     }
 }
