@@ -57,10 +57,13 @@ class EmbeddedServerTest {
         if (inside != null) inside.close();
     }
 
+    Pulls pulls;
+
     void serve(Ears ears, String key) throws Exception {
         inside = FornaxServer.builder().host("127.0.0.1").port(0).apiKey(key).standIn(ears).log(s -> {}).build().start();
         studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
-        server = new StudioServer(studio, 0, null, Pulls.standard(studio.catalog()), null,
+        pulls = Pulls.standard(studio.catalog());
+        server = new StudioServer(studio, 0, null, pulls, null,
                 Placement.hosted(URI.create("http://127.0.0.1:" + inside.port()), key, inside.fornax()));
         server.start(() -> null);
     }
@@ -91,6 +94,20 @@ class EmbeddedServerTest {
         assertFalse(p.containsKey("key") || p.toString().contains(KEY), "never the key");
         // what the server's /health says, asked over HTTP with the key: it refuses a request without one
         assertEquals(15.0, ((Number) p.get("idleMinutes")).doubleValue(), p.toString());
+    }
+
+    /**
+     * The Hugging Face token is Studio's to set with the server in this backend: the route takes it, the page is told
+     * so, and the server's hub reads it at its next request ({@link StudioServer#serverHubToken}).
+     */
+    @Test void theAppSetsTheHubTokenTheServerInsideUses() throws Exception {
+        serve(new Ears(), KEY);
+        Map<String, Object> p = Json.object(call("GET", "/api/placement", null).body());
+        assertEquals("local", ((Map<?, ?>) p.get("features")).get("hubToken"), p.toString());
+        var set = call("POST", "/api/hub/token", Json.write(Json.obj("token", "hf_fromTheApp")));
+        assertEquals(200, set.statusCode(), set.body());
+        assertEquals(true, Json.object(set.body()).get("tokenSet"));
+        assertEquals("hf_fromTheApp", StudioServer.serverHubToken(pulls, "hf_found").get());
     }
 
     @Test void aHostedPlacementIsOnThisComputerOnly() throws Exception {
