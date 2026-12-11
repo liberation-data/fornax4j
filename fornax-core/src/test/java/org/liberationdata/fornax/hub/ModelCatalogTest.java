@@ -316,6 +316,54 @@ class ModelCatalogTest {
     }
 
     /**
+     * FLUX 3 Image Klein's prompt upsampler (#773), its optional {@code pup} group: Black Forest Labs' model quantised to
+     * GGUF in unsloth's repo (Q8_0 unless the catalogue picks Q4_K_M), its F16 mmproj, and the system prompts from Black
+     * Forest Labs' repo, each at a commit; the weights with their sha256. The set itself is the three files it was: the
+     * group isn't among its parts, so nothing that loads or sizes the set sees it. Only flux3-klein has one.
+     */
+    @Test void flux3KleinsUpsamplerIsAnOptionalPinnedGroup() {
+        ModelSet klein = ModelCatalog.require("flux3-klein");
+        assertEquals(List.of("diffusion_model", "vae", "llm"), klein.parts().stream().map(Part::role).toList());
+        var pup = klein.optionalGroup(ModelCatalog.UPSAMPLER).orElseThrow();
+        assertEquals("pup", pup.name());
+        assertEquals(Kind.VISION, pup.kind());
+        assertEquals("llama.cpp", pup.engine());
+        assertTrue(pup.license().startsWith("Apache-2.0"), pup.license());
+        assertEquals(List.of(ModelCatalog.UPSAMPLER_MODEL, ModelCatalog.UPSAMPLER_MMPROJ, ModelCatalog.UPSAMPLER_PROMPTS),
+                pup.parts().stream().map(Part::role).toList());
+        Source gguf = pup.parts().get(0).primary(), mmproj = pup.parts().get(1).primary(), prompts = pup.parts().get(2).primary();
+        assertEquals(new Source("unsloth/flux-3-image-klein-pup-GGUF", "flux-3-image-klein-pup-Q8_0.gguf",
+                "3dc3ad42e7ad7491e4b18ee350caba0afb9bdd9d", "3dc80d0b5405a0f95b216a1de13487a3929a3abdf3ed7048c82e3b31d937225a"), gguf);
+        assertEquals(new Source("unsloth/flux-3-image-klein-pup-GGUF", "mmproj-F16.gguf",
+                "3dc3ad42e7ad7491e4b18ee350caba0afb9bdd9d", "c7693f84d0896a38af84b5483b3bf68dda09ec21a20a8cca238c6b744e5b85b3"), mmproj);
+        // a small file kept in git: the Hub names it by its git sha1, so it is pinned by its commit alone
+        assertEquals(new Source("black-forest-labs/flux-3-image-klein-pup", "system_prompts.json",
+                "a57899549f8f6f64c6c4d88db30827d496ff76d0"), prompts);
+        assertTrue(gguf.pinned() && mmproj.pinned());
+        assertTrue(CacheLayout.isCommit(prompts.revision()));
+
+        assertEquals(List.of(klein), ModelCatalog.withGroup(ModelCatalog.UPSAMPLER));
+        assertEquals(List.of(klein), ModelCatalog.all().stream().filter(m -> !m.optional().isEmpty()).toList());
+        assertEquals(Optional.of(klein), ModelCatalog.withOptionalFile(gguf.repo(), gguf.file()));
+        assertEquals(Optional.empty(), ModelCatalog.withOptionalFile(klein.parts().get(0).primary().repo(),
+                klein.parts().get(0).primary().file()), "a part of the set is the set's own, not an optional group's");
+        assertEquals(Optional.of(gguf), ModelCatalog.source(gguf.repo(), gguf.file()), "its pin is the catalogue's");
+        assertEquals(Optional.empty(), ModelKinds.set(gguf.repo(), gguf.file()), "not a file of the image model");
+    }
+
+    /** No optional group's file is any set's own part, or another group's: a group is pulled and removed apart. */
+    @Test void optionalFilesAreNoSetsOwn() {
+        Set<String> own = new HashSet<>();
+        for (ModelSet m : ModelCatalog.all()) for (Part p : m.parts()) for (Source s : p.sources()) own.add(s.repo() + " " + s.file());
+        Set<String> optional = new HashSet<>();
+        for (ModelSet m : ModelCatalog.all())
+            for (var g : m.optional()) for (Part p : g.parts()) for (Source s : p.sources()) {
+                assertFalse(own.contains(s.repo() + " " + s.file()), s.file());
+                assertTrue(optional.add(s.repo() + " " + s.file()), s.file());
+            }
+    }
+
+    /**
      * The kinds the server has no endpoint for: these run from Java, so the server neither lists nor loads them. Songs
      * have one, Fornax4j's own {@code /v1/audio/songs}, video its jobs, {@code /v1/videos} (#554), and detection
      * {@code /v1/detections} (#751).

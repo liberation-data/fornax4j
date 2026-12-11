@@ -36,12 +36,14 @@ import java.util.Optional;
  * into the Hugging Face cache. A repo's files become an ad hoc {@link ModelSet}, one part per file.
  */
 final class Pull {
-    static final java.util.Set<String> OPTIONS = java.util.Set.of("revision", "kind");
+    static final java.util.Set<String> OPTIONS = java.util.Set.of("revision", "kind", "with");
 
     static final String USAGE = """
-            usage: fornax pull <alias> | <org/name>[@REV][:TAG] [file|glob...] [--revision REV] [--kind KIND]
+            usage: fornax pull <alias> [--with GROUP] | <org/name>[@REV][:TAG] [file|glob...] [--revision REV] [--kind KIND]
 
               fornax pull qwen3-4b                                  an alias: every file it needs
+              fornax pull flux3-klein --with pup                    and an optional part too (FLUX 3 Image Klein's
+                                                                    prompt upsampler, for fornax image --upsample)
               fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF       list the repo's GGUF models (and ask)
               fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M
               fornax pull Qwen/Qwen3-0.6B-GGUF Qwen3-0.6B-Q8_0.gguf README.md
@@ -81,14 +83,20 @@ final class Pull {
             if (!a.rest(1).isEmpty()) throw new UsageException(target + " is an alias; it names its own files");
             if (kind != null) throw new UsageException(target + " is an alias; it is " + alias.get().kind().aNoun());
             if (a.options().containsKey("revision")) throw new UsageException(target + " is an alias; it pins its own revisions");
-            ModelSet m = alias.get();
+            ModelSet m = with(alias.get(), a.option("with", null));
             out.println(m.id() + ": " + m.title() + " (" + m.engine() + ")");
             notes(m, out);
+            groups(alias.get(), m, out);
             pull(m);
             String hint = tryIt(m);
             if (hint != null) out.println(hint);
+            if (alias.get().optionalGroup(ModelCatalog.UPSAMPLER).isPresent() && m.optionalGroup(ModelCatalog.UPSAMPLER).isEmpty())
+                out.println(upsampleHint(m));
             return 0;
         }
+        if (a.options().containsKey("with")) throw new UsageException("--with names an optional part of an alias ("
+                + String.join(", ", ModelCatalog.all().stream().filter(m -> !m.optional().isEmpty()).map(ModelSet::id).toList())
+                + "), not of a repo");
         ModelRef ref = ModelRef.tryParse(target).orElseThrow(() -> new UsageException(ModelRef.urlHint(target)
                 .map(r -> "a URL isn't a model reference: " + (Fmt.plain(r.replace(':', '/')) ? "use fornax pull " + r : "give org/name[@REV][:TAG]"))
                 .orElse("not an alias or an org/name repo: " + target + "\n  aliases: " + Models.aliases())));
@@ -117,6 +125,40 @@ final class Pull {
             if (hint != null) out.println(hint);
         }
         return 0;
+    }
+
+    /**
+     * The set with the optional groups {@code --with} names (comma-separated) among its parts, so the pull plans,
+     * checks the disk for and downloads them with the set; the set as it is without {@code --with}. A set's optional
+     * groups are never pulled unasked: one may be larger than the set (#773).
+     *
+     * @throws UsageException for a group the set hasn't, naming those it has
+     */
+    static ModelSet with(ModelSet m, String groups) {
+        if (groups == null) return m;
+        List<String> names = java.util.Arrays.stream(groups.split(",")).map(String::strip).filter(g -> !g.isEmpty()).toList();
+        if (names.isEmpty()) throw new UsageException("--with needs a name: " + (m.optional().isEmpty() ? m.id() + " has no optional parts" : m.groupNames()));
+        try { return m.including(names); }
+        catch (IllegalArgumentException e) { throw new UsageException(e.getMessage()); }
+    }
+
+    /**
+     * The set's optional groups: each one {@code --with} took, with its license (which may differ from the set's), and
+     * each one it didn't, with how to pull it; {@code pulled} is the set as {@link #with} gave it.
+     */
+    static void groups(ModelSet set, ModelSet pulled, PrintStream out) {
+        for (ModelSet.OptionalGroup g : set.optional()) {
+            if (pulled.optionalGroup(g.name()).isEmpty()) out.println("  With " + g.name() + ": " + g.title() + " (" + g.engine() + ")"
+                    + (g.license() == null ? "" : "; License: " + g.license()));
+            else out.println("  Optional, not pulled: " + g.name() + ", " + g.title() + " (fornax pull " + set.id() + " --with "
+                    + g.name() + ")");
+        }
+    }
+
+    /** The command that draws with a set's prompt upsampler, once it is pulled. */
+    static String upsampleHint(ModelSet m) {
+        return new Hint(List.of("image", m.id(), "a brick kiln at dusk", "--upsample"), "").line()
+                + "   (the upsampler rewrites the prompt first)";
     }
 
     /** The kinds {@code --kind} takes, by name: {@code chat}, {@code vision}, {@code embedding}, ... */
@@ -215,6 +257,14 @@ final class Pull {
     static String tryIt(String repo, String file, Path gguf, Kind kind) {
         var set = ModelKinds.set(repo, file);
         if (kind == null && set.isPresent()) return tryIt(set.get());
+        var helper = ModelCatalog.withOptionalFile(repo, file);   // an optional group's file: its set runs it
+        if (kind == null && helper.isPresent()) {
+            ModelSet m = helper.get();
+            var g = m.optional().stream().filter(o -> o.parts().stream().anyMatch(p -> p.uses(repo, file))).findFirst().orElseThrow();
+            return repo + ":" + file + " is " + m.id() + "'s " + g.name() + " (" + g.title() + "): fornax pull " + m.id()
+                    + " --with " + g.name() + " pulls all of it" + (g.name().equals(ModelCatalog.UPSAMPLER)
+                    ? ", for fornax image " + m.id() + " \"...\" --upsample" : "") + ".";
+        }
         String ref = repo + ":" + file;
         if (!Fmt.plain(file)) return null;
         Capability use;

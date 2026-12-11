@@ -338,6 +338,9 @@ final class Catalog {
                     if (NOT_CHAT_FILE.matcher(base).matches()) continue;
                     var shard = SHARD.matcher(base);
                     if (shard.matches() && !shard.group(2).equals("00001")) continue;   // the first shard names the model
+                    // an optional part of a catalogue set (FLUX 3 Image Klein's prompt upsampler, #773) is that set's
+                    // helper, which Studio doesn't run: not a chat model of its own, though its header is one's
+                    if (ModelCatalog.withOptionalFile(repo, file).isPresent()) continue;
                     // a chat model only by the rule lookups, the server and fornax pull share (#707): a language model
                     // llama.cpp's chat path loads, by its header. Not an embedder or reranker, by its name or its
                     // header's pooling type, which no chat model has (fornax-studio#152, #589); a stem-separation model;

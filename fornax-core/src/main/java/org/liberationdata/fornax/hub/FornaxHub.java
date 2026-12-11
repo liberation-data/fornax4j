@@ -152,8 +152,14 @@ public final class FornaxHub {
         }
         if (!missing.isEmpty()) throw new IllegalStateException(set.id() + " is missing " + String.join(", ", missing)
                 + " in " + cache.root() + (folders.dirs().isEmpty() ? "" : " and " + folders.dirs())
-                + ". Pull it with FornaxHub.pull, or `fornax pull " + set.id() + "`." + where);
+                + ". Pull it with FornaxHub.pull, or `fornax pull " + pullArgs(set.id()) + "`." + where);
         return out;
+    }
+
+    /** What {@code fornax pull} takes for a set's id: an optional group's set ({@link ModelSet#group}) by its set and name. */
+    static String pullArgs(String id) {
+        int plus = id.indexOf('+');
+        return plus < 0 ? id : id.substring(0, plus) + " --with " + id.substring(plus + 1);
     }
 
     private record Located(Path path, Where where) {}
@@ -420,9 +426,12 @@ public final class FornaxHub {
 
     // ---- model cards ----
 
-    /** Whether a set in this hub's catalogue uses a file of the repo: its card is the catalogue's to know, not pulled. */
+    /**
+     * Whether a set in this hub's catalogue uses a file of the repo, an optional group's too: its card is the
+     * catalogue's to know, not pulled.
+     */
     private boolean inCatalogue(String repo) {
-        return catalogue.stream().flatMap(m -> m.parts().stream()).flatMap(p -> p.sources().stream()).anyMatch(s -> s.repo().equals(repo));
+        return catalogue.stream().flatMap(m -> m.allParts().stream()).flatMap(p -> p.sources().stream()).anyMatch(s -> s.repo().equals(repo));
     }
 
     /**
@@ -1015,9 +1024,10 @@ public final class FornaxHub {
     private boolean sharedWithAnother(ModelSet set, Part part, Collection<ModelSet> others) {
         for (ModelSet o : others) {
             if (o.id().equals(set.id())) continue;
-            boolean uses = o.parts().stream().anyMatch(op -> overlap(op, part));
+            // an optional group of another set counts as its: a file its pulled group uses stays (ModelSet#allParts)
+            boolean uses = o.allParts().stream().anyMatch(op -> overlap(op, part));
             if (!uses) continue;
-            boolean onDisk = o.parts().stream()
+            boolean onDisk = o.allParts().stream()
                     .filter(op -> set.parts().stream().noneMatch(sp -> overlap(sp, op)))
                     .anyMatch(op -> find(op).isPresent());
             if (onDisk) return true;

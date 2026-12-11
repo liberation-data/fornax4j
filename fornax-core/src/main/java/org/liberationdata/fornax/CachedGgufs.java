@@ -2,6 +2,7 @@ package org.liberationdata.fornax;
 
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.GgufHeader;
+import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelKinds;
 import org.liberationdata.fornax.hub.ModelRef;
 
@@ -61,8 +62,10 @@ final class CachedGgufs {
         seen.clear();
         List<Listed> out = new ArrayList<>();
         for (HfCache.GgufModel m : models) {
-            // a catalogue set's file is that set's, listed by its alias, as fornax pull's "Try it" names it
-            if (!m.named() || ModelKinds.set(m.repo(), m.file()).isPresent()) continue;
+            // a catalogue set's file is that set's, listed by its alias, as fornax pull's "Try it" names it; an optional
+            // group's (FLUX 3 Image Klein's prompt upsampler) is its set's helper, not a model to serve on its own
+            if (!m.named() || ModelKinds.set(m.repo(), m.file()).isPresent()
+                    || ModelCatalog.withOptionalFile(m.repo(), m.file()).isPresent()) continue;
             String ref = m.reference();
             // a file whose path the reference grammar doesn't take (a space, a colon) has no reference to list, and
             // one with a control or format character (a right-to-left override) none to show

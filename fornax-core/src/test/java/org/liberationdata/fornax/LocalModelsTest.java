@@ -1310,6 +1310,18 @@ class LocalModelsTest {
     }
 
     /**
+     * An optional group's file in the cache (FLUX 3 Image Klein's prompt upsampler, #773) is that set's helper, not a
+     * model the server lists by reference, though its header is a chat model's: the server ignores optional parts.
+     */
+    @Test void anOptionalGroupsFileIsntListedByReference() throws Exception {
+        var pup = ModelCatalog.require("flux3-klein").optionalGroup(ModelCatalog.UPSAMPLER).orElseThrow().parts().get(0).primary();
+        cached(pup.repo(), pup.file(), CHAT_HEADER);
+        cached("someone/some-model-GGUF", "some-model-Q8_0.gguf", CHAT_HEADER);
+        var m = models(hub(), new ModelPool(1L << 30, null), false);
+        assertEquals(List.of("someone/some-model-GGUF:some-model-Q8_0.gguf"), listed(m));
+    }
+
+    /**
      * A variant's pool key is its model's with the file's real path after it, and reads back to its model's key, so
      * each pool over these models (a server's, Studio's) keys and unloads a variant alike (#813).
      */

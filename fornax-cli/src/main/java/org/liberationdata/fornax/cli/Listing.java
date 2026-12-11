@@ -28,7 +28,8 @@ final class Listing {
             usage: fornax list
 
             Shows the catalogue's models (the aliases fornax pull takes), whether each is downloaded, partly
-            downloaded or not yet, with sizes on disk; then any other GGUF models in the Hugging Face cache, each
+            downloaded or not yet, with sizes on disk, and under a model its optional parts (fornax pull <alias>
+            --with <part>), each downloaded or not; then any other GGUF models in the Hugging Face cache, each
             with what its header says it is: a language model fornax chat runs by its org/name:file, an
             embedding model or reranker the server runs, or an image, video or speech model's file that only its
             catalogue set runs. One whose header doesn't say is listed as unknown, not as chat. A language model
@@ -91,8 +92,9 @@ final class Listing {
         return out;
     }
 
+    /** Whether a catalogue set uses the file, an optional group's included: it is listed under that set, not as another. */
     private static boolean inCatalogue(String repo, String file) {
-        return ModelCatalog.all().stream().anyMatch(m -> m.parts().stream().anyMatch(p -> p.uses(repo, file)));
+        return ModelCatalog.all().stream().anyMatch(m -> m.allParts().stream().anyMatch(p -> p.uses(repo, file)));
     }
 
     /** Repos whose files feed engines other than chat: their GGUFs (ACE-Step's LM, YuE2) aren't chat models. */
@@ -110,9 +112,15 @@ final class Listing {
             int w = sets.stream().mapToInt(m -> m.id().length()).max().orElse(0);
             for (ModelSet m : sets) {
                 ModelStatus s = hub.status(m);
-                if (s.state() == State.MISSING) { missing.add(m.id()); continue; }
-                String state = s.state() == State.PRESENT ? "" : "  partly downloaded (fornax pull " + m.id() + " finishes it)";
+                List<String> groups = m.optional().stream().map(g -> group(hub, m, g)).toList();
+                if (s.state() == State.MISSING && groups.stream().allMatch(g -> g.endsWith(NOT_PULLED))) { missing.add(m.id()); continue; }
+                String state = switch (s.state()) {
+                    case PRESENT -> "";
+                    case PARTIAL -> "  partly downloaded (fornax pull " + m.id() + " finishes it)";
+                    case MISSING -> "  not downloaded (fornax pull " + m.id() + ")";
+                };
                 lines.add(String.format("  %-" + w + "s  %9s  %s%s", m.id(), Fmt.bytes(s.bytesOnDisk()), m.title(), state));
+                for (String g : groups) lines.add("  " + " ".repeat(w) + "  " + g);
             }
             if (lines.isEmpty()) continue;
             out.println();
@@ -133,6 +141,24 @@ final class Listing {
             out.println("Not downloaded (fornax pull <alias>): " + String.join(", ", missing));
         }
         return 0;
+    }
+
+    /** What {@link #group} ends with for a group that has nothing on disk. */
+    private static final String NOT_PULLED = "not downloaded";
+
+    /**
+     * A line for one of a set's optional groups, under the set's: "+ pup  9.4 GB  FLUX 3 Image Klein prompt upsampler",
+     * or what is left to do for one partly downloaded or not at all ({@code fornax pull <set> --with <group>}). An
+     * optional group isn't the set's to need, so one not downloaded leaves the set listed as downloaded.
+     */
+    static String group(FornaxHub hub, ModelSet m, ModelSet.OptionalGroup g) {
+        ModelStatus s = hub.status(m.group(g.name()));
+        String pull = "fornax pull " + m.id() + " --with " + g.name();
+        return switch (s.state()) {
+            case PRESENT -> "+ " + g.name() + "  " + Fmt.bytes(s.bytesOnDisk()) + "  " + g.title();
+            case PARTIAL -> "+ " + g.name() + "  " + Fmt.bytes(s.bytesOnDisk()) + "  " + g.title() + ", partly downloaded (" + pull + " finishes it)";
+            case MISSING -> "+ " + g.name() + "  " + g.title() + " (optional; " + pull + "): " + NOT_PULLED;
+        };
     }
 
     private static String heading(Kind kind) {

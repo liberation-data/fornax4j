@@ -186,6 +186,25 @@ class CatalogTest {
         assertTrue(presets.containsAll(Catalog.presetIds(org.liberationdata.fornax.hub.ModelCatalog.of(ModelSet.Kind.IMAGE))), presets.toString());
     }
 
+    /**
+     * FLUX 3 Image Klein's prompt upsampler (#773), an optional part of its set, is none of Studio's: its GGUF on disk
+     * is no chat model (its header is a chat model's), and the image preset is its three files, sized without it.
+     */
+    @Test void theUpsamplerIsNoChatModelAndNotPartOfTheImagePreset() throws Exception {
+        var klein = org.liberationdata.fornax.hub.ModelCatalog.require("flux3-klein");
+        for (var p : klein.parts()) file(p.primary().repo(), "a", p.primary().file(), 2);
+        for (var p : klein.optionalGroup("pup").orElseThrow().parts())
+            bytes(p.primary().repo(), "a", p.primary().file(), ModelFiles.chat());
+        bytes("Qwen/Qwen3-0.6B-GGUF", "a", "Qwen3-0.6B-Q8_0.gguf", ModelFiles.chat());
+        var catalog = new Catalog(root);
+        assertEquals(List.of("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf"),
+                catalog.chatModels().stream().map(Catalog.Model::id).toList());
+        var preset = catalog.find("image:flux3-klein").orElseThrow();
+        assertTrue(preset.available());
+        assertEquals(6, preset.sizeBytes(), "its own three files");
+        assertEquals(List.of("diffusion_model", "vae", "llm"), preset.parts().stream().map(Catalog.Part::role).toList());
+    }
+
     @Test void aPresetIsAvailableOnlyWithAllItsFiles() throws Exception {
         String ace = "Serveurperso/ACE-Step-1.5-GGUF";
         file(ace, "a", "Qwen3-Embedding-0.6B-Q8_0.gguf", 1);
