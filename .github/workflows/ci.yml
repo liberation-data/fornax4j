@@ -25,6 +25,9 @@ env:
   VERSION: 0.0.0-ci
   # Resolves the sample's runtime dependencies too (its natives jar), which `mvn compile` alone never does.
   RESOLVE: org.apache.maven.plugins:maven-dependency-plugin:3.8.1:resolve
+  # Maven Central throttles (429) at times: every mvn call retries for a few minutes rather than Maven's few seconds.
+  # Maven 3.9's resolver keys (aether.connector.*; Maven 4 renamed them aether.transport.*); MAVEN_ARGS needs Maven 3.9+.
+  MAVEN_ARGS: -Daether.connector.http.retryHandler.count=8 -Daether.connector.http.retryHandler.interval=15000
 
 jobs:
   build:
@@ -81,7 +84,9 @@ jobs:
       - uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/m2
-          key: m2-${{ hashFiles('samples/hello-fornax/pom.xml') }}
+          # the library's build files too: a new third-party dependency of a module changes no sample file, and an exact
+          # hit saves nothing, so without them it would be fetched from Central on every run
+          key: m2-${{ hashFiles('samples/hello-fornax/pom.xml', '**/*.gradle') }}
           restore-keys: m2-
 
       # What release.yml signs and uploads, into a local repository: every module's pom, jar, sources and javadoc, and

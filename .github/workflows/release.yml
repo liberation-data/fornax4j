@@ -41,6 +41,9 @@ permissions:
 env:
   # Resolves the sample's runtime dependencies too (its natives jar), which `mvn compile` alone never does.
   RESOLVE: org.apache.maven.plugins:maven-dependency-plugin:3.8.1:resolve
+  # Maven Central throttles (429) at times: every mvn call retries for a few minutes rather than Maven's few seconds.
+  # Maven 3.9's resolver keys (aether.connector.*; Maven 4 renamed them aether.transport.*); MAVEN_ARGS needs Maven 3.9+.
+  MAVEN_ARGS: -Daether.connector.http.retryHandler.count=8 -Daether.connector.http.retryHandler.interval=15000
 
 concurrency:
   group: release-${{ github.ref }}

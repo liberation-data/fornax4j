@@ -18,6 +18,11 @@ concurrency:
   group: metal-smoke-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+env:
+  # Maven Central throttles (429) at times: every mvn call retries for a few minutes rather than Maven's few seconds.
+  # Maven 3.9's resolver keys (aether.connector.*; Maven 4 renamed them aether.transport.*); MAVEN_ARGS needs Maven 3.9+.
+  MAVEN_ARGS: -Daether.connector.http.retryHandler.count=8 -Daether.connector.http.retryHandler.interval=15000
+
 jobs:
   metal:
     name: Metal on macos-latest
