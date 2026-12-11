@@ -388,6 +388,7 @@ class PluginsTest {
         var e = assertThrows(IllegalArgumentException.class, () -> builder(file).build());
         assertTrue(e.getMessage().startsWith("plugin echo is set to listen on 0.0.0.0, which other machines can reach"),
                 e.getMessage());
+        assertTrue(e.getMessage().contains("API key (--api-key or --keys)"), e.getMessage());
         FornaxServer keyed = builder(file).apiKey("sk-1").build();   // loaded, not started: nothing binds past loopback
         keyed.close();
     }
@@ -664,6 +665,15 @@ class PluginsTest {
                 () -> builder(null).plugin(new Own("own"), wide, Map.of()).build());
         assertTrue(e.getMessage().startsWith("plugin own is set to listen on 0.0.0.0, which other machines can reach"),
                 e.getMessage());
+        assertTrue(e.getMessage().contains("API key (the builder's apiKey or keysFile)"), e.getMessage());
+        // the any-address of IPv6, and a name that resolves to a LAN address: refused as 0.0.0.0 is
+        for (var past : List.of(new java.net.InetSocketAddress("::", 0), new java.net.InetSocketAddress(
+                java.net.InetAddress.getByAddress("lan.example", new byte[]{(byte) 192, (byte) 168, 1, 20}), 8095))) {
+            var refused = assertThrows(IllegalArgumentException.class,
+                    () -> builder(null).plugin(new Own("own"), past, Map.of()).build());
+            assertTrue(refused.getMessage().contains("which other machines can reach"), refused.getMessage());
+        }
+        assertTrue(events.isEmpty(), events.toString());
 
         var keyed = new Own("keyed");
         server = builder(null).apiKey("sk-1").plugin(keyed, wide, Map.of()).build().start();
@@ -677,6 +687,23 @@ class PluginsTest {
         server = builder(null).plugin(local, loopback, Map.of()).build().start();
         assertEquals(loopback, local.ctx.listenAddress());
         assertFalse(local.ctx.auth().required());
+    }
+
+    @Test void aGivenInstanceRunsInOneServerAtATime() throws Exception {
+        var own = new Own("own");
+        var b = builder(null).plugin(own, null, Map.of());
+        server = b.build();
+        var e = assertThrows(IllegalArgumentException.class, b::build);   // the same builder, built again
+        assertEquals("plugin own (" + Own.class.getName() + ") is already another server's, until that server closes: "
+                + "give each server an instance of its own", e.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> builder(null).plugin(own, null, Map.of()).build());
+        var first = server;
+        first.close();
+        server = b.build().start();   // free once that server closed
+        first.close();   // a second close lets go of nothing another server has taken since
+        assertThrows(IllegalArgumentException.class, () -> builder(null).plugin(own, null, Map.of()).build());
+        server.close();
+        assertEquals(List.of("start own", "stop own"), events.stream().filter(x -> x.endsWith(" own")).toList());
     }
 
     @Test void theBuilderRefusesAPluginItCantRun() {

@@ -219,7 +219,9 @@ to the same rule, and no two plugins may share one, given to the builder or list
 fails, naming both. From then on it is a plugin like any other, by the same code: an address past loopback needs the
 server's API key (`apiKey` or `keysFile`), or `build()` fails; it starts among the others in the order of their names,
 with the same `ctx`; a `start` that throws stops the server from starting, naming it; and it stops before the models
-unload. It runs in its own class's loader, as the rest of the app does. Call `plugin` once for each.
+unload. It runs in its own class's loader, as the rest of the app does. Call `plugin` once for each. An instance runs
+in one server at a time: `build()` fails for one that another server, not yet closed, holds, such as the same builder's
+earlier server.
 
 `GET /health` lists the plugins running: `"plugins": [{"name": "models-list", "version": "1.0", "url":
 "http://127.0.0.1:8095/"}]`, and the server's log says each one as it starts.

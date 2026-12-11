@@ -2102,7 +2102,9 @@ public final class FornaxServer implements AutoCloseable {
          * among the others in the order of their names, once the models have loaded, with the same context
          * ({@code ctx.fornax()} over the server's models, its settings as {@code ctx.config()}); a start that throws
          * fails {@link FornaxServer#start}, naming it; and it stops before the models unload. Unlike a jar's, it has no
-         * class loader of its own: it runs in its class's, as the app's other code does. Call this once for each.
+         * class loader of its own: it runs in its class's, as the app's other code does. Call this once for each. An
+         * instance runs in one server at a time: {@link #build} refuses one that another server, not yet closed, holds
+         * (the same builder's earlier one included).
          *
          * @param listen   where its own listener is to bind ({@code ctx.listenAddress()}), resolved; null for
          *                 {@code 127.0.0.1:0}, as a plugins file without a {@code listen} line gives

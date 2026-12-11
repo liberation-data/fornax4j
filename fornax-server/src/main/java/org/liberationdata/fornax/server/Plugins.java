@@ -26,6 +26,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -85,6 +86,8 @@ final class Plugins implements AutoCloseable {
     static final String API_PACKAGE = "org.liberationdata.fornax.api.";
     private static final String API_PATH = API_PACKAGE.replace('.', '/');
     private static final Pattern VERSIONED = Pattern.compile("META-INF/versions/\\d+/");
+    /** The instances given to builders ({@link Source.Given}) that a server not yet closed holds, by identity. */
+    private static final Set<ServerPlugin> GIVEN_IN_USE = Collections.newSetFromMap(new IdentityHashMap<>());
 
     /** What the plugins are given of the server: its providers, its {@code --cors} origins and its keys (null for none). */
     record Host(List<LocalProvider> providers, Set<String> origins, Supplier<KeySet> keys, Consumer<String> log) {}
@@ -265,7 +268,8 @@ final class Plugins implements AutoCloseable {
             if (!keyed && !s.listen().getAddress().isLoopbackAddress())
                 throw new IllegalArgumentException("plugin " + s.name() + " is set to listen on "
                         + s.listen().getAddress().getHostAddress() + ", which other machines can reach: give the server an "
-                        + "API key (--api-key or --keys), which its listener then requires, or let it listen on loopback");
+                        + "API key (" + (s.source() instanceof Source.Given ? "the builder's apiKey or keysFile" : "--api-key or --keys")
+                        + "), which its listener then requires, or let it listen on loopback");
         Path copies = null;
         if (sorted.stream().anyMatch(s -> s.source() instanceof Source.Jar))
             try { copies = Files.createTempDirectory("fornax-plugins-"); }   // the owner's alone, on POSIX
@@ -285,9 +289,22 @@ final class Plugins implements AutoCloseable {
     private static Loaded load(Spec s, Path copies) {
         return switch (s.source()) {
             case Source.Jar j -> jar(s, j, copies);
-            case Source.Given g -> new Loaded(s, g.plugin(), g.plugin().getClass().getClassLoader(), null,
-                    version(g.plugin(), "plugin " + s.name() + " (" + g.plugin().getClass().getName() + ")"));
+            case Source.Given g -> given(s, g.plugin());
         };
+    }
+
+    /**
+     * {@code s}'s given instance, held as this server's until the plugins close: one instance runs in one server at a
+     * time, as its start and stop are called once each for it.
+     */
+    private static Loaded given(Spec s, ServerPlugin p) {
+        String version = version(p, "plugin " + s.name() + " (" + p.getClass().getName() + ")");
+        synchronized (GIVEN_IN_USE) {
+            if (!GIVEN_IN_USE.add(p))
+                throw new IllegalArgumentException("plugin " + s.name() + " (" + p.getClass().getName() + ") is already "
+                        + "another server's, until that server closes: give each server an instance of its own");
+        }
+        return new Loaded(s, p, p.getClass().getClassLoader(), null, version);
     }
 
     /**
@@ -535,10 +552,17 @@ final class Plugins implements AutoCloseable {
         return late;
     }
 
-    /** Closes the class loaders and deletes the jars' copies. Stop the plugins first. */
+    /** Closes the class loaders, deletes the jars' copies and lets the given instances go. Stop the plugins first. */
     @Override public void close() {
-        synchronized (lock) { state = State.CLOSED; }
+        boolean first;
+        synchronized (lock) {
+            first = state != State.CLOSED;
+            state = State.CLOSED;
+        }
         for (Loaded l : loaded) {
+            // once: a second close mustn't let go of an instance another server has taken since
+            if (first && l.spec.source() instanceof Source.Given)
+                synchronized (GIVEN_IN_USE) { GIVEN_IN_USE.remove(l.plugin); }
             if (l.owned == null) continue;
             try { l.owned.close(); } catch (IOException ignored) { }
         }
