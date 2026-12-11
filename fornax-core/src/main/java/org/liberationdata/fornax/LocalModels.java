@@ -166,7 +166,33 @@ public final class LocalModels {
             if (p == null) throw new IllegalStateException(id + " has no " + role + " among " + files.keySet());
             return p;
         }
+
+        /**
+         * This model with {@code file} in {@code role} in place of its own (an image set with another text encoder,
+         * #758): another model to the pool, its key this one's with the file's real path after it
+         * ({@link #VARIANT}), so a call with it and one without never share a loaded model, and two with the same file,
+         * however each named it, do. Its id is this one's, the model it is a variant of, as the log and a refusal name it.
+         *
+         * @throws IllegalStateException for a role this model has no file in
+         * @throws UncheckedIOException  when the file's real path can't be read (it is gone)
+         */
+        public Found withFile(String role, Path file) {
+            file(role);
+            Path real;
+            try { real = file.toRealPath(); }
+            catch (IOException e) { throw new UncheckedIOException(file + ": " + e.getMessage(), e); }
+            Map<String, Path> replaced = new LinkedHashMap<>(files);
+            replaced.put(role, real);
+            return new Found(key + VARIANT + role + " " + real + ")", id, use, Collections.unmodifiableMap(replaced), set);
+        }
     }
+
+    /**
+     * What a variant's pool key ({@link Found#withFile}) has after its model's: {@code IMAGE:flux2-klein (with llm
+     * /models/encoder.gguf)}. The listings ({@link #here}) leave such a key out, as no name a request may give is its id:
+     * it is loaded for the requests that ask for its file, and unloaded as any other model is, by the pool.
+     */
+    public static final String VARIANT = " (with ";
 
     /**
      * @param configured     the models this was started with, which may be named whether or not they are downloaded
@@ -843,6 +869,7 @@ public final class LocalModels {
         Map<String, Here> out = new LinkedHashMap<>();
         for (var e : pool.entries()) {
             if (!e.loaded() && !e.loading()) continue;   // a load under way is listed too, as loading
+            if (e.key().contains(VARIANT)) continue;   // a model with another file in place of its own: no name to list
             int colon = e.key().indexOf(':');
             Capability use = Capability.valueOf(e.key().substring(0, colon));
             String id = e.key().substring(colon + 1);

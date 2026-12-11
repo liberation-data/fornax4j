@@ -1237,7 +1237,7 @@ class FornaxServerTest {
         var img = ImageIO.read(new ByteArrayInputStream(Base64.getDecoder().decode((String) get(j, "data", 0, "b64_json"))));
         assertEquals(512, img.getWidth());
         assertEquals(256, img.getHeight());
-        assertEquals("ImageJob[prompt=a kiln, width=512, height=256, steps=4, cfg=null, seed=5, n=2]", engines.requests.get(0));
+        assertEquals("ImageJob[prompt=a kiln, width=512, height=256, steps=4, cfg=null, seed=5, n=2, textEncoder=null]", engines.requests.get(0));
         // steps left out are the model's to choose (ModelCatalog.imageSteps), as cfg is
         assertEquals(200, post("/v1/images/generations", "{\"model\": \"flux2-klein\", \"prompt\": \"p\", \"size\": \"64x64\"}").statusCode());
         assertTrue(engines.requests.get(engines.requests.size() - 1).contains("steps=null, cfg=null"), engines.requests.toString());
@@ -1297,7 +1297,7 @@ class FornaxServerTest {
         assertEquals(1, ((List<?>) get(j, "data")).size());
         var img = ImageIO.read(new ByteArrayInputStream(Base64.getDecoder().decode((String) get(j, "data", 0, "b64_json"))));
         assertEquals(192, img.getWidth());
-        assertEquals("qwen-image-edit|ImageJob[prompt=make it night, width=192, height=112, steps=4, cfg=null, seed=5, n=1]"
+        assertEquals("qwen-image-edit|ImageJob[prompt=make it night, width=192, height=112, steps=4, cfg=null, seed=5, n=1, textEncoder=null]"
                 + "|png 200x120|no mask", engines.edited.getLast());
     }
 
@@ -1351,11 +1351,45 @@ class FornaxServerTest {
         assertEquals(200, r.statusCode(), r.body());
         assertEquals(2, ((List<?>) get(json(r), "data")).size());
         assertEquals("128x64", get(json(r), "size"));
-        assertEquals("flux2-klein|ImageJob[prompt=the cat on the sofa, width=128, height=64, steps=null, cfg=1.5, seed=9, n=2]"
+        assertEquals("flux2-klein|ImageJob[prompt=the cat on the sofa, width=128, height=64, steps=null, cfg=1.5, seed=9, n=2, textEncoder=null]"
                 + "|png 100x60,jpeg 32x32,png 64x64|no mask", engines.edited.getLast());
         var auto = edit(FormPart.field("model", "flux2-klein"), FormPart.field("prompt", "p"), FormPart.field("size", "auto"),
                 FormPart.file("image[]", picture("jpeg", 32, 32)), FormPart.file("image[]", picture("png", 100, 60)));
         assertEquals("64x64", get(json(auto), "size"), "the first image's, at least 64 a side");
+    }
+
+    /**
+     * Fornax4j's own text_encoder is passed on by both image routes as named, and only a string that names something
+     * is taken: anything else is a 400 on it, before the engines are asked (#758).
+     */
+    @Test void aTextEncoderIsPassedOnByBothImageRoutes() throws Exception {
+        var r = post("/v1/images/generations", "{\"model\": \"flux2-klein\", \"prompt\": \"p\", \"size\": \"64x64\", "
+                + "\"text_encoder\": \"someone/enc-GGUF:Q8_0\"}");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(engines.requests.getLast().endsWith(", textEncoder=someone/enc-GGUF:Q8_0]"), engines.requests.getLast());
+        int asked = engines.requests.size();
+        String notAString = "text_encoder must be a string: an org/name:TAG reference or a chat model's alias";
+        String blank = "text_encoder must not be blank: leave it out for the model's own";
+        for (String[] bad : new String[][] {{"5", notAString}, {"[\"a.gguf\"]", notAString}, {"{}", notAString},
+                {"true", notAString}, {"\" \"", blank}, {"\"a\\nb\"", "text_encoder has a control character in it"},
+                {"\"" + "a".repeat(4097) + "\"", "text_encoder can be at most 4096 characters"}}) {
+            var x = post("/v1/images/generations", "{\"model\": \"flux2-klein\", \"prompt\": \"p\", \"text_encoder\": " + bad[0] + "}");
+            assertEquals(400, x.statusCode(), bad[0]);
+            assertEquals("text_encoder", get(json(x), "error", "param"));
+            assertEquals(bad[1], get(json(x), "error", "message"));
+        }
+        assertEquals(asked, engines.requests.size(), "none reached the engines");
+        var edit = edit(FormPart.field("model", "flux2-klein"), FormPart.field("prompt", "p"),
+                FormPart.file("image", picture("png", 64, 64)), FormPart.field("text_encoder", "someone/Enc-GGUF:Q8_0"));
+        assertEquals(200, edit.statusCode(), edit.body());
+        assertTrue(engines.edited.getLast().contains(", textEncoder=someone/Enc-GGUF:Q8_0]|"), engines.edited.getLast());
+        int edits = engines.edited.size();
+        var refused = edit(FormPart.field("model", "flux2-klein"), FormPart.field("prompt", "p"),
+                FormPart.file("image", picture("png", 64, 64)), FormPart.field("text_encoder", " "));
+        assertEquals(400, refused.statusCode(), refused.body());
+        assertEquals("text_encoder", get(json(refused), "error", "param"));
+        assertEquals(blank, get(json(refused), "error", "message"));
+        assertEquals(edits, engines.edited.size());
     }
 
     /** A mask is passed on to a model that takes one, and is a 400 on mask for one that takes none. */

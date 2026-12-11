@@ -3,7 +3,9 @@ package org.liberationdata.fornax.sd;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.LocalRuntime;
+import org.liberationdata.fornax.UnknownModelException;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
@@ -14,8 +16,10 @@ import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.SharedState;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.hub.TextEncoders;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -37,10 +41,14 @@ class DiffusionProviderTest {
     @AfterEach
     void closeShared() { shared.close(); }
 
+    /** The runtime {@link #provider} made: its settings and its pool. */
+    LocalRuntime runtime;
+
     DiffusionProvider provider() {
         // the runtime a Fornax's first provider makes, but over a hub of the test's own
-        FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
-        shared.get(LocalRuntime.class, () -> new LocalRuntime(LocalRuntime.Settings.defaults(hub)));
+        FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
+                .offline(true).token(null).build();
+        runtime = shared.get(LocalRuntime.class, () -> new LocalRuntime(LocalRuntime.Settings.defaults(hub)));
         return new DiffusionProvider(shared);
     }
 
@@ -217,6 +225,100 @@ class DiffusionProviderTest {
         assertEquals(4, given.steps());
         assertEquals(1.5, given.cfg());
         assertTrue(given.seed() >= 0 && given.seed() < Integer.MAX_VALUE, "a random seed, as a server picks: " + given.seed());
+    }
+
+    /** A GGUF text encoder's header alone: its architecture, width and layers ({@link TextEncoders#shape}). */
+    Path encoder(Path file, String arch, long width, long layers) throws Exception {
+        Files.createDirectories(file.getParent());
+        return Files.write(file, GgufHeaderTest.gguf("general.architecture", arch, arch + ".embedding_length", width,
+                arch + ".block_count", layers));
+    }
+
+    /** flux2-klein "downloaded" into the model folder: headers alone, its own text encoder of the shape given. */
+    Path flux2Klein(String arch, long width, long layers) throws Exception {
+        Path own = null;
+        for (var part : ModelCatalog.require("flux2-klein").parts()) {
+            Path f = dir.resolve("models").resolve(part.primary().file());
+            if (part.role().equals("llm")) own = encoder(f, arch, width, layers);
+            else Files.write(Files.createDirectories(f.getParent()).resolve(f.getFileName()), GgufHeaderTest.gguf("general.architecture", "flux"));
+        }
+        return own;
+    }
+
+    /**
+     * A text encoder that isn't on disk is an unknown model, before the set is looked up or fetched: nothing is
+     * downloaded for it though this Fornax downloads models (the hub is offline: a fetch would fail otherwise), for a
+     * draw or an edit, sync or async (#758).
+     */
+    @Test
+    void aTextEncoderNotOnDiskIsUnknownAndNothingIsDownloaded() {
+        var image = new BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB);
+        var request = ImageRequest.of("a kiln").withSize(64, 64).withTextEncoder("someone/enc-GGUF:Q8_0");
+        try (var p = provider()) {
+            assertTrue(runtime.settings().allowDownloads(), "downloads allowed: still none for the encoder");
+            ImageMaker m = p.open("flux2-klein").as(ImageMaker.class);
+            for (org.junit.jupiter.api.function.Executable call : List.<org.junit.jupiter.api.function.Executable>of(
+                    () -> m.generate(request), () -> m.generateAsync(request), () -> p.edit("flux2-klein", request, List.of(image)),
+                    () -> m.generate(request.withTextEncoder(dir.resolve("gone.gguf").toString())))) {
+                var e = assertThrows(UnknownModelException.class, call);
+                assertTrue(e.getMessage().startsWith("no text encoder "), e.getMessage());
+                assertTrue(e.getMessage().endsWith("a request's text encoder is never downloaded"), e.getMessage());
+            }
+            assertFalse(Files.exists(dir.resolve("hf")), "nothing fetched into the cache");
+            assertTrue(runtime.pool().entries().isEmpty(), "nothing loaded");
+        }
+    }
+
+    /**
+     * A text encoder of another shape than the set's own is refused naming both, in the words the CLI gives, once the
+     * set is found and before it loads (no native library here: a call that got as far as loading would fail with
+     * UnsatisfiedLinkError) (#758).
+     */
+    @Test
+    void aTextEncoderOfAnotherShapeIsRefusedBeforeAnythingLoads() throws Exception {
+        Path own = flux2Klein("qwen3", 2560, 36);
+        Path other = encoder(dir.resolve("big.gguf"), "qwen3", 4096, 36);
+        var image = new BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB);
+        var request = ImageRequest.of("a kiln").withSize(64, 64).withTextEncoder(other.toString());
+        String words = TextEncoders.refusal("flux2-klein", own, other).orElseThrow();
+        assertTrue(words.contains("4096 wide, 36 layers") && words.contains("2560 wide, 36 layers"), words);
+        try (var p = provider()) {
+            ImageMaker m = p.open("flux2-klein").as(ImageMaker.class);
+            assertEquals(words, assertThrows(IllegalArgumentException.class, () -> m.generate(request)).getMessage());
+            assertEquals(words, assertThrows(IllegalArgumentException.class,
+                    () -> p.edit("flux2-klein", request, List.of(image))).getMessage());
+            var notOne = assertThrows(IllegalArgumentException.class, () -> m.generate(request.withTextEncoder(
+                    Files.writeString(dir.resolve("notes.txt"), "hello").toString())));
+            assertTrue(notOne.getMessage().startsWith("notes.txt isn't a text encoder Fornax4j can read"), notOne.getMessage());
+            assertTrue(runtime.pool().entries().isEmpty(), "nothing loaded");
+        }
+    }
+
+    /**
+     * The set with another text encoder is another model in the pool: its key the set's with the encoder's real path,
+     * so a request with it and one without never share a loaded model, and two with the same file, however each names
+     * it, do (#758).
+     */
+    @Test
+    void aSetWithAnotherTextEncoderIsKeyedByItsFile() throws Exception {
+        Path own = flux2Klein("qwen3", 2560, 36);
+        Path tuned = encoder(dir.resolve("tuned.gguf"), "qwen3", 2560, 36), again = encoder(dir.resolve("again.gguf"), "qwen3", 2560, 36);
+        Path link = Files.createSymbolicLink(dir.resolve("link.gguf"), tuned);
+        var set = ModelCatalog.require("flux2-klein");
+        var files = new java.util.LinkedHashMap<String, Path>();
+        for (var part : set.parts()) files.put(part.role(), dir.resolve("models").resolve(part.primary().file()));
+        var found = new LocalModels.Found(LocalModels.key(Capability.IMAGE, "flux2-klein"), "flux2-klein", Capability.IMAGE, files, set);
+        assertEquals(own, found.file("llm"));
+        var withTuned = ImageGeneration.withTextEncoder(found, tuned);
+        assertNotEquals(found.key(), withTuned.key(), "never the set with its own");
+        assertEquals(withTuned.key(), ImageGeneration.withTextEncoder(found, link).key(), "the same file, however named");
+        Files.createDirectories(dir.resolve("x"));
+        assertEquals(withTuned.key(), ImageGeneration.withTextEncoder(found, dir.resolve("x/../tuned.gguf")).key());
+        assertNotEquals(withTuned.key(), ImageGeneration.withTextEncoder(found, again).key(), "another file of the same shape");
+        assertEquals(tuned.toRealPath(), withTuned.file("llm"), "what ImageGeneration.load gives the engine as its llm");
+        assertEquals(found.file("vae"), withTuned.file("vae"));
+        assertEquals("flux2-klein", withTuned.id());
+        assertTrue(withTuned.key().startsWith(found.key() + LocalModels.VARIANT), withTuned.key());
     }
 
     @Test

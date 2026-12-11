@@ -21,12 +21,20 @@ import java.util.Objects;
  * @param steps    denoising steps, from 1 to 100, or null for the model's own
  * @param cfgScale how closely the image follows the prompt (0 or more, finite), or null for the model's own
  * @param seed     the first image's seed (0 or more), or null for a random one
+ * @param textEncoder another text encoder in place of the model's own, or null for its own, as
+ *                 {@link ImageRequest#withTextEncoder} takes it
  */
 public record ImageEditRequest(String prompt, List<Image> images, int width, int height, int n, Integer steps,
-                               Double cfgScale, Long seed) {
+                               Double cfgScale, Long seed, String textEncoder) {
     public ImageEditRequest {
         Objects.requireNonNull(prompt, "prompt");
         images = List.copyOf(images);
+    }
+
+    /** With the model's own text encoder: the constructor of the releases before {@link #textEncoder} came. */
+    public ImageEditRequest(String prompt, List<Image> images, int width, int height, int n, Integer steps,
+                            Double cfgScale, Long seed) {
+        this(prompt, images, width, height, n, steps, cfgScale, seed, null);
     }
 
     /** One image of the images as the prompt says, at the first image's size, with the model's own settings. */
@@ -36,22 +44,27 @@ public record ImageEditRequest(String prompt, List<Image> images, int width, int
 
     /** In multiples of 16, from 64 to 4096 a side and at most 4 megapixels; 0 and 0 for the first image's. */
     public ImageEditRequest withSize(int width, int height) {
-        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed);
+        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder);
     }
 
     public ImageEditRequest withN(int n) {
-        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed);
+        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder);
     }
 
     public ImageEditRequest withSteps(int steps) {
-        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed);
+        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder);
     }
 
     public ImageEditRequest withCfgScale(double cfgScale) {
-        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed);
+        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder);
     }
 
     public ImageEditRequest withSeed(long seed) {
-        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed);
+        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder);
+    }
+
+    /** Edited with another text encoder in place of the model's own, or null for its own ({@link ImageRequest#withTextEncoder}). */
+    public ImageEditRequest withTextEncoder(String textEncoder) {
+        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder);
     }
 }

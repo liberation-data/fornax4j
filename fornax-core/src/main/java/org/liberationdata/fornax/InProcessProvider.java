@@ -39,6 +39,7 @@ import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 
 /**
  * The part of an engine module's in-process provider ({@link LocalProvider}, for fornax-api's {@code Fornax}) that
@@ -526,11 +527,30 @@ public abstract class InProcessProvider implements LocalProvider {
      */
     protected final <M extends AutoCloseable, R> R call(String id, Capability use, LoadListener loads,
             Function<? super M, ? extends R> work) {
+        return call(id, use, UnaryOperator.identity(), loads, work);
+    }
+
+    /**
+     * {@link #call(String, Capability, Function)} on the model {@code as} makes of the one found: for a request that
+     * loads a variant of it ({@link Found#withFile}: an image set with another text encoder), which the pool keeps apart
+     * from the model itself, by its key. {@code as} runs once the model is found (downloaded, where it may be), before
+     * anything is leased or loaded; an {@link IllegalArgumentException} from it is the request's fault, thrown as it is,
+     * as one from {@code work} is. A variant is never pinned for its host's saved pins ({@link LocalRuntime#pinsOnCall}):
+     * those are the model's own.
+     */
+    protected final <M extends AutoCloseable, R> R call(String id, Capability use, UnaryOperator<Found> as,
+            Function<? super M, ? extends R> work) {
+        return call(id, use, as, LoadListener.NONE, work);
+    }
+
+    private <M extends AutoCloseable, R> R call(String id, Capability use, UnaryOperator<Found> as, LoadListener loads,
+            Function<? super M, ? extends R> work) {
         checkOpen();
         ModelPool.Lease<AutoCloseable> leased;
         long[] took = {0};
         LoadListener counted = counting(loads, took);
         long leasing, leasedAt;
+        IllegalArgumentException[] requests = {null};   // as's refusal: the request's, not the model's
         // as the runtime's loading allows: a model not loaded is refused, not downloaded or loaded, when it loads none
         try {
             ModelSet set = ModelCatalog.byName(id).orElse(null);
@@ -540,15 +560,19 @@ public abstract class InProcessProvider implements LocalProvider {
             if (!runs(set) && models.use(id) == use)
                 throw new IllegalArgumentException(set == null ? id + " isn't a catalogue set, and " + mine
                         + " runs only those here" : set.id() + " runs on " + set.engine() + ", not on " + mine);
-            Found found = runtime.forCall(id, use);
+            Found own = runtime.forCall(id, use), found;
+            try { found = as.apply(own); }
+            catch (IllegalArgumentException e) { throw requests[0] = e; }
             leasing = System.nanoTime();
             // its host keeps it pinned: its load is a pin
-            if (runtime.pinsOnCall(found)) pin(found, runtime.context(found, 0), false, counted);
+            if (found.key().equals(own.key()) && runtime.pinsOnCall(found))
+                pin(found, runtime.context(found, 0), false, counted);
             leased = lease(found, runtime.callAdmission(), counted);
             leasedAt = System.nanoTime();
         }
         catch (RuntimeException e) {   // the Fornax closed while it downloaded: its pool refuses the lease
             if (closed || runtime.closed()) throw closed(e);
+            if (e == requests[0]) throw e;
             if (e instanceof IllegalArgumentException refused && !(e instanceof UnknownModelException))
                 throw new ModelRefusedException(refused);
             throw told(e);   // the pool refusing a load: a lost device, failed models' kept memory
@@ -602,6 +626,21 @@ public abstract class InProcessProvider implements LocalProvider {
     protected final <M extends AutoCloseable, R> CompletableFuture<R> callAsync(String id, Capability use,
             LoadListener loads, BiFunction<? super M, CompletableFuture<R>, ? extends R> work,
             BiFunction<? super R, CallTiming, ? extends R> stamp) {
+        return callAsync(id, use, UnaryOperator.identity(), loads, work, stamp);
+    }
+
+    /**
+     * {@link #callAsync(String, Capability, BiFunction)} on the model {@code as} makes of the one found, as
+     * {@link #call(String, Capability, UnaryOperator, Function)} has it.
+     */
+    protected final <M extends AutoCloseable, R> CompletableFuture<R> callAsync(String id, Capability use,
+            UnaryOperator<Found> as, BiFunction<? super M, CompletableFuture<R>, ? extends R> work) {
+        return callAsync(id, use, as, LoadListener.NONE, work, (r, timing) -> r);
+    }
+
+    private <M extends AutoCloseable, R> CompletableFuture<R> callAsync(String id, Capability use, UnaryOperator<Found> as,
+            LoadListener loads, BiFunction<? super M, CompletableFuture<R>, ? extends R> work,
+            BiFunction<? super R, CallTiming, ? extends R> stamp) {
         checkOpen();
         CompletableFuture<R> out = new CompletableFuture<>();
         try {
@@ -610,7 +649,7 @@ public abstract class InProcessProvider implements LocalProvider {
                 CallTiming[] timing = {null};
                 LoadListener timed = LoadListener.also(loads, t -> timing[0] = t);
                 try {
-                    R r = this.<M, R>call(id, use, timed, m -> work.apply(m, out));
+                    R r = this.<M, R>call(id, use, as, timed, m -> work.apply(m, out));
                     out.complete(stamp.apply(r, timing[0]));
                 }
                 catch (Throwable t) { out.completeExceptionally(t); }

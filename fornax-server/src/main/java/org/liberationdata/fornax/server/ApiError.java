@@ -106,8 +106,14 @@ final class ApiError extends RuntimeException {
                 null, null, Json.obj("context_length", e.contextLength()), null);
     }
 
-    static ApiError noSuchModel(String message) {
-        return new ApiError(404, "invalid_request_error", message, "model", "model_not_found");
+    static ApiError noSuchModel(String message) { return noSuchModel(message, "model"); }
+
+    /**
+     * {@link #noSuchModel(String)} for a model a request names in another field than {@code model}: an image request's
+     * {@code text_encoder}.
+     */
+    static ApiError noSuchModel(String message, String param) {
+        return new ApiError(404, "invalid_request_error", message, param, "model_not_found");
     }
 
     /**
@@ -119,7 +125,8 @@ final class ApiError extends RuntimeException {
      * no business knowing the directories. Its body has the figures beside the error, for a client that shows them its
      * own way: {@code needed_bytes}, {@code available_bytes} and the {@code holders}, each with its {@code id},
      * {@code resident_bytes}, {@code pinned} and {@code in_use} (fornax-api's {@code NoRoomException} reads them),
-     * each {@code id} whole, as {@code GET /v1/models} lists it (a path too), so that a client can unload or unpin it;
+     * each {@code id} whole, as {@code GET /v1/models} lists it (a path too; a variant's its set's,
+     * {@link #unloadedAs}), so that a client can unload or unpin it;
      * and the {@code budget_bytes} it was refused within; and for a language model's load or pin, the
      * {@code max_context_length} it was trained for ({@code NoRoomException.maxContextLength}), for a client to offer a
      * smaller size. A pin refused for the pin cap has the {@code pin_cap_bytes} too ({@code NoRoomException.pinCapBytes}),
@@ -136,7 +143,7 @@ final class ApiError extends RuntimeException {
         for (String id : ids) message = message.replace(id, withoutPaths(id));
         List<Object> holders = new ArrayList<>();
         for (var h : e.holders())
-            holders.add(Json.obj("id", h.id(), "resident_bytes", h.bytes(), "pinned", h.pinned(),
+            holders.add(Json.obj("id", unloadedAs(h.id()), "resident_bytes", h.bytes(), "pinned", h.pinned(),
                     "in_use", h.inUse()));
         Map<String, Object> extra = Json.obj("needed_bytes", e.needed(), "available_bytes", e.available(),
                 "budget_bytes", e.budget(), "holders", holders);
@@ -147,17 +154,33 @@ final class ApiError extends RuntimeException {
     }
 
     /**
+     * The id a body names a model by, for a client to load, unload or unpin it by: a variant's
+     * ({@link org.liberationdata.fornax.LocalModels#VARIANT}: an image set with another text encoder, its encoder's
+     * path on this server's disk after it) is its set's, whose unload unloads it too; any other id is its own.
+     */
+    static String unloadedAs(String id) {
+        int variant = id.indexOf(org.liberationdata.fornax.LocalModels.VARIANT);
+        return variant < 0 ? id : id.substring(0, variant);
+    }
+
+    /**
      * A 409: a request named a model that isn't loaded, on a server that loads models only when told to
      * ({@code --load explicit}), so nothing was loaded for it. Like {@link #insufficientMemory}, a conflict with the
      * server's state that goes away once the model is loaded ({@code POST /v1/models/{id}/load} or {@code /pin}). Its
      * body says the model's {@code id}, that it isn't {@code pinned} (unless the server has it saved as pinned; a model
      * route's error says both), and the {@code size_bytes} loading it takes, for a host weighing whether to load it;
-     * the message names it by id, not by pool key, a path cut to its file name.
+     * the message names it by id, not by pool key, a path cut to its file name. A variant of a model (an image set with
+     * another text encoder: {@link org.liberationdata.fornax.LocalModels#VARIANT}), which no request loads here, is
+     * named so in the message, which says so, and by its model's id in the body.
      */
     static ApiError notLoaded(NotLoadedException e) {
         String key = e.key(), id = key.substring(key.indexOf(':') + 1);
-        String message = e.getMessage().replace(key, withoutPaths(id))
-                + ". This server loads a model only when told to: POST /v1/models/{id}/load or /pin";
+        boolean variant = id.contains(org.liberationdata.fornax.LocalModels.VARIANT);
+        String message = e.getMessage().replace(key, withoutPaths(id)) + (!variant
+                ? ". This server loads a model only when told to: POST /v1/models/{id}/load or /pin"
+                : ". This server loads a model only when told to, and a model with another text encoder can't be: leave"
+                + " text_encoder out");
+        id = unloadedAs(id);
         return new ApiError(409, "invalid_request_error", message, "model", "model_not_loaded", id, false, e.sizeBytes(), null,
                 null);
     }

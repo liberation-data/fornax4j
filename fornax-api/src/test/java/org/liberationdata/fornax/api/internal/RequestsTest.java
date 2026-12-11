@@ -92,6 +92,27 @@ class RequestsTest {
         assertEquals("seed must be a whole number (0 or more)", refused(() -> Requests.image(ok.withSeed(-1))));
     }
 
+    /** Another text encoder's name, as a server checks text_encoder: whether it is on disk is the model's to say (#758). */
+    @Test
+    void refusesATextEncoderNameAServerWould() {
+        var ok = ImageRequest.of("a kiln");
+        assertEquals("org/enc-GGUF:Q8_0", Requests.image(ok.withTextEncoder("org/enc-GGUF:Q8_0")).textEncoder());
+        Requests.textEncoder("/models/\u00e9ncoder " + "a".repeat(Requests.MAX_TEXT_ENCODER - 18));
+        String blank = "text_encoder must not be blank: leave it out for the model's own";
+        assertEquals(blank, refused(() -> Requests.image(ok.withTextEncoder(" "))));
+        assertEquals(blank, refused(() -> Requests.image(ok.withTextEncoder(""))));
+        assertEquals("text_encoder can be at most 4096 characters",
+                refused(() -> Requests.image(ok.withTextEncoder("a".repeat(Requests.MAX_TEXT_ENCODER + 1)))));
+        for (String control : List.of("a\0b", "a\nb", "a\rb", "a\u001bb", "a\u0085b"))
+            assertEquals("text_encoder has a control character in it", refused(() -> Requests.image(ok.withTextEncoder(control))));
+        var png = Image.of(ByteBuffer.allocate(33)
+                .putLong(0x89504E470D0A1A0AL).putInt(13).putInt(0x49484452).putInt(64).putInt(48).array());
+        var edit = ImageEditRequest.of("a kiln", List.of(png));
+        assertEquals("text_encoder has a control character in it",
+                refused(() -> Requests.imageEdit(edit.withTextEncoder("a\tb"))));
+        assertEquals("e.gguf", Requests.imageEdit(edit.withTextEncoder("e.gguf")).textEncoder());
+    }
+
     @Test
     void refusesSpeechAServerWould() {
         assertEquals("Hi", Requests.speechText("Hi", "text"));

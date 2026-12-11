@@ -402,6 +402,19 @@ that hangs up before then doesn't stop the drawing: the server can't tell it has
 `qwen-image-edit` needs a picture to edit, which this route doesn't take: it is refused here, and runs at
 [`/v1/images/edits`](#image-edits).
 
+`text_encoder`, Fornax4j's own too, loads the set with another text encoder in place of its own, as
+`fornax image --text-encoder` does: a fine-tune of the language model the image model was trained with, which changes
+how it reads a prompt. It names a model in the server's cache by an `org/name[@commit][:TAG]` reference or a chat
+model's alias (`qwen3-vl-4b`); a path is a `400`, as a client names models, not files on the server's disk. It must be
+downloaded already: the server never downloads a text encoder for a
+request, whether or not it was started with `--allow-downloads`, so one it can't find is a `404` on `text_encoder`
+(`model_not_found`); `fornax pull` it first. Its header is checked against the set's own encoder before anything loads:
+a file of another architecture, width or number of layers, or one that is no text encoder Fornax4j can read, is a
+`400` on `text_encoder` that names both. The set loaded with it is another model in memory from the set with its own,
+kept and unloaded as any model is, but not listed by `/v1/models`: unloading the set
+(`POST /v1/models/{id}/unload`) unloads it too; under
+[`--load explicit`](#loading-only-when-told-to---load-explicit) a request can't load it, so it is `model_not_loaded`.
+
 ### Image edits
 
 `POST /v1/images/edits` edits images as its prompt says, in OpenAI's multipart shape, so its clients' `images.edit`
@@ -435,8 +448,9 @@ curl http://127.0.0.1:54154/v1/images/edits -F model=qwen-image-edit -F prompt="
 - `mask`: none of these models takes one (they edit the whole picture as the prompt says, and stable-diffusion.cpp's
   mask marks what to repaint of a starting image, which they don't start from), so a mask is a `400` on `mask` rather
   than dropped: say in the prompt what to change.
-- `n`, `size`, `seed`, `steps`, `cfg_scale` and `response_format` (`b64_json` only), as `/v1/images/generations`
-  takes them and with its limits, each a `400` on its own name. `size` left out (or `auto`) is the first image's,
+- `n`, `size`, `seed`, `steps`, `cfg_scale`, `text_encoder` and `response_format` (`b64_json` only), as
+  `/v1/images/generations` takes them and with its limits, each a `400` (a `404` for a text encoder not on disk) on its
+  own name. `size` left out (or `auto`) is the first image's,
   scaled down to 4 megapixels and to multiples of 16 where it isn't, and within 64 to 4096 a side.
 
 The reply is `/v1/images/generations`' own: `b64_json` PNGs, `output_format` and `size`. One edit at a time decodes its

@@ -81,7 +81,7 @@ public interface ImageEdits {
 
     /**
      * The edit as a draw's request: its size the first image's where it names none ({@link ImageGeneration#sizeFor}),
-     * as a server's {@code size} of {@code auto} is.
+     * as a server's {@code size} of {@code auto} is; its text encoder, if it names one, as it is.
      */
     static ImageRequest request(ImageEditRequest r, List<BufferedImage> images) {
         int w = r.width(), h = r.height();
@@ -90,6 +90,6 @@ public interface ImageEdits {
             w = auto.width;
             h = auto.height;
         }
-        return new ImageRequest(r.prompt(), w, h, r.n(), r.steps(), r.cfgScale(), r.seed());
+        return new ImageRequest(r.prompt(), w, h, r.n(), r.steps(), r.cfgScale(), r.seed(), r.textEncoder());
     }
 }

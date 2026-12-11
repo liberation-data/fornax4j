@@ -17,6 +17,7 @@ import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.sd.internal.ImageEdits;
 
 import java.awt.image.BufferedImage;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
@@ -24,6 +25,7 @@ import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.function.UnaryOperator;
 
 /**
  * fornax-api's images in-process, through stable-diffusion.cpp: with fornax-sd on the classpath, {@code Fornax.open()}
@@ -32,7 +34,9 @@ import java.util.concurrent.CompletionException;
  * needs an image to edit (Qwen-Image-Edit) has no {@link Capability#IMAGE} trait here or there, only
  * {@link Capability#IMAGE_EDIT}: an {@link ImageEditor}, as FLUX.2 [klein] is too. Fornax4j Server edits through this
  * provider ({@link ImageEdits}), in the same pool ({@link InProcessProvider} has the rest: names, downloads, the pool,
- * closing).
+ * closing). A request may name another text encoder in place of a set's own ({@link ImageRequest#textEncoder}): one on
+ * disk already, never downloaded for it, of the set's own encoder's shape; the set loaded with it is another model in the
+ * pool ({@link ImageGeneration#withTextEncoder}).
  *
  * <p>Public only for {@link java.util.ServiceLoader}, which finds its {@link Factory}; use it through {@code Fornax}.
  */
@@ -78,7 +82,20 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
      */
     @Override public List<Image> edit(String model, ImageRequest request, List<BufferedImage> images) {
         List<DiffusionModel.Request> requests = editRequests(model, request, images);
-        return call(model, Capability.IMAGE, (DiffusionModel m) -> draw(m, requests));
+        return call(model, Capability.IMAGE, encoder(request), (DiffusionModel m) -> draw(m, requests));
+    }
+
+    /**
+     * The set as a request loads it: with its own text encoder, or with the one it names in its place
+     * ({@link ImageRequest#textEncoder}), looked up on disk now ({@link ImageGeneration#textEncoder}: one that isn't is
+     * an {@code UnknownModelException}, before the set is found or downloaded) and checked against the set's own once
+     * the set is found ({@link ImageGeneration#withTextEncoder}), before anything loads: the set with it is another
+     * model in the pool, by its key.
+     */
+    private UnaryOperator<Found> encoder(ImageRequest request) {
+        if (request.textEncoder() == null) return UnaryOperator.identity();
+        Path encoder = ImageGeneration.textEncoder(request.textEncoder(), runtime().settings().hub());
+        return f -> ImageGeneration.withTextEncoder(f, encoder);
     }
 
     /** {@link #edit}'s requests, checked as it says, before anything loads. */
@@ -113,8 +130,9 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
      * cancelling the returned one cancels: the run stops at its next step, or never starts if it is still waiting for the
      * model's thread; the images not yet begun aren't.
      */
-    private CompletableFuture<List<Image>> drawAsync(String id, List<DiffusionModel.Request> requests) {
-        return callAsync(id, Capability.IMAGE, (DiffusionModel m, CompletableFuture<List<Image>> out) -> {
+    private CompletableFuture<List<Image>> drawAsync(String id, UnaryOperator<Found> as,
+                                                     List<DiffusionModel.Request> requests) {
+        return callAsync(id, Capability.IMAGE, as, (DiffusionModel m, CompletableFuture<List<Image>> out) -> {
             List<Image> images = new ArrayList<>();
             for (var r : requests) {
                 if (out.isDone()) throw new CancellationException("cancelled");
@@ -141,13 +159,14 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
         @Override public List<Image> generate(ImageRequest request) {
             need(Capability.IMAGE);
             List<DiffusionModel.Request> requests = requests(id(), request);
-            return call(id(), Capability.IMAGE, (DiffusionModel m) -> draw(m, requests));
+            return call(id(), Capability.IMAGE, encoder(request), (DiffusionModel m) -> draw(m, requests));
         }
 
         /** Cancelling the future stops the drawing ({@link #drawAsync}). */
         @Override public CompletableFuture<List<Image>> generateAsync(ImageRequest request) {
             need(Capability.IMAGE);
-            return drawAsync(id(), requests(id(), request));
+            List<DiffusionModel.Request> requests = requests(id(), request);
+            return drawAsync(id(), encoder(request), requests);
         }
 
         @Override public List<Image> edit(ImageEditRequest request) {
@@ -160,7 +179,9 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
             need(Capability.IMAGE_EDIT);
             Requests.imageEdit(request);
             List<BufferedImage> images = ImageEdits.decode(request.images());
-            return drawAsync(id(), editRequests(id(), ImageEdits.request(request, images), images));
+            ImageRequest drawn = ImageEdits.request(request, images);
+            List<DiffusionModel.Request> requests = editRequests(id(), drawn, images);
+            return drawAsync(id(), encoder(drawn), requests);
         }
     }
 }

@@ -113,6 +113,43 @@ class InProcessProviderTest {
         }
     }
 
+    /**
+     * A call on a variant of the model found ({@link Found#withFile}: an image set with another text encoder, #758) is
+     * leased under a key of its own: never the model loaded with its own file, the same one for the same file however it
+     * is named, and left out of the listing. A refusal of the variant is the request's, thrown as it is, before anything
+     * loads.
+     */
+    @Test
+    void aVariantIsAnotherModelInThePoolByItsFile() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        Path other = chatGguf("other.gguf"), link = Files.createSymbolicLink(dir.resolve("link.gguf"), other);
+        java.util.function.UnaryOperator<Found> withOther = f -> f.withFile("gguf", other), withLink = f -> f.withFile("gguf", link);
+        Function<Engine, Engine> same = e -> e;
+        try (var p = new Echo(shared, hub())) {
+            Engine own = p.call(path, Capability.CHAT, same);
+            Engine variant = p.call(path, Capability.CHAT, withOther, same);
+            assertNotSame(own, variant);
+            assertSame(variant, p.call(path, Capability.CHAT, withLink, same), "the same file, however it is named");
+            assertSame(own, p.call(path, Capability.CHAT, same));
+            assertEquals(2, p.loaded.size());
+            String key = LocalModels.key(Capability.CHAT, path);
+            assertEquals(List.of(key, key + LocalModels.VARIANT + "gguf " + other.toRealPath() + ")"),
+                    p.pool().entries().stream().map(ModelPool.Entry::key).sorted().toList());
+            assertEquals(List.of(path), p.models().stream().map(ModelInfo::id).toList(), "the variant has no name to list");
+            var refused = new IllegalArgumentException("the request's");
+            java.util.function.UnaryOperator<Found> refusing = f -> { throw refused; };
+            assertSame(refused, assertThrows(IllegalArgumentException.class, () -> p.call(path, Capability.CHAT, refusing, same)),
+                    "not a ModelRefusedException: the model is fine");
+            var gone = assertThrows(IllegalStateException.class, () -> p.call(path, Capability.CHAT,
+                    (java.util.function.UnaryOperator<Found>) f -> f.withFile("mmproj", other), same));
+            assertTrue(gone.getMessage().contains("has no mmproj"), gone.getMessage());
+            assertEquals(2, p.loaded.size(), "nothing more loaded");
+            // unloading the model unloads its variants too: they have no name of their own to unload them by
+            p.manage(path, LocalProvider.Action.UNLOAD);
+            assertEquals(List.of(), p.pool().entries().stream().filter(ModelPool.Entry::loaded).map(ModelPool.Entry::key).toList());
+        }
+    }
+
     @Test
     void loadsOnceAndListsWhatIsLoaded() throws Exception {
         String path = chatGguf("model.gguf").toString();

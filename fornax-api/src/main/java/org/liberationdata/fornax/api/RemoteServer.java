@@ -1148,6 +1148,7 @@ final class RemoteServer {
             if (r.steps() != null) fields.put("steps", String.valueOf(r.steps()));
             if (r.cfgScale() != null) fields.put("cfg_scale", String.valueOf(r.cfgScale()));
             if (r.seed() != null) fields.put("seed", String.valueOf(r.seed()));
+            if (r.textEncoder() != null) fields.put("text_encoder", r.textEncoder());
             List<FilePart> images = new ArrayList<>();
             for (Image i : r.images()) images.add(new FilePart("image", "image.png", "image/png", i.png()));
             return form("images/edits", fields, images);
@@ -1279,6 +1280,7 @@ final class RemoteServer {
             if (r.steps() != null) body.put("steps", r.steps());
             if (r.cfgScale() != null) body.put("cfg_scale", r.cfgScale());
             if (r.seed() != null) body.put("seed", r.seed());
+            if (r.textEncoder() != null) body.put("text_encoder", r.textEncoder());
             return body;
         }
 

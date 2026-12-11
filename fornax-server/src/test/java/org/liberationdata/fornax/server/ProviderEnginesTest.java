@@ -107,6 +107,15 @@ class ProviderEnginesTest {
         return Files.write(dir.resolve(name), GgufHeaderTest.gguf(header));
     }
 
+    /** A GGUF in {@link #hub()}'s cache, as {@code org/name:file} names it, at one commit on main. */
+    private Path cachedGguf(String repo, String file, Object... header) throws Exception {
+        Path r = Files.createDirectories(dir.resolve("hf/models--" + repo.replace("/", "--")));
+        Path snap = Files.createDirectories(r.resolve("snapshots/" + "c".repeat(40)));
+        Files.createDirectories(r.resolve("refs"));
+        Files.writeString(r.resolve("refs/main"), "c".repeat(40));
+        return Files.write(snap.resolve(file), GgufHeaderTest.gguf(header));
+    }
+
     private static String listedKind(ProviderEngines e, String id) {
         return e.models().stream().filter(m -> m.id().equals(id)).findFirst().orElseThrow(() -> new AssertionError(id)).kind();
     }
@@ -683,6 +692,104 @@ class ProviderEnginesTest {
     /** An image file to edit, as the route checked it: a PNG of this size. */
     static ImageFile png(int width, int height) throws Exception {
         return ImageFile.of("image", new Multipart.Part("image", "a.png", FornaxServerTest.picture("png", width, height)));
+    }
+
+    /**
+     * A text encoder a request names is looked up on disk alone: one that isn't there is a 404 on text_encoder, with
+     * nothing downloaded though this server downloads models; one of another shape than the set's own a 400 there, in
+     * the words the CLI gives, naming both; a catalogue model of another kind a 400 there too, and a path, which a
+     * client never names (not even of a file that is there). All before anything loads, for a draw and an edit; one of
+     * the set's shape, named by its reference in the cache, reaches the provider as the file checked (#758).
+     */
+    @Test void aTextEncoderIsLookedUpOnDiskAndCheckedBeforeAnythingLoads() throws Exception {
+        List<Object> pulled = new CopyOnWriteArrayList<>();
+        try (var e = faked(hub(), List.of(), s -> {}, true, pulled::add)) {
+            Path own = dir.resolve("models").resolve(ModelCatalog.require("flux2-klein").part("llm").orElseThrow().primary().file());
+            Files.write(own, GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.embedding_length", 2560L, "qwen3.block_count", 36L));
+            Path onDisk = gguf("tuned.gguf", "general.architecture", "qwen3", "qwen3.embedding_length", 2560L, "qwen3.block_count", 36L);
+            var missing = new Engines.ImageJob("p", 64, 64, 1, null, 0, 1, "someone/enc-GGUF:Q8_0");
+            var editMissing = new Engines.EditJob(missing, List.of(png(64, 64)), null);
+            for (org.junit.jupiter.api.function.Executable call : List.<org.junit.jupiter.api.function.Executable>of(
+                    () -> e.images("flux2-klein", missing), () -> e.checkEdit("flux2-klein", editMissing),
+                    () -> e.edit("flux2-klein", editMissing))) {
+                ApiError x = assertThrows(ApiError.class, call);
+                assertEquals(404, x.status, x.getMessage());
+                assertEquals("text_encoder", x.param);
+                assertEquals("model_not_found", x.code);
+                assertTrue(x.getMessage().startsWith("no text encoder someone/enc-GGUF:Q8_0 on disk here"), x.getMessage());
+            }
+            assertEquals(List.of(), pulled, "nothing downloaded");
+            assertFalse(Files.exists(dir.resolve("hf")), "nothing in the cache");
+
+            // a path, there or not, is refused alike: whether a file is there is no answer a client gets
+            var path = new Engines.ImageJob("p", 64, 64, 1, null, 0, 1, onDisk.toString());
+            var gone = new Engines.ImageJob("p", 64, 64, 1, null, 0, 1, dir.resolve("gone.gguf").toString());
+            for (org.junit.jupiter.api.function.Executable call : List.<org.junit.jupiter.api.function.Executable>of(
+                    () -> e.images("flux2-klein", path), () -> e.checkEdit("flux2-klein", new Engines.EditJob(path, List.of(png(64, 64)), null)),
+                    () -> e.images("flux2-klein", gone), () -> e.checkEdit("flux2-klein", new Engines.EditJob(gone, List.of(png(64, 64)), null)))) {
+                ApiError x = assertThrows(ApiError.class, call);
+                assertEquals(400, x.status, x.getMessage());
+                assertEquals("text_encoder", x.param);
+                assertTrue(x.getMessage().startsWith("text_encoder names a model in this server's cache"), x.getMessage());
+            }
+
+            Path big = cachedGguf("someone/Big-GGUF", "big-Q8_0.gguf", "general.architecture", "qwen3", "qwen3.embedding_length", 4096L,
+                    "qwen3.block_count", 36L);
+            Path tuned = cachedGguf("someone/Tuned-GGUF", "tuned-Q8_0.gguf", "general.architecture", "qwen3", "qwen3.embedding_length", 2560L,
+                    "qwen3.block_count", 36L);
+
+            String words = org.liberationdata.fornax.hub.TextEncoders.refusal("flux2-klein", own, big).orElseThrow();
+            var wrong = new Engines.ImageJob("p", 64, 64, 1, null, 0, 1, "someone/Big-GGUF:Q8_0");
+            for (org.junit.jupiter.api.function.Executable call : List.<org.junit.jupiter.api.function.Executable>of(
+                    () -> e.images("flux2-klein", wrong), () -> e.edit("flux2-klein", new Engines.EditJob(wrong, List.of(png(64, 64)), null)))) {
+                ApiError x = assertThrows(ApiError.class, call);
+                assertEquals(400, x.status, x.getMessage());
+                assertEquals("text_encoder", x.param);
+                assertEquals(words, x.getMessage());
+            }
+            assertTrue(words.contains("4096 wide, 36 layers") && words.contains("2560 wide, 36 layers"), words);
+            ApiError kind = assertThrows(ApiError.class, () -> e.images("flux2-klein",
+                    new Engines.ImageJob("p", 64, 64, 1, null, 0, 1, "z-image-turbo")));
+            assertEquals(400, kind.status);
+            assertEquals("text_encoder", kind.param);
+            assertEquals(List.of(), fake.loaded, "refused before anything loaded");
+
+            var fits = new Engines.ImageJob("p", 64, 64, 1, null, 0, 1, "someone/Tuned-GGUF:Q8_0");
+            assertEquals(1, e.edit("flux2-klein", new Engines.EditJob(fits, List.of(png(64, 64)), null)).size());
+            assertEquals(tuned.toString(), fake.editRequests.getLast().textEncoder(),
+                    "passed on to the provider as the file checked, by its path");
+            assertEquals(List.of(), pulled);
+        }
+    }
+
+    /**
+     * Where models load only when told to, a set with another text encoder can't be: its 409 names it with the encoder's
+     * file name, says to leave text_encoder out, and gives the set's own id, not the variant's key with its path (#758).
+     */
+    @Test void aVariantNotLoadedIsNamedByItsSetsIdInTheBody() {
+        var x = ApiError.notLoaded(new org.liberationdata.fornax.NotLoadedException(
+                "IMAGE:flux2-klein" + LocalModels.VARIANT + "llm /models/x/enc.gguf)", 1L << 30));
+        assertEquals(409, x.status);
+        assertEquals("flux2-klein", x.model);
+        assertTrue(x.getMessage().startsWith("flux2-klein (with llm enc.gguf) is not loaded"), x.getMessage());
+        assertTrue(x.getMessage().endsWith("a model with another text encoder can't be: leave text_encoder out"), x.getMessage());
+    }
+
+    /**
+     * A variant holding memory is named in a 409's holders by its set's id, the name that unloads it, never by its
+     * encoder's path on the server's disk (#758).
+     */
+    @Test void aVariantHoldingMemoryIsNamedByItsSetsIdInTheHolders() {
+        String variant = "IMAGE:flux2-klein" + LocalModels.VARIANT + "llm /models/x/enc.gguf)";
+        try (var pool = new org.liberationdata.fornax.ModelPool(100, null)) {
+            pool.acquire(variant, 60, () -> (AutoCloseable) () -> {}).close();
+            var refused = assertThrows(org.liberationdata.fornax.NoRoomException.class, () -> pool.acquire("IMAGE:other", 60, 1,
+                    org.liberationdata.fornax.ModelPool.Admission.STRICT, () -> (AutoCloseable) () -> {}));
+            ApiError x = ApiError.insufficientMemory(refused);
+            assertEquals(List.of("flux2-klein"), ((List<?>) x.body().get("holders")).stream()
+                    .map(h -> ((Map<?, ?>) h).get("id")).toList());
+            assertFalse(x.getMessage().contains("/models/x"), x.getMessage());
+        }
     }
 
     /**

@@ -125,6 +125,53 @@ public final class TextEncoders {
                 + t.words() + ", and the image model was trained with " + o.words());
     }
 
+    /**
+     * {@link #mismatch} as a refusal says it to whoever asked for the replacement for the image set {@code setId}: the
+     * same words from {@code fornax image --text-encoder}, a server's {@code text_encoder} and fornax-api's
+     * {@code ImageRequest.withTextEncoder}.
+     */
+    public static Optional<String> refusal(String setId, Path own, Path replacement) {
+        return mismatch(own, replacement).map(why -> why + ". " + setId + " needs a text encoder of the model it was "
+                + "trained with, or a fine-tune of it.");
+    }
+
+    /**
+     * The text encoder a request names, if it is on disk already: a path to a file that exists; an
+     * {@code org/name[@commit][:TAG]} reference whose file the cache has ({@link FornaxHub#cached}); or a catalogue
+     * language model's alias ({@code qwen3-vl-4b}) whose files are all downloaded, its GGUF. From the disk alone: the Hub
+     * is never asked, and nothing is downloaded, as a request (a server's {@code text_encoder}, fornax-api's
+     * {@code ImageRequest.withTextEncoder}) is for an image model, whose downloads its caller allowed, not for another
+     * file it names. Empty for a name that is none of these, or isn't on disk; whether the file is a text encoder at all
+     * is {@link #mismatch}'s to say.
+     *
+     * @throws IllegalArgumentException for the alias of a catalogue model that is no language model (an image set, a
+     *                                  speech model): it has no text encoder to give
+     */
+    public static Optional<Path> onDisk(String name, FornaxHub hub) {
+        return ModelReferences.isPath(name) ? Optional.of(Path.of(name)) : cached(name, hub);
+    }
+
+    /**
+     * {@link #onDisk} for a name that is never taken for a path: a catalogue language model's alias or an
+     * {@code org/name[@commit][:TAG]} reference, looked up in the cache and model folders alone, as a server takes a
+     * client's {@code text_encoder}, so that no answer to a request says whether a file is on its machine. Empty for
+     * anything else, a path among them, without looking at the disk for it.
+     *
+     * @throws IllegalArgumentException as {@link #onDisk} throws it
+     */
+    public static Optional<Path> cached(String name, FornaxHub hub) {
+        var alias = ModelCatalog.byName(name);
+        if (alias.isPresent()) {
+            ModelSet m = alias.get();
+            if (m.kind() != ModelSet.Kind.CHAT && m.kind() != ModelSet.Kind.VISION)
+                throw new IllegalArgumentException(m.id() + " is " + m.kind().aNoun() + ", not a text encoder: name a "
+                        + "language model's GGUF by path, org/name:TAG or a chat model's alias");
+            var status = hub.status(m);
+            return status.available() ? Optional.ofNullable(status.paths().get("gguf")) : Optional.empty();
+        }
+        return ModelRef.tryParse(name).flatMap(hub::cached);
+    }
+
     private static Optional<Shape> safetensors(Path file) {
         Map<String, Object> header;
         try (InputStream in = Files.newInputStream(file)) {

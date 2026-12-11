@@ -155,4 +155,46 @@ class TextEncodersTest {
         assertEquals(List.of("flux3-klein"), ids(TextEncoders.imageSets(f, java.util.Map.of())),
                 "an empty header: read from the file");
     }
+
+    @Test void aRefusalSaysWhatTheSetNeeds() throws Exception {
+        Path own = gguf("own.gguf", "qwen3vl", 2560, 36);
+        assertEquals(Optional.empty(), TextEncoders.refusal("flux3-klein", own, gguf("same.gguf", "qwen3vl", 2560, 36)));
+        assertEquals("small.gguf doesn't fit in place of own.gguf: it is qwen3vl, 2048 wide, 28 layers, and the image model "
+                + "was trained with qwen3vl, 2560 wide, 36 layers. flux3-klein needs a text encoder of the model it was "
+                + "trained with, or a fine-tune of it.",
+                TextEncoders.refusal("flux3-klein", own, gguf("small.gguf", "qwen3vl", 2048, 28)).orElseThrow());
+    }
+
+    /**
+     * A request's text encoder is found on disk alone, the Hub never asked: a path, a reference the cache has, a chat
+     * model's alias whose files are here; anything else is empty, and an alias of another kind is refused (#758).
+     */
+    @Test void aTextEncoderIsFoundOnDiskAlone() throws Exception {
+        Path cache = dir.resolve("hf"), folder = dir.resolve("models");
+        // offline over a cache of its own: a name that reached the Hub would fail, not come back empty
+        FornaxHub hub = FornaxHub.builder().cacheRoot(cache).modelFolders(new ModelFolders(List.of(folder))).offline(true)
+                .token(null).build();
+        Path file = gguf("enc.gguf", "qwen3", 2560, 36);
+        assertEquals(Optional.of(file), TextEncoders.onDisk(file.toString(), hub));
+        assertEquals(Optional.empty(), TextEncoders.onDisk(dir.resolve("gone.gguf").toString(), hub));
+        assertEquals(Optional.empty(), TextEncoders.cached(file.toString(), hub), "cached: never a path, though it is there");
+        assertEquals(Optional.empty(), TextEncoders.onDisk("someone/enc-GGUF:Q8_0", hub), "not in the cache");
+        Path snap = Files.createDirectories(cache.resolve("models--someone--enc-GGUF/snapshots/0123456789abcdef0123456789abcdef01234567"));
+        Path cached = Files.copy(file, snap.resolve("enc-Q8_0.gguf"));
+        assertEquals(Optional.of(cached), TextEncoders.onDisk("someone/enc-GGUF:Q8_0", hub));
+        assertEquals(Optional.of(cached), TextEncoders.cached("someone/enc-GGUF:Q8_0", hub));
+        assertEquals(Optional.empty(), TextEncoders.onDisk("someone/enc-GGUF@main:Q8_0", hub), "a branch needs the Hub");
+        assertEquals(Optional.of(cached), TextEncoders.cached("someone/enc-GGUF@0123456789abcdef0123456789abcdef01234567:Q8_0", hub),
+                "a commit is read from its own snapshot");
+        assertEquals(Optional.empty(), TextEncoders.cached("someone/enc-GGUF@" + "f".repeat(40) + ":Q8_0", hub), "another commit");
+        assertEquals(Optional.empty(), TextEncoders.onDisk("qwen3-vl-4b", hub), "a chat model not downloaded");
+        for (var part : ModelCatalog.require("qwen3-vl-4b").parts())
+            Files.write(Files.createDirectories(folder).resolve(part.primary().file()), GgufHeaderTest.gguf("general.architecture", "qwen3vl"));
+        Path gguf = TextEncoders.onDisk("qwen3-vl-4b", hub).orElseThrow();
+        assertEquals(folder.resolve(ModelCatalog.require("qwen3-vl-4b").part("gguf").orElseThrow().primary().file()), gguf);
+        var image = assertThrows(IllegalArgumentException.class, () -> TextEncoders.onDisk("flux2-klein", hub));
+        assertTrue(image.getMessage().startsWith("flux2-klein is an image model, not a text encoder"), image.getMessage());
+        assertEquals(Optional.empty(), TextEncoders.onDisk("no such thing", hub));
+        assertFalse(Files.exists(cache.resolve("models--other")), "nothing fetched");
+    }
 }
