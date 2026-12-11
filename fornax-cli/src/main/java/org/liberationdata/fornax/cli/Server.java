@@ -13,6 +13,8 @@ import java.io.IOException;
 import java.io.PrintStream;
 import java.net.BindException;
 import java.net.InetAddress;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Locale;
@@ -66,7 +68,9 @@ final class Server {
                                    FORNAX_KEYS_FILE, if set); with --api-key, either works
               --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
               --plugins FILE       load the plugins FILE lists, each jar pinned by its SHA-256, into this process,
-                                   sharing its models (default: none); see the server guide's Plugins
+                                   sharing its models (default: plugins/plugins.properties in --data-dir, if it
+                                   is there); the file and its folders must be root's or the server's user's,
+                                   written by no one else; see the server guide's Plugins
               --budget-gb N        memory for loaded models: their files and the KV caches of llama.cpp chat
                                    models, Qwen3-ASR and LFM3-Audio (default: this machine's memory less the
                                    free-memory floor, within what its GPU may hold; 24 where it can't be read)
@@ -163,6 +167,23 @@ final class Server {
                 + "                                   ~/.local/share/fornax/server";
     }
 
+    /** Where the plugins file is unless {@code --plugins} says: in the data directory ({@link #pluginsFile}). */
+    static final Path DEFAULT_PLUGINS = Path.of("plugins", "plugins.properties");
+
+    /**
+     * The plugins file to load: {@code --plugins}'s, else {@link #DEFAULT_PLUGINS} in {@code dataDir} if it is there,
+     * else none. A fixed place, as a server's plugins folder usually is, so an operator who installs plugins doesn't
+     * also have to change how the server is started; the server checks it as it checks any plugins file, so the file
+     * and its folders must be root's or the server's user's. "There" counts a link that leads nowhere, and a file
+     * that can't be looked for (a folder on the way the server's user can't search), each then refused with the reason
+     * rather than skipped: whoever made it meant a plugins file to load.
+     */
+    static Path pluginsFile(String option, Path dataDir) {
+        if (option != null) return Path.of(option);
+        Path file = dataDir.resolve(DEFAULT_PLUGINS);
+        return Files.notExists(file, LinkOption.NOFOLLOW_LINKS) ? null : file;
+    }
+
     /** {@code --load}: {@code on-request} (the default) or {@code explicit}. */
     static LocalRuntime.Loading loading(Args a) {
         String l = a.option("load", "on-request").strip().toLowerCase(Locale.ROOT);
@@ -216,7 +237,7 @@ final class Server {
         var b = FornaxServer.builder().host(host).port(port).apiKey(key).hub(hub)
                 .budget(chosen).pinCapBytes(pinCap).loading(loading).dataDir(dataDir)
                 .keysFile(keys == null ? null : Path.of(keys))
-                .plugins(plugins == null ? null : Path.of(plugins))
+                .plugins(pluginsFile(plugins, dataDir))
                 .idleTimeout(idle == 0 ? null : Duration.ofMinutes(idle)).contextSize(ctx).parallel(parallel)
                 .languageEngine(engine)
                 .allowDownloads(a.has("allow-downloads"))

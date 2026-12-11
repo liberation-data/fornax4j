@@ -503,16 +503,4 @@ class KeysFileTest {
         assertTrue(e.getMessage().contains(", that belongs to " + me + ", not root or "), e.getMessage());
         assertEquals("a", open(f).current().match("ka"), "this user's own, as the server's user: started");
     }
-
-    /**
-     * The file itself must be root's or the server's user's too: its owner could add a key. Root's file, group
-     * {@code fornax}, 0640, read by a server running as {@code fornax}, passes; a deploy user's doesn't.
-     */
-    @Test void theFileIsRootsOrTheServersUsers() {
-        assertNull(KeysFile.owner(0, "root", 990));
-        assertNull(KeysFile.owner(990, "fornax", 990));
-        assertEquals("belongs to deploy, not root or " + System.getProperty("user.name") + " (the server's user): deploy could add "
-                + "a key of their own; keep it root's or the server's user's", KeysFile.owner(1234, "deploy", 990));
-        assertNotNull(KeysFile.owner(990, "fornax", -1), "the server's user unknown: root alone");
-    }
 }

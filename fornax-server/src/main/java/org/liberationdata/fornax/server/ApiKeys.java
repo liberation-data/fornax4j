@@ -13,7 +13,6 @@ import java.nio.file.AccessDeniedException;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.FileAlreadyExistsException;
-import java.nio.file.FileSystemException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -41,7 +40,6 @@ import java.util.Base64;
 import java.util.Deque;
 import java.util.EnumSet;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -81,10 +79,10 @@ import java.util.regex.Pattern;
  * <p>They are often run as root ({@code sudo}), so they trust nothing in the file's directory that someone else could
  * have put there ({@link #checked}): on POSIX they work only in a directory the writer owns and no one else may write,
  * reached through directories and links that are root's or the writer's and that no one else may write, sticky ones
- * such as {@code /tmp} aside ({@link #walk}, as sshd's StrictModes); they refuse a keys file that is a symbolic link,
- * isn't a regular file, or that someone else owns; and they work in the directory checked by its file descriptor, so a
- * rename on its path afterwards can't send the write elsewhere ({@link Target}). A file over {@link #MAX_BYTES} isn't
- * a keys file, and is refused without being read whole.
+ * such as {@code /tmp} aside ({@link OwnedFile#walk}, as sshd's StrictModes); they refuse a keys file that is a
+ * symbolic link, isn't a regular file, or that someone else owns; and they work in the directory checked by its file
+ * descriptor, so a rename on its path afterwards can't send the write elsewhere ({@link Target}). A file over
+ * {@link #MAX_BYTES} isn't a keys file, and is refused without being read whole.
  */
 public final class ApiKeys {
     private ApiKeys() {}
@@ -320,8 +318,8 @@ public final class ApiKeys {
 
     /**
      * The keys file to write, its directory checked and held open, once it is known to be safe to: on POSIX, every
-     * directory on the way to it root's or the writer's and shared with no one ({@link #walk}), the directory itself
-     * the writer's and written by no one else ({@link #safeDirectory}), and the file owned by the writer
+     * directory on the way to it root's or the writer's and shared with no one ({@link OwnedFile#walk}), the directory
+     * itself the writer's and written by no one else ({@link #safeDirectory}), and the file owned by the writer
      * ({@link #sameOwner}); everywhere, the file not a symbolic link, and a regular file if it exists.
      *
      * <p>The writer is often root, and whoever else could write the directory, or one above it, could otherwise point
@@ -355,10 +353,10 @@ public final class ApiKeys {
         }
     }
 
-    /** {@link #walk} for this process's user, its reason given as the keys file's. */
+    /** {@link OwnedFile#walk} for this process's user, its reason given as the keys file's. */
     private static Path walked(Path path, Path file) throws IOException {
         try {
-            return walk(path, processUid());
+            return OwnedFile.walk(path, processUid(), OwnedFile.KEYS);
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("the keys file " + file + " " + e.getMessage());
         }
@@ -367,8 +365,8 @@ public final class ApiKeys {
     /**
      * Makes the keys file's missing directories, each 0700: {@code ~/.config/fornax} is often missing for a first key.
      * Only in a directory that is the writer's and that neither its group nor others may write, reached by a safe path
-     * ({@link #walk}): whoever else could write it could put a link where a directory is to be made, and root would
-     * make the file wherever that points. Its group is refused too, rather than reasoning about which groups are a
+     * ({@link OwnedFile#walk}): whoever else could write it could put a link where a directory is to be made, and root
+     * would make the file wherever that points. Its group is refused too, rather than reasoning about which groups are a
      * user's own. Each level is made with {@code mkdir}, which never follows a link at the name it makes: one put there
      * is refused, not followed. What is made is checked again with the rest of the path ({@link #checked}).
      */
@@ -387,7 +385,8 @@ public final class ApiKeys {
             base = walked(p, file);
             Set<PosixFilePermission> mode = Files.readAttributes(base, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS)
                     .permissions();
-            if (mode.contains(PosixFilePermission.OTHERS_WRITE)) throw writableDirectory(base, othersMayWrite(mode));
+            if (mode.contains(PosixFilePermission.OTHERS_WRITE))
+                throw writableDirectory(base, OwnedFile.othersMayWrite(mode));
             if (mode.contains(PosixFilePermission.GROUP_WRITE))
                 throw new IllegalArgumentException("the directory " + base + ", where the keys file's directory would be "
                         + "made, can be written by group, who could put a link where it is to be made: chmod g-w " + base
@@ -420,76 +419,6 @@ public final class ApiKeys {
     }
 
     /**
-     * Resolves {@code path} as the kernel would, component by component, and checks every directory a name is looked
-     * up in, and every link followed, as sshd's StrictModes does: owned by root or by {@code trusted} (the writer, or the
-     * server's user), and not writable by its group or others ({@link #unsafeDirectory}). Whoever else could write a
-     * directory on the path could rename what is in it and put their own directory, holding their own keys file, in
-     * its place; whoever owns one could make it writable; whoever owns a link could point it elsewhere. One exception: a
-     * sticky directory others may write ({@code /tmp}) is safe to pass through, as the sticky bit keeps them from
-     * renaming or removing entries they don't own, and the entry's own owner is checked next. Where the keys file is,
-     * the callers refuse a shared directory, sticky or not. POSIX only, and shared by the server and the writer.
-     *
-     * @return the real path
-     * @throws IllegalArgumentException when a directory or link isn't safe: why, as a phrase after the file's name
-     */
-    static Path walk(Path path, int trusted) throws IOException {
-        Path abs = path.toAbsolutePath();
-        Path at = abs.getRoot();
-        Deque<String> names = new ArrayDeque<>();
-        for (Path n : abs) names.add(n.toString());
-        Set<Path> checked = new HashSet<>();
-        int links = 0;
-        while (!names.isEmpty()) {
-            String n = names.pop();
-            if (n.equals(".")) continue;
-            if (n.equals("..")) { if (at.getParent() != null) at = at.getParent(); continue; }   // at is real: no link
-            if (checked.add(at)) {
-                Map<String, Object> d = Files.readAttributes(at, "unix:uid,mode,owner", LinkOption.NOFOLLOW_LINKS);
-                String why = unsafeDirectory(at, (Integer) d.get("uid"), ((UserPrincipal) d.get("owner")).getName(),
-                        (Integer) d.get("mode"), trusted);
-                if (why != null) throw new IllegalArgumentException(why);
-            }
-            Path next = at.resolve(n);
-            Map<String, Object> e = Files.readAttributes(next, "unix:uid,owner,isSymbolicLink", LinkOption.NOFOLLOW_LINKS);
-            if (!(Boolean) e.get("isSymbolicLink")) { at = next; continue; }
-            if (++links > 40) throw new FileSystemException(abs.toString(), null, "too many levels of symbolic links");
-            String owner = ((UserPrincipal) e.get("owner")).getName();
-            if (!trustedOwner((Integer) e.get("uid"), trusted))
-                throw new IllegalArgumentException("has a symbolic link on its path, " + next + ", that belongs to " + owner
-                        + ", " + notTrusted(trusted) + ": " + owner + " could point it anywhere");
-            Path target = Files.readSymbolicLink(next);
-            List<String> t = new ArrayList<>();
-            for (Path c : target) t.add(c.toString());
-            for (int i = t.size() - 1; i >= 0; i--) names.push(t.get(i));
-            if (target.isAbsolute()) at = target.getRoot();
-        }
-        return at;
-    }
-
-    /**
-     * Why a directory on a keys file's path ({@link #walk}) isn't safe, from its owner's id and name and its mode bits;
-     * null when it is: root's or {@code trusted}'s, and not writable by group or others unless sticky.
-     */
-    static String unsafeDirectory(Path dir, int uid, String owner, int mode, int trusted) {
-        if (!trustedOwner(uid, trusted))
-            return "has a directory on its path, " + dir + ", that belongs to " + owner + ", " + notTrusted(trusted) + ": "
-                    + owner + " could put a directory or file of their own in its place";
-        String who = who((mode & 020) != 0, (mode & 02) != 0);
-        if (who == null || (mode & 01000) != 0) return null;
-        return "has a directory on its path, " + dir + ", that " + who + " can write: they could put a directory or file of "
-                + "their own in its place; chmod " + chmodWho(who) + "-w " + dir + ", or keep the keys file elsewhere";
-    }
-
-    /** Whether a file or directory owned by {@code uid} is trusted: root's, or the trusted user's when known. */
-    static boolean trustedOwner(int uid, int trusted) { return uid == 0 || (trusted >= 0 && uid == trusted); }
-
-    /** Who else is trusted, for a refusal: "not root or jo". */
-    static String notTrusted(int trusted) {
-        return trusted < 0 ? "not root (this process's user can't be found here, so root alone is trusted)"
-                : "not root or " + System.getProperty("user.name");
-    }
-
-    /**
      * Refuses a directory that its group or others may write or that the writer doesn't own ({@link #ownedByWriter}),
      * on POSIX, and gives the writer; null off POSIX, where nothing is checked. The sticky bit ({@code /tmp})
      * changes nothing here, where the file is: a sticky directory others may write is refused as others' (they can
@@ -499,14 +428,15 @@ public final class ApiKeys {
     static UserPrincipal safeDirectory(Path dir) throws IOException {
         if (!posix()) return null;
         var mode = Files.readAttributes(dir, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS).permissions();
-        String who = othersMayWrite(mode);
+        String who = OwnedFile.othersMayWrite(mode);
         if (who != null) throw writableDirectory(dir, who);
         return ownedByWriter(dir);
     }
 
     private static IllegalArgumentException writableDirectory(Path dir, String who) {
         return new IllegalArgumentException("the keys file's directory " + dir + " can be written by " + who
-                + ", who could put a link or a file of their own in it: " + directoryAdvice(dir, who));
+                + ", who could put a link or a file of their own in it: "
+                + OwnedFile.directoryAdvice(dir, who, OwnedFile.KEYS));
     }
 
     /**
@@ -532,36 +462,6 @@ public final class ApiKeys {
         return writer;
     }
 
-    /** "group", "others" or "group and others" when they may write; null when neither may. */
-    static String othersMayWrite(Set<PosixFilePermission> p) {
-        return who(p.contains(PosixFilePermission.GROUP_WRITE), p.contains(PosixFilePermission.OTHERS_WRITE));
-    }
-
-    /** "group", "others" or "group and others", as a warning or a refusal names them; null for neither. */
-    static String who(boolean group, boolean others) {
-        return group && others ? "group and others" : group ? "group" : others ? "others" : null;
-    }
-
-    /** chmod's letters for {@link #who}'s words: {@code g}, {@code o} or {@code go}. */
-    static String chmodWho(String who) {
-        return who.equals("group") ? "g" : who.equals("others") ? "o" : "go";
-    }
-
-    /**
-     * What to do about a directory others may write: take their write away, unless it is a shared one, sticky as
-     * {@code /tmp} is, where that would break everyone else's use of it, and the file belongs elsewhere.
-     */
-    static String directoryAdvice(Path dir, String who) {
-        String move = "keep the keys file in a directory only its owner can write, such as ~/.config/fornax (0700)";
-        return sticky(dir) ? move : move + ", or chmod " + chmodWho(who) + "-w " + dir;
-    }
-
-    /** Whether the directory has the sticky bit: shared, as {@code /tmp} is. False where the platform doesn't say. */
-    private static boolean sticky(Path dir) {
-        try { return (((Integer) Files.getAttribute(dir, "unix:mode", LinkOption.NOFOLLOW_LINKS)) & 01000) != 0; }
-        catch (IOException | RuntimeException e) { return false; }
-    }
-
     // ---- writing ----
 
     private interface Edit { void run() throws IOException; }
@@ -577,7 +477,7 @@ public final class ApiKeys {
      * JDK without the {@code *at} calls), it works by path, as before; on POSIX it then looks again, once the lock is
      * held and before the rename, that the path still leads to the directory checked (its file key), and stops if not.
      * A rename between the check and that look could still put the lock file, or the temporary file, in another
-     * directory, though never the keys; and only root or the writer could make one, as {@link #walk} saw to.
+     * directory, though never the keys; and only root or the writer could make one, as {@link OwnedFile#walk} saw to.
      */
     static final class Target implements Closeable {
         private final Path file;
@@ -781,7 +681,8 @@ public final class ApiKeys {
      * attributes (read without following it), rather than left to chgrp and chmod to fail on: they don't everywhere.
      * macOS changes a link's own mode, so a chmod through the directory succeeds there, and a view by path, where there
      * is no {@link SecureDirectoryStream}, follows the link even when told not to. A swap after that look could still
-     * get past it, but only root or the writer could make one, as {@link #walk} and {@link #safeDirectory} saw to.
+     * get past it, but only root or the writer could make one, as {@link OwnedFile#walk} and {@link #safeDirectory} saw
+     * to.
      * {@code tmp} is the file's path, for the message.
      */
     static void keepAccess(Path tmp, PosixFileAttributeView view, PosixFileAttributes old) throws IOException {

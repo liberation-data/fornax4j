@@ -1,18 +1,11 @@
 package org.liberationdata.fornax.server;
 
 import java.io.IOException;
-import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
-import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.PosixFilePermission;
-import java.nio.file.attribute.UserPrincipal;
 import java.util.HexFormat;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -27,8 +20,8 @@ import java.util.function.LongSupplier;
  * {@link IllegalArgumentException} with the reason: the server doesn't start. So is one that isn't a regular file
  * ({@link #notRegular}). So, on POSIX, is one that its group or others may write, that is in a directory they may write,
  * that has a directory or link on its path that isn't root's or the server's user's or that they may write, or that
- * isn't itself root's or the server's user's ({@link #unsafe}): they could add a key of their own. An empty file, or
- * one of comments only, is a server no key opens, never one left open.
+ * isn't itself root's or the server's user's ({@link OwnedFile#unsafe}, the plugins file's check too): they could add
+ * a key of their own. An empty file, or one of comments only, is a server no key opens, never one left open.
  *
  * <p>While it runs, a request looks at the file at most once a second ({@link #current}): it reads it, and compares
  * a hash of its content with the last one's, re-parsing only if it changed. Content rather than the modified time or
@@ -88,7 +81,7 @@ final class KeysFile {
      * @param defaultDigest the SHA-256 of {@link FornaxServer.Builder#apiKey}'s key, or null
      * @param uid           the user the server runs as; a test's may be another
      * @throws IllegalArgumentException when it can't be read, isn't a regular file, is malformed, or isn't safe
-     *                                  ({@link #unsafe}): its path and the reason
+     *                                  ({@link OwnedFile#unsafe}): its path and the reason
      */
     KeysFile(Path path, byte[] defaultDigest, Consumer<String> log, LongSupplier nanos, Reader reader, int uid) {
         this.path = path;
@@ -101,11 +94,11 @@ final class KeysFile {
         if (irregular != null) throw new IllegalArgumentException("the API keys file " + path + " " + irregular);
         byte[] content;
         try { content = reader.read(path); }
-        catch (IOException e) { throw new IllegalArgumentException("the API keys file " + path + " " + reason(e)); }
+        catch (IOException e) { throw new IllegalArgumentException("the API keys file " + path + " " + OwnedFile.reason(e)); }
         catch (IllegalArgumentException e) { throw malformed(e); }
         try { keys = KeySet.of(this.defaultDigest, ApiKeys.parse(content)); }
         catch (IllegalArgumentException e) { throw malformed(e); }
-        String unsafe = unsafe(path, uid);
+        String unsafe = OwnedFile.unsafe(path, uid, OwnedFile.KEYS);
         if (unsafe != null) throw new IllegalArgumentException("the API keys file " + path + " " + unsafe);
         seen = fingerprint(content);
         lookedAt = nanos.getAsLong();
@@ -167,9 +160,9 @@ final class KeysFile {
             if (irregular != null) { fail(irregular); return; }
             byte[] content;
             try { content = reader.read(path); }
-            catch (IOException e) { fail(reason(e)); return; }
+            catch (IOException e) { fail(OwnedFile.reason(e)); return; }
             catch (IllegalArgumentException e) { fail("is malformed: " + e.getMessage()); return; }
-            String unsafe = unsafe(path, uid);
+            String unsafe = OwnedFile.unsafe(path, uid, OwnedFile.KEYS);
             if (unsafe != null) { fail(unsafe); return; }
             String now = fingerprint(content);
             if (now.equals(seen)) return;
@@ -202,13 +195,6 @@ final class KeysFile {
         return "the API keys file " + path + " " + why + "; every request is refused (503) until it is fixed";
     }
 
-    /** Why a read failed, in words, without the exception's class. */
-    private static String reason(IOException e) {
-        if (e instanceof NoSuchFileException) return "doesn't exist";
-        if (e instanceof AccessDeniedException) return "can't be read (permission denied)";
-        return "can't be read (" + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()) + ")";
-    }
-
     /** {@code API keys: 2 (default, laptop)}: names only. */
     static String summary(KeySet keys) {
         return "API keys: " + keys.size()
@@ -217,69 +203,16 @@ final class KeysFile {
 
     /**
      * Why the file can't be read as a keys file, or null: when it isn't a regular file (following links, as the read
-     * does), or can't be looked at ({@link #reason}). Looked at before the read, as opening a FIFO with no writer waits
-     * for ever: the look would hold {@link #looking}, and every request would be a 503 until a restart.
+     * does), or can't be looked at ({@link OwnedFile#reason}). Looked at before the read, as opening a FIFO with no
+     * writer waits for ever: the look would hold {@link #looking}, and every request would be a 503 until a restart.
      */
     static String notRegular(Path path) {
         try {
             return Files.readAttributes(path, BasicFileAttributes.class).isRegularFile() ? null
                     : ApiKeys.NOT_REGULAR + ": a keys file is a plain file";
         } catch (IOException e) {
-            return reason(e);
+            return OwnedFile.reason(e);
         }
-    }
-
-    /**
-     * Why the file isn't safe to take keys from, on POSIX, with what fixes it; null when it is, or off POSIX. Not safe
-     * when its group or others may write it or the directory it is in (and, for a link, each link's directory, where
-     * whoever may write it could point it elsewhere), with the chmod that fixes it; when a directory or link on its
-     * path isn't root's or {@code uid}'s, or a directory on it may be written by group or others and isn't sticky
-     * ({@link ApiKeys#walk}): whoever could would rename the directory away and put one of theirs, holding their own
-     * keys file, in its place; and when the file itself isn't root's or {@code uid}'s, as its owner may make it say
-     * anything. A file root owns, group {@code fornax}, 0640, for a server running as {@code fornax}, passes. Called
-     * after the read, so a file or link that can't be followed now is refused with the reason ({@link #reason}), never
-     * taken as safe: whoever may write the directory could otherwise put a file of theirs there for the read and take
-     * it away before this.
-     */
-    static String unsafe(Path path, int uid) {
-        if (!ApiKeys.posix()) return null;
-        try {
-            Path real = path.toRealPath();
-            String who = ApiKeys.othersMayWrite(Files.getPosixFilePermissions(real));
-            if (who != null)
-                return "can be written by " + who + ", who could add a key of their own: chmod " + ApiKeys.chmodWho(who)
-                        + "-w " + real;
-            Set<Path> dirs = new LinkedHashSet<>(List.of(real.getParent()));
-            Path link = path.toAbsolutePath();
-            dirs.add(link.getParent().toRealPath());
-            // each link of a chain: whoever may write the directory of a middle one could repoint it as well as the first's.
-            // Bounded as the kernel bounds it, against a loop made after toRealPath
-            for (int hops = 0; hops < 40 && Files.isSymbolicLink(link); hops++) {
-                link = link.resolveSibling(Files.readSymbolicLink(link));
-                dirs.add(link.toAbsolutePath().getParent().toRealPath());
-            }
-            for (Path dir : dirs) {
-                who = ApiKeys.othersMayWrite(Files.getPosixFilePermissions(dir));
-                if (who != null)
-                    return "is in a directory writable by " + who + " (" + dir + "), who could put a file of their own in "
-                            + "its place: " + ApiKeys.directoryAdvice(dir, who);
-            }
-            try { real = ApiKeys.walk(path, uid); }
-            catch (IllegalArgumentException e) { return e.getMessage(); }
-            Map<String, Object> a = Files.readAttributes(real, "unix:uid,owner", LinkOption.NOFOLLOW_LINKS);
-            return owner((Integer) a.get("uid"), ((UserPrincipal) a.get("owner")).getName(), uid);
-        } catch (IOException e) {
-            return reason(e);
-        } catch (UnsupportedOperationException e) {
-            return null;
-        }
-    }
-
-    /** Why a keys file {@code owner} ({@code fileUid}) owns isn't safe for a server running as {@code uid}; null if it is. */
-    static String owner(int fileUid, String owner, int uid) {
-        if (ApiKeys.trustedOwner(fileUid, uid)) return null;
-        return "belongs to " + owner + ", " + ApiKeys.notTrusted(uid) + " (the server's user): " + owner + " could add a key "
-                + "of their own; keep it root's or the server's user's";
     }
 
     /** "group", "others" or "group and others" when they may read the file, on POSIX; null when not, or elsewhere. */
@@ -288,6 +221,6 @@ final class KeysFile {
         Set<PosixFilePermission> p;
         try { p = Files.getPosixFilePermissions(path); }
         catch (IOException | UnsupportedOperationException e) { return null; }
-        return ApiKeys.who(p.contains(PosixFilePermission.GROUP_READ), p.contains(PosixFilePermission.OTHERS_READ));
+        return OwnedFile.who(p.contains(PosixFilePermission.GROUP_READ), p.contains(PosixFilePermission.OTHERS_READ));
     }
 }

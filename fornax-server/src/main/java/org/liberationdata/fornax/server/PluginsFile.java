@@ -8,6 +8,7 @@ import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -35,6 +36,15 @@ import java.util.regex.Pattern;
  *
  * Nothing else is taken: an unknown line is refused, rather than a misspelt setting ignored, and so is a line given
  * twice, rather than the first dropped.
+ *
+ * <p>It says what code runs in the server, so it is held to the keys file's rule ({@link OwnedFile#unsafe}): on POSIX,
+ * a file its group or others may write, in a directory they may write, with a directory or link on its path that
+ * isn't root's or the server's user's or that they may write, or that isn't itself root's or the server's user's, is
+ * refused, as whoever could write it could name a plugin of their own, and pin its jar. So is a {@code dir} set to a
+ * folder that breaks the same rule for a directory on the path ({@link OwnedFile#unsafeFolder}): no one else could run
+ * a jar from it, as each is pinned, but one put in place of a pinned jar would stop the server starting. A jar named
+ * by a path of its own is pinned too, and its folder isn't checked. The jars are loaded from copies hashed as they are
+ * made ({@link Plugins}), so a jar changed after the check is refused, never run.
  */
 final class PluginsFile {
     /** A plugin's name: what {@code ServerPlugin.name()} must be. */
@@ -54,12 +64,18 @@ final class PluginsFile {
 
     private PluginsFile() {}
 
+    /** The plugins {@code file} lists, by name, for a server running as this process's user. */
+    static List<Entry> read(Path file) { return read(file, ApiKeys.processUid()); }
+
     /**
      * The plugins {@code file} lists, by name.
      *
-     * @throws IllegalArgumentException for a file that can't be read, or a line that isn't right, saying which
+     * @param uid the user the server runs as ({@link ApiKeys#processUid}), who may own the file and its path besides
+     *            root; a test's may be another
+     * @throws IllegalArgumentException for a file that can't be read, isn't safe ({@link OwnedFile#unsafe}), or has a
+     *                                  line that isn't right, or a {@code dir} that isn't safe, saying which
      */
-    static List<Entry> read(Path file) {
+    static List<Entry> read(Path file, int uid) {
         List<String> twice = new ArrayList<>();
         Properties p = new Properties() {   // a line given twice: the first would be dropped unsaid
             @Override public synchronized Object put(Object key, Object value) {
@@ -67,19 +83,28 @@ final class PluginsFile {
                 return super.put(key, value);
             }
         };
-        try (Reader r = Files.newBufferedReader(file, StandardCharsets.UTF_8)) { p.load(r); }
-        catch (IOException | IllegalArgumentException e) {
+        try {
+            // looked at before the read, as the keys file is: opening a FIFO with no writer would wait for ever
+            if (!Files.readAttributes(file, BasicFileAttributes.class).isRegularFile())
+                throw new IllegalArgumentException(ApiKeys.NOT_REGULAR + ": a plugins file is a plain file");
+            try (Reader r = Files.newBufferedReader(file, StandardCharsets.UTF_8)) { p.load(r); }
+        } catch (IOException | IllegalArgumentException e) {
             throw new IllegalArgumentException("plugins file " + file + " can't be read: " + e.getMessage(), e);
         }
+        // after the read, as the keys file's is: a file put there for the read and taken away before this is refused
+        String unsafe = OwnedFile.unsafe(file, uid, OwnedFile.PLUGINS);
+        if (unsafe != null) throw new IllegalArgumentException("plugins file " + file + " " + unsafe);
         if (!twice.isEmpty()) throw bad(file, twice.getFirst(), "is given twice");
         Path folder = file.toAbsolutePath().getParent();
         Map<String, Map<String, String>> plugins = new TreeMap<>();
         Path dir = folder;
+        boolean dirSet = false;
         for (String key : p.stringPropertyNames()) {
             String value = p.getProperty(key).strip();
             if (key.equals("dir")) {
                 if (value.isEmpty()) throw bad(file, key, "needs a folder");
                 dir = folder.resolve(value);
+                dirSet = true;
                 continue;
             }
             int dot = key.indexOf('.', "plugin.".length());
@@ -89,6 +114,10 @@ final class PluginsFile {
             if (!NAME.matcher(name).matches())
                 throw bad(file, key, "names a plugin " + name + ": a name is lower-case letters, digits and hyphens");
             plugins.computeIfAbsent(name, n -> new TreeMap<>()).put(key.substring(dot + 1), value);
+        }
+        if (dirSet) {   // the file's own folder, the default, was checked with the file
+            String why = OwnedFile.unsafeFolder(dir, uid, OwnedFile.JARS);
+            if (why != null) throw bad(file, "dir", dir + " " + why);
         }
         List<Entry> entries = new ArrayList<>();
         for (var e : plugins.entrySet()) {
