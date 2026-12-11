@@ -243,6 +243,38 @@ class ModelsTest {
     }
 
     /**
+     * A language model's GGUF whose card, pulled beside it, says it is a text encoder for image models is listed as one
+     * for the image sets its shape fits, not as chat (#758); one of no set's shape says it fits none.
+     */
+    @Test
+    void aTextEncoderIsListedForTheImageModelsItFits() throws Exception {
+        var hub = hub();
+        String card = "---\npipeline_tag: text-to-image\ntags: [text-encoder]\n---\n";
+        Object[][] files = {
+                {"someone/Klein-TE-GGUF", new Object[]{"general.architecture", "qwen3vl", "qwen3vl.embedding_length", 2560L,
+                        "qwen3vl.block_count", 36L, "tokenizer.ggml.model", "gpt2"}, card},
+                {"someone/Small-TE-GGUF", new Object[]{"general.architecture", "qwen3", "qwen3.embedding_length", 1024L,
+                        "qwen3.block_count", 28L, "tokenizer.ggml.model", "gpt2"}, card},
+                {"someone/Plain-GGUF", new Object[]{"general.architecture", "qwen3vl", "qwen3vl.embedding_length", 2560L,
+                        "qwen3vl.block_count", 36L, "tokenizer.ggml.model", "gpt2"}, null}};
+        for (Object[] f : files) {
+            Path snap = Files.createDirectories(hub.cacheRoot().resolve("models--" + ((String) f[0]).replace("/", "--") + "/snapshots/abc"));
+            Files.write(snap.resolve("te-Q4_K_M.gguf"), org.liberationdata.fornax.hub.GgufHeaderTest.gguf((Object[]) f[1]));
+            if (f[2] != null) Files.writeString(snap.resolve("README.md"), (String) f[2]);
+        }
+        Map<String, String> said = new java.util.HashMap<>();
+        for (var l : Listing.otherLlms(hub.cacheRoot())) said.put(l.spec(), l.what());
+        assertEquals("a text encoder for flux3-klein (fornax image <set> \"...\" --text-encoder <it>)",
+                said.get("someone/Klein-TE-GGUF:te-Q4_K_M.gguf"));
+        assertEquals("a text encoder (no matching image model here)", said.get("someone/Small-TE-GGUF:te-Q4_K_M.gguf"));
+        assertEquals("chat", said.get("someone/Plain-GGUF:te-Q4_K_M.gguf"), "no card: what its header says");
+        var out = new ByteArrayOutputStream();
+        assertEquals(0, Listing.run(hub, new PrintStream(out, true, StandardCharsets.UTF_8)));
+        assertTrue(out.toString(StandardCharsets.UTF_8).lines().anyMatch(l -> l.contains("someone/Klein-TE-GGUF:te-Q4_K_M.gguf")
+                && l.contains("a text encoder for flux3-klein")), out.toString(StandardCharsets.UTF_8));
+    }
+
+    /**
      * A GGUF pulled by repo before #707 and sitting in the cache is listed by what its header says now, and refused for
      * chat saying what it is, before anything loads: an LTX model's weights, a Flux model's, a TTS model's and one whose
      * header doesn't say are no chat models, as the chat and embedding models beside them still are.

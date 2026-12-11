@@ -137,7 +137,10 @@ tags say `text-to-speech` and not chat). Where no command runs it (an object det
 a GGUF
 that is no model to run on its own (an encoder that other models use, an image or video model's weights no set uses, a
 text-to-speech or speech-recognition model's language model, or one whose header doesn't say) gets a line saying what it is instead, and one
-whose header can't be read a line saying Fornax4j can't tell. None is taken for a chat model.
+whose header can't be read a line saying Fornax4j can't tell. None is taken for a chat model. A language model whose
+model card (pulled with it, into the same snapshot) says it is a text encoder for image models gets
+`Try it: fornax image <model> "…" --text-encoder <org/name:TAG>`, naming the image models whose own encoder has its
+shape, or a line saying it fits none ([Another text encoder](/docs/guides/images/#another-text-encoder)).
 
 What a repo's model is for is told from its files, in this order: the catalogue set that uses the file; the GGUF's
 header, and a projector beside it that makes speech or only hears it (in the GGUF's folder or, in the cache, any folder

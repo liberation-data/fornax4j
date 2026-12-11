@@ -4,9 +4,11 @@ import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.HubException;
+import org.liberationdata.fornax.hub.ModelCard;
 import org.liberationdata.fornax.hub.ModelKinds;
 import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.RepoIndex;
+import org.liberationdata.fornax.hub.TextEncoders;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -145,7 +147,8 @@ final class Lookups {
      * (what a Fornax4j Server's {@code /v1/models} will say of it once downloaded, worked out by the same code,
      * {@link LocalModels#kind}: {@code chat}, {@code embedding}, {@code rerank}, ...) and {@code poolingType} (its
      * {@code <arch>.pooling_type}: {@code none}, {@code mean}, {@code cls}, {@code last} or {@code rank}; null when the
-     * header has none), both null when the header can't be read; and {@code cardUnreadable}: why the card couldn't be
+     * header has none), both null when the header can't be read; {@code textEncoderFor}, the image presets a model whose
+     * card says it is a text encoder is for ({@link #textEncoderFor}; null for any other); and {@code cardUnreadable}: why the card couldn't be
      * read, in words (too large, over {@link #MAX_CARD_BYTES}, included), or null when it was.
      *
      * @throws IllegalArgumentException for a name that isn't a reference, or a tag that matches several models (naming
@@ -231,7 +234,32 @@ final class Lookups {
                 "kind", header == null ? null : ModelKinds.use(header)
                         .map(u -> LocalModels.kind(ref.toString(), LocalModels.use(ref.toString(), header))).orElse(null),
                 "poolingType", header == null ? null : GgufHeader.poolingType(header).orElse(null),
+                "textEncoderFor", textEncoderFor(card, header),
                 "cardUnreadable", read.unreadable());
+    }
+
+    /**
+     * The image presets a model is a text encoder for, by their ids, when its card says it is one
+     * ({@link ModelCard#textEncoder}: as the Hub gives the card's front matter, {@code cardData}), as
+     * {@link Catalog#textEncoderFor} says it of one downloaded (#758): those whose own encoder's shape the start of its
+     * GGUF's header fits ({@link TextEncoders#imageSets(TextEncoders.Shape)}), none where it can't be read. Null for
+     * any other model, and a card that can't be read.
+     */
+    static List<String> textEncoderFor(Map<String, Object> card, Map<String, Object> header) {
+        Object data = Json.get(card, "cardData");
+        if (!(data instanceof Map<?, ?>)) return null;
+        var read = new ModelCard(Json.get(data, "pipeline_tag") instanceof String p ? p : null, strings(Json.get(data, "tags")),
+                strings(Json.get(data, "base_model")));
+        if (!read.textEncoder()) return null;
+        var shape = header == null ? Optional.<TextEncoders.Shape>empty() : TextEncoders.shape(header);
+        return Catalog.presetIds(shape.map(TextEncoders::imageSets).orElse(List.of()));
+    }
+
+    /** A card's value as strings: one string's, or a list's strings. */
+    private static List<String> strings(Object v) {
+        if (v instanceof String s) return List.of(s);
+        if (v instanceof List<?> l) return l.stream().filter(String.class::isInstance).map(String.class::cast).toList();
+        return List.of();
     }
 
     /**

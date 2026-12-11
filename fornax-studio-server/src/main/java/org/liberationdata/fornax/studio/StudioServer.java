@@ -94,7 +94,7 @@ import java.util.regex.Pattern;
  * GET  /api/health                 {"ok": true, "fornaxVersion", "gpuBackend", "fornaxCommit", "engines": [{"name", "version"}],
  *                                   "devices": [{"name", "backend", "type", "label"}], ...}; the first three null when not known (yet),
  *                                   engines empty (BuildFacts), devices empty until read, where they can't be, and with a server ({@link #devicesHere})
- * GET  /api/models                 the models (this computer's cache, or with a server, the server's: {@link ModelListing}), each with its capabilities ("tools" for a chat model that calls them), what is loaded, and the memory in use
+ * GET  /api/models                 the models (this computer's cache, or with a server, the server's: {@link ModelListing}), each with its capabilities ("tools" for a chat model that calls them), the image presets a chat model is a text encoder for where its model card says it is one (textEncoderFor, else null), what is loaded, and the memory in use
  * POST /api/models/load   {id, contextLength?}  loads a model into the pool, with a context of that many tokens where it takes one (takesContext), else the default; with a server, on the server, strictly (nothing unloaded for it): {id, loaded, pinned, underway (still loading there after a wait), server} ({@link ModelListing#load})
  * POST /api/models/unload {id}     unloads it ({"id": "*"} unloads every model not in use but pinned ones, and
  *                                  {"id": "*", "includePinned": true} those too, unpinning them); with a server, there, unpinning it

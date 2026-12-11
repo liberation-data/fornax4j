@@ -11,6 +11,7 @@ import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.hub.ModelStatus;
 import org.liberationdata.fornax.hub.ModelStatus.State;
+import org.liberationdata.fornax.hub.TextEncoders;
 
 import java.io.IOException;
 import java.io.PrintStream;
@@ -31,7 +32,9 @@ final class Listing {
             downloaded or not yet, with sizes on disk; then any other GGUF models in the Hugging Face cache, each
             with what its header says it is: a language model fornax chat runs by its org/name:file, an
             embedding model or reranker the server runs, or an image, video or speech model's file that only its
-            catalogue set runs. One whose header doesn't say is listed as unknown, not as chat.""";
+            catalogue set runs. One whose header doesn't say is listed as unknown, not as chat. A language model
+            whose model card says it is a text encoder for image models is listed as one, with the image models
+            it fits (fornax image <set> "..." --text-encoder <org/name:file>).""";
 
     /**
      * A GGUF model in the cache that no catalogue alias names, and what its header says it is ({@link #what}): read
@@ -51,11 +54,16 @@ final class Listing {
      * {@link LocalModels} decides it: {@value #CHAT} for a language model fornax chat runs; the server's endpoint for
      * an embedding model, a reranker or a stems.cpp model; an image, video, speech or speech-recognition model's file,
      * which only its catalogue set runs; an encoder that other models use, or an embedding model's that pools nothing;
-     * else unknown, saying why, never chat.
+     * a text encoder for image models, by the model card pulled beside it ({@link TextEncoders#imageSets}), naming the
+     * sets it fits, though its header is a chat model's (#758); else unknown, saying why, never chat.
      */
     static String what(String ref, Path gguf) {
         Map<String, Object> h = ModelKinds.beside(GgufHeader.read(gguf), gguf);
         if (h.isEmpty()) return "unknown: no GGUF header to read";
+        var forImages = TextEncoders.imageSets(gguf, h);
+        if (forImages.isPresent()) return forImages.get().isEmpty() ? "a text encoder (no matching image model here)"
+                : "a text encoder for " + String.join(", ", forImages.get().stream().map(ModelSet::id).toList())
+                  + " (fornax image <set> \"...\" --text-encoder <it>)";
         String arch = GgufHeader.architecture(h).orElse("no architecture");
         if (GgufHeader.encoderOnly(h).isPresent()) return "an encoder that other models use (" + arch + ")";
         if (GgufHeader.unpooled(h).isPresent()) return LocalModels.unpooled(arch);

@@ -505,6 +505,63 @@ class PullTest {
                 List.of(new RepoIndex.RepoFile(ltx.file(), 5)), null).kind(), "a catalogue set's file: the set's");
     }
 
+    /** A model card's front matter that says its model is a text encoder for an image model, as such repos publish them. */
+    static final String TEXT_ENCODER_CARD = """
+            ---
+            base_model: Qwen/Qwen3-VL-4B-Instruct
+            pipeline_tag: text-to-image
+            tags:
+            - text-encoder
+            ---
+            # A fine-tuned text encoder
+            """;
+
+    /**
+     * A language model's GGUF whose card says it is a text encoder for image models is said to be one, for the image
+     * sets its shape fits, with the command that draws with it, not chat's (#758); the card comes with the pull, into
+     * the GGUF's snapshot.
+     */
+    @Test
+    void aTextEncodersPullNamesTheImageModelsItIsFor() throws Exception {
+        readme = TEXT_ENCODER_CARD.getBytes(StandardCharsets.UTF_8);
+        model = GgufHeaderTest.gguf("general.architecture", "qwen3vl", "qwen3vl.embedding_length", 2560L,
+                "qwen3vl.block_count", 36L, "tokenizer.ggml.model", "gpt2");
+        String ref = REPO + ":tiny-Q8_0.gguf";
+        assertEquals(0, pull(null, REPO, "tiny-Q8_0.gguf"));
+        String said = out.toString(StandardCharsets.UTF_8);
+        assertTrue(said.contains(ref + " is a text encoder for flux3-klein, as its model card says."
+                + System.lineSeparator() + "Try it: fornax image flux3-klein \"a brick kiln at dusk\" --text-encoder " + ref), said);
+        assertFalse(said.contains("fornax chat"), said);
+        assertEquals(TEXT_ENCODER_CARD, Files.readString(snapshot("README.md")));
+        assertTrue(requests.contains("HEAD /" + REPO + "/resolve/" + COMMIT + "/README.md"), requests.toString());
+
+        // a model pulled before its card was: a pull again brings the card, and says what it is
+        Files.delete(snapshot("README.md"));
+        assertEquals(0, pull(null, REPO, "tiny-Q8_0.gguf"));
+        assertTrue(out.toString(StandardCharsets.UTF_8).contains("Try it: fornax image flux3-klein"), out.toString(StandardCharsets.UTF_8));
+        assertTrue(Files.isRegularFile(snapshot("README.md")));
+    }
+
+    @Test
+    void aTextEncoderOfNoImageModelsShapeSaysSoWithoutACommand() throws Exception {
+        readme = TEXT_ENCODER_CARD.getBytes(StandardCharsets.UTF_8);
+        model = GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.embedding_length", 1024L,
+                "qwen3.block_count", 28L, "tokenizer.ggml.model", "gpt2");
+        assertEquals(0, pull(null, REPO, "tiny-Q8_0.gguf"));
+        String said = out.toString(StandardCharsets.UTF_8);
+        assertTrue(said.contains(REPO + ":tiny-Q8_0.gguf is a text encoder (no matching image model here)"), said);
+        assertFalse(said.contains("Try it"), said);
+    }
+
+    /** The command names the first set's own way to run (an edit model's reference image), then the encoder. */
+    @Test
+    void aTextEncodersCommandIsItsSetsWithTheEncoder() {
+        var edit = ModelCatalog.require("qwen-image-edit");
+        assertEquals("o/n:x.gguf is a text encoder for qwen-image-edit, as its model card says." + System.lineSeparator()
+                + "Try it: fornax image qwen-image-edit --ref picture.png \"make it night\" --text-encoder o/n:x.gguf",
+                Pull.textEncoder("o/n:x.gguf", List.of(edit)));
+    }
+
     @Test
     void theDownloadingHeaderIsPrintedWithoutWhatATerminalActsOn() throws Exception {
         server.createContext("/api/models/" + REPO + "/revision/de", ex -> send(ex, 200, ("{\"sha\":\"" + COMMIT

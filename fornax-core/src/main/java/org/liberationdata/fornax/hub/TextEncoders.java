@@ -9,6 +9,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -51,11 +52,58 @@ public final class TextEncoders {
     /** The shape of a GGUF or safetensors text encoder, from its header; empty for a file that is neither, or damaged. */
     public static Optional<Shape> shape(Path file) {
         Map<String, Object> h = GgufHeader.read(file);
-        if (h.get("general.architecture") instanceof String arch) {
-            int width = positive(h.get(arch + ".embedding_length")), layers = positive(h.get(arch + ".block_count"));
-            return width > 0 && layers > 0 ? Optional.of(new Shape(arch, width, layers)) : Optional.empty();
-        }
+        if (h.get("general.architecture") instanceof String) return shape(h);
         return safetensors(file);
+    }
+
+    /**
+     * The shape a GGUF's header ({@link GgufHeader#read}, or the start of one: the keys are before its tokenizer) gives
+     * its text encoder; empty for a header without the architecture, width or layers.
+     */
+    public static Optional<Shape> shape(Map<String, Object> header) {
+        if (!(header.get("general.architecture") instanceof String arch)) return Optional.empty();
+        int width = positive(header.get(arch + ".embedding_length")), layers = positive(header.get(arch + ".block_count"));
+        return width > 0 && layers > 0 ? Optional.of(new Shape(arch, width, layers)) : Optional.empty();
+    }
+
+    /**
+     * Whether a text encoder of shape {@code theirs} can stand in for one of shape {@code own}: the same width and
+     * number of layers, and the same architecture where both name one (a safetensors file names none, so its width and
+     * layers are all there is to hold another to). The one rule {@link #mismatch} and {@link #imageSets} share.
+     */
+    public static boolean fits(Shape own, Shape theirs) {
+        boolean archDiffers = own.architecture() != null && theirs.architecture() != null
+                && !own.architecture().equals(theirs.architecture());
+        return !archDiffers && own.width() == theirs.width() && own.layers() == theirs.layers();
+    }
+
+    /**
+     * The catalogue's image sets a file is a text encoder for, when its model card ({@link ModelCard#of}, pulled beside
+     * it) says it is one ({@link ModelCard#textEncoder}): each set whose own encoder's shape, as the catalogue records it
+     * ({@link ModelCatalog#textEncoderShape}), {@link #fits} the file's, those whose architecture is the file's own
+     * first, then in the catalogue's order. Empty when the card doesn't say so, or there is no card: the file is then
+     * what its header says. An empty list when it says so but no set here fits, or the file's shape can't be read:
+     * which image model it is for is never guessed. Its header is read from the file.
+     */
+    public static Optional<List<ModelSet>> imageSets(Path file) { return imageSets(file, null); }
+
+    /** {@link #imageSets(Path)}, with the file's GGUF header already read ({@code header}; null to read it). */
+    public static Optional<List<ModelSet>> imageSets(Path file, Map<String, Object> header) {
+        if (!ModelCard.of(file).map(ModelCard::textEncoder).orElse(false)) return Optional.empty();
+        Optional<Shape> theirs = header != null && header.get("general.architecture") instanceof String ? shape(header) : shape(file);
+        return Optional.of(theirs.map(TextEncoders::imageSets).orElse(List.of()));
+    }
+
+    /** The image sets a text encoder of this shape {@link #fits}, by {@link #imageSets(Path)}'s order. */
+    public static List<ModelSet> imageSets(Shape theirs) {
+        List<ModelSet> exact = new ArrayList<>(), fit = new ArrayList<>();
+        for (ModelSet m : ModelCatalog.of(ModelSet.Kind.IMAGE)) {
+            Optional<Shape> own = ModelCatalog.textEncoderShape(m);
+            if (own.isEmpty() || !fits(own.get(), theirs)) continue;
+            (theirs.architecture() != null && theirs.architecture().equals(own.get().architecture()) ? exact : fit).add(m);
+        }
+        exact.addAll(fit);
+        return List.copyOf(exact);
     }
 
     /**
@@ -72,8 +120,7 @@ public final class TextEncoders {
         Optional<Shape> ours = shape(own);
         if (ours.isEmpty()) return Optional.empty();
         Shape o = ours.get(), t = theirs.get();
-        boolean archDiffers = o.architecture() != null && t.architecture() != null && !o.architecture().equals(t.architecture());
-        if (!archDiffers && o.width() == t.width() && o.layers() == t.layers()) return Optional.empty();
+        if (fits(o, t)) return Optional.empty();
         return Optional.of(replacement.getFileName() + " doesn't fit in place of " + own.getFileName() + ": it is "
                 + t.words() + ", and the image model was trained with " + o.words());
     }

@@ -57,7 +57,8 @@ import java.util.stream.Stream;
  *       tools see the files too. A pull resumes an interrupted download, checks each file's hash against the Hub's
  *       (or, for a {@link Source} that names its sha256, against that), reports progress, can be cancelled, waits
  *       for another process downloading the same file instead of downloading it twice, sends a token for gated repos,
- *       and checks free disk space before it starts.</li>
+ *       and checks free disk space before it starts. Beside a GGUF it downloads from a repo outside the catalogue it
+ *       pulls the repo's model card too ({@link #pullCard}), which says what a header can't.</li>
  *   <li><b>Status</b>: each part present, partly downloaded or missing, from the disk alone.</li>
  *   <li><b>Evict</b> a set's files from the cache, keeping blobs that another snapshot or set still uses.</li>
  * </ul>
@@ -88,6 +89,8 @@ public final class FornaxHub {
     private final boolean offline;
     private final List<ModelSet> catalogue;
     private final RepoIndex index;
+    /** The repos and commits whose model card this hub has asked the Hub for, found or not: each is asked for once. */
+    private final Set<String> cardsAsked = ConcurrentHashMap.newKeySet();
 
     private FornaxHub(Builder b) {
         this.cache = new CacheLayout(b.cacheRoot != null ? b.cacheRoot : HfCache.root());
@@ -392,6 +395,7 @@ public final class FornaxHub {
         checkDisk(plan);
         Progress progress = new Progress(set, listener, plan);
         Map<String, Path> out = new LinkedHashMap<>();
+        Map<String, String> cards = new LinkedHashMap<>();   // repo -> the commit a GGUF of it was downloaded at
         List<PullPlan.Item> items = plan.items();
         for (int i = 0; i < items.size(); i++) {
             cancel.check();
@@ -402,8 +406,63 @@ public final class FornaxHub {
                 continue;
             }
             out.put(item.part().role(), fetch(item, i, progress, cancel));
+            Source s = item.source();
+            if (GgufFiles.isGguf(s.file()) && !inCatalogue(s.repo())) cards.putIfAbsent(s.repo(), item.commit());
         }
+        cards.forEach((repo, commit) -> card(repo, commit, cancel));
         return out;
+    }
+
+    // ---- model cards ----
+
+    /** Whether a set in this hub's catalogue uses a file of the repo: its card is the catalogue's to know, not pulled. */
+    private boolean inCatalogue(String repo) {
+        return catalogue.stream().flatMap(m -> m.parts().stream()).flatMap(p -> p.sources().stream()).anyMatch(s -> s.repo().equals(repo));
+    }
+
+    /**
+     * The model card ({@link ModelCard#FILE}) of the snapshot a model pulled by reference is in, pulled into that
+     * snapshot if it isn't there (#758): its front matter says what a GGUF's header can't, such as that a language
+     * model is a text encoder for an image model ({@link TextEncoders#imageSets}). A pull downloads it itself beside
+     * any GGUF it downloads from a repo outside the catalogue; this is for a caller that has the model already, as
+     * {@code fornax pull} of a model downloaded before this was. Empty when {@code weights} isn't in one of the repo's
+     * snapshots in this cache, and as the card's pull is (see {@link #card}).
+     */
+    public Optional<Path> pullCard(String repo, Path weights) {
+        requireRepo(repo);
+        Path root = weights == null ? null : ModelKinds.snapshotRoot(weights.toAbsolutePath().normalize());
+        if (root == null || !root.getParent().equals(cache.snapshots(repo).toAbsolutePath().normalize())) return Optional.empty();
+        String commit = String.valueOf(root.getFileName());
+        return CacheLayout.isCommit(commit) ? card(repo, commit, new Cancel()) : Optional.empty();
+    }
+
+    /**
+     * The repo's card at {@code commit}, from that snapshot, else pulled into it through the cache as any file is (one
+     * HEAD, then a small download), so it is at the revision of the weights beside it. A card is only ever extra: none
+     * is pulled offline, for a repo without one, one the Hub refuses or answers wrongly, or one over
+     * {@link ModelCard#MAX_BYTES}, which is left on the Hub; each is empty, never a failure, and asked for once by this
+     * hub. Only a cancelled pull's cancellation is thrown.
+     */
+    private Optional<Path> card(String repo, String commit, Cancel cancel) {
+        Path file = cache.snapshots(repo).resolve(commit).resolve(ModelCard.FILE);
+        if (Files.isRegularFile(file)) return Optional.of(file);
+        if (offline || !cardsAsked.add(repo + "@" + commit)) return Optional.empty();
+        Part part = new Part(ModelCard.FILE, List.of(new Source(repo, ModelCard.FILE, commit)));
+        ModelSet set = new ModelSet(repo + " " + ModelCard.FILE, null, repo + "'s model card", "files from " + repo,
+                List.of(part), null, false, List.of());
+        try {   // planned here, not by plan(), which would take a README.md in a model folder for this repo's
+            Source s = part.primary();
+            RemoteFile rf = http.head(s, cancel);
+            if (rf.size() < 0 || rf.size() > ModelCard.MAX_BYTES) return Optional.empty();
+            Path blob = cache.blob(repo, rf.etag());
+            long onDisk = isComplete(blob, rf.size()) ? sizeOf(blob) : sizeOrZero(cache.incomplete(repo, rf.etag()));
+            PullPlan plan = new PullPlan(set, List.of(new PullPlan.Item(part, null, s, rf.commit(), rf.etag(), rf.size(), onDisk)));
+            return Optional.of(fetch(plan.items().get(0), 0, new Progress(set, PullListener.NONE, plan), cancel));
+        } catch (CancellationException e) {
+            throw e;
+        } catch (IOException | RuntimeException e) {   // no card, or none to be had: the model is what its files say
+            return Optional.empty();
+        }
     }
 
     /** One part: under its blob's lock, download it unless a concurrent pull already has, then link the snapshot. */

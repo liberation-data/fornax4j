@@ -96,6 +96,12 @@ Klein's Qwen3-VL 4B is refused, though they are the same size, as it isn't the m
 safetensors encoder names no architecture, so against one only the width and layers are checked. From Java,
 `TextEncoders.mismatch(own, replacement)` gives the same check, and `DiffusionModel.Config.Builder.llm` takes the file.
 
+Such a repo's GGUF reads as a chat model to its header; its model card says what it is (`pipeline_tag: text-to-image`
+and the tag `text-encoder`). `fornax pull` brings the card with the GGUF and goes by it: it names the image models whose
+own encoder has the same shape and prints `Try it: fornax image <model> "…" --text-encoder <org/name:TAG>` in place of
+`fornax chat`, or says it fits no image model here. `fornax list` and Fornax4j Studio's model list (`textEncoderFor`)
+say the same; from Java, `TextEncoders.imageSets(gguf)`.
+
 ## Qwen-Image
 
 Qwen-Image 2512 is a much larger model, and slower. Its text encoder is Qwen2.5-VL 7B.

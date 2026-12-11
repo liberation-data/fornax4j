@@ -157,6 +157,35 @@ class CatalogTest {
         Files.write(p, content);
     }
 
+    /**
+     * A chat model in the cache whose card, pulled beside it, says it is a text encoder for image models stays a chat
+     * model, with the image presets its shape fits ({@code textEncoderFor}, #758); any other has none.
+     */
+    @Test void aTextEncoderStaysAChatModelAndSaysWhichImagePresetsTakeIt() throws Exception {
+        byte[] qwen3vl = GgufHeaderTest.gguf("general.architecture", "qwen3vl", "qwen3vl.embedding_length", 2560L,
+                "qwen3vl.block_count", 36L, "tokenizer.ggml.model", "gpt2");
+        bytes("someone/Klein-TE-GGUF", "a", "te-Q4_K_M.gguf", qwen3vl);
+        bytes("someone/Klein-TE-GGUF", "a", "README.md", "---\npipeline_tag: text-to-image\ntags: [text-encoder]\n---\n"
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        bytes("someone/Small-TE-GGUF", "a", "te-Q4_K_M.gguf", GgufHeaderTest.gguf("general.architecture", "qwen3",
+                "qwen3.embedding_length", 1024L, "qwen3.block_count", 28L, "tokenizer.ggml.model", "gpt2"));
+        bytes("someone/Small-TE-GGUF", "a", "README.md", "---\npipeline_tag: image-to-image\ntags:\n  - text-encoder\n---\n"
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        bytes("someone/Chat-GGUF", "a", "c-Q4_K_M.gguf", qwen3vl);
+        var catalog = new Catalog(root);
+        Map<String, Catalog.Model> chat = new java.util.HashMap<>();
+        for (var m : catalog.chatModels()) chat.put(m.id(), m);
+        var te = chat.get("chat:someone/Klein-TE-GGUF/te-Q4_K_M.gguf");
+        assertEquals(Catalog.Kind.chat, te.kind());
+        assertEquals(List.of("image:flux3-klein"), catalog.textEncoderFor(te));
+        assertEquals(List.of(), catalog.textEncoderFor(chat.get("chat:someone/Small-TE-GGUF/te-Q4_K_M.gguf")));
+        assertNull(catalog.textEncoderFor(chat.get("chat:someone/Chat-GGUF/c-Q4_K_M.gguf")), "no card: none");
+        assertNull(catalog.textEncoderFor(catalog.imagePresets().get(0)), "an image preset is none");
+        // every image preset a text encoder names is one the studio lists
+        var presets = catalog.imagePresets().stream().map(Catalog.Model::id).toList();
+        assertTrue(presets.containsAll(Catalog.presetIds(org.liberationdata.fornax.hub.ModelCatalog.of(ModelSet.Kind.IMAGE))), presets.toString());
+    }
+
     @Test void aPresetIsAvailableOnlyWithAllItsFiles() throws Exception {
         String ace = "Serveurperso/ACE-Step-1.5-GGUF";
         file(ace, "a", "Qwen3-Embedding-0.6B-Q8_0.gguf", 1);
