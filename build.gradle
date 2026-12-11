@@ -156,7 +156,7 @@ ext.published = [
     'fornax-whisper': 'Fornax Whisper: speech to text with word timings through whisper.cpp, in-process via Java FFM',
     'fornax-demucs' : 'Fornax Demucs: stem separation (vocals, drums, bass, ...) with HTDemucs through stems.cpp, in-process via Java FFM',
     'fornax-onnx'   : 'Fornax ONNX: ONNX models through ONNX Runtime, in-process via Java FFM: embeddings, a WordPiece tokenizer, a model scan, isolation',
-    'fornax-server' : 'Fornax server: an OpenAI-compatible HTTP API (chat, embeddings, images, speech, transcription) over the Fornax engines, JDK only',
+    'fornax-server' : 'Fornax server: an OpenAI-compatible HTTP API (chat, embeddings, images, speech, transcription) over the Fornax engines, on the JDK\'s HTTP server (and org.tukaani:xz, through fornax-core)',
     'fornax-cli'    : 'Fornax CLI: the fornax command (chat, image, song, speak, transcribe, see, pull, server), runnable with JBang: jbang fornax@fornax4j',
 ]
 configure(subprojects.findAll { published.containsKey(it.name) || it.name.startsWith('fornax-natives') || it.name.startsWith('fornax-onnxruntime') || it.name == 'fornax-bom' }) { p ->
@@ -208,8 +208,9 @@ configure(subprojects.findAll { published.containsKey(it.name) || it.name.starts
     }
 }
 
-// A natives jar: build/native/<dir>/*.so or *.dylib under org/fornax4j/natives/<os>-<arch>-<backend>/, where
-// NativeLibrary finds them on the classpath (see BundledNatives). settings.gradle includes one per built platform.
+// A natives jar: build/native/<dir>/*.so, *.dylib or *.dll packed as one natives.tar.xz under
+// org/fornax4j/natives/<os>-<arch>-<backend>/, with natives.sha256 listing them, where NativeLibrary finds them on the
+// classpath and unpacks them (see BundledNatives, NativesArchive). settings.gradle includes one per built platform.
 def engineLibraries = ['fornax_llama', 'fornax_tts', 'stable-diffusion', 'fornax_acestep', 'fornax_yue2', 'fornax_whisper', 'fornax_demucs']
 // ONNX Runtime's natives jars (settings.gradle): the library under org/fornax4j/natives/<os>-<arch>/, and its licence,
 // third-party notices and where it came from under META-INF/onnxruntime/.
@@ -272,8 +273,27 @@ configure(subprojects.findAll { it.name.startsWith('fornax-natives-') }) { p ->
     def platform = p.name - 'fornax-natives-'
     def libs = gradle.nativesDirs[platform]  // from settings.gradle, which maps macos-aarch64 to build.sh's arm64 dir
     def ext = platform.startsWith('macos-') ? 'dylib' : platform.startsWith('windows-') ? 'dll' : 'so'
+    // The libraries as one solid xz stream (#794): each engine carries its own ggml and GPU shaders, which one stream
+    // with a large dictionary finds again, so 0.3.14's Linux jar is 29 MB, not 131. fornax-core's NativesArchive packs,
+    // as it is what unpacks: one owner of the format. The same libraries give the same bytes (NativesArchiveTest).
+    configurations { nativesPacker { canBeConsumed = false } }
+    dependencies { nativesPacker project(':fornax-core') }
+    def packed = layout.buildDirectory.dir('natives-archive')
+    def pack = tasks.register('packNatives', JavaExec) {
+        description = "Packs the $platform libraries into natives.tar.xz and natives.sha256"
+        classpath = configurations.nativesPacker
+        mainClass = 'org.liberationdata.fornax.NativesArchive'
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+        maxHeapSize = '2g'   // the encoder's 128 MiB dictionary takes about 1.3 GiB
+        inputs.files(fileTree(libs) { include "*.$ext" })
+        outputs.dir(packed)
+        doFirst { project.delete(packed) }
+        argumentProviders.add({ [libs.absolutePath, ext, packed.get().asFile.absolutePath] } as CommandLineArgumentProvider)
+    }
     tasks.named('jar', Jar) {
-        from(libs) { include "*.$ext"; into "org/fornax4j/natives/$platform" }
+        from(pack) { into "org/fornax4j/natives/$platform" }
+        // natives.tar.xz is compressed already: stored, it is read straight from the jar, with nothing to inflate
+        entryCompression = ZipEntryCompression.STORED
         // The name the JDK would derive from the file name has a segment that starts with a digit ("64"), which the
         // module path rejects, so name it: org.fornax4j.natives.linux_x86_64_vulkan.
         manifest { attributes 'Automatic-Module-Name': "org.fornax4j.natives.${platform.replace('-', '_')}" }
