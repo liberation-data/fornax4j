@@ -104,10 +104,13 @@ class EmbeddedServerTest {
         serve(new Ears(), KEY);
         Map<String, Object> p = Json.object(call("GET", "/api/placement", null).body());
         assertEquals("local", ((Map<?, ?>) p.get("features")).get("hubToken"), p.toString());
+        assertEquals("unsupported", ((Map<?, ?>) p.get("features")).get("video"), p.toString());   // only the token
         var set = call("POST", "/api/hub/token", Json.write(Json.obj("token", "hf_fromTheApp")));
         assertEquals(200, set.statusCode(), set.body());
         assertEquals(true, Json.object(set.body()).get("tokenSet"));
         assertEquals("hf_fromTheApp", StudioServer.serverHubToken(pulls, "hf_found").get());
+        call("POST", "/api/hub/token", Json.write(Json.obj("token", "")));   // cleared: the Hub's own again
+        assertEquals("hf_found", StudioServer.serverHubToken(pulls, "hf_found").get());
     }
 
     @Test void aHostedPlacementIsOnThisComputerOnly() throws Exception {

@@ -11,8 +11,8 @@ import java.util.Map;
  * <p>In server placement (a server provided by the app, or set in Settings, usable or not), a feature with a remote
  * path ({@link Use#SERVER}: chat, tools, Inspect, images, songs, transcription, loading models and downloading them)
  * goes to the server, and every other (video, which a server serves since fornax4j#554 but Studio doesn't make there
- * yet, and setting the hub token, but for a server in this backend, which reads the token set here) is
- * {@link Use#UNSUPPORTED}: its route answers {@link NotSupported} and it never
+ * yet, and setting the hub token, which is {@link Use#LOCAL} for a server in this backend, whose hub reads the token
+ * set here) is {@link Use#UNSUPPORTED}: its route answers {@link NotSupported} and it never
  * runs on this computer instead. Each lifts its refusal here as its remote path lands. Downloading is {@link Use#OFF} where the server says it doesn't
  * download a model on request ({@link Placement#downloads}: its host manages its models, or it is older than its
  * download route), and loading where the server is older than its model routes ({@link Placement#loads}), each refused

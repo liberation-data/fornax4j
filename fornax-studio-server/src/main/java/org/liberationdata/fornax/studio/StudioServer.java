@@ -139,7 +139,8 @@ import java.util.regex.Pattern;
  * can't be used (not a URL, one with user info, a query or a fragment, or a key for plain http to another computer)
  * leaves the backend running, the status saying why, and those requests a 409 naming the problem
  * ({@code "code": "server_unusable"}). With no server, {@code FORNAX_LOCAL=off} refuses every model (a 400). With a
- * server, usable or not, what has no remote path yet (video, setting the hub token) is refused at its route as
+ * server, usable or not, what has no remote path yet (video, and setting the hub token but for a server in this backend,
+ * whose hub reads the token set here: fornax4j#797) is refused at its route as
  * {@linkplain Features not supported}, a 409, and never runs here instead. Loading, unloading and pinning a model of any
  * kind the server lists (#558: its image, song, speech, transcription, stems and rerank models too) go to the server's
  * model routes ({@link ServerModels}); a refusal there is a 409 with the server's

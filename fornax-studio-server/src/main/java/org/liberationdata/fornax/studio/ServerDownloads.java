@@ -309,8 +309,9 @@ final class ServerDownloads implements ModelDownloads {
 
     /**
      * The reason for a download the server's Hugging Face access can't get (a gated or private repo, its
-     * {@code hub_access_denied}), as distinct from the server failing: no token given here reaches the server, so
-     * only whoever runs it can install the model there (fornax-studio#87).
+     * {@code hub_access_denied}), as distinct from the server failing: no token given here reaches a server elsewhere,
+     * so only whoever runs it can install the model there (fornax-studio#87); a server in this backend uses the app's
+     * ({@link StudioServer#serverHubToken}).
      */
     static final String SERVER_ACCESS = "SERVER_ACCESS";
 
