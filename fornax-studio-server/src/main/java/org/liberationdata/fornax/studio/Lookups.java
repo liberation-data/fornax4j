@@ -1,7 +1,6 @@
 package org.liberationdata.fornax.studio;
 
 import org.liberationdata.fornax.LocalModels;
-import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.HubException;
@@ -137,8 +136,8 @@ final class Lookups {
 
     /**
      * The reference's files, size, licence, gated and architecture, or those of the pinned reference of an embedding
-     * model a server knows by a short name ({@code bge-m3}, {@link ServerDownloads#embedding}, #598): {@code id} (the
-     * reference as written, that pinned one for a short name), {@code repo},
+     * model or reranker a server knows by a short name ({@code bge-m3}, {@link ServerDownloads#knownByName}, #598):
+     * {@code id} (the reference as written, that pinned one for a short name), {@code repo},
      * {@code revision}, {@code commit}, {@code files} ({@code path}, {@code size}), {@code bytesTotal} (-1 when the Hub
      * didn't give a size), {@code cardUrl}, {@code license} (the card's {@code license}, or for {@code other} its
      * {@code license_name}; null when the card doesn't state one), {@code licenseLink} ({@link #licenseLink}), {@code gated} and
@@ -237,14 +236,14 @@ final class Lookups {
 
     /**
      * The reference a lookup of {@code name} reads, which its answer and its refusals name: {@code name}'s, or for an
-     * embedding model a server knows by a short name ({@link ServerDownloads#embedding}), its pinned one, which the
-     * sheet then gets, so its licence and kind are checked as any reference's are (#598).
+     * embedding model or reranker a server knows by a short name ({@link ServerDownloads#knownByName}), its pinned
+     * one, which the sheet then gets, so its licence and kind are checked as any reference's are (#598).
      *
      * @throws IllegalArgumentException for a name that is neither
      */
     static ModelRef reference(String name) {
-        String embedding = ServerDownloads.embedding(name);
-        return Pulls.reference(embedding == null ? name : LocalRuntime.EMBEDDINGS.get(embedding));
+        String known = ServerDownloads.knownByName(name);
+        return Pulls.reference(known == null ? name : ServerDownloads.pinnedReference(known));
     }
 
     /**

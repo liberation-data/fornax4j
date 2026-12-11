@@ -16,7 +16,7 @@ Both are a `LlamaModel` loaded in another `Mode`. They run through llama.cpp's p
 
 all-MiniLM-L6-v2, bge-small-en-v1.5, nomic-embed-text-v1.5, Qwen3-Embedding 0.6B and bge-m3 are in Fornax4j's
 [catalogue](/docs/guides/models/#the-catalogue), as `EMBEDDING` sets ([MiniLM and BGE small](#minilm-and-bge-small),
-[nomic-embed-text](#nomic-embed-text)), so `fornax pull` fetches each by its name, at the commit the catalogue pins. The other embedding and reranking
+[nomic-embed-text](#nomic-embed-text)), so `fornax pull` fetches each by its name, at the commit the catalogue pins, and so is Qwen3-Reranker 0.6B, as a `RERANK` set ([below](#rerank)). The other embedding and reranking
 models on this page aren't, so they have no `fornax pull` name: fetch each by repo and file name, with `fornax pull`
 and the same two arguments, or with the Hugging Face CLI. Both use the same Hugging Face cache.
 
@@ -180,8 +180,15 @@ bge-m3.
 
 ## Rerank
 
+Qwen3-Reranker 0.6B is in the catalogue as `qwen3-reranker-0.6b`, pinned to a commit and its sha256, so it is known by
+that name as the embedding models are: `fornax pull qwen3-reranker-0.6b` fetches it, `Fornax.open().reranker("qwen3-reranker-0.6b")`
+reranks with it, and so does a server's `/v1/rerank` with `"model": "qwen3-reranker-0.6b"`, or with no `model` at all,
+as it is the route's default, as `qwen3-embedding-0.6b` is the embeddings route's (a default downloads nothing: pull it
+first). Fornax4j Studio offers it
+under a Fornax4j Server's models, not on your own computer, as it runs rerankers and embedding models only on a server.
+
 ```sh
-hf download ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF qwen3-reranker-0.6b-q8_0.gguf
+fornax pull qwen3-reranker-0.6b
 ```
 
 <!-- snippet: Embeddings#rerank -->
@@ -200,7 +207,10 @@ try (var rr = new LlamaModel(Weights.QWEN3_RERANKER_0_6B, Mode.RERANK)) {
 `rerank` returns every document's score, best first; `index` is the document's position in the list you passed. Fornax4j
 builds each pair's prompt as `llama-server`'s `/rerank` does, from the reranker GGUF's own `rerank` template, and for
 Qwen3-Reranker a score is the probability, 0 to 1, that the document answers the query (a near-even one moves by a few
-hundredths depending on what else is in the batch). As in `llama-server`, the filled-in prompt is parsed for special
+hundredths depending on what else is in the batch). Its template asks with Qwen's web-search instruction ("Given a web
+search query, retrieve relevant passages that answer the query"), and its scores match Qwen's own recipe on the original
+weights: for "What do quantum computers use?" and four short documents, the one about qubits scores 0.9993 (0.9994 in
+transformers) and the others 0.0002 or less, as they do there (`RerankerByNameIT`, on the CPU). As in `llama-server`, the filled-in prompt is parsed for special
 tokens, so keep chat-template markers such as `<|im_end|>` out of queries and documents. `rerankAsync(query,
 documents)` runs it on the model's thread, and `cancel()` stops it: on CPU within the batch being computed, on a GPU
 after it.

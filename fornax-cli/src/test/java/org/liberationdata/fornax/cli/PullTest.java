@@ -475,11 +475,13 @@ class PullTest {
         assertTrue(refused.getMessage().startsWith(ref + " is a GGUF whose header doesn't say"), refused.getMessage());
         assertEquals(0, pull(null, REPO, "tiny-Q8_0.gguf", "--kind", "EMBEDDING"));
         assertTrue(out.toString(StandardCharsets.UTF_8).contains("Try it: fornax server -m " + ref + ", then POST /v1/embeddings"));
+        assertEquals(0, pull(null, REPO, "tiny-Q8_0.gguf", "--kind", "rerank"));   // a kind since #745
+        assertTrue(out.toString(StandardCharsets.UTF_8).contains("Try it: fornax server -m " + ref + ", then POST /v1/rerank"));
         assertEquals(0, pull(null, REPO, "tiny-Q8_0.gguf", "--kind", "video"));
         assertFalse(out.toString(StandardCharsets.UTF_8).contains("Try it"), "no command runs a video model's file by reference");
         var bad = assertThrows(Args.UsageException.class, () -> pull(null, REPO, "tiny-Q8_0.gguf", "--kind", "movie"));
-        assertEquals("--kind movie isn't a kind: give one of chat, vision, embedding, speech, transcription, image, song, video,"
-                + " detection, segmentation, vad", bad.getMessage());
+        assertEquals("--kind movie isn't a kind: give one of chat, vision, embedding, rerank, speech, transcription, image, song,"
+                + " video, detection, segmentation, vad", bad.getMessage());
         var alias = assertThrows(Args.UsageException.class, () -> pull(null, "qwen3-4b", "--kind", "chat"));
         assertEquals("qwen3-4b is an alias; it is a chat model", alias.getMessage());
         assertTrue(Pull.USAGE.contains("--kind KIND (one of chat, vision, embedding"), Pull.USAGE);

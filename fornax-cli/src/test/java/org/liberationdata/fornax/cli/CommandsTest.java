@@ -295,6 +295,9 @@ class CommandsTest {
         assertEquals("Try it: fornax transcribe --vad speech.wav", Pull.tryIt(ModelCatalog.require("silero-vad")));
         // no fornax command embeds: the server does (#671)
         assertEquals("Try it: fornax server -m bge-m3, then POST /v1/embeddings", Pull.tryIt(ModelCatalog.require("bge-m3")));
+        // nor reranks: the server's /v1/rerank does, the catalogue's reranker by name (#745)
+        assertEquals("Try it: fornax server -m qwen3-reranker-0.6b, then POST /v1/rerank",
+                Pull.tryIt(ModelCatalog.require("qwen3-reranker-0.6b")));
     }
 
     /**
@@ -312,7 +315,7 @@ class CommandsTest {
         Audio.ofMono(new float[32000], 16000).writeWav(files.get("speech.wav").toFile());   // long enough to be heard
         var hub = FornaxHub.builder().cacheRoot(tmp.resolve("hub")).modelFolders(ModelFolders.none()).offline(true)
                 .token(null).build();
-        Map<Kind, String> runs = Map.of(Kind.CHAT, "chat", Kind.VISION, "see", Kind.EMBEDDING, "server",
+        Map<Kind, String> runs = Map.of(Kind.CHAT, "chat", Kind.VISION, "see", Kind.EMBEDDING, "server", Kind.RERANK, "server",
                 Kind.SPEECH, "speak", Kind.TRANSCRIPTION, "transcribe", Kind.IMAGE, "image", Kind.SONG, "song",
                 Kind.VIDEO, "server", Kind.VAD, "transcribe");
         var kinds = java.util.EnumSet.noneOf(Kind.class);
@@ -525,6 +528,8 @@ class CommandsTest {
         assertEquals(0, run("server", "--help"));
         assertTrue(out.toString().contains("--no-download-route  refuse POST /v1/models/ID/download"), out.toString());
         assertTrue(out.toString().contains("--allow-downloads"), out.toString());
+        assertTrue(out.toString().contains("POST /v1/rerank              (documents scored against a query, best first: "
+                + "qwen3-reranker-0.6b, or a reranker GGUF)"), out.toString());   // the catalogue's, by name (#745)
         assertTrue(out.toString().contains("--exit-on-stdin-eof  stop when stdin ends"), out.toString());
         assertTrue(out.toString().contains("--load WHEN          on-request (default)"), out.toString());
         assertTrue(out.toString().contains("--shutdown-seconds N how long stopping"), out.toString());

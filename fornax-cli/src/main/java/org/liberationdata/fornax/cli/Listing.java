@@ -139,6 +139,7 @@ final class Listing {
             case CHAT -> "Chat (fornax chat <alias>)";
             case VISION -> "Vision (fornax see <alias> <image>)";
             case EMBEDDING -> "Embeddings (fornax server -m <alias>, then POST /v1/embeddings)";
+            case RERANK -> "Reranking (fornax server -m <alias>, then POST /v1/rerank)";
             case SPEECH -> "Speech (fornax speak --model <alias>)";
             case TRANSCRIPTION -> "Speech to text (fornax transcribe --model <alias>)";
             case IMAGE -> "Image (fornax image <alias>)";

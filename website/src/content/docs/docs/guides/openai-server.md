@@ -298,9 +298,12 @@ curl http://127.0.0.1:54154/v1/rerank -H "Content-Type: application/json" -d '{
 the probability, 0 to 1, that the document answers the query). `top_n` keeps that many of the best; left out, or more
 than there are documents, every document is in the results. It must be 1 or more.
 
-- `model` is a reranker GGUF by `org/name:TAG` or path: one the server was started with (`-m`), or any with
-  `--allow-downloads`. A request that names none gets the first reranker the server was started with; with none, the
-  request must name one, as no reranker is downloaded by default. A chat, vision or embedding model is a `400` on
+- `model` is the catalogue's reranker by name (`qwen3-reranker-0.6b`, the file above, pinned to a commit), or a
+  reranker GGUF by `org/name:TAG` or path: one the server was started with (`-m`), or any with
+  `--allow-downloads`. A request that names none gets the first reranker the server was started with, else
+  `qwen3-reranker-0.6b`, as embeddings get `qwen3-embedding-0.6b`: a default downloads nothing, so until it is
+  downloaded (`fornax pull qwen3-reranker-0.6b`), or with `--allow-downloads`, such a request is the same `404` as one
+  naming it. A chat, vision or embedding model is a `400` on
   `model`, as a reranker is on the chat and embeddings routes. The llama.cpp engine reranks; `--engine jitllm` doesn't.
 - `query` is a non-empty string of up to 32768 characters (a `400` on `query` past it), a cap on the work of reading
   it that doesn't change with the context (`--ctx`): it is about 8k tokens of English. A query too long for the
@@ -891,9 +894,9 @@ can hide its "get this model" before anyone asks. fornax-api's `Fornax.download`
 names the server ([fornax-api guide](/docs/guides/fornax-api/#downloading-a-model)). A catalogue set of several files
 (an image model's diffusion model, VAE and text encoder; ACE-Step with its LM) is one download by its id: every part
 not on disk yet, the listing's bytes the whole set's. Fornax4j Studio connected to the server offers the catalogue's
-sets of every kind the server serves from its Get models (chat, vision, embedding, image, song, speech and
-transcription, Qwen3-ASR's and the embedding sets `all-minilm-l6-v2`, `bge-small-en-v1.5`, `nomic-embed-text-v1.5`,
-`qwen3-embedding-0.6b` and `bge-m3` among them; not video yet, which
+sets of every kind the server serves from its Get models (chat, vision, embedding, rerank, image, song, speech and
+transcription, Qwen3-ASR's, the embedding sets `all-minilm-l6-v2`, `bge-small-en-v1.5`, `nomic-embed-text-v1.5`,
+`qwen3-embedding-0.6b` and `bge-m3` and the reranker `qwen3-reranker-0.6b` among them; not video yet, which
 Studio makes on its own computer), and gets them through this route by their ids, with its progress, cancel and
 refusals as for a chat model.
 

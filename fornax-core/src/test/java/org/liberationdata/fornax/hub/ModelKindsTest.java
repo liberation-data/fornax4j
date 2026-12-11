@@ -277,7 +277,7 @@ class ModelKindsTest {
         assertEquals(Kind.TRANSCRIPTION, resolved("someone/whisper-small:model.safetensors").kind());
         assertEquals(Kind.SPEECH, resolved("someone/Kokoro-GGUF:kokoro-F16.gguf").kind());
         assertEquals(Kind.EMBEDDING, resolved("someone/Embed-GGUF:e-Q8_0.gguf").kind());
-        assertNull(resolved("someone/Scorer-GGUF:s-Q8_0.gguf").kind(), "a reranker: no kind names one");
+        assertEquals(Kind.RERANK, resolved("someone/Scorer-GGUF:s-Q8_0.gguf").kind(), "a reranker, as the catalogue's is (#745)");
         assertNull(resolved("someone/Odd-GGUF:odd-Q8_0.gguf").kind(), "can't tell: no kind, not chat");
         assertEquals(Kind.CHAT, resolved("someone/Chat-GGUF:c-Q8_0.gguf").kind());
         assertEquals(Optional.of(Capability.RERANK), ModelKinds.use("someone/Scorer-GGUF", "s-Q8_0.gguf",

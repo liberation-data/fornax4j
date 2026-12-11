@@ -37,7 +37,7 @@ export const usable = (tier: number): number => tier * 0.75;
 export const GROUPS = [
     { id: 'chat', label: 'Chat', kinds: ['chat'] },
     { id: 'vision', label: 'Chat about images', kinds: ['vision'] },
-    { id: 'embeddings', label: 'Embeddings', kinds: ['embedding'] },
+    { id: 'embeddings', label: 'Embeddings', kinds: ['embedding', 'rerank'] },
     { id: 'pictures', label: 'Pictures', kinds: ['image'] },
     { id: 'video', label: 'Video', kinds: ['video'] },
     { id: 'songs', label: 'Songs', kinds: ['song'] },

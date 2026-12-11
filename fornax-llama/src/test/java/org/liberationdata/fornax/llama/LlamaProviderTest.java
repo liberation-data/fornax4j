@@ -540,6 +540,16 @@ class LlamaProviderTest {
         assertEquals(names, List.copyOf(LocalRuntime.EMBEDDINGS.keySet()));
     }
 
+    /** The rerankers every runtime knows by name (#745) are fornax-llama's own weights too, pinned alike. */
+    @Test
+    void theRuntimesKnownRerankersAreLlamasWeights() {
+        var w = LlamaModel.Weights.named("qwen3-reranker-0.6b");
+        assertEquals(LlamaModel.Weights.QWEN3_RERANKER_0_6B, w);
+        String ref = w.repo + "@" + w.revision + ":" + w.modelFile;
+        assertEquals(java.util.Map.of("qwen3-reranker-0.6b", ref), LocalRuntime.RERANKERS);
+        assertEquals(java.util.Map.of(ref, w.sha256), LocalRuntime.RERANKER_SHA256);
+    }
+
     /**
      * Pinned weights are their commit's file, or the blob of its sha256 under another commit, never another version at
      * that path; and their download command fetches that commit, as their failure to load says.
@@ -574,8 +584,10 @@ class LlamaProviderTest {
         var w = LlamaModel.Weights.DEEPSEEK_R1_32B;
         assertEquals("fornax pull deepseek-r1-32b", w.downloadCommand());
         assertEquals("fornax pull gemma4-e4b", LlamaModel.Weights.GEMMA4_E4B.downloadCommand(), "its model and mmproj");
-        var e = LlamaModel.Weights.QWEN3_RERANKER_0_6B;
+        var e = LlamaModel.Weights.QWEN3_RERANKER_4B;
         assertEquals("hf download " + e.repo + " " + e.modelFile, e.downloadCommand(), "not in the catalogue");
+        assertEquals("fornax pull qwen3-reranker-0.6b", LlamaModel.Weights.QWEN3_RERANKER_0_6B.downloadCommand(),
+                "in the catalogue since #745");
         assertEquals("fornax pull qwen3-embedding-0.6b", LlamaModel.Weights.QWEN3_EMBEDDING_0_6B.downloadCommand(),
                 "in the catalogue since #671");
         String pin = org.liberationdata.fornax.hub.ModelCatalog.source(w.repo, w.modelFile).orElseThrow().revision();

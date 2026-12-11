@@ -165,6 +165,7 @@ final class Pull {
             case CHAT -> new Hint(List.of("chat", id), "");
             case VISION -> new Hint(List.of("see", id, See.isOcria(id) ? "page.png" : "picture.png"), "");
             case EMBEDDING -> server(id, "/v1/embeddings");
+            case RERANK -> server(id, "/v1/rerank");
             case SPEECH -> new Hint(List.of("speak", "--model", id, "Hello from Fornax"), "");
             case TRANSCRIPTION -> new Hint(List.of("transcribe", "--model", id, "speech.wav"), "");
             case IMAGE -> new Hint(Image.needsRef(m) ? List.of("image", id, "--ref", "picture.png", "make it night")

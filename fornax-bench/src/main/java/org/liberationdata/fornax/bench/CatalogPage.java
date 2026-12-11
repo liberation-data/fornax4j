@@ -74,7 +74,8 @@ public final class CatalogPage {
             new Segment("video", "Video", List.of(Capability.VIDEO), List.of(Kind.VIDEO)),
             new Segment("audio", "Audio", List.of(Capability.SPEECH, Capability.TRANSCRIPTION, Capability.SONG, Capability.STEMS),
                     List.of(Kind.SPEECH, Kind.TRANSCRIPTION, Kind.SONG, Kind.VAD)),
-            new Segment("embeddings", "Embeddings", List.of(Capability.EMBEDDING, Capability.RERANK), List.of(Kind.EMBEDDING)));
+            new Segment("embeddings", "Embeddings", List.of(Capability.EMBEDDING, Capability.RERANK),
+                    List.of(Kind.EMBEDDING, Kind.RERANK)));
 
     /**
      * The models the landing page shows, in the order it shows them: each segment takes the first six of these it has
@@ -88,7 +89,8 @@ public final class CatalogPage {
             "flux2-klein", "z-image-turbo", "qwen-image", "qwen-image-edit", "ernie-image-turbo",
             "ltx-2.5-distilled", "ltx-2.5-dev",
             "kokoro", "zonos3-mini", "whisper-large-v3-turbo", "qwen3-asr-0.6b", "ace-step", "yue2",
-            "all-minilm-l6-v2", "bge-small-en-v1.5", "nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3");
+            "all-minilm-l6-v2", "bge-small-en-v1.5", "nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3",
+            "qwen3-reranker-0.6b");
 
     /**
      * One line about a model, for its card. A model with none gets its kind and engine ("A chat model, on llama.cpp"),
@@ -120,6 +122,7 @@ public final class CatalogPage {
                     "English embeddings for long texts. Prefix texts with search_query: or search_document:."),
             Map.entry("qwen3-embedding-0.6b", "Text embeddings for search and RAG, in 100+ languages. The default."),
             Map.entry("bge-m3", "Text embeddings in 100+ languages: a text and its translation land close together."),
+            Map.entry("qwen3-reranker-0.6b", "Reranks search results: scores how well each passage answers a query."),
             Map.entry("kokoro", "Fast, natural text to speech with built-in voices."),
             Map.entry("zonos3-mini", "Text to speech with 27 voices, British and Irish English among them."),
             Map.entry("voxcpm2", "Text to speech that designs a voice from a description."),

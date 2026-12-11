@@ -305,6 +305,24 @@ class LookupsTest {
     }
 
     /**
+     * The reranker a server knows by name (#745) is looked up as its pinned reference too, in any case, and said to be
+     * a reranker by its header, as the server will list it.
+     */
+    @Test void aRerankersShortNameIsLookedUpAsItsPinnedReference() throws Exception {
+        String pinned = org.liberationdata.fornax.LocalRuntime.RERANKERS.get("qwen3-reranker-0.6b");
+        var ref = org.liberationdata.fornax.hub.ModelRef.parse(pinned);
+        repo(ref.repo(), ref.tag(), GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.pooling_type", 4L,
+                "tokenizer.ggml.model", "gpt2", "tokenizer.ggml.tokens", new String[] {"a", "b"}), "qwen3");
+        var r = lookup("Qwen3-Reranker-0.6B");
+        assertEquals(200, r.statusCode(), r.body());
+        var b = Json.object(r.body());
+        assertEquals(pinned, b.get("id"));
+        assertEquals(ref.repo(), b.get("repo"));
+        assertEquals("rerank", b.get("kind"), r.body());
+        assertEquals("rank", b.get("poolingType"), r.body());
+    }
+
+    /**
      * Without a pooling type, the kind is the listing's for a language model's GGUF that says none: chat, unless the
      * model's name says it embeds (an embedding model's encoder that says none is refused: #748). A model in parts is
      * read from its first part.

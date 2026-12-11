@@ -64,8 +64,20 @@ class LlamaLocateTest {
         FornaxHub hub = FornaxHub.builder().cacheRoot(dir).modelFolders(ModelFolders.none()).token(null).offline(true).build();
         assertArrayEquals(new String[]{file.toString(), null}, LlamaModel.locate("BGE-M3", null, LlamaModel.Mode.EMBED, hub));
         var e = assertThrows(IllegalArgumentException.class, () -> LlamaModel.locate("kokoro", null, LlamaModel.Mode.CHAT, hub));
-        assertTrue(e.getMessage().endsWith("LlamaModel loads language, vision, embedding and speech recognition models"),
-                e.getMessage());
+        assertTrue(e.getMessage().endsWith("LlamaModel loads language, vision, embedding, reranker and speech recognition "
+                + "models"), e.getMessage());
+    }
+
+    /** The reranker set's alias (#745) is its file too, loaded in {@link LlamaModel.Mode#RERANK}, as an embedding set's is. */
+    @Test
+    void theRerankerSetsAliasIsItsFile() throws Exception {
+        var w = LlamaModel.Weights.QWEN3_RERANKER_0_6B;
+        Path file = dir.resolve("models--" + w.repo.replace("/", "--") + "/snapshots/" + w.revision + "/" + w.modelFile);
+        Files.createDirectories(file.getParent());
+        Files.writeString(file, "gguf");
+        FornaxHub hub = FornaxHub.builder().cacheRoot(dir).modelFolders(ModelFolders.none()).token(null).offline(true).build();
+        assertArrayEquals(new String[]{file.toString(), null},
+                LlamaModel.locate("Qwen3-Reranker-0.6B", null, LlamaModel.Mode.RERANK, hub));
     }
 
     @Test

@@ -427,6 +427,7 @@ class StubEngines implements Engines {
         return switch (use) {
             case CHAT -> "qwen3-4b";
             case EMBEDDING -> "qwen3-embedding-0.6b";
+            case RERANK -> "qwen3-reranker-0.6b";
             case SPEECH -> "kokoro";
             case TRANSCRIPTION -> "whisper-base.en";
             default -> null;

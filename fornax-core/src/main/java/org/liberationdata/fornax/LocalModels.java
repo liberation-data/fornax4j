@@ -41,8 +41,9 @@ import java.util.function.Supplier;
  * within a memory budget; this is that, once, so neither depends on the other and they say the same things.
  *
  * <p>A name is a catalogue alias ({@code qwen3-4b}, {@code flux2-klein}, {@code kokoro}, {@code whisper-base.en}), an
- * {@code org/name[:TAG]} reference to one GGUF (or whisper.cpp) file, a path to one, or, for embeddings, one of the
- * embedding models the caller knows by name. Each is found for a use, one of {@link #USES}: one GGUF may be loaded
+ * {@code org/name[:TAG]} reference to one GGUF (or whisper.cpp) file, a path to one, or, for embeddings and
+ * reranking, one of the models known by name (the caller's embedding models, the catalogue's rerankers). Each is
+ * found for a use, one of {@link #USES}: one GGUF may be loaded
  * for chat and for embeddings, so the use is part of the model's key in the pool. A reranker and a stem-separation
  * model are the exceptions ({@link #EXCLUSIVE}): each GGUF is for its own use alone, and is refused for any other, as
  * any other model is for theirs.
@@ -66,12 +67,13 @@ public final class LocalModels {
             Capability.SONG, "song generation",
             Capability.VIDEO, "video generation"));
     /**
-     * The catalogue kind whose models each use takes (chat's with vision's). Embeddings' sets are found by name, not as
-     * sets ({@link #BY_FILE}).
+     * The catalogue kind whose models each use takes (chat's with vision's). Embeddings' and reranking's sets are found
+     * by name, not as sets ({@link #BY_FILE}).
      */
     private static final Map<Capability, Kind> KIND = new EnumMap<>(Map.of(
             Capability.CHAT, Kind.CHAT,
             Capability.EMBEDDING, Kind.EMBEDDING,
+            Capability.RERANK, Kind.RERANK,
             Capability.IMAGE, Kind.IMAGE,
             Capability.SPEECH, Kind.SPEECH,
             Capability.TRANSCRIPTION, Kind.TRANSCRIPTION,
@@ -80,10 +82,11 @@ public final class LocalModels {
     /** The uses a model is found for: {@link #find} refuses the other capabilities, which are traits, not uses. */
     public static final Set<Capability> USES = Collections.unmodifiableSet(WHAT.keySet());
     /**
-     * The uses whose models are one GGUF named by reference or path (or, for embeddings, known by name), never found
-     * as a catalogue set: the catalogue's chat models are no pooled use's (llama.cpp's embeddings output), it has no
-     * rerankers or stem-separation models, and its embedding sets are the embedding models known by name
-     * ({@link LocalRuntime#EMBEDDINGS}), found by their pinned reference as any caller's are.
+     * The uses whose models are one GGUF named by reference or path (or, for embeddings and reranking, known by name),
+     * never found as a catalogue set: the catalogue's chat models are no pooled use's (llama.cpp's embeddings output),
+     * it has no stem-separation models, and its embedding and reranker sets are the models known by name
+     * ({@link LocalRuntime#EMBEDDINGS}, {@link LocalRuntime#RERANKERS}), found by their pinned reference as any
+     * caller's are.
      */
     private static final Set<Capability> BY_FILE = Collections.unmodifiableSet(
             EnumSet.of(Capability.EMBEDDING, Capability.RERANK, Capability.STEMS));
@@ -128,11 +131,18 @@ public final class LocalModels {
     private final List<String> configured;
     private final boolean allowDownloads;
     /**
-     * The embedding models known by name, to their {@code org/name[@revision]:file} references, in the caller's order.
+     * The models known by name, to their {@code org/name[@revision]:file} references: the caller's embedding models, in
+     * its order, then the catalogue's rerankers ({@link LocalRuntime#RERANKERS}). One map, as each is found, downloaded
+     * and listed the same way whatever its use ({@link #byNameUse}).
      */
-    private final Map<String, String> embeddings;
-    /** The sha256 of each of those references pinned to a commit, by reference: the caller's, as the references are. */
-    private final Map<String, String> embeddingSha256;
+    private final Map<String, String> byName;
+    /** The use each name {@link #byName} knows is for: embeddings or reranking. */
+    private final Map<String, Capability> byNameUses;
+    /**
+     * The sha256 of each of those references pinned to a commit, by reference: the caller's for its embedding models,
+     * as the references are, and the catalogue's for its rerankers ({@link LocalRuntime#RERANKER_SHA256}).
+     */
+    private final Map<String, String> sha256;
     private final PullListener pulls;
     private final Consumer<String> log;
     private final Map<String, Found> found = new ConcurrentHashMap<>();
@@ -161,35 +171,51 @@ public final class LocalModels {
      * @param allowDownloads whether a name not among them, and not downloaded, may be: it is downloaded on first use
      * @param embeddings     the embedding models known by name, each to its {@code org/name[@revision]:file}
      *                       reference ({@code qwen3-embedding-0.6b}); the caller's, as only the engine module knows its
-     *                       weights
+     *                       weights. The catalogue's rerankers ({@link LocalRuntime#RERANKERS}) are known by name too
      * @param embeddingSha256 the sha256 of each of those references that is pinned to a commit, by reference
      *                       ({@link LocalRuntime#EMBEDDING_SHA256}): a download of it is checked against that, and the
      *                       file under another commit, linked to the blob of that hash, is it too
      * @param log            where "downloading ..." and "loading ..." go
      * @param wording        how its refusals name the caller ({@link Wording#IN_PROCESS} for one in this process)
      * @throws IllegalArgumentException for an embedding reference that doesn't name its file, or a sha256 that isn't
-     *                                  one, is for a reference that isn't at a commit, or is for none of the references
+     *                                  one, is for a reference that isn't at a commit, or is for none of the
+     *                                  references; or an embedding model named as a reranker known by name is
      * @throws NullPointerException     for a null argument: each is used only later, in a download, a load or a refusal
      */
     public LocalModels(FornaxHub hub, ModelPool pool, List<String> configured, boolean allowDownloads,
                        Map<String, String> embeddings, Map<String, String> embeddingSha256, PullListener pulls,
                        Consumer<String> log, Wording wording) {
-        this.embeddingSha256 = Map.copyOf(embeddingSha256);
+        for (String reference : embeddingSha256.keySet())   // a typo would drop the check without a word
+            if (!embeddings.containsValue(reference))
+                throw new IllegalArgumentException("a sha256 for " + reference
+                        + ", which isn't an embedding model's reference");
+        Map<String, String> hashes = new java.util.HashMap<>(embeddingSha256);
+        hashes.putAll(LocalRuntime.RERANKER_SHA256);
+        this.sha256 = Map.copyOf(hashes);
+        Map<String, String> names = new LinkedHashMap<>();
+        Map<String, Capability> uses = new java.util.HashMap<>();
         for (var e : embeddings.entrySet()) {
+            names.put(e.getKey(), e.getValue());
+            uses.put(e.getKey(), Capability.EMBEDDING);
+        }
+        for (var e : LocalRuntime.RERANKERS.entrySet()) {
+            if (names.keySet().stream().anyMatch(e.getKey()::equalsIgnoreCase))
+                throw new IllegalArgumentException(e.getKey() + " is a reranker known by name, not an embedding model");
+            names.put(e.getKey(), e.getValue());
+            uses.put(e.getKey(), Capability.RERANK);
+        }
+        for (var e : names.entrySet()) {
             if (ModelRef.tryParse(e.getValue()).filter(r -> r.tag() != null).isEmpty())
                 throw new IllegalArgumentException(e.getKey() + ": " + e.getValue()
                         + " isn't an org/name[@revision]:file reference");
             source(e.getValue());   // a bad hash fails here, not on the model's first use
         }
-        for (String reference : this.embeddingSha256.keySet())   // a typo would drop the check without a word
-            if (!embeddings.containsValue(reference))
-                throw new IllegalArgumentException("a sha256 for " + reference
-                        + ", which isn't an embedding model's reference");
         this.hub = Objects.requireNonNull(hub, "hub");
         this.pool = Objects.requireNonNull(pool, "pool");
         this.configured = List.copyOf(configured);
         this.allowDownloads = allowDownloads;
-        this.embeddings = Collections.unmodifiableMap(new LinkedHashMap<>(embeddings));
+        this.byName = Collections.unmodifiableMap(names);
+        this.byNameUses = Map.copyOf(uses);
         this.pulls = Objects.requireNonNull(pulls, "pulls");
         this.log = Objects.requireNonNull(log, "log");
         this.wording = Objects.requireNonNull(wording, "wording");
@@ -198,12 +224,13 @@ public final class LocalModels {
     // ---- what a model is for ----
 
     /**
-     * What a model is for: embeddings for an embedding model known by name ({@code bge-m3}, whose name doesn't say
+     * What a model is for: embeddings or reranking for a model known by name ({@code bge-m3}, whose name doesn't say
      * so), else as {@link #use(String, Optional)} says with the GGUF it names when that is here to read: a path, or a
      * reference already in the cache.
      */
     public Capability use(String name) {
-        if (embeddings.containsKey(canonical(name, Capability.EMBEDDING))) return Capability.EMBEDDING;
+        Capability byNameUse = byNameUse(name);
+        if (byNameUse != null) return byNameUse;
         Capability known = read.get(name);
         if (known != null) return known;
         Optional<Path> gguf = ModelCatalog.byName(name).isPresent() ? Optional.empty() : onDisk(name);
@@ -336,6 +363,7 @@ public final class LocalModels {
         var set = ModelCatalog.byName(name);
         if (set.isPresent()) return switch (set.get().kind()) {
             case EMBEDDING -> Capability.EMBEDDING;
+            case RERANK -> Capability.RERANK;
             case IMAGE -> Capability.IMAGE;
             case SPEECH -> Capability.SPEECH;
             case TRANSCRIPTION -> Capability.TRANSCRIPTION;
@@ -359,15 +387,38 @@ public final class LocalModels {
     }
 
     /**
-     * The name a model is kept by: a catalogue alias as its id, and an embedding model known by name as that name,
-     * in whatever case they were given (else {@code QWEN3-4B} and {@code qwen3-4b} would be loaded twice); a reference
-     * or a path as given, as the Hub and the filesystem may care about its case.
+     * The name a model is kept by: a catalogue alias as its id, and a model known by name (an embedding model, a
+     * reranker) as that name, in whatever case they were given (else {@code QWEN3-4B} and {@code qwen3-4b} would be
+     * loaded twice); a reference or a path as given, as the Hub and the filesystem may care about its case.
      */
     public String canonical(String name, Capability use) {
         if (ModelReferences.isPath(name)) return name;
-        if (use == Capability.EMBEDDING)   // aliases aren't embeddings
-            return embeddings.keySet().stream().filter(name::equalsIgnoreCase).findFirst().orElse(name);
+        if (use == Capability.EMBEDDING || use == Capability.RERANK) {   // aliases aren't embeddings
+            String known = byNameKey(name);
+            return known != null && byNameUses.get(known) == use ? known : name;
+        }
         return canonical(name);
+    }
+
+    /** The name a model known by name ({@link #byName}) goes by, for this name in any case; null for none. */
+    private String byNameKey(String name) {
+        return byName.keySet().stream().filter(name::equalsIgnoreCase).findFirst().orElse(null);
+    }
+
+    /** What a model known by name ({@link #byName}) is for, by its name in any case: null for one it doesn't know. */
+    private Capability byNameUse(String name) {
+        String known = byNameKey(name);
+        return known == null ? null : byNameUses.get(known);
+    }
+
+    /** Whether a name, as {@link #canonical} gives it, is a model known by name for this use. */
+    private boolean knownByName(Capability use, String name) {
+        return byName.containsKey(name) && byNameUses.get(name) == use;
+    }
+
+    /** The names known by name for a use, in order: "qwen3-embedding-0.6b, bge-m3". */
+    private List<String> namesFor(Capability use) {
+        return byName.keySet().stream().filter(n -> byNameUses.get(n) == use).toList();
     }
 
     /** A model's key in the pool: {@code EMBEDDING:qwen3-embedding-0.6b}. */
@@ -436,27 +487,33 @@ public final class LocalModels {
     private static String noun(Capability use) { return use == Capability.RERANK ? "a reranker" : "a stem-separation model"; }
 
     /**
-     * What a model is for, where more than its name says so: an embedding model known by name, or a GGUF on disk, by its
+     * What a model is for, where more than its name says so: a model known by name, or a GGUF on disk, by its
      * header ({@link #use(String)}); else null. A catalogue alias is left to {@link #locate}, which refuses one of
      * another kind with what the use takes; a reference not downloaded yet has only its name, which may be wrong.
      */
     private Capability knownUse(String name) {
-        if (embeddings.containsKey(canonical(name, Capability.EMBEDDING))) return Capability.EMBEDDING;
+        Capability byNameUse = byNameUse(name);
+        if (byNameUse != null) return byNameUse;
         if (ModelCatalog.byName(name).isPresent() || onDisk(name).isEmpty()) return null;
         return use(name);
     }
 
     /**
-     * What a use whose models are named by file takes ({@link #BY_FILE}), for a refusal: "reranking takes a reranker
-     * GGUF by org/name:TAG or path".
+     * What a use whose models are named by file takes ({@link #BY_FILE}), for a refusal: "reranking takes
+     * qwen3-reranker-0.6b, or a reranker GGUF by org/name:TAG or path", the models known by name first.
      */
     private String takes(Capability use) {
         return switch (use) {
-            case RERANK -> "reranking takes a reranker GGUF by org/name:TAG or path";
+            case RERANK -> "reranking takes " + named(use) + "a reranker GGUF by org/name:TAG or path";
             case STEMS -> "stem separation takes a stems.cpp GGUF (such as HTDemucs) by org/name:TAG or path";
-            default -> "embeddings take " + (embeddings.isEmpty() ? "" : String.join(", ", embeddings.keySet()) + ", or ")
-                    + "an embedding GGUF by org/name:TAG or path";
+            default -> "embeddings take " + named(use) + "an embedding GGUF by org/name:TAG or path";
         };
+    }
+
+    /** The models known by name for a use, as {@link #takes} starts its list: "bge-m3, or ", or nothing for none. */
+    private String named(Capability use) {
+        List<String> names = namesFor(use);
+        return names.isEmpty() ? "" : String.join(", ", names) + ", or ";
     }
 
     private Found locate(String name, Capability use, boolean fetch) {
@@ -473,8 +530,8 @@ public final class LocalModels {
                     Map.of(use == Capability.TRANSCRIPTION ? transcriptionRole : "gguf", Path.of(name)), null);
         }
         String ref = name;
-        boolean embeddingByName = use == Capability.EMBEDDING && embeddings.containsKey(name);
-        if (embeddingByName) ref = embeddings.get(name);
+        boolean knownByName = knownByName(use, name);
+        if (knownByName) ref = byName.get(name);
         var alias = ModelCatalog.byName(name);
         if (alias.isPresent() && !BY_FILE.contains(use)) {
             ModelSet m = alias.get();
@@ -485,10 +542,10 @@ public final class LocalModels {
             return new Found(key(use, m.id()), m.id(), use, fetch ? pull(m) : Map.of(), m);
         }
         // an embedding set this wasn't given by name (a caller's own embeddings): unknown here, not of the wrong kind
-        if (alias.isPresent() && !embeddingByName && alias.get().kind() == Kind.EMBEDDING && use == Capability.EMBEDDING)
+        if (alias.isPresent() && !knownByName && alias.get().kind() == Kind.EMBEDDING && use == Capability.EMBEDDING)
             throw new UnknownModelException("no model " + alias.get().id() + " here: it isn't among the embedding models "
                     + wording.serves() + " knows by name; " + takes(use) + " (" + wording.whereListed() + ")");
-        if (alias.isPresent() && !embeddingByName)
+        if (alias.isPresent() && !knownByName)
             throw new IllegalArgumentException(alias.get().id() + " is " + alias.get().kind().aNoun() + "; " + takes(use));
         if (ModelRef.tryParse(ref).isEmpty())
             throw new UnknownModelException("no model " + name + ": name a catalogue alias, an org/name:TAG reference or a path "
@@ -496,18 +553,18 @@ public final class LocalModels {
         if (needsSet)
             throw new IllegalArgumentException(name + ": " + what(use) + " loads a model set from the catalogue ("
                     + ids(KIND.get(use)) + "), not a reference");
-        Optional<Path> downloaded = embeddingByName ? embeddingFile(name) : Optional.empty();
+        Optional<Path> downloaded = knownByName ? fileByName(name) : Optional.empty();
         if (!servable(name) && downloaded.isEmpty())
-            throw notServed(name, embeddingByName ? "isn't downloaded" : "isn't one " + wording.serves() + " was started with");
+            throw notServed(name, knownByName ? "isn't downloaded"
+                    : "isn't one " + wording.serves() + " was started with");
         if (!fetch) return new Found(key(use, name), name, use, Map.of(), null);
         // the file found, which may be the pinned one under another commit: fetching the reference would want the Hub
         if (downloaded.isPresent()) return new Found(key(use, name), name, use, Map.of("gguf", downloaded.get()), null);
         Map<String, Path> files;
         // a pinned one is pulled as its Source, so the download is checked against its sha256, not the Hub's hash
-        ModelSet.Source pinned = embeddingByName ? embeddingSource(name).filter(ModelSet.Source::pinned).orElse(null) : null;
+        ModelSet.Source pinned = knownByName ? sourceByName(name).filter(ModelSet.Source::pinned).orElse(null) : null;
         try {   // fetch's IllegalArgumentException (a URL, a tag of several files) is the name's
-            files = pinned == null ? hub.fetch(ref, pulls)
-                    : hub.pull(ModelSet.of(name, Kind.EMBEDDING, ref, "llama.cpp", new ModelSet.Part("gguf", List.of(pinned))), pulls);
+            files = pinned == null ? hub.fetch(ref, pulls) : hub.pull(byNameSet(name, ref, pinned), pulls);
         }
         catch (HubException e) {
             if (e.reason() == HubException.Reason.NOT_FOUND) throw new UnknownModelException(name + ": " + e.getMessage(), e);
@@ -582,47 +639,67 @@ public final class LocalModels {
             var status = hub.status(f.set());
             return status.available() ? Optional.of(status.paths()) : Optional.empty();
         }
-        Optional<Path> file = f.use() == Capability.EMBEDDING && embeddings.containsKey(f.id()) ? embeddingFile(f.id())
-                : onDisk(f.id());
+        Optional<Path> file = knownByName(f.use(), f.id()) ? fileByName(f.id()) : onDisk(f.id());
         if (f.use() == Capability.TRANSCRIPTION) return file.map(p -> Map.of("model", p));
         // as locate refuses a reference's file that isn't a GGUF: a load would, so it has no size to list
         return file.filter(p -> GgufFiles.isGguf(p.getFileName().toString())).map(p -> Map.of("gguf", p));
     }
 
     /**
-     * Whether the model a name names for use is on disk: a path's file, an embedding model known by name's, a catalogue
-     * set's every file, or a reference's file in the cache. Nothing is fetched.
+     * Whether the model a name names for use is on disk: a path's file, a model known by name's, a catalogue set's
+     * every file, or a reference's file in the cache. Nothing is fetched.
      */
     public boolean downloaded(String model, Capability use) {
         String name = canonical(model, use);
         if (found(use, name).isPresent()) return true;   // found only with its files, which are here
         if (ModelReferences.isPath(name)) return onDisk(name).isPresent();
-        if (use == Capability.EMBEDDING && embeddings.containsKey(name)) return embeddingFile(name).isPresent();
+        if (knownByName(use, name)) return fileByName(name).isPresent();
         var set = ModelCatalog.byName(name);
         if (set.isPresent() && !BY_FILE.contains(use)) return hub.status(set.get()).available();
         return onDisk(name).isPresent();
     }
 
     /**
-     * The file of an embedding model known by name, if it is downloaded: at the commit its reference pins, where it
-     * pins one ({@code bge-m3}), as another commit's file isn't the one a load would fetch, or under another commit
-     * as the blob of the sha256 it was given for that reference; else in any snapshot;
+     * The file of a model known by name (an embedding model, a reranker), if it is downloaded: at the commit its
+     * reference pins, where it pins one ({@code bge-m3}), as another commit's file isn't the one a load would fetch, or
+     * under another commit as the blob of the sha256 it was given for that reference; else in any snapshot;
      * then, by file name, in the model folders ({@link FornaxHub#find(ModelSet.Part)}), whatever version that file is.
      * The name may be in any case, as {@link #canonical} takes it; empty for a name that isn't one.
      */
-    public Optional<Path> embeddingFile(String name) {
-        return embeddingSource(name).flatMap(s -> hub.find(new ModelSet.Part("gguf", List.of(s))));
+    public Optional<Path> fileByName(String name) {
+        return sourceByName(name).flatMap(s -> hub.find(new ModelSet.Part("gguf", List.of(s))));
     }
 
-    /** The file on the Hub of an embedding model known by name: its reference's, with the sha256 it pins, if any. */
-    private Optional<ModelSet.Source> embeddingSource(String name) {
-        return Optional.ofNullable(embeddings.get(canonical(name, Capability.EMBEDDING))).map(this::source);
+    /**
+     * The file of a model known by name, if it is downloaded: what {@link #fileByName} gives, under the name this had
+     * when it found only embedding models' files (it finds the reranker's too now).
+     *
+     * @deprecated use {@link #fileByName}, which this calls; to be removed in a later minor release
+     */
+    @Deprecated
+    public Optional<Path> embeddingFile(String name) {
+        return fileByName(name);
+    }
+
+    /** The file on the Hub of a model known by name: its reference's, with the sha256 it pins, if any. */
+    private Optional<ModelSet.Source> sourceByName(String name) {
+        return Optional.ofNullable(byNameKey(name)).map(byName::get).map(this::source);
+    }
+
+    /**
+     * A model known by name as the set a download of it fetches: its one file, by the name in its own case, of its
+     * use's kind ({@code EMBEDDING}, {@code RERANK}).
+     */
+    private ModelSet byNameSet(String name, String title, ModelSet.Source file) {
+        String known = byNameKey(name);
+        return ModelSet.of(known, KIND.get(byNameUses.get(known)), title, "llama.cpp",
+                new ModelSet.Part("gguf", List.of(file)));
     }
 
     /** A reference's file on the Hub, with its sha256 if one is given for it. */
     private ModelSet.Source source(String reference) {
         ModelRef r = ModelRef.parse(reference);
-        return new ModelSet.Source(r.repo(), r.tag(), r.revision(), embeddingSha256.get(reference));
+        return new ModelSet.Source(r.repo(), r.tag(), r.revision(), sha256.get(reference));
     }
 
     /**
@@ -641,7 +718,7 @@ public final class LocalModels {
 
     /**
      * The set a download of {@code name} fetches, by {@code fornax pull}'s rules: a catalogue alias (its every file),
-     * an embedding model known by name (its reference, at the commit and sha256 it pins, if any), or an
+     * a model known by name (its reference, at the commit and sha256 it pins, if any), or an
      * {@code org/name[@revision][:TAG]} reference, which the Hub resolves to its file (so this may ask the Hub). Never a
      * path or a URL: a download fetches from the Hub into the cache, nowhere else.
      *
@@ -655,9 +732,8 @@ public final class LocalModels {
         String n = name.strip();
         var alias = ModelCatalog.byName(n);
         if (alias.isPresent()) return alias.get();
-        var pinned = embeddingSource(n);
-        if (pinned.isPresent())
-            return ModelSet.of(canonical(n, Capability.EMBEDDING), Kind.EMBEDDING, n, "llama.cpp", new ModelSet.Part("gguf", List.of(pinned.get())));
+        var pinned = sourceByName(n);
+        if (pinned.isPresent()) return byNameSet(n, n, pinned.get());
         if (ModelReferences.isPath(n))
             throw new IllegalArgumentException(n + " is a path: only a catalogue alias or an org/name:TAG reference is downloaded");
         var ref = ModelRef.tryParse(n);   // a URL is refused here, with the reference to use instead
@@ -687,14 +763,17 @@ public final class LocalModels {
     }
 
     /**
-     * The name {@code fornax pull} downloads a model by: an embedding model known by name by that name where it is the
-     * catalogue's set of the same file ({@link LocalRuntime#EMBEDDINGS}), which pull takes as it takes any alias; by
-     * its reference where it isn't (a caller's own, which pull doesn't know); any other model by its name.
+     * The name {@code fornax pull} downloads a model by: a model known by name by that name where it is the
+     * catalogue's set of the same file ({@link LocalRuntime#EMBEDDINGS}, {@link LocalRuntime#RERANKERS}), which pull
+     * takes as it takes any alias; by its reference where it isn't (a caller's own, which pull doesn't know); any other
+     * model by its name.
      */
     private String downloadName(String name) {
-        String ref = embeddings.get(name);
+        String ref = byName.get(name);
         if (ref == null) return name;
-        return ref.equals(LocalRuntime.EMBEDDINGS.get(name)) ? name : ref;
+        boolean catalogue = ref.equals(LocalRuntime.EMBEDDINGS.get(name))
+                || ref.equals(LocalRuntime.RERANKERS.get(name));
+        return catalogue ? name : ref;
     }
 
     private Map<String, Path> pull(ModelSet m) {
@@ -713,8 +792,8 @@ public final class LocalModels {
 
     /**
      * The models here for these uses, each once: those loaded now or loading, then the catalogue's downloaded models of the
-     * kinds these uses take (none of a kind no use takes, such as detection's; its embedding sets are listed as the
-     * embedding models known by name, which they are), then the embedding models known by name
+     * kinds these uses take (none of a kind no use takes, such as detection's; its embedding and reranker sets are
+     * listed as the models known by name, which they are), then the models known by name (embedding models, rerankers)
      * that are downloaded, then those downloaded because a caller asked ({@link #requested(String)}). The server's {@code /v1/models} and the in-process providers' {@code Fornax.models()} list
      * these, so the two list the same models; each adds its own (the server, the models it was started with).
      */
@@ -744,10 +823,11 @@ public final class LocalModels {
             if (uses.contains(use) && fits(m.kind(), use) && hub.status(m).available())
                 out.put(m.id(), new Here(m.id(), use, traits(m.id(), use, m, template), false));
         }
-        if (uses.contains(Capability.EMBEDDING))
-            for (String name : embeddings.keySet())
-                if (!out.containsKey(name) && embeddingFile(name).isPresent())
-                    out.put(name, new Here(name, Capability.EMBEDDING, traits(Capability.EMBEDDING, null), false));
+        for (String name : byName.keySet()) {
+            Capability use = byNameUses.get(name);
+            if (uses.contains(use) && !out.containsKey(name) && fileByName(name).isPresent())
+                out.put(name, new Here(name, use, traits(use, null), false));
+        }
         for (String name : requested) {   // downloaded when asked (a reference among them): served, so listed
             Capability use = use(name);
             if (noUse.containsKey(name)) continue;   // no use to list it for: an encoder, an image model's file, ...
@@ -859,15 +939,15 @@ public final class LocalModels {
     }
 
     /**
-     * The model's GGUF, if it is on disk: a path, a model found for a request, an embedding model known by name, or a
-     * cached catalogue or Hub file. Nothing is fetched.
+     * The model's GGUF, if it is on disk: a path, a model found for a request, a model known by name, or a cached
+     * catalogue or Hub file. Nothing is fetched.
      */
     public Optional<Path> gguf(String id, Capability use) {
         if (ModelReferences.isPath(id)) return onDisk(id);
         String name = canonical(id, use);
         Found f = found(use, name).orElse(null);
         if (f != null && f.files().containsKey("gguf")) return Optional.of(f.file("gguf"));
-        if (use == Capability.EMBEDDING && embeddings.containsKey(name)) return embeddingFile(name);
+        if (knownByName(use, name)) return fileByName(name);
         var set = ModelCatalog.byName(name);
         if (set.isPresent())
             return set.get().parts().stream().filter(p -> p.role().equals("gguf")).findFirst().flatMap(hub::find);

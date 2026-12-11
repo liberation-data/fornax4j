@@ -490,8 +490,12 @@ class ServerDownloadsTest {
         remote.finish("bge-m3", null, null);
         event(stream.get(10, TimeUnit.SECONDS), "done");
         assertEquals(List.of("POST bge-m3"), remote.downloads);
-        assertEquals("qwen3-embedding-0.6b", ServerDownloads.embedding("Qwen3-Embedding-0.6B"));
-        assertNull(ServerDownloads.embedding("bge-m4"));
+        assertEquals("qwen3-embedding-0.6b", ServerDownloads.knownByName("Qwen3-Embedding-0.6B"));
+        assertEquals("qwen3-reranker-0.6b", ServerDownloads.knownByName(" QWEN3-RERANKER-0.6B "), "a reranker too (#745)");
+        assertEquals(org.liberationdata.fornax.LocalRuntime.RERANKERS.get("qwen3-reranker-0.6b"),
+                ServerDownloads.pinnedReference("qwen3-reranker-0.6b"));
+        assertEquals(org.liberationdata.fornax.LocalRuntime.EMBEDDINGS.get("bge-m3"), ServerDownloads.pinnedReference("bge-m3"));
+        assertNull(ServerDownloads.knownByName("bge-m4"));
     }
 
     /**
@@ -516,6 +520,26 @@ class ServerDownloadsTest {
         remote.finish("qwen3-embedding-0.6b", null, null);
         event(stream.get(10, TimeUnit.SECONDS), "done");
         assertEquals(List.of("POST qwen3-embedding-0.6b"), remote.downloads);
+    }
+
+    /**
+     * The catalogue's reranker (#745) is offered on a server as the embedding sets are, kind {@code rerank}, with its
+     * one pinned file and what the catalogue declares; it goes to the server's download route by its id.
+     */
+    @Test void theRerankerIsOfferedOnTheServer() throws Exception {
+        String id = "qwen3-reranker-0.6b";
+        assertTrue(ServerDownloads.offered(ModelCatalog.require(id)));
+        assertEquals(Catalog.Kind.rerank, ServerDownloads.kind(ModelSet.Kind.RERANK));
+        var set = catalogued(id);
+        assertEquals("rerank", set.get("kind"));
+        assertEquals(List.of("rerank"), set.get("capabilities"));
+        assertEquals(1, ((List<?>) set.get("parts")).size());
+        assertEquals("MISSING", set.get("state"));
+        var stream = pullAsync("Qwen3-Reranker-0.6B");
+        await(() -> remote.downloads.contains("POST " + id), "the download route");
+        remote.finish(id, null, null);
+        event(stream.get(10, TimeUnit.SECONDS), "done");
+        assertEquals(List.of("POST " + id), remote.downloads);
     }
 
     /**
@@ -592,8 +616,8 @@ class ServerDownloadsTest {
         @SuppressWarnings("unchecked")
         var kinds = Json.list(Json.object(call("GET", "/api/catalogue", null).body()), "models").stream()
                 .map(m -> ((Map<String, Object>) m).get("kind")).collect(java.util.stream.Collectors.toSet());
-        assertEquals(java.util.Set.of("chat", "vision", "embedding", "image", "song", "speech", "transcription"), kinds,
-                "the catalogue has no stems or rerank sets: those are got by reference");
+        assertEquals(java.util.Set.of("chat", "vision", "embedding", "rerank", "image", "song", "speech", "transcription"),
+                kinds, "the catalogue has no stems sets, which are got by reference; its reranker since #745");
         assertTrue(remote.downloads.isEmpty(), "listing downloads nothing");
     }
 

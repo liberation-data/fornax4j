@@ -1147,7 +1147,6 @@ class FornaxServerTest {
     @Test void rerankRefusesEachBadFieldByName() throws Exception {
         String ok = "\"model\": \"s\", \"query\": \"q\", \"documents\": [\"a\"]";
         for (String[] c : new String[][] {
-                {"{\"query\": \"q\", \"documents\": [\"a\"]}", "model"},   // no default reranker
                 {"{\"model\": 3, \"query\": \"q\", \"documents\": [\"a\"]}", "model"},
                 {"{\"model\": \"s\", \"documents\": [\"a\"]}", "query"},
                 {"{\"model\": \"s\", \"query\": \"\", \"documents\": [\"a\"]}", "query"},
@@ -1171,6 +1170,8 @@ class FornaxServerTest {
             assertEquals("invalid_request_error", get(json(r), "error", "type"), c[0]);
         }
         assertEquals(List.of(), engines.reranked, "no engine was asked");
+        assertEquals(200, post("/v1/rerank", "{\"query\": \"q\", \"documents\": [\"a\"]}").statusCode());
+        assertEquals(List.of("qwen3-reranker-0.6b"), engines.models, "a request that names none gets the default");
         var chat = post("/v1/rerank", "{\"model\": \"qwen3-4b\", \"query\": \"q\", \"documents\": [\"a\"]}");
         assertEquals(400, chat.statusCode(), "a chat model");
         assertEquals("model", get(json(chat), "error", "param"));

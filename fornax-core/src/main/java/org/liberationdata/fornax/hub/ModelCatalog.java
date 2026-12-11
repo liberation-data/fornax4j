@@ -72,6 +72,7 @@ public final class ModelCatalog {
     private static final At NOMIC_EMBED = new At("nomic-ai/nomic-embed-text-v1.5-GGUF", "0188c9bf409793f810680a5a431e7b899c46104c");
     private static final At QWEN3_EMBEDDING = new At("Qwen/Qwen3-Embedding-0.6B-GGUF", "370f27d7550e0def9b39c1f16d3fbaa13aa67728");
     private static final At BGE_M3 = new At("ggml-org/bge-m3-Q8_0-GGUF", "9eba04c5d75ba5a1595e45de734d36bef4e5cb98");
+    private static final At QWEN3_RERANKER = new At("ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF", "a02f48bb4f057028298c21fa033da2b30d7742d5");
     private static final At KOKORO = new At("ggml-org/Kokoro-82M-GGUF", "ed4a98eab16351c7d803ff011e88267a5b036666");
     private static final At ZONOS3 = new At("ggml-org/ZONOS3-Mini-GGUF", "932e429e3c75b5eda8325bf9c21f6c3d2b3059e2");
     private static final At VOXCPM2 = new At("ggml-org/VoxCPM2-GGUF", "7ea3060b0878d56dc14325b24daadd18de7a943c");
@@ -169,6 +170,7 @@ public final class ModelCatalog {
             Map.entry("nomic-embed-text-v1.5", EnumSet.of(EMBEDDING)),
             Map.entry("qwen3-embedding-0.6b", EnumSet.of(EMBEDDING)),
             Map.entry("bge-m3", EnumSet.of(EMBEDDING)),
+            Map.entry("qwen3-reranker-0.6b", EnumSet.of(RERANK)),
             Map.entry("kokoro", EnumSet.of(SPEECH)),
             Map.entry("zonos3-mini", EnumSet.of(SPEECH)),
             Map.entry("voxcpm2", EnumSet.of(SPEECH)),
@@ -271,14 +273,14 @@ public final class ModelCatalog {
     }
 
     /**
-     * Whether fornax server's OpenAI-compatible API has an endpoint for this kind (chat, embeddings, images, speech,
-     * transcriptions, and Fornax4j's own songs and video jobs). Detection and segmentation have none, so the server
-     * neither lists nor loads them, and {@code fornax server} refuses one before downloading it; they run from Java. Nor
-     * has a voice activity detector, which a transcription uses rather than a request naming it.
+     * Whether fornax server's OpenAI-compatible API has an endpoint for this kind (chat, embeddings, reranking, images,
+     * speech, transcriptions, and Fornax4j's own songs and video jobs). Detection and segmentation have none, so the
+     * server neither lists nor loads them, and {@code fornax server} refuses one before downloading it; they run from
+     * Java. Nor has a voice activity detector, which a transcription uses rather than a request naming it.
      */
     public static boolean hasServerEndpoint(Kind kind) {
         return switch (kind) {
-            case CHAT, VISION, EMBEDDING, SPEECH, TRANSCRIPTION, IMAGE, SONG, VIDEO -> true;
+            case CHAT, VISION, EMBEDDING, RERANK, SPEECH, TRANSCRIPTION, IMAGE, SONG, VIDEO -> true;
             case DETECTION, SEGMENTATION, VAD -> false;
         };
     }
@@ -423,6 +425,13 @@ public final class ModelCatalog {
                 QWEN3_EMBEDDING.part("gguf", "Qwen3-Embedding-0.6B-Q8_0.gguf", "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439")));
         l.add(ModelSet.of("bge-m3", Kind.EMBEDDING, "BGE-M3", "llama.cpp",
                 BGE_M3.part("gguf", "bge-m3-q8_0.gguf", "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173")));
+
+        // reranking (llama.cpp, rank pooling with a classifier head): LlamaModel.Weights.QWEN3_RERANKER_0_6B, which
+        // LocalRuntime.RERANKERS reads from here; loaded by name through LocalModels as the embedding sets are, not as
+        // a set (#745). Qwen3-Reranker 0.6B (Apache-2.0) scores how well each document answers a query, 0 to 1, with the
+        // web-search instruction its GGUF's rerank template writes
+        l.add(ModelSet.of("qwen3-reranker-0.6b", Kind.RERANK, "Qwen3 Reranker 0.6B", "llama.cpp",
+                QWEN3_RERANKER.part("gguf", "qwen3-reranker-0.6b-q8_0.gguf", "22c9979ce4fbcdc5acdc310c6641c32797eff1aa980b8f7a2db8a8ea23429a48")));
 
         // speech (llama.cpp text to speech): TtsModel.Weights.KOKORO, the default voice model
         l.add(ModelSet.of("kokoro", Kind.SPEECH, "Kokoro 82M", "llama.cpp",

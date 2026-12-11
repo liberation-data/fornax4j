@@ -112,6 +112,7 @@ test('every profile measured is unified memory, which adding the GPU rise to the
 
 test('every catalogue kind has a group, and every measured model is in the catalogue', () => {
     for (const m of catalog.models) assert.ok(groupOf(m.kind), `${m.id}: kind ${m.kind} has no group`);
+    assert.equal(groupOf('rerank'), 'embeddings', 'a reranker is shown with the embedding models');
     const ids = new Set(catalog.models.map((m) => m.id));
     for (const id of Object.keys(bench.models)) assert.ok(ids.has(id), `${id} is measured but not in the catalogue`);
     for (const id of Object.keys(bench.notMeasured)) assert.ok(ids.has(id), `${id} is listed as not measured but not in the catalogue`);
