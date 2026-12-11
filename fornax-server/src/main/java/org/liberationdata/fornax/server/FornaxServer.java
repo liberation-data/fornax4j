@@ -1589,6 +1589,9 @@ public final class FornaxServer implements AutoCloseable {
             } else if (audio != null) {
                 throw new Base64Json.Cut(e);   // handle logs it, as any reply cut off
             } else throw e;   // nothing sent yet: an error status
+        } catch (Error e) {
+            if (audio != null) throw new Base64Json.Cut(e);   // else the exchange's close would end it as if whole
+            throw e;
         } finally {
             generating.remove(stopper);
             if (sse != null) sse.close();
@@ -1598,7 +1601,9 @@ public final class FornaxServer implements AutoCloseable {
     /** The status and headers of a raw speech stream ({@code stream_format: "audio"}), and for a WAV, its header. */
     private static OutputStream startAudio(HttpExchange ex, Streamed as, int sampleRate) throws IOException {
         ex.getResponseHeaders().set("Content-Type", as == Streamed.PCM ? "audio/pcm" : "audio/wav");
-        ex.getResponseHeaders().set("Cache-Control", "no-store");
+        // as an SSE stream's (EventStream): never stored, and not held back or recompressed by a proxy
+        ex.getResponseHeaders().set("Cache-Control", "no-store, no-transform");
+        ex.getResponseHeaders().set("X-Accel-Buffering", "no");
         ex.sendResponseHeaders(200, 0);
         OutputStream out = ex.getResponseBody();
         if (as == Streamed.WAV) out.write(Wav.streamedHeader(sampleRate, 2));

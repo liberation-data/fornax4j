@@ -113,6 +113,8 @@ class SpeechStreamTest {
         var r = post("{\"input\": \"" + THREE + "\", \"stream_format\": \"audio\", \"response_format\": \"pcm\"}");
         assertEquals(200, r.statusCode());
         assertEquals("audio/pcm", r.headers().firstValue("Content-Type").orElseThrow());
+        assertEquals("no", r.headers().firstValue("X-Accel-Buffering").orElse(null), "a proxy mustn't hold it back, as an SSE stream");
+        assertEquals("no-store, no-transform", r.headers().firstValue("Cache-Control").orElse(null));
         assertEquals("24000", r.headers().firstValue("X-Sample-Rate").orElseThrow());
         byte[] one = Wav.pcm16le(engines.speech.samples());
         assertEquals(3 * one.length, r.body().length);
@@ -141,7 +143,10 @@ class SpeechStreamTest {
                         "response_format must be wav or pcm with stream_format audio"},
                 {"\"response_format\": \"pcm\"", "response_format", "response_format must be wav"},
                 {"\"stream_format\": \"sse\", \"sample_rate\": 7999", "sample_rate", "sample_rate must be from 8000 to 48000"},
-                {"\"stream_format\": \"sse\", \"voice\": \"@clip.wav\"", "voice", "voice must be the name of a voice, not a file"}}) {
+                {"\"stream_format\": \"sse\", \"voice\": \"@clip.wav\"", "voice", "voice must be the name of a voice, not a file"},
+                {"\"stream_format\": \"audio\", \"voice\": 5", "voice", "voice must be a string"},
+                {"\"stream_format\": \"audio\", \"response_format\": \"pcm\", \"speed\": 5", "speed", "speed must be from 0.25 to 4"},
+                {"\"stream_format\": \"sse\", \"speed\": \"fast\"", "speed", "speed must be from 0.25 to 4"}}) {
             var r = post("{\"input\": \"Hi\", " + bad[0] + "}");
             assertEquals(400, r.statusCode(), bad[0]);
             Object e = org.liberationdata.fornax.Json.parse(new String(r.body(), StandardCharsets.UTF_8));
@@ -185,6 +190,22 @@ class SpeechStreamTest {
                     "a chunked reply that never ends");
         }
         assertEquals(1, otherLog.stream().filter(l -> l.contains("the GPU fell over")).count(), "logged once: " + otherLog);
+    }
+
+    /** An Error mid-stream (a native library gone, memory out) cuts a raw stream off too: its close would end it whole. */
+    @Test void anErrorMidStreamCutsARawReply() throws Exception {
+        for (String format : List.of("pcm", "wav")) {
+            var failing = new StubEngines();   // its own, so that each format's first piece is spoken
+            failing.speakFailure = new LinkageError("the native library went away");
+            failing.speakFailAfter = 1;
+            try (var other = FornaxServer.builder().port(0).engines(failing).log(s -> {}).build().start()) {
+                var cut = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + other.port() + "/v1/audio/speech"))
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"input\": \"" + THREE + "\", \"stream_format\": \"audio\", "
+                                + "\"response_format\": \"" + format + "\"}")).build();
+                assertThrows(IOException.class, () -> http.send(cut, HttpResponse.BodyHandlers.ofByteArray()),
+                        format + ": a chunked reply that never ends, not one that looks whole");
+            }
+        }
     }
 
     /** A client that hangs up is noticed at the next piece's write: no piece is started after that. */

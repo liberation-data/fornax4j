@@ -822,11 +822,7 @@ final class RemoteServer {
             if (res.headers().firstValue("Content-Type").orElse("").startsWith("text/event-stream")) {
                 speechEvents(in, sampleRate(res), out);
             } else {
-                Speech whole;
-                try { whole = Wav.speech(in.readAllBytes()); }
-                catch (IllegalArgumentException x) {
-                    throw new UnexpectedReplyException(shown, "answered with something that isn't speech: " + x.getMessage());
-                }
+                Speech whole = wavSpeech(in.readAllBytes());
                 out.give(new SpeechChunk(whole.samples(), whole.sampleRate(), text.strip()));
             }
             return null;
@@ -1396,11 +1392,7 @@ final class RemoteServer {
             need(Capability.SPEECH);
             Map<String, Object> body = speechBody(text, voice, speed, sampleRate);
             body.put("response_format", "wav");
-            byte[] wav = bytes(post("audio/speech", body));
-            try { return Wav.speech(wav); }
-            catch (IllegalArgumentException e) {
-                throw new UnexpectedReplyException(shown, "answered with something that isn't speech: " + e.getMessage());
-            }
+            return wavSpeech(bytes(post("audio/speech", body)));
         }
 
         /**
@@ -1650,6 +1642,14 @@ final class RemoteServer {
             out.add(png(base64(b64, "an image")));
         }
         return out;
+    }
+
+    /** A speech reply's WAV, a whole one or an older server's answer to a stream, as {@link Speech}, else the server's fault. */
+    private Speech wavSpeech(byte[] wav) {
+        try { return Wav.speech(wav); }
+        catch (IllegalArgumentException e) {
+            throw new UnexpectedReplyException(shown, "answered with something that isn't speech: " + e.getMessage());
+        }
     }
 
     /** A base64 WAV of a reply ({@code what} is what was asked for) as a {@link Track}, else the server's fault. */

@@ -263,14 +263,17 @@ class StubEngines implements Engines {
 
     /** How long each speak takes, as a model speaking. */
     volatile long speakMillis;
-    /** Thrown by speak once {@link #speakFailAfter} calls have spoken, or null for none. */
-    volatile RuntimeException speakFailure;
+    /** Thrown by speak once {@link #speakFailAfter} calls have spoken, or null for none: an exception or an Error. */
+    volatile Throwable speakFailure;
     volatile int speakFailAfter;
 
     @Override public Speech speak(String model, String text, String voice, float speed) {
         models.add(model);
         requests.add(text + "|" + voice + "|" + speed);
-        if (speakFailure != null && spoken.getAndIncrement() >= speakFailAfter) throw speakFailure;
+        if (speakFailure != null && spoken.getAndIncrement() >= speakFailAfter) {
+            if (speakFailure instanceof Error e) throw e;
+            throw (RuntimeException) speakFailure;
+        }
         if (speakMillis > 0) {
             try { Thread.sleep(speakMillis); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); }
