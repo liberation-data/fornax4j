@@ -19,7 +19,7 @@ videos. Skills load when a Claude Code session starts, so start a new one.
 You also need:
 
 - **Either of these:**
-  - [the `fornax` command](/docs/guides/cli/#installing-it), 0.3.7 or newer, on your `PATH` (an older one is passed over for JBang)
+  - [the `fornax` command](/docs/guides/cli/#installing-it), 0.3.14 or newer, on your `PATH` (an older one is passed over for JBang)
   - [JBang](https://www.jbang.dev), which runs Fornax4j from Maven Central, so you don't install `fornax` itself
 - **A supported machine:** see [platforms](/docs/platforms/) and [GPU drivers](/docs/gpu-drivers/). The skills have been
   tested on Linux. Their scripts need a POSIX shell, and they haven't been tried on macOS or Windows.

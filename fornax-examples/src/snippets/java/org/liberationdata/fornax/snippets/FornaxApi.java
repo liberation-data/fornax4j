@@ -30,6 +30,11 @@ import org.liberationdata.fornax.api.SongRequest;
 import org.liberationdata.fornax.api.Stems;
 import org.liberationdata.fornax.api.Track;
 // --8<-- [end:others]
+// --8<-- [start:decide]
+import org.liberationdata.fornax.api.DecideRequest;
+import org.liberationdata.fornax.api.Decider;
+import org.liberationdata.fornax.api.Decision;
+// --8<-- [end:decide]
 // --8<-- [start:detect]
 import org.liberationdata.fornax.api.DetectRequest;
 import org.liberationdata.fornax.api.Detections;
@@ -156,6 +161,21 @@ class FornaxApi {
             System.out.printf("%s %.2f [%.0f, %.0f, %.0f, %.0f]%n", d.label(), d.score(), d.x0(), d.y0(), d.x1(), d.y1());
         }
         // --8<-- [end:detect]
+    }
+
+    void decide(Fornax fornax) {
+        // --8<-- [start:decide]
+        Decider decider = fornax.decider("qwen3-4b");
+        List<String> kinds = List.of("bug", "feature", "question");
+        Decision d = decider.decide(DecideRequest.of("Classify the issue by its kind.", "The app crashes on save.", kinds));
+        System.out.println(d.best().label() + " " + d.best().probability() + " coverage " + d.coverage());
+
+        // many inputs against one instruction: one engine call, which reads the instruction once
+        List<Decision> all = decider.decide(List.of(
+                DecideRequest.of("Classify the issue by its kind.", "Please add a dark mode.", kinds),
+                DecideRequest.of("Classify the issue by its kind.", "How do I export?", kinds)));
+        // --8<-- [end:decide]
+        System.out.println(all);   // --8<-- [skip]
     }
 
     void models(Fornax fornax) {

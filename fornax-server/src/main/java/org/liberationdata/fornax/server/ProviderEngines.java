@@ -88,10 +88,10 @@ import java.util.stream.Stream;
 /**
  * The server's engines, on the in-process providers a Java caller gets through fornax-api ({@code Fornax.open()}), so
  * each capability has one implementation: chat and embeddings run on fornax-llama's provider (or fornax-jitllm's, when
- * jitllm is the language engine), reranking on fornax-llama's (jitllm doesn't rerank), images and their edits, speech,
- * transcription and stem separation on fornax-sd's, fornax-tts's, fornax-whisper's and fornax-demucs' (and Qwen3-ASR's
- * transcription on fornax-llama's), songs on fornax-acestep's and fornax-yue2's (each its own engine's sets), video
- * on fornax-sd's {@link VideoProvider}, and detection on fornax-onnx's, all made here over one
+ * jitllm is the language engine), reranking and deciding on fornax-llama's (jitllm does neither), images and their
+ * edits, speech, transcription and stem separation on fornax-sd's, fornax-tts's, fornax-whisper's and fornax-demucs'
+ * (and Qwen3-ASR's transcription on fornax-llama's), songs on fornax-acestep's and fornax-yue2's (each its own engine's
+ * sets), video on fornax-sd's {@link VideoProvider}, and detection on fornax-onnx's, all made here over one
  * {@link LocalRuntime} with the server's settings. Nothing is loaded here: the providers load
  * their own models. What stays is the server's: each request's model looked up first (a name that names nothing is a
  * 404 before anything is downloaded), what the providers throw as HTTP errors, and the listing.
@@ -170,6 +170,8 @@ final class ProviderEngines implements Engines {
     private final JsonChat chats, embedder;
     /** The provider that reranks, through {@link JsonChat#rerank}; null where none does (jitllm). */
     private final JsonChat reranker;
+    /** The provider that decides, through {@link JsonChat#decideJson}; null where none does (jitllm). */
+    private final JsonChat decider;
     private final ModelPool pool;
     private final List<String> configured;
     /** How the server's refusals read: its operator serves another model by restarting it with -m or --allow-downloads. */
@@ -242,6 +244,8 @@ final class ProviderEngines implements Engines {
             this.embedder = jsonChat(Capability.EMBEDDING);
             this.reranker = providers.stream().anyMatch(p -> p.capabilities().contains(Capability.RERANK))
                     ? jsonChat(Capability.RERANK) : null;
+            this.decider = providers.stream().anyMatch(p -> p.capabilities().contains(Capability.DECIDE))
+                    ? jsonChat(Capability.DECIDE) : null;
             this.imageProvider = provider(Capability.IMAGE);
             this.speechProvider = provider(Capability.SPEECH);
             this.transcribers = providers.stream().filter(p -> p.capabilities().contains(Capability.TRANSCRIPTION)).toList();
@@ -422,6 +426,32 @@ final class ProviderEngines implements Engines {
 
     /** How fornax-llama's refusal of a rerank's query starts, where one of a pair names its input. */
     static final String QUERY_REFUSED = "query has ";
+
+    // ---- deciding ----
+
+    /**
+     * The deciding provider's reply, the model found and leased as a chat's is ({@link #find}): a model of another kind
+     * is a 400 on {@code model}, as is any where nothing decides (jitllm) and one the engine can't decide with as it
+     * loads it ({@link JsonChat#checkDecide}: slots), and images to a model that takes none a 400 on {@code inputs},
+     * each before anything is downloaded. A request the engine refuses is a 400 with its message.
+     */
+    @Override public String decide(String model, String requestJson, boolean images) {
+        Found found = find(model, Capability.CHAT, false);
+        if (decider == null)
+            throw ApiError.badRequest(found.id() + " can't decide here: this server's language engine doesn't; deciding "
+                    + "runs on llama.cpp", "model");
+        try { chats.check(found, images); }
+        catch (RuntimeException e) { throw provided(e, "inputs"); }
+        try { decider.checkDecide(found); }
+        catch (IllegalStateException e) { throw ApiError.badRequest(e.getMessage(), "model"); }
+        Found f = find(model, Capability.CHAT, true);
+        try { return decider.decideJson(f.id(), requestJson); }
+        catch (RuntimeException e) {
+            RuntimeException told = provided(e, null);
+            if (told == e && e instanceof IllegalArgumentException) throw ApiError.badRequest(e.getMessage(), null);
+            throw told;
+        }
+    }
 
     // ---- images ----
 
@@ -1038,7 +1068,8 @@ final class ProviderEngines implements Engines {
      * catalogue chat model declares, or what any other chat model's template can do once its GGUF is on disk
      * ({@link JsonChat#templateTraits}: {@code tools}, {@code thinking}), where the language engine reads templates
      * ({@link JsonChat#readsTemplates}), but nothing of a vision model when jitllm, which check() refuses it for, runs
-     * the language models, nor of a reranker where nothing reranks, nor of a detector where detection can't run.
+     * the language models, nor of a reranker where nothing reranks, nor of a detector where detection can't run, nor
+     * {@code decide} where nothing decides.
      */
     private List<String> capabilities(String id, Capability use) {
         // a model known by name is no set here, as LocalModels lists it
@@ -1048,7 +1079,8 @@ final class ProviderEngines implements Engines {
         if (traits.contains(Capability.VISION) && jitllm) return List.of();   // as check() refuses
         if (traits.contains(Capability.RERANK) && reranker == null) return List.of();   // as checkReranker() refuses
         if (traits.contains(Capability.DETECTION) && detectionUnavailable() != null) return List.of();   // as checkDetection()
-        return traits.stream().map(c -> c.name().toLowerCase(Locale.ROOT)).toList();
+        return traits.stream().filter(c -> c != Capability.DECIDE || decider != null)   // as decide() refuses
+                .map(c -> c.name().toLowerCase(Locale.ROOT)).toList();
     }
 
     /**

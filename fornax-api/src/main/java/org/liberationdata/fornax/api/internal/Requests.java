@@ -2,6 +2,7 @@ package org.liberationdata.fornax.api.internal;
 
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.ChatRequest;
+import org.liberationdata.fornax.api.DecideRequest;
 import org.liberationdata.fornax.api.DetectRequest;
 import org.liberationdata.fornax.api.Image;
 import org.liberationdata.fornax.api.ImageEditRequest;
@@ -109,8 +110,19 @@ public final class Requests {
             throw new IllegalArgumentException("max_tokens must be a whole number (1 or more)");
         if (r.responseSchema() != null) schema(r.responseSchema());
         if (r.toolChoice() != null) toolChoice(toolChoice(r.toolChoice()), tools(r.tools()));   // a named tool is among them
+        chatImages(r.messages().stream().flatMap(m -> m.images().stream()).toList());
+        return r;
+    }
+
+    /**
+     * Images a request shows a model, checked as a server checks its {@code image_url}s: each a PNG, at most
+     * {@link #MAX_CHAT_PIXELS} in all. A chat's, and a decision's input's.
+     *
+     * @throws IllegalArgumentException for an image that isn't a PNG's bytes, or more pixels than that in all
+     */
+    public static void chatImages(List<Image> images) {
         long pixels = 0;
-        for (Message m : r.messages()) for (Image i : m.images()) {
+        for (Image i : images) {
             // the size its header gives, as a server reads it and the engine decodes it, not the Image's own, which a
             // caller can set to anything: only a PNG is sent as one
             Image header;
@@ -123,7 +135,6 @@ public final class Requests {
                 throw new IllegalArgumentException("the images can have at most " + MAX_CHAT_PIXELS / 1_000_000
                         + " megapixels in all; scale them down");
         }
-        return r;
     }
 
     /** The most a {@code frequency_penalty} or {@code presence_penalty} may be either way, as OpenAI's. */
@@ -447,6 +458,125 @@ public final class Requests {
                     + " items; split it into several requests");
         for (String d : documents) noNul(d, "documents");
         return List.copyOf(documents);
+    }
+
+    // ---- deciding ----
+
+    /**
+     * The longest instruction, input or system prompt a decision takes, in characters (UTF-16 units): as a reranking's
+     * query ({@link #MAX_RERANK_QUERY}), it bounds the work done before the engine's own check against the context,
+     * which needs the prompt tokenized first.
+     */
+    public static final int MAX_DECIDE_TEXT = 32768;
+
+    /** The fewest and most labels a decision chooses among: the engine's own bounds. */
+    public static final int MIN_DECIDE_LABELS = 2, MAX_DECIDE_LABELS = 64;
+
+    /**
+     * The longest label, in characters. The engine refuses one of more than 64 tokens once the model is loaded; this
+     * refuses a label that could never fit before anything is sent, and bounds what is tokenized to find out.
+     */
+    public static final int MAX_DECIDE_LABEL = 256;
+
+    /** The most requests one call decides: the engine's bound for one batch. */
+    public static final int MAX_DECIDE_REQUESTS = 256;
+
+    /**
+     * A decision's instruction, refused as a Fornax4j Server refuses its {@code instruction}.
+     *
+     * @throws IllegalArgumentException for a blank instruction (null too), one longer than {@link #MAX_DECIDE_TEXT}, or
+     *         one with a NUL in it
+     */
+    public static String decideInstruction(String instruction) { return decideText(instruction, "instruction"); }
+
+    /**
+     * A decision's input, refused as a Fornax4j Server refuses its {@code input}: blank, there is nothing to decide about.
+     *
+     * @throws IllegalArgumentException for a blank input (null too), one longer than {@link #MAX_DECIDE_TEXT}, or one
+     *         with a NUL in it
+     */
+    public static String decideInput(String input) { return decideText(input, "input"); }
+
+    /**
+     * A decision's system prompt, refused as a Fornax4j Server refuses its {@code system}; null is none.
+     *
+     * @throws IllegalArgumentException for a blank one, one longer than {@link #MAX_DECIDE_TEXT}, or one with a NUL in it
+     */
+    public static String decideSystem(String system) { return system == null ? null : decideText(system, "system"); }
+
+    private static String decideText(String text, String name) {
+        if (text == null || text.isBlank()) throw new IllegalArgumentException(name + " must be a non-empty string");
+        if (text.length() > MAX_DECIDE_TEXT)
+            throw new IllegalArgumentException(name + " can be at most " + MAX_DECIDE_TEXT + " characters");
+        noNul(text, name);
+        return text;
+    }
+
+    /**
+     * A decision's labels, refused as a Fornax4j Server refuses its {@code labels}: two are the least a choice has, and
+     * a label given twice would split its own probability.
+     *
+     * @throws IllegalArgumentException for fewer than {@link #MIN_DECIDE_LABELS} or more than {@link #MAX_DECIDE_LABELS},
+     *         one given twice, or one that is blank (null too), longer than {@link #MAX_DECIDE_LABEL} or has a NUL in it
+     */
+    public static List<String> decideLabels(List<String> labels) {
+        if (labels == null || labels.size() < MIN_DECIDE_LABELS || labels.size() > MAX_DECIDE_LABELS)
+            throw new IllegalArgumentException("labels must be an array of " + MIN_DECIDE_LABELS + " to "
+                    + MAX_DECIDE_LABELS + " strings");
+        Set<String> seen = new java.util.HashSet<>();
+        for (String l : labels) {
+            if (l == null || l.isBlank()) throw new IllegalArgumentException("labels can't have an empty label");
+            if (l.length() > MAX_DECIDE_LABEL)
+                throw new IllegalArgumentException("a label can be at most " + MAX_DECIDE_LABEL + " characters");
+            noNul(l, "labels");
+            if (!seen.add(l)) throw new IllegalArgumentException("labels has " + l + " twice: each label is given once");
+        }
+        return List.copyOf(labels);
+    }
+
+    /**
+     * How many requests one call decides, refused as a Fornax4j Server refuses its {@code inputs}.
+     *
+     * @throws IllegalArgumentException for none, or more than {@link #MAX_DECIDE_REQUESTS}
+     */
+    public static int decideCount(int n) {
+        if (n < 1) throw new IllegalArgumentException("inputs can't be empty");
+        if (n > MAX_DECIDE_REQUESTS)
+            throw new IllegalArgumentException("inputs can have at most " + MAX_DECIDE_REQUESTS
+                    + " items; split it into several requests");
+        return n;
+    }
+
+    /**
+     * A decision's request, checked as a server checks it, so that in-process and remote refuse it alike, before
+     * anything is sent or loaded: the instruction, the input, the labels, the system prompt, then the images
+     * ({@link #chatImages}).
+     *
+     * @throws IllegalArgumentException for the first value refused
+     */
+    public static DecideRequest decide(DecideRequest r) {
+        decideInstruction(r.instruction());
+        decideInput(r.input());
+        decideLabels(r.labels());
+        decideSystem(r.system());
+        chatImages(r.images());
+        return r;
+    }
+
+    /**
+     * {@link #decide(DecideRequest)} for each request of a call on a model's handle, in-process or remote, so that each
+     * side refuses it in the same order: a model without {@code DECIDE}, then the requests (their number first), then
+     * images to a model without {@code VISION}.
+     *
+     * @param need the handle's own refusal of a trait its model lacks
+     * @throws IllegalArgumentException for the first value refused
+     */
+    public static List<DecideRequest> decide(List<DecideRequest> requests, Consumer<Capability> need) {
+        need.accept(Capability.DECIDE);
+        decideCount(requests.size());
+        for (DecideRequest r : requests) decide(r);
+        if (requests.stream().anyMatch(r -> !r.images().isEmpty())) need.accept(Capability.VISION);
+        return List.copyOf(requests);
     }
 
     /**

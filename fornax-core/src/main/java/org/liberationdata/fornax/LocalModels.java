@@ -931,14 +931,17 @@ public final class LocalModels {
      * file says ({@code OCR}, {@code TRANSLATION}, {@code AUDIO_INPUT}); any other model's are llama.cpp's reading of
      * its template, what it accepts. Both the server's {@code /v1/models} and the in-process providers come here, so
      * neither lists a trait the other doesn't.
+     *
+     * <p>Such a chat model decides too ({@link Capability#DECIDE}): the engine that reads templates as llama.cpp does is
+     * llama.cpp, which scores a label as any chat model's answer, so it is no trait of the model or its catalogue
+     * entry, and is added here rather than declared for each set. jitllm, which reads none, doesn't decide.
      */
     public static Set<Capability> traits(Capability use, ModelSet set, Set<Capability> template, boolean readsTemplates) {
         Set<Capability> traits = traits(use, set);
         if (use != Capability.CHAT || traits.isEmpty() || !readsTemplates) return traits;
-        if (declares(use, set)) return ModelCatalog.declared(set);
-        if (template.isEmpty()) return traits;
-        EnumSet<Capability> t = EnumSet.copyOf(traits);
-        t.addAll(template);
+        EnumSet<Capability> t = EnumSet.copyOf(declares(use, set) ? ModelCatalog.declared(set) : traits);
+        if (!declares(use, set)) t.addAll(template);
+        t.add(Capability.DECIDE);   // llama.cpp scores any chat model's answers: see the Javadoc
         return Collections.unmodifiableSet(t);
     }
 

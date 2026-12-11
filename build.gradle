@@ -517,7 +517,7 @@ project(':fornax-server') {
 project(':fornax-cli') {
     apply plugin: 'application'
     // The natives, as the samples take them: a fornax-natives jar, here every one this build has (settings.gradle
-    // includes a platform when native/build.sh has built it). -Pfornax.cli.nativesVersion=0.3.13 takes this platform's
+    // includes a platform when native/build.sh has built it). -Pfornax.cli.nativesVersion=0.3.14 takes this platform's
     // from Maven Central instead, for a build without natives of its own.
     def publishedNatives = findProperty('fornax.cli.nativesVersion')
     def hostPlatform = os != 'macos' ? 'linux-x86_64-vulkan' : 'macos-aarch64-metal'  // no Intel Mac natives (#123)
@@ -706,6 +706,8 @@ project(':fornax-studio-server') {
         implementation project(':fornax-acestep')
         implementation project(':fornax-yue2')
         implementation project(':fornax-whisper')
+        // FORNAX_STUDIO_ENGINE=server: a Fornax4j Server in the backend runs the models (#728)
+        implementation project(':fornax-server')
     }
     tasks.withType(Test).configureEach {
         // A key in the backend's environment, which Mp4Test shows ffmpeg isn't given; and no server from the shell

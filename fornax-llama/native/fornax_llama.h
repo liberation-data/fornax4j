@@ -102,6 +102,27 @@ int fornax_llama_chat_json_images(fornax_llama * h, const char * request_json, c
                                 const uint32_t * widths, const uint32_t * heights, int n_images,
                                 fornax_llama_token_cb cb, void * user, char ** out_response_json);
 
+// --- Decide: each label's probability as a chat prompt's answer, scored in one pass rather than sampled (#769) ---
+//
+// request_json: {"requests": [{"messages": [...]}, ...], "labels": ["bug", "feature", ...]}. Each request is a chat
+// request's messages (image parts as in fornax_llama_chat_json_images, which rgb/widths/heights give), rendered by the
+// model's template with thinking off. Each label is scored as the model's answer to it: the log-probability of its
+// tokens (tokenized alone, no special tokens parsed) and then the token a turn ends with (end-of-turn, else
+// end-of-sequence), so that labels sharing a beginning ("bug", "bug report") stand apart. 2 to 64 distinct labels, each
+// at most 64 tokens; 1 to 256 requests, run in order. "shared_messages": n (optional) says each request's first n
+// messages are shared (an instruction): its prompt is evaluated in two pieces, those messages' tokens and the rest, and
+// the first is kept from the request before when it is the same. A request scores the same alone or in a batch, to
+// within where its tokens sit in the cache, which moves the GPU's sums: under a millionth of a nat on Qwen3 0.6B, a
+// thousandth on Gemma 4 E4B after a long request.
+// Response JSON: {"decisions": [{"labels": [{"logprob"}, ...] in the labels' order, "prompt_tokens"}, ...] in the
+// requests' order, "usage": {"prompt_tokens", "label_tokens"}, "ends_with_turn_end": whether the turn's end was
+// scored}. cb (optional) is called with an empty piece between labels and between a long prompt's batches; returning
+// non-zero stops the call with "cancelled" (rc 13). A bad request (labels, requests, a prompt and label past the
+// context) fails with rc 2 and nothing computed for it. Not for a pooled or batched handle.
+int fornax_llama_decide_json(fornax_llama * h, const char * request_json, const unsigned char ** rgb,
+                             const uint32_t * widths, const uint32_t * heights, int n_images, fornax_llama_token_cb cb,
+                             void * user, char ** out_response_json);
+
 // --- Audio (speech recognition and audio language models, through llama.cpp's mtmd) ---
 //
 // Audio goes in as mono float PCM in [-1, 1] at the model's own sample rate (fornax_llama_audio_sample_rate): pcm[i]

@@ -2,6 +2,7 @@ package org.liberationdata.fornax.api;
 
 import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.ContentTokens;
+import org.liberationdata.fornax.api.internal.Decisions;
 import org.liberationdata.fornax.api.internal.DownloadFailures;
 import org.liberationdata.fornax.api.internal.Json;
 import org.liberationdata.fornax.api.internal.Languages;
@@ -62,13 +63,16 @@ import java.util.function.UnaryOperator;
  * the in-process one, and an error event of type {@code invalid_request_error} {@link IllegalArgumentException}. Any
  * other error of the server's (another status, a 404 {@code download_route_off}, another error event) is
  * {@link ServerFailedException}, carrying its status, code and words; a success that isn't what was asked for (not
- * JSON, not a model, a chat completion, embeddings, a ranking or a transcription, not the images, the speech, the song,
- * the stems or the detections asked for) {@link UnexpectedReplyException}, in this client's words;
+ * JSON, not a model, a chat completion, embeddings, a ranking, decisions or a transcription, not the images, the
+ * speech, the song, the stems or the detections asked for) {@link UnexpectedReplyException}, in this client's words;
  * and a server that can't be reached, or is lost during a call, {@link ServerUnreachableException} (an
  * {@link UncheckedIOException}). Each names the server as {@link #shown} has it. The fields beside an error are read
  * where they are there, and are -1, 0 or null where they aren't: the code alone picks the exception. A load, pin or
  * estimate with a context size is asked only of a server whose {@code /health} says it takes one
- * ({@link #takesContextSizes}), else it is {@link UnsupportedByServerException} with nothing sent. Once the
+ * ({@link #takesContextSizes}), else it is {@link UnsupportedByServerException} with nothing sent. A server from
+ * before deciding lists no {@code decide} for its models, so a decision is refused as any missing trait is; one asked
+ * of a model listed as deciding whose {@code POST /v1/decide} is a 404 (not {@code model_not_found}: a server without
+ * the route) is an {@link UnsupportedByServerException} too. Once the
  * {@link Fornax} is closed, its models' calls, and calls it cut off, are a plain {@link IllegalStateException}.
  * An async chat is streamed, so that cancelling it stops the answer on the server, as it does in-process. An async
  * image, edit or song isn't (their routes have no stream), so cancelling it hangs up but leaves the server at work. A
@@ -119,6 +123,14 @@ final class RemoteServer {
      * feature an {@link UnsupportedByServerException} names for it.
      */
     static final String LISTEN = "listen";
+
+    /**
+     * What an {@link UnsupportedByServerException} names for {@link Decider#decide}, against a server that lists a model
+     * as deciding but has no {@code POST /v1/decide}: it says so by answering the route with a 404 that isn't
+     * {@code model_not_found}, as its health says nothing of routes. (A server from before deciding lists no
+     * {@code decide}, so its models are refused as any missing trait is, before anything is sent.)
+     */
+    static final String DECIDE = "decide";
 
     /** How often a download under way is asked after ({@code GET /v1/models/{id}}). */
     static final Duration DOWNLOAD_POLL = Duration.ofMillis(500);
@@ -845,6 +857,12 @@ final class RemoteServer {
         throw new ServerFailedException(shown, status, code instanceof String c ? c : null, said);
     }
 
+    /** An error reply's {@code error.code}, or null for a body without one (not JSON, a proxy's page). */
+    private static Object errorCode(String body) {
+        try { return Json.get(Json.parse(body), "error", "code"); }
+        catch (RuntimeException notJson) { return null; }
+    }
+
     /** A {@code Retry-After} of whole seconds (at most a day) as a duration; null for none, or for an HTTP date. */
     private static Duration seconds(String retryAfter) {
         if (retryAfter == null || !retryAfter.strip().matches("[0-9]{1,5}")) return null;
@@ -876,7 +894,7 @@ final class RemoteServer {
     // ---- the capabilities ----
 
     final class RemoteModel implements Chat, Embedder, Reranker, Transcriber, ImageMaker, ImageEditor, Speaker, SongMaker,
-            StemSeparator, VideoMaker, Detector {
+            StemSeparator, VideoMaker, Detector, Decider {
         private final String id;
         private final Set<Capability> traits;
 
@@ -1045,6 +1063,64 @@ final class RemoteServer {
             Map<String, Object> usage = Json.map(r.get("usage"));
             return new Ranking(Arrays.stream(scores).sorted(Ranking.BEST_FIRST).toList(),
                     usage == null ? 0 : Json.whole(usage.get("prompt_tokens")));
+        }
+
+        @Override public Decision decide(DecideRequest request) { return decide(List.of(request)).getFirst(); }
+
+        /**
+         * Each run of requests with one instruction, labels and system prompt ({@link Decisions#runs}) as one
+         * {@code POST /v1/decide} with its {@code inputs}, checked first as in-process ({@link Requests#decide}), so
+         * that a request either side refuses never reaches the server.
+         */
+        @Override public List<Decision> decide(List<DecideRequest> requests) {
+            List<DecideRequest> checked = Requests.decide(requests, this::need);
+            List<Decision> out = new ArrayList<>(checked.size());
+            for (List<DecideRequest> run : Decisions.runs(checked)) out.addAll(decideRun(run));
+            return out;
+        }
+
+        /**
+         * {@code /v1/decide}'s reply: a decision for each input, by its index, each label's logprob in the labels'
+         * order. The probabilities are worked out here from the logprobs, as the server and in-process work them out
+         * ({@link Decisions#decision}). One missing, out of range or twice, or a label other than the one asked for in
+         * its place, isn't the decisions asked for.
+         */
+        private List<Decision> decideRun(List<DecideRequest> run) {
+            DecideRequest first = run.getFirst();
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("model", id);
+            body.put("instruction", first.instruction());
+            body.put("labels", first.labels());
+            if (first.system() != null) body.put("system", first.system());
+            body.put("inputs", run.stream().map(r -> r.images().isEmpty() ? (Object) r.input() : Json.obj("text", r.input(),
+                    "images", r.images().stream().map(Decisions::dataUrl).toList())).toList());
+            HttpResponse<String> res = send(post("decide", body));
+            if (res.statusCode() == 404 && !MODEL_NOT_FOUND.equals(errorCode(res.body())))
+                throw new UnsupportedByServerException(shown + " has no POST /v1/decide, as a Fornax4j Server from before "
+                        + "deciding hasn't: upgrade the server, or decide with the model in-process", shown, DECIDE);
+            String what = "a decision for each input";
+            Map<String, Object> r = object(RemoteServer.this.reply(res), what);
+            List<Object> data = list(r.get("data"), what);
+            Decision[] decisions = new Decision[run.size()];
+            for (Object o : data) {
+                Map<String, Object> d = object(o, what);
+                int index = Json.whole(d.get("index"));
+                if (index < 0 || index >= decisions.length || decisions[index] != null) throw notA(what);
+                List<Object> labels = list(d.get("labels"), what);
+                if (labels.size() != first.labels().size()) throw notA(what);
+                double[] logprobs = new double[labels.size()];
+                for (int i = 0; i < logprobs.length; i++) {
+                    Map<String, Object> l = object(labels.get(i), what);
+                    if (!first.labels().get(i).equals(l.get("label")) || !(l.get("logprob") instanceof Number lp))
+                        throw notA(what);
+                    logprobs[i] = lp.doubleValue();
+                }
+                int tokens = Json.whole(d.get("prompt_tokens"));
+                try { decisions[index] = Decisions.decision(first.labels(), logprobs, tokens); }
+                catch (IllegalStateException e) { throw notA(what); }
+            }
+            for (Decision d : decisions) if (d == null) throw notA(what);
+            return List.of(decisions);
         }
 
         @Override public List<Image> edit(ImageEditRequest request) {

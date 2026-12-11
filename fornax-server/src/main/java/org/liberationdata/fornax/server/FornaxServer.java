@@ -9,15 +9,18 @@ import org.liberationdata.fornax.LocalRuntime;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.api.CallTiming;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.Decision;
 import org.liberationdata.fornax.api.DetectRequest;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.Image;
+import org.liberationdata.fornax.api.LabelScore;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.Speech;
 import org.liberationdata.fornax.api.VideoRequest;
 import org.liberationdata.fornax.api.Voice;
 import org.liberationdata.fornax.api.internal.ChatAssembly;
 import org.liberationdata.fornax.api.internal.ContentTokens;
+import org.liberationdata.fornax.api.internal.Decisions;
 import org.liberationdata.fornax.api.internal.Hosting;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
@@ -103,6 +106,8 @@ import java.util.function.Consumer;
  *   <li>{@code POST /v1/rerank}: documents scored against a query by a reranker, best first, in the shape llama-server,
  *       Jina and Cohere use ({@code query}, {@code documents}, {@code top_n}; {@code results} of {@code index} and
  *       {@code relevance_score})</li>
+ *   <li>{@code POST /v1/decide}: a chat model's choice among labels for each input, each label's probability as the
+ *       model's whole answer, scored in one pass rather than sampled ({@link #decide})</li>
  *   <li>{@code POST /v1/images/generations}: PNGs as {@code b64_json}; {@code size}, {@code n}, and {@code seed},
  *       {@code steps} and {@code cfg_scale} beyond OpenAI's</li>
  *   <li>{@code POST /v1/images/edits}: the images sent (multipart, PNG or JPEG) edited as the prompt says by an image
@@ -535,6 +540,7 @@ public final class FornaxServer implements AutoCloseable {
             case "/v1/chat/completions" -> post ? this::chat : null;
             case "/v1/embeddings" -> post ? this::embeddings : null;
             case "/v1/rerank" -> post ? this::rerank : null;
+            case "/v1/decide" -> post ? this::decide : null;
             case "/v1/images/generations" -> post ? this::images : null;
             case "/v1/images/edits" -> post ? this::edits : null;
             case "/v1/audio/speech" -> post ? this::speech : null;
@@ -1196,6 +1202,107 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     private static double millis(Duration d) { return d.toNanos() / 1e6; }
+
+    // ---- /v1/decide ----
+
+    /** The most inputs {@code /v1/decide} decides in one request ({@link Requests#MAX_DECIDE_REQUESTS}). */
+    static final int MAX_DECIDE_INPUTS = Requests.MAX_DECIDE_REQUESTS;
+
+    /**
+     * Each input's decision among the labels, as fornax-api's {@code Decider} makes it in-process: {@code instruction},
+     * {@code labels} and an optional {@code system} prompt, with {@code input} (a string, its {@code images} beside it)
+     * or {@code inputs} (an array of strings, or of objects with a {@code text} string and its {@code images}), each
+     * image a base64 data: URI as a chat's {@code image_url} is. The model reads the instruction and labels as its system
+     * message and an input as the user's ({@link Decisions}), all the inputs one engine call that reads the system
+     * message once. The answer is {@code {"object": "list", "data": [{"index", "label", "labels": [{"label", "logprob",
+     * "probability"}], "coverage", "prompt_tokens"}], "usage": {"prompt_tokens", "total_tokens"}}}: each input's best
+     * {@code label} and every label's scores in the labels' order. A request that names no model gets the first chat
+     * model the server was started with. The request is checked as fornax-api checks it ({@link Requests}), before
+     * anything is loaded.
+     */
+    private void decide(HttpExchange ex) throws IOException {
+        Map<String, Object> body = Json.object(body(ex));
+        String model = ChatRequest.model(body, engines.defaultModel(Capability.CHAT));
+        Object i = body.get("instruction");
+        String instruction = ProviderEngines.checkedField("instruction",
+                () -> Requests.decideInstruction(i instanceof String t ? t : null));
+        List<Decisions.Input> inputs = decideInputs(body);
+        List<Object> given = Json.list(body.get("labels"));
+        List<String> labels = ProviderEngines.checkedField("labels", () -> Requests.decideLabels(
+                given == null ? null : given.stream().map(l -> l instanceof String t ? t : null).toList()));
+        Object sys = body.get("system");
+        if (sys != null && !(sys instanceof String)) throw ApiError.badRequest("system must be a string", "system");
+        String system = ProviderEngines.checkedField("system", () -> Requests.decideSystem((String) sys));
+        boolean images = inputs.stream().anyMatch(in -> !in.imageUrls().isEmpty());
+        String request = Json.write(Decisions.engineRequest(system, instruction, labels, inputs));
+        Object reply = org.liberationdata.fornax.Json.parse(engines.decide(model, request, images));
+        List<Decision> decisions = Decisions.decisions(reply, labels, inputs.size());
+        List<Object> data = new ArrayList<>();
+        for (int n = 0; n < decisions.size(); n++) {
+            Decision d = decisions.get(n);
+            List<Object> scores = new ArrayList<>();
+            for (LabelScore l : d.labels())
+                scores.add(Json.obj("label", l.label(), "logprob", l.logprob(), "probability", l.probability()));
+            data.add(Json.obj("index", n, "label", d.best().label(), "labels", scores, "coverage", d.coverage(),
+                    "prompt_tokens", d.promptTokens()));
+        }
+        int[] usage = Decisions.usage(reply);
+        json(ex, 200, Json.obj("object", "list", "data", data,
+                "usage", Json.obj("prompt_tokens", usage[0], "total_tokens", usage[0] + usage[1])));
+    }
+
+    /**
+     * A decide request's inputs: {@code input} and its {@code images}, or {@code inputs}, one of the two; each text
+     * checked as fornax-api checks it ({@link Requests#decideInput}), and at most {@link #MAX_DECIDE_INPUTS}.
+     */
+    private static List<Decisions.Input> decideInputs(Map<String, Object> body) {
+        Object one = body.get("input"), many = body.get("inputs");
+        if ((one == null) == (many == null))
+            throw ApiError.badRequest("give input (a string) or inputs (an array), one of the two", one == null ? "input" : "inputs");
+        if (one != null) {
+            String text = ProviderEngines.checkedField("input", () -> Requests.decideInput(one instanceof String t ? t : null));
+            return List.of(new Decisions.Input(text, imageUrls(body.get("images"), "images")));
+        }
+        if (body.get("images") != null)
+            throw ApiError.badRequest("images goes with input; each of inputs has its own images", "images");
+        String refused = "inputs must be a non-empty array of strings, or of objects with a text string and images";
+        List<Object> list = Json.list(many);
+        if (list == null) throw ApiError.badRequest(refused, "inputs");
+        ProviderEngines.checkField("inputs", () -> Requests.decideCount(list.size()));
+        List<Decisions.Input> out = new ArrayList<>(list.size());
+        for (Object o : list) {
+            Map<String, Object> m = Json.map(o);
+            Object text = o instanceof String ? o : m != null ? m.get("text") : null;
+            if (!(o instanceof String) && m == null) throw ApiError.badRequest(refused, "inputs");
+            String t = ProviderEngines.checkedField("inputs", () -> Requests.decideInput(text instanceof String s ? s : null));
+            out.add(new Decisions.Input(t, m == null ? List.of() : imageUrls(m.get("images"), "inputs")));
+        }
+        return out;
+    }
+
+    /**
+     * An input's images: an array of base64 data: URIs, each a PNG, JPEG, GIF or BMP, at most
+     * {@link ChatRequest#MAX_PIXELS} in all, as a chat's {@code image_url}s are checked; none for null.
+     */
+    private static List<String> imageUrls(Object images, String param) {
+        if (images == null) return List.of();
+        List<Object> list = Json.list(images);
+        if (list == null) throw ApiError.badRequest("images must be an array of base64 data: URIs", param);
+        List<String> urls = new ArrayList<>(list.size());
+        long pixels = 0;
+        for (Object o : list) {
+            if (!(o instanceof String u) || !u.startsWith("data:") || !u.contains(";base64,"))
+                throw ApiError.badRequest("an image must be a base64 data: URI (data:image/png;base64,...); the server "
+                        + "doesn't fetch URLs", param);
+            try { pixels += ChatRequest.pixels(u.substring(u.indexOf(";base64,") + 8)); }
+            catch (ApiError e) { throw ApiError.badRequest(e.getMessage(), param); }
+            if (pixels > ChatRequest.MAX_PIXELS)
+                throw ApiError.badRequest("an input's images can have at most " + ChatRequest.MAX_PIXELS / 1_000_000
+                        + " megapixels in all; scale them down", param);
+            urls.add(u);
+        }
+        return urls;
+    }
 
     // ---- /v1/images/generations ----
 

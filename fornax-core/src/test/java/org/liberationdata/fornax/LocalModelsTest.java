@@ -999,13 +999,17 @@ class LocalModelsTest {
     /**
      * A chat model's template adds its traits (TOOLS, THINKING) to its kind's; no other use gets them, nor a set chat
      * can't be asked anything of (a song model named for chat), whatever its file's template holds, nor any model on an
-     * engine that reads no templates (jitllm).
+     * engine that reads no templates (jitllm). Every chat model on the engine that reads them (llama.cpp's) decides,
+     * whatever its template; none on jitllm does.
      */
     @Test void onlyAChatModelGetsItsTemplatesTraits() {
         Set<Capability> tools = Set.of(Capability.TOOLS, Capability.THINKING);
-        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), LocalModels.traits(Capability.CHAT, null, tools));
-        assertEquals(Set.of(Capability.CHAT), LocalModels.traits(Capability.CHAT, null, Set.of()), "a template with neither");
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING, Capability.DECIDE),
+                LocalModels.traits(Capability.CHAT, null, tools));
+        assertEquals(Set.of(Capability.CHAT, Capability.DECIDE), LocalModels.traits(Capability.CHAT, null, Set.of()),
+                "a template with neither");
         assertEquals(Set.of(Capability.EMBEDDING), LocalModels.traits(Capability.EMBEDDING, null, tools));
+        assertEquals(Set.of(Capability.RERANK), LocalModels.traits(Capability.RERANK, null, tools), "a reranker decides nothing");
         assertEquals(Set.of(), LocalModels.traits(Capability.CHAT, ModelCatalog.require("ace-step"), tools));
         assertEquals(Set.of(Capability.CHAT), LocalModels.traits(Capability.CHAT, null, tools, false), "an engine that reads none");
         assertEquals(Set.of(Capability.CHAT, Capability.VISION),
@@ -1015,28 +1019,31 @@ class LocalModelsTest {
     /**
      * A catalogue chat model has what the catalogue declares, whatever its template says or before it is read: Qwen3
      * 4B Instruct 2507's template takes thinking, but it doesn't think; Hy-MT3 translates, which no file says. A GGUF
-     * that isn't the catalogue's (a path, or a set of the same id from elsewhere) keeps all llama.cpp says.
+     * that isn't the catalogue's (a path, or a set of the same id from elsewhere) keeps all llama.cpp says. Each decides,
+     * as llama.cpp decides with any chat model, though the catalogue declares it for none.
      */
     @Test void aCatalogueModelHasWhatTheCatalogueDeclares() {
         Set<Capability> tools = Set.of(Capability.TOOLS, Capability.THINKING);
         ModelSet qwen = ModelCatalog.require("qwen3-4b");
-        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS), LocalModels.traits(Capability.CHAT, qwen, tools));
-        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS), LocalModels.traits(Capability.CHAT, qwen, Set.of()),
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.DECIDE), LocalModels.traits(Capability.CHAT, qwen, tools));
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.DECIDE), LocalModels.traits(Capability.CHAT, qwen, Set.of()),
                 "before its template is read");
-        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING),
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING, Capability.DECIDE),
                 LocalModels.traits(Capability.CHAT, ModelCatalog.require("qwen3-0.6b"), Set.of()), "a model that thinks");
-        assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.TOOLS),
+        assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.TOOLS, Capability.DECIDE),
                 LocalModels.traits(Capability.CHAT, ModelCatalog.require("qwen3-vl-4b"), tools));
-        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.GENERIC_TOOLS, Capability.TRANSLATION),
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.GENERIC_TOOLS, Capability.TRANSLATION, Capability.DECIDE),
                 LocalModels.traits(Capability.CHAT, ModelCatalog.require("hy-mt3-1.8b"), Set.of()));
         assertEquals(Set.of(Capability.EMBEDDING), LocalModels.traits(Capability.EMBEDDING, qwen, Set.of()),
                 "only for chat");
-        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING), LocalModels.traits(Capability.CHAT, null, tools),
-                "not a catalogue set: llama.cpp's answer");
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING, Capability.DECIDE),
+                LocalModels.traits(Capability.CHAT, null, tools), "not a catalogue set: llama.cpp's answer");
         var lookalike = ModelSet.of(qwen.id(), ModelSet.Kind.CHAT, qwen.title(), qwen.engine(),
                 ModelSet.Part.of("gguf", "someone/else", "q.gguf"));
-        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING),
+        assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING, Capability.DECIDE),
                 LocalModels.traits(Capability.CHAT, lookalike, tools), "nor a set of its id from elsewhere");
+        for (ModelSet m : ModelCatalog.all())
+            assertFalse(ModelCatalog.declared(m).contains(Capability.DECIDE), m.id() + ": the engine's, not the catalogue's");
     }
 
     /** A model's GGUF where it is on disk, by each kind of name, without a fetch; its template read only from there. */
