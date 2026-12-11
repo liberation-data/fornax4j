@@ -1,5 +1,149 @@
 # Changelog
 
+## 0.3.14 (2026-12-11)
+
+Live transcription: a local Whisper model listens to audio as it arrives and says what was said as it goes, with a
+voice detector deciding when the speaker is done. A Fornax4j Server runs plugins in its own process, sharing its
+models, and they can be tested without native libraries. The catalogue gains three small embedding models, a reranker
+and FLUX 3 Image Klein. A security fix: a long text to a model with a learnt position table (BERT, GPT-2, StarCoder,
+MPT) no longer ends the process.
+
+### Behaviour changes
+
+- A BERT, GPT-2, StarCoder or MPT model's context is capped at its own position table (often 512 for BERT), so a text
+  longer than that is now refused, as any text longer than the context is (see Security, below).
+- `Transcription.Word` and chat's `Reply` each have a new last component (`probability`, `timing`): their constructors
+  from before remain, but a deconstruction pattern over one needs the extra element.
+- An embedding or reranking encoder whose GGUF sets no pooling type is no longer listed or loaded as a chat model.
+
+### Live transcription
+
+- Live transcription in fornax-api: `Transcriber.listen(ListenOptions, Consumer<ListenEvent>)` opens a
+  `TranscriptionStream` that takes audio as it arrives (`feed`), and tells its callback, in order on a thread of its
+  own, when speech starts and ends, its best guess while it goes on (`Partial`), and what was said once settled
+  (`Final`, with `endOfSpeech` after a pause of `endpointingMs`, for a voice agent's turn), every time counted from the
+  stream's start in the audio fed; `finish()` settles what has been fed at once and the stream goes on, and `Failed`
+  ends it; a callback stuck while a thousand events wait for it fails the stream (`StreamOverflowException`, "the
+  listener fell behind"), so its memory is bounded too. `ListenOptions` takes the rate, a language, a vocabulary to spell
+  as given, the endpointing time and whether to send partial results. fornax-core has the engine-agnostic streaming
+  engine behind it (voice detection on every frame, local agreement, window cuts at word ends, a bounded backlog held
+  against the memory budget). A Fornax4j Server's client refuses it with `UnsupportedByServerException` before
+  sending anything ([#679](https://github.com/liberation-data/fornax4j/issues/679)).
+- Whisper listens: in-process, a whisper.cpp model's `listen` runs Silero VAD on every 32 ms frame on the CPU
+  (whisper.cpp's own, through fornax-whisper's new `SileroVad`) and reads the speech greedily as it grows. It needs
+  the catalogue's `silero-vad` (under 1 MB), downloaded on first use where downloads are allowed, as the model is, and
+  refused with `fornax pull silero-vad` where they aren't. Other engines' `listen` still throws
+  `UnsupportedCapabilityException` ([#679](https://github.com/liberation-data/fornax4j/issues/679)).
+- A transcription's words say how sure the model was of each: fornax-api's `Transcription.Word` gains `probability`,
+  from 0 to 1 (Whisper's mean over the word's tokens), or null where the model doesn't say. A Fornax4j Server sends it
+  in `verbose_json`'s `words`, and its client reads it back; from an older server it is null. `Word` keeps its
+  three-argument constructor, but has a new last component, so a deconstruction pattern over one needs the extra
+  element ([#679](https://github.com/liberation-data/fornax4j/issues/679)).
+
+### Server plugins
+
+- Server plugins: a Fornax4j Server runs code of its operator's choosing in its own process, sharing its loaded models
+  and memory budget, rather than a second process that loads the same models again. A plugin implements
+  `ServerPlugin` from fornax-api's new `plugin` package; `fornax server --plugins FILE` (`FornaxServer.builder()
+  .plugins(path)`) lists each one with its jar's pinned SHA-256, and nothing loads without it. A jar that isn't the
+  one pinned stops the server from starting, naming it, and each jar loads in a class loader that sees the JDK and
+  fornax-api alone. A plugin is given a `Fornax` over the server's own model pool, its own settings, a log, the
+  server's keys, and the server's own request checks for a listener of its own, which binds to loopback unless the
+  server has an API key. It starts after the server's models load and stops, within 10 seconds, before they unload;
+  `/health` lists the plugins running
+  ([#681](https://github.com/liberation-data/fornax4j/issues/681)).
+- Server plugins can be tested without native libraries or model files: `FornaxServer.builder().standIn(model)` gives
+  the server a model of the test's own (any fornax-api model: a `Chat`, `Speaker`, `Transcriber` and so on), which a
+  plugin's `ctx.fornax()` serves under its `id()` and `models()` lists. With any stand-in given, the server makes no
+  engines and loads no native library, and its own `/v1` routes serve no model. The server never closes the
+  stand-ins: they are the caller's. For plugin authors' integration tests
+  ([#755](https://github.com/liberation-data/fornax4j/issues/755)).
+- `FornaxServer.close` runs once: a second call waits for the first and returns its result, rather than closing the
+  engines again while the first is still stopping ([#681](https://github.com/liberation-data/fornax4j/issues/681)).
+
+### fornax-api (preview)
+
+- Chat's call timing: an in-process chat's `Reply` gains a `timing()`, the `CallTiming` that speech and transcription
+  have (#689), so a chat that waited for a busy model tells the wait apart from its load and the model's own time,
+  which `load()` and `firstToken()` don't. Streamed and unstreamed, llama.cpp's and jitllm's chats alike; null from a
+  Fornax4j Server. `Reply` keeps its constructors from before, but has a new last component, so a deconstruction
+  pattern over one needs the extra element ([#719](https://github.com/liberation-data/fornax4j/issues/719)).
+
+### Models
+
+- Catalogue: the English embedding model `nomic-embed-text-v1.5` (with `EmbedOptions.nomicQuery()` /
+  `nomicDocument()`), pinned to a commit and sha256 and checked against sentence-transformers. Qwen3 Embedding 0.6B
+  stays the default
+  ([#745](https://github.com/liberation-data/fornax4j/issues/745)).
+- Catalogue: two small English embedding models, `all-minilm-l6-v2` (all-MiniLM-L6-v2) and `bge-small-en-v1.5`, listed
+  before nomic-embed-text, each pinned to a commit and sha256 and checked against sentence-transformers. Each has 512
+  positions, so a longer text is refused. Qwen3 Embedding 0.6B stays the default
+  ([#745](https://github.com/liberation-data/fornax4j/issues/745)).
+- Catalogue: the reranker `qwen3-reranker-0.6b` (Qwen3-Reranker 0.6B, Q8_0), pinned to a commit and sha256, a new
+  `RERANK` kind. It is known by name as the embedding models are: `fornax pull qwen3-reranker-0.6b`,
+  `Fornax.open().reranker("qwen3-reranker-0.6b")`, `"model": "qwen3-reranker-0.6b"` on the server's `/v1/rerank`, and
+  Studio's downloads and lookups on a server; Studio doesn't offer it on your own computer, as it doesn't the embedding
+  models. Its scores match Qwen's own recipe in transformers on the original weights
+  ([#745](https://github.com/liberation-data/fornax4j/issues/745)).
+- FLUX 3 Image Klein is in the catalogue as `flux3-klein`: Black Forest Labs' distilled image model, which draws and
+  edits from up to 10 reference images in 16 steps without guidance, run by stable-diffusion.cpp (stable-diffusion.cpp's
+  own Q8_0 GGUF, the FLUX.2 VAE, and Qwen3-VL 4B as its text encoder, the file `qwen3-vl-4b` uses). Its weights are
+  under the FLUX Kommunity License: non-commercial use, except that an organisation under US$5M in annual revenue may
+  use the images it makes commercially ([#758](https://github.com/liberation-data/fornax4j/issues/758)).
+- `/v1/rerank` uses `qwen3-reranker-0.6b` when a request names no model and the server was started with no reranker,
+  as `/v1/embeddings` uses `qwen3-embedding-0.6b`; it downloads nothing for a default
+  ([#745](https://github.com/liberation-data/fornax4j/issues/745)).
+- `fornax rm org/name[:file]` removes a model pulled by reference: the files that reference names, or with no file every
+  file of the repo in the cache, keeping a file a downloaded catalogue model also uses, as removing by alias does. Java
+  code finds them with `FornaxHub.cachedSet(ModelRef)` ([#758](https://github.com/liberation-data/fornax4j/issues/758)).
+- `FornaxHub` lists the interrupted downloads in the cache (`partials()`, each with what has arrived and whether a pull
+  has it now), discards one (`discardPartial(repo, etag)`), and deletes one cached file that isn't a set's
+  (`deleteFile(repo, path)`), keeping a blob another snapshot entry links and refusing a path out of the repo. Neither
+  deletes a file a pull is downloading. For Studio's model files view
+  ([#742](https://github.com/liberation-data/fornax4j/issues/742)).
+
+### Fornax4j Studio
+
+- Fornax4j Studio's server lists the model files in this computer's cache (`GET /api/models/files`): each file's size,
+  whether it is ready or unreadable (and why), and the interrupted downloads, each with the id a pull resumes it with.
+  `POST /api/models/files/delete` deletes a cached file or discards an interrupted download. Neither deletes a file a
+  download or a loaded model is using. For Studio's model files view
+  ([#749](https://github.com/liberation-data/fornax4j/issues/749)).
+
+### Fixes
+
+- Models by reference: a text-to-speech GGUF on a chat model's architecture (Chatterbox, Soprano) lists as speech, not
+  chat. Its model card's `text-to-speech` tag gives it away; to `fornax pull`, so does a projector pulled beside it that
+  makes speech ([#711](https://github.com/liberation-data/fornax4j/issues/711)).
+- Models by reference: a GGUF on a chat model's architecture beside a projector that makes speech, or only hears it,
+  is a speech or speech-recognition model to `fornax list`, the server and Fornax4j Studio too, not chat; a quant in a
+  repo's subfolder sees the projector at its root ([#736](https://github.com/liberation-data/fornax4j/issues/736)).
+- `FornaxHub.evict` and `planEviction` no longer count a snapshot entry hard-linked to its blob, or a blob hard-linked
+  to a file elsewhere (as a deduplicating tool leaves them), as bytes freed: deleting it frees nothing while the other
+  name stays ([#742](https://github.com/liberation-data/fornax4j/issues/742)).
+- Models by reference: an embedding or reranking model's encoder (BERT, Nomic, Jina, ModernBERT and the like) whose GGUF
+  sets no pooling type, as older conversions of MiniLM or BGE don't, is no longer listed or loaded as a chat model. Its
+  name no longer makes it an embedding model either: llama.cpp pools nothing with it. `fornax list`, the server and
+  Fornax4j Studio say what it is and refuse it ([#748](https://github.com/liberation-data/fornax4j/issues/748)).
+
+### Deprecated
+
+- `LocalModels.embeddingFile(name)` is deprecated in favour of `fileByName(name)`, which finds the downloaded file of
+  any model known by name, an embedding model or the reranker `qwen3-reranker-0.6b`; `embeddingFile` now calls it, and
+  will be removed in a later minor release ([#745](https://github.com/liberation-data/fornax4j/issues/745)).
+
+### Security
+
+- A model with a learnt position table (a GGUF whose architecture is `bert`, `gpt2`, `starcoder` or `mpt`) is loaded
+  with a context no larger than its own position table (`<arch>.context_length`, often 512 for BERT), in every mode:
+  embedding, reranking and chat, plain, with a projector and batched (per slot). Before, Fornax4j's default context
+  (2048 to embed or rerank, 8192 to chat) could be larger, so a text longer than the model's positions but within that
+  context passed the length check, and llama.cpp then read a position past the table's end: ggml's bounds check
+  stopped the process. One such `/v1/embeddings`, rerank or chat request ended a Fornax4j Server; in-process, it ended
+  the JVM. Now such a text is refused, as any text longer than the context is, and the model keeps working. Other
+  architectures place tokens by rotation or bias and weren't affected. (fornax-llama)
+  ([#759](https://github.com/liberation-data/fornax4j/issues/759), [#762](https://github.com/liberation-data/fornax4j/issues/762))
+
 ## 0.3.13 (2026-12-10)
 
 A speech model's voices are listed, with language and gender where its files say, so an app can offer a voice picker;
