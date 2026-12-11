@@ -116,4 +116,7 @@ if grep -q '^artifact\.sha256\.' "$real"; then want=1 text="delete those lines";
 out=$(ONNXRUNTIME_PROPERTIES=$real "$here/onnxruntime-central.sh" pins "$d/none" 2>&1) && rc=0 || rc=$?
 [ "$rc" = 1 ] && [ "$out" = "no $d/none/org/fornax4j/fornax-onnxruntime-${rp%%,*}/$rv/fornax-onnxruntime-${rp%%,*}-$rv.jar" ] \
     || { echo "FAILED: pins for the real onnxruntime.properties: $rc $out"; exit 1; }
+# artifact.inputs hashes LICENSE's bytes (settings.gradle): a CRLF checkout (Git for Windows) would fail every build
+[ "$(git -C "$here/.." check-attr eol native/onnxruntime/LICENSE)" = "native/onnxruntime/LICENSE: eol: lf" ] \
+    || { echo "FAILED: native/onnxruntime/LICENSE isn't eol=lf in .gitattributes"; exit 1; }
 echo "onnxruntime-central.sh: all pass"

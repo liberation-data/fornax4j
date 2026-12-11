@@ -4,3 +4,5 @@
 *.patch text eol=lf
 # The skills plugin's shell scripts have no extension.
 plugins/fornax4j/scripts/* text eol=lf
+# ONNX Runtime's LICENSE is hashed byte for byte into artifact.inputs (settings.gradle, #793): as CRLF, every build fails.
+native/onnxruntime/LICENSE text eol=lf
