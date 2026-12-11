@@ -24,4 +24,6 @@ class RemoteTranscriberIT extends TranscriberContract {
     }
 
     @Override Fornax fornax() { return fornax; }
+
+    @Override boolean transcribesLive() { return false; }
 }

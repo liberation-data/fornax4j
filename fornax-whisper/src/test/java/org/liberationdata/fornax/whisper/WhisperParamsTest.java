@@ -59,6 +59,27 @@ class WhisperParamsTest {
         assertArrayEquals(javaLayout(), nativeLayout);
     }
 
+    /**
+     * The language check a live transcription makes before anything loads (#679), through the native library (skipped
+     * without it): whisper's codes are known, others not, and "auto" isn't a code, so listen() takes it as null first.
+     */
+    @Test
+    void knowsWhispersLanguagesWithoutAModel() {
+        String allowCpu = System.setProperty("fornax.allowCpu", "true");  // no model runs; CI runners have no GPU
+        try {
+            try { WhisperModel.knowsLanguage("en"); }
+            catch (Throwable t) { assumeTrue(false, "libfornax_whisper not found: " + t); return; }
+            assertTrue(WhisperModel.knowsLanguage("en"));
+            assertTrue(WhisperModel.knowsLanguage("de"));
+            assertFalse(WhisperModel.knowsLanguage("xx"));
+            assertFalse(WhisperModel.knowsLanguage("auto"));
+            assertFalse(WhisperModel.knowsLanguage(""));
+        } finally {
+            if (allowCpu == null) System.clearProperty("fornax.allowCpu");
+            else System.setProperty("fornax.allowCpu", allowCpu);
+        }
+    }
+
     @Test
     void defaultsAreWhisperCpps() {
         Options o = Options.DEFAULT;
@@ -156,6 +177,11 @@ class WhisperParamsTest {
         assertNull(WhisperParams.languageWithoutSpeech("auto", true));
         assertNull(WhisperParams.languageWithoutSpeech("", true));
         assertEquals("en", WhisperParams.languageWithoutSpeech("de", false));  // an English-only model
+        // the language asked for, as whisper.cpp takes it: null, "" and "auto" detect it (a live transcription's too)
+        assertNull(WhisperParams.requested("auto"));
+        assertNull(WhisperParams.requested(""));
+        assertNull(WhisperParams.requested(null));
+        assertEquals("de", WhisperParams.requested("de"));
     }
 
     static String string(MemorySegment p, String field) {

@@ -65,7 +65,15 @@ final class WhisperParams {
      */
     static String languageWithoutSpeech(String requested, boolean multilingual) {
         if (!multilingual) return "en";
-        return requested == null || requested.isEmpty() || requested.equals("auto") ? null : requested;
+        return requested(requested);
+    }
+
+    /**
+     * The language asked for, as whisper.cpp takes it: null, empty and "auto" detect it, so null for those (a live
+     * transcription's too, whose stream fixes the language it is given).
+     */
+    static String requested(String language) {
+        return language == null || language.isEmpty() || language.equals("auto") ? null : language;
     }
 
     static long offset(String field) { return LAYOUT.byteOffset(MemoryLayout.PathElement.groupElement(field)); }

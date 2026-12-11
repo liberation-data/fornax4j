@@ -232,6 +232,15 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
   the original audio, but not `t_dtw`. `Words.VadTimeline` rebuilds that layout from `whisper_full_get_vad_segment_t0`
   and `_t1` and maps DTW times the way `whisper_map_token_time_segment_aware` does. VAD runs on the CPU, and the
   state keeps the first VAD model it loads, whatever path a later call gives.
+- **Streaming VAD (live transcription, #679).** whisper.cpp v1.9.6 has a frame-by-frame Silero API:
+  `whisper_vad_detect_speech_no_reset` runs the LSTM over the samples given and keeps its state for the next call
+  (`whisper_vad_detect_speech` resets it first), `whisper_vad_n_probs`/`whisper_vad_probs` read one probability per
+  frame, and `whisper_vad_reset_state` clears the state. A part frame at the end is padded with zeros, which the state
+  would then have heard, so `SileroVad` passes whole frames only and keeps the rest for the next call. The frame
+  (`n_window`, 512 for Silero) is read from the model file but no call gives it: the shim checks at load that 512 samples
+  give one probability and 513 two. It runs on the CPU whatever `use_gpu` says, and a compute that fails only logs
+  and leaves the rest of the probabilities as they were, so the shim runs it under `guarded_compute`, whose flag
+  catches the failed graph, and checks the count.
 - **Repeats in silence.** On a sung vocal stem with a near-silent 30 s outro, large-v3-turbo repeated the last line 24
   times with the defaults. VAD, `n_max_text_ctx = 0`, `entropy_thold` 2.8 and `suppress_nst` each stopped it (the
   speech-to-text guide has the numbers). `suppress_nst` also took out most commas and full stops, though they aren't

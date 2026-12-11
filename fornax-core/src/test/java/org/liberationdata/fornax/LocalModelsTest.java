@@ -9,6 +9,7 @@ import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
 import org.liberationdata.fornax.hub.ModelSet;
+import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.hub.PullListener;
 
 import java.io.IOException;
@@ -834,6 +835,30 @@ class LocalModelsTest {
         var m = models(false, ref);
         assertEquals(Map.of("model", bin), m.find(ref, Capability.TRANSCRIPTION, true).files());
         assertEquals(ref + " isn't a GGUF model (it names [model])", badRequest(() -> m.find(ref, Capability.CHAT, true)));
+    }
+
+    /**
+     * A catalogue set run beside a model (silero-vad, for a live transcription, #679) is found as a catalogue model is:
+     * refused, with the pull that fetches it, where it isn't downloaded and may not be; where downloads are allowed but
+     * the call fetches nothing (models load only when told to), refused with the pull, without asking the Hub; offline,
+     * the download fails as a model's does; once on disk, its files. An id that isn't a set of that kind is the
+     * engine's mistake, not the caller's.
+     */
+    @Test void aCompanionSetIsFoundAsACatalogueModelIs() throws Exception {
+        var refused = notServed(() -> models(false).companion("silero-vad", Kind.VAD, true));
+        assertTrue(refused.getMessage().startsWith("no model silero-vad here: it isn't downloaded"), refused.getMessage());
+        var notFetched = assertThrows(UnknownModelException.class, () -> models(true).companion("silero-vad", Kind.VAD, false));
+        assertTrue(notFetched.getMessage().startsWith("no model silero-vad on disk here: it isn't downloaded")
+                && notFetched.getMessage().contains("fornax pull silero-vad."), notFetched.getMessage());
+        assertThrows(UncheckedIOException.class, () -> models(true).companion("silero-vad", Kind.VAD, true), "offline");
+        assertTrue(logged.contains("downloading silero-vad: Silero VAD v6.2.0"), logged.toString());
+
+        Path file = Files.createDirectories(dir.resolve("models")).resolve("ggml-silero-v6.2.0.bin");
+        Files.write(file, new byte[] {1});
+        assertEquals(Map.of("model", file), models(false).companion("silero-vad", Kind.VAD, false));
+        assertEquals(Map.of("model", file), models(true).companion("silero-vad", Kind.VAD, true));
+        assertThrows(IllegalStateException.class, () -> models(true).companion("silero-vad", Kind.TRANSCRIPTION, true));
+        assertThrows(IllegalStateException.class, () -> models(true).companion("no-such-set", Kind.VAD, true));
     }
 
     /**

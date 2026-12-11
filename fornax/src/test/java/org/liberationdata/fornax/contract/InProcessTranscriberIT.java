@@ -18,4 +18,6 @@ class InProcessTranscriberIT extends TranscriberContract {
     static void close() { if (fornax != null) fornax.close(); }
 
     @Override Fornax fornax() { return fornax; }
+
+    @Override boolean transcribesLive() { return true; }
 }

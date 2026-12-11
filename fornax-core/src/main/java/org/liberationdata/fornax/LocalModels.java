@@ -601,16 +601,47 @@ public final class LocalModels {
             String ref = downloadName(f.id());
             // a branch's file is the one the Hub names now, which the cache can't say: that name never loads from disk
             var branch = ModelRef.tryParse(ref).filter(ModelRef::onBranch);
-            if (branch.isPresent()) ref = new ModelRef(branch.get().repo(), null, branch.get().tag()).toString();
-            throw new UnknownModelException("no model " + f.id() + " on disk here: " + (branch.isPresent()
-                    ? "on a branch or tag, its file is the one the Hub names now, and loading or pinning a model (or using"
-                    + " one where models load only when told to) never asks the Hub. Name it as " + ref
-                    + " (or at a commit) once it is downloaded: fornax pull "
-                    : "it isn't downloaded, and loading or pinning a model (or using one where models load only when told"
-                    + " to) never downloads it. Download it first: fornax pull ")
+            if (branch.isEmpty()) throw notOnDisk(f.id(), ref);
+            ref = new ModelRef(branch.get().repo(), null, branch.get().tag()).toString();
+            throw new UnknownModelException("no model " + f.id() + " on disk here: on a branch or tag, its file is the one"
+                    + " the Hub names now, and loading or pinning a model (or using one where models load only when told"
+                    + " to) never asks the Hub. Name it as " + ref + " (or at a commit) once it is downloaded: fornax pull "
                     + ref + ". " + wording.whereListed());
         }
         return find(model, use, true);   // on disk: its files, without the Hub
+    }
+
+    /**
+     * {@link #findDownloaded}'s refusal of a model that isn't on disk, where nothing is downloaded: downloaded by
+     * {@code ref}.
+     */
+    private UnknownModelException notOnDisk(String id, String ref) {
+        return new UnknownModelException("no model " + id + " on disk here: it isn't downloaded, and loading or pinning a"
+                + " model (or using one where models load only when told to) never downloads it. Download it first: fornax"
+                + " pull " + ref + ". " + wording.whereListed());
+    }
+
+    /**
+     * The files of a catalogue set that an engine runs beside a model, not as one, and that no use finds
+     * ({@link #USES}): a voice activity detector ({@code silero-vad}, {@link Kind#VAD}) for a live transcription. Found
+     * as {@link #find} finds a catalogue set: downloaded first, if need be, where downloads are allowed (or this was
+     * started with it, or a caller asked for it), and refused as a model not served is otherwise; without
+     * {@code fetch}, only if it is on disk already, as {@link #findDownloaded} finds a model where nothing is downloaded.
+     *
+     * @param id   the set's id, as the engine names it
+     * @param kind its kind, which the engine checks it is: a mistaken id is the engine's error, not the caller's
+     * @throws UnknownModelException    when it isn't on disk and may not be downloaded, saying how to download it
+     * @throws IllegalStateException    for an id the catalogue hasn't, or a set of another kind
+     * @throws UncheckedIOException     when the Hub or the disk fails
+     */
+    public Map<String, Path> companion(String id, Kind kind, boolean fetch) {
+        ModelSet m = ModelCatalog.byName(id).filter(s -> s.kind() == kind)
+                .orElseThrow(() -> new IllegalStateException("the catalogue has no " + kind + " set " + id));
+        var status = hub.status(m);
+        if (status.available()) return status.paths();
+        if (!servable(m.id())) throw notServed(m.id(), "isn't downloaded");
+        if (!fetch) throw notOnDisk(m.id(), m.id());
+        return pull(m);
     }
 
     /**

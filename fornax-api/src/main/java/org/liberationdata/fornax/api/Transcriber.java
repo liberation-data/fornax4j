@@ -63,7 +63,8 @@ public interface Transcriber extends Model {
      * than in the stream.
      *
      * @throws UnsupportedCapabilityException for a model, or a way of running it, that doesn't transcribe live: every
-     *         model's by default, and every in-process engine's so far
+     *         model's by default; in-process, every engine's but Whisper's (whisper.cpp), so not Qwen3-ASR or
+     *         LFM3-Audio
      * @throws UnsupportedByServerException from a Fornax4j Server, which has no live transcription yet, with nothing
      *         sent
      * @throws IllegalArgumentException for a language the model doesn't know, before anything is loaded

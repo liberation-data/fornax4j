@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace {
 thread_local std::string g_err;
@@ -36,6 +37,19 @@ struct fornax_whisper {
 };
 
 namespace {
+// whisper.cpp's log, quiet by default: only errors, unless FORNAX_VERBOSE is set (then all but debug lines, as
+// whisper.cpp's own logger); made printable either way (fornax_log.h). Set once, by the first model or detector made.
+void quiet_logs() {
+    static const bool set = [] {
+        whisper_log_set([](ggml_log_level level, const char * text, void *) {
+            bool shown = level >= GGML_LOG_LEVEL_ERROR || (fornax_log::verbose() && level != GGML_LOG_LEVEL_DEBUG);
+            if (shown) fornax_log::print(text);
+        }, nullptr);
+        return true;
+    }();
+    (void) set;
+}
+
 // Hands every segment not yet reported to the callback. whisper.cpp's own n_new is unreliable with DTW on (its DTW
 // branch passes a segment index), so this counts for itself, and transcribe() flushes whatever is left at the end.
 void report(fornax_whisper * h) {
@@ -57,16 +71,7 @@ fornax_whisper * fornax_whisper_create(const char * model_path, int32_t use_gpu,
                                    int32_t dtw_preset) {
     if (const char * why = fornax_failed::load_scope::refusal()) { g_err = why; return nullptr; }
     fornax_failed::load_scope loading;
-    static bool inited = false;
-    if (!inited) {
-        // Quiet by default: only errors, unless FORNAX_VERBOSE is set (then all but debug lines, as whisper.cpp's own
-        // logger); made printable either way (fornax_log.h).
-        whisper_log_set([](ggml_log_level level, const char * text, void *) {
-            bool shown = level >= GGML_LOG_LEVEL_ERROR || (fornax_log::verbose() && level != GGML_LOG_LEVEL_DEBUG);
-            if (shown) fornax_log::print(text);
-        }, nullptr);
-        inited = true;
-    }
+    quiet_logs();
     whisper_context_params cp = whisper_context_default_params();
     cp.use_gpu = use_gpu != 0;
     cp.gpu_device = gpu_device;
@@ -216,6 +221,11 @@ int32_t fornax_whisper_transcribe(fornax_whisper * h, const float * pcm, int32_t
     return result;
 }
 
+int32_t fornax_whisper_knows_language(const char * code) {
+    quiet_logs();   // whisper_lang_id logs a code it doesn't know, perhaps before any model is made
+    return code && whisper_lang_id(code) >= 0 ? 1 : 0;
+}
+
 void fornax_whisper_cancel(fornax_whisper * h) { h->cancelled = true; }
 
 const char * fornax_whisper_language(fornax_whisper * h) { return whisper_lang_str(whisper_full_lang_id(h->ctx)); }
@@ -247,6 +257,97 @@ int32_t fornax_whisper_destroy(fornax_whisper * h) {
     // then, until the process ends.
     if (!fornax_failed::guarded_close(h->failed, [&] { if (h->ctx) whisper_free(h->ctx); })) return fail(fornax_failed::KEPT, DEAD);
     delete h;
+    return 0;
+}
+
+}  // extern "C"
+
+// ---- voice activity detection ----
+
+struct fornax_whisper_vad {
+    whisper_vad_context * ctx = nullptr;
+    fornax_failed::breaker failed;  // as a model's: open once a call failed part-way (fornax_failed.h)
+};
+
+namespace {
+// Silero's frame at 16 kHz. whisper.cpp reads its own from the model file (whisper_vad_context's n_window) but has no
+// call that gives it, so the detector checks, when it is made, that its model's frame is this one.
+const int32_t VAD_FRAME = 512;
+
+// The number of probabilities whisper.cpp gives for n samples of silence: one per frame, the last padded.
+int probes(whisper_vad_context * ctx, int n) {
+    std::vector<float> zeros(n, 0.0f);
+    if (!whisper_vad_detect_speech(ctx, zeros.data(), n)) return -1;
+    return whisper_vad_n_probs(ctx);
+}
+}  // namespace
+
+extern "C" {
+
+fornax_whisper_vad * fornax_whisper_vad_create(const char * model_path, int32_t n_threads) {
+    if (const char * why = fornax_failed::load_scope::refusal()) { g_err = why; return nullptr; }
+    fornax_failed::load_scope loading;
+    quiet_logs();
+    whisper_vad_context * ctx = nullptr;
+    try {
+        whisper_vad_context_params cp = whisper_vad_default_context_params();
+        // past what ggml allows, starting the threads can fail, which ends the process (as for transcribe)
+        if (n_threads > 0) cp.n_threads = std::min(n_threads, GGML_MAX_N_THREADS);
+        cp.use_gpu = false;   // whisper.cpp runs its VAD on the CPU whatever this says; said so, all the same
+        ctx = whisper_vad_init_from_file_with_params(model_path, cp);
+        if (!ctx) { g_err = std::string("unable to load the VAD model: ") + model_path; return nullptr; }
+        // a frame of VAD_FRAME samples gives one probability, and one sample more two: the model's frame is VAD_FRAME
+        const int one = probes(ctx, VAD_FRAME), two = one < 0 ? -1 : probes(ctx, VAD_FRAME + 1);
+        if (one != 1 || two != 2) {
+            whisper_vad_free(ctx);
+            g_err = two < 0 ? std::string("unable to run the VAD model: ") + model_path
+                    : std::string("not a Silero VAD model with ") + std::to_string(VAD_FRAME) + "-sample frames at 16 kHz: " + model_path;
+            return nullptr;
+        }
+        whisper_vad_reset_state(ctx);
+        auto * v = new fornax_whisper_vad();
+        v->ctx = ctx;
+        return v;
+    } catch (const std::exception & e) {
+        if (ctx) whisper_vad_free(ctx);
+        g_err = std::string("unable to load the VAD model: ") + model_path + ": " + e.what();
+        return nullptr;
+    } catch (...) {
+        if (ctx) whisper_vad_free(ctx);
+        g_err = std::string("unable to load the VAD model: ") + model_path;
+        return nullptr;
+    }
+}
+
+int32_t fornax_whisper_vad_frame_samples(fornax_whisper_vad *) { return VAD_FRAME; }
+
+int32_t fornax_whisper_vad_probs(fornax_whisper_vad * v, const float * pcm16k, int32_t n_samples, float * out, int32_t max) {
+    return fornax_failed::guarded_compute(v->failed, DEAD, THREW, fail, [&]() -> int32_t {
+        // whole frames only: whisper.cpp pads a part frame with zeros, and its state would then have heard silence that
+        // wasn't there; the caller keeps the rest for the next call
+        if (n_samples < 0 || n_samples % VAD_FRAME != 0) {
+            g_err = "the audio must be whole frames of " + std::to_string(VAD_FRAME) + " samples, not " + std::to_string(n_samples);
+            return -101;
+        }
+        const int32_t n = n_samples / VAD_FRAME;
+        if (n > max) { g_err = "room for " + std::to_string(max) + " probabilities, not " + std::to_string(n); return -101; }
+        if (n == 0) return 0;
+        if (!whisper_vad_detect_speech_no_reset(v->ctx, pcm16k, n_samples)) {
+            g_err = "whisper_vad_detect_speech failed";
+            return THREW;
+        }
+        if (whisper_vad_n_probs(v->ctx) != n) { g_err = "whisper.cpp's VAD gave another number of frames"; return THREW; }
+        std::copy(whisper_vad_probs(v->ctx), whisper_vad_probs(v->ctx) + n, out);
+        return n;
+    });
+}
+
+void fornax_whisper_vad_reset(fornax_whisper_vad * v) { whisper_vad_reset_state(v->ctx); }
+
+int32_t fornax_whisper_vad_destroy(fornax_whisper_vad * v) {
+    if (!v) return 0;
+    if (!fornax_failed::guarded_close(v->failed, [&] { if (v->ctx) whisper_vad_free(v->ctx); })) return fail(fornax_failed::KEPT, DEAD);
+    delete v;
     return 0;
 }
 

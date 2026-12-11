@@ -57,6 +57,9 @@ typedef struct fornax_whisper_params {
 // Returns the number of fields.
 int32_t fornax_whisper_params_layout(int64_t * size, int64_t * offsets, int32_t n);
 
+// 1 if whisper knows the language by this code ("en", "de", ...), else 0: as transcribe checks it, without a model.
+int32_t fornax_whisper_knows_language(const char * code);
+
 // Transcribes 16 kHz mono float PCM. Returns 0 on success, -101 for an unknown language, -104 when its computation failed
 // part-way (fornax_failed.h), whatever else went wrong: the transcription is dropped, and every later call fails so at
 // once, until the model is loaded again. -105 when it threw for another reason: that call alone fails.
@@ -93,6 +96,30 @@ const char * fornax_whisper_token(fornax_whisper * h, int32_t segment, int32_t t
 // Frees the handle: 0. If it failed, earlier or in this (a wait of its own may fail, another model having lost the device),
 // returns -104, and what it holds is kept until the process ends.
 int32_t fornax_whisper_destroy(fornax_whisper * h);
+
+// ---- voice activity detection, frame by frame, for a live transcription ----
+// whisper.cpp's own Silero VAD (whisper_vad_*), on the CPU, fed a stream's audio as it comes: its LSTM state carries
+// from one call to the next (whisper_vad_detect_speech_no_reset) until it is reset. One per stream; not thread-safe.
+typedef struct fornax_whisper_vad fornax_whisper_vad;
+
+// A detector from a Silero VAD ggml model file (ggml-silero-v6.2.0.bin), run with n_threads (<= 0: whisper.cpp's
+// default). NULL on failure, with fornax_whisper_last_error saying why.
+fornax_whisper_vad * fornax_whisper_vad_create(const char * model_path, int32_t n_threads);
+
+// The samples, at 16 kHz, in one frame: 512 for Silero (32 ms).
+int32_t fornax_whisper_vad_frame_samples(fornax_whisper_vad * v);
+
+// The probability that each frame of pcm (16 kHz mono float PCM; n_samples a whole number of frames) is speech, from
+// 0 to 1, written to out (room for max): the number of frames. -101 for audio that isn't whole frames or an out too
+// small; -104 when its computation failed part-way, and for every later call (fornax_failed.h); -105 when it threw
+// for another reason, or whisper.cpp couldn't run it.
+int32_t fornax_whisper_vad_probs(fornax_whisper_vad * v, const float * pcm16k, int32_t n_samples, float * out, int32_t max);
+
+// Back to the state before any audio: the next frame is heard as the first of a stream.
+void fornax_whisper_vad_reset(fornax_whisper_vad * v);
+
+// Frees it: 0, or -104 as fornax_whisper_destroy (what it holds is then kept until the process ends).
+int32_t fornax_whisper_vad_destroy(fornax_whisper_vad * v);
 
 #ifdef __cplusplus
 }
