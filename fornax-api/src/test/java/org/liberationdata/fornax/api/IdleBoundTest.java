@@ -149,6 +149,43 @@ class IdleBoundTest {
         assertEquals(1, clock.checks.size(), "a read watched again");
     }
 
+    /**
+     * A read whose data comes just as the watchdog times it out: the body is already closed under it, so what it got is
+     * the last of a reply cut off, and the read fails with the bound rather than giving it on as if all were well.
+     */
+    @Test
+    void aReadThatGetsDataAfterTheWatchdogTimedItOutFailsWithTheBound() throws Exception {
+        var arrived = new CountDownLatch(1);
+        var blocked = new CountDownLatch(1);
+        var closed = new CountDownLatch(1);
+        var body = new InputStream() {   // its read waits for the data, which its close doesn't hurry
+            @Override public int read() throws IOException {
+                blocked.countDown();
+                try { arrived.await(); }
+                catch (InterruptedException e) { throw new IOException(e); }
+                return 42;
+            }
+
+            @Override public void close() { closed.countDown(); }
+        };
+        var in = new IdleBound(body, Duration.ofNanos(1), "nothing for a while", clock);
+        var read = CompletableFuture.supplyAsync(() -> {
+            try { return in.read(); }
+            catch (IOException e) { return e; }
+        });
+        assertTrue(blocked.await(10, TimeUnit.SECONDS));
+        clock.runNext();   // times the read out, and closes the body under it
+        assertEquals(0, closed.getCount(), "the watchdog closed the body");
+        arrived.countDown();   // and only now does the read get its byte
+
+        var e = assertInstanceOf(IdleBound.ReadTimeoutException.class, read.get(10, TimeUnit.SECONDS));
+        assertEquals("nothing for a while", e.getMessage());
+        assertNull(e.getCause(), "the read itself didn't fail");
+        assertThrows(IdleBound.ReadTimeoutException.class, in::read, "nor does a read after it get anything");
+        in.close();
+        assertThrows(IdleBound.ReadTimeoutException.class, in::read, "closed by its reader after, it still says why");
+    }
+
     @Test
     void closedByItsReaderItFailsPlainlyAndIsNoLongerWatched() throws Exception {
         var body = new Stalling();
