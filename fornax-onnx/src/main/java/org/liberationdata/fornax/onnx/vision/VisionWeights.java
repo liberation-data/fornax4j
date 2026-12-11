@@ -1,6 +1,8 @@
 package org.liberationdata.fornax.onnx.vision;
 
+import java.nio.file.Path;
 import java.util.List;
+import java.util.function.Function;
 import org.liberationdata.fornax.HfCache;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
@@ -71,19 +73,48 @@ public enum VisionWeights {
 
     /** The file of part {@code role}, pinned. */
     OnnxModel.Pinned pinned(String role) {
-        var src = set().part(role).orElseThrow(() -> new IllegalArgumentException(id + " has no " + role)).primary();
-        return new OnnxModel.Pinned(HfCache.require(src.repo(), src.file()), src.sha256());
+        return pinned(set(), role, this::file);
     }
 
     /** The model file of part {@code role} and its data file, if the set has one ({@code "<role> data"}). */
     OnnxModel.Source source(String role) {
-        boolean data = set().part(role + " data").isPresent();
-        return new OnnxModel.Source(pinned(role), data ? List.of(pinned(role + " data")) : List.of());
+        return source(set(), role, this::file);
     }
 
     /** The tokenizer of a detection model, checked against its pin first. */
     WordPiece tokenizer() {
-        return WordPiece.fromTokenizerJson(new String(OnnxModel.read(pinned("tokenizer")), java.nio.charset.StandardCharsets.UTF_8));
+        return tokenizer(set(), this::file);
+    }
+
+    /** The file of part {@code role} in the Hugging Face cache, where {@code fornax pull} puts it. */
+    private Path file(String role) {
+        var src = part(set(), role);
+        return HfCache.require(src.repo(), src.file());
+    }
+
+    /**
+     * The file of a set's part {@code role}, found by {@code files} (by role) and pinned to the catalogue's sha256: by
+     * role rather than from the cache, so that a set found elsewhere (a runtime's own hub) is opened from where it was
+     * found.
+     */
+    static OnnxModel.Pinned pinned(ModelSet set, String role, Function<String, Path> files) {
+        String sha256 = part(set, role).sha256();   // a role the set hasn't refused before any file is looked for
+        return new OnnxModel.Pinned(files.apply(role), sha256);
+    }
+
+    /** {@link #source(String)} for a set's files found by role, as {@link #pinned(ModelSet, String, Function)} has them. */
+    static OnnxModel.Source source(ModelSet set, String role, Function<String, Path> files) {
+        boolean data = set.part(role + " data").isPresent();
+        return new OnnxModel.Source(pinned(set, role, files), data ? List.of(pinned(set, role + " data", files)) : List.of());
+    }
+
+    /** {@link #tokenizer()} for a set's files found by role. */
+    static WordPiece tokenizer(ModelSet set, Function<String, Path> files) {
+        return WordPiece.fromTokenizerJson(new String(OnnxModel.read(pinned(set, "tokenizer", files)), java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static ModelSet.Source part(ModelSet set, String role) {
+        return set.part(role).orElseThrow(() -> new IllegalArgumentException(set.id() + " has no " + role)).primary();
     }
 
     /** By id or name, ignoring case and '-' or '.' vs '_': "grounding-dino-tiny", "sam2.1-small". */
