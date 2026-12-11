@@ -694,6 +694,8 @@ project(':fornax-studio-server') {
         implementation project(':fornax-acestep')
         implementation project(':fornax-yue2')
         implementation project(':fornax-whisper')
+        // FORNAX_STUDIO_ENGINE=server: a Fornax4j Server in the backend runs the models (#728)
+        implementation project(':fornax-server')
     }
     tasks.withType(Test).configureEach {
         // A key in the backend's environment, which Mp4Test shows ffmpeg isn't given; and no server from the shell

@@ -122,6 +122,7 @@ final class Placement implements AutoCloseable {
     private final Fornax fornax;   // null without a server, or with one that can't be used
     private final String problem;  // why the server set in Settings can't be used, in fixed words; null when it can
     private final String key;      // for /health alone (health()); fornax-api's client holds its own
+    private final boolean inProcess;   // the server runs in this backend: its Fornax is its own, no HTTP (hosted())
     /** What asks the server's {@code /health}: redirects not followed, so the key goes nowhere else. */
     private final HttpClient health = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
             .connectTimeout(Duration.ofSeconds(5)).build();
@@ -154,6 +155,31 @@ final class Placement implements AutoCloseable {
         this.fornax = this.server == null ? null : Fornax.open(config);
         this.problem = null;
         this.key = this.server == null ? null : blankToNull(key);
+        this.inProcess = false;
+    }
+
+    /** A server running in this backend ({@link #hosted}). */
+    private Placement(URI server, String key, Fornax fornax) {
+        this.server = server;
+        this.shown = shown(server);
+        this.provided = true;
+        this.local = true;
+        this.fornax = fornax;
+        this.problem = null;
+        this.key = key;
+        this.inProcess = true;
+    }
+
+    /**
+     * A Fornax4j Server running in this backend ({@code FORNAX_STUDIO_ENGINE=server}): every request is placed as on a
+     * server ({@link #place}), and runs on {@code fornax}, the server's own ({@code FornaxServer.fornax()}), without
+     * HTTP; its {@code /health} is asked at {@code server} (its base URL, on this computer) with {@code key}. Provided:
+     * the backend chose it, so Studio's settings don't offer to change it.
+     */
+    static Placement hosted(URI server, String key, Fornax fornax) {
+        if (!"http".equalsIgnoreCase(server.getScheme()) || !loopback(server.getHost()))
+            throw new IllegalArgumentException("a server in this backend listens on this computer, over http");
+        return new Placement(server, blankToNull(key), java.util.Objects.requireNonNull(fornax, "fornax"));
     }
 
     /** A server set in Settings that can't be used, for {@code problem}: shown as far as it is a URL, never asked. */
@@ -165,6 +191,7 @@ final class Placement implements AutoCloseable {
         this.fornax = null;
         this.problem = problem;
         this.key = null;
+        this.inProcess = false;
     }
 
     /** Every model here. */
@@ -270,6 +297,9 @@ final class Placement implements AutoCloseable {
     /** Whether the app that started the backend chose where models run, so that Studio's settings don't. */
     boolean provided() { return provided; }
 
+    /** Whether the server runs in this backend ({@link #hosted}). */
+    boolean inProcess() { return inProcess; }
+
     /** Whether the server can be used: false for one set in Settings that can't be ({@link #problem()}). */
     boolean valid() { return problem == null; }
 
@@ -284,13 +314,15 @@ final class Placement implements AutoCloseable {
      * runs, {@link Features#of}); and with a server whose health says its idle timeout, {@code idleMinutes}: how long an
      * unpinned model stays loaded unused there, or null when it never unloads one for being idle ({@link Idle}). Absent
      * where that isn't known. {@code devices}: what models run on there, as its health says ({@link #devices}), empty
-     * where it doesn't. Never the key. The server's health is asked once for all of it.
+     * where it doesn't. {@code inProcess}: true for a server running in this backend ({@link #hosted}), which is
+     * {@code placement} {@code server} too; absent otherwise. Never the key. The server's health is asked once for all of it.
      */
     Map<String, Object> status() {
         Health health = onServer() ? health() : Health.UNKNOWN;
         Map<String, Object> out = Json.obj("placement", onServer() ? "server" : "local", "server", shown,
                 "provided", provided, "valid", problem == null, "problem", problem, "local", local ? "on" : "off",
                 "features", Features.of(this, health), "devices", health.devices());
+        if (inProcess) out.put("inProcess", true);
         if (health.idle().said()) out.put("idleMinutes", health.idle().minutes());
         return out;
     }
