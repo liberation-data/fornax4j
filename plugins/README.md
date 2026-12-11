@@ -21,7 +21,7 @@ The guide is at [fornax4j.org](https://fornax4j.org/docs/guides/claude-code/).
 | `see` | "Read the totals off these receipts without uploading them." |
 | `song` | "Write a 30-second jingle for the demo." |
 
-You need either the `fornax` command, 0.3.7 or newer, on your `PATH` (an older one is passed over for JBang), or [JBang](https://www.jbang.dev), which runs Fornax4j from Maven Central. `try-model` needs either Java 22 or newer, or JBang. See [the fornax command](https://fornax4j.org/docs/guides/cli/) for platforms and GPU drivers. The scripts need a POSIX shell.
+You need either the `fornax` command, 0.3.14 or newer, on your `PATH` (an older one is passed over for JBang), or [JBang](https://www.jbang.dev), which runs Fornax4j from Maven Central. `try-model` needs either Java 22 or newer, or JBang. See [the fornax command](https://fornax4j.org/docs/guides/cli/) for platforms and GPU drivers. The scripts need a POSIX shell.
 
 ## What to know
 
