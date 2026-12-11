@@ -431,22 +431,22 @@ class CatalogTest {
             return gguf.toString().contains("Plain") ? Set.of(Capability.TOOLS, Capability.GENERIC_TOOLS) : Set.of();
         };
         var qwen = catalog.find("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf").orElseThrow();
-        assertEquals(List.of("chat", "tools", "thinking"), Catalog.wire(Catalog.traits(qwen, template)));
+        assertEquals(List.of("chat", "tools", "thinking", "decide"), Catalog.wire(Catalog.traits(qwen, template)));
         assertEquals(ModelCatalog.require("qwen3-0.6b"), Catalog.set(qwen), "the catalogue's set, by its GGUF");
         var instruct = catalog.chatModels().stream().filter(m -> m.id().contains("Qwen3-4B")).findFirst().orElseThrow();
-        assertEquals(List.of("chat", "tools"), Catalog.wire(Catalog.traits(instruct, template)),
+        assertEquals(List.of("chat", "tools", "decide"), Catalog.wire(Catalog.traits(instruct, template)),
                 "as the catalogue declares it: its template takes thinking, but the model never thinks");
         assertTrue(read.isEmpty(), "a catalogue model's template isn't read: " + read);
         var plain = catalog.find("chat:acme/Plain-GGUF/Plain-Q4.gguf").orElseThrow();
         assertNull(Catalog.set(plain));
-        assertEquals(List.of("chat", "tools", "generic_tools"), Catalog.wire(Catalog.traits(plain, template)));
+        assertEquals(List.of("chat", "tools", "generic_tools", "decide"), Catalog.wire(Catalog.traits(plain, template)));
         assertEquals(List.of(plain.path("gguf")), read, "its own GGUF's template");
-        assertEquals(List.of("chat"), Catalog.wire(Catalog.traits(catalog.find("chat:acme/Silent-GGUF/Silent-Q4.gguf").orElseThrow(), template)),
+        assertEquals(List.of("chat", "decide"), Catalog.wire(Catalog.traits(catalog.find("chat:acme/Silent-GGUF/Silent-Q4.gguf").orElseThrow(), template)),
                 "a template without tools: chat alone");
         read.clear();
         var away = new Catalog.Model("chat:acme/Away-GGUF/Away-Q4.gguf", Catalog.Kind.chat, "Away-Q4", "llama.cpp",
                 List.of(new Catalog.Part("gguf", "acme/Away-GGUF", "Away-Q4.gguf", null)), Catalog.chatDefaults(), null);
-        assertEquals(List.of("chat"), Catalog.wire(Catalog.traits(away, template)), "not here: no template to read yet");
+        assertEquals(List.of("chat", "decide"), Catalog.wire(Catalog.traits(away, template)), "not here: no template to read yet");
         assertTrue(read.isEmpty(), "nothing read for a GGUF not on disk: " + read);
     }
 
@@ -454,7 +454,7 @@ class CatalogTest {
     @Test void aPresetsTraitsAreItsCatalogueSets() {
         var catalog = new Catalog(root);
         java.util.function.Function<Path, Set<Capability>> none = gguf -> { throw new AssertionError("read " + gguf); };
-        assertEquals(List.of("chat", "vision", "tools"), Catalog.wire(Catalog.traits(catalog.find("vision:qwen3-vl-4b").orElseThrow(), none)),
+        assertEquals(List.of("chat", "vision", "tools", "decide"), Catalog.wire(Catalog.traits(catalog.find("vision:qwen3-vl-4b").orElseThrow(), none)),
                 "not downloaded, but the catalogue knows");
         assertEquals(List.of("image", "image_edit"), Catalog.wire(Catalog.traits(catalog.find("image:flux2-klein").orElseThrow(), none)));
         assertEquals(List.of("image_edit"), Catalog.wire(Catalog.traits(catalog.find("image:qwen-image-edit").orElseThrow(), none)));

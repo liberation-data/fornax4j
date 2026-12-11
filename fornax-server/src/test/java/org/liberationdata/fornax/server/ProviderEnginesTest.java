@@ -530,6 +530,28 @@ class ProviderEnginesTest {
     }
 
     /**
+     * A decision refused before anything downloads or loads: on jitllm, which doesn't decide, a 400 on model; images to
+     * a model that takes none, a 400 on inputs; a chat model with slots, which can't decide yet, a 400 on model.
+     */
+    @Test void decideRefusesWhatCantDecideBeforeLoadingAnything() {
+        try (var e = jitllm(true)) {
+            ApiError none = assertThrows(ApiError.class, () -> e.decide("qwen3-4b", "{}", false));
+            assertEquals(400, none.status);
+            assertEquals("model", none.param);
+            assertTrue(none.getMessage().contains("can't decide here"), none.getMessage());
+        }
+        try (var e = engines(hub(), List.of(), 2048, 4, PullListener.NONE, s -> {}, true)) {
+            ApiError images = assertThrows(ApiError.class, () -> e.decide("qwen3-4b", "{}", true));
+            assertEquals(400, images.status);
+            assertEquals("inputs", images.param);
+            ApiError slots = assertThrows(ApiError.class, () -> e.decide("qwen3-4b", "{}", false));
+            assertEquals(400, slots.status);
+            assertEquals("model", slots.param);
+            assertTrue(slots.getMessage().contains("parallel 1"), slots.getMessage());
+        }
+    }
+
+    /**
      * Started on jitllm with an embedding model whose GGUF says BERT (bge-m3's architecture, here under another name):
      * warm refuses it as a 400 on model, by its header and not its name, before anything loads: an embedding model
      * started before it, which would fail otherwise as jitllm loads it, is never reached.
@@ -744,7 +766,7 @@ class ProviderEnginesTest {
             var listed = e.models();
             assertEquals(List.of("qwen3-0.6b", "qwen3-vl-4b", REF), listed.stream().map(Engines.Listed::id).limit(3).toList());
             assertEquals(List.of(false, true, true), listed.stream().map(Engines.Listed::loaded).limit(3).toList());
-            assertEquals(List.of("chat", "vision", "tools"), listed.get(1).capabilities(), "as the catalogue declares");
+            assertEquals(List.of("chat", "vision", "tools", "decide"), listed.get(1).capabilities(), "as the catalogue declares");
             assertEquals("embedding", listed.get(2).kind());
             assertEquals(List.of("embedding"), listed.get(2).capabilities());
         }
@@ -835,8 +857,8 @@ class ProviderEnginesTest {
             var byId = new java.util.HashMap<String, java.util.Map<?, ?>>();
             for (Object m : data) byId.put((String) ((java.util.Map<?, ?>) m).get("id"), (java.util.Map<?, ?>) m);
             // as the catalogue declares: their files (headers alone here) aren't read
-            assertEquals(List.of("chat", "tools", "thinking"), byId.get("qwen3-0.6b").get("capabilities"));
-            assertEquals(List.of("chat", "vision", "tools"), byId.get("qwen3-vl-4b").get("capabilities"));
+            assertEquals(List.of("chat", "tools", "thinking", "decide"), byId.get("qwen3-0.6b").get("capabilities"));
+            assertEquals(List.of("chat", "vision", "tools", "decide"), byId.get("qwen3-vl-4b").get("capabilities"));
             assertEquals(List.of("image", "image_edit"), byId.get("flux2-klein").get("capabilities"));
             assertEquals(List.of("speech"), byId.get("kokoro").get("capabilities"));
             // Qwen3-ASR's and LFM3-Audio's too, each listed once, by fornax-llama's transcription provider (#553); only

@@ -112,7 +112,7 @@ class LlamaProviderTest {
         try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
             // and what its template can do (TOOLS, THINKING) where this machine has it downloaded
             var qwen = fornax.chat("qwen3-4b").capabilities();
-            assertTrue(qwen.contains(Capability.CHAT) && Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING).containsAll(qwen),
+            assertTrue(qwen.contains(Capability.CHAT) && Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING, Capability.DECIDE).containsAll(qwen),
                     qwen.toString());
             assertEquals(Set.of(Capability.EMBEDDING), fornax.embedder("qwen3-embedding-0.6b").capabilities());
             assertEquals(Set.of(Capability.EMBEDDING), fornax.embedder("bge-m3").capabilities());
@@ -132,14 +132,15 @@ class LlamaProviderTest {
     @Test
     void aModelsTraitsAreWhatItIsFor() throws Exception {
         try (var p = provider()) {
-            assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING, Capability.RERANK), p.capabilities());
-            assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.TOOLS), p.open("qwen3-vl-4b").capabilities(),
-                    "as the catalogue declares, before it is downloaded");
+            assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING, Capability.RERANK, Capability.DECIDE),
+                    p.capabilities());
+            assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.TOOLS, Capability.DECIDE),
+                    p.open("qwen3-vl-4b").capabilities(), "as the catalogue declares, before it is downloaded");
             // no template: ChatML, which has no tool-call format, so the generic format calls tools; just CHAT where the
             // engine library isn't here to read it
             var chat = p.open(gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2")).capabilities();
-            assertTrue(chat.equals(Set.of(Capability.CHAT))
-                    || chat.equals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.GENERIC_TOOLS)), chat.toString());
+            assertTrue(chat.equals(Set.of(Capability.CHAT, Capability.DECIDE))
+                    || chat.equals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.GENERIC_TOOLS, Capability.DECIDE)), chat.toString());
             assertEquals(Set.of(Capability.EMBEDDING),
                     p.open(gguf("bge-m3.gguf", "general.architecture", "bert", "bert.pooling_type", 2L)).capabilities());
             assertEquals(Set.of(Capability.EMBEDDING), p.open("unsloth/Qwen3-Embedding-0.6B-GGUF:Q8_0").capabilities(),
@@ -663,6 +664,24 @@ class LlamaProviderTest {
     }
 
     /**
+     * A chat model with slots can't decide yet: refused before it loads, by the server's check and the handle's alike;
+     * a vision model, which has one slot, passes.
+     */
+    @Test
+    void aChatModelWithSlotsCantDecide() throws Exception {
+        try (var p = provider(2048, 4, new java.util.concurrent.CopyOnWriteArrayList<>())) {
+            var models = LocalRuntime.in(shared).models();
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
+            var refused = assertThrows(IllegalStateException.class, () -> p.checkDecide(models.find(chat, Capability.CHAT, false)));
+            assertTrue(refused.getMessage().contains("4 slots") && refused.getMessage().contains("parallel 1"), refused.getMessage());
+            p.checkDecide(models.find("qwen3-vl-4b", Capability.CHAT, false));
+            var request = org.liberationdata.fornax.api.DecideRequest.of("Kind?", "It crashes", List.of("bug", "feature"));
+            assertEquals(refused.getMessage(), assertThrows(IllegalStateException.class,
+                    () -> p.open(chat).as(org.liberationdata.fornax.api.Decider.class).decide(request)).getMessage(), "in-process too");
+        }
+    }
+
+    /**
      * A context past the model's trained window, the runtime's or a saved pin's, is capped at the window: the load is
      * given the window, and its slots' KV cache is counted for the window, not the larger size. A saved pin's size
      * within the window is its own.
@@ -753,11 +772,11 @@ class LlamaProviderTest {
     /** A chat model's traits say what its template can do; an embedding model's don't, whatever its file holds. */
     @Test void aChatModelsTraitsSayWhatItsTemplateCanDo() throws Exception {
         try (var p = provider(STAND_IN)) {
-            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING),
+            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.THINKING, Capability.DECIDE),
                     p.open(gguf("qwen3-0.6b.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2")).capabilities());
-            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.GENERIC_TOOLS),
+            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.GENERIC_TOOLS, Capability.DECIDE),
                     p.open(gguf("tinyllama.gguf", "general.architecture", "llama", "tokenizer.ggml.model", "gpt2")).capabilities(), "no tool-call format: generic");
-            assertEquals(Set.of(Capability.CHAT), p.open(gguf("broken.gguf", "general.architecture", "llama", "tokenizer.ggml.model", "gpt2")).capabilities());
+            assertEquals(Set.of(Capability.CHAT, Capability.DECIDE), p.open(gguf("broken.gguf", "general.architecture", "llama", "tokenizer.ggml.model", "gpt2")).capabilities());
             assertEquals(Set.of(Capability.EMBEDDING),
                     p.open(gguf("qwen3-embed.gguf", "general.architecture", "qwen3", "qwen3.pooling_type", 1L)).capabilities());
             assertEquals(Set.of(Capability.TOOLS, Capability.THINKING), p.templateTraits(dir.resolve("qwen3-0.6b.gguf")));
@@ -818,7 +837,7 @@ class LlamaProviderTest {
                     .getMessage(), "in-process too");
             p.checkTools(models.find("hy-mt3-1.8b", Capability.CHAT, false), LlamaProvider.request(ask));   // no schema
             p.checkTools(models.find("qwen3-4b", Capability.CHAT, false), withSchema);   // a format of its own
-            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.GENERIC_TOOLS, Capability.TRANSLATION),
+            assertEquals(Set.of(Capability.CHAT, Capability.TOOLS, Capability.GENERIC_TOOLS, Capability.TRANSLATION, Capability.DECIDE),
                     p.open("hy-mt3-1.8b").capabilities(), "listed as the catalogue declares, before it downloads");
             assertTrue(models.gguf("hy-mt3-1.8b", Capability.CHAT).isEmpty(), "nothing downloaded");
         }

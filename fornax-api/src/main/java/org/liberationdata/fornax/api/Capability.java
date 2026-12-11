@@ -102,7 +102,12 @@ public enum Capability {
      * Translates text between languages, through {@link Chat}: a model made for it. Declared by Fornax4j's catalogue,
      * not read from a model's files, so a model outside it hasn't it.
      */
-    TRANSLATION(null, "fornax-llama");
+    TRANSLATION(null, "fornax-llama"),
+    /**
+     * Chooses among labels, each scored as the model's answer rather than sampled: {@link Decider}. Every chat model
+     * llama.cpp runs, in-process or on a Fornax4j Server ({@code POST /v1/decide}); not one jitllm runs.
+     */
+    DECIDE(Decider.class, "fornax-llama");
 
     private final Class<?> api;
     private final String module;

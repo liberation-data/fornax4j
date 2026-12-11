@@ -148,6 +148,15 @@ interface Engines extends AutoCloseable {
      */
     JsonChat.Ranking rerank(String model, String query, List<String> documents);
 
+    /**
+     * The engine's reply to a decide request ({@code Decisions.engineRequest}'s JSON), the model found for chat.
+     * {@code images}: whether an input has images. A model the language engine can't decide with (on jitllm, or with
+     * slots) is a 400 on {@code model}, and images to a model that takes none a 400 on {@code inputs}, each before
+     * anything is downloaded or loaded; a request the engine refuses (a label of more than 64 tokens, a prompt and label
+     * past the context), a 400.
+     */
+    String decide(String model, String requestJson, boolean images);
+
     /** The images, as PNGs: the bytes the route sends as {@code b64_json}. */
     List<Image> images(String model, ImageJob job);
 

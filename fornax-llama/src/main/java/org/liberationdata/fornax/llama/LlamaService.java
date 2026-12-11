@@ -58,6 +58,10 @@ public final class LlamaService implements WorkerService {
                 List<Audio> audio = audio(in);
                 yield utf8(model.chatJsonOn(call, request, images, audio, in.bool() ? pieces(events) : null));
             }
+            case "decide" -> {
+                String request = in.string();
+                yield utf8(model.decideJsonOn(call, request, images(in)));
+            }
             case "complete" -> {
                 String prompt = in.string();
                 List<Image> images = images(in);
@@ -97,6 +101,10 @@ public final class LlamaService implements WorkerService {
     static byte[] chatJsonArgs(String request, List<Image> images, List<Audio> audio, boolean stream) {
         Wire.Out out = new Wire.Out().string(request);
         return audio(images(out, images), audio).bool(stream).toBytes();
+    }
+
+    static byte[] decideArgs(String request, List<Image> images) {
+        return images(new Wire.Out().string(request), images).toBytes();
     }
 
     static byte[] completeArgs(String prompt, List<Image> images, Options o, boolean stream) {

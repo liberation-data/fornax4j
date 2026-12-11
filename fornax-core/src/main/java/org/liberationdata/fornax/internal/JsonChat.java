@@ -2,19 +2,24 @@ package org.liberationdata.fornax.internal;
 
 import org.liberationdata.fornax.LocalModels.Found;
 import org.liberationdata.fornax.Scored;
+import org.liberationdata.fornax.api.internal.Decisions;
+import org.liberationdata.fornax.api.internal.Json;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.Capability;
+import org.liberationdata.fornax.api.DecideRequest;
+import org.liberationdata.fornax.api.Decision;
 import org.liberationdata.fornax.api.Embeddings;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
 
 /**
- * Chat, embeddings and reranking as Fornax4j Server's routes run them, on a language engine's in-process provider (fornax-llama's,
- * or fornax-jitllm's): the request as OpenAI-style JSON and the engine's whole reply as JSON, with its tool calls and
- * reasoning. The server runs these on the same provider, pool and {@code close()} a {@code Fornax.open()} caller gets,
+ * Chat, decisions, embeddings and reranking as Fornax4j Server's routes run them, on a language engine's in-process
+ * provider (fornax-llama's, or fornax-jitllm's): the request as OpenAI-style JSON and the engine's whole reply as
+ * JSON, with its tool calls and reasoning. The server runs these on the same provider, pool and {@code close()} a {@code Fornax.open()} caller gets,
  * so each capability has one implementation.
  *
  * <p>On the provider, not on a model's handle, as {@code Transcripts} is on whisper's: the server finds a model for the
@@ -209,6 +214,45 @@ public interface JsonChat {
      */
     default Ranking rerank(String model, String query, List<String> documents) {
         throw new UnsupportedOperationException("this language engine doesn't rerank");
+    }
+
+    /**
+     * The engine's reply to a decide request ({@code fornax_llama_decide_json}'s, as {@code Decisions.engineRequest}
+     * builds it), the model found for chat whatever its name says. Call {@link #checkDecide} first. An engine that
+     * doesn't decide (jitllm) says so; its models then list no {@code DECIDE} capability, which the server checks
+     * first.
+     *
+     * @throws IllegalArgumentException a request the engine refused (a label of more than 64 tokens, a prompt and label
+     *                                  past the context), with the engine's message; and as
+     *                                  {@code InProcessProvider.call} throws
+     */
+    default String decideJson(String model, String requestJson) {
+        throw new UnsupportedOperationException("this language engine doesn't decide");
+    }
+
+    /**
+     * Refuses a chat model the engine can't decide with as it would load it, before anything is loaded: llama.cpp's
+     * with several slots. Nothing by default.
+     *
+     * @param model the model found for chat ({@code LocalModels.find}), its files fetched or not
+     * @throws IllegalStateException naming the model and what to change
+     */
+    default void checkDecide(Found model) {}
+
+    /**
+     * fornax-api's decisions in-process, of requests already checked ({@code Requests.decide}): each run of requests
+     * with one instruction, labels and system prompt ({@link Decisions#runs}) one {@link #decideJson} call, as a
+     * server's {@code /v1/decide} makes one of its inputs.
+     *
+     * @throws IllegalArgumentException as {@link #decideJson} throws
+     */
+    default List<Decision> decisions(String model, List<DecideRequest> requests) {
+        List<Decision> out = new ArrayList<>(requests.size());
+        for (List<DecideRequest> run : Decisions.runs(requests)) {
+            String reply = decideJson(model, Json.write(Decisions.engineRequest(run)));
+            out.addAll(Decisions.decisions(Json.parse(reply), run.getFirst().labels(), run.size()));
+        }
+        return out;
     }
 
     /**

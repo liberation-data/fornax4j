@@ -30,6 +30,7 @@
 #include <memory>
 #include <mutex>
 #include <random>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -638,6 +639,16 @@ int chat_logprobs_top(const common_json & req) {
 // llama-server, the lowest float stands for a probability of 0.
 float finite_logprob(double lp) { return std::isfinite(lp) ? (float) std::min(lp, 0.0) : -FLT_MAX; }
 
+// The log of the softmax's denominator over a vocabulary's logits, shifted by the largest so no exp overflows: a token's
+// log-probability is its logit less this.
+double log_sum_exp(const float * logits, int n_vocab) {
+    float max = -INFINITY;
+    for (int i = 0; i < n_vocab; i++) max = std::max(max, logits[i]);
+    double sum = 0;
+    for (int i = 0; i < n_vocab; i++) sum += std::exp((double) logits[i] - max);
+    return max + std::log(sum);
+}
+
 // The token's log-probability and the top likeliest tokens', over the softmax of every token's logit as the model gave
 // them (the output at idx, -1 for the last): the model's own probabilities, before the sampler's penalties, biases,
 // temperature and truncation, as OpenAI's logprobs and llama-server's (its n_probs, without post_sampling_probs) are. One
@@ -648,11 +659,7 @@ token_logprob token_logprobs(fornax_llama * h, int idx, llama_token tok, int top
     token_logprob out;
     out.piece = common_token_to_piece(h->vocab, tok, true);
     if (!logits || n_vocab <= 0) { out.logprob = -FLT_MAX; return out; }
-    float max = -INFINITY;
-    for (int i = 0; i < n_vocab; i++) max = std::max(max, logits[i]);
-    double sum = 0;
-    for (int i = 0; i < n_vocab; i++) sum += std::exp((double) logits[i] - max);
-    const double lse = max + std::log(sum);
+    const double lse = log_sum_exp(logits, n_vocab);
     out.logprob = tok >= 0 && tok < n_vocab ? finite_logprob(logits[tok] - lse) : -FLT_MAX;
     std::vector<llama_token> best;  // at most top, likeliest first
     best.reserve(top + 1);
@@ -960,6 +967,225 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
         *out_response_json = dup(chat_response(session, finish, n_prompt, generated, lp));
         return 0;
     });
+}
+
+// ---- decide (#769): each label's probability as the answer to a chat prompt, scored rather than sampled ----
+
+// The most of each a decide request takes, checked before anything is computed: labels and their tokens bound the
+// decodes a request costs (one per label), and requests the batch.
+const int DECIDE_MAX_LABELS = 64, DECIDE_MAX_LABEL_TOKENS = 64, DECIDE_MAX_REQUESTS = 256;
+
+// The logits at the output idx (-1: the last), and their log_sum_exp.
+std::pair<const float *, double> scored_logits(fornax_llama * h, int idx) {
+    const float * logits = llama_get_logits_ith(h->ctx, idx);
+    const int n_vocab = llama_vocab_n_tokens(h->vocab);
+    if (!logits || n_vocab <= 0) throw std::runtime_error("the model left no logits to score");
+    return {logits, log_sum_exp(logits, n_vocab)};
+}
+
+// Every token's log-probability at the output idx (-1: the last), as token_logprobs takes them: the model's own softmax.
+std::vector<double> log_softmax(fornax_llama * h, int idx) {
+    const auto [logits, lse] = scored_logits(h, idx);
+    std::vector<double> out(llama_vocab_n_tokens(h->vocab));
+    for (size_t i = 0; i < out.size(); i++) out[i] = (double) logits[i] - lse;
+    return out;
+}
+
+// tok's log-probability at the output idx: one entry of log_softmax, without the vocabulary-sized copy.
+double token_logprob_at(fornax_llama * h, int idx, llama_token tok) {
+    const auto [logits, lse] = scored_logits(h, idx);
+    return (double) logits[tok] - lse;
+}
+
+// Decodes toks at positions pos.. in one batch with logits for every one of them (a label: at most
+// DECIDE_MAX_LABEL_TOKENS, which fits a batch).
+int decode_all(fornax_llama * h, const std::vector<llama_token> & toks, int pos) {
+    llama_batch_ext_clear(h->batch);
+    for (size_t i = 0; i < toks.size(); i++) {
+        int idx = llama_batch_ext_add_token(h->batch, 0, toks[i]);
+        if (idx < 0) return idx;
+        llama_pos p = pos + (int) i;
+        llama_batch_ext_set_pos(h->batch, idx, &p);
+        llama_batch_ext_set_output_logits(h->batch, idx, true);
+    }
+    return process(h);
+}
+
+// The token a turn ends with, which follows a whole answer: end-of-turn, else end-of-sequence; LLAMA_TOKEN_NULL for a
+// vocab with neither, whose labels are then scored without it.
+llama_token turn_end(const llama_vocab * vocab) {
+    llama_token t = llama_vocab_eot(vocab);
+    return t != LLAMA_TOKEN_NULL ? t : llama_vocab_eos(vocab);
+}
+
+// A decide request's labels, each tokenized as the model would write it after the template's generation prompt: alone,
+// with no BOS and no special tokens parsed (a label is the caller's text).
+std::vector<std::vector<llama_token>> decide_labels(const llama_vocab * vocab, const common_json & labels) {
+    if (!labels.is_array() || labels.size() < 2 || labels.size() > (size_t) DECIDE_MAX_LABELS)
+        throw std::invalid_argument("labels must be 2 to " + std::to_string(DECIDE_MAX_LABELS) + " strings");
+    std::vector<std::vector<llama_token>> out;
+    std::set<std::string> seen;
+    for (const auto & l : labels) {
+        if (!l.is_string() || l.get<std::string>().empty()) throw std::invalid_argument("a label must be a non-empty string");
+        const std::string text = l.get<std::string>();
+        if (!seen.insert(text).second) throw std::invalid_argument("label \"" + text + "\" is given twice");
+        auto t = common_tokenize(vocab, text, false, false);
+        if (t.empty()) throw std::invalid_argument("label \"" + text + "\" makes no tokens");
+        if (t.size() > (size_t) DECIDE_MAX_LABEL_TOKENS)
+            throw std::invalid_argument("label \"" + text + "\" has " + std::to_string(t.size()) + " tokens, more than "
+                                        + std::to_string(DECIDE_MAX_LABEL_TOKENS));
+        out.push_back(std::move(t));
+    }
+    return out;
+}
+
+// Where a request's shared part ends, in its prompt's tokens: the tokens its first `shared` messages render to, with an
+// empty user turn after them, have in common with the whole prompt (a template's render of the shared messages alone
+// may close them differently, so the common part, not the render's length). Decided by the request alone, so that its
+// prompt is evaluated in the same two pieces whatever comes before it in a batch: a GPU computes a piece of other length
+// with other kernels, whose results differ in the last bits, which a reused prefix would otherwise show.
+size_t shared_tokens(fornax_llama * h, const common_json & r, size_t shared, const std::vector<llama_token> & prompt) {
+    const common_json & messages = r.at("messages");
+    if (shared == 0 || !messages.is_array() || shared >= messages.size()) return 0;
+    common_json head = r;
+    common_json first = common_json::array();
+    for (size_t i = 0; i < shared; i++) first.push_back(messages.at(i));
+    first.push_back(common_json{{"role", "user"}, {"content", ""}});
+    head["messages"] = first;
+    std::vector<llama_token> t;
+    // a template may refuse the shared messages with an empty user turn after them (roles that must alternate, where
+    // the shared ones end with the user's): the whole prompt in one piece then, as with nothing shared
+    try { t = chat_tokens(h->vocab, common_chat_session(h->tmpls.get(), h->vocab, chat_inputs(head))); }
+    catch (const std::exception &) { return 0; }
+    size_t n = 0;
+    while (n < t.size() && n < prompt.size() && t[n] == prompt[n]) n++;
+    return std::min(n, prompt.size() - 1);   // the last token is always decoded: its logits are the scores
+}
+
+// fornax_llama_decide_json: each request's prompt evaluated in two pieces, its shared part ("shared_messages") and the
+// rest, the shared part kept from the request before where it is the same (a batch against one instruction reuses it);
+// then each label decoded after it and taken off again. A memory that can't take tokens off its end (a recurrent
+// model's) has the prompt evaluated again instead.
+int decide_impl(fornax_llama * h, const char * request_json, const std::vector<mtmd_bitmap *> & images,
+                fornax_llama_token_cb cb, void * user, char ** out_response_json) {
+    common_json req = common_json::parse(request_json);
+    std::vector<std::vector<llama_token>> labels;
+    try { labels = decide_labels(h->vocab, req.contains("labels") ? req.at("labels") : common_json()); }
+    catch (const std::invalid_argument & e) { return fail(e.what(), 2); }
+    if (!req.contains("requests") || !req.at("requests").is_array() || req.at("requests").empty()
+        || req.at("requests").size() > (size_t) DECIDE_MAX_REQUESTS)
+        return fail("requests must be 1 to " + std::to_string(DECIDE_MAX_REQUESTS) + " chat requests", 2);
+    const llama_token end = turn_end(h->vocab);
+    const int n_ctx = (int) llama_n_ctx(h->ctx);
+    int64_t shared = 0;
+    if (req.contains("shared_messages")) {
+        const common_json & n = req.at("shared_messages");
+        if (!n.is_number_integer() || n.get<int64_t>() < 0) return fail("shared_messages must be a whole number, 0 or more", 2);
+        shared = n.get<int64_t>();
+    }
+    size_t longest = 0;
+    for (const auto & l : labels) longest = std::max(longest, l.size());
+    llama_memory_t mem = llama_get_memory(h->ctx);
+    llama_memory_clear(mem, true);
+    // The shared piece the memory holds first, evaluated as a piece of its own (empty: nothing to reuse, as after
+    // media or a request with nothing shared).
+    std::vector<llama_token> held;
+    common_json decisions = common_json::array();
+    int64_t prompt_tokens = 0, label_tokens = 0;
+
+    for (auto & r : req.at("requests")) {
+        if (!r.is_object() || !r.contains("messages") || !r.at("messages").is_array() || r.at("messages").empty())
+            return fail("each request must be a chat request with messages", 2);
+        request_media media;
+        try { take_media(h, r.at("messages"), images, {}, media); }
+        catch (const std::invalid_argument & e) { return fail(e.what(), 2); }
+        r["enable_thinking"] = false;  // the label is the answer: no thinking before it
+        r["thinks"] = false;
+        common_chat_session session(h->tmpls.get(), h->vocab, chat_inputs(r));
+        int pos = 0, cells = 0;
+        std::vector<llama_token> prompt;
+        mtmd::input_chunks_ptr chunks;
+        size_t split = 0;  // the prompt's shared part: evaluated apart, and kept when the next request shares it
+        // Evaluates this request's prompt, its shared part kept when the memory holds it already, and leaves its last
+        // token's logits.
+        auto evaluate = [&](bool reuse) -> int {
+            if (!media.all.empty()) {
+                held.clear();
+                return eval_chunks(h, chunks.get(), &pos, &cells);
+            }
+            // A sliding-window cache reuses the cells of positions its window has passed, so the prefix kept must
+            // still hold those the rest's first token attends to (positions after split - n_swa). Asked before the
+            // rest is taken off: after a request that ran past the window, its cache holds nothing before split, and
+            // taking the rest off empties it, which reads as no first position (-1) rather than a missing prefix.
+            const int n_swa = llama_model_n_swa(h->model);
+            const llama_pos first = llama_memory_seq_pos_min(mem, 0);
+            // The kept part must have been evaluated as this request's own first piece: the same tokens, split at the
+            // same place (an input that starts with a newline may merge it into the template's, ending the shared part
+            // a token earlier), or it would hold another piece length's sums. A recurrent or hybrid memory is never
+            // kept: it holds its last position only, so first is past 0.
+            bool kept = reuse && split > 0 && held.size() == split && std::equal(held.begin(), held.end(), prompt.begin())
+                        && first >= 0 && first <= (n_swa > 0 ? std::max(0, (int) split - n_swa + 1) : 0)
+                        && llama_memory_seq_rm(mem, 0, (llama_pos) split, -1);
+            held.clear();
+            if (!kept) {
+                llama_memory_clear(mem, true);
+                if (split > 0) {
+                    int d = decode(h, prompt.data(), (int) split, 0, cb, user);
+                    if (d == DECODE_STOPPED) return fail("cancelled", 13);
+                    if (d != 0) return fail("llama_process failed: " + std::to_string(d), 3);
+                }
+            }
+            int d = decode(h, prompt.data() + split, (int) (prompt.size() - split), (int) split, cb, user);
+            if (d == DECODE_STOPPED) return fail("cancelled", 13);
+            if (d != 0) return fail("llama_process failed: " + std::to_string(d), 3);
+            held.assign(prompt.begin(), prompt.begin() + (ptrdiff_t) split);
+            pos = cells = (int) prompt.size();
+            return 0;
+        };
+        if (!media.all.empty()) {
+            if (int rc = tokenize_chat(h, session.prompt(), media.all, chunks); rc != 0) return rc;
+            cells = (int) mtmd_helper_get_n_tokens(chunks.get());
+        } else {
+            prompt = chat_tokens(h->vocab, session);
+            if (prompt.empty()) return fail("the chat template made an empty prompt", 2);
+            cells = (int) prompt.size();
+            split = shared_tokens(h, r, (size_t) shared, prompt);
+        }
+        if (cells + (int) longest > n_ctx)
+            return fail("prompt (" + std::to_string(cells) + " tokens) and the longest label (" + std::to_string(longest)
+                        + ") exceed context " + std::to_string(n_ctx), 2);
+        if (int rc = evaluate(true); rc != 0) return rc;
+        prompt_tokens += cells;
+        synchronize(h);
+        const std::vector<double> first = log_softmax(h, -1);
+
+        common_json scores = common_json::array();
+        for (size_t li = 0; li < labels.size(); li++) {
+            if (cb && cb("", 0, user) != 0) return fail("cancelled", 13);
+            const auto & toks = labels[li];
+            double lp = first[toks[0]];
+            const bool more = toks.size() > 1 || end != LLAMA_TOKEN_NULL;
+            if (more) {
+                if (int d = decode_all(h, toks, pos); d != 0) return fail("llama_process failed: " + std::to_string(d), 3);
+                synchronize(h);
+                label_tokens += (int64_t) toks.size();
+                for (size_t i = 1; i < toks.size(); i++) lp += token_logprob_at(h, (int) i - 1, toks[i]);
+                if (end != LLAMA_TOKEN_NULL) lp += token_logprob_at(h, (int) toks.size() - 1, end);
+                // the label off again: the prompt is as it was for the next one
+                if (!llama_memory_seq_rm(mem, 0, (llama_pos) pos, -1)) {
+                    if (int rc = evaluate(false); rc != 0) return rc;
+                    synchronize(h);
+                }
+            }
+            scores.push_back(common_json{{"logprob", std::isfinite(lp) ? lp : -1e300}});
+        }
+        decisions.push_back(common_json{{"labels", scores}, {"prompt_tokens", cells}});
+    }
+    common_json res{{"decisions", decisions},
+                    {"usage", {{"prompt_tokens", prompt_tokens}, {"label_tokens", label_tokens}}},
+                    {"ends_with_turn_end", end != LLAMA_TOKEN_NULL}};
+    *out_response_json = dup(res.dump());
+    return 0;
 }
 
 // Whether load_model or fornax_llama_devices has started llama.cpp's backends: nothing before them reaches ggml's device
@@ -1484,6 +1710,20 @@ int fornax_llama_chat_json_media(fornax_llama * h, const char * request_json, co
         sounds = pcm_bitmaps(h, pcm, n_samples, n_audio);
     } catch (const std::exception & e) { return fail(e.what(), 11); }
     return chat_json_impl(h, request_json, raw(imgs), raw(sounds), cb, user, out_response_json);
+    });
+}
+
+int fornax_llama_decide_json(fornax_llama * h, const char * request_json, const unsigned char ** rgb,
+                             const uint32_t * widths, const uint32_t * heights, int n_images, fornax_llama_token_cb cb,
+                             void * user, char ** out_response_json) {
+    *out_response_json = nullptr;  // before the model's breaker can refuse the call
+    // Outside the breaker, as fornax_llama_complete's: refusing a slots or pooled model must not trip it.
+    if (int rc = require_generative(h); rc != 0) return rc;
+    return on_handle(h, "decide", [&]() -> int {
+    std::vector<mtmd::bitmap_ptr> bmps;
+    try { bmps = rgb_bitmaps(rgb, widths, heights, n_images); }
+    catch (const std::exception & e) { return fail(e.what(), 11); }
+    return decide_impl(h, request_json, raw(bmps), cb, user, out_response_json);
     });
 }
 
