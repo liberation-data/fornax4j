@@ -71,6 +71,23 @@ class TextEncoderOptionTest {
         assertTrue(e.getMessage().contains("image --text-encoder takes"), e.getMessage());
     }
 
+    @Test void aVisionAliasGivesItsLanguageModelNotItsMmproj() throws Exception {
+        var hub = hub();
+        ModelsTest.put(hub.cacheRoot(), "Qwen/Qwen3-VL-4B-Instruct-GGUF", "Qwen3VL-4B-Instruct-Q4_K_M.gguf");
+        ModelsTest.put(hub.cacheRoot(), "Qwen/Qwen3-VL-4B-Instruct-GGUF", "mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf");
+        Path cached = hub.cacheRoot().resolve("models--Qwen--Qwen3-VL-4B-Instruct-GGUF/snapshots/abc/Qwen3VL-4B-Instruct-Q4_K_M.gguf");
+        Files.write(cached.toRealPath(), GgufHeaderTest.gguf("general.architecture", "qwen3vl",
+                "qwen3vl.embedding_length", 2560L, "qwen3vl.block_count", 36L, "general.type", "model"));
+        var files = Image.withEncoder(klein(), "qwen3-vl-4b", hub, errStream());
+        assertEquals("Qwen3VL-4B-Instruct-Q4_K_M.gguf", files.get("llm").getFileName().toString());
+    }
+
+    @Test void aReferenceNotCachedOfflineIsRefusedBeforeAnyCheck() throws Exception {
+        var e = assertThrows(Exception.class, () -> Image.withEncoder(klein(), "someone/Tuned-GGUF:Q8_0", hub(), errStream()));
+        assertFalse(e instanceof IllegalStateException, e.toString());
+        assertTrue(e.getMessage().contains("someone/Tuned-GGUF"), e.getMessage());
+    }
+
     @Test void theOptionIsTakenAndInTheHelp() {
         assertTrue(Image.OPTIONS.contains("text-encoder"));
         assertTrue(Image.USAGE.contains("--text-encoder M"), Image.USAGE);

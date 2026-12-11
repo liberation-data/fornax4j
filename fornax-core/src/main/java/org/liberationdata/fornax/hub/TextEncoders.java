@@ -42,7 +42,11 @@ public final class TextEncoders {
     /** The most of a safetensors header this reads: 64 MiB, many times a large model's (a 7B's is under 100 KB). */
     static final long MAX_SAFETENSORS_HEADER = 64L << 20;
 
-    private static final Pattern LAYER = Pattern.compile("(?:^|\\.)layers\\.(\\d+)\\.");
+    /**
+     * A language model block's key after the embedding's prefix: {@code layers.N.} straight after it, so a tower nested
+     * under the same prefix ({@code model.vision_tower.encoder.layers.N}) isn't counted as the language model's.
+     */
+    private static final Pattern LAYER = Pattern.compile("^layers\\.(\\d+)\\.");
 
     /** The shape of a GGUF or safetensors text encoder, from its header; empty for a file that is neither, or damaged. */
     public static Optional<Shape> shape(Path file) {

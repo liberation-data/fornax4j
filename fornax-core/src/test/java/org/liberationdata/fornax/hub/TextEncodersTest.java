@@ -57,6 +57,32 @@ class TextEncodersTest {
         assertEquals(Optional.empty(), TextEncoders.shape(safetensors("list.safetensors", "[1, 2]")));
     }
 
+    @Test void aVisionLanguageModelsBlocksAreItsLanguageModelsAloneUnderANestedPrefix() throws Exception {
+        // Qwen2.5-VL as transformers 4.52+ saves it: the language model and both towers under "model."
+        var sb = new StringBuilder("{\"model.language_model.embed_tokens.weight\": {\"shape\": [152064, 3584]}");
+        for (int i = 0; i < 28; i++) sb.append(", \"model.language_model.layers.").append(i).append(".mlp.up_proj.weight\": {\"shape\": [1, 1]}");
+        for (int i = 0; i < 32; i++) sb.append(", \"model.visual.blocks.").append(i).append(".attn.qkv.weight\": {\"shape\": [1, 1]}");
+        sb.append(", \"model.language_model.vision_tower.encoder.layers.40.weight\": {\"shape\": [1, 1]}");
+        assertEquals(Optional.of(new TextEncoders.Shape(null, 3584, 28)), TextEncoders.shape(safetensors("vl.safetensors", sb.append('}').toString())));
+    }
+
+    @Test void aSafetensorsHeaderLengthOutOfRangeIsNoShape() throws Exception {
+        for (long n : new long[] {-1, 0, TextEncoders.MAX_SAFETENSORS_HEADER + 1, Long.MAX_VALUE}) {
+            byte[] b = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putLong(n).putLong(0).array();
+            assertEquals(Optional.empty(), TextEncoders.shape(Files.write(dir.resolve("bad.safetensors"), b)), "length " + n);
+        }
+        // a length past the file's end
+        byte[] b = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).putLong(1000).put("{\"a\"".getBytes(StandardCharsets.UTF_8)).array();
+        assertEquals(Optional.empty(), TextEncoders.shape(Files.write(dir.resolve("short.safetensors"), b)));
+    }
+
+    @Test void aGgufWithoutItsWidthOrDepthHasNoShape() throws Exception {
+        assertEquals(Optional.empty(), TextEncoders.shape(Files.write(dir.resolve("w.gguf"),
+                GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.block_count", 36L))));
+        assertEquals(Optional.empty(), TextEncoders.shape(Files.write(dir.resolve("d.gguf"),
+                GgufHeaderTest.gguf("general.architecture", "qwen3", "qwen3.embedding_length", 2560L))));
+    }
+
     @Test void theSameShapeFits() throws Exception {
         assertEquals(Optional.empty(), TextEncoders.mismatch(gguf("own.gguf", "qwen3vl", 2560, 36), gguf("fine-tune.gguf", "qwen3vl", 2560, 36)));
         // a safetensors encoder names no architecture, so a GGUF of the same width and depth fits it
