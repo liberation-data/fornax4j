@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** image, song, speak, transcribe and see up to the point where a model would load: arguments, defaults, refusals. */
 class CommandsTest {
@@ -708,6 +709,25 @@ class CommandsTest {
         try { Files.createSymbolicLink(own, tmp.resolve("gone")); }
         catch (UnsupportedOperationException | java.io.IOException e) { return; }   // no links here (Windows without the right)
         assertEquals(own, Server.pluginsFile(null, data), "a link that leads nowhere is there, to be refused");
+    }
+
+    /**
+     * A plugins folder the server's user can't search may hold a plugins file: it is taken as there, to be refused with
+     * the reason, rather than skipped as if there were none.
+     */
+    @Test
+    void aPluginsFileThatCantBeLookedForIsThere() throws Exception {
+        assumeTrue(java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix"), "POSIX modes");
+        assumeTrue(!"root".equals(System.getProperty("user.name")), "root searches any folder");
+        Path data = Files.createDirectories(tmp.resolve("data"));
+        Path folder = Files.createDirectories(data.resolve("plugins"));
+        Files.writeString(folder.resolve("plugins.properties"), "# none yet\n");
+        Files.setPosixFilePermissions(folder, java.nio.file.attribute.PosixFilePermissions.fromString("---------"));
+        try {
+            assertEquals(data.resolve(Server.DEFAULT_PLUGINS), Server.pluginsFile(null, data));
+        } finally {
+            Files.setPosixFilePermissions(folder, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
+        }
     }
 
     /**

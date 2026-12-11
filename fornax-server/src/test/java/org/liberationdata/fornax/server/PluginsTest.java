@@ -599,6 +599,19 @@ class PluginsTest {
         assertEquals(8095, entries.get(1).listen().getPort());
     }
 
+    /**
+     * A plugins file that isn't a regular file is refused, never opened: a FIFO with no writer would hold the server's
+     * start for ever, and a folder named as the file says so rather than failing on the read.
+     */
+    @Test void aPluginsFileThatIsntARegularFileIsRefusedUnopened() throws Exception {
+        String why = " can't be read: isn't a regular file (a directory, a FIFO or a device, say): a plugins file is a plain file";
+        Path folder = Files.createDirectories(dir.resolve("folder.properties"));
+        assertEquals("plugins file " + folder + why, readError(folder));
+        Path fifo = dir.resolve("fifo.properties");
+        ApiKeysTest.mkfifo(fifo);
+        assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertEquals("plugins file " + fifo + why, readError(fifo)));
+    }
+
     // ---- who may write it: the keys file's rule (OwnedFile) ----
 
     String readError(Path f) { return assertThrows(IllegalArgumentException.class, () -> PluginsFile.read(f)).getMessage(); }

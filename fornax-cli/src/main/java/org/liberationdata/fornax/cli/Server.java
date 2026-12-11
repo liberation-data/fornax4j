@@ -174,13 +174,14 @@ final class Server {
      * The plugins file to load: {@code --plugins}'s, else {@link #DEFAULT_PLUGINS} in {@code dataDir} if it is there,
      * else none. A fixed place, as a server's plugins folder usually is, so an operator who installs plugins doesn't
      * also have to change how the server is started; the server checks it as it checks any plugins file, so the file
-     * and its folders must be root's or the server's user's. "There" counts a link that leads nowhere, which is then
-     * refused as unreadable rather than skipped: whoever made it meant a plugins file to load.
+     * and its folders must be root's or the server's user's. "There" counts a link that leads nowhere, and a file
+     * that can't be looked for (a folder on the way the server's user can't search), each then refused with the reason
+     * rather than skipped: whoever made it meant a plugins file to load.
      */
     static Path pluginsFile(String option, Path dataDir) {
         if (option != null) return Path.of(option);
         Path file = dataDir.resolve(DEFAULT_PLUGINS);
-        return Files.exists(file, LinkOption.NOFOLLOW_LINKS) ? file : null;
+        return Files.notExists(file, LinkOption.NOFOLLOW_LINKS) ? null : file;
     }
 
     /** {@code --load}: {@code on-request} (the default) or {@code explicit}. */

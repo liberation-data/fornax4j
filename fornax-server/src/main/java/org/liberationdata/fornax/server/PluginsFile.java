@@ -8,6 +8,7 @@ import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -82,8 +83,12 @@ final class PluginsFile {
                 return super.put(key, value);
             }
         };
-        try (Reader r = Files.newBufferedReader(file, StandardCharsets.UTF_8)) { p.load(r); }
-        catch (IOException | IllegalArgumentException e) {
+        try {
+            // looked at before the read, as the keys file is: opening a FIFO with no writer would wait for ever
+            if (!Files.readAttributes(file, BasicFileAttributes.class).isRegularFile())
+                throw new IllegalArgumentException(ApiKeys.NOT_REGULAR + ": a plugins file is a plain file");
+            try (Reader r = Files.newBufferedReader(file, StandardCharsets.UTF_8)) { p.load(r); }
+        } catch (IOException | IllegalArgumentException e) {
             throw new IllegalArgumentException("plugins file " + file + " can't be read: " + e.getMessage(), e);
         }
         // after the read, as the keys file's is: a file put there for the read and taken away before this is refused

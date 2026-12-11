@@ -19,9 +19,9 @@ A plugin is code in the server's JVM. The JDK has had no in-process sandbox sinc
 **a plugin is trusted the moment it loads**. The protection is in what gets loaded:
 
 - **Nothing loads unless its operator lists it.** A server loads plugins only from its plugins file:
-  `plugins/plugins.properties` in its data directory, if there is one, or the file `--plugins FILE` names. That file,
-  and every folder on its path, must be root's or the server's user's and written by no one else, as the keys file
-  must, or the server doesn't start. Fornax4j never downloads code.
+  `plugins/plugins.properties` in its data directory, if there is one, or the file `--plugins FILE` names. On Linux and
+  macOS that file, and every folder on its path, must be root's or the server's user's and written by no one else, as
+  the keys file must, or the server doesn't start. Fornax4j never downloads code.
 - **Each jar is pinned by its SHA-256** in that file. A jar that isn't the one pinned stops the server from starting,
   naming the plugin and the jar. The jar is copied to a folder of the server's own as it is hashed, and loaded from
   that copy, so the bytes checked are the bytes that run.
@@ -142,8 +142,9 @@ open, list or load a model through it as the pool closes; a model it opened befo
 
 ## Installing a plugin
 
-The operator puts each jar in the `plugins` folder of the server's data directory (`--data-dir`; by default
-`~/.local/share/fornax/server` on Linux and `~/Library/Application Support/fornax/server` on macOS) and lists it,
+The operator puts each jar in the `plugins` folder of the server's data directory (`--data-dir`, or
+`FORNAX_DATA_DIR`; by default `$XDG_DATA_HOME/fornax/server` or `~/.local/share/fornax/server` on Linux,
+`~/Library/Application Support/fornax/server` on macOS and `%LOCALAPPDATA%\fornax\server` on Windows) and lists it,
 with its SHA-256, in `plugins.properties` there. `fornax server` loads that file when it is there; `--plugins FILE`
 names another instead:
 
