@@ -138,6 +138,39 @@ without a `Flow.Subscriber` for the chunks: see [Threading](/docs/guides/threadi
 runs exactly as llama.cpp's `llama-tts` does. At the same seed, Fornax4j's output matches `llama-tts` to within 16-bit
 rounding for Kokoro, ZONOS3 and LFM3-Audio.
 
+## Streamed speech
+
+For a conversation, the first words should play while the rest is still being made. fornax-api's
+`Speaker.speakAsync` speaks the text a sentence at a time (a long first sentence is cut at a clause after about 60
+characters, so the first chunk comes quickly) and gives each `SpeechChunk` (its `samples`, `sampleRate` and the
+`text` it speaks) to a callback as soon as it is ready, off the calling thread:
+
+<!-- snippet: Speech#streamed -->
+```java
+import org.liberationdata.fornax.api.Fornax;
+
+import java.util.concurrent.CompletableFuture;
+
+try (Fornax fornax = Fornax.open()) {
+    CompletableFuture<Void> speaking = fornax.speaker("kokoro").speakAsync(
+            "Sure, I can help with that. Which day suits you best?", "af_heart", 0, 0,
+            chunk -> player.queue(chunk.samples(), chunk.sampleRate()));   // the first sentence plays while the next is made
+    if (userStartedTalking) speaking.cancel(true);   // barge-in: once cancel returns, no more chunks come
+    else speaking.join();
+}
+```
+
+Hand each chunk on and return: cancelling the future (when the user talks over it, say) waits for a chunk being
+given, and once `cancel` has returned no more chunks come; the sentence being made is dropped, and no other is
+started. The checks `speak` makes (blank text, more than 4096 characters, a speed or rate out of range) throw at once,
+before anything is spoken; the future fails with what `speak` would throw, or with what the callback throws, which
+stops the speech. Each sentence is spoken on its own, so the joins between them may sound a little less smooth than
+one long `speak`.
+
+Every `Speaker` streams, an in-process one or a [Fornax4j Server](/docs/guides/openai-server/#speech-and-transcription)'s,
+which streams it with `stream_format: "sse"` and stops when the client hangs up. A server from before streamed speech
+sends the whole WAV instead: it arrives as one chunk, with the whole text.
+
 ## Try it
 
 ```sh

@@ -448,6 +448,11 @@ project(':fornax-llama') {
 
 project(':fornax-tts') {
     dependencies { testImplementation project(':fornax-core').sourceSets.test.output }   // GgufHeaderTest.gguf, for the voice packs' headers
+    // StreamedSpeechIT holds streamed speech's first chunk to its latency target only on a free GPU: -Pfornax.gpu=true (or -D)
+    tasks.withType(Test).configureEach {
+        def gpu = providers.gradleProperty('fornax.gpu').orElse(providers.systemProperty('fornax.gpu')).orNull
+        if (gpu) systemProperty 'fornax.gpu', gpu
+    }
 }
 
 project(':fornax-whisper') {

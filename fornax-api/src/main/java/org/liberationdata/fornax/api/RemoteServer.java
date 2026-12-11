@@ -7,6 +7,7 @@ import org.liberationdata.fornax.api.internal.DownloadFailures;
 import org.liberationdata.fornax.api.internal.Json;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
+import org.liberationdata.fornax.api.internal.SpeechStream;
 import org.liberationdata.fornax.api.internal.Wav;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 
@@ -746,16 +747,7 @@ final class RemoteServer {
             try { chunk = Json.map(Json.parse(data)); }
             catch (IllegalArgumentException e) { throw new UnexpectedReplyException(shown, "streamed something that isn't JSON: " + e.getMessage()); }
             if (chunk == null) continue;
-            if (chunk.get("error") instanceof Map<?, ?> error) {
-                String said = error.get("message") instanceof String m ? m : null;
-                String message = said != null ? said : "an error mid-stream";
-                // by its code first, as an error status is read; then by its type
-                if (MODEL_FAILED.equals(error.get("code"))) throw new ModelFailedException(message);
-                if (CONTEXT_LENGTH_EXCEEDED.equals(error.get("code"))) throw new ContextFullException(message);
-                if ("invalid_request_error".equals(error.get("type"))) throw new IllegalArgumentException(message);
-                throw new ServerFailedException(shown, ServerFailedException.IN_STREAM,
-                        error.get("code") instanceof String c ? c : null, said);
-            }
+            if (chunk.get("error") instanceof Map<?, ?> error) throw streamError(error);
             Object delta = Json.get(chunk, "choices", 0, "delta");
             if (Json.get(delta, "reasoning_content") instanceof String thought) into.reasoning(thought);
             // with the tokens it finishes, as the server lines them up with the content it sends (#683)
@@ -769,6 +761,110 @@ final class RemoteServer {
             if (usage != null) into.usage(Json.whole(usage.get("prompt_tokens")), Json.whole(usage.get("completion_tokens")));
         }
         throw new IOException("the reply ended before data: [DONE]");
+    }
+
+    /**
+     * An error event in a stream, a chat's or speech's, as the exception its code stands for ({@code model_failed},
+     * {@code context_length_exceeded}), else its type, as an error status is read.
+     */
+    private RuntimeException streamError(Map<?, ?> error) {
+        String said = error.get("message") instanceof String m ? m : null;
+        String message = said != null ? said : "an error mid-stream";
+        // by its code first, as an error status is read; then by its type
+        if (MODEL_FAILED.equals(error.get("code"))) return new ModelFailedException(message);
+        if (CONTEXT_LENGTH_EXCEEDED.equals(error.get("code"))) return new ContextFullException(message);
+        if ("invalid_request_error".equals(error.get("type"))) return new IllegalArgumentException(message);
+        return new ServerFailedException(shown, ServerFailedException.IN_STREAM, error.get("code") instanceof String c ? c : null, said);
+    }
+
+    /**
+     * Speech streamed as server-sent events ({@code stream_format: "sse"}), read off the calling thread on a virtual
+     * thread of its own, each chunk given on ({@link SpeechStream#give}) as its event comes, as {@link #chatStream} reads
+     * a chat's. A reply that isn't an event stream is a server from before streamed speech, which ignores
+     * {@code stream_format} and sends the whole WAV: that is given as one chunk, its text the whole {@code text}.
+     * Cancelling the future aborts the exchange and closes the response's body, so the server's next chunk fails to go
+     * out and it speaks no more; so does an exception from the caller's callback, which the future fails with.
+     */
+    private CompletableFuture<Void> speechStream(HttpRequest req, String text, SpeechStream out) {
+        checkOpen();
+        var body = new AtomicReference<InputStream>();
+        var sent = http.sendAsync(req, HttpResponse.BodyHandlers.ofInputStream());
+        sent.whenComplete((res, e) -> {
+            Throwable c = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
+            if (c != null) { out.completeExceptionally(c instanceof IOException io ? unreachable(io) : c); return; }
+            body.set(res.body());
+            if (out.isDone()) { quietlyClose(res.body()); return; }   // cancelled while the headers came
+            Thread.ofVirtual().name("fornax-speech-stream").start(() -> {
+                try (InputStream in = res.body()) {
+                    if (res.statusCode() / 100 != 2)
+                        reply(res.statusCode(), new String(in.readNBytes(MAX_ERROR_BYTES), StandardCharsets.UTF_8));
+                    if (res.headers().firstValue("Content-Type").orElse("").startsWith("text/event-stream")) {
+                        speechEvents(in, sampleRate(res), out);
+                    } else {
+                        Speech whole;
+                        try { whole = Wav.speech(in.readAllBytes()); }
+                        catch (IllegalArgumentException x) {
+                            throw new UnexpectedReplyException(shown, "answered with something that isn't speech: " + x.getMessage());
+                        }
+                        out.give(new SpeechChunk(whole.samples(), whole.sampleRate(), text.strip()));
+                    }
+                    out.complete(null);
+                } catch (IOException x) { out.completeExceptionally(out.isDone() ? x : unreachable(x)); }
+                catch (RuntimeException | Error x) { out.completeExceptionally(x); }
+            });
+        });
+        out.whenComplete((r, e) -> {
+            if (!(e instanceof CancellationException)) return;
+            sent.cancel(true);
+            InputStream in = body.get();
+            if (in != null) quietlyClose(in);
+        });
+        return out;
+    }
+
+    /** The rate a speech stream says its samples are at ({@link SpeechStream#SAMPLE_RATE_HEADER}); without one, it isn't speech. */
+    private int sampleRate(HttpResponse<?> res) {
+        String said = res.headers().firstValue(SpeechStream.SAMPLE_RATE_HEADER).orElse("");
+        try {
+            int rate = Integer.parseInt(said.strip());
+            if (rate > 0) return rate;
+        } catch (NumberFormatException ignored) { /* refused below */ }
+        throw new UnexpectedReplyException(shown, "streamed speech without its rate (" + SpeechStream.SAMPLE_RATE_HEADER + ")");
+    }
+
+    /**
+     * The chunks of a speech stream, given on as they come: each {@code speech.audio.delta}'s {@code audio} (base64
+     * 16-bit little-endian PCM, at {@code rate}) and {@code text} (the piece it speaks, Fornax4j's own beside OpenAI's
+     * event), up to {@code speech.audio.done}. An event's data may span lines, as {@link #events} reads them; other events
+     * and comments (keep-alives) are passed over, an error event is the exception it stands for ({@link #streamError}),
+     * data that isn't JSON or audio is the server's fault, and a stream that ends before {@code speech.audio.done} lost
+     * its connection. Returns early once the future is done (cancelled, or failed by the callback).
+     */
+    void speechEvents(InputStream in, int rate, SpeechStream out) throws IOException {
+        var reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+        StringBuilder event = null;
+        for (String line; (line = reader.readLine()) != null; ) {
+            if (line.startsWith("data:")) {
+                String d = line.startsWith("data: ") ? line.substring(6) : line.substring(5);
+                event = event == null ? new StringBuilder(d) : event.append('\n').append(d);
+                continue;
+            }
+            if (!line.isEmpty() || event == null) continue;   // comments and other fields; a blank line ends an event
+            String data = event.toString().strip();
+            event = null;
+            Map<String, Object> e;
+            try { e = Json.map(Json.parse(data)); }
+            catch (IllegalArgumentException x) { throw new UnexpectedReplyException(shown, "streamed something that isn't JSON: " + x.getMessage()); }
+            if (e == null) continue;
+            if (e.get("error") instanceof Map<?, ?> error) throw streamError(error);
+            if ("speech.audio.done".equals(e.get("type"))) return;
+            if (!"speech.audio.delta".equals(e.get("type"))) continue;
+            float[] samples;
+            try { samples = Wav.pcm16le(Base64.getDecoder().decode(e.get("audio") instanceof String a ? a : "")); }
+            catch (IllegalArgumentException x) { throw new UnexpectedReplyException(shown, "streamed audio that isn't 16-bit PCM: " + x.getMessage()); }
+            if (!out.give(new SpeechChunk(samples, rate, e.get("text") instanceof String t ? t : ""))) return;
+        }
+        throw new IOException("the speech ended before speech.audio.done");
     }
 
     /**
@@ -1297,6 +1393,38 @@ final class RemoteServer {
         /** Resampled by the server, which sends the samples at that rate; a rate of 0 is left out, for the model's own. */
         @Override public Speech speak(String text, String voice, float speed, int sampleRate) {
             need(Capability.SPEECH);
+            Map<String, Object> body = speechBody(text, voice, speed, sampleRate);
+            body.put("response_format", "wav");
+            byte[] wav = bytes(post("audio/speech", body));
+            try { return Wav.speech(wav); }
+            catch (IllegalArgumentException e) {
+                throw new UnexpectedReplyException(shown, "answered with something that isn't speech: " + e.getMessage());
+            }
+        }
+
+        /**
+         * Streamed by the server ({@code stream_format: "sse"}, {@link #speechStream}), which cuts the text and speaks
+         * it as the in-process default does, its PCM given on as each event comes; checked first as in-process. A server
+         * from before streamed speech sends the whole WAV instead, given as one chunk of the whole text: the speech
+         * still comes, only not sooner. Cancelling the future hangs up, which stops the server at its next piece.
+         */
+        @Override public CompletableFuture<Void> speakAsync(String text, String voice, float speed, int sampleRate,
+                Consumer<SpeechChunk> onChunk) {
+            need(Capability.SPEECH);
+            SpeechStream.check(text, voice, speed, sampleRate);
+            var out = new SpeechStream(onChunk);
+            // no response_format: the stream's is PCM, and a server from before streams answers a request without one
+            // with its WAV
+            Map<String, Object> body = speechBody(text, voice, speed, sampleRate);
+            body.put("stream_format", "sse");
+            return speechStream(post("audio/speech", body), text, out);
+        }
+
+        /**
+         * A speech request's body: what {@link Requests} hands back, not the arguments, as {@link #speak(String,
+         * String, float)} says; a voice, speed or rate left to the model is left out.
+         */
+        private Map<String, Object> speechBody(String text, String voice, float speed, int sampleRate) {
             String checkedVoice = Requests.voice(voice);
             float checkedSpeed = Requests.speed(speed);
             int checkedRate = Requests.speechRate(sampleRate);
@@ -1306,12 +1434,7 @@ final class RemoteServer {
             if (checkedVoice != null) body.put("voice", checkedVoice);
             if (checkedSpeed != 0) body.put("speed", checkedSpeed);
             if (checkedRate != 0) body.put("sample_rate", checkedRate);
-            body.put("response_format", "wav");
-            byte[] wav = bytes(post("audio/speech", body));
-            try { return Wav.speech(wav); }
-            catch (IllegalArgumentException e) {
-                throw new UnexpectedReplyException(shown, "answered with something that isn't speech: " + e.getMessage());
-            }
+            return body;
         }
 
         /** {@link #videoAsync}, waited for: interrupted, it deletes the job, as a cancel does. */

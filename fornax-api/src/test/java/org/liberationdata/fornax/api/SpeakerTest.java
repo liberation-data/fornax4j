@@ -2,13 +2,21 @@ package org.liberationdata.fornax.api;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 import org.liberationdata.fornax.api.internal.Resampling;
 
+import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 class SpeakerTest {
@@ -24,6 +32,124 @@ class SpeakerTest {
             calls.incrementAndGet();
             return speech;
         }
+    }
+
+    /**
+     * A speaker whose speech is a sample per character of the piece, at 24 kHz, that records what it was asked; each
+     * call waits for {@link #go} once {@link #hold} is set, telling {@link #speaking}.
+     */
+    private static final class Recording implements Speaker {
+        final List<String> asked = new CopyOnWriteArrayList<>();
+        volatile CountDownLatch hold, speaking = new CountDownLatch(1);
+        final CountDownLatch go = new CountDownLatch(1);
+        volatile RuntimeException fails;
+
+        @Override public String id() { return "recording"; }
+        @Override public Set<Capability> capabilities() { return Set.of(Capability.SPEECH); }
+        @Override public Speech speak(String text, String voice, float speed) {
+            asked.add(text + "|" + voice + "|" + speed);
+            speaking.countDown();
+            if (hold != null) {
+                try { go.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            if (fails != null) throw fails;
+            return new Speech(new float[text.length()], 24000);
+        }
+    }
+
+    @Test
+    void speechIsStreamedAPieceAtATimeInOrder() throws Exception {
+        Recording s = new Recording();
+        List<SpeechChunk> chunks = new CopyOnWriteArrayList<>();
+        List<Thread> threads = new CopyOnWriteArrayList<>();
+        s.speakAsync("Hello there. How are you?  Fine!", "af_heart", 1.5f, 0, c -> {
+            chunks.add(c);
+            threads.add(Thread.currentThread());
+        }).get(5, TimeUnit.SECONDS);
+        assertEquals(List.of("Hello there.", "How are you?", "Fine!"), chunks.stream().map(SpeechChunk::text).toList());
+        assertEquals(List.of("Hello there.|af_heart|1.5", "How are you?|af_heart|1.5", "Fine!|af_heart|1.5"), s.asked);
+        assertEquals(12, chunks.get(0).samples().length, "each piece's own speech");
+        assertTrue(chunks.stream().allMatch(c -> c.sampleRate() == 24000));
+        assertFalse(threads.contains(Thread.currentThread()), "off the calling thread");
+    }
+
+    @Test
+    void streamedSpeechAtARateIsResampledPieceByPiece() throws Exception {
+        Recording s = new Recording();
+        List<SpeechChunk> chunks = new CopyOnWriteArrayList<>();
+        s.speakAsync("One. Two.", null, 0, 16000, chunks::add).get(5, TimeUnit.SECONDS);
+        assertEquals(List.of(16000, 16000), chunks.stream().map(SpeechChunk::sampleRate).toList());
+        assertEquals(Resampling.speech(new Speech(new float[4], 24000), 16000).samples().length, chunks.get(0).samples().length);
+    }
+
+    /** Everything speak refuses, refused here and now, not by the future: nothing is spoken. */
+    @Test
+    void aStreamedCallIsCheckedBeforeItReturns() {
+        Recording s = new Recording();
+        for (Runnable bad : List.<Runnable>of(
+                () -> s.speakAsync(" ", null, 0, 0, c -> {}),
+                () -> s.speakAsync("a".repeat(4097), null, 0, 0, c -> {}),
+                () -> s.speakAsync("a\u0000b", null, 0, 0, c -> {}),
+                () -> s.speakAsync("Hi", null, 5, 0, c -> {}),
+                () -> s.speakAsync("Hi", null, 0, 7999, c -> {}),
+                () -> s.speakAsync("Hi", "@clip.wav", 0, 0, c -> {})))
+            assertThrows(IllegalArgumentException.class, bad::run);
+        assertThrows(NullPointerException.class, () -> s.speakAsync("Hi", null, 0, 0, null));
+        assertEquals(List.of(), s.asked);
+    }
+
+    /** Once cancel returns, no chunk comes: the piece being spoken is dropped, and no other is started. */
+    @Test
+    void cancellingStopsTheSpeechAndNoChunkComesAfter() throws Exception {
+        Recording s = new Recording();
+        s.hold = new CountDownLatch(1);
+        List<SpeechChunk> chunks = new CopyOnWriteArrayList<>();
+        var f = s.speakAsync("One. Two. Three.", null, 0, 0, chunks::add);
+        assertTrue(s.speaking.await(5, TimeUnit.SECONDS));   // speaking the first piece
+        assertTrue(f.cancel(true));
+        s.go.countDown();
+        assertThrows(CancellationException.class, () -> f.get(5, TimeUnit.SECONDS));
+        Thread.sleep(100);
+        assertEquals(List.of(), chunks, "the piece under way is dropped");
+        assertEquals(List.of("One.|null|0.0"), s.asked, "no other piece started");
+    }
+
+    /** A cancel from another thread waits for a chunk being given; one from the callback itself stops what follows. */
+    @Test
+    void aCancelFromTheCallbackStopsTheRest() throws Exception {
+        Recording s = new Recording();
+        List<String> got = new CopyOnWriteArrayList<>();
+        var future = new java.util.concurrent.CompletableFuture<java.util.concurrent.CompletableFuture<Void>>();
+        var f = s.speakAsync("One. Two. Three.", null, 0, 0, c -> {
+            got.add(c.text());
+            future.join().cancel(true);
+        });
+        future.complete(f);
+        assertThrows(CancellationException.class, () -> f.get(5, TimeUnit.SECONDS));
+        Thread.sleep(100);
+        assertEquals(List.of("One."), got);
+        assertTrue(s.asked.size() <= 2, s.asked.toString());
+    }
+
+    @Test
+    void aFailingCallbackFailsTheFutureAndStopsTheSpeech() throws Exception {
+        Recording s = new Recording();
+        var thrown = new IllegalStateException("the player is closed");
+        var f = s.speakAsync("One. Two. Three.", null, 0, 0, c -> { throw thrown; });
+        var e = assertThrows(ExecutionException.class, () -> f.get(5, TimeUnit.SECONDS));
+        assertSame(thrown, e.getCause());
+        Thread.sleep(100);
+        assertEquals(List.of("One.|null|0.0"), s.asked);
+    }
+
+    @Test
+    void aFailingModelFailsTheFutureWithItsException() throws Exception {
+        Recording s = new Recording();
+        s.fails = new ModelFailedException(ModelFailedException.FAILED);
+        List<SpeechChunk> chunks = new CopyOnWriteArrayList<>();
+        var e = assertThrows(ExecutionException.class, () -> s.speakAsync("One. Two.", null, 0, 0, chunks::add).get(5, TimeUnit.SECONDS));
+        assertSame(s.fails, e.getCause(), "the exception itself");
+        assertEquals(List.of(), chunks);
     }
 
     @Test

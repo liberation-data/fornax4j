@@ -6,6 +6,11 @@ import org.liberationdata.fornax.tts.TtsModel;
 
 import java.io.File;
 // --8<-- [end:speak]
+// --8<-- [start:streamed]
+import org.liberationdata.fornax.api.Fornax;
+
+import java.util.concurrent.CompletableFuture;
+// --8<-- [end:streamed]
 
 /** The snippets of website/src/content/docs/docs/guides/speech.md: compiled, never run. */
 class Speech {
@@ -66,5 +71,20 @@ class Speech {
                 chunk -> System.out.printf("%.2f s more%n", chunk.seconds()));   // or hand each chunk to a player
         // --8<-- [end:stream]
         return all;
+    }
+
+    /** Whatever plays the audio: a {@code SourceDataLine}, a browser's audio context over a socket, a telephony stream. */
+    interface Player { void queue(float[] samples, int sampleRate); }
+
+    void streamed(Player player, boolean userStartedTalking) {
+        // --8<-- [start:streamed]
+        try (Fornax fornax = Fornax.open()) {
+            CompletableFuture<Void> speaking = fornax.speaker("kokoro").speakAsync(
+                    "Sure, I can help with that. Which day suits you best?", "af_heart", 0, 0,
+                    chunk -> player.queue(chunk.samples(), chunk.sampleRate()));   // the first sentence plays while the next is made
+            if (userStartedTalking) speaking.cancel(true);   // barge-in: once cancel returns, no more chunks come
+            else speaking.join();
+        }
+        // --8<-- [end:streamed]
     }
 }

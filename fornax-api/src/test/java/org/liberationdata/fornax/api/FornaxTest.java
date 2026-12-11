@@ -1541,6 +1541,42 @@ class FornaxTest {
         }
     }
 
+    /**
+     * A server from before streamed speech ignores stream_format and sends its WAV: the speech comes as one chunk, the
+     * whole text's. The request asks for the stream, with no response_format (a stream's is PCM; the old server's WAV is
+     * its default).
+     */
+    @Test
+    void streamedSpeechFromAServerThatDoesntStreamIsOneChunk() throws Exception {
+        try (Fornax fornax = remote()) {
+            List<SpeechChunk> chunks = new java.util.concurrent.CopyOnWriteArrayList<>();
+            fornax.speaker("kokoro").speakAsync(" Hello there. Bye. ", "alloy", 0, 16000, chunks::add).get(5, TimeUnit.SECONDS);
+            assertEquals(1, chunks.size());
+            assertEquals("Hello there. Bye.", chunks.getFirst().text());
+            assertArrayEquals(new float[] {0, 16384 / 32768f, -32767 / 32768f}, chunks.getFirst().samples());
+            assertEquals(24000, chunks.getFirst().sampleRate(), "the WAV's own");
+            assertEquals(Map.of("model", "kokoro", "input", " Hello there. Bye. ", "voice", "alloy", "sample_rate", 16000L,
+                    "stream_format", "sse"), Json.parse(seen.get("/v1/audio/speech")));
+        }
+    }
+
+    @Test
+    void streamedSpeechTheServerRefusesFailsTheFuture() {
+        try (Fornax fornax = remote()) {
+            var refused = assertThrows(ExecutionException.class,
+                    () -> fornax.speaker("refused").speakAsync("Hi", "x", 0, 0, c -> {}).get(5, TimeUnit.SECONDS));
+            assertEquals("kokoro has no voice x; its voices: af_heart", assertInstanceOf(IllegalArgumentException.class,
+                    refused.getCause()).getMessage());
+            var garbled = assertThrows(ExecutionException.class,
+                    () -> fornax.speaker("garbled-image").speakAsync("Hi", null, 0, 0, c -> {}).get(5, TimeUnit.SECONDS));
+            assertInstanceOf(UnexpectedReplyException.class, garbled.getCause());
+            seen.clear();
+            assertThrows(IllegalArgumentException.class, () -> fornax.speaker("kokoro").speakAsync("Hi", null, 0, 96000, c -> {}));
+            assertThrows(UnsupportedCapabilityException.class, () -> fornax.speaker("qwen3-4b").speakAsync("Hi", null, 0, 0, c -> {}));
+            assertFalse(seen.containsKey("/v1/audio/speech"), "refused before it is sent");
+        }
+    }
+
     @Test
     void asksAServerForSpeechAtARateAndChecksTheRateFirst() {
         try (Fornax fornax = remote()) {

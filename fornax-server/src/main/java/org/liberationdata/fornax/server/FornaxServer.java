@@ -25,6 +25,8 @@ import org.liberationdata.fornax.api.internal.Hosting;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.Resampling;
+import org.liberationdata.fornax.api.internal.SpeechPieces;
+import org.liberationdata.fornax.api.internal.SpeechStream;
 import org.liberationdata.fornax.api.internal.Wav;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.demucs.Stems;
@@ -114,7 +116,8 @@ import java.util.function.Consumer;
  *       place of the model's own) beyond OpenAI's</li>
  *   <li>{@code POST /v1/images/edits}: the images sent (multipart, PNG or JPEG) edited as the prompt says by an image
  *       set that edits (Qwen-Image-Edit, FLUX.2 [klein], FLUX 3 Image Klein), answered as {@code /v1/images/generations} is</li>
- *   <li>{@code POST /v1/audio/speech} (WAV, at {@code sample_rate} beyond OpenAI's if asked) and
+ *   <li>{@code POST /v1/audio/speech} (WAV, at {@code sample_rate} beyond OpenAI's if asked; streamed a sentence at a
+ *       time with {@code stream_format}, as server-sent events or raw audio: {@link #speechStream}) and
  *       {@code POST /v1/audio/transcriptions} (a WAV file, multipart): by a Whisper model, with times (verbose_json's
  *       segments and words, srt, vtt), or a Qwen3-ASR or LFM3-Audio set, as text alone, LFM3-Audio's with a language if
  *       asked ({@code refuseTimes})</li>
@@ -1473,14 +1476,28 @@ public final class FornaxServer implements AutoCloseable {
     /** The most characters {@code /v1/audio/speech} speaks in one request, as OpenAI's ({@link Requests#MAX_SPEECH_INPUT}). */
     static final int MAX_SPEECH_INPUT = Requests.MAX_SPEECH_INPUT;
 
-    /** Its input, voice, speed and rate checked as fornax-api's clients and in-process speakers check them ({@link Requests}). */
+    /**
+     * Its input, voice, speed and rate checked as fornax-api's clients and in-process speakers check them ({@link Requests}).
+     * Without {@code stream_format}, the whole input's speech as one WAV, as before streams; with it, streamed
+     * ({@link #speechStream}): {@code sse} as OpenAI's events, of 16-bit PCM ({@code response_format} {@code pcm} or
+     * left out), {@code audio} as the raw bytes of a {@code wav} (the default) or {@code pcm}.
+     */
     private void speech(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
         Object text = body.get("input");
         String input = ProviderEngines.checkedField("input", () -> Requests.speechText(text instanceof String s ? s : null, "input"));
         String model = ChatRequest.model(body, engines.defaultModel(Capability.SPEECH));
+        Object stream = body.get("stream_format");
+        if (stream != null && !"sse".equals(stream) && !"audio".equals(stream))
+            throw ApiError.badRequest("stream_format must be sse or audio", "stream_format");
         Object format = body.get("response_format");
-        if (format != null && !"wav".equals(format)) throw ApiError.badRequest("response_format must be wav", "response_format");
+        if (stream == null && format != null && !"wav".equals(format))
+            throw ApiError.badRequest("response_format must be wav", "response_format");
+        if ("sse".equals(stream) && format != null && !"pcm".equals(format))
+            throw ApiError.badRequest("response_format must be pcm with stream_format sse, or left out: its events carry "
+                    + "16-bit PCM", "response_format");
+        if ("audio".equals(stream) && format != null && !"wav".equals(format) && !"pcm".equals(format))
+            throw ApiError.badRequest("response_format must be wav or pcm with stream_format audio", "response_format");
         Object voice = body.get("voice");
         if (voice != null && !(voice instanceof String)) throw ApiError.badRequest("voice must be a string", "voice");
         Object speed = body.get("speed");
@@ -1494,8 +1511,97 @@ public final class FornaxServer implements AutoCloseable {
         long wholeRate = sampleRate == null ? 0 : ChatRequest.whole(sampleRate, "sample_rate", 1, Integer.MAX_VALUE);
         int rate = ProviderEngines.checkedField("sample_rate", () -> Requests.speechRate((int) wholeRate));
         ProviderEngines.checkField("voice", () -> Requests.voice((String) voice));
+        if (stream != null) {
+            speechStream(ex, model, input, (String) voice, pace, rate,
+                    "sse".equals(stream) ? Streamed.SSE : "pcm".equals(format) ? Streamed.PCM : Streamed.WAV);
+            return;
+        }
         Speech speech = Resampling.speech(engines.speak(model, input, (String) voice, pace), rate);
         send(ex, 200, "audio/wav", Wav.stereo16(speech));
+    }
+
+    /** How {@link #speechStream} sends each piece's speech. */
+    private enum Streamed { SSE, PCM, WAV }
+
+    /**
+     * {@code stream_format}: the input cut into pieces as fornax-api's {@code Speaker.speakAsync} cuts it
+     * ({@link SpeechPieces}: sentences, and a long first sentence at a clause), each spoken as a whole request's speech
+     * is ({@code engines.speak}, so a stream holds its model as a speech request does and comes in no other way) and
+     * sent as soon as it is made, so that the first words play while the rest is being made:
+     * <ul>
+     *   <li>{@link Streamed#SSE}: OpenAI's speech events, {@code data: {"type": "speech.audio.delta", "audio": ...}}
+     *       of base64 16-bit little-endian mono PCM, with {@code text}, the piece it speaks, beside OpenAI's fields;
+     *       then {@code {"type": "speech.audio.done"}}. No {@code [DONE]}: OpenAI's speech stream has none</li>
+     *   <li>{@link Streamed#PCM}: the raw PCM, chunked, as OpenAI's {@code pcm} ({@code audio/pcm})</li>
+     *   <li>{@link Streamed#WAV}: a WAV whose length isn't known ({@link Wav#streamedHeader}), then its samples, stereo
+     *       as the whole WAV is, so that the bytes are those that WAV would have but for its two sizes</li>
+     * </ul>
+     * Each says its rate in {@link SpeechStream#SAMPLE_RATE_HEADER}. The status and headers go out with the first
+     * piece's speech, when its rate is known: so a request that fails before then (a model not there, a voice it hasn't)
+     * gets an error status, as an unstreamed one does. After that, an SSE stream's failure is an error event, as a chat
+     * stream's is; a raw one is cut off unended ({@link Base64Json.Cut}), so that a client never takes it for whole. A
+     * client that has gone is noticed when the next piece is written, and no piece is started after that, nor once the
+     * server closes.
+     */
+    private void speechStream(HttpExchange ex, String model, String input, String voice, float pace, int rate, Streamed as)
+            throws IOException {
+        Stopper stopper = new Stopper();
+        generating.add(stopper);
+        Sse sse = null;
+        OutputStream audio = null;
+        try {
+            for (String piece : SpeechPieces.of(input)) {
+                if (stopper.requested()) throw new CancellationException("the client has gone, or the server is closing");
+                Speech speech = Resampling.speech(engines.speak(model, piece, voice, pace), rate);
+                if (sse == null && audio == null) {
+                    release(ex);
+                    ex.getResponseHeaders().set(SpeechStream.SAMPLE_RATE_HEADER, String.valueOf(speech.sampleRate()));
+                    if (as == Streamed.SSE) sse = new Sse(ex, stopper::stop);
+                    else audio = startAudio(ex, as, speech.sampleRate());
+                }
+                if (sse != null) {
+                    sse.data(Json.obj("type", "speech.audio.delta",
+                            "audio", Base64.getEncoder().encodeToString(Wav.pcm16le(speech.samples())), "text", piece));
+                } else {
+                    try {
+                        if (as == Streamed.PCM) audio.write(Wav.pcm16le(speech.samples()));
+                        else {
+                            byte[] wav = Wav.stereo16(speech);
+                            audio.write(wav, 44, wav.length - 44);   // its samples, without the header sent first
+                        }
+                        audio.flush();
+                    } catch (IOException e) {
+                        stopper.stop();
+                        throw new Base64Json.Cut(e);
+                    }
+                }
+            }
+            if (sse != null) sse.data(Json.obj("type", "speech.audio.done"));
+            else if (audio != null) audio.close();   // the last chunk: the speech is whole
+        } catch (Base64Json.Cut e) {
+            throw e;
+        } catch (RuntimeException e) {
+            if (sse != null) {
+                if (!sse.abandon()) streamError(sse, e);
+                else throw e;
+            } else if (audio != null) {
+                if (!(e instanceof CancellationException)) log.accept("error mid-stream: " + e);
+                throw new Base64Json.Cut(e);
+            } else throw e;   // nothing sent yet: an error status
+        } finally {
+            generating.remove(stopper);
+            if (sse != null) sse.close();
+        }
+    }
+
+    /** The status and headers of a raw speech stream ({@code stream_format: "audio"}), and for a WAV, its header. */
+    private static OutputStream startAudio(HttpExchange ex, Streamed as, int sampleRate) throws IOException {
+        ex.getResponseHeaders().set("Content-Type", as == Streamed.PCM ? "audio/pcm" : "audio/wav");
+        ex.getResponseHeaders().set("Cache-Control", "no-store");
+        ex.sendResponseHeaders(200, 0);
+        OutputStream out = ex.getResponseBody();
+        if (as == Streamed.WAV) out.write(Wav.streamedHeader(sampleRate, 2));
+        return out;
     }
 
     private void transcriptions(HttpExchange ex) throws IOException {

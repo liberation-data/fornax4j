@@ -253,7 +253,8 @@ class ParserFuzzTest {
 
     /**
      * Random bodies over HTTP, to every route, streamed or not: each answer is a reply or a 4xx in OpenAI's shape, never
-     * a 500 (an exception the server didn't expect), and a stream ends with [DONE].
+     * a 500 (an exception the server didn't expect), and a stream ends with [DONE], or a speech stream with
+     * {@code speech.audio.done}.
      */
     @Test void requestsOverHttp() throws Exception {
         Random r = new Random(7);
@@ -264,7 +265,9 @@ class ParserFuzzTest {
                 for (int i = 0; i < 400; i++) {
                     Map<String, Object> m = request(r);
                     if (r.nextBoolean()) m.put("stream", true);
-                    if (r.nextInt(3) == 0) m.put("input", r.nextBoolean() ? "Hi" : value(r, 2));
+                    if (r.nextInt(3) == 0) m.put("input", r.nextBoolean() ? "Hi. Bye." : value(r, 2));
+                    if (r.nextInt(4) == 0) m.put("stream_format", r.nextBoolean() ? (r.nextBoolean() ? "sse" : "audio") : value(r, 1));
+                    if (r.nextInt(4) == 0) m.put("response_format", r.nextBoolean() ? (r.nextBoolean() ? "pcm" : "wav") : value(r, 1));
                     if (r.nextInt(3) == 0) m.put("prompt", "a cat");
                     if (r.nextInt(3) == 0) {
                         m.put("query", r.nextBoolean() ? "a kiln" : value(r, 2));
@@ -280,9 +283,11 @@ class ParserFuzzTest {
                     String text = new String(res.body(), StandardCharsets.UTF_8);
                     assertTrue(status == 200 || status == 400 || status == 404, path + " " + status + " " + text + " for " + show(body));
                     String type = res.headers().firstValue("Content-Type").orElse("");
-                    if (type.startsWith("text/event-stream")) FornaxServerTest.events(text);
+                    if (type.startsWith("text/event-stream") && path.equals("/v1/audio/speech"))
+                        assertEquals("speech.audio.done", org.liberationdata.fornax.Json.get(SpeechStreamTest.events(res.body()).getLast(), "type"), text);
+                    else if (type.startsWith("text/event-stream")) FornaxServerTest.events(text);
                     else if (type.startsWith("application/json")) org.liberationdata.fornax.Json.parse(text);
-                    else assertEquals("audio/wav", type, path);
+                    else assertTrue(type.equals("audio/wav") || type.equals("audio/pcm"), path + " " + type);
                 }
             });
         }

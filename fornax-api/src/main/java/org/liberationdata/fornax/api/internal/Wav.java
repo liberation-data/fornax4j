@@ -56,6 +56,39 @@ public final class Wav {
     }
 
     /**
+     * Speech as raw 16-bit little-endian PCM, mono, each sample the 16-bit one it was read from ({@link #exact16}): what
+     * a Fornax4j Server streams of speech ({@code stream_format}), the samples its WAV would have carried, one side's.
+     */
+    public static byte[] pcm16le(float[] samples) {
+        ByteBuffer b = ByteBuffer.allocate(samples.length * 2).order(ByteOrder.LITTLE_ENDIAN);
+        for (float x : samples) b.putShort(exact16(x));
+        return b.array();
+    }
+
+    /**
+     * Raw 16-bit little-endian mono PCM's samples, as {@link #speech(byte[])} reads a WAV's ({@link #sample16}).
+     *
+     * @throws IllegalArgumentException for an odd number of bytes, which isn't 16-bit samples
+     */
+    public static float[] pcm16le(byte[] pcm) {
+        if (pcm.length % 2 != 0) throw new IllegalArgumentException("16-bit PCM of an odd number of bytes: " + pcm.length);
+        ByteBuffer b = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
+        float[] out = new float[pcm.length / 2];
+        for (int i = 0; i < out.length; i++) out[i] = sample16(b.getShort());
+        return out;
+    }
+
+    /**
+     * The 44-byte header of a 16-bit PCM WAV of {@code channels} whose length isn't known when it starts: one that is
+     * streamed. Its two sizes are 0xFFFFFFFF, as streamed WAVs have them, which players and ffmpeg read as "to the end".
+     */
+    public static byte[] streamedHeader(int sampleRate, int channels) {
+        ByteBuffer b = header(sampleRate, channels, 0);
+        b.putInt(4, -1).putInt(40, -1);
+        return b.array();
+    }
+
+    /**
      * The 16-bit sample a sample read from a 16-bit WAV ({@link #sample16}) was: by 32768, the inverse of the read, so
      * the round trip is exact. Clipped to the 16-bit range, for a sample that wasn't read so.
      */
