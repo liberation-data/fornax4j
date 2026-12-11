@@ -106,8 +106,14 @@ final class ApiError extends RuntimeException {
                 null, null, Json.obj("context_length", e.contextLength()), null);
     }
 
-    static ApiError noSuchModel(String message) {
-        return new ApiError(404, "invalid_request_error", message, "model", "model_not_found");
+    static ApiError noSuchModel(String message) { return noSuchModel(message, "model"); }
+
+    /**
+     * {@link #noSuchModel(String)} for a model a request names in another field than {@code model}: an image request's
+     * {@code text_encoder}.
+     */
+    static ApiError noSuchModel(String message, String param) {
+        return new ApiError(404, "invalid_request_error", message, param, "model_not_found");
     }
 
     /**
@@ -152,12 +158,18 @@ final class ApiError extends RuntimeException {
      * server's state that goes away once the model is loaded ({@code POST /v1/models/{id}/load} or {@code /pin}). Its
      * body says the model's {@code id}, that it isn't {@code pinned} (unless the server has it saved as pinned; a model
      * route's error says both), and the {@code size_bytes} loading it takes, for a host weighing whether to load it;
-     * the message names it by id, not by pool key, a path cut to its file name.
+     * the message names it by id, not by pool key, a path cut to its file name. A variant of a model (an image set with
+     * another text encoder: {@link org.liberationdata.fornax.LocalModels#VARIANT}), which no request loads here, is
+     * named so in the message, which says so, and by its model's id in the body.
      */
     static ApiError notLoaded(NotLoadedException e) {
         String key = e.key(), id = key.substring(key.indexOf(':') + 1);
-        String message = e.getMessage().replace(key, withoutPaths(id))
-                + ". This server loads a model only when told to: POST /v1/models/{id}/load or /pin";
+        int variant = id.indexOf(org.liberationdata.fornax.LocalModels.VARIANT);
+        String message = e.getMessage().replace(key, withoutPaths(id)) + (variant < 0
+                ? ". This server loads a model only when told to: POST /v1/models/{id}/load or /pin"
+                : ". This server loads a model only when told to, and a model with another text encoder can't be: leave"
+                + " text_encoder out");
+        if (variant >= 0) id = id.substring(0, variant);
         return new ApiError(409, "invalid_request_error", message, "model", "model_not_loaded", id, false, e.sizeBytes(), null,
                 null);
     }

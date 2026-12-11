@@ -110,7 +110,8 @@ import java.util.function.Consumer;
  *   <li>{@code POST /v1/decide}: a chat model's choice among labels for each input, each label's probability as the
  *       model's whole answer, scored in one pass rather than sampled ({@link #decide})</li>
  *   <li>{@code POST /v1/images/generations}: PNGs as {@code b64_json}; {@code size}, {@code n}, and {@code seed},
- *       {@code steps} and {@code cfg_scale} beyond OpenAI's</li>
+ *       {@code steps}, {@code cfg_scale} and {@code text_encoder} (another text encoder in the server's cache, in
+ *       place of the model's own) beyond OpenAI's</li>
  *   <li>{@code POST /v1/images/edits}: the images sent (multipart, PNG or JPEG) edited as the prompt says by an image
  *       set that edits (Qwen-Image-Edit, FLUX.2 [klein], FLUX 3 Image Klein), answered as {@code /v1/images/generations} is</li>
  *   <li>{@code POST /v1/audio/speech} (WAV, at {@code sample_rate} beyond OpenAI's if asked) and
@@ -1334,9 +1335,13 @@ public final class FornaxServer implements AutoCloseable {
 
     /**
      * The image request, checked: a prompt of at most {@link #MAX_IMAGE_PROMPT} characters, n from 1 to 8, a size in
-     * multiples of 16 of at most {@link #MAX_IMAGE_PIXELS}, and Fornax's own steps (at most {@link #MAX_STEPS}) and
-     * cfg_scale. The values are checked as fornax-api's clients and in-process providers check them
-     * ({@link Requests}), so the three refuse a request alike.
+     * multiples of 16 of at most {@link #MAX_IMAGE_PIXELS}, and Fornax's own steps (at most {@link #MAX_STEPS}),
+     * cfg_scale and text_encoder: another text encoder in place of the model's own, an
+     * {@code org/name[@commit][:TAG]} reference or a chat model's alias (not a path), a string or a 400. The values are checked as
+     * fornax-api's clients and in-process providers check them ({@link Requests}), so the three refuse a request alike.
+     * Whether the text encoder is on disk (a 404 on {@code text_encoder} if not: it is never downloaded for a request)
+     * and of the model's own encoder's shape (a 400 there if not, naming both) is the engines' to check, before
+     * anything loads; the model loaded with it is another in the pool from the model with its own.
      */
     static ImageJob imageJob(Map<String, Object> body) { return imageJob(body, 1024, 1024); }
 
@@ -1366,7 +1371,13 @@ public final class FornaxServer implements AutoCloseable {
         if (cfg != null && !(cfg instanceof Number)) throw ApiError.badRequest("cfg_scale must be 0 or more", "cfg_scale");
         if (cfg != null) ProviderEngines.checkField("cfg_scale", () -> Requests.cfgScale(((Number) cfg).doubleValue()));
         long seed = body.get("seed") == null ? ImageGeneration.randomSeed() : ChatRequest.whole(body.get("seed"), "seed", 0);
-        return new ImageJob(prompt, w, h, steps == null ? null : steps.intValue(), cfg == null ? null : ((Number) cfg).doubleValue(), seed, (int) n);
+        Object encoder = body.get("text_encoder");
+        if (encoder != null && !(encoder instanceof String))
+            throw ApiError.badRequest("text_encoder must be a string: an org/name:TAG reference or a chat model's alias", "text_encoder");
+        String textEncoder = encoder == null ? null
+                : ProviderEngines.checkedField("text_encoder", () -> Requests.textEncoder((String) encoder));
+        return new ImageJob(prompt, w, h, steps == null ? null : steps.intValue(), cfg == null ? null : ((Number) cfg).doubleValue(), seed, (int) n,
+                textEncoder);
     }
 
     /**
@@ -1405,8 +1416,8 @@ public final class FornaxServer implements AutoCloseable {
      * characters, checked before any image is read or any model looked up; {@code mask} (a 400 on {@code mask} for
      * every model yet: none takes one); {@code model} (no default but the first edit model the server was started
      * with); and {@code n}, {@code size} ({@code auto}, the default, is the first image's, within the size limits), and
-     * Fornax4j's {@code seed}, {@code steps} and {@code cfg_scale}, checked as {@code /v1/images/generations} checks
-     * them ({@link #imageJob}). The reply is as that route's: PNGs as {@code b64_json}. One edit at a time decodes its
+     * Fornax4j's {@code seed}, {@code steps}, {@code cfg_scale} and {@code text_encoder}, checked as
+     * {@code /v1/images/generations} checks them ({@link #imageJob}). The reply is as that route's: PNGs as {@code b64_json}. One edit at a time decodes its
      * images and runs; others wait with their bytes. The fields, the prompt, the model and what it takes, the number of
      * images and the mask ({@link Engines#checkEdit}), and each file's type, bytes and pixels (from its header) are
      * refused before the request waits its turn; a file whose header reads but whose image doesn't decode is refused

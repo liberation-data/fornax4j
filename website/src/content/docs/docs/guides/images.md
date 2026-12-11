@@ -102,6 +102,11 @@ own encoder has the same shape and prints `Try it: fornax image <model> "…" --
 `fornax chat`, or says it fits no image model here. `fornax list` and Fornax4j Studio's model list (`textEncoderFor`)
 say the same; from Java, `TextEncoders.imageSets(gguf)`.
 
+A Fornax4j Server takes another text encoder as `text_encoder` on both image routes, and fornax-api as
+`ImageRequest.withTextEncoder(...)` (and `ImageEditRequest`'s), in-process or on a server, with the same check. There
+the encoder must be on disk already: a request never downloads one, so `fornax pull` it first; one that isn't there is
+refused as an unknown model.
+
 ## Qwen-Image
 
 Qwen-Image 2512 is a much larger model, and slower. Its text encoder is Qwen2.5-VL 7B.

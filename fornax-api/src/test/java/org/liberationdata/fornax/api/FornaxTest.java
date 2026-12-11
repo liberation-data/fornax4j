@@ -98,6 +98,9 @@ class FornaxTest {
                  "/v1/models/short-images", "/v1/models/extra-images" ->
                     send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"image\",\"speech\"]}");
             case "/v1/models/kokoro" -> send(ex, 200, "{\"id\":\"kokoro\",\"capabilities\":[\"speech\"]}");
+            case "/v1/models/editor" -> send(ex, 200, "{\"id\":\"editor\",\"capabilities\":[\"image_edit\"]}");
+            case "/v1/images/edits" -> send(ex, 200, "{\"created\":1,\"data\":[{\"b64_json\":\""
+                    + java.util.Base64.getEncoder().encodeToString(png(32, 16)) + "\"}],\"output_format\":\"png\",\"size\":\"32x16\"}");
             case "/v1/models/ltx-2.5-distilled" -> send(ex, 200, "{\"id\":\"ltx-2.5-distilled\",\"capabilities\":[\"video\"]}");
             case "/v1/models/broken" -> send(ex, 500, "oops");
             case "/v1/models/garbled" -> send(ex, 200, "<html>");
@@ -1419,6 +1422,29 @@ class FornaxTest {
         }
     }
 
+    /**
+     * Another text encoder is sent as Fornax4j Server's {@code text_encoder}, in a draw's JSON and an edit's form, and
+     * only when the request names one (#758).
+     */
+    @Test
+    void aTextEncoderIsSentByBothImageRoutesOnlyWhenNamed() {
+        try (Fornax fornax = remote()) {
+            fornax.imageMaker("flux2-klein").generate(ImageRequest.of("a kiln").withTextEncoder("someone/enc-GGUF:Q8_0"));
+            assertEquals("someone/enc-GGUF:Q8_0", Json.map(Json.parse(seen.get("/v1/images/generations"))).get("text_encoder"));
+            var edit = ImageEditRequest.of("a kiln", List.of(Image.of(png(32, 16))));
+            fornax.imageEditor("editor").edit(edit.withTextEncoder("/models/enc.gguf"));
+            assertTrue(seen.get("/v1/images/edits").contains("name=\"text_encoder\"\r\n\r\n/models/enc.gguf\r\n"),
+                    seen.get("/v1/images/edits"));
+            fornax.imageEditor("editor").edit(edit);
+            assertFalse(seen.get("/v1/images/edits").contains("text_encoder"), "the model's own: not sent");
+            // refused before anything is sent, as a server refuses it
+            seen.clear();
+            assertEquals("text_encoder has a control character in it", assertThrows(IllegalArgumentException.class,
+                    () -> fornax.imageEditor("editor").edit(edit.withTextEncoder("a\nb"))).getMessage());
+            assertFalse(seen.containsKey("/v1/images/edits"));
+        }
+    }
+
     @Test
     void anAsyncImageIsTheSyncOne() throws Exception {
         try (Fornax fornax = remote()) {
@@ -1609,6 +1635,18 @@ class FornaxTest {
         var r = ImageRequest.of("p");
         assertEquals(new ImageRequest("p", 1024, 1024, 1, null, null, null), r);
         assertEquals(new ImageRequest("p", 64, 128, 3, 5, 2.0, 9L), r.withSize(64, 128).withN(3).withSteps(5).withCfgScale(2).withSeed(9));
+        // the constructors of the releases before textEncoder still make a request with the model's own (#758)
+        assertNull(new ImageRequest("p", 64, 128, 3, 5, 2.0, 9L).textEncoder());
+        assertEquals(new ImageRequest("p", 64, 128, 3, 5, 2.0, 9L, "e.gguf"), r.withSize(64, 128).withN(3).withSteps(5)
+                .withCfgScale(2).withSeed(9).withTextEncoder("e.gguf"));
+        assertEquals("e.gguf", r.withTextEncoder("e.gguf").withSize(64, 64).withN(2).withSteps(1).withCfgScale(1).withSeed(1)
+                .textEncoder(), "kept by every wither");
+        var png = Image.of(png(32, 16));
+        var e = ImageEditRequest.of("p", List.of(png));
+        assertEquals(new ImageEditRequest("p", List.of(png), 0, 0, 1, null, null, null, null), e);
+        assertNull(new ImageEditRequest("p", List.of(png), 64, 64, 1, 2, 1.0, 3L).textEncoder());
+        assertEquals("e.gguf", e.withTextEncoder("e.gguf").withSize(64, 64).withN(2).withSteps(1).withCfgScale(1).withSeed(1)
+                .textEncoder());
     }
 
     @Test

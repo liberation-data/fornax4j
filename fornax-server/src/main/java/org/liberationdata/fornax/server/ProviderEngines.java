@@ -69,6 +69,7 @@ import org.liberationdata.fornax.yue2.Yue2Provider;
 
 import java.awt.image.BufferedImage;
 import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -458,13 +459,49 @@ final class ProviderEngines implements Engines {
     /**
      * fornax-sd's {@link ImageMaker}, with the job's seed (the route picks one when the request names none). A set that
      * edits an image is refused first, as the maker would refuse it without saying what to use instead; a prompt that
-     * names a file is refused by the maker before the set loads, a 400 on {@code prompt}.
+     * names a file is refused by the maker before the set loads, a 400 on {@code prompt}. A text encoder the job names
+     * is checked here first ({@link #textEncoder}, {@link #withTextEncoder}), so its refusals are on
+     * {@code text_encoder}; the maker loads the set with it.
      */
     @Override public List<Image> images(String model, ImageJob job) {
+        Path encoder = null;
+        if (job.textEncoder() != null) {   // the set's name first, then the encoder: neither downloads anything
+            checkImage(find(model, Capability.IMAGE, false));
+            encoder = textEncoder(job.textEncoder());
+        }
         Found f = checkImage(find(model, Capability.IMAGE, true));
-        var request = new ImageRequest(job.prompt(), job.width(), job.height(), job.n(), job.steps(), job.cfg(), job.seed());
+        if (encoder != null) withTextEncoder(f, encoder);
+        var request = new ImageRequest(job.prompt(), job.width(), job.height(), job.n(), job.steps(), job.cfg(), job.seed(),
+                job.textEncoder());
         try { return opened(imageProvider, f.id(), ImageMaker.class).generate(request); }
         catch (RuntimeException e) { throw provided(e, "prompt"); }
+    }
+
+    /**
+     * The text encoder an image request names ({@code text_encoder}), on disk already ({@link ImageGeneration#textEncoder}):
+     * one that isn't is a 404 on {@code text_encoder}, and nothing is downloaded for it, whether or not this server
+     * downloads models, and however it loads them; a catalogue model of another kind named for it is a 400 there. A
+     * path is a 400 too, before the disk is looked at: a client names a model in this server's cache, never a file on
+     * its disk, so that a request can't learn which files the server's machine has (fornax-api's in-process
+     * {@code ImageRequest} takes a path: its caller is the machine's own).
+     */
+    private Path textEncoder(String name) {
+        if (ModelReferences.isPath(name))
+            throw ApiError.badRequest("text_encoder names a model in this server's cache, by org/name:TAG or a chat model's "
+                    + "alias, not a path: " + name, "text_encoder");
+        try { return ImageGeneration.textEncoder(name, runtime.settings().hub()); }
+        catch (UnknownModelException e) { throw ApiError.noSuchModel(e.getMessage(), "text_encoder"); }
+        catch (IllegalArgumentException e) { throw ApiError.badRequest(e.getMessage(), "text_encoder"); }
+    }
+
+    /**
+     * The set found, with its files, checked against the text encoder its request names
+     * ({@link ImageGeneration#withTextEncoder}), from the headers alone, before anything loads: a file that is no text
+     * encoder Fornax4j can read, or one of another shape than the set's own, is a 400 on {@code text_encoder} in the
+     * words {@code fornax image --text-encoder} refuses it with.
+     */
+    private static void withTextEncoder(Found f, Path encoder) {
+        checkField("text_encoder", () -> ImageGeneration.withTextEncoder(f, encoder));
     }
 
     /**
@@ -487,23 +524,33 @@ final class ProviderEngines implements Engines {
      * when told to is a 409. A prompt too long ({@link Requests#imagePrompt}) is a 400 on {@code prompt} before any
      * model is looked up; the rest is refused before anything is downloaded or loaded ({@link #checkEdit}); the images
      * are decoded only then, but before the set is downloaded, so a file that doesn't decode fetches nothing; and a
-     * request the provider refuses is a 400 on {@code prompt}, as a draw's is.
+     * request the provider refuses is a 400 on {@code prompt}, as a draw's is. A text encoder the job names is looked
+     * up on disk before the set is fetched, and checked against the set's own once it is, as a draw's is
+     * ({@link #images}).
      */
     @Override public List<Image> edit(String model, EditJob job) {
         checkEdit(model, job);
         List<BufferedImage> images = new ArrayList<>();
         for (ImageFile i : job.images()) images.add(i.decode());   // before the set is fetched: a 400 needs no download
+        Path encoder = job.image().textEncoder() == null ? null : textEncoder(job.image().textEncoder());
         Found f = find(model, Capability.IMAGE, true);
+        if (encoder != null) withTextEncoder(f, encoder);
         ImageJob j = job.image();
-        var request = new ImageRequest(j.prompt(), j.width(), j.height(), j.n(), j.steps(), j.cfg(), j.seed());
+        var request = new ImageRequest(j.prompt(), j.width(), j.height(), j.n(), j.steps(), j.cfg(), j.seed(),
+                j.textEncoder());
         try { return edits.edit(f.id(), request, images); }
         catch (RuntimeException e) { throw provided(e, "prompt"); }
     }
 
-    /** The prompt, then the model's name checked as {@link #edit} finds it, but with nothing downloaded; then the job. */
+    /**
+     * The prompt, then the model's name checked as {@link #edit} finds it, but with nothing downloaded; then the job,
+     * and the text encoder it names, if any, on disk ({@link #textEncoder}: a 404 on {@code text_encoder} for one that
+     * isn't). Its shape is checked once the set is found with its files, in {@link #edit}.
+     */
     @Override public void checkEdit(String model, EditJob job) {
         checkField("prompt", () -> Requests.imagePrompt(job.image().prompt()));
         checkEdit(find(model, Capability.IMAGE, false), job);
+        if (job.image().textEncoder() != null) textEncoder(job.image().textEncoder());
     }
 
     /**

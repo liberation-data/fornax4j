@@ -498,6 +498,10 @@ project(':fornax-acestep').tasks.withType(Test).configureEach {
     inputs.files(rootProject.file('fornax-bench/src/main/resources/requests/acestep-rusty.json')).withPathSensitivity(PathSensitivity.RELATIVE)
 }
 
+project(':fornax-sd') {
+    dependencies { testImplementation project(':fornax-core').sourceSets.test.output }   // GgufHeaderTest.gguf, for text encoders' headers
+}
+
 project(':fornax-demucs') {
     dependencies { testImplementation project(':fornax-core').sourceSets.test.output }   // GgufHeaderTest.gguf, for the provider's tests
     // The episode test reads a private song and its reference stems from these paths (-P or the environment), and

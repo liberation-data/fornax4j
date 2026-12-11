@@ -138,9 +138,8 @@ final class Image {
         Path own = m.file("llm");
         Path encoder = Models.fetch(spec, EnumSet.of(Kind.CHAT, Kind.VISION), "image --text-encoder", true, hub, err,
                 Main.terminal()).file("gguf");
-        var why = TextEncoders.mismatch(own, encoder);
-        if (why.isPresent()) throw new Main.Failure(why.get() + ". " + m.set().id() + " needs a text encoder of the "
-                + "model it was trained with, or a fine-tune of it.");
+        var why = TextEncoders.refusal(m.set().id(), own, encoder);
+        if (why.isPresent()) throw new Main.Failure(why.get());
         err.println("[fornax] text encoder: " + encoder.getFileName() + ", in place of " + own.getFileName());
         Map<String, Path> files = new LinkedHashMap<>(m.files());
         files.put("llm", encoder);

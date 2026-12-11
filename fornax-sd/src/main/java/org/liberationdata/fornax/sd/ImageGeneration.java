@@ -2,10 +2,13 @@ package org.liberationdata.fornax.sd;
 
 import org.liberationdata.fornax.GreyLevels;
 import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.UnknownModelException;
 import org.liberationdata.fornax.api.internal.Requests;
+import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
+import org.liberationdata.fornax.hub.TextEncoders;
 
 import javax.imageio.ImageIO;
 import java.awt.Dimension;
@@ -14,6 +17,7 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
@@ -35,6 +39,37 @@ public final class ImageGeneration {
     public static DiffusionModel load(Found f) {
         return new DiffusionModel(DiffusionModel.Config.builder().diffusionModel(f.file("diffusion_model").toString())
                 .vae(f.file("vae").toString()).llm(f.file("llm").toString()).build());
+    }
+
+    /**
+     * The text encoder a request names in place of an image set's own ({@code text_encoder}, fornax-api's
+     * {@code ImageRequest.withTextEncoder}), if it is on disk already ({@link TextEncoders#onDisk}): it is never
+     * downloaded for a request, whatever the server or the {@code Fornax} may download otherwise, as the request's
+     * model is what its caller allowed to be fetched, not every file it may name. Looked up before the set is found,
+     * so a name that names nothing here downloads nothing at all.
+     *
+     * @throws UnknownModelException    for a name that is no file and nothing the cache has
+     * @throws IllegalArgumentException for a catalogue model's alias that is no language model
+     */
+    public static Path textEncoder(String name, FornaxHub hub) {
+        return TextEncoders.onDisk(name, hub).orElseThrow(() -> new UnknownModelException("no text encoder " + name
+                + " on disk here: a text encoder is a file by its path, or an org/name:TAG reference or a chat model's"
+                + " alias already downloaded (fornax pull), and a request's text encoder is never downloaded"));
+    }
+
+    /**
+     * The set found ({@code f}, with its files) with {@code encoder} in place of its own text encoder ({@code llm}),
+     * once {@link TextEncoders#refusal} finds it of the shape the set was trained with: another model in the pool from
+     * the set with its own ({@link Found#withFile}), and the same one for every request with that file. Read from the
+     * headers alone, before anything loads.
+     *
+     * @throws IllegalArgumentException for a file that is no text encoder Fornax4j can read, or one of another shape,
+     *                                  naming both shapes, as {@code fornax image --text-encoder} refuses it
+     */
+    public static Found withTextEncoder(Found f, Path encoder) {
+        var why = TextEncoders.refusal(f.set() != null ? f.set().id() : f.id(), f.file("llm"), encoder);
+        if (why.isPresent()) throw new IllegalArgumentException(why.get());
+        return f.withFile("llm", encoder);
     }
 
     /**

@@ -663,7 +663,7 @@ public final class Requests {
     public static final int MAX_IMAGE_PROMPT = 4000;
 
     /**
-     * An image request, checked as a server checks it: every check below.
+     * An image request, checked as a server checks it: every check below, and its {@link #textEncoder} if it names one.
      *
      * @throws IllegalArgumentException for the first value refused
      */
@@ -674,7 +674,33 @@ public final class Requests {
         if (r.steps() != null) steps(r.steps());
         if (r.cfgScale() != null) cfgScale(r.cfgScale());
         if (r.seed() != null) seed(r.seed());
+        if (r.textEncoder() != null) textEncoder(r.textEncoder());
         return r;
+    }
+
+    /**
+     * The longest text encoder name a request may give, in characters: a path, at most Linux's {@code PATH_MAX}, or a
+     * reference, which is far shorter.
+     */
+    public static final int MAX_TEXT_ENCODER = 4096;
+
+    /**
+     * Another text encoder for an image model, as a request names it ({@code text_encoder}): a path or a reference, not
+     * blank, at most {@link #MAX_TEXT_ENCODER} characters, with no control character in it (a NUL would cut a path short
+     * where the engine takes it as a C string, and a line break would forge a line in the log that names it). Whether it
+     * is on disk, and of the model's shape, is the model's to check.
+     *
+     * @throws IllegalArgumentException for a blank name, one too long, or one with a control character in it
+     */
+    public static String textEncoder(String textEncoder) {
+        if (textEncoder.isBlank())
+            throw new IllegalArgumentException("text_encoder must name a file or an org/name:TAG reference, or be left out"
+                    + " for the model's own");
+        if (textEncoder.length() > MAX_TEXT_ENCODER)
+            throw new IllegalArgumentException("text_encoder can be at most " + MAX_TEXT_ENCODER + " characters");
+        if (textEncoder.chars().anyMatch(Character::isISOControl))
+            throw new IllegalArgumentException("text_encoder has a control character in it");
+        return textEncoder;
     }
 
     /**
@@ -795,6 +821,7 @@ public final class Requests {
         if (r.steps() != null) steps(r.steps());
         if (r.cfgScale() != null) cfgScale(r.cfgScale());
         if (r.seed() != null) seed(r.seed());
+        if (r.textEncoder() != null) textEncoder(r.textEncoder());
         return r;
     }
 
