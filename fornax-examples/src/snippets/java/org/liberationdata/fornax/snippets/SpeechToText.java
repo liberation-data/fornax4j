@@ -13,6 +13,18 @@ import org.liberationdata.fornax.llama.LlamaModel.Message;
 
 import java.util.List;
 // --8<-- [end:qwen3asr]
+// --8<-- [start:listen]
+import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.ListenEvent;
+import org.liberationdata.fornax.api.ListenOptions;
+import org.liberationdata.fornax.api.TranscriptionStream;
+
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioSystem;
+import javax.sound.sampled.TargetDataLine;
+import java.util.List;
+// --8<-- [end:listen]
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
@@ -89,6 +101,39 @@ class SpeechToText {
         });
         // --8<-- [end:listener]
         return t;
+    }
+
+    /** Until the user says stop: a stand-in for the application's own. */
+    boolean stopped() { return false; }
+
+    void listen() throws Exception {
+        // --8<-- [start:listen]
+        var format = new AudioFormat(48_000, 16, 1, true, false);   // the microphone: 48 kHz, 16-bit, mono
+        try (Fornax fornax = Fornax.open(FornaxConfig.local());     // in-process: a server can't listen yet
+             TargetDataLine mic = AudioSystem.getTargetDataLine(format)) {
+            mic.open(format);
+            mic.start();
+            var options = ListenOptions.of(48_000).withLanguage("en").withVocabulary(List.of("Fornax4j", "Vulkan"));
+            try (TranscriptionStream stream = fornax.transcriber("whisper-base.en").listen(options, event -> {
+                switch (event) {
+                    case ListenEvent.Partial p -> System.out.print("\r... " + p.text());
+                    case ListenEvent.Final f -> System.out.println("\r" + f.transcription().text()
+                            + (f.endOfSpeech() ? "   [your turn]" : ""));
+                    case ListenEvent.Failed x -> x.error().printStackTrace();
+                    default -> { }   // SpeechStarted, SpeechEnded
+                }
+            })) {
+                byte[] pcm = new byte[48_000 / 50 * 2];   // 20 ms
+                while (!stopped() && mic.read(pcm, 0, pcm.length) > 0) {
+                    float[] samples = new float[pcm.length / 2];
+                    for (int i = 0; i < samples.length; i++)
+                        samples[i] = (short) ((pcm[2 * i + 1] << 8) | (pcm[2 * i] & 0xff)) / 32768f;
+                    stream.feed(samples);
+                }
+                stream.finish().join();   // what was said since the last Final
+            }
+        }
+        // --8<-- [end:listen]
     }
 
     void qwen3Asr() throws Exception {

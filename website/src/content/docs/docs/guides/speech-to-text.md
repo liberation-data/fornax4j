@@ -219,6 +219,87 @@ The last word of a streamed segment may end a little later in the returned trans
 next segment. `cancel()`, from another thread (or from the listener), stops a call, which then throws
 `CancellationException`. An exception thrown by the listener stops the call too, and comes back as the cause.
 
+## Live transcription
+
+`Transcriber.listen` writes down speech as it arrives, from a microphone or a call, for captions, dictation and voice
+agents, where waiting for the whole recording is too late. You feed it audio in pieces, at any rate (20 ms at a time
+is usual), and a callback is told what is heard:
+
+- **`SpeechStarted`** and **`SpeechEnded`**, as soon as the voice detector hears them. Silero VAD runs on every 32 ms
+  frame, on the CPU, so silence is never given to Whisper.
+- **`Partial`**: Whisper's best guess while speech goes on, read again about every 400 ms (turn them off with
+  `withInterim(false)`). A slow callback gets the latest one; the ones it missed are dropped.
+- **`Final`**: a settled piece, with its words timed and each with its probability. Every Final is given.
+- **`Failed`**: the model failed, or the stream fell too far behind the audio. It is the last event.
+
+Every time is in seconds from the start of the stream, counted in the audio fed, not the clock.
+
+<!-- snippet: SpeechToText#listen -->
+```java
+import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.ListenEvent;
+import org.liberationdata.fornax.api.ListenOptions;
+import org.liberationdata.fornax.api.TranscriptionStream;
+
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioSystem;
+import javax.sound.sampled.TargetDataLine;
+import java.util.List;
+
+var format = new AudioFormat(48_000, 16, 1, true, false);   // the microphone: 48 kHz, 16-bit, mono
+try (Fornax fornax = Fornax.open(FornaxConfig.local());     // in-process: a server can't listen yet
+     TargetDataLine mic = AudioSystem.getTargetDataLine(format)) {
+    mic.open(format);
+    mic.start();
+    var options = ListenOptions.of(48_000).withLanguage("en").withVocabulary(List.of("Fornax4j", "Vulkan"));
+    try (TranscriptionStream stream = fornax.transcriber("whisper-base.en").listen(options, event -> {
+        switch (event) {
+            case ListenEvent.Partial p -> System.out.print("\r... " + p.text());
+            case ListenEvent.Final f -> System.out.println("\r" + f.transcription().text()
+                    + (f.endOfSpeech() ? "   [your turn]" : ""));
+            case ListenEvent.Failed x -> x.error().printStackTrace();
+            default -> { }   // SpeechStarted, SpeechEnded
+        }
+    })) {
+        byte[] pcm = new byte[48_000 / 50 * 2];   // 20 ms
+        while (!stopped() && mic.read(pcm, 0, pcm.length) > 0) {
+            float[] samples = new float[pcm.length / 2];
+            for (int i = 0; i < samples.length; i++)
+                samples[i] = (short) ((pcm[2 * i + 1] << 8) | (pcm[2 * i] & 0xff)) / 32768f;
+            stream.feed(samples);
+        }
+        stream.finish().join();   // what was said since the last Final
+    }
+}
+```
+
+**Endpointing.** After `endpointingMs` of silence (500 by default), the speech so far is settled as a Final with
+`endOfSpeech` true: for a voice agent, the speaker's turn is over. Whisper read it once, ahead of time, as the
+silence began, so the Final comes as soon as the silence is long enough. `withEndpointingMs(null)` turns endpointing
+off: speech is then settled only when 30 s of it fill Whisper's window (cut at the end of a word, with `endOfSpeech`
+false) and when you call `finish()`.
+
+**Finishing a turn.** `finish()` settles what has been fed so far, as a Final with `endOfSpeech` false, and its future
+completes once your callback has had it. The stream goes on, so call it at the end of each turn your application
+decides on itself (a push-to-talk button let go), and once more before `close()` to keep the last words. `close()`
+drops whatever is under way.
+
+**Language and vocabulary.** `withLanguage("en")` fixes the language; without it Whisper detects it, and keeps the one
+it heard in the first Final with two seconds of speech. `withVocabulary` lists names and terms to spell as given:
+they go into Whisper's prompt after the text said so far, so they are a hint, not a rule.
+
+**Memory.** An open stream holds its window and up to 30 s of audio it hasn't read yet against the `Fornax`'s memory
+budget, as a call holds its own memory (about 19 MB at 16 kHz, 27 MB at 48 kHz, beside the model), and gives it back
+when it closes. Between readings the model is free for other calls. A stream that falls 30 s behind fails rather
+than grow without bound.
+
+**What it needs.** The Whisper models only, and in-process only for now: a Fornax4j Server's client refuses `listen`
+with `UnsupportedByServerException`, and Qwen3-ASR and LFM3-Audio with `UnsupportedCapabilityException`. The voice
+detector is the catalogue's `silero-vad` (under 1 MB), downloaded with the model where downloads are allowed; where
+they aren't, `fornax pull silero-vad` first. Every reading is greedy (a beam of one), so Partials and Finals come from
+the same decoder and settle quickly.
+
 ## Speed
 
 On the Radeon 8060S with Vulkan, large-v3-turbo transcribes 55 s of narration (107 words) in about 1.8 s with a beam
