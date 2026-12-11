@@ -272,10 +272,10 @@ Package `org.liberationdata.fornax.onnx.vision`, on ONNX Runtime, on the CPU for
 
 | Type | |
 |---|---|
-| `GroundingDino` | Grounding DINO, an object detector: `GroundingDino.open(VisionWeights, OrtSession.Options)`; `detect(image, labels, options)` gives a `List<Detection>`, one model run per label |
+| `GroundingDino` | Grounding DINO, an object detector: `GroundingDino.open(VisionWeights, OrtSession.Options)`, or `open(ModelSet, Function<String, Path>, OrtSession.Options)` from a catalogue set's files found elsewhere, each by its role; `detect(image, labels, options)` gives a `List<Detection>`, one model run per label |
 | `GroundingDino.Options` | `threshold`, `nmsIou`, `maxDetections`; `defaults()` (0.3, 0.5, 100), then `withLabelThreshold`, `withMaxBoxShare`, `withCrossLabelIou` |
 | `Detection`, `Box` | a `label`, a `score` and a `box`; a box's `x0`, `y0`, `x1`, `y1` in the image's pixels, `width()`, `height()`, `area()`, `iou(other)` |
-| `Florence2` | Florence-2, one model for several tasks: `Florence2.open(VisionWeights, OrtSession.Options)`; `run(image, task)` or `run(image, task, options)` gives a `Result` whose `answer()` is a `Text` (captions, `OCR`), `Boxes` (`OD`, `DENSE_REGION_CAPTION`: labelled boxes, no score) or `Lines` (`OCR_WITH_REGION`: text and a `Quad` each); `Florence2.Options(beams, maxNewTokens)`, `greedy()` |
+| `Florence2` | Florence-2, one model for several tasks: `Florence2.open(VisionWeights, OrtSession.Options)`, or `open(ModelSet, Function<String, Path>, OrtSession.Options)` from a catalogue set's files found elsewhere, each by its role; `isFlorence2(ModelSet)`, whether a catalogue set is Florence-2's, by its parts; `run(image, task)` or `run(image, task, options)` gives a `Result` whose `answer()` is a `Text` (captions, `OCR`), `Boxes` (`OD`, `DENSE_REGION_CAPTION`: labelled boxes, no score) or `Lines` (`OCR_WITH_REGION`: text and a `Quad` each); `Florence2.Options(beams, maxNewTokens)`, `greedy()` |
 | `Sam2` | SAM 2.1, a segmentation model: `Sam2.open(VisionWeights, OrtSession.Options)`; `encode(image)` runs the image encoder once and gives an `Encoded`, whose `mask(box)` runs the decoder |
 | `Mask` | an image's pixels, one bit each: `count()`, `squareMetres(metresPerPixel)`, `and`, `or`, `shareCoveredBy(cover)`, `bounds()` |
 | `Rgb`, `Rgb.Limits` | an 8-bit RGB image: `read(path, limits)`, `decode(bytes, limits)` (sizes checked before decoding; `Rgb.Refused` if over), `of(BufferedImage)`; `Limits.standard()` |

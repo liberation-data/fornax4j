@@ -326,7 +326,8 @@ than there are documents, every document is in the results. It must be 1 or more
 
 A request for a reranker that isn't loaded loads it, or is refused with `model_not_loaded` under
 [`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
-any model. `/v1/models/{id}/load`, `/pin` and `/unload` take a reranker too.
+any model. ONNX Runtime failing part-way through a detection (an allocation that failed, say) is a 503 `model_failed`,
+its own words only in the server's log, and the next request loads the set again. `/v1/models/{id}/load`, `/pin` and `/unload` take a reranker too.
 
 ### Decide
 
@@ -537,7 +538,8 @@ HTDemucs' own overlap (`DemucsModel.Options` isn't taken by the route).
 
 A request for a stems model that isn't loaded loads it, or is refused with `model_not_loaded` under
 [`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
-any model. `/v1/models/{id}/load`, `/pin` and `/unload` take a stems model too.
+any model. ONNX Runtime failing part-way through a detection (an allocation that failed, say) is a 503 `model_failed`,
+its own words only in the server's log, and the next request loads the set again. `/v1/models/{id}/load`, `/pin` and `/unload` take a stems model too.
 
 ### Songs
 
@@ -603,7 +605,8 @@ no commercial use of them or of what they make.
 
 A request for a song model that isn't loaded loads it, or is refused with `model_not_loaded` under
 [`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
-any model. `/v1/models/{id}/load`, `/pin` and `/unload` take a song model too.
+any model. ONNX Runtime failing part-way through a detection (an allocation that failed, say) is a 503 `model_failed`,
+its own words only in the server's log, and the next request loads the set again. `/v1/models/{id}/load`, `/pin` and `/unload` take a song model too.
 
 ### Video
 
@@ -780,7 +783,8 @@ Florence-2. They are refused rather than ignored, so a request never seems to do
 
 A request for a set that isn't loaded loads it, or is refused with `model_not_loaded` under
 [`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
-any model. `/v1/models/{id}/load`, `/pin` and `/unload` take a
+any model. ONNX Runtime failing part-way through a detection (an allocation that failed, say) is a 503 `model_failed`,
+its own words only in the server's log, and the next request loads the set again. `/v1/models/{id}/load`, `/pin` and `/unload` take a
 detection set too. One image is decoded and looked through at a time; others wait with their bytes. In the model
 budget a detection set counts its files and what ONNX Runtime and decoding a large image take besides, as measured on
 the CPU: 719 MB and 3 GB for `grounding-dino-tiny`, and 1,038 MB and 4 GB for `florence-2-base`.

@@ -249,10 +249,11 @@ A `VideoMaker` makes a clip with sound from a prompt and, if given, a first fram
 
 ## Detection
 
-A `Detector` finds things in an image: give it a PNG or JPEG and the words to look for, and it answers with a box round
-each thing it finds, in the image's own pixels, with the label and a score, best first. It runs the catalogue's
-`grounding-dino-tiny` in-process with `fornax-onnx` (and ONNX Runtime's natives jar), or on a server at
-`POST /v1/detections`. A request is checked before anything is sent or loaded, in the same words on either side: up to
+A `Detector` finds things in an image: give it a PNG or JPEG, and the words to look for if the model needs them, and it
+answers with a box round each thing it finds, in the image's own pixels, with its label. It runs the catalogue's
+detection sets in-process with `fornax-onnx` (and ONNX Runtime's natives jar), or on a server at
+`POST /v1/detections`: `grounding-dino-tiny` looks for what the labels name and scores each find, best first, and
+`florence-2-base` names what it finds itself, unscored, in the order it wrote them. A request is checked before anything is sent or loaded, in the same words on either side: up to
 64 labels, an image of at most 50 MB and 16 megapixels, and a `threshold` and `nmsIou` above 0 and at most 1. WebP
 isn't taken yet, as the JDK doesn't read it.
 

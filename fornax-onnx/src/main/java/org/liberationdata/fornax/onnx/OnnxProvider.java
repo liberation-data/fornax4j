@@ -3,8 +3,11 @@ package org.liberationdata.fornax.onnx;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
+import java.util.function.BiFunction;
+import org.liberationdata.fornax.FailableModel;
 import org.liberationdata.fornax.InProcessProvider;
 import org.liberationdata.fornax.LocalModels.Found;
+import org.liberationdata.fornax.ModelFailedException;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.DetectRequest;
 import org.liberationdata.fornax.api.Detections;
@@ -170,7 +173,9 @@ public final class OnnxProvider extends InProcessProvider implements ObjectDetec
     /** The set's family's load ({@link Family#load}): the session runs where {@code Isolation.configured()} says. */
     @Override
     protected AutoCloseable load(Found f) {
-        return Family.of(f.set()).load(f);
+        Family family = Family.of(f.set());
+        AutoCloseable model = family.load(f);
+        return new Loaded(f.set().title(), model, (image, r) -> family.detect(model, image, r));
     }
 
     /**
@@ -205,12 +210,49 @@ public final class OnnxProvider extends InProcessProvider implements ObjectDetec
         Requests.detect(request);
         check(model, request);
         Rgb image = Rgb.decodeUpright(request.image(), LIMITS);
-        return call(model, Capability.DETECTION, loads, (AutoCloseable m) -> family(m).detect(m, image, request));
+        return call(model, Capability.DETECTION, loads, (Loaded m) -> m.detect(image, request));
     }
 
-    /** The family of a loaded model, by its type: what {@link Family#load} gave. */
-    private static Family family(AutoCloseable model) {
-        return model instanceof Florence2 ? Family.FLORENCE_2 : Family.GROUNDING_DINO;
+    /**
+     * A loaded detection set as the pool holds it: its family's run on it, and, once ONNX Runtime failed in it (a run
+     * that broke a session, as an allocation that failed does, or any other of the runtime's errors: the inputs are
+     * Fornax's own, so none is the request's fault), a {@link FailableModel} that has failed, so that the pool closes
+     * it and the next call loads it again. That run throws fornax-core's {@link ModelFailedException}, the runtime's
+     * words in it for the log, which a caller is told only as fornax-api's fixed message, in-process and by a server
+     * (a 503), as every engine's failed model is.
+     */
+    static final class Loaded implements FailableModel {
+        private final String title;
+        private final AutoCloseable model;
+        private final BiFunction<Rgb, DetectRequest, Detections> run;
+        private volatile String failure;
+
+        Loaded(String title, AutoCloseable model, BiFunction<Rgb, DetectRequest, Detections> run) {
+            this.title = title;
+            this.model = model;
+            this.run = run;
+        }
+
+        Detections detect(Rgb image, DetectRequest request) {
+            if (failure != null) throw new ModelFailedException(title + " failed in an earlier run: " + failure);
+            try { return run.apply(image, request); }
+            catch (RuntimeFailure | SessionBroken e) {
+                failure = "ONNX Runtime failed: " + e.getMessage();
+                var failed = new ModelFailedException(title + " failed: " + failure);
+                failed.initCause(e);
+                throw failed;
+            }
+        }
+
+        @Override public boolean failed() { return failure != null; }
+
+        @Override public String failure() { return failure; }
+
+        @Override public void close() {
+            try { model.close(); }
+            catch (RuntimeException e) { throw e; }
+            catch (Exception e) { throw new IllegalStateException(e); }
+        }
     }
 
     /** The request's threshold, cap and overlap over Grounding DINO's own ({@link GroundingDino.Options#defaults()}). */

@@ -214,6 +214,40 @@ class OnnxProviderTest {
     }
 
     /**
+     * ONNX Runtime failing in a run (a broken session, as a failed allocation leaves it, or any other of its errors) fails
+     * the model as every engine's: fornax-core's ModelFailedException, which callers are told only as fornax-api's fixed
+     * message (a server's 503), and a model the pool sees has failed, so it closes it and loads it again rather than
+     * lending it broken. A run that works leaves it well.
+     */
+    @Test
+    void anOrtFailureFailsTheModelForThePoolToLoadAgain() {
+        var image = new Rgb(40, 30, new byte[40 * 30 * 3]);
+        var answer = new Detections(40, 30, List.of());
+        for (RuntimeException ort : List.of(new SessionBroken("the run broke the session (ONNX Runtime error code 6)"),
+                new RuntimeFailure("Failed to allocate memory"))) {
+            int[] runs = {0};
+            boolean[] closed = {false};
+            var loaded = new OnnxProvider.Loaded("Florence-2 base", () -> closed[0] = true, (i, r) -> {
+                if (runs[0]++ > 0) throw ort;
+                return answer;
+            });
+            assertEquals(answer, loaded.detect(image, DetectRequest.of(new byte[0])));
+            assertFalse(loaded.failed());
+            var e = assertThrows(org.liberationdata.fornax.ModelFailedException.class, () -> loaded.detect(image, DetectRequest.of(new byte[0])));
+            assertEquals(ort, e.getCause());
+            assertTrue(e.getMessage().startsWith("Florence-2 base failed: ONNX Runtime failed: "), e.getMessage());
+            assertTrue(loaded.failed());
+            assertTrue(loaded.failure().contains(ort.getMessage()), loaded.failure());
+            assertFalse(org.liberationdata.fornax.api.ModelFailedException.of(e).getMessage().contains(ort.getMessage()),
+                    "a caller isn't told the runtime's words");
+            assertThrows(org.liberationdata.fornax.ModelFailedException.class, () -> loaded.detect(image, DetectRequest.of(new byte[0])));
+            assertEquals(2, runs[0], "not run again once failed");
+            loaded.close();
+            assertTrue(closed[0]);
+        }
+    }
+
+    /**
      * A request is refused as a server refuses it, and an image that doesn't decode too, before the model is found or
      * loaded: a model that isn't there would fail otherwise. A good request gets as far as loading the stand-in, which
      * nothing here can load; a closed provider refuses the call.
