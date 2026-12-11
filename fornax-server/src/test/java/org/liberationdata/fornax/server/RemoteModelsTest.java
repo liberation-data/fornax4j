@@ -142,7 +142,9 @@ class RemoteModelsTest extends ModelsContract {
      * The server's own reply to a detection: what fornax-api's client reads ({@code model}, {@code width},
      * {@code height}, {@code detections} of {@code label}, {@code score} and {@code box}), and {@code timings}, where the
      * call's time went as the pool measured it, in milliseconds: a first call loads the model, a second doesn't. An
-     * image as a {@code data:} URL is taken as its base64 is, and a field of the wrong type is a 400 on that field.
+     * image as a {@code data:} URL is taken as its base64 is, and a field of the wrong type is a 400 on that field: an
+     * image that isn't base64, or whose header reads but which doesn't decode, on {@code image}, and a label the model's
+     * tokenizer refuses once it is loaded on {@code labels}.
      */
     @Test void aDetectionsReplySaysWhereItsTimeWent() throws Exception {
         onDisk(DETECTION);
@@ -161,13 +163,19 @@ class RemoteModelsTest extends ModelsContract {
         var again = Json.object(post("/v1/detections", Json.write(Json.obj("model", DETECTION,
                 "image", "data:image/png;base64," + png, "labels", List.of("cup")))).body());
         assertEquals(0.0, ((Number) Json.map(again.get("timings")).get("loaded_ms")).doubleValue(), "loaded already");
+        String header = java.util.Base64.getEncoder().encodeToString(
+                java.util.Arrays.copyOf(FornaxServerTest.picture("png", 64, 48), 33));   // its IHDR, and nothing to decode
         for (var bad : List.of(java.util.Map.of("labels", "cup", "param", "labels"),
                 java.util.Map.of("labels", List.of("cup"), "threshold", "high", "param", "threshold"),
-                java.util.Map.of("labels", List.of("cup"), "max_detections", 2.5, "param", "max_detections"))) {
+                java.util.Map.of("labels", List.of("cup"), "max_detections", 2.5, "param", "max_detections"),
+                java.util.Map.of("labels", List.of("cup"), "image", "not base64!", "param", "image"),
+                java.util.Map.of("labels", List.of("cup"), "image", "data:image/png," + png, "param", "image"),
+                java.util.Map.of("labels", List.of("cup"), "image", header, "param", "image"),
+                java.util.Map.of("labels", List.of("cup", "a.b"), "param", "labels"))) {
             var body = new java.util.LinkedHashMap<String, Object>(bad);
             Object param = body.remove("param");
             body.put("model", DETECTION);
-            body.put("image", png);
+            body.putIfAbsent("image", png);
             var refused = post("/v1/detections", Json.write(body));
             assertEquals(400, refused.statusCode(), refused.body());
             assertEquals(param, Json.map(Json.object(refused.body()).get("error")).get("param"), refused.body());

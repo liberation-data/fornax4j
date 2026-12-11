@@ -284,6 +284,10 @@ class RequestsTest {
                 (byte) 0xDA, 0, 2, (byte) 0xFF, (byte) 0xC0, 0, 11, 8, 0, 30, 0, 40, 1, 1, 0x11, 0}, List.of("cup")))));
         assertEquals(unread, refused(() -> Requests.detect(DetectRequest.of(jpeg(0xC0, 0, 30, new byte[0]), List.of("cup")))),
                 "a width of 0");
+        for (int length = 0; length < 2; length++) {   // a segment shorter than its own length field: not walked past
+            byte[] b = jpeg(0xC0, 40, 30, new byte[] {(byte) 0xFF, (byte) 0xE0, 0, (byte) length});
+            assertEquals(unread, refused(() -> Requests.detect(DetectRequest.of(b, List.of("cup")))), "length " + length);
+        }
     }
 
     /** A JPEG's start, {@code before} it, and a frame header of this kind ({@code 0xC0}, baseline; {@code 0xC2}, progressive). */

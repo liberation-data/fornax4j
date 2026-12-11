@@ -1339,16 +1339,20 @@ class ProviderEnginesTest {
 
         /**
          * As fornax-onnx's: the request checked first, then a box of the whole image for each label, the first scoring
-         * 0.9 and each after a tenth less, so best first; the image's size read as the engine reads it.
+         * 0.9 and each after a tenth less, so best first; the image's size read as the engine reads it, and refused in
+         * its words where it doesn't decode; a label with a '.' refused once the model is loaded, as Grounding DINO's
+         * tokenizer refuses it.
          */
         @Override public Detections detect(String model, DetectRequest request, LoadListener loads) {
             Requests.detect(request);
             java.awt.image.BufferedImage image;
             try { image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(request.image())); }
-            catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
-            if (image == null) throw new IllegalArgumentException("the image can't be read");
+            catch (java.io.IOException e) { image = null; }
+            if (image == null) throw new org.liberationdata.fornax.onnx.vision.Rgb.Refused("the image can't be read");
             int w = image.getWidth(), h = image.getHeight();
             return call(model, Capability.DETECTION, loads, (Engine e) -> {
+                if (request.labels().stream().anyMatch(l -> l.contains(".")))
+                    throw new IllegalArgumentException("a label is empty or has a '.'");
                 looked.add(model + "|" + String.join(",", request.labels()));
                 List<Detections.Detection> found = new java.util.ArrayList<>();
                 for (int i = 0; i < request.labels().size(); i++)

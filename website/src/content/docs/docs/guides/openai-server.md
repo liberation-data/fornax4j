@@ -673,6 +673,8 @@ about three times one.
   (`ffmpeg -i in.webp in.png`). As base64 is 4/3 of the bytes, an image of more than about 48 MB is over the body limit
   (64 MB, `maxBodyBytes`), a 413.
 - `labels` are what to look for: 1 to 64 of them, each a word or a short phrase of at most 256 characters, not blank.
+  Grounding DINO's tokenizer reads a '.' as the end of a label, so a label with one in it is a 400 on `labels`, once
+  the model is loaded.
 - `threshold` (default 0.3) is the lowest score kept, `nms_iou` (default 0.5) how much two boxes of a label may overlap
   before the better is kept alone, each above 0 and at most 1; `max_detections` (default 100) is the most returned.
 - `model` is a catalogue detection set on disk: one the server was started with (`-m`), or any downloaded one. A
@@ -682,7 +684,9 @@ A request that breaks one of these is a 400 on its field, in the same words forn
 before any model is looked up; any other kind of model is a 400 on `model`. A request for a set that isn't loaded loads
 it, or is refused with `model_not_loaded` under [`--load explicit`](#loading-only-when-told-to---load-explicit); one
 that doesn't fit is `insufficient_memory`, as for any model. `/v1/models/{id}/load`, `/pin` and `/unload` take a
-detection set too. One image is decoded and looked through at a time; others wait with their bytes.
+detection set too. One image is decoded and looked through at a time; others wait with their bytes. In the model
+budget a detection set counts its files (719 MB for `grounding-dino-tiny`) and 3 GB besides, for what ONNX Runtime and
+decoding a large image take.
 
 Detection runs on [ONNX Runtime](/docs/guides/onnx/), on the CPU, not on the engines the other routes use. The
 `fornax` command carries ONNX Runtime's library for Linux and macOS; a server without it (on Windows, or an embedded

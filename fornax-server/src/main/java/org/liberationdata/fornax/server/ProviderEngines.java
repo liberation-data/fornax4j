@@ -54,6 +54,7 @@ import org.liberationdata.fornax.llama.LlamaProvider;
 import org.liberationdata.fornax.llama.SpeechRecognitionProvider;
 import org.liberationdata.fornax.onnx.OnnxProvider;
 import org.liberationdata.fornax.onnx.internal.ObjectDetections;
+import org.liberationdata.fornax.onnx.vision.Rgb;
 import org.liberationdata.fornax.sd.DiffusionProvider;
 import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.sd.Mp4;
@@ -674,15 +675,21 @@ final class ProviderEngines implements Engines {
      * refused where detection can't run here ({@link #checkDetection}), then found and leased as every route's is
      * ({@link #find}, through the runtime's {@link LocalRuntime#forCall}), so a model of another kind is a 400 on
      * {@code model}, and one not loaded where models load only when told to a 409. An image whose header reads but
-     * which doesn't decode is a 400 on {@code image}. The call's timing is the pool's, as in-process.
+     * which doesn't decode is a 400 on {@code image} ({@link Rgb.Refused}); a label the model's tokenizer can't read as
+     * one (a '.' in it), a 400 on {@code labels}. The call's timing is the pool's, as in-process.
      */
     @Override public Detected detect(String model, DetectRequest request) {
-        find(model, Capability.DETECTION, false);
-        checkDetection();
+        checkDetect(model);
         Found f = find(model, Capability.DETECTION, true);
         var timing = new LoadListener.Timing();
         try { return new Detected(f.id(), detector.detect(f.id(), request, timing), timing.get()); }
-        catch (RuntimeException e) { throw provided(e, "image"); }
+        catch (RuntimeException e) { throw provided(e, e instanceof Rgb.Refused ? "image" : "labels"); }
+    }
+
+    /** {@link #detect}'s refusals that come before the model is downloaded or loaded: the lookup's, and {@link #checkDetection}. */
+    @Override public void checkDetect(String model) {
+        find(model, Capability.DETECTION, false);
+        checkDetection();
     }
 
     // ---- video ----

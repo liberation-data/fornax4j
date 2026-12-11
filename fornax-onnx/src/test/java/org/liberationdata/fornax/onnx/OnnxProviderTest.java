@@ -101,7 +101,10 @@ class OnnxProviderTest {
         }
     }
 
-    /** A downloaded detection set is listed with its trait, as a server lists its models. */
+    /**
+     * A downloaded detection set is listed with its trait, as a server lists its models: its size its files and what a
+     * detection takes besides.
+     */
     @Test
     void listsADownloadedDetectionSet() throws Exception {
         try (var p = provider()) {
@@ -111,6 +114,10 @@ class OnnxProviderTest {
             var listed = p.models();
             assertEquals(List.of("grounding-dino-tiny"), listed.stream().map(m -> m.id()).toList(), "no segmentation set: " + listed);
             assertEquals(Set.of(Capability.DETECTION), listed.getFirst().capabilities());
+            long files = ModelCatalog.require("grounding-dino-tiny").parts().size();   // a byte a file
+            assertEquals(files, listed.getFirst().diskBytes());
+            assertEquals(files + OnnxProvider.WORKING_BYTES, listed.getFirst().sizeBytes(), "its files and what a detection takes");
+            assertTrue(OnnxProvider.WORKING_BYTES >= (3809L - 140 - 719) << 20, "at least the growth measured: " + OnnxProvider.WORKING_BYTES);
         }
     }
 

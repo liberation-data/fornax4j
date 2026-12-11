@@ -243,6 +243,14 @@ interface Engines extends AutoCloseable {
         throw ApiError.badRequest("this server detects no objects", "model");
     }
 
+    /**
+     * {@link #detect}'s refusals of the model, with nothing downloaded or loaded: for the route, before it waits for
+     * another detection.
+     */
+    default void checkDetect(String model) {
+        throw ApiError.badRequest("this server detects no objects", "model");
+    }
+
     /** Whether a detection can run here: a provider that detects, and ONNX Runtime's library loaded for it. */
     default boolean detects() { return false; }
 

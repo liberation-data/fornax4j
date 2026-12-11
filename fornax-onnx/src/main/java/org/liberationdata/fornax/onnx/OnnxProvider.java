@@ -51,8 +51,22 @@ public final class OnnxProvider extends InProcessProvider implements ObjectDetec
      */
     static final Rgb.Limits LIMITS = new Rgb.Limits(Requests.MAX_EDIT_IMAGE_BYTES, Integer.MAX_VALUE, Requests.MAX_EDIT_IMAGE_PIXELS);
 
+    /**
+     * What a detection takes besides the set's files, counted in its size in the pool's budget: the most the process
+     * grew by, above its idle size and the model file's, measured for {@code grounding-dino-tiny} on the CPU through
+     * Fornax4j Server (idle 140 MB; 2538 MB after a first 800x800 detection loaded the model; 3809 MB after a 3200x2000
+     * image, less the 719 MB file). ONNX Runtime's own share is about 1.7 GB, the same for any image, as the model
+     * always runs at 800x800; the rest is a large image decoded in Java. Rounded up to 3 GiB.
+     */
+    static final long WORKING_BYTES = 3L << 30;
+
     OnnxProvider(Shared shared) {
         super(shared, EnumSet.of(Capability.DETECTION), Set.of(ENGINE), false);
+    }
+
+    @Override
+    protected long extraBytes(Found f) {
+        return WORKING_BYTES;
     }
 
     @Override

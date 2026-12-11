@@ -1126,6 +1126,7 @@ public final class FornaxServer implements AutoCloseable {
         String model = ChatRequest.model(body, engines.defaultModel(Capability.DETECTION));
         DetectRequest request = detectRequest(body);
         body = null;   // its base64 isn't held while the image is decoded, only the image's bytes
+        engines.checkDetect(model);   // refused before it waits for another detection, or its set downloads
         Engines.Detected found;
         enter(detecting);
         try { found = engines.detect(model, request); }
@@ -1181,8 +1182,7 @@ public final class FornaxServer implements AutoCloseable {
             if (at < 0) throw ApiError.badRequest("image must be a base64 data: URL (data:image/png;base64,...)", "image");
             s = s.substring(at + ";base64,".length());
         }
-        try { return Base64.getDecoder().decode(s.replaceAll("\\s", "").replace('-', '+').replace('_', '/')); }
-        catch (IllegalArgumentException e) { throw ApiError.badRequest("image isn't valid base64", "image"); }
+        return ChatRequest.base64(s, "image isn't valid base64", "image");
     }
 
     /**
