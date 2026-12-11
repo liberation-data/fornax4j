@@ -80,16 +80,18 @@ class TimeoutsTest {
         try {
             if (path.equals("/health") || path.equals("/v1/models/stall")) { stall(); return; }
             if (path.startsWith("/v1/models/")) {
-                byte[] b = ("{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"chat\"]}").getBytes(StandardCharsets.UTF_8);
+                String traits = path.equals("/v1/models/picture") ? "\"image\",\"speech\"" : "\"chat\"";
+                byte[] b = ("{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[" + traits + "]}").getBytes(StandardCharsets.UTF_8);
                 ex.getResponseHeaders().set("Content-Type", "application/json");
                 ex.sendResponseHeaders(200, b.length);
                 try (OutputStream out = ex.getResponseBody()) { out.write(b); }
                 return;
             }
-            ex.getResponseHeaders().set("Content-Type", path.equals("/v1/models") ? "application/json" : "text/event-stream");
+            boolean whole = path.equals("/v1/models") || path.equals("/v1/images/generations") || path.equals("/v1/audio/speech");
+            ex.getResponseHeaders().set("Content-Type", whole ? "application/json" : "text/event-stream");
             ex.sendResponseHeaders(200, 0);
             OutputStream out = ex.getResponseBody();
-            if (path.equals("/v1/models")) silentThenWrite(out, "{\"data\":[");
+            if (whole) silentThenWrite(out, "{\"data\":[");
             else if (body.contains("\"silent\"")) silentThenWrite(out, CHUNK.formatted("Hal"));
             else {   // steady: five pieces 50 ms apart, then the end
                 for (int i = 0; i < 5; i++) {
@@ -302,6 +304,29 @@ class TimeoutsTest {
             var e = assertThrows(java.util.concurrent.ExecutionException.class, () -> future.get(10, TimeUnit.SECONDS));
             assertInstanceOf(ServerUnreachableException.class, e.getCause());
             assertTrue(e.getCause().getMessage().contains("nothing from it for 300 ms"), e.getCause().getMessage());
+        }
+    }
+
+    /**
+     * A reply read whole, its body then silent: an async image (read on a thread of its own) and speech (its bytes)
+     * fail at the read timeout too, and hang up.
+     */
+    @Test
+    void anAsyncImageAndSpeechThatStopMidReplyFailAtTheReadTimeout() throws InterruptedException {
+        try (Fornax fornax = Fornax.open(config().readTimeout(SHORT).build())) {
+            long t0 = System.nanoTime();
+            var future = fornax.imageMaker("picture").generateAsync(ImageRequest.of("a kiln"));
+            var e = assertThrows(java.util.concurrent.ExecutionException.class, () -> future.get(10, TimeUnit.SECONDS));
+            assertNear(SHORT, t0);
+            assertInstanceOf(ServerUnreachableException.class, e.getCause());
+            assertInstanceOf(IdleBound.ReadTimeoutException.class, e.getCause().getCause());
+
+            t0 = System.nanoTime();
+            var speech = assertThrows(ServerUnreachableException.class, () -> fornax.speaker("picture").speak("hi"));
+            assertNear(SHORT, t0);
+            assertInstanceOf(IdleBound.ReadTimeoutException.class, speech.getCause());
+            release.countDown();
+            assertTrue(hungUp.await(10, TimeUnit.SECONDS), "the connection was left open");
         }
     }
 
