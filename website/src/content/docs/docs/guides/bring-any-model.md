@@ -48,6 +48,7 @@ fornax pull Qwen/Qwen2.5-1.5B-Instruct-GGUF:Q4_K_M
   qwen2.5-1.5b-instruct-q4_k_m.gguf  100%  1.1 GB / 1.1 GB  41.5 MB/s
 Qwen/Qwen2.5-1.5B-Instruct-GGUF @ 91cad51170dc in ~/.cache/huggingface/hub
 Try it: fornax chat Qwen/Qwen2.5-1.5B-Instruct-GGUF:qwen2.5-1.5b-instruct-q4_k_m.gguf
+A Fornax4j Server lists it in GET /v1/models, without -m or a restart: POST /v1/chat/completions with "model": "Qwen/Qwen2.5-1.5B-Instruct-GGUF:qwen2.5-1.5b-instruct-q4_k_m.gguf"
 ```
 
 The repo's model card (`README.md`) comes with a GGUF it pulls, into the same snapshot, for what it says that the

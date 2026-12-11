@@ -133,7 +133,10 @@ reranker or a video model, which only the server runs. One GGUF from a repo gets
 uses it, of whatever kind; one no set uses gets what its header says it is, as the server reads it: `fornax chat`
 only for a language model llama.cpp's chat path loads (a header with a tokenizer, of no image, video or
 text-to-speech model's architecture, and not a text-to-speech model on a chat model's architecture: one whose model card
-tags say `text-to-speech` and not chat). Where no command runs it (an object detector), there is no `Try it:` line;
+tags say `text-to-speech` and not chat). For such a file of a chat, embedding, reranking or stem-separation model,
+a second line names the server's route for it by the same reference: a Fornax4j Server using this cache lists it in
+`GET /v1/models` and serves it without `-m` or a restart (not after `--kind`, which a server doesn't read).
+Where no command runs it (an object detector), there is no `Try it:` line;
 a GGUF
 that is no model to run on its own (an encoder that other models use, an image or video model's weights no set uses, a
 text-to-speech or speech-recognition model's language model, or one whose header doesn't say) gets a line saying what it is instead, and one
