@@ -37,7 +37,7 @@ final class Server {
               POST /v1/chat/completions (streaming, tools, JSON schemas, images for a vision model)
               GET  /v1/models
               POST /v1/embeddings          (%s, or an embedding GGUF)
-              POST /v1/rerank              (documents scored against a query by a reranker GGUF, best first)
+              POST /v1/rerank              (documents scored against a query, best first: %s, or a reranker GGUF)
               POST /v1/images/generations  (b64_json PNGs)
               POST /v1/images/edits        (PNG or JPEG images edited as a prompt says, multipart; b64_json PNGs)
               POST /v1/audio/speech        (WAV)
@@ -103,8 +103,9 @@ final class Server {
                                    just before the URL is printed
 
             curl -s localhost:%d/v1/chat/completions -d '{"messages":[{"role":"user","content":"Hi"}]}'"""
-            .formatted(String.join(", ", LocalRuntime.EMBEDDINGS.keySet()), FornaxServer.DEFAULT_PORT,
-                    defaultDataDirWords(), FornaxServer.DEFAULT_PORT);
+            .formatted(String.join(", ", LocalRuntime.EMBEDDINGS.keySet()),
+                    String.join(", ", LocalRuntime.RERANKERS.keySet()), FornaxServer.DEFAULT_PORT, defaultDataDirWords(),
+                    FornaxServer.DEFAULT_PORT);
 
     /**
      * The JDK HTTP server's limits on slow clients, which it reads once per JVM, when its classes load, so they are set

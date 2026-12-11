@@ -51,6 +51,7 @@ test('licenses and guides have names for people', () => {
     assert.equal(licenseLabel(null), 'License not stated');
     assert.equal(licenseLabel('something-new'), 'something-new');
     assert.equal(guideFor('transcription'), '/docs/guides/speech-to-text/');
+    assert.equal(guideFor('rerank'), '/docs/guides/embeddings/', 'reranking is in the embeddings guide');
     assert.equal(guideFor('unknown'), '/docs/guides/models/');
 });
 

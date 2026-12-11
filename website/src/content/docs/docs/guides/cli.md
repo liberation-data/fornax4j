@@ -144,8 +144,8 @@ header, and a projector beside it that makes speech or only hears it (in the GGU
 above it in its repo; in a folder of your own, only when it holds that one model); for a file that isn't a GGUF, the repo's own description in the files pulled beside it (diffusers'
 `model_index.json`, or `config.json`'s `architectures`). Nothing is stored: `fornax list`, the server and Fornax4j
 Studio read it again each time, so a file pulled before lists by what it is now. Detection is the default and
-`--kind` is never needed, but for a repo it tells wrongly, `--kind KIND` (`chat`, `vision`, `embedding`, `speech`,
-`transcription`, `image`, `song`, `video`, `detection`, `segmentation` or `vad`) overrides it for that pull's `Try it:`
+`--kind` is never needed, but for a repo it tells wrongly, `--kind KIND` (`chat`, `vision`, `embedding`, `rerank`,
+`speech`, `transcription`, `image`, `song`, `video`, `detection`, `segmentation` or `vad`) overrides it for that pull's `Try it:`
 line:
 
 ```sh

@@ -528,6 +528,8 @@ class CommandsTest {
         assertEquals(0, run("server", "--help"));
         assertTrue(out.toString().contains("--no-download-route  refuse POST /v1/models/ID/download"), out.toString());
         assertTrue(out.toString().contains("--allow-downloads"), out.toString());
+        assertTrue(out.toString().contains("POST /v1/rerank              (documents scored against a query, best first: "
+                + "qwen3-reranker-0.6b, or a reranker GGUF)"), out.toString());   // the catalogue's, by name (#745)
         assertTrue(out.toString().contains("--exit-on-stdin-eof  stop when stdin ends"), out.toString());
         assertTrue(out.toString().contains("--load WHEN          on-request (default)"), out.toString());
         assertTrue(out.toString().contains("--shutdown-seconds N how long stopping"), out.toString());

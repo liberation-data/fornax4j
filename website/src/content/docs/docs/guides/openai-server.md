@@ -889,8 +889,9 @@ can hide its "get this model" before anyone asks. fornax-api's `Fornax.download`
 names the server ([fornax-api guide](/docs/guides/fornax-api/#downloading-a-model)). A catalogue set of several files
 (an image model's diffusion model, VAE and text encoder; ACE-Step with its LM) is one download by its id: every part
 not on disk yet, the listing's bytes the whole set's. Fornax4j Studio connected to the server offers the catalogue's
-sets of every kind the server serves from its Get models (chat, vision, embedding, image, song, speech and
-transcription, Qwen3-ASR's and the embedding sets `nomic-embed-text-v1.5`, `qwen3-embedding-0.6b` and `bge-m3` among them; not video yet, which
+sets of every kind the server serves from its Get models (chat, vision, embedding, rerank, image, song, speech and
+transcription, Qwen3-ASR's, the embedding sets `nomic-embed-text-v1.5`, `qwen3-embedding-0.6b` and `bge-m3` and the
+reranker `qwen3-reranker-0.6b` among them; not video yet, which
 Studio makes on its own computer), and gets them through this route by their ids, with its progress, cancel and
 refusals as for a chat model.
 
