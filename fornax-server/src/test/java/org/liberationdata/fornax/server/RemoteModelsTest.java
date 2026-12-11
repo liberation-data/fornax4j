@@ -163,6 +163,9 @@ class RemoteModelsTest extends ModelsContract {
         var again = Json.object(post("/v1/detections", Json.write(Json.obj("model", DETECTION,
                 "image", "data:image/png;base64," + png, "labels", List.of("cup")))).body());
         assertEquals(0.0, ((Number) Json.map(again.get("timings")).get("loaded_ms")).doubleValue(), "loaded already");
+        var upper = post("/v1/detections", Json.write(Json.obj("model", DETECTION,
+                "image", "DATA:image/png;BASE64," + png, "labels", List.of("cup"))));   // a URL's scheme is any case
+        assertEquals(200, upper.statusCode(), upper.body());
         String header = java.util.Base64.getEncoder().encodeToString(
                 java.util.Arrays.copyOf(FornaxServerTest.picture("png", 64, 48), 33));   // its IHDR, and nothing to decode
         for (var bad : List.of(java.util.Map.of("labels", "cup", "param", "labels"),
@@ -180,7 +183,7 @@ class RemoteModelsTest extends ModelsContract {
             assertEquals(400, refused.statusCode(), refused.body());
             assertEquals(param, Json.map(Json.object(refused.body()).get("error")).get("param"), refused.body());
         }
-        assertEquals(2, fake.looked.size(), "nothing refused was looked at");
+        assertEquals(3, fake.looked.size(), "nothing refused was looked at");
     }
 
     /**

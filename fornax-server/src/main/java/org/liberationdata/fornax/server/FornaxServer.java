@@ -1177,8 +1177,8 @@ public final class FornaxServer implements AutoCloseable {
     private static byte[] detectImage(Object v) {
         if (!(v instanceof String s) || s.isBlank())
             throw ApiError.badRequest("image is required: a PNG or JPEG file, as base64 or a data: URL", "image");
-        if (s.startsWith("data:")) {
-            int at = s.indexOf(";base64,");
+        if (s.regionMatches(true, 0, "data:", 0, 5)) {   // a URL's scheme, and data:'s ;base64, are any case
+            int at = s.toLowerCase(Locale.ROOT).indexOf(";base64,");
             if (at < 0) throw ApiError.badRequest("image must be a base64 data: URL (data:image/png;base64,...)", "image");
             s = s.substring(at + ";base64,".length());
         }
