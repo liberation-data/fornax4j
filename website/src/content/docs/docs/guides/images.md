@@ -80,6 +80,22 @@ a short prompt gives generic pictures. Fornax4j sends the prompt as you write it
 a chat model write it. Its weights are under the FLUX Kommunity License: non-commercial use, except that an
 organisation under US$5M in annual revenue may use the images it makes commercially.
 
+### Another text encoder
+
+An image model reads the prompt through its text encoder, and some people publish fine-tunes of a model's encoder as
+GGUFs, to change what it understands. `--text-encoder` loads one in place of the model's own, by path, by
+`org/name:TAG` reference (downloaded first), or by a chat model's alias:
+
+```sh
+fornax image flux3-klein "A lighthouse on a cliff in a storm" --text-encoder Qwen/Qwen3-VL-4B-Instruct-GGUF:Q8_0
+```
+
+Fornax4j reads both headers before loading anything, and refuses an encoder that isn't the same architecture, width
+and number of layers as the one the image model was trained with, naming both: Qwen3 4B in place of FLUX 3 Image
+Klein's Qwen3-VL 4B is refused, though they are the same size, as it isn't the model FLUX 3 learned to read. A
+safetensors encoder names no architecture, so against one only the width and layers are checked. From Java,
+`TextEncoders.mismatch(own, replacement)` gives the same check, and `DiffusionModel.Config.Builder.llm` takes the file.
+
 ## Qwen-Image
 
 Qwen-Image 2512 is a much larger model, and slower. Its text encoder is Qwen2.5-VL 7B.
