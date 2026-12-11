@@ -20,10 +20,10 @@ permissions:
   contents: read
 
 jobs:
-  # A pull request that changes the inputs and artifact.inputs but not artifact.version would otherwise fail only at the
-  # release: when Central has the jars at artifact.version, they must be from these inputs (#793). Downloads one jar.
+  # The release's own check of Central's jars and the pins (#793), so that a pull request that changes the inputs or
+  # the pins without what goes with them (a new artifact.version, pins deleted or recorded) fails here, not after the tag.
   inputs:
-    name: Central's jars at artifact.version are from these inputs
+    name: Central's jars at artifact.version are the ones pinned here
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30

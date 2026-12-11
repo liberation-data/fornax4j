@@ -74,8 +74,9 @@ every build fails until `artifact.inputs` is the hash of the new inputs, and its
 pull request, raise `artifact.version` (a new ONNX Runtime version starts again at `-1`; anything else raises the build
 number), set `artifact.inputs`, and delete the `artifact.sha256` lines. The onnxruntime workflow then builds the new
 libraries on the pull request, and the next release publishes them; its first job (`onnxruntime-central.sh inputs`)
-fails the pull request when Central already has `artifact.version` from other inputs, or `artifact.sha256` lines are
-left beside a version it hasn't got. A change to how `build.gradle`
+runs the release's check on the pull request, and fails it wherever the release would stop (Central already has
+`artifact.version` from other inputs, `artifact.sha256` lines left beside a version it hasn't got, or a pin missing or
+unlike Central's jar). A change to how `build.gradle`
 packs the jars, or to how the onnxruntime workflow builds them, changes no input: raise `artifact.version` for it by
 hand. A `-SNAPSHOT` build keeps the jars at its own version, so a local `publishToMavenLocal` never makes one at
 `artifact.version`.

@@ -88,15 +88,30 @@ out=$(ONNXRUNTIME_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central-
 [ "$rc" = 2 ] && [[ $out == *"couldn't download"* ]] || { echo "FAILED: a download that fails: $rc $out"; exit 1; }
 
 # inputs, for a pull request that changes them: Central's SOURCE.txt must name them, pins or none
-rm -rf "$d/central"; props; expect 0 "nothing to compare" inputs
+rm -rf "$d/central"; props; expect 0 "isn't on Maven Central: the release builds it" inputs
 # artifact.version raised, but the pins for the one before left: caught on the pull request, not at the release
 props "${pins[@]}"; expect 1 "delete those lines" inputs
-on_central; props; expect 0 "was built from these inputs" inputs
+on_central; props "${pins[@]}"; expect 0 "each is the jar pinned here" inputs
 on_central; jar "$d/central" linux-x86_64 linux-lib 'ONNX Runtime 1.29.0, built.
 repository: https://example.invalid/onnxruntime
 commit: c0ffee
 inputs: 0ther'; expect 1 "SOURCE.txt has no 'inputs: 1nputs' (raise artifact.version)" inputs
 on_central; touch "$d/throttled"; expect 2 "couldn't tell" inputs; rm "$d/throttled"
+# inputs agrees with check in every state Central and the pins can be in, so a pull request that passes doesn't stop
+# the release after the tag: a pin missing, or unlike Central's jar
+on_central; props "${pins[0]}"; expect 1 "pins none" inputs
+on_central; props "${pins[0]}" "artifact.sha256.macos-aarch64=$(sha other)"; expect 1 "not the pinned $(sha other)" inputs
+# a platform added first in platforms= without a new artifact.version, and the pins deleted
+on_central; props; sed -i 's/^platforms=/platforms=linux-aarch64,/' "$d/onnxruntime.properties"
+expect 1 "but not for linux-aarch64: raise artifact.version" inputs; expect 1 "but not for linux-aarch64" check
+# a later platform's jar from other inputs
+on_central; props "${pins[@]}"; jar "$d/central" macos-aarch64 mac-lib 'ONNX Runtime 1.29.0, built.
+repository: https://example.invalid/onnxruntime
+commit: c0ffee
+inputs: 0ther'; expect 1 "macos-aarch64 1.29.0-1 on Maven Central wasn't built from these inputs" inputs
+# inputs writes no on_central: it decides nothing
+on_central; props "${pins[@]}"; expect 0 "on Maven Central" inputs
+[ ! -s "$d/github-output" ] || { echo "FAILED: inputs wrote to GITHUB_OUTPUT"; exit 1; }
 rm -rf "$d/central/org/fornax4j/fornax-onnxruntime-linux-x86_64"
 out=$(ONNXRUNTIME_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central-yes CENTRAL_REPOS="file://$d/central" "$here/onnxruntime-central.sh" inputs 2>&1) && rc=0 || rc=$?
 [ "$rc" = 2 ] && [[ $out == *"couldn't download"* ]] || { echo "FAILED: inputs, a download that fails: $rc $out"; exit 1; }
