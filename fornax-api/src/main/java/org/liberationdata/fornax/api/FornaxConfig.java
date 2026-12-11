@@ -115,6 +115,12 @@ public final class FornaxConfig {
     private final Timeouts timeouts;
     private final long maxStreamEvent;
 
+    /**
+     * The largest cap {@link #maxStreamEvent} takes, 2047 MiB: below an array's own limit, with room for a line's field
+     * name and the one byte past the cap that shows a reply is larger.
+     */
+    private static final int MAX_STREAM_EVENT_MB = Integer.MAX_VALUE >> 20;
+
     private FornaxConfig(Target fallback, Map<String, Target> models, UnaryOperator<String> settings, Timeouts timeouts,
             long maxStreamEvent) {
         this.fallback = fallback;
@@ -152,8 +158,8 @@ public final class FornaxConfig {
         long n;
         try { n = Long.parseLong(mb); }
         catch (NumberFormatException e) { n = 0; }
-        if (n < 1 || n > Integer.MAX_VALUE >> 20)
-            throw new IllegalArgumentException(name + " must be a whole number of MiB from 1 to " + (Integer.MAX_VALUE >> 20) + ", not " + mb);
+        if (n < 1 || n > MAX_STREAM_EVENT_MB)
+            throw new IllegalArgumentException(name + " must be a whole number of MiB from 1 to " + MAX_STREAM_EVENT_MB + ", not " + mb);
         return n << 20;
     }
 
@@ -315,11 +321,11 @@ public final class FornaxConfig {
          * The most a server may send in one event of a stream, or one line, in bytes: 64 MiB unless set. One larger
          * fails the call with an {@link UnexpectedReplyException}.
          *
-         * @throws IllegalArgumentException for a cap below 1 byte or past 2 GiB
+         * @throws IllegalArgumentException for a cap below 1 byte or past 2047 MiB
          */
         public Builder maxStreamEvent(long bytes) {
-            if (bytes < 1 || bytes > Integer.MAX_VALUE - 8)
-                throw new IllegalArgumentException("a stream's cap must be from 1 byte to 2 GiB, not " + bytes);
+            if (bytes < 1 || bytes > (long) MAX_STREAM_EVENT_MB << 20)
+                throw new IllegalArgumentException("a stream's cap must be from 1 byte to " + MAX_STREAM_EVENT_MB + " MiB, not " + bytes);
             this.maxStreamEvent = bytes;
             return this;
         }

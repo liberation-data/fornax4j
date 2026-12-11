@@ -737,6 +737,11 @@ class FornaxTest {
         assertEquals(1000, FornaxConfig.builder().maxStreamEvent(1000).build().maxStreamEvent());
         assertThrows(IllegalArgumentException.class, () -> FornaxConfig.builder().maxStreamEvent(0));
         assertThrows(IllegalArgumentException.class, () -> FornaxConfig.builder().maxStreamEvent(Integer.MAX_VALUE));
+        // as the setting's: a cap of a whole 2 GiB less a few bytes left no room to read one byte past it
+        assertEquals(2047L << 20, FornaxConfig.builder().maxStreamEvent(2047L << 20).build().maxStreamEvent());
+        assertEquals("a stream's cap must be from 1 byte to 2047 MiB, not " + ((2047L << 20) + 1),
+                assertThrows(IllegalArgumentException.class, () -> FornaxConfig.builder().maxStreamEvent((2047L << 20) + 1)).getMessage());
+        assertThrows(IllegalArgumentException.class, () -> new RemoteServer(URI.create("http://127.0.0.1:1"), null, 0));
     }
 
     @Test

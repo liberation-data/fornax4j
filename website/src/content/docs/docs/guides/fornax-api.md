@@ -529,7 +529,8 @@ The same exceptions in-process and from a server, with the same messages:
   and `code()`; its message is the server and then those words, or the status.
 - `UnexpectedReplyException` (an `IllegalStateException`): a server that answers with something that isn't what was
   asked for (not JSON, not a model, a chat completion, embeddings or a transcription, not the images or the speech
-  asked for), in fornax-api's words, naming `server()`.
+  asked for), or more of it than this client takes (an event of a streamed chat or speech past
+  `fornax.stream.max.event.mb`, 64 MiB by default), in fornax-api's words, naming `server()`.
 - `ServerUnreachableException` (an `UncheckedIOException`): a server that can't be reached, or is lost during a call
   (a streamed chat that ends before its end, or a wait past one of [the bounds](#how-long-a-server-is-waited-for)),
   naming `server()`; the I/O failure is its cause.
