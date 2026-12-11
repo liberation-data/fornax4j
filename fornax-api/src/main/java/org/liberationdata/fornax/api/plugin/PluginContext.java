@@ -19,7 +19,8 @@ public interface PluginContext {
 
     /**
      * The plugin's own settings: the plugins file's {@code plugin.NAME.KEY} lines other than the ones the server reads
-     * ({@code jar}, {@code sha256} and {@code listen}), by {@code KEY}. Read-only; empty for none.
+     * ({@code jar}, {@code sha256} and {@code listen}), by {@code KEY}, or for a plugin given to the server's builder,
+     * the settings given with it. Read-only; empty for none.
      */
     Map<String, String> config();
 
@@ -33,9 +34,10 @@ public interface PluginContext {
     PluginAuth auth();
 
     /**
-     * Where the plugin's own listener is to bind: the plugins file's {@code plugin.NAME.listen}, else
-     * {@code 127.0.0.1:0} (loopback, any free port). The server refuses to start with a plugin set to an address other
-     * than loopback unless it has an API key ({@code --api-key} or {@code --keys}), which {@link #guard} then requires.
+     * Where the plugin's own listener is to bind: the plugins file's {@code plugin.NAME.listen}, or the address given
+     * with a plugin given to the server's builder, else {@code 127.0.0.1:0} (loopback, any free port). The server
+     * refuses to start with a plugin set to an address other than loopback unless it has an API key
+     * ({@code --api-key} or {@code --keys}), which {@link #guard} then requires.
      */
     InetSocketAddress listenAddress();
 

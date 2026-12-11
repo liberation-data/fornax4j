@@ -23,6 +23,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -43,14 +44,19 @@ import java.util.stream.Stream;
 
 /**
  * The server's plugins ({@link ServerPlugin}): loaded from the jars its plugins file names ({@link PluginsFile}), each
- * checked against its pinned SHA-256, started after the models it starts with and stopped before they are unloaded.
+ * checked against its pinned SHA-256, or given to its builder by the app that embeds it
+ * ({@link FornaxServer.Builder#plugin}); started after the models it starts with and stopped before they are unloaded.
+ * Both are a {@link Spec}, which only the step that obtains the instance tells apart ({@link Source}): the rest is one
+ * path.
  *
  * <p>A plugin is trusted code once it loads, as the JDK has had no sandbox since the SecurityManager went, so the
  * protection is in what loads: nothing without a plugins file; only the jars it names; each jar copied to a folder of
  * the server's own as it is hashed, and loaded from that copy, so the bytes checked are the bytes run; a jar that packs
  * fornax-api in, or whose manifest's {@code Class-Path} would load jars no pin covers, refused; and each in a class
  * loader of its own that sees the JDK and fornax-api alone ({@link ApiOnly}), not the server's classes, nor another
- * plugin's. Each refusal names the plugin and its jar.
+ * plugin's. Each refusal names the plugin and its jar. A plugin given to the builder has none of this, and needs none:
+ * it is the embedding app's own code, already in the JVM, so there is nothing to pin, and it runs in its own class's
+ * loader, as the rest of that app does. Its listener is held to the same rule as a jar's.
  *
  * <p>Each plugin's {@link Phase}, changed under the lock alone, through {@link Loaded#move}, which refuses any other
  * step:
@@ -113,11 +119,11 @@ final class Plugins implements AutoCloseable {
      */
     record Spec(String name, InetSocketAddress listen, Map<String, String> config, Source source) {
         Spec {
-            Objects.requireNonNull(name, "name");
             Objects.requireNonNull(source, "source");
-            if (!PluginsFile.NAME.matcher(name).matches())
-                throw new IllegalArgumentException("a plugin is named " + HostedPlugin.Log.oneLine(name) + ": a name is from 1 "
-                        + "to 64 lower-case letters, digits and hyphens, starting with a letter or a digit");
+            if (name == null || !PluginsFile.NAME.matcher(name).matches())
+                throw new IllegalArgumentException(source.describe() + " is named "
+                        + HostedPlugin.Log.oneLine(String.valueOf(name)) + ": a plugin's name is from 1 to 64 lower-case "
+                        + "letters, digits and hyphens, starting with a letter or a digit");
             if (listen == null) listen = PluginsFile.DEFAULT_LISTEN;
             else if (listen.isUnresolved())
                 throw new IllegalArgumentException("plugin " + name + " is set to listen on " + listen.getHostString()
@@ -128,6 +134,12 @@ final class Plugins implements AutoCloseable {
                     throw new NullPointerException("plugin " + name + "'s settings hold a null key or value");
         }
 
+        /** A plugin the embedding app gives the builder ({@link FornaxServer.Builder#plugin}), named by its name(). */
+        static Spec given(ServerPlugin plugin, InetSocketAddress listen, Map<String, String> config) {
+            var source = new Source.Given(Objects.requireNonNull(plugin, "plugin"));
+            return new Spec(plugin.name(), listen, Objects.requireNonNull(config, "settings"), source);
+        }
+
         /** The plugins file's {@code entry}. */
         static Spec of(PluginsFile.Entry entry) {
             return new Spec(entry.name(), entry.listen(), entry.config(), new Source.Jar(entry.jar(), entry.sha256()));
@@ -136,6 +148,9 @@ final class Plugins implements AutoCloseable {
 
     /** Where a plugin's instance comes from: the one step that differs between plugins. */
     sealed interface Source {
+        /** It, as a refusal names it: where it comes from. */
+        String describe();
+
         /**
          * A jar the plugins file names, pinned by its SHA-256: copied, checked against the pin, and loaded from the copy
          * in a class loader of its own ({@link ApiOnly}).
@@ -144,6 +159,18 @@ final class Plugins implements AutoCloseable {
             public Jar { sha256 = sha256.clone(); }
 
             @Override public byte[] sha256() { return sha256.clone(); }
+
+            @Override public String describe() { return "the plugins file's plugin (" + jar + ")"; }
+        }
+
+        /**
+         * An instance the embedding app gives the builder: its own code, trusted as the rest of the app is, as it is
+         * already in the JVM. No jar, pin or class loader of its own: the instance is the plugin.
+         */
+        record Given(ServerPlugin plugin) implements Source {
+            @Override public String describe() {
+                return "a plugin given to the builder (" + plugin.getClass().getName() + ")";
+            }
         }
     }
 
@@ -218,13 +245,21 @@ final class Plugins implements AutoCloseable {
      * Loads every plugin {@code specs} list, starting none; they start in the order of their names.
      *
      * @param keyed whether the server has API keys, without which a plugin may listen on loopback alone
-     * @throws IllegalArgumentException naming the plugin (and its jar, for one), for a plugin set to listen past
-     *                                  loopback on a server without keys, a jar that isn't there, isn't the one pinned,
-     *                                  packs fornax-api, has a {@code Class-Path}, or holds no plugin, more than one, or
-     *                                  one by another name; nothing stays loaded then
+     * @throws IllegalArgumentException naming the plugin (and its jar, for one), for two plugins by one name, a plugin
+     *                                  set to listen past loopback on a server without keys, a jar that isn't there,
+     *                                  isn't the one pinned, packs fornax-api, has a {@code Class-Path}, or holds no
+     *                                  plugin, more than one, or one by another name; nothing stays loaded then
      */
     static Plugins load(List<Spec> specs, boolean keyed, Consumer<String> log) {
         if (specs.isEmpty()) return none();
+        Map<String, Spec> byName = new HashMap<>();
+        for (Spec s : specs) {
+            Spec first = byName.putIfAbsent(s.name(), s);
+            if (first != null)
+                throw new IllegalArgumentException("two plugins are named " + s.name() + ": " + first.source().describe()
+                        + " and " + s.source().describe() + "; each needs a name of its own, by which /health and the log "
+                        + "name it");
+        }
         List<Spec> sorted = specs.stream().sorted(Comparator.comparing(Spec::name)).toList();
         for (Spec s : sorted)
             if (!keyed && !s.listen().getAddress().isLoopbackAddress())
@@ -250,6 +285,8 @@ final class Plugins implements AutoCloseable {
     private static Loaded load(Spec s, Path copies) {
         return switch (s.source()) {
             case Source.Jar j -> jar(s, j, copies);
+            case Source.Given g -> new Loaded(s, g.plugin(), g.plugin().getClass().getClassLoader(), null,
+                    version(g.plugin(), "plugin " + s.name() + " (" + g.plugin().getClass().getName() + ")"));
         };
     }
 

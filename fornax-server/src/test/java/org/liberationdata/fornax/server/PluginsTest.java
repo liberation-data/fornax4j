@@ -7,6 +7,7 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Model;
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.plugin.PluginContext;
+import org.liberationdata.fornax.api.plugin.ServerPlugin;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 
 import java.net.URI;
@@ -559,6 +560,139 @@ class PluginsTest {
             catch (Throwable e) { thrown.complete(e); }
         });
         return thrown;
+    }
+
+    // ---- plugins given to the builder ----
+
+    /** A plugin of the test's own code, given to the builder: it tells what happens in {@link #events}, as a jar does. */
+    final class Own implements ServerPlugin {
+        final String name;
+        final boolean fail;
+        volatile PluginContext ctx;
+
+        Own(String name, boolean fail) {
+            this.name = name;
+            this.fail = fail;
+        }
+
+        Own(String name) { this(name, false); }
+
+        @Override public String name() { return name; }
+
+        @Override public void start(PluginContext ctx) {
+            this.ctx = ctx;
+            events.add("start " + name);
+            events.add("models " + ctx.fornax().models().stream().map(ModelInfo::id).toList());
+            if (fail) throw new IllegalStateException("no\nluck");
+        }
+
+        @Override public void stop() { events.add("stop " + name); }
+    }
+
+    @Test void aPluginGivenToTheBuilderStartsAfterTheModelsWithItsSettingsAndStopsBeforeThem() throws Exception {
+        engines.providers = List.of(new OneModel());
+        var own = new Own("own");
+        var settings = new java.util.HashMap<>(Map.of("greeting", "hello"));
+        FornaxServer s = builder(null).plugin(own, null, settings).build();
+        settings.put("greeting", "changed");   // copied as it was given
+        assertTrue(logged.contains("plugins: 1 (own)"), logged.toString());
+        assertTrue(events.isEmpty(), "loaded, not started: " + events);
+        server = s.start();
+        assertEquals(List.of("start own", "models [shared-model]"), events);
+        assertEquals(Map.of("greeting", "hello"), own.ctx.config());
+        assertThrows(UnsupportedOperationException.class, () -> own.ctx.config().put("x", "y"));
+        assertEquals(List.of("shared-model"), own.ctx.fornax().models().stream().map(ModelInfo::id).toList());
+        assertTrue(own.ctx.listenAddress().getAddress().isLoopbackAddress());
+        assertEquals(0, own.ctx.listenAddress().getPort());
+        assertTrue(logged.contains("plugin own started"), logged.toString());
+        assertTrue(health().contains("\"plugins\":[{\"name\":\"own\""), health());
+        var fornax = own.ctx.fornax();
+        server.close();
+        assertEquals(List.of("start own", "stop own", "engines closed"), lifecycle());
+        assertThrows(IllegalStateException.class, fornax::models);
+        assertFalse(((OneModel) engines.providers.getFirst()).closed);
+    }
+
+    /** As {@link #aStartThatThrowsStopsTheServerNamingThePlugin}, for plugins given to the builder. */
+    @Test void aGivenPluginsStartThatThrowsStopsTheServerNamingThePlugin() throws Exception {
+        FornaxServer s = builder(null).plugin(new Own("b-bad", true), null, Map.of())
+                .plugin(new Own("a-ok"), null, Map.of()).build();
+        var e = assertThrows(IllegalStateException.class, s::start);
+        assertTrue(e.getMessage().startsWith("plugin b-bad failed to start: java.lang.IllegalStateException: no\\nluck"),
+                e.getMessage());
+        assertEquals(List.of("start a-ok", "start b-bad", "stop a-ok", "engines closed"),
+                events.stream().filter(x -> !x.startsWith("models")).toList());
+        assertTrue(engines.closed);
+    }
+
+    @Test void aGivenPluginAndAJarRunTogetherInTheOrderOfTheirNames() throws Exception {
+        Path jar = PluginJars.jar(dir, "b-jar");
+        var a = new Own("a-own");
+        var c = new Own("c-own");
+        server = builder(PluginJars.file(dir, PluginJars.entry("b-jar", jar, key))).plugin(c, null, Map.of())
+                .plugin(a, null, Map.of()).build();
+        assertTrue(logged.contains("plugins: 3 (a-own, b-jar, c-own)"), logged.toString());
+        server.start();
+        assertEquals(List.of("start a-own", "start b-jar", "start c-own"), lifecycle());
+        assertNotSame(a.ctx, context());
+        assertSame(getClass().getClassLoader(), server.plugins().loaded().getFirst().loader, "a given one: its class's");
+        assertNotSame(getClass().getClassLoader(), server.plugins().loaded().get(1).loader);
+        server.close();
+        assertEquals(Set.of("stop a-own", "stop b-jar", "stop c-own"), Set.copyOf(lifecycle().subList(3, 6)));
+        assertEquals("engines closed", lifecycle().getLast());
+    }
+
+    @Test void aNameTakenTwiceFailsTheBuild() throws Exception {
+        var twice = assertThrows(IllegalArgumentException.class,
+                () -> builder(null).plugin(new Own("echo"), null, Map.of()).plugin(new Own("echo"), null, Map.of())
+                        .build());
+        String given = "a plugin given to the builder (" + Own.class.getName() + ")";
+        assertEquals("two plugins are named echo: " + given + " and " + given + "; each needs a name of its own, by which "
+                + "/health and the log name it", twice.getMessage());
+        Path jar = PluginJars.jar(dir, "echo");
+        var file = PluginJars.file(dir, PluginJars.entry("echo", jar, key));
+        var clash = assertThrows(IllegalArgumentException.class,
+                () -> builder(file).plugin(new Own("echo"), null, Map.of()).build());
+        assertTrue(clash.getMessage().startsWith("two plugins are named echo: the plugins file's plugin (" + jar
+                + ") and " + given), clash.getMessage());
+        assertTrue(events.isEmpty());
+    }
+
+    @Test void aGivenPluginListeningPastLoopbackNeedsAKeyAsAJarsDoes() throws Exception {
+        var wide = new java.net.InetSocketAddress("0.0.0.0", 0);
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> builder(null).plugin(new Own("own"), wide, Map.of()).build());
+        assertTrue(e.getMessage().startsWith("plugin own is set to listen on 0.0.0.0, which other machines can reach"),
+                e.getMessage());
+
+        var keyed = new Own("keyed");
+        server = builder(null).apiKey("sk-1").plugin(keyed, wide, Map.of()).build().start();
+        assertEquals(wide, keyed.ctx.listenAddress());
+        assertTrue(keyed.ctx.auth().required());
+        assertTrue(keyed.ctx.auth().accepts("sk-1"));
+        server.close();
+
+        var local = new Own("local");
+        var loopback = new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0);
+        server = builder(null).plugin(local, loopback, Map.of()).build().start();
+        assertEquals(loopback, local.ctx.listenAddress());
+        assertFalse(local.ctx.auth().required());
+    }
+
+    @Test void theBuilderRefusesAPluginItCantRun() {
+        var b = builder(null);
+        assertThrows(NullPointerException.class, () -> b.plugin(null, null, Map.of()));
+        assertThrows(NullPointerException.class, () -> b.plugin(new Own("own"), null, null));
+        var nulls = new java.util.HashMap<String, String>();
+        nulls.put("k", null);
+        assertThrows(NullPointerException.class, () -> b.plugin(new Own("own"), null, nulls));
+        var bad = assertThrows(IllegalArgumentException.class, () -> b.plugin(new Own("Own Plugin"), null, Map.of()));
+        assertEquals("a plugin given to the builder (" + Own.class.getName() + ") is named Own Plugin: a plugin's name is "
+                + "from 1 to 64 lower-case letters, digits and hyphens, starting with a letter or a digit", bad.getMessage());
+        assertThrows(IllegalArgumentException.class, () -> b.plugin(new Own(null), null, Map.of()));
+        var unresolved = java.net.InetSocketAddress.createUnresolved("nowhere.invalid", 8095);
+        assertTrue(assertThrows(IllegalArgumentException.class, () -> b.plugin(new Own("own"), unresolved, Map.of()))
+                .getMessage().startsWith("plugin own is set to listen on nowhere.invalid, which isn't resolved"));
     }
 
     // ---- the plugins file ----
