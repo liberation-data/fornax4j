@@ -51,8 +51,9 @@ final class Server {
               POST /v1/videos              (a clip with sound by a catalogue video set, LTX-2.5, as a job: poll
                                            GET /v1/videos/ID, then GET /v1/videos/ID/content for its mp4; needs
                                            ffmpeg, and about 45 GB of --budget-gb)
-              POST /v1/detections          (boxes round what labels name in a PNG or JPEG, by a catalogue detection
-                                           set, Grounding DINO; needs ONNX Runtime's library: GET /health says)
+              POST /v1/detections          (boxes round the things in a PNG or JPEG, by a catalogue detection set:
+                                           what labels name, by Grounding DINO, or with no labels what
+                                           Florence-2 finds and names; needs ONNX Runtime's library: GET /health says)
 
             The -m models are downloaded if need be, and loaded, before it starts; the first chat one answers
             requests that name no model. A request may also name a catalogue model already downloaded, which is

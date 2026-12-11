@@ -93,7 +93,7 @@ public enum VisionWeights {
     }
 
     /** The file of part {@code role} in the Hugging Face cache, where {@code fornax pull} puts it. */
-    private Path file(String role) {
+    Path file(String role) {
         var src = part(set(), role);
         return HfCache.require(src.repo(), src.file());
     }

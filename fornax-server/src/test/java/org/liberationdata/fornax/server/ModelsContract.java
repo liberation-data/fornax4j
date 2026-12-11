@@ -77,6 +77,8 @@ abstract class ModelsContract {
     static final String SONG = "ace-step-turbo";
     /** A detection set: on disk only where a test puts it there. */
     static final String DETECTION = "grounding-dino-tiny";
+    /** A detection set that names what it finds itself and takes no labels: on disk only where a test puts it there. */
+    static final String FLORENCE = "florence-2-base";
     /** Qwen3-ASR's sets, on disk too: transcription as text alone, through llama.cpp (#553). */
     static final String ASR = "qwen3-asr-0.6b", ASR_LARGE = "qwen3-asr-1.7b";
     /**
@@ -714,8 +716,9 @@ abstract class ModelsContract {
     /**
      * A detection set finds what the labels name, in the image's pixels, best first: the fake's one box of the whole
      * image for each label, a tenth less for each after the first. Its scores and boxes come back as they were found,
-     * through a server's JSON as in-process; a request refused (no labels, a WebP, a threshold of 0) is refused before
-     * anything is sent or loaded, in the same words on both sides. Loaded, it is listed as kind {@code detection}.
+     * through a server's JSON as in-process; a request refused (a blank label, a WebP, a threshold of 0) is refused
+     * before anything is sent or loaded, in the same words on both sides, and so is one with no labels, which Grounding
+     * DINO can't use. Loaded, it is listed as kind {@code detection}.
      */
     @Test void aDetectionSetFindsWhatTheLabelsName() throws Exception {
         onDisk(DETECTION);
@@ -724,7 +727,7 @@ abstract class ModelsContract {
         assertEquals(new Detections(64, 48, List.of(new Detections.Detection("cup", 0.9f, 0, 0, 64, 48),
                 new Detections.Detection("swimming pool", 0.8f, 0, 0, 64, 48))), found);
         assertEquals(List.of(DETECTION + "|cup,swimming pool"), fake.looked);
-        var refused = List.of(DetectRequest.of(png, List.of()),
+        var refused = List.of(DetectRequest.of(png, List.of(" ")),
                 DetectRequest.of("RIFF....WEBPVP8 ".getBytes(java.nio.charset.StandardCharsets.US_ASCII), List.of("cup")),
                 DetectRequest.of(png, List.of("cup")).withThreshold(0));
         for (DetectRequest r : refused) {
@@ -732,12 +735,38 @@ abstract class ModelsContract {
             assertEquals(assertThrows(IllegalArgumentException.class,
                     () -> org.liberationdata.fornax.api.internal.Requests.detect(r)).getMessage(), e.getMessage());
         }
+        assertEquals("labels is required by Grounding DINO tiny", assertThrows(IllegalArgumentException.class,
+                () -> fornax.detector(DETECTION).detect(png)).getMessage());
         assertEquals(1, fake.looked.size(), "nothing more sent to the model");
         assertEquals(List.of("DETECTION:" + DETECTION), fake.loaded);
         ModelInfo listed = listed().get(DETECTION);
         assertEquals("detection", listed.kind());
         assertEquals(ModelInfo.State.LOADED, listed.state());
         assertEquals(Set.of(Capability.DETECTION), listed.capabilities());
+    }
+
+    /**
+     * A detection set that names what it finds itself (Florence-2) takes a request with no labels, and answers with its
+     * own labels and no score, through a server's JSON as in-process; a cap keeps the first it wrote. Labels, a threshold
+     * or an overlap, which it can't use, are refused before it is loaded, in the same words on both sides; Grounding
+     * DINO's requests are as they were.
+     */
+    @Test void aFlorenceSetFindsWithoutLabelsAndScoresNothing() throws Exception {
+        onDisk(FLORENCE);
+        byte[] png = FornaxServerTest.picture("png", 64, 48);
+        for (DetectRequest r : List.of(DetectRequest.of(png, List.of("cup")), DetectRequest.of(png).withThreshold(0.5f),
+                DetectRequest.of(png).withNmsIou(0.5f))) {
+            var e = assertThrows(IllegalArgumentException.class, () -> fornax.detector(FLORENCE).detect(r));
+            assertTrue(e.getMessage().endsWith(" taken by Florence-2 base"), e.getMessage());
+        }
+        assertEquals(List.of(), fake.loaded, "refused before it loads");
+        Detections found = fornax.detector(FLORENCE).detect(png);
+        assertEquals(new Detections(64, 48, List.of(new Detections.Detection("car", null, 0, 0, 64, 48),
+                new Detections.Detection("person", null, 0, 0, 64, 48))), found);
+        assertEquals(List.of(new Detections.Detection("car", null, 0, 0, 64, 48)),
+                fornax.detector(FLORENCE).detect(DetectRequest.of(png).withMaxDetections(1)).detections());
+        assertEquals(List.of(FLORENCE + "|", FLORENCE + "|"), fake.looked);
+        assertEquals(List.of("DETECTION:" + FLORENCE), fake.loaded);
     }
 
     /**

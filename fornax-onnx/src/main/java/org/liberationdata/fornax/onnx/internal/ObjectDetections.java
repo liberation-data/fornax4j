@@ -15,7 +15,7 @@ import org.liberationdata.fornax.internal.LoadListener;
  *
  * <p><b>Not API.</b> Internal plumbing between Fornax4j's own modules, public only because the server is another module.
  * Don't build on it: it may change or go in any release. Applications detect with fornax-api's {@code Detector}, or with
- * {@code GroundingDino}.
+ * {@code GroundingDino} and {@code Florence2}.
  */
 public interface ObjectDetections {
 
@@ -27,9 +27,21 @@ public interface ObjectDetections {
     String unavailable();
 
     /**
+     * Refuses what the model by this name can't use of a request, from its catalogue entry, with nothing downloaded or
+     * loaded: no labels for a model that looks for what they name (Grounding DINO); labels, a threshold or an overlap for
+     * one that names what it finds itself and scores nothing (Florence-2). Each refusal's words begin with the field it
+     * refuses ({@code labels}, {@code threshold}, {@code nms_iou}), as {@code Requests}' do. A name that is no
+     * detection set here is left to the lookup.
+     *
+     * @throws IllegalArgumentException for the first value the model can't use
+     */
+    void check(String model, DetectRequest request);
+
+    /**
      * What the model by this name finds in the request's image, the request checked as a server checks it first
-     * ({@code Requests.detect}) and its image decoded upright. The model is found for detection whatever its name says,
-     * as the server finds it; {@code loads} is told of its load, and where the call's time went.
+     * ({@code Requests.detect}), then for the model ({@link #check}), and its image decoded upright. The model is found
+     * for detection whatever its name says, as the server finds it; {@code loads} is told of its load, and where the
+     * call's time went.
      *
      * @throws IllegalArgumentException as the provider's calls throw: {@code ModelRefusedException} for a model the
      *                                  lookup refuses, {@code UnknownModelException} for one not here, and a plain one for a

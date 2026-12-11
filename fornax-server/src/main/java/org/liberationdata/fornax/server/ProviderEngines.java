@@ -546,6 +546,18 @@ final class ProviderEngines implements Engines {
         checkedField(param, () -> { check.run(); return null; });
     }
 
+    /**
+     * A check whose refusals each begin with the name of the field they refuse, as {@code Requests}' detection checks
+     * and the detection provider's do ("threshold must be ..."): a 400 on that field, for a check of several fields.
+     */
+    static void checkNamedFields(Runnable check) {
+        try { check.run(); }
+        catch (IllegalArgumentException e) {
+            String m = e.getMessage();
+            throw ApiError.badRequest(m, m.substring(0, m.indexOf(' ')));
+        }
+    }
+
     // ---- transcription ----
 
     /**
@@ -704,22 +716,27 @@ final class ProviderEngines implements Engines {
      * fornax-onnx's provider, through {@link ObjectDetections}: the model found with nothing downloaded or loaded, then
      * refused where detection can't run here ({@link #checkDetection}), then found and leased as every route's is
      * ({@link #find}, through the runtime's {@link LocalRuntime#forCall}), so a model of another kind is a 400 on
-     * {@code model}, and one not loaded where models load only when told to a 409. An image whose header reads but
-     * which doesn't decode is a 400 on {@code image} ({@link Rgb.Refused}); a label the model's tokenizer can't read as
-     * one (a '.' in it), a 400 on {@code labels}. The call's timing is the pool's, as in-process.
+     * {@code model}, and one not loaded where models load only when told to a 409. What the model can't use of the
+     * request is a 400 on its field before that ({@link #checkDetect}). An image whose header reads but which doesn't
+     * decode is a 400 on {@code image} ({@link Rgb.Refused}); a label the model's tokenizer can't read as one (a '.' in
+     * it), a 400 on {@code labels}. The call's timing is the pool's, as in-process.
      */
     @Override public Detected detect(String model, DetectRequest request) {
-        checkDetect(model);
+        checkDetect(model, request);
         Found f = find(model, Capability.DETECTION, true);
         var timing = new LoadListener.Timing();
         try { return new Detected(f.id(), detector.detect(f.id(), request, timing), timing.get()); }
         catch (RuntimeException e) { throw provided(e, e instanceof Rgb.Refused ? "image" : "labels"); }
     }
 
-    /** {@link #detect}'s refusals that come before the model is downloaded or loaded: the lookup's, and {@link #checkDetection}. */
-    @Override public void checkDetect(String model) {
-        find(model, Capability.DETECTION, false);
+    /**
+     * {@link #detect}'s refusals that come before the model is downloaded or loaded: the lookup's, {@link #checkDetection},
+     * then what the model can't use of the request ({@link ObjectDetections#check}), a 400 on the field it names.
+     */
+    @Override public void checkDetect(String model, DetectRequest request) {
+        Found f = find(model, Capability.DETECTION, false);
         checkDetection();
+        checkNamedFields(() -> detector.check(f.id(), request));
     }
 
     // ---- video ----

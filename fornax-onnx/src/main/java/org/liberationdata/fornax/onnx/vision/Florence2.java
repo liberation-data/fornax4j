@@ -3,12 +3,14 @@ package org.liberationdata.fornax.onnx.vision;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.ValueLayout;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 import org.liberationdata.fornax.Json;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.onnx.ByteLevelBpe;
@@ -144,17 +146,34 @@ public final class Florence2 implements AutoCloseable {
 
     /** Florence-2 from the catalogue, its files checked against their pins: {@link VisionWeights#FLORENCE_2_BASE}. */
     public static Florence2 open(VisionWeights weights, OrtSession.Options options) {
-        if (weights.set().kind() != ModelSet.Kind.DETECTION || weights.set().part("decoder").isEmpty()) {
-            throw new IllegalArgumentException(weights.title() + " isn't Florence-2");
-        }
-        var tokenizer = ByteLevelBpe.fromTokenizerJson(weights.text("tokenizer"));
-        String preprocessor = weights.text("preprocessor"), generation = weights.text("generation");
+        return open(weights.set(), weights::file, options);
+    }
+
+    /**
+     * Whether a catalogue set is Florence-2's: a detection set with a decoder, as Grounding DINO's, the other detection
+     * sets, have none. By its parts rather than its id, so that a larger Florence-2 set in the catalogue is one too.
+     */
+    public static boolean isFlorence2(ModelSet set) {
+        return set.kind() == ModelSet.Kind.DETECTION && set.part("decoder").isPresent();
+    }
+
+    /**
+     * A catalogue Florence-2 set opened from its files where they were found, each by its role ({@code vision},
+     * {@code embed}, {@code encoder}, {@code decoder}, and the {@code tokenizer}, {@code preprocessor} and
+     * {@code generation} configs) and checked against the catalogue's pin: for a provider that finds a set through its
+     * own hub, which may not be the default Hugging Face cache {@link #open(VisionWeights, OrtSession.Options)} reads.
+     * The vision encoder is opened with {@link #visionOptions}.
+     */
+    public static Florence2 open(ModelSet set, Function<String, Path> files, OrtSession.Options options) {
+        if (!isFlorence2(set)) throw new IllegalArgumentException(set.title() + " isn't Florence-2");
+        var tokenizer = ByteLevelBpe.fromTokenizerJson(VisionWeights.text(set, "tokenizer", files));
+        String preprocessor = VisionWeights.text(set, "preprocessor", files), generation = VisionWeights.text(set, "generation", files);
         var opened = new ArrayList<OnnxModel>();
         try {
-            opened.add(OnnxModel.open(weights.source("vision"), visionOptions(options)));
-            for (String role : List.of("embed", "encoder", "decoder")) opened.add(OnnxModel.open(weights.source(role), options));
+            opened.add(OnnxModel.open(VisionWeights.source(set, "vision", files), visionOptions(options)));
+            for (String role : List.of("embed", "encoder", "decoder")) opened.add(OnnxModel.open(VisionWeights.source(set, role, files), options));
             return new Florence2(opened.get(0), opened.get(1), opened.get(2), opened.get(3), tokenizer, preprocessor,
-                    generation, weights.title());
+                    generation, set.title());
         } catch (RuntimeException | Error e) {
             opened.forEach(OnnxModel::close);
             throw e;

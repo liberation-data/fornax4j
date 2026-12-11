@@ -68,7 +68,7 @@ final class NoEngines implements Engines {
 
     @Override public Detected detect(String model, org.liberationdata.fornax.api.DetectRequest request) { throw none(model); }
 
-    @Override public void checkDetect(String model) { throw none(model); }
+    @Override public void checkDetect(String model, org.liberationdata.fornax.api.DetectRequest request) { throw none(model); }
 
     @Override public List<Listed> models() { return List.of(); }
 
