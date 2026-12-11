@@ -203,6 +203,59 @@ class FetchTest {
         } finally { Files.setPosixFilePermissions(snapshots, mode); }
     }
 
+    // ---- cachedSet (#758) ----
+
+    static List<String> files(ModelSet s) { return s.parts().stream().map(p -> p.primary().file()).toList(); }
+
+    @Test void cachedSetTakesWhatATagPicksOrTheWholeRepoFromTheDiskAlone() throws Exception {
+        hub().fetch(REPO + ":Q8_0", PullListener.NONE);
+        hub().fetch(REPO + ":mmproj-m-F16.gguf", PullListener.NONE);
+        int listings = fake.listings.size();
+        var offline = builder().offline(true).build();
+        assertEquals(List.of("m-Q8_0.gguf"), files(offline.cachedSet(ModelRef.parse(REPO + ":q8_0")).orElseThrow()));
+        assertEquals(List.of("m-Q8_0.gguf"),
+                files(offline.cachedSet(ModelRef.parse(REPO + "@" + FakeHub.commit(REPO) + ":Q8_0")).orElseThrow()));
+        assertEquals(List.of("m-Q8_0.gguf", "mmproj-m-F16.gguf"), files(offline.cachedSet(ModelRef.parse(REPO)).orElseThrow()));
+        assertEquals(Optional.empty(), offline.cachedSet(ModelRef.parse(REPO + ":Q4_K_M")), "not downloaded");
+        assertEquals(Optional.empty(), offline.cachedSet(ModelRef.parse(REPO + "@" + "c".repeat(40) + ":Q8_0")), "another commit");
+        assertEquals(Optional.empty(), offline.cachedSet(ModelRef.parse("no/Such-GGUF")));
+        var branch = assertThrows(IllegalArgumentException.class, () -> offline.cachedSet(ModelRef.parse(REPO + "@main:Q8_0")));
+        assertTrue(branch.getMessage().contains("at a commit"), branch.getMessage());
+        assertEquals(listings, fake.listings.size(), "no Hub");
+    }
+
+    @Test void cachedSetTakesASplitGgufsPartsTogether() throws Exception {
+        fake.add("big/Split-GGUF", "Q6_K/big-Q6_K-00001-of-00002.gguf", 1_000, true);
+        fake.add("big/Split-GGUF", "Q6_K/big-Q6_K-00002-of-00002.gguf", 1_000, true);
+        hub().fetch("big/Split-GGUF:Q6_K", PullListener.NONE);
+        assertEquals(List.of("Q6_K/big-Q6_K-00001-of-00002.gguf", "Q6_K/big-Q6_K-00002-of-00002.gguf"),
+                files(hub().cachedSet(ModelRef.parse("big/Split-GGUF:Q6_K")).orElseThrow()));
+    }
+
+    @Test void cachedSetNamesTheModelsAnAmbiguousTagMatches() throws Exception {
+        fake.add(REPO, "m-UD-Q4_K_M.gguf", 1_000, true);
+        hub().fetch(REPO + ":m-Q4_K_M.gguf", PullListener.NONE);
+        hub().fetch(REPO + ":m-UD-Q4_K_M.gguf", PullListener.NONE);
+        var e = assertThrows(IllegalArgumentException.class, () -> hub().cachedSet(ModelRef.parse(REPO + ":Q4_K_M")));
+        assertTrue(e.getMessage().contains(REPO + ":m-UD-Q4_K_M.gguf") && e.getMessage().contains(REPO + ":m-Q4_K_M.gguf"), e.getMessage());
+    }
+
+    /** refs/main moved on to a commit not downloaded: the files in the older snapshot are still the reference's. */
+    @Test void evictingACachedSetFindsFilesOutsideMainsSnapshotAndRemovesTheRepoFolder() throws Exception {
+        hub().fetch(REPO + ":Q8_0", PullListener.NONE);
+        hub().fetch(REPO + "@" + FakeHub.commit(REPO) + ":Q4_K_M", PullListener.NONE);
+        Path repoDir = cache.resolve("models--org--Model-GGUF");
+        Files.writeString(repoDir.resolve("refs/main"), "b".repeat(40));
+        Files.createDirectories(repoDir.resolve(".no_exist/" + FakeHub.commit(REPO)));
+        Files.writeString(repoDir.resolve(".no_exist/" + FakeHub.commit(REPO) + "/config.json"), "");
+        FornaxHub hub = builder().offline(true).build();
+        Eviction one = hub.evict(hub.cachedSet(ModelRef.parse(REPO + ":Q8_0")).orElseThrow());
+        assertTrue(one.bytesFreed() >= 30_000, "freed " + one.bytesFreed());
+        assertEquals(List.of("m-Q4_K_M.gguf"), files(hub.cachedSet(ModelRef.parse(REPO)).orElseThrow()));
+        hub.evict(hub.cachedSet(ModelRef.parse(REPO)).orElseThrow());
+        assertFalse(Files.exists(repoDir), "refs/ and .no_exist/ go with the last file");
+    }
+
     @Test void offlineWithNothingCachedSaysSo() {
         var e = assertThrows(HubException.class, () -> builder().offline(true).build().fetch(REPO + ":Q8_0", PullListener.NONE));
         assertEquals(HubException.Reason.OFFLINE, e.reason());

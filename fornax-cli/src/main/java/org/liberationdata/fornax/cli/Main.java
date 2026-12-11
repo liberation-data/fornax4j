@@ -33,7 +33,7 @@ public final class Main {
 
               pull <model> [file...]   download from Hugging Face into the HF cache
               list                     the catalogue's models, what's downloaded, other GGUFs in the cache
-              rm <alias>               delete a model's files from the cache
+              rm <alias|org/name>      delete a model's files from the cache
               chat <model> ["prompt"]  chat with a GGUF language model (interactive without a prompt)
               image <model> "prompt"   draw an image (flux2-klein, ...)
               song <model> "about"     make a song (ace-step-turbo, ...)

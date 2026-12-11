@@ -231,6 +231,34 @@ public final class FornaxHub {
         return out;
     }
 
+    /**
+     * A model pulled by reference as the cache has it, for {@link #planEviction} and {@link #evict}, which remove a
+     * reference's files as they do a catalogue set's: with a tag, the files {@link ModelRef#pick} takes (a file by its
+     * path or name, a split GGUF's parts together); with none, every file of the repo in the cache, from any snapshot.
+     * From the disk alone, never the Hub. Empty when the cache has none of it. At a commit, the files are that snapshot's,
+     * but evict takes a path from every snapshot of the repo, so another commit's version of the same file goes too.
+     *
+     * @throws IllegalArgumentException for a reference on a branch or tag ({@code @dev}), whose files only the Hub can
+     *                                  name, or a tag that matches several models in the cache, naming them
+     */
+    public Optional<ModelSet> cachedSet(ModelRef ref) throws HubException {
+        if (ref.onBranch())
+            throw new IllegalArgumentException(ref + ": name it without the revision, or at a commit, as only the Hub knows "
+                    + "which files a branch or tag has");
+        Map<String, Path> cached = ref.revision() != null ? snapshotFiles(ref.repo(), ref.revision()) : HfCache.files(cache.root(), ref.repo());
+        if (cached.isEmpty()) return Optional.empty();
+        List<String> files;
+        if (ref.tag() == null) files = List.copyOf(cached.keySet());
+        else {
+            try { files = ref.pick(cached.keySet(), true); }
+            catch (HubException e) {
+                if (e.reason() == Reason.NOT_FOUND) return Optional.empty();
+                throw e;
+            }
+        }
+        return Optional.of(refSet(ref, ref.revision() == null ? "main" : ref.revision(), files, cached));
+    }
+
     /** The complete files in one snapshot of repo, by path, as {@link HfCache#files} counts them. */
     private Map<String, Path> snapshotFiles(String repo, String commit) { return HfCache.snapshotFiles(cache.snapshots(repo).resolve(commit)); }
 

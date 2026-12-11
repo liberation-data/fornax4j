@@ -161,6 +161,7 @@ a repo (`org/name`) stops at once, as listing its files needs the Hub.
 fornax list            # each alias: downloaded, partly downloaded or not; sizes; other GGUF models in the cache, each with what its header says it is
 fornax rm flux2-klein  # delete a model's files from the cache, keeping any another downloaded model uses
 fornax rm ace-step --dry-run   # list each file it would delete, and each model it would break
+fornax rm unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M   # a model pulled by reference; org/name alone removes the repo's every file
 ```
 
 A model whose files are all another's (`ace-step-turbo`'s are all in `ace-step`) would lose them when that one is

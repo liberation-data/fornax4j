@@ -5,6 +5,7 @@ import org.liberationdata.fornax.hub.Eviction;
 import org.liberationdata.fornax.hub.EvictionPlan;
 import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelRef;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Part;
 
@@ -18,7 +19,8 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
- * {@code fornax rm}: a catalogue model's files out of the Hugging Face cache, through {@link FornaxHub#evict}. Models
+ * {@code fornax rm}: a catalogue model's files out of the Hugging Face cache, through {@link FornaxHub#evict}, or a
+ * model's pulled by reference ({@code org/name[:file]}, as {@link FornaxHub#cachedSet} finds them). Models
  * share files, and removing one can take a file another downloaded model needs (ACE-Step turbo's are all in ACE-Step),
  * so {@link FornaxHub#planEviction} is asked first, and such a model is named and the user asked before anything goes.
  */
@@ -26,22 +28,23 @@ final class Remove {
     static final Set<String> FLAGS = Set.of("dry-run", "yes");
 
     static final String USAGE = """
-            usage: fornax rm <alias> [--dry-run] [--yes]
+            usage: fornax rm <alias | org/name[:file]> [--dry-run] [--yes]
 
               --dry-run   list each file it would delete and each model it would break; delete nothing
               --yes       don't ask before removing files another downloaded model needs
 
-            Deletes the model's files from the Hugging Face cache, and any partial download of them. A file
-            another downloaded model also uses is kept (ACE-Step's VAE, say) while that model has files of its own
-            there. A model all of whose files this one shares (ace-step-turbo, removing ace-step) would lose them:
-            rm names it and asks first, or without a terminal refuses unless given --yes. Files in FORNAX_MODEL_DIRS
-            are never touched. Other files are left to `hf cache rm`.""";
+            Deletes the model's files from the Hugging Face cache, and any partial download of them. A model pulled by
+            reference goes the same way: org/name[:TAG] removes the files that reference names
+            (unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M, or a file by its path), and org/name alone every file of that
+            repo in the cache. A file another downloaded model also uses is kept (ACE-Step's VAE, say) while that model
+            has files of its own there. A model all of whose files this one shares (ace-step-turbo, removing ace-step)
+            would lose them: rm names it and asks first, or without a terminal refuses unless given --yes. Files in
+            FORNAX_MODEL_DIRS are never touched.""";
 
     static int run(Args a, FornaxHub hub, PrintStream out, BufferedReader in, boolean interactive) throws IOException {
-        if (a.positional().size() != 1 || !a.options().isEmpty()) throw new UsageException("give one alias (see fornax list)");
-        String name = a.positional(0);
-        ModelSet m = ModelCatalog.byName(name).orElseThrow(() -> new Main.Failure("No alias " + name + "; fornax rm takes "
-                + Models.aliases() + ". For other files, use `hf cache rm`."));
+        if (a.positional().size() != 1 || !a.options().isEmpty())
+            throw new UsageException("give one alias or org/name[:file] (see fornax list)");
+        ModelSet m = model(a.positional(0), hub);
         EvictionPlan plan = hub.planEviction(m);
         String breaks = plan.breaks().stream().map(ModelSet::id).collect(Collectors.joining(", "));
         if (a.has("dry-run")) {
@@ -70,6 +73,17 @@ final class Remove {
         if (!breaks.isEmpty()) out.println("  " + breaks + " will need pulling again");
         kept(e.kept(), out);
         return 0;
+    }
+
+    /** The catalogue set by its alias, else what the cache has of the reference; a failure naming what rm takes. */
+    private static ModelSet model(String name, FornaxHub hub) throws IOException {
+        var alias = ModelCatalog.byName(name);
+        if (alias.isPresent()) return alias.get();
+        var ref = ModelRef.tryParse(name).orElseThrow(() -> new Main.Failure("No alias " + name + "; fornax rm takes "
+                + Models.aliases() + ", or a model pulled by reference, as org/name[:file]."));
+        try {
+            return hub.cachedSet(ref).orElseThrow(() -> new Main.Failure(ref + " isn't in the Hugging Face cache (see fornax list)."));
+        } catch (IllegalArgumentException e) { throw new Main.Failure(e.getMessage()); }
     }
 
     private static void kept(List<Part> kept, PrintStream out) {
