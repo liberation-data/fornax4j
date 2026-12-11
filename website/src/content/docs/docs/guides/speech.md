@@ -141,8 +141,9 @@ rounding for Kokoro, ZONOS3 and LFM3-Audio.
 ## Streamed speech
 
 For a conversation, the first words should play while the rest is still being made. fornax-api's
-`Speaker.speakAsync` speaks the text a sentence at a time (a long first sentence is cut at a clause after about 60
-characters, so the first chunk comes quickly) and gives each `SpeechChunk` (its `samples`, `sampleRate` and the
+`Speaker.speakAsync` speaks the text a sentence at a time (a first sentence over 60 characters is cut at its
+first clause at least 15 characters in, so the first chunk comes quickly) and gives each `SpeechChunk` (its
+`samples`, `sampleRate` and the
 `text` it speaks) to a callback as soon as it is ready, off the calling thread:
 
 <!-- snippet: Speech#streamed -->

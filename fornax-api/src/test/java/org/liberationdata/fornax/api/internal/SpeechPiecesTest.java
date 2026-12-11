@@ -45,14 +45,22 @@ class SpeechPiecesTest {
         assertEquals(List.of("- one", "- two"), SpeechPieces.of("- one\n \n- two"));
     }
 
-    /** About 60 characters in, a clause ends the first piece, so it comes quickly; only the first is cut so. */
+    /**
+     * A first sentence over 60 characters is cut at its first clause at least 15 in, so the first piece comes quickly;
+     * only the first is cut so.
+     */
     @Test
     void aLongFirstSentenceIsCutAtAClause() {
-        String first = "When the sun came up over the hills behind the old farmhouse at last,";
+        String first = "When the sun came up over the hills,";
         String rest = " the dogs began to bark, and the cows, slowly, walked out to the field.";
         String second = "Then, a long while later, after the farmer had eaten, and the dogs had slept, it rained.";
         assertEquals(List.of(first, rest.strip(), second), SpeechPieces.of(first + rest + " " + second));
         assertEquals(List.of("Short, and sweet.", "Yes."), SpeechPieces.of("Short, and sweet. Yes."), "a short sentence isn't cut");
+        assertEquals(List.of("Thanks for calling, how can I help?"), SpeechPieces.of("Thanks for calling, how can I help?"),
+                "nor one of 60 characters or fewer, though its clause is past 15");
+        assertEquals(List.of("Well, yes, I think that the booking for this afternoon is still there,", "somewhere."),
+                SpeechPieces.of("Well, yes, I think that the booking for this afternoon is still there, somewhere."),
+                "a clause sooner than 15 characters in doesn't cut it: the next one does");
         assertEquals(List.of("a".repeat(70) + "，", "然后。"), SpeechPieces.of("a".repeat(70) + "，然后。"));
         assertEquals(List.of("x".repeat(70) + " at 10:30 and 3,000 more"), SpeechPieces.of("x".repeat(70) + " at 10:30 and 3,000 more"),
                 "a clause mark inside a number isn't one");

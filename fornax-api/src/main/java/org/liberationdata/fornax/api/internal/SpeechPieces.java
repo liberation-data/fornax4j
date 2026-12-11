@@ -10,7 +10,7 @@ import java.util.Set;
  * {@code stream_format}), shared so that a server and an in-process speaker cut a text the same way. A speech model
  * speaks a whole text before it gives any of it (Kokoro decodes it in one step), so the first audio can come no sooner
  * than the first piece is spoken: the pieces are sentences, which a model speaks naturally on their own, and a long
- * first sentence is cut at a clause too, so that a conversation's first words play while the rest is still being made.
+ * first sentence (over {@link #LONG_FIRST_SENTENCE} characters) is cut at its first clause too, so that a conversation's first words play while the rest is still being made.
  *
  * <p>A sentence ends at {@code .}, {@code !}, {@code ?} or {@code …} (a run of them, and the closing quotes or
  * brackets after it) followed by whitespace or the end, and at {@code 。！？}, which CJK text follows with no space. A
@@ -26,10 +26,17 @@ public final class SpeechPieces {
     private SpeechPieces() {}
 
     /**
-     * How long the first piece grows before a clause mark ({@code ,} {@code ;} {@code :}) ends it: about a second of
-     * speech, short enough to come quickly, long enough to sound like speech rather than a word at a time.
+     * A first sentence longer than this is cut at a clause: about a second of speech, which a model on a GPU speaks in
+     * a few hundred milliseconds (Kokoro, about 4.5 ms a character), too long to wait for before the first audio.
      */
-    public static final int FIRST_CLAUSE_AFTER = 60;
+    public static final int LONG_FIRST_SENTENCE = 60;
+
+    /**
+     * How far into a long first sentence a clause mark ({@code ,} {@code ;} {@code :}) must come to end the first
+     * piece: far enough that it sounds like speech rather than a word at a time ("Thanks for calling,"), near enough
+     * that it comes quickly.
+     */
+    public static final int FIRST_CLAUSE_AFTER = 15;
 
     private static final Set<String> ABBREVIATIONS = Set.of("mr", "mrs", "ms", "dr", "prof", "st", "jr", "sr", "vs", "cf",
             "mt", "fig", "approx", "dept", "est", "gen", "gov", "inc", "ltd", "co", "corp", "no", "nos", "vol");
@@ -41,17 +48,32 @@ public final class SpeechPieces {
     public static List<String> of(String text) {
         List<int[]> ranges = new ArrayList<>();
         int n = text.length(), start = 0;
+        boolean cutAtClause = longSentence(text, 0);
         for (int i = 0; i < n; ) {
-            int end = endAt(text, start, i, ranges.isEmpty());
+            int end = endAt(text, start, i, cutAtClause);
             if (end < 0) {
                 i++;
                 continue;
             }
             if (!text.substring(start, end).isBlank()) ranges.add(new int[] {start, end});
             start = i = Math.max(end, i + 1);
+            cutAtClause = ranges.isEmpty() && longSentence(text, start);
         }
         if (!text.substring(start).isBlank()) ranges.add(new int[] {start, n});
         return pieces(text, merged(text, ranges));
+    }
+
+    /** Whether the sentence that begins at {@code start} is longer than {@link #LONG_FIRST_SENTENCE}, stripped. */
+    private static boolean longSentence(String text, int start) {
+        int n = text.length(), end = n;
+        for (int i = start; i < n; i++) {
+            int e = endAt(text, start, i, false);
+            if (e >= 0) {
+                end = e;
+                break;
+            }
+        }
+        return text.substring(start, end).strip().length() > LONG_FIRST_SENTENCE;
     }
 
     /**

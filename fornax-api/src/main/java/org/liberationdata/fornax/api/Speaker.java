@@ -61,8 +61,8 @@ public interface Speaker extends Model {
     /**
      * The text, spoken as {@link #speak(String, String, float, int)} speaks it, a piece at a time, each given to
      * {@code onChunk} as soon as it is spoken, off the calling thread: so that, for a voice agent, the first sentence
-     * plays while the rest is still being made. The pieces are the text's sentences, and a long first sentence is cut at
-     * a clause too (after about 60 characters), so that the first chunk comes quickly; each chunk says the piece it
+     * plays while the rest is still being made. The pieces are the text's sentences, and a first sentence over 60 characters is
+     * cut at its first clause at least 15 characters in, so that the first chunk comes quickly; each chunk says the piece it
      * speaks ({@link SpeechChunk#text()}), and every chunk of a call has the same rate. A model speaks each piece on its
      * own, so a sentence may not run into the next quite as it would in one call.
      *
