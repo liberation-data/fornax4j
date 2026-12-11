@@ -263,8 +263,9 @@ try (Fornax fornax = Fornax.open(FornaxConfig.local());     // in-process: a ser
         }
     })) {
         byte[] pcm = new byte[48_000 / 50 * 2];   // 20 ms
-        while (!stopped() && mic.read(pcm, 0, pcm.length) > 0) {
-            float[] samples = new float[pcm.length / 2];
+        int read;
+        while (!stopped() && (read = mic.read(pcm, 0, pcm.length)) > 0) {
+            float[] samples = new float[read / 2];   // a short read at the end: only what came
             for (int i = 0; i < samples.length; i++)
                 samples[i] = (short) ((pcm[2 * i + 1] << 8) | (pcm[2 * i] & 0xff)) / 32768f;
             stream.feed(samples);
