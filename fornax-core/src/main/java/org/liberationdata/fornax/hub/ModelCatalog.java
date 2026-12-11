@@ -28,6 +28,13 @@ import static org.liberationdata.fornax.api.Capability.*;
 public final class ModelCatalog {
     private ModelCatalog() {}
 
+    /**
+     * FLUX 3 Image Klein's license, Black Forest Labs' FLUX Kommunity License v1.0: non-commercial use, except that a
+     * Qualifying User (under US$5M gross annual revenue, with affiliates) may use what it makes commercially.
+     */
+    public static final String FLUX_KOMMUNITY_LICENSE = "FLUX Kommunity License v1.0 (not open source): non-commercial use "
+            + "only, except that an organisation under US$5M in annual revenue may use the images it makes commercially";
+
     /** YuE2's weights' license, as Fornax's README and website say it. */
     public static final String YUE2_LICENSE = "CC BY-NC 4.0: no commercial use of the weights or of what they make";
 
@@ -105,6 +112,7 @@ public final class ModelCatalog {
      */
     public static final String ONNX_COMMUNITY_LICENSE = "Apache-2.0 (onnx-community's ONNX conversion, as its model card states)";
     private static final At FLUX2_KLEIN = new At("black-forest-labs/FLUX.2-klein-base-4b-fp8", "103db268c10d4d3921101b46057671f9ac460da6");
+    private static final At FLUX3_KLEIN = new At("leejet/flux-3-image-klein-GGUF", "57dfa91df2284f4985a4107c399d05d12e0f9b63");
     private static final At FLUX2_DEV = new At("Comfy-Org/flux2-dev", "9630c1b4b6e690497ae0c19bb6b1b35d4ebedcb7");
     private static final At Z_IMAGE = new At("Comfy-Org/z_image_turbo", "6fc90a3b1b653e935a0d175e260736de25b84df5");
     private static final At QWEN_IMAGE_EDIT = new At("Comfy-Org/Qwen-Image-Edit_ComfyUI", "f68ace85e60b4a02a323e394253731947657b7d2");
@@ -181,6 +189,7 @@ public final class ModelCatalog {
             Map.entry("qwen3-asr-1.7b", EnumSet.of(TRANSCRIPTION)),
             Map.entry("lfm3-audio-asr", EnumSet.of(TRANSCRIPTION, LANGUAGE)),
             Map.entry("flux2-klein", EnumSet.of(IMAGE, IMAGE_EDIT)),
+            Map.entry("flux3-klein", EnumSet.of(IMAGE, IMAGE_EDIT)),
             Map.entry("qwen-image", EnumSet.of(IMAGE)),
             Map.entry("qwen-image-edit", EnumSet.of(IMAGE_EDIT)),
             Map.entry("z-image-turbo", EnumSet.of(IMAGE)),
@@ -239,12 +248,17 @@ public final class ModelCatalog {
 
     /**
      * The guidance scale an image set is tuned for, where a request doesn't say: Qwen-Image 2.5, FLUX.2 [klein] 4.0,
-     * Z-Image Turbo and ERNIE-Image-Turbo 1.0 (they are distilled to run without guidance).
+     * Z-Image Turbo, ERNIE-Image-Turbo and FLUX 3 Image Klein 1.0 (they are distilled to run without guidance).
      */
-    public static double imageCfg(ModelSet m) { return distilled(m) ? 1.0 : m.id().startsWith("qwen") ? 2.5 : 4.0; }
+    public static double imageCfg(ModelSet m) {
+        return distilled(m) || m.id().equals("flux3-klein") ? 1.0 : m.id().startsWith("qwen") ? 2.5 : 4.0;
+    }
 
-    /** The steps an image set takes, where a request doesn't say: 20, or 8 for the distilled Turbos. */
-    public static int imageSteps(ModelSet m) { return distilled(m) ? 8 : 20; }
+    /**
+     * The steps an image set takes, where a request doesn't say: 20; 8 for the distilled Turbos; 16 for FLUX 3 Image
+     * Klein, as Black Forest Labs distilled it to take.
+     */
+    public static int imageSteps(ModelSet m) { return distilled(m) ? 8 : m.id().equals("flux3-klein") ? 16 : 20; }
 
     /**
      * Whether an image set edits a picture rather than drawing one from nothing, so a request without a reference image
@@ -254,20 +268,22 @@ public final class ModelCatalog {
 
     /**
      * Whether an image set takes reference images ({@code DiffusionModel.Request.withRefImages}): one it edits or composes
-     * from. Qwen-Image-Edit needs one ({@link #needsRefImage}); FLUX.2 [klein] may have them. Others draw from the prompt alone.
+     * from. Qwen-Image-Edit needs one ({@link #needsRefImage}); FLUX.2 [klein] and FLUX 3 Image Klein may have them. Others draw from the prompt alone.
      */
     public static boolean takesRefImages(ModelSet m) { return maxRefImages(m) > 0; }
 
     /**
      * The most reference images an image set takes in one request; 0 for a set that draws from the prompt alone. Each
      * is as its model was trained to take them: Qwen-Image-Edit 2511 edits from 1 to 3 images (its model card's
-     * multi-image editing), and FLUX.2 [klein] composes from up to 4 (Black Forest Labs' limit for it). Each one is
+     * multi-image editing), FLUX.2 [klein] composes from up to 4 (Black Forest Labs' limit for it), and FLUX 3 Image Klein
+     * from up to 10 (its model card's). Each one is
      * encoded and attended to at every step, so more cost time and memory the model wasn't made to repay.
      */
     public static int maxRefImages(ModelSet m) {
         return switch (m.id()) {
             case "qwen-image-edit" -> 3;
             case "flux2-klein" -> 4;
+            case "flux3-klein" -> 10;
             default -> 0;
         };
     }
@@ -479,6 +495,13 @@ public final class ModelCatalog {
                 FLUX2_DEV.part("vae", "split_files/vae/flux2-vae.safetensors", "d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5"),
                 Z_IMAGE.part("llm", "split_files/text_encoders/qwen_3_4b.safetensors", "6c671498573ac2f7a5501502ccce8d2b08ea6ca2f661c458e708f36b36edfc5a"))
                 .withAliases("image:flux2-klein"));
+        // FLUX 3 Image Klein: distilled, 16 steps without guidance; the FLUX.2 VAE, and Qwen3-VL 4B as its text
+        // encoder, the qwen3-vl-4b chat set's file (stable-diffusion.cpp's docs/models/flux3.md)
+        l.add(ModelSet.of("flux3-klein", Kind.IMAGE, "FLUX 3 Image Klein", "stable-diffusion.cpp",
+                FLUX3_KLEIN.part("diffusion_model", "flux3-image-klein-Q8_0.gguf", "8b71ffd749bcacbd50cc0acca4f2d31a044c94412743e1e780db99bf13f89752"),
+                FLUX2_DEV.part("vae", "split_files/vae/flux2-vae.safetensors", "d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5"),
+                QWEN3_VL.part("llm", "Qwen3VL-4B-Instruct-Q4_K_M.gguf", "66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a"))
+                .withLicense(FLUX_KOMMUNITY_LICENSE).withAliases("image:flux3-klein"));
         l.add(ModelSet.of("qwen-image", Kind.IMAGE, "Qwen-Image 2512", "stable-diffusion.cpp",
                 QWEN_IMAGE.part("diffusion_model", "split_files/diffusion_models/qwen_image_2512_fp8_e4m3fn.safetensors", "5dc80554d5d83390046a2f4a94ece06afb7700bf7b0aaf8bde9769793875876b"),
                 QWEN_IMAGE_VAE, QWEN_VL)

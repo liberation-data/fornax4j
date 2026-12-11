@@ -1495,12 +1495,12 @@ class FornaxServerTest {
     }
 
     /**
-     * Each edit limit takes a request exactly at it: as many images as the model takes (3, 4), a file of exactly
+     * Each edit limit takes a request exactly at it: as many images as the model takes (3, 4, 10), a file of exactly
      * MAX_EDIT_IMAGE_BYTES, and one of exactly MAX_EDIT_IMAGE_PIXELS (4096 x 4096); a column more is refused.
      */
     @Test void anEditExactlyAtEachLimitIsTaken() throws Exception {
         byte[] png = picture("png", 64, 64);
-        for (var most : List.of(java.util.Map.entry("qwen-image-edit", 3), java.util.Map.entry("flux2-klein", 4))) {
+        for (var most : List.of(java.util.Map.entry("qwen-image-edit", 3), java.util.Map.entry("flux2-klein", 4), java.util.Map.entry("flux3-klein", 10))) {
             List<FormPart> parts = new ArrayList<>(List.of(FormPart.field("model", most.getKey()), FormPart.field("prompt", "p")));
             for (int i = 0; i < most.getValue(); i++) parts.add(FormPart.file("image", png));
             var r = edit(parts.toArray(FormPart[]::new));

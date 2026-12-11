@@ -263,7 +263,7 @@ models with the same files:
 | `RERANK` | `qwen3-reranker-0.6b` |
 | `SPEECH` | `kokoro`, `zonos3-mini`, `voxcpm2`, `lfm3-audio` |
 | `TRANSCRIPTION` | whisper.cpp: `whisper-large-v3-turbo`, `whisper-base.en`; llama.cpp: `qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `lfm3-audio-asr` |
-| `IMAGE` | `flux2-klein` (about 12 GB), `qwen-image` (about 30 GB), `qwen-image-edit` (about 50 GB), `z-image-turbo` (about 21 GB), `ernie-image-turbo` (about 13 GB) |
+| `IMAGE` | `flux2-klein` (about 12 GB), `flux3-klein`, `qwen-image` (about 30 GB), `qwen-image-edit` (about 50 GB), `z-image-turbo` (about 21 GB), `ernie-image-turbo` (about 13 GB) |
 | `SONG` | acestep.cpp: `ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`, `ace-step-xl` (about 11 GB); yue2.cpp: `yue2` |
 | `VIDEO` | `ltx-2.5-distilled` (about 40 GB, gated), `ltx-2.5-dev` (about 40 GB, gated) |
 | `DETECTION` | `grounding-dino-tiny` |

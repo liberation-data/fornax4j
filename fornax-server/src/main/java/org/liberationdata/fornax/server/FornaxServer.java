@@ -102,7 +102,7 @@ import java.util.function.Consumer;
  *   <li>{@code POST /v1/images/generations}: PNGs as {@code b64_json}; {@code size}, {@code n}, and {@code seed},
  *       {@code steps} and {@code cfg_scale} beyond OpenAI's</li>
  *   <li>{@code POST /v1/images/edits}: the images sent (multipart, PNG or JPEG) edited as the prompt says by an image
- *       set that edits (Qwen-Image-Edit, FLUX.2 [klein]), answered as {@code /v1/images/generations} is</li>
+ *       set that edits (Qwen-Image-Edit, FLUX.2 [klein], FLUX 3 Image Klein), answered as {@code /v1/images/generations} is</li>
  *   <li>{@code POST /v1/audio/speech} (WAV, at {@code sample_rate} beyond OpenAI's if asked) and
  *       {@code POST /v1/audio/transcriptions} (a WAV file, multipart): by a Whisper model, with times (verbose_json's
  *       segments and words, srt, vtt), or a Qwen3-ASR or LFM3-Audio set, as text alone, LFM3-Audio's with a language if

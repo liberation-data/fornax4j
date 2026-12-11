@@ -344,6 +344,12 @@ final class Catalog {
                         part("diffusion_model", "black-forest-labs/FLUX.2-klein-base-4b-fp8", "flux-2-klein-base-4b-fp8.safetensors"),
                         part("vae", "Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors"),
                         part("llm", "Comfy-Org/z_image_turbo", "split_files/text_encoders/qwen_3_4b.safetensors")),
+                // distilled: 16 steps, no guidance; edits or composes from up to 10 reference images
+                preset("image:flux3-klein", Kind.image, "FLUX 3 Image Klein", "stable-diffusion.cpp",
+                        refImages("flux3-klein", Json.obj("width", 1024L, "height", 1024L, "steps", 16L, "cfg", 1.0)),
+                        part("diffusion_model", "leejet/flux-3-image-klein-GGUF", "flux3-image-klein-Q8_0.gguf"),
+                        part("vae", "Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors"),
+                        part("llm", "Qwen/Qwen3-VL-4B-Instruct-GGUF", "Qwen3VL-4B-Instruct-Q4_K_M.gguf")).licensed(ModelCatalog.FLUX_KOMMUNITY_LICENSE),
                 preset("image:qwen-image-2512", Kind.image, "Qwen-Image 2512", "stable-diffusion.cpp",
                         Json.obj("width", 1024L, "height", 1024L, "steps", 20L, "cfg", 2.5),
                         part("diffusion_model", "Comfy-Org/Qwen-Image_ComfyUI", "split_files/diffusion_models/qwen_image_2512_fp8_e4m3fn.safetensors"),

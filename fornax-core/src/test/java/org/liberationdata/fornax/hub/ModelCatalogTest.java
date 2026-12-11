@@ -291,10 +291,28 @@ class ModelCatalogTest {
     @Test void qwenImageEditNeedsAReferenceImageAndKleinMayHaveSome() {
         for (ModelSet m : ModelCatalog.of(Kind.IMAGE)) {
             assertEquals(m.id().equals("qwen-image-edit"), ModelCatalog.needsRefImage(m), m.id());
-            assertEquals(m.id().equals("qwen-image-edit") || m.id().equals("flux2-klein"), ModelCatalog.takesRefImages(m), m.id());
-            assertEquals(switch (m.id()) { case "qwen-image-edit" -> 3; case "flux2-klein" -> 4; default -> 0; },
+            assertEquals(Set.of("qwen-image-edit", "flux2-klein", "flux3-klein").contains(m.id()), ModelCatalog.takesRefImages(m), m.id());
+            assertEquals(switch (m.id()) { case "qwen-image-edit" -> 3; case "flux2-klein" -> 4; case "flux3-klein" -> 10; default -> 0; },
                     ModelCatalog.maxRefImages(m), m.id());
         }
+    }
+
+    /**
+     * FLUX 3 Image Klein (#758): distilled to 16 steps without guidance, as its model card says; its text encoder the
+     * qwen3-vl-4b chat set's file, so one download serves both; Black Forest Labs' licence, from a repo that isn't gated.
+     */
+    @Test void flux3KleinTakes16StepsWithoutGuidanceAndSharesQwen3VlsFile() {
+        ModelSet klein = ModelCatalog.require("flux3-klein");
+        assertEquals(16, ModelCatalog.imageSteps(klein));
+        assertEquals(1.0, ModelCatalog.imageCfg(klein));
+        assertEquals(java.util.EnumSet.of(Capability.IMAGE, Capability.IMAGE_EDIT), klein.capabilities());
+        assertEquals(ModelCatalog.FLUX_KOMMUNITY_LICENSE, klein.license());
+        assertFalse(klein.gated());
+        var llm = klein.parts().stream().filter(p -> p.role().equals("llm")).findFirst().orElseThrow().primary();
+        var vl = ModelCatalog.require("qwen3-vl-4b").parts().stream().filter(p -> p.role().equals("gguf")).findFirst().orElseThrow().primary();
+        assertEquals(vl, llm);
+        assertEquals(ModelCatalog.require("flux2-klein").parts().stream().filter(p -> p.role().equals("vae")).findFirst().orElseThrow(),
+                klein.parts().stream().filter(p -> p.role().equals("vae")).findFirst().orElseThrow());
     }
 
     /**

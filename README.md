@@ -82,7 +82,7 @@ try (var vlm = new LlamaModel(LlamaModel.Weights.QWEN3_VL_4B)) {   // the GGUF p
 }
 ```
 
-`DiffusionModel` also edits: a `Request` can carry reference images (Qwen-Image-Edit, FLUX.2), an init image and
+`DiffusionModel` also edits: a `Request` can carry reference images (Qwen-Image-Edit, FLUX.2, FLUX 3 Image Klein), an init image and
 strength (img2img), a mask (inpainting), a ControlNet hint and LoRAs. `Upscaler` runs ESRGAN models. See the
 [images guide](https://fornax4j.org/docs/guides/images/).
 
@@ -383,7 +383,7 @@ page](https://fornax4j.org/docs/models/): `qwen3-0.6b`, `qwen3-4b`, `gpt-oss-20b
 `qwen3.8-27b`, `inkling-2-mini`, `all-minilm-l6-v2`, `bge-small-en-v1.5`, `nomic-embed-text-v1.5`,
 `qwen3-embedding-0.6b`, `bge-m3`, `qwen3-reranker-0.6b`, `kokoro`, `zonos3-mini`, `voxcpm2`, `lfm3-audio`,
 `whisper-large-v3-turbo`, `whisper-base.en`, `qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `lfm3-audio-asr`, `flux2-klein`,
-`qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`, `ace-step-turbo`, `ace-step`,
+`flux3-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`, `ace-step-turbo`, `ace-step`,
 `ace-step-xl-turbo`, `ace-step-xl`, `yue2`, `ltx-2.5-distilled`, `ltx-2.5-dev`, `grounding-dino-tiny`, `sam2.1-tiny`,
 `sam2.1-small` and `silero-vad`.
 
@@ -502,7 +502,7 @@ try (var server = FornaxServer.builder().model("qwen3-4b").build().start()) {
 It serves `POST /v1/chat/completions` (streaming, tools and `tool_calls`, `response_format` JSON schemas, `stop`,
 images for a vision model), `GET /v1/models`, `POST /v1/embeddings`, `POST /v1/rerank` (a reranker GGUF's scores, best
 first), `POST /v1/images/generations` (base64 PNGs), `POST /v1/images/edits` (PNG or JPEG images edited as a prompt
-says, by Qwen-Image-Edit or FLUX.2 [klein]),
+says, by Qwen-Image-Edit, FLUX.2 [klein] or FLUX 3 Image Klein),
 `POST /v1/audio/speech` (WAV, at a `sample_rate` if asked), `POST /v1/audio/transcriptions` (a WAV file; Whisper, or Qwen3-ASR or LFM3-Audio as text alone), `POST /v1/audio/stems` (a WAV file
 split into stems by a stems.cpp GGUF such as HTDemucs, each a base64 WAV) and `POST /v1/audio/songs` (a song from a
 style and lyrics by a catalogue song set, ACE-Step or YuE2, as a base64 WAV), `POST /v1/videos` (an LTX-2.5 clip

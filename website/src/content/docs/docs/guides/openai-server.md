@@ -133,7 +133,7 @@ With `-Dfornax.isolation=process` the templates and headers are read in a short-
 check, so the server's own JVM doesn't load the library to list models ([isolation](/docs/guides/isolation/)).
 `capabilities` are empty for a model this server lists but can't run a
 request on: a vision model with `--engine jitllm`. An image set that edits has `image_edit` (`/v1/images/edits`):
-`flux2-klein` with `image`, as it draws from a prompt alone too, and `qwen-image-edit` alone, as it needs a picture.
+`flux2-klein` and `flux3-klein` with `image`, as they draw from a prompt alone too, and `qwen-image-edit` alone, as it needs a picture.
 A transcription model that times each word lists `word_times` beside `transcription`: Whisper's sets and any
 whisper.cpp file, whose `verbose_json` has `words`, but not Qwen3-ASR's, which give text alone and refuse a request for
 times ([below](#speech-and-transcription)). A server from before `word_times` lists it for no model, so a client should
@@ -330,10 +330,10 @@ r = client.images.generate(model="flux2-klein", prompt="a brick kiln at dusk", s
 open("kiln.png", "wb").write(base64.b64decode(r.data[0].b64_json))
 ```
 
-`model` is an image alias (`flux2-klein`, `qwen-image`, `z-image-turbo`, `ernie-image-turbo`); `size` is `WIDTHxHEIGHT` in multiples of 16, up to 4096 a side and 4
+`model` is an image alias (`flux2-klein`, `flux3-klein`, `qwen-image`, `z-image-turbo`, `ernie-image-turbo`); `size` is `WIDTHxHEIGHT` in multiples of 16, up to 4096 a side and 4
 megapixels (2048x2048, or 4096x1024; default 1024x1024); `n` makes up to 8, with seeds counting up from `seed`.
-Beyond OpenAI's: `seed`, `steps` (default 20, 8 for the two Turbos; at most 100)
-and `cfg_scale` (4.0 for flux2-klein, 2.5 for the Qwen-Image models, 1.0 for z-image-turbo and ernie-image-turbo). Images come back as `b64_json` PNGs; the
+Beyond OpenAI's: `seed`, `steps` (default 20, 8 for the two Turbos, 16 for flux3-klein; at most 100)
+and `cfg_scale` (4.0 for flux2-klein, 2.5 for the Qwen-Image models, 1.0 for flux3-klein, z-image-turbo and ernie-image-turbo). Images come back as `b64_json` PNGs; the
 server keeps no files, so `response_format: "url"` is refused. The reply comes when every image is drawn, so a client
 that hangs up before then doesn't stop the drawing: the server can't tell it has gone until it writes.
 `qwen-image-edit` needs a picture to edit, which this route doesn't take: it is refused here, and runs at
@@ -361,13 +361,13 @@ curl http://127.0.0.1:54154/v1/images/edits -F model=qwen-image-edit -F prompt="
 - `image`: the picture to edit, a PNG or JPEG of at most 50 MB (OpenAI's own limit) and 16 megapixels (read from its
   header before it is decoded, as a small file can be a vast image). A model that takes several references takes
   several images, each sent as `image` again or as `image[]` (OpenAI's clients send either): `qwen-image-edit` takes
-  up to 3, `flux2-klein` up to 4, and more is a `400` on `image`. Each one larger than 4 megapixels is scaled down to
+  up to 3, `flux2-klein` up to 4, `flux3-klein` up to 10, and more is a `400` on `image`. Each one larger than 4 megapixels is scaled down to
   that, keeping its shape, before the model reads it. A JPEG stored on its side with an EXIF orientation (a phone's
   photo) is turned upright first, so its size and the edit are the way it is seen. WebP isn't read yet (the JDK has no WebP decoder): convert it first
   (`ffmpeg -i in.webp in.png`); it is a `400` on `image` that says so, as is any other type.
 - `prompt`: what to change, as `/v1/images/generations` takes it: at most 4000 characters, a longer one a `400` on
   `prompt` before any image is read or any model looked up.
-- `model`: an image set that edits, `qwen-image-edit` or `flux2-klein`; there is no default but the first of them the
+- `model`: an image set that edits, `qwen-image-edit`, `flux2-klein` or `flux3-klein`; there is no default but the first of them the
   server was started with. Another image model is a `400` on `model` that names these.
 - `mask`: none of these models takes one (they edit the whole picture as the prompt says, and stable-diffusion.cpp's
   mask marks what to repaint of a starting image, which they don't start from), so a mask is a `400` on `mask` rather

@@ -133,6 +133,7 @@ public final class CatalogPage {
             Map.entry("qwen3-asr-1.7b", "Speech to text in 30 languages, the larger Qwen3-ASR."),
             Map.entry("lfm3-audio-asr", "LiquidAI's audio model hearing: speech to text. Read its license."),
             Map.entry("flux2-klein", "Black Forest Labs' small FLUX.2: draws, and composes from a reference."),
+            Map.entry("flux3-klein", "Black Forest Labs' distilled FLUX 3: draws and edits in 16 steps. Read its license."),
             Map.entry("qwen-image", "Draws from a prompt, and is good at text in images."),
             Map.entry("qwen-image-edit", "Edits the image you give it, as a prompt says."),
             Map.entry("z-image-turbo", "Distilled: an image in 8 steps."),
