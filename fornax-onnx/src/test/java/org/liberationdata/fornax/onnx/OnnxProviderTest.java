@@ -172,7 +172,7 @@ class OnnxProviderTest {
 
     /**
      * Florence-2's boxes as fornax-api's: its own labels, no score, in the order it wrote them, each corner in the image's
-     * pixels; a cap keeps the first.
+     * pixels, clipped to it as Grounding DINO's are; a cap keeps the first.
      */
     @Test
     void florencesBoxesAreTheApisWithNoScore() {
@@ -184,6 +184,12 @@ class OnnxProviderTest {
                 new Detections.Detection("person", null, 0, 0, 40, 30))), OnnxProvider.detections(image, boxes, DetectRequest.of(new byte[0])));
         assertEquals(new Detections(40, 30, List.of(new Detections.Detection("car", null, 1, 2, 10.5f, 20))),
                 OnnxProvider.detections(image, boxes, DetectRequest.of(new byte[0]).withMaxDetections(1)));
+        assertEquals(2, OnnxProvider.detections(image, boxes, DetectRequest.of(new byte[0]).withMaxDetections(Integer.MAX_VALUE))
+                .detections().size(), "a cap above what it wrote keeps all");
+        var past = new org.liberationdata.fornax.onnx.vision.Florence2.Boxes(List.of(
+                new org.liberationdata.fornax.onnx.vision.Florence2.Labelled("car", new Box(30, 20, 1000, 2000))));
+        assertEquals(List.of(new Detections.Detection("car", null, 30, 20, 40, 30)),
+                OnnxProvider.detections(image, past, DetectRequest.of(new byte[0])).detections(), "clipped to the image");
     }
 
     /** What a request leaves out is Grounding DINO's own; what it gives is taken as it is. */

@@ -17,6 +17,7 @@ import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.internal.LoadListener;
 import org.liberationdata.fornax.onnx.internal.ObjectDetections;
+import org.liberationdata.fornax.onnx.vision.Box;
 import org.liberationdata.fornax.onnx.vision.Detection;
 import org.liberationdata.fornax.onnx.vision.Florence2;
 import org.liberationdata.fornax.onnx.vision.GroundingDino;
@@ -228,13 +229,17 @@ public final class OnnxProvider extends InProcessProvider implements ObjectDetec
 
     /**
      * What Florence-2 found, as fornax-api's: the image's size, and each box in its pixels with the model's name for it
-     * and no score, in the order it wrote them, the first {@code maxDetections} if the request caps them.
+     * and no score, in the order it wrote them, the first {@code maxDetections} if the request caps them. Each box is
+     * clipped to the image, as Grounding DINO's are: a bin Florence-2 writes past its last ({@code <loc_999>}) would
+     * put a corner outside it.
      */
     static Detections detections(Rgb image, Florence2.Boxes found, DetectRequest r) {
         var boxes = found.boxes().stream();
         if (r.maxDetections() != null) boxes = boxes.limit(r.maxDetections());
-        return new Detections(image.width(), image.height(), boxes.map(l -> new Detections.Detection(l.label(), null,
-                l.box().x0(), l.box().y0(), l.box().x1(), l.box().y1())).toList());
+        return new Detections(image.width(), image.height(), boxes.map(l -> {
+            Box b = l.box().clip(image.width(), image.height());
+            return new Detections.Detection(l.label(), null, b.x0(), b.y0(), b.x1(), b.y1());
+        }).toList());
     }
 
     /** A catalogue detection set as a {@link Detector}. */

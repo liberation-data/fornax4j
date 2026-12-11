@@ -187,10 +187,10 @@ class RemoteModelsTest extends ModelsContract {
     }
 
     /**
-     * The route takes a request with no labels, as an empty array or none at all, for a model that names what it finds
-     * itself (Florence-2), and answers with its labels and a {@code score} of null. What a model can't use is a 400 on
-     * its field before the model is loaded: labels, a threshold or an overlap for Florence-2, no labels for Grounding
-     * DINO, which takes them as before.
+     * The route takes a request with no labels, as an empty array, a null or none at all, for a model that names what
+     * it finds itself (Florence-2), and answers with its labels and a {@code score} of null. What a model can't use is a
+     * 400 on its field before the model is loaded: labels, a threshold or an overlap for Florence-2, no labels for
+     * Grounding DINO, which takes them as before.
      */
     @Test void aDetectionWithNoLabelsGoesToAModelThatTakesNone() throws Exception {
         onDisk(FLORENCE);
@@ -211,7 +211,8 @@ class RemoteModelsTest extends ModelsContract {
             assertEquals(((String) message).substring(0, ((String) message).indexOf(' ')), error.get("param"), refused.body());
         }
         assertEquals(List.of(), fake.loaded, "nothing refused was loaded");
-        for (var body : List.of(Json.obj("model", FLORENCE, "image", png, "labels", List.of()), Json.obj("model", FLORENCE, "image", png))) {
+        for (var body : List.of(Json.obj("model", FLORENCE, "image", png, "labels", List.of()), Json.obj("model", FLORENCE, "image", png),
+                Json.obj("model", FLORENCE, "image", png, "labels", null))) {
             var found = post("/v1/detections", Json.write(body));
             assertEquals(200, found.statusCode(), found.body());
             var reply = Json.object(found.body());
