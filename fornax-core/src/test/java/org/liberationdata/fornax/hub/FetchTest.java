@@ -256,6 +256,23 @@ class FetchTest {
         assertFalse(Files.exists(repoDir), "refs/ and .no_exist/ go with the last file");
     }
 
+    /** A pull's card isn't one of the model's parts, so the first part is the GGUF; a card left alone is its own set. */
+    @Test void aWholeReposCachedSetLeavesItsCardOutUnlessTheCardIsAllThereIs() throws Exception {
+        hub().fetch(REPO + ":Q8_0", PullListener.NONE);
+        Path snap = cache.resolve("models--org--Model-GGUF/snapshots/" + FakeHub.commit(REPO));
+        assertTrue(Files.exists(snap.resolve(ModelCard.FILE)));
+        FornaxHub hub = builder().offline(true).build();
+        ModelSet set = hub.cachedSet(ModelRef.parse(REPO)).orElseThrow();
+        assertEquals(List.of("m-Q8_0.gguf"), files(set));
+        assertEquals("gguf", set.parts().get(0).role());
+
+        Files.delete(snap.resolve("m-Q8_0.gguf"));
+        ModelSet card = hub.cachedSet(ModelRef.parse(REPO)).orElseThrow();
+        assertEquals(List.of(ModelCard.FILE), files(card));
+        hub.evict(card);
+        assertFalse(Files.exists(snap.resolve(ModelCard.FILE)));
+    }
+
     @Test void offlineWithNothingCachedSaysSo() {
         var e = assertThrows(HubException.class, () -> builder().offline(true).build().fetch(REPO + ":Q8_0", PullListener.NONE));
         assertEquals(HubException.Reason.OFFLINE, e.reason());

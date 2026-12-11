@@ -237,7 +237,8 @@ public final class FornaxHub {
     /**
      * A model pulled by reference as the cache has it, for {@link #planEviction} and {@link #evict}, which remove a
      * reference's files as they do a catalogue set's: with a tag, the files {@link ModelRef#pick} takes (a file by its
-     * path or name, a split GGUF's parts together); with none, every file of the repo in the cache, from any snapshot.
+     * path or name, a split GGUF's parts together); with none, every file of the repo in the cache, from any snapshot,
+     * except its model card ({@link ModelCard#FILE}), which goes with the last of them.
      * From the disk alone, never the Hub. Empty when the cache has none of it. At a commit, the files are that snapshot's,
      * but evict takes a path from every snapshot of the repo, so another commit's version of the same file goes too.
      *
@@ -251,8 +252,12 @@ public final class FornaxHub {
         Map<String, Path> cached = ref.revision() != null ? snapshotFiles(ref.repo(), ref.revision()) : HfCache.files(cache.root(), ref.repo());
         if (cached.isEmpty()) return Optional.empty();
         List<String> files;
-        if (ref.tag() == null) files = List.copyOf(cached.keySet());
-        else {
+        if (ref.tag() == null) {
+            // a pull's model card isn't a model: it goes with the last model file (cardsLeftAlone), and
+            // only a card left alone in the cache is a set of its own, so it can still be removed
+            files = cached.keySet().stream().filter(f -> !f.equals(ModelCard.FILE)).toList();
+            if (files.isEmpty()) files = List.copyOf(cached.keySet());
+        } else {
             try { files = ref.pick(cached.keySet(), true); }
             catch (HubException e) {
                 if (e.reason() == Reason.NOT_FOUND) return Optional.empty();
