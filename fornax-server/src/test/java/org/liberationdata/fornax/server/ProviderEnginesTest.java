@@ -274,6 +274,7 @@ class ProviderEnginesTest {
             notServed(() -> e.checkChat(REF, false, false));
             notServed(() -> e.checkChat(gguf.toString(), false, false));
             notServed(() -> e.embed(e.defaultModel(Capability.EMBEDDING), List.of("a")));
+            notServed(() -> e.rerank(e.defaultModel(Capability.RERANK), "q", List.of("a")));
             notServed(() -> e.embed(REF, List.of("a")));
             notServed(() -> e.images("flux2-klein", new Engines.ImageJob("p", 64, 64, 1, null, 0, 1)));
             notServed(() -> e.speak(e.defaultModel(Capability.SPEECH), "Hi", null, 0));
@@ -1756,7 +1757,7 @@ class ProviderEnginesTest {
             assertEquals(reranker(), e.defaultModel(Capability.RERANK));
         }
         try (var e = engines(false)) {
-            assertNull(e.defaultModel(Capability.RERANK), "none downloaded by default");
+            assertEquals(ProviderEngines.RERANK, e.defaultModel(Capability.RERANK), "the catalogue's, as for embeddings");
         }
     }
 

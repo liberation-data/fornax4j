@@ -542,6 +542,16 @@ class LocalModelsTest {
         assertEquals(Optional.empty(), m.fileByName("qwen3-4b"));
     }
 
+    @SuppressWarnings("deprecation")
+    @Test void embeddingFileIsStillFileByName() throws Exception {
+        var m = new LocalModels(hub(), new ModelPool(1L << 30, null), List.of(), false,
+                Map.of("multi-m3", "someone/multi-m3-GGUF:multi-m3-q8_0.gguf"), Map.of(), PullListener.NONE, logged::add, SERVER);
+        Path file = Files.createDirectories(dir.resolve("models")).resolve("multi-m3-q8_0.gguf");
+        Files.write(file, GgufHeaderTest.gguf("general.architecture", "bert", "bert.pooling_type", 2L));
+        assertEquals(Optional.of(file), m.embeddingFile("MULTI-M3"), "kept for its callers until a later minor release");
+        assertEquals(Optional.empty(), m.embeddingFile("qwen3-4b"));
+    }
+
     /** With no file to read: the catalogue's kind, else the name. */
     @Test void withoutAFileTheCatalogueOrTheNameSays() {
         assertEquals(Capability.CHAT, LocalModels.use("qwen3-4b", Optional.empty()));

@@ -155,7 +155,9 @@ bge-m3.
 
 Qwen3-Reranker 0.6B is in the catalogue as `qwen3-reranker-0.6b`, pinned to a commit and its sha256, so it is known by
 that name as the embedding models are: `fornax pull qwen3-reranker-0.6b` fetches it, `Fornax.open().reranker("qwen3-reranker-0.6b")`
-reranks with it, and so does a server's `/v1/rerank` with `"model": "qwen3-reranker-0.6b"`. Fornax4j Studio offers it
+reranks with it, and so does a server's `/v1/rerank` with `"model": "qwen3-reranker-0.6b"`, or with no `model` at all,
+as it is the route's default, as `qwen3-embedding-0.6b` is the embeddings route's (a default downloads nothing: pull it
+first). Fornax4j Studio offers it
 under a Fornax4j Server's models, not on your own computer, as it runs rerankers and embedding models only on a server.
 
 ```sh

@@ -164,6 +164,11 @@ public final class FornaxServer implements AutoCloseable {
      * knows by name ({@link LocalRuntime#EMBEDDINGS}).
      */
     public static final String EMBEDDING_MODEL = ProviderEngines.EMBEDDING;
+    /**
+     * The reranker {@code /v1/rerank} uses when a request names none (Qwen3-Reranker 0.6B), as
+     * {@link #EMBEDDING_MODEL} is for embeddings: one it knows by name ({@link LocalRuntime#RERANKERS}).
+     */
+    public static final String RERANK_MODEL = ProviderEngines.RERANK;
 
     private final HttpServer http;
     private final ExecutorService executor;
@@ -1047,8 +1052,8 @@ public final class FornaxServer implements AutoCloseable {
      * Scores each document against the query, in the shape llama-server, Jina and Cohere use, so their clients work
      * unchanged: {@code results} best first, each its document's {@code index} and {@code relevance_score}, at most
      * {@code top_n} of them (all by default, and all for a {@code top_n} past the documents). A document is a string, or
-     * an object with a {@code text} string, as Cohere's and Jina's are. No model by default: the first reranker the
-     * server was started with, if any, else a request names one (none is downloaded by default). An empty document is
+     * an object with a {@code text} string, as Cohere's and Jina's are. A request that names no model gets the first
+     * reranker the server was started with, else {@link #RERANK_MODEL}, as {@code /v1/embeddings} gets its default. An empty document is
      * scored (its pair with the query has tokens to read); an empty query is refused, as is one longer than
      * {@link #MAX_RERANK_QUERY}, as fornax-api's clients and in-process rerankers refuse them ({@link Requests}).
      */

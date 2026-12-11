@@ -670,6 +670,17 @@ public final class LocalModels {
         return sourceByName(name).flatMap(s -> hub.find(new ModelSet.Part("gguf", List.of(s))));
     }
 
+    /**
+     * The file of a model known by name, if it is downloaded: what {@link #fileByName} gives, under the name this had
+     * when it found only embedding models' files (it finds the reranker's too now).
+     *
+     * @deprecated use {@link #fileByName}, which this calls; to be removed in a later minor release
+     */
+    @Deprecated
+    public Optional<Path> embeddingFile(String name) {
+        return fileByName(name);
+    }
+
     /** The file on the Hub of a model known by name: its reference's, with the sha256 it pins, if any. */
     private Optional<ModelSet.Source> sourceByName(String name) {
         return Optional.ofNullable(byNameKey(name)).map(byName::get).map(this::source);

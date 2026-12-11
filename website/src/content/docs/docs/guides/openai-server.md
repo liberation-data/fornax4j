@@ -298,8 +298,10 @@ than there are documents, every document is in the results. It must be 1 or more
 
 - `model` is the catalogue's reranker by name (`qwen3-reranker-0.6b`, the file above, pinned to a commit), or a
   reranker GGUF by `org/name:TAG` or path: one the server was started with (`-m`), or any with
-  `--allow-downloads`. A request that names none gets the first reranker the server was started with; with none, the
-  request must name one, as no reranker is downloaded by default. A chat, vision or embedding model is a `400` on
+  `--allow-downloads`. A request that names none gets the first reranker the server was started with, else
+  `qwen3-reranker-0.6b`, as embeddings get `qwen3-embedding-0.6b`: a default downloads nothing, so until it is
+  downloaded (`fornax pull qwen3-reranker-0.6b`), or with `--allow-downloads`, such a request is the same `404` as one
+  naming it. A chat, vision or embedding model is a `400` on
   `model`, as a reranker is on the chat and embeddings routes. The llama.cpp engine reranks; `--engine jitllm` doesn't.
 - `query` is a non-empty string of up to 32768 characters (a `400` on `query` past it), a cap on the work of reading
   it that doesn't change with the context (`--ctx`): it is about 8k tokens of English. A query too long for the

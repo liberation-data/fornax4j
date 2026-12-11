@@ -110,6 +110,11 @@ import java.util.stream.Stream;
 final class ProviderEngines implements Engines {
     /** The embedding model a request that names none gets. */
     static final String EMBEDDING = "qwen3-embedding-0.6b";
+    /**
+     * The reranker a request that names none gets, as {@link #EMBEDDING} is for embeddings: known by name
+     * ({@link LocalRuntime#RERANKERS}), so, like it, served only once downloaded or where downloads are allowed.
+     */
+    static final String RERANK = "qwen3-reranker-0.6b";
 
     /**
      * The providers the server runs transcription, images, speech, stem separation, songs and video on, made from their factories
@@ -971,13 +976,13 @@ final class ProviderEngines implements Engines {
 
     /**
      * The first model the server was started with for that use, else Fornax's usual one (none for chat, images, image
-     * edits, reranking, stem separation, songs or video: no reranker, stems, song or video model is downloaded by
-     * default). An image
+     * edits, stem separation, songs or video: no stems, song or video model is downloaded by default). An image
      * set is the default for what it does: drawing unless it needs an image to edit, editing if it takes one.
      */
     @Override public String defaultModel(Capability use) {
         return configured.stream().filter(n -> serves(n, use)).findFirst().orElse(switch (use) {
             case EMBEDDING -> EMBEDDING;
+            case RERANK -> RERANK;
             case SPEECH -> "kokoro";
             case TRANSCRIPTION -> "whisper-base.en";
             default -> null;
