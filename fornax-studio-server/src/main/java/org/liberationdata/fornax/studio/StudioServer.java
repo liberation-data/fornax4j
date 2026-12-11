@@ -25,10 +25,12 @@ import org.liberationdata.fornax.api.SongMaker;
 import org.liberationdata.fornax.api.SongRequest;
 import org.liberationdata.fornax.api.Transcriber;
 import org.liberationdata.fornax.api.Transcription;
+import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.HubException;
 import org.liberationdata.fornax.hub.HubToken;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.Removal;
+import org.liberationdata.fornax.server.FornaxServer;
 import org.liberationdata.fornax.internal.ExifOrientation;
 import org.liberationdata.fornax.internal.StoppedWaiting;
 import org.liberationdata.fornax.llama.Devices;
@@ -117,7 +119,7 @@ import java.util.regex.Pattern;
  * POST /api/models/files/delete {repo, file} | {repo, etag}  deletes a cached file, or discards an interrupted download: {bytesFreed, removed}; 409 (code DOWNLOADING) while a download holds it, (IN_USE) for a loaded model's file, 404 when nothing was there, 400 with a server or for a bad repo or path
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
- * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "valid", "problem", "local": "on" | "off", "features", "devices" (what models run on there, as the server's health says: empty with no server, or one that doesn't say), and "idleMinutes" where the server's health says it (minutes, or null for never)} ({@link Placement#status}, {@link Features})
+ * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "inProcess" (a server in this backend, FORNAX_STUDIO_ENGINE=server), "valid", "problem", "local": "on" | "off", "features", "devices" (what models run on there, as the server's health says: empty with no server, or one that doesn't say), and "idleMinutes" where the server's health says it (minutes, or null for never)} ({@link Placement#status}, {@link Features})
  * GET  /api/settings/memory       the model budget: {budgetBytes (in force), source (property, environment, settings, machine or default), savedGb, automatic (the machine's budget: bytes, source, reason)} ({@link MemorySetting})
  * POST /api/settings/memory/budget {budgetGb}  saves the budget Settings chose for the next start (null clears it): the status as GET has it; 400 for one that isn't a number of GB above 0; 500, saving nothing, where settings.json is there but can't be read
  * GET  /api/models/about?id=   a model's description, notes and usage, Studio's own with a server too: {key (what follows the kind in the id, lower-cased: chat: and vision: of one model share it), description ({text, repo, url}: its Hugging Face card's summary, read from the Hub at the first ask or when its download completes, never under HF_HUB_OFFLINE, and kept in the home; null for a card with no prose, or none read), descriptionProblem (why none was read, or null), notes ("" for none), usage ({uses, lastUsed, tokensPerSecond, firstTokenSeconds}, the speeds null for a model never timed; null when unused)} ({@link ModelAbout}); 400 with no id
@@ -164,6 +166,9 @@ import java.util.regex.Pattern;
  * {@code fornax.studio.idle} / {@code FORNAX_STUDIO_IDLE_MINUTES} (whole minutes, 0 to {@link #MAX_IDLE_MINUTES}; 15),
  * {@code fornax.studio.shutdown} / {@code FORNAX_STUDIO_SHUTDOWN_SECONDS} (how long its shutdown waits for a model's load
  * or request under way before it exits anyway, naming the model: whole seconds, 0 or more; 10),
+ * {@code FORNAX_STUDIO_ENGINE} ({@code studio}, the default: Studio's own pool runs the models; {@code server}: a
+ * Fornax4j Server started in this backend runs them, in-process, and other apps on this computer can use the same
+ * loaded models through it ({@link #embeddedServer}); not with {@code FORNAX_SERVER}),
  * {@code FORNAX_STUDIO_PARENT_PID}: the pid of the app that started it, whose exit ends the server too (at once, if it has
  * gone already), so a model never stays on the GPU after the app has gone; blank is none ({@link #parentPid}), and
  * {@code FORNAX_STUDIO_SECRET} (environment only; see below). A malformed setting fails the start before anything
@@ -408,7 +413,9 @@ public final class StudioServer {
         Set<Catalog.Kind> stubs;
         Path home;
         Duration idle, shutdown;
+        boolean embeds;
         try {
+            embeds = embedsServer(System.getenv(ENGINE), System.getenv("FORNAX_SERVER"));
             parent = parentPid(System.getenv("FORNAX_STUDIO_PARENT_PID"));
             port = setting("fornax.studio.port", "FORNAX_STUDIO_PORT", "5191", "a port, from 0 to 65535",
                     v -> (int) within(v, 0, 65535));
@@ -430,11 +437,27 @@ public final class StudioServer {
         }
 
         var studio = new Studio(new Catalog(), budget, idle, stubs, home.resolve("outputs"));
-        var server = new StudioServer(studio, port);
+        Pulls pulls = Pulls.standard(studio.catalog());
+        String secret = System.getenv("FORNAX_STUDIO_SECRET");
+        FornaxServer embedded = null;
+        Placement placement;
+        if (embeds) {
+            String key = serverKey(secret);
+            embedded = embeddedServer(home, budget, idle, key, pulls, studio.catalog().root(),
+                    m -> System.err.println("[fornax-studio] server: " + m));
+            placement = Placement.hosted(java.net.URI.create("http://127.0.0.1:" + embedded.port()), key, embedded.fornax());
+        } else {
+            placement = Placement.fromEnvironment();
+        }
+        var server = new StudioServer(studio, port, Mp4.find(setting("fornax.studio.ffmpeg", "FORNAX_STUDIO_FFMPEG", "")),
+                pulls, secret, placement);
+        FornaxServer inside = embedded;
         server.memory = memory;
         server.about = new ModelAbout(home, server.pulls.endpoint(), server::hubToken, Clock.systemUTC(), System.err);
-        Runtime.getRuntime().addShutdownHook(new Thread(() -> shutdown(server, studio, shutdown, System.err),
-                "fornax-studio-shutdown"));
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            shutdown(server, studio, shutdown, System.err);
+            if (inside != null) inside.close(shutdown);   // after Studio's routes, which call its models, have stopped
+        }, "fornax-studio-shutdown"));
         if (parent.isPresent()) {
             ProcessHandle.of(parent.getAsLong()).ifPresentOrElse(
                     p -> p.onExit().thenRun(() -> System.exit(0)),
@@ -445,7 +468,8 @@ public final class StudioServer {
         // The line the desktop app waits for (it then asks /api/health, as it does of the Next.js server).
         System.out.println("[fornax-studio] listening on http://127.0.0.1:" + server.port() + " (cache " + studio.catalog().root()
                 + ", " + budget.describe() + (stubs.isEmpty() ? "" : ", stubs " + stubs)
-                + (server.placement.server() == null ? "" : ", server " + server.placement.server())
+                + (server.placement.server() == null ? "" : (server.placement.inProcess() ? ", in-process server " : ", server ")
+                        + server.placement.server())
                 + (server.placement.valid() ? "" : ", Settings' server unusable: " + server.placement.problem())
                 + ")");
     }
@@ -471,6 +495,64 @@ public final class StudioServer {
         server.stop();
         for (ModelPool.Entry e : studio.close(timeout))
             err.println("[fornax-studio] " + StoppedWaiting.words(e.key(), e.loading(), timeout));
+    }
+
+    /** Which engine runs Studio's models: Studio's own pool ({@code studio}, the default), or a Fornax4j Server in it. */
+    static final String ENGINE = "FORNAX_STUDIO_ENGINE";
+
+    /**
+     * Whether {@link #ENGINE} says a Fornax4j Server in this backend runs the models ({@code server}); unset, blank or
+     * {@code studio} for Studio's own pool, as before.
+     *
+     * @throws IllegalArgumentException for any other value, or {@code server} with {@code FORNAX_SERVER} set: a server
+     *                                  elsewhere already runs them
+     */
+    static boolean embedsServer(String engine, String server) {
+        String e = engine == null ? "" : engine.strip();
+        if (e.isEmpty() || e.equalsIgnoreCase("studio")) return false;
+        if (!e.equalsIgnoreCase("server")) throw new IllegalArgumentException(ENGINE + " is studio or server");
+        if (server != null && !server.isBlank())
+            throw new IllegalArgumentException(ENGINE + "=server runs a server in Studio; FORNAX_SERVER names one elsewhere: set one or the other");
+        return true;
+    }
+
+    /**
+     * The Fornax4j Server that runs Studio's models in this backend ({@link #ENGINE}), started: on this computer only
+     * (127.0.0.1, any free port), its pins and saved state in {@code home/server}, Studio's budget and idle time, and the
+     * Hub token the app gives ({@link Pulls#token}), read as each download asks, else the Hub's own (HF_TOKEN, or the
+     * token file), as Studio's own downloads use them. Never without a key: {@code secret}, the app's for this launch,
+     * else one made here, which only this backend knows. A keys file at {@code home/server/keys} (the app writes it, for
+     * other apps on this computer) gives more keys; a plugins file at {@code home/server/plugins.properties} gives the
+     * server's plugins, which share its models.
+     *
+     * @param key  what a request to it must carry: never null ({@link #serverKey})
+     *
+     * @param idle Studio's idle time: zero unloads a model as soon as it is idle, as Studio's own pool does
+     */
+    static FornaxServer embeddedServer(Path home, Budget budget, Duration idle, String key, Pulls pulls, Path cache,
+                                       java.util.function.Consumer<String> log) throws IOException {
+        Path dir = home.resolve("server");
+        Files.createDirectories(dir);
+        String found = HubToken.find().orElse(null);   // read once, as Studio's own hub reads it
+        FornaxHub hub = FornaxHub.builder().cacheRoot(cache).endpoint(pulls.endpoint())
+                .token(() -> { String t = pulls.tokenOr(null); return t != null ? t : found; }, "Fornax4j Studio's settings, or HF_TOKEN")
+                .build();
+        var b = FornaxServer.builder().host("127.0.0.1").port(0)
+                .apiKey(java.util.Objects.requireNonNull(key, "key"))
+                .dataDir(dir).budget(budget).idleTimeout(idle.isZero() ? Duration.ofMillis(1) : idle).hub(hub).log(log);
+        if (Files.exists(dir.resolve("keys"))) b.keysFile(dir.resolve("keys"));
+        if (Files.exists(dir.resolve("plugins.properties"))) b.plugins(dir.resolve("plugins.properties"));
+        return b.build().start();
+    }
+
+    /** The embedded server's key: the app's secret for this launch, else one made here ({@link #madeKey}). */
+    static String serverKey(String secret) { return secret == null || secret.isBlank() ? madeKey() : secret.strip(); }
+
+    /** A key no one else knows: 32 random bytes, as URL-safe base64. */
+    static String madeKey() {
+        byte[] b = new byte[32];
+        new java.security.SecureRandom().nextBytes(b);
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(b);
     }
 
     /**
