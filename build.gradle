@@ -773,7 +773,6 @@ project(':fornax-studio-server') {
         environment.remove('FORNAX_SERVER')
         environment.remove('FORNAX_LOCAL')
         environment.remove('FORNAX_STUDIO_PLACEMENT')
-        environment.remove('FORNAX_STUDIO_SERVER_PORT')   // the tests give the server in the backend its port
     }
     // What the About window says the backend is built from (GET /api/health, BuildFacts): Fornax4j's commit, and each
     // engine's upstream version (the tag in native/engines.properties' comment, else the commit) with the number of

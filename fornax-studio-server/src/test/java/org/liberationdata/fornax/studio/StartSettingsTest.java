@@ -57,12 +57,6 @@ class StartSettingsTest {
     }
 
     @Test
-    void aMalformedServerPortEndsTheStartInOneLine() throws Exception {
-        assertStartRefused(Map.of("FORNAX_STUDIO_SERVER_PORT", "54l54"),
-                "[fornax-studio] FORNAX_STUDIO_SERVER_PORT is \"54l54\", not a port, from 0 to 65535 (0 for any free one)");
-    }
-
-    @Test
     void aBudgetThatIsntAboveZeroEndsTheStartInOneLine() throws Exception {
         assertStartRefused(Map.of("FORNAX_STUDIO_BUDGET_GB", "NaN"), "[fornax-studio] FORNAX_STUDIO_BUDGET_GB is \"NaN\", not a number of GB above 0");
     }

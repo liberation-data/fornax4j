@@ -183,7 +183,7 @@ final class Placement implements AutoCloseable {
 
     /**
      * {@link #hosted(URI, String, Fornax)}, for a server that listens on {@code server}'s port because
-     * {@code portTaken}, the one it wanted, is in use by another program ({@code StudioServer.ServerPort}); null when
+     * {@code portTaken}, the one it wanted, is in use by another program ({@code StudioServer.listen}); null when
      * it listens on the port it wanted. The status says so ({@code portTaken}), for the app to tell the person that
      * other apps find the server at this address, not that one.
      */

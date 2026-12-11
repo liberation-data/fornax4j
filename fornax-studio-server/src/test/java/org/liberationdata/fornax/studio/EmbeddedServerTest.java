@@ -147,7 +147,7 @@ class EmbeddedServerTest {
         studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
         Path home = dir.resolve("home");
         inside = StudioServer.embeddedServer(home, Budget.set(1L << 30), Duration.ZERO, "the-key", Pulls.standard(studio.catalog()),
-                dir.resolve("hub"), new StudioServer.ServerPort(0, false), s -> {});
+                dir.resolve("hub"), 0, s -> {});
         assertTrue(Files.isDirectory(home.resolve("server")));
         assertTrue(inside.url().startsWith("http://127.0.0.1:"), inside.url());
         var bare = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + inside.port() + "/v1/models")).build(),
@@ -200,13 +200,13 @@ class EmbeddedServerTest {
         Files.setPosixFilePermissions(keys, java.nio.file.attribute.PosixFilePermissions.fromString("rw-rw-rw-"));
         var e = assertThrows(IllegalArgumentException.class, () -> StudioServer.embeddedServer(home, Budget.set(1L << 30),
                 Duration.ZERO, "the-key", Pulls.standard(new Catalog(dir.resolve("hub"))), dir.resolve("hub"),
-                new StudioServer.ServerPort(0, false), s -> {}));
+                0, s -> {}));
         assertTrue(e.getMessage().contains(keys.toString()) && e.getMessage().contains("written by"), e.getMessage());
         assertFalse(e.getMessage().contains("\n") || e.getMessage().contains("the-key"), e.getMessage());
     }
 
     /** The server {@code main} starts in {@code home}, on {@code port}, with the key "the-key", its log in {@code logged}. */
-    FornaxServer embedded(Path home, StudioServer.ServerPort port, java.util.List<String> logged) throws Exception {
+    FornaxServer embedded(Path home, int port, java.util.List<String> logged) throws Exception {
         if (studio == null)
             studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
         return StudioServer.embeddedServer(home, Budget.set(1L << 30), Duration.ZERO, "the-key", Pulls.standard(studio.catalog()),
@@ -247,11 +247,10 @@ class EmbeddedServerTest {
         String laptop = org.liberationdata.fornax.server.ApiKeys.add(Files.createDirectories(home.resolve("server")).resolve("keys"), "laptop");
         int port = freePort();
         var logged = new CopyOnWriteArrayList<String>();
-        var wanted = new StudioServer.ServerPort(port, true);
-        inside = embedded(home, wanted, logged);
+        inside = embedded(home, port, logged);
         assertEquals(port, inside.port());
         assertTrue(logged.contains("listening on http://127.0.0.1:" + port), logged.toString());
-        Map<String, Object> p = StudioServer.hostedPlacement(inside, "the-key", wanted).status();
+        Map<String, Object> p = StudioServer.hostedPlacement(inside, "the-key", port).status();
         assertEquals("http://127.0.0.1:" + port, p.get("server"));
         assertFalse(p.containsKey("portTaken"), p.toString());
         assertEquals(200, statusWithHost("127.0.0.1:" + port));
@@ -271,14 +270,14 @@ class EmbeddedServerTest {
         try (var other = held()) {
             int taken = other.getLocalPort();
             var logged = new CopyOnWriteArrayList<String>();
-            var wanted = new StudioServer.ServerPort(taken, true);
-            inside = embedded(dir.resolve("home"), wanted, logged);
+            inside = embedded(dir.resolve("home"), taken, logged);
             int port = inside.port();
             assertNotEquals(taken, port);
             assertTrue(inside.url().startsWith("http://127.0.0.1:" + port + "/"), "still on loopback: " + inside.url());
             assertTrue(logged.stream().anyMatch(l -> l.startsWith("listening on http://127.0.0.1:" + port + ", not on " + taken
                     + ", which is in use")), logged.toString());
-            Map<String, Object> p = StudioServer.hostedPlacement(inside, "the-key", wanted).status();
+            assertEquals(logged.size(), new java.util.HashSet<>(logged).size(), "built once, no line said twice: " + logged);
+            Map<String, Object> p = StudioServer.hostedPlacement(inside, "the-key", taken).status();
             assertEquals("http://127.0.0.1:" + port, p.get("server"), "the address it listens on, for the app");
             assertEquals(taken, ((Number) p.get("portTaken")).intValue(), p.toString());
             assertEquals(200, statusWithHost("127.0.0.1:" + port));
@@ -286,49 +285,33 @@ class EmbeddedServerTest {
         }
     }
 
-    /** A port set ({@code FORNAX_STUDIO_SERVER_PORT}) is the one it listens on, and no port is said taken. */
-    @Test void aPortSetIsTheOneItListensOn() throws Exception {
-        int port = freePort();
-        var set = new StudioServer.ServerPort(port, false);
-        inside = embedded(dir.resolve("home"), set, new CopyOnWriteArrayList<>());
-        assertEquals(port, inside.port());
-        assertNull(set.taken(inside.port()));
-        assertFalse(StudioServer.hostedPlacement(inside, "the-key", set).status().containsKey("portTaken"));
-    }
-
     /**
-     * A port set that is in use fails the start, naming the port and the setting, as {@code fornax server --port}
-     * does: other apps were told to find the server there, and would call whatever holds it.
+     * A port held on every address (a {@code fornax server --host 0.0.0.0}) counts as in use, and so does one held on
+     * 127.0.0.1. Looking leaves the port free, and a connection of an earlier run in TIME_WAIT doesn't count.
      */
-    @Test void aPortSetThatIsInUseFailsTheStart() throws Exception {
-        try (var other = held()) {
-            int taken = other.getLocalPort();
-            var e = assertThrows(java.net.BindException.class,
-                    () -> embedded(dir.resolve("home"), new StudioServer.ServerPort(taken, false), new CopyOnWriteArrayList<>()));
-            assertTrue(e.getMessage().startsWith("can't listen on 127.0.0.1:" + taken + " ("), e.getMessage());
-            assertTrue(e.getMessage().contains("FORNAX_STUDIO_SERVER_PORT"), e.getMessage());
+    @Test void aPortHeldOnAnyAddressIsInUseAndLookingLeavesItFree() throws Exception {
+        int port;
+        try (var everywhere = new java.net.ServerSocket(0, 0, java.net.InetAddress.getByName("0.0.0.0"))) {
+            port = everywhere.getLocalPort();
+            assertFalse(StudioServer.portFree(port), "held on 0.0.0.0");
         }
+        try (var other = held()) { assertFalse(StudioServer.portFree(other.getLocalPort()), "held on 127.0.0.1"); }
+        assertTrue(StudioServer.portFree(port), "free once let go");
+        assertTrue(StudioServer.portFree(port), "and still free after a look");
+        try (var s = new java.net.ServerSocket(port, 0, java.net.InetAddress.getByName("127.0.0.1"))) {
+            assertEquals(port, s.getLocalPort(), "a look leaves nothing bound");
+            try (var c = new java.net.Socket("127.0.0.1", port); var accepted = s.accept()) {
+                accepted.shutdownOutput();   // the server's side closes first: it is the one left in TIME_WAIT
+                c.getInputStream().read();
+            }
+        }
+        assertTrue(StudioServer.portFree(port), "a connection in TIME_WAIT doesn't count");
     }
 
-    /** The setting: unset or blank, the default given, falling back; a port, taken as it is; else refused, naming it. */
-    @Test void theServerPortSetting() {
-        String property = StudioServer.ServerPort.PROPERTY;
-        org.junit.jupiter.api.Assumptions.assumeTrue(System.getenv(StudioServer.ServerPort.ENV) == null, "the variable set here");
-        try {
-            assertEquals(new StudioServer.ServerPort(4242, true), StudioServer.ServerPort.setting(4242));
-            System.setProperty(property, " ");
-            assertEquals(new StudioServer.ServerPort(4242, true), StudioServer.ServerPort.setting(4242));
-            System.setProperty(property, " 8123 ");
-            assertEquals(new StudioServer.ServerPort(8123, false), StudioServer.ServerPort.setting(4242));
-            System.setProperty(property, "0");
-            assertEquals(new StudioServer.ServerPort(0, false), StudioServer.ServerPort.setting(4242), "0: any free port, as before");
-            System.setProperty(property, "65536");
-            var e = assertThrows(IllegalArgumentException.class, () -> StudioServer.ServerPort.setting(4242));
-            assertEquals(property + " is \"65536\", not a port, from 0 to 65535 (0 for any free one)", e.getMessage());
-        } finally { System.clearProperty(property); }
-        assertNull(new StudioServer.ServerPort(4242, true).taken(4242));
-        assertEquals(Integer.valueOf(4242), new StudioServer.ServerPort(4242, true).taken(5000));
-        assertNull(new StudioServer.ServerPort(4242, false).taken(5000), "a port set never falls back");
-        assertNull(new StudioServer.ServerPort(0, true).taken(5000), "any free port is the one wanted");
+    /** The port wanted is said taken only when the server listens on another; 0 wants any port. */
+    @Test void thePortTakenIsTheOneWantedWhenItListensOnAnother() {
+        assertNull(StudioServer.portTaken(4242, 4242));
+        assertEquals(Integer.valueOf(4242), StudioServer.portTaken(4242, 5000));
+        assertNull(StudioServer.portTaken(0, 5000), "any free port is the one wanted");
     }
 }
