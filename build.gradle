@@ -132,6 +132,9 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
         systemProperty 'fornax.library.path', nativeDir.absolutePath
         testLogging { events 'passed', 'skipped', 'failed'; showStandardStreams = true }
         environment 'FORNAX_TEST_SECRET', 'not a secret'   // what WorkerTest shows a worker isn't given
+        // ITs hold their latency targets (WhisperListenIT, StreamedSpeechIT) only on a free GPU: -Pfornax.gpu=true (or -D)
+        def gpu = providers.gradleProperty('fornax.gpu').orElse(providers.systemProperty('fornax.gpu')).orNull
+        if (gpu) systemProperty 'fornax.gpu', gpu
     }
 
     if (name != 'fornax-core' && name != 'fornax-api' && !name.startsWith('fornax-natives-') && !name.startsWith('fornax-onnxruntime-')) dependencies { api project(':fornax-core') }
@@ -448,21 +451,11 @@ project(':fornax-llama') {
 
 project(':fornax-tts') {
     dependencies { testImplementation project(':fornax-core').sourceSets.test.output }   // GgufHeaderTest.gguf, for the voice packs' headers
-    // StreamedSpeechIT holds streamed speech's first chunk to its latency target only on a free GPU: -Pfornax.gpu=true (or -D)
-    tasks.withType(Test).configureEach {
-        def gpu = providers.gradleProperty('fornax.gpu').orElse(providers.systemProperty('fornax.gpu')).orNull
-        if (gpu) systemProperty 'fornax.gpu', gpu
-    }
 }
 
 project(':fornax-whisper') {
     // the integration test speaks its own test audio with Kokoro
     dependencies { testImplementation project(':fornax-tts') }
-    // WhisperListenIT holds live transcription to its latency targets only on a free GPU: -Pfornax.gpu=true (or -D)
-    tasks.withType(Test).configureEach {
-        def gpu = providers.gradleProperty('fornax.gpu').orElse(providers.systemProperty('fornax.gpu')).orNull
-        if (gpu) systemProperty 'fornax.gpu', gpu
-    }
 }
 
 project(':fornax-onnx') {
