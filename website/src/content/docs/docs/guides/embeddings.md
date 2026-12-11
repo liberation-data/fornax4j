@@ -1,6 +1,6 @@
 ---
 title: "Embeddings and reranking"
-description: Embed text and rerank documents from Java with Qwen3-Embedding, EmbeddingGemma 2, bge-m3, nomic-embed-text and Qwen3-Reranker through llama.cpp, and search your own documents in memory, with no vector database.
+description: Embed text and rerank documents from Java with Qwen3-Embedding, EmbeddingGemma 2, bge-m3, all-MiniLM-L6-v2, bge-small-en-v1.5, nomic-embed-text and Qwen3-Reranker through llama.cpp, and search your own documents in memory, with no vector database.
 ---
 
 An embedding model turns a text into a vector, so that texts about the same thing get vectors that point the same way.
@@ -14,8 +14,9 @@ Both are a `LlamaModel` loaded in another `Mode`. They run through llama.cpp's p
 
 ## Embed
 
-nomic-embed-text-v1.5, Qwen3-Embedding 0.6B and bge-m3 are in Fornax4j's
-[catalogue](/docs/guides/models/#the-catalogue), as `EMBEDDING` sets ([nomic-embed-text](#nomic-embed-text)), so `fornax pull` fetches each by its name, at the commit the catalogue pins. The other embedding and reranking
+all-MiniLM-L6-v2, bge-small-en-v1.5, nomic-embed-text-v1.5, Qwen3-Embedding 0.6B and bge-m3 are in Fornax4j's
+[catalogue](/docs/guides/models/#the-catalogue), as `EMBEDDING` sets ([MiniLM and BGE small](#minilm-and-bge-small),
+[nomic-embed-text](#nomic-embed-text)), so `fornax pull` fetches each by its name, at the commit the catalogue pins. The other embedding and reranking
 models on this page aren't, so they have no `fornax pull` name: fetch each by repo and file name, with `fornax pull`
 and the same two arguments, or with the Hugging Face CLI. Both use the same Hugging Face cache.
 
@@ -133,11 +134,37 @@ On a Radeon 8060S (Vulkan), an English sentence scored a cosine of 0.73 with its
 German one, against 0.36 or less with unrelated sentences. `BgeM3IT` prints these cosines
 (`./gradlew :fornax-llama:test --tests '*BgeM3IT' -Pfornax.backend=vulkan`, with the model downloaded).
 
+### MiniLM and BGE small
+
+Two small English BERT models, both smaller than nomic-embed-text, giving 384 dimensions and taking no prefix:
+
+| Name | Size | Reads | License |
+|------|------|-------|---------|
+| `all-minilm-l6-v2` | 25 MB, 22M parameters | short passages: trained on up to 128 tokens | Apache-2.0 |
+| `bge-small-en-v1.5` | 37 MB, 33M parameters | 512 tokens | MIT |
+
+- **all-MiniLM-L6-v2** is the sentence-transformers model, mean pooled. It was trained on texts of up to 128 tokens,
+  and sentence-transformers cuts a text at 256, so embed short passages with it. Fornax4j takes a text whole, up to
+  512 tokens, so a text longer than 256 tokens gets a different vector from sentence-transformers'.
+- **bge-small-en-v1.5** is BAAI's small English model, which pools the first token (CLS).
+
+Each has 512 positions, so its context is never more than 512 tokens, whatever context is asked for, and a longer
+text is refused as longer than its context: split long texts first. Both are English only; for other languages, take
+Qwen3-Embedding or bge-m3. Each matches sentence-transformers on the model's original weights (a cosine above 0.99 on
+every text; `SmallEmbeddingsIT` checks it).
+
+```sh
+fornax pull bge-small-en-v1.5
+```
+
+Load one by name, `fornax.embedder("all-minilm-l6-v2")`, `"model": "bge-small-en-v1.5"` on Fornax4j Server's
+`/v1/embeddings`, or as `new LlamaModel(Weights.ALL_MINILM_L6_V2, Mode.EMBED)` or
+`new LlamaModel(Weights.BGE_SMALL_EN_V1_5, Mode.EMBED)`.
+
 ### nomic-embed-text
 
-`nomic-embed-text-v1.5` is an English model of 146 MB
-(137M parameters) that gives 768 dimensions and reads 2048 tokens. It matches sentence-transformers on the model's
-original weights (a cosine of 0.998 or more on every text; `NomicEmbeddingsIT` checks it).
+`nomic-embed-text-v1.5` is an English model of 146 MB (137M parameters) that gives 768 dimensions and reads 2048 tokens. It matches sentence-transformers on the model's
+original weights (a cosine of 0.998 or more on every text; `SmallEmbeddingsIT` checks it).
 
 ```sh
 fornax pull nomic-embed-text-v1.5

@@ -266,10 +266,12 @@ non-streaming request runs to the end.
 0.6B, 1024 dimensions) unless a request names another: `bge-m3` (multilingual, 1024 dimensions; the llama.cpp engine runs it, `--engine jitllm` doesn't, as jitllm has no
 BERT models, though it downloads one it doesn't have before refusing it), `nomic-embed-text-v1.5` (English,
 768 dimensions; a BERT model too: llama.cpp engine only; see
-[nomic-embed-text](/docs/guides/embeddings/#nomic-embed-text)), or an embedding GGUF
+[nomic-embed-text](/docs/guides/embeddings/#nomic-embed-text)), the smaller English `all-minilm-l6-v2` and
+`bge-small-en-v1.5` (384 dimensions, BERT models too; see [MiniLM and BGE small](/docs/guides/embeddings/#minilm-and-bge-small)),
+or an embedding GGUF
 by `org/name:TAG` or path (one the server was started with, or any with `--allow-downloads`). `dimensions` keeps
 the first n and normalises them again, which Qwen3-Embedding and nomic-embed-text (512, 256, 128 or 64) are trained
-for; bge-m3 isn't, so leave `dimensions` out for it. `encoding_format: "base64"`, which the
+for; bge-m3, MiniLM and BGE small aren't, so leave `dimensions` out for them. `encoding_format: "base64"`, which the
 OpenAI clients ask for by default, is supported. Vectors are normalised, so a dot product is the cosine similarity.
 `usage` counts the tokens the texts took, as OpenAI's does (`prompt_tokens` and `total_tokens`, the same).
 
@@ -627,7 +629,8 @@ take a video set too (a pin also needs `--pin-cap-gb`, half the budget by defaul
 ## Models
 
 A request's `model` is one of the `-m` models, or a [catalogue model](/docs/guides/models/#the-catalogue) that is
-already downloaded (`fornax pull`), the embedding models `nomic-embed-text-v1.5`, `qwen3-embedding-0.6b` and `bge-m3` among them
+already downloaded (`fornax pull`), the embedding models `all-minilm-l6-v2`, `bge-small-en-v1.5`,
+`nomic-embed-text-v1.5`, `qwen3-embedding-0.6b` and `bge-m3` among them
 (`fornax pull bge-m3`). Any other is refused with a 404 (`model_not_found`, whose message says how to
 allow it), so that a request naming a model can't quietly make the server download many gigabytes (a client can
 still [download a model](#downloading-a-model) on purpose, unless `--no-download-route`). `--allow-downloads`
@@ -889,7 +892,8 @@ names the server ([fornax-api guide](/docs/guides/fornax-api/#downloading-a-mode
 (an image model's diffusion model, VAE and text encoder; ACE-Step with its LM) is one download by its id: every part
 not on disk yet, the listing's bytes the whole set's. Fornax4j Studio connected to the server offers the catalogue's
 sets of every kind the server serves from its Get models (chat, vision, embedding, image, song, speech and
-transcription, Qwen3-ASR's and the embedding sets `nomic-embed-text-v1.5`, `qwen3-embedding-0.6b` and `bge-m3` among them; not video yet, which
+transcription, Qwen3-ASR's and the embedding sets `all-minilm-l6-v2`, `bge-small-en-v1.5`, `nomic-embed-text-v1.5`,
+`qwen3-embedding-0.6b` and `bge-m3` among them; not video yet, which
 Studio makes on its own computer), and gets them through this route by their ids, with its progress, cancel and
 refusals as for a chat model.
 

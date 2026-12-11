@@ -135,8 +135,9 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
     /**
      * A vision model is refused whether or not the request has images (jitllm has no mmproj to load), and images to
      * any model; the refusals name what serves the model ("this server") as the runtime's wording does. So is an
-     * embedding model whose GGUF, if it is on disk, says it is a BERT model (bge-m3, nomic-embed-text-v1.5): jitllm
-     * has no BERT, and its header says so whatever the model is called.
+     * embedding model whose GGUF, if it is on disk, says it is a BERT model (bge-m3, all-minilm-l6-v2,
+     * bge-small-en-v1.5, nomic-embed-text-v1.5): jitllm has no BERT, and its header says so whatever the model is
+     * called.
      */
     @Override public void check(Found f, boolean images) {
         if (f.set() != null && f.set().kind() == Kind.VISION)

@@ -451,6 +451,23 @@ public final class LlamaModel implements FailableModel {
         BGE_M3("ggml-org/bge-m3-Q8_0-GGUF", "bge-m3-q8_0.gguf", null, false, false, "9eba04c5d75ba5a1595e45de734d36bef4e5cb98",
                 "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173"),
         /**
+         * all-MiniLM-L6-v2 (Q8_0, 25 MB): 384-dimension English text embeddings, mean pooled. It was trained on texts
+         * of up to 128 tokens, and sentence-transformers cuts a text at 256, so it is for short passages; here a text
+         * is taken whole up to its 512 positions, and a longer one is refused. No prefixes.
+         * Pinned to the commit and sha256 its catalogue set ({@code all-minilm-l6-v2}) pins. Apache-2.0.
+         */
+        ALL_MINILM_L6_V2("leliuga/all-MiniLM-L6-v2-GGUF", "all-MiniLM-L6-v2.Q8_0.gguf", null, false, false,
+                "ddf2e25d5b8530422e7b14aa39f33a657ff9aec0",
+                "e5ec722e8c82dc4ffaf965175ca472f5da3f97b695590b5b0780bdbfa29bcaf3"),
+        /**
+         * BAAI bge-small-en-v1.5 (Q8_0, 37 MB): 384-dimension English text embeddings, first-token (CLS) pooled, 512
+         * tokens; a text past its 512 positions is refused. No prefixes needed. Pinned to the commit and sha256 its
+         * catalogue set ({@code bge-small-en-v1.5}) pins. MIT.
+         */
+        BGE_SMALL_EN_V1_5("ggml-org/bge-small-en-v1.5-Q8_0-GGUF", "bge-small-en-v1.5-q8_0.gguf", null, false, false,
+                "f2068edd9b54f2a369549ccc71f70ed273a2a801",
+                "f046db1dc724cf4f6f0a0c5917e922823b73eb1d27b8f9a9c2797f7866974804"),
+        /**
          * Nomic nomic-embed-text-v1.5 (Q8_0, 146 MB): 768-dimension English text embeddings, mean pooled, 2048 tokens
          * here (8192 with RoPE scaling). It was trained with a prefix on every text: {@code "search_query: "} on a
          * query, {@code "search_document: "} on a document ({@link EmbedOptions#nomicQuery},
