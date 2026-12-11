@@ -82,7 +82,7 @@ try (var vlm = new LlamaModel(LlamaModel.Weights.QWEN3_VL_4B)) {   // the GGUF p
 }
 ```
 
-`DiffusionModel` also edits: a `Request` can carry reference images (Qwen-Image-Edit, FLUX.2), an init image and
+`DiffusionModel` also edits: a `Request` can carry reference images (Qwen-Image-Edit, FLUX.2, FLUX 3 Image Klein), an init image and
 strength (img2img), a mask (inpainting), a ControlNet hint and LoRAs. `Upscaler` runs ESRGAN models. See the
 [images guide](https://fornax4j.org/docs/guides/images/).
 
@@ -502,7 +502,7 @@ try (var server = FornaxServer.builder().model("qwen3-4b").build().start()) {
 It serves `POST /v1/chat/completions` (streaming, tools and `tool_calls`, `response_format` JSON schemas, `stop`,
 images for a vision model), `GET /v1/models`, `POST /v1/embeddings`, `POST /v1/rerank` (a reranker GGUF's scores, best
 first), `POST /v1/images/generations` (base64 PNGs), `POST /v1/images/edits` (PNG or JPEG images edited as a prompt
-says, by Qwen-Image-Edit or FLUX.2 [klein]),
+says, by Qwen-Image-Edit, FLUX.2 [klein] or FLUX 3 Image Klein),
 `POST /v1/audio/speech` (WAV, at a `sample_rate` if asked), `POST /v1/audio/transcriptions` (a WAV file; Whisper, or Qwen3-ASR or LFM3-Audio as text alone), `POST /v1/audio/stems` (a WAV file
 split into stems by a stems.cpp GGUF such as HTDemucs, each a base64 WAV) and `POST /v1/audio/songs` (a song from a
 style and lyrics by a catalogue song set, ACE-Step or YuE2, as a base64 WAV), `POST /v1/videos` (an LTX-2.5 clip

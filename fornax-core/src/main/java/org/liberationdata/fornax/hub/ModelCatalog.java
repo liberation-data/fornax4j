@@ -268,7 +268,7 @@ public final class ModelCatalog {
 
     /**
      * Whether an image set takes reference images ({@code DiffusionModel.Request.withRefImages}): one it edits or composes
-     * from. Qwen-Image-Edit needs one ({@link #needsRefImage}); FLUX.2 [klein] may have them. Others draw from the prompt alone.
+     * from. Qwen-Image-Edit needs one ({@link #needsRefImage}); FLUX.2 [klein] and FLUX 3 Image Klein may have them. Others draw from the prompt alone.
      */
     public static boolean takesRefImages(ModelSet m) { return maxRefImages(m) > 0; }
 
