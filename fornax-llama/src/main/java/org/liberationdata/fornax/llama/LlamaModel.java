@@ -110,6 +110,8 @@ public final class LlamaModel implements FailableModel {
         static final MethodHandle CHAT_JSON_MEDIA = LIB.function("fornax_llama_chat_json_media", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
         static final MethodHandle MEDIA_MARKER = LIB.function("fornax_llama_media_marker", FunctionDescriptor.of(ADDRESS));
+        static final MethodHandle DECIDE_JSON = LIB.function("fornax_llama_decide_json", FunctionDescriptor.of(JAVA_INT,
+                ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
         static final MethodHandle COMPLETE_IMAGES = LIB.function("fornax_llama_complete_images", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
@@ -1410,6 +1412,53 @@ public final class LlamaModel implements FailableModel {
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         finally { SINK.remove(); }
     }
+
+    /**
+     * Each label's log-probability as the answer to each chat request, scored in one pass rather than sampled (#769). The
+     * request and response are the shim's ({@code fornax_llama_decide_json}):
+     * <pre>
+     * request:  {"requests": [{"messages": [...]}, ...], "labels": ["bug", "feature", "question"]}
+     * response: {"decisions": [{"labels": [{"logprob": -0.1}, ...], "prompt_tokens": n}, ...],
+     *            "usage": {"prompt_tokens": n, "label_tokens": n}, "ends_with_turn_end": true}
+     * </pre>
+     * Each label is scored with the token its turn ends with, so labels that share a beginning stand apart; each request
+     * reuses the prompt tokens it shares with the one before. Images as {@link #chatJson(String, List, Consumer)}'s.
+     *
+     * @throws IllegalArgumentException for labels or requests the shim refuses (fewer than 2 or more than 64 labels, one
+     *         given twice or longer than 64 tokens, a prompt and label past the context), before anything is computed
+     * @throws CancellationException if {@link #cancel()} stopped it
+     * @throws IllegalStateException for a model loaded with slots, which can't decide yet
+     */
+    public String decideJson(String requestJson, List<Image> images) {
+        return thread.run(c -> decideJsonOn(c, requestJson, images));
+    }
+
+    String decideJsonOn(Call call, String requestJson, List<Image> images) {
+        requireMode(Mode.CHAT, "decide");
+        if (remote != null) return LlamaService.decodeString(remote(call, "decide", LlamaService.decideArgs(requestJson, images), null));
+        if (batcher != null) throw new IllegalStateException("a model loaded with slots can't decide yet: load it with one slot");
+        if (!images.isEmpty()) requireVision();
+        try (Arena a = Arena.ofConfined()) {
+            NativeImages img = new NativeImages(a, images);
+            MemorySegment out = a.allocate(ADDRESS);
+            MemorySegment cb = callback(a, call, null);
+            int rc = (int) N.DECIDE_JSON.invokeExact(handle, NativeLibrary.cString(a, requestJson), img.rgb, img.widths, img.heights,
+                    img.n, cb, MemorySegment.NULL, out);
+            if (rc == DECIDE_REFUSED || rc == CANCELLED) {
+                String message = error();
+                MemorySegment r = out.get(ADDRESS, 0);
+                if (!r.equals(MemorySegment.NULL)) N.FREE.invokeExact(r);
+                call.rethrow();
+                if (rc == CANCELLED) throw new CancellationException("decide was cancelled");
+                throw new IllegalArgumentException(message);
+            }
+            return json(out, rc, call);
+        } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
+        finally { SINK.remove(); }
+    }
+
+    /** The shim's code for a decide request it refuses before computing anything (fornax_llama_decide_json). */
+    private static final int DECIDE_REFUSED = 2;
 
     /** One channel at the encoder's rate: mixed down first, so only one channel is resampled. */
     private float[] pcm(Audio a) {
