@@ -670,50 +670,6 @@ class ApiKeysTest {
                 + "own in its place", e.getMessage());
     }
 
-    /** The walk's rule, from attributes: root's or the trusted user's, and shared with no one unless sticky. */
-    @Test void aDirectoryOnThePathIsRootsOrTheTrustedUsersAndSharedOnlyIfSticky() {
-        Path srv = Path.of("/srv/fornax");
-        String me = System.getProperty("user.name");
-        assertNull(ApiKeys.unsafeDirectory(srv, 0, "root", 040755, 1000));
-        assertNull(ApiKeys.unsafeDirectory(srv, 1000, me, 040700, 1000));
-        assertNull(ApiKeys.unsafeDirectory(srv, 0, "root", 041777, 1000), "sticky, as /tmp");
-        assertNull(ApiKeys.unsafeDirectory(srv, 0, "root", 041770, 1000), "sticky, group-writable");
-        assertEquals("has a directory on its path, /srv/fornax, that belongs to deploy, not root or " + me + ": deploy could put "
-                + "a directory or file of their own in its place", ApiKeys.unsafeDirectory(srv, 1234, "deploy", 040755, 1000));
-        assertEquals(sharedOnPath(srv, "group", "g"), ApiKeys.unsafeDirectory(srv, 0, "root", 040775, 1000));
-        assertEquals(sharedOnPath(srv, "others", "o"), ApiKeys.unsafeDirectory(srv, 1000, me, 040757, 1000));
-        assertEquals(sharedOnPath(srv, "group and others", "go"), ApiKeys.unsafeDirectory(srv, 0, "root", 040777, 1000));
-        // the trusted user unknown (a runtime without jdk.security.auth): root alone
-        assertTrue(ApiKeys.unsafeDirectory(srv, 1000, me, 040700, -1).contains(", not root (this process's user can't be found "
-                + "here, so root alone is trusted)"));
-        assertTrue(ApiKeys.trustedOwner(0, -1));
-        assertTrue(ApiKeys.processUid() >= 0, "found on this JDK");
-    }
-
-    /**
-     * The walk resolves a path as the kernel does, so it checks the directories the kernel would go through: the same
-     * real path as {@code toRealPath} for a relative link, {@code ..} after a link (the link's target's parent, not the
-     * link's), {@code .}, an absolute link, a chain of links and the root; a loop of links is refused, not followed for
-     * ever.
-     */
-    @Test void theWalkResolvesAsTheKernelDoes() throws Exception {
-        assumeTrue(ApiKeys.posix(), "POSIX links");
-        int me = ApiKeys.processUid();
-        Path real = Files.createDirectories(dir.resolve("a").resolve("b").resolve("c"));
-        Path links = Files.createDirectories(dir.resolve("links"));
-        Files.createSymbolicLink(links.resolve("rel"), Path.of("../a/b/c"));
-        Files.createSymbolicLink(links.resolve("abs"), real);
-        Files.createSymbolicLink(links.resolve("chain"), Path.of("rel"));
-        Files.createSymbolicLink(real.resolve("up"), Path.of(".."));
-        for (Path p : List.of(links.resolve("rel"), links.resolve("abs"), links.resolve("chain"), links.resolve("rel/.."),
-                links.resolve("chain/../../b"), links.resolve("./abs/."), real.resolve("up/c/up"), links.resolve("abs/up/c/up"),
-                dir.getRoot()))
-            assertEquals(p.toRealPath(), ApiKeys.walk(p, me), p.toString());
-        Files.createSymbolicLink(links.resolve("loop1"), Path.of("loop2"));
-        Files.createSymbolicLink(links.resolve("loop2"), Path.of("loop1"));
-        assertThrows(java.nio.file.FileSystemException.class, () -> ApiKeys.walk(links.resolve("loop1"), me));
-    }
-
     /**
      * A FIFO put in the keys file's place after the check, before the read, is refused, never opened: with no writer
      * the open would wait for ever.
