@@ -30,7 +30,7 @@ import java.util.stream.Collectors;
  * }
  * }</pre>
  *
- * Where each model runs is {@link FornaxConfig}'s. In-process models come from the engine modules on the classpath
+ * Where each model runs, and how long a server is waited for, is {@link FornaxConfig}'s. In-process models come from the engine modules on the classpath
  * ({@link LocalProvider}): {@code org.fornax4j:fornax} for every engine, or an engine's own module, such as
  * {@code org.fornax4j:fornax-llama} (chat, deciding, embeddings, reranking and Qwen3-ASR's transcription),
  * {@code org.fornax4j:fornax-whisper} (Whisper's transcription), {@code org.fornax4j:fornax-sd} (images, their
@@ -433,7 +433,7 @@ public final class Fornax implements AutoCloseable {
 
     private synchronized RemoteServer server(FornaxConfig.Target target) {
         checkOpen();
-        return servers.computeIfAbsent(target, t -> new RemoteServer(t.server(), t.key()));
+        return servers.computeIfAbsent(target, t -> new RemoteServer(t.server(), t.key(), config.timeouts()));
     }
 
     private synchronized List<LocalProvider> providers() {

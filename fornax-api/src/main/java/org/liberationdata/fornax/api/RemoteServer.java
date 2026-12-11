@@ -20,8 +20,10 @@ import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -79,7 +81,10 @@ import java.util.function.UnaryOperator;
  * image, edit or song isn't (their routes have no stream), so cancelling it hangs up but leaves the server at work. A
  * video is a job on the server ({@code POST /v1/videos}), polled until it is done: cancelling it deletes the job, which
  * stops the server's work; so does fetching its clip, which frees the job's place and storage there at once rather than
- * an hour later, and so does {@link #close} for a job still followed.
+ * an hour later, and so does {@link #close} for a job still followed. Every request is waited for as its
+ * {@link FornaxConfig} says: to connect, for its reply to begin, and between the reply's bytes once it has
+ * ({@link IdleBound}), which is what bounds a streamed chat; a bound run out is {@link ServerUnreachableException},
+ * naming it.
  */
 final class RemoteServer {
 
@@ -159,10 +164,18 @@ final class RemoteServer {
     private static final int MAX_ERROR_BYTES = 64 << 10;
 
     /**
-     * How long a video job's {@code DELETE} may take: it is sent for a job no one waits for any more, so it mustn't hold
-     * anything up. {@link #close} waits at most this long for all of its own together.
+     * How long a video job's {@code DELETE} may take, or the config's request timeout if that is shorter: it is sent for
+     * a job no one waits for any more, so it mustn't hold anything up. {@link #close} waits at most this long for all of
+     * its own together.
      */
     static final Duration VIDEO_DELETE_TIMEOUT = Duration.ofSeconds(2);
+
+    /**
+     * How long {@code /health} may take to begin its reply, or the config's request timeout if that is shorter: it is a
+     * few fields the server has at hand, so a server that takes longer has stalled, whatever a long request timeout
+     * allows the work routes.
+     */
+    static final Duration HEALTH_TIMEOUT = Duration.ofMinutes(1);
 
     /** The error code of a video job deleted, or expired, on the server: its {@code GET} a 404. */
     private static final String VIDEO_NOT_FOUND = "video_not_found";
@@ -171,6 +184,8 @@ final class RemoteServer {
     /** {@link #base} as messages show it: never its user info, query or fragment ({@link FornaxConfig#shown}). */
     private final String shown;
     private final String apiKey;
+    /** How long to wait to connect, for a reply to begin, and between a reply's bytes ({@link FornaxConfig}). */
+    private final FornaxConfig.Timeouts timeouts;
     private final HttpClient http;
     /**
      * The server's {@code /health}, as it answered ({@link #health()}): empty for a server without one; null until it
@@ -188,30 +203,37 @@ final class RemoteServer {
      */
     private final Set<String> videoJobs = ConcurrentHashMap.newKeySet();
 
-    RemoteServer(URI server, String apiKey) {
+    /** With the default timeouts ({@link FornaxConfig.Timeouts#DEFAULT}). */
+    RemoteServer(URI server, String apiKey) { this(server, apiKey, FornaxConfig.Timeouts.DEFAULT); }
+
+    RemoteServer(URI server, String apiKey, FornaxConfig.Timeouts timeouts) {
         String s = server.toString().replaceAll("/+$", "");
         this.base = URI.create(s.endsWith("/v1") ? s : s + "/v1");
         this.shown = FornaxConfig.shown(base.toString());
         this.apiKey = apiKey;
-        this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
+        this.timeouts = Objects.requireNonNull(timeouts, "timeouts");
+        this.http = HttpClient.newBuilder().connectTimeout(timeouts.connect()).build();
     }
 
     URI base() { return base; }
+
+    /** The timeouts it waits by, as its config gave them: for tests. */
+    FornaxConfig.Timeouts timeouts() { return timeouts; }
 
     /** How often a video job is asked after: for tests, which don't wait a second a poll. */
     void videoPoll(Duration every) { this.videoPoll = Objects.requireNonNull(every, "every"); }
 
     /**
      * For {@link Fornax#close}: its models refuse calls from now on, the video jobs it still follows are deleted on the
-     * server (best effort, waited for at most {@link #VIDEO_DELETE_TIMEOUT}), and calls under way are cut off.
+     * server (best effort, waited for at most {@link #videoDeleteTimeout}), and calls under way are cut off.
      */
     void close() {
         if (closed) return;
         closed = true;
         CompletableFuture<?>[] deletes = videoJobs.stream()
-                .map(id -> http.sendAsync(videoDelete(id), HttpResponse.BodyHandlers.discarding()))
+                .map(id -> http.sendAsync(videoDelete(id), read(HttpResponse.BodyHandlers.discarding())))
                 .toArray(CompletableFuture<?>[]::new);
-        try { CompletableFuture.allOf(deletes).get(VIDEO_DELETE_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS); }
+        try { CompletableFuture.allOf(deletes).get(videoDeleteTimeout().toMillis(), TimeUnit.MILLISECONDS); }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         catch (ExecutionException | TimeoutException e) { /* gone or unreachable: the server expires it in an hour */ }
         http.shutdownNow();
@@ -339,7 +361,7 @@ final class RemoteServer {
     private Map<String, Object> health() {
         Map<String, Object> known = health;
         if (known != null) return known;
-        HttpResponse<String> res = send(request(healthUri()).timeout(Duration.ofMinutes(1)).GET().build());
+        HttpResponse<String> res = send(request(healthUri()).timeout(shorter(HEALTH_TIMEOUT)).GET().build());
         Map<String, Object> said = res.statusCode() == 404 ? Map.of() : object(reply(res), "a health");
         health = said;
         return said;
@@ -576,11 +598,28 @@ final class RemoteServer {
 
     private HttpRequest.Builder request(String path) { return request(URI.create(base + "/" + path)); }
 
-    /** A request to {@code uri} with this server's key. */
+    /**
+     * A request to {@code uri} with this server's key, waited for as long as the config says
+     * ({@link FornaxConfig#requestTimeout}): every request is built here, so every route is bounded alike.
+     */
     private HttpRequest.Builder request(URI uri) {
-        var b = HttpRequest.newBuilder(uri).timeout(Duration.ofHours(1));
+        var b = HttpRequest.newBuilder(uri).timeout(timeouts.request());
         if (apiKey != null) b.header("Authorization", "Bearer " + apiKey);
         return b;
+    }
+
+    /** {@code limit}, or the config's request timeout where that is shorter: a route's own bound never outlasts it. */
+    private Duration shorter(Duration limit) {
+        return limit.compareTo(timeouts.request()) < 0 ? limit : timeouts.request();
+    }
+
+    /**
+     * {@code handler}, its body failed once the server has written nothing for the config's read timeout
+     * ({@link IdleBound}): every reply is read through it, as the client's own request timeout ends with the headers.
+     */
+    private <T> HttpResponse.BodyHandler<T> read(HttpResponse.BodyHandler<T> handler) {
+        return IdleBound.of(handler, timeouts.read(), "nothing from it for " + FornaxConfig.span(timeouts.read())
+                + " mid-reply; FornaxConfig.Builder.readTimeout sets how long to wait");
     }
 
     private HttpRequest get(String path) { return request(path).GET().build(); }
@@ -601,8 +640,8 @@ final class RemoteServer {
     private byte[] bounded(HttpRequest req, long max, String what) {
         checkOpen();
         HttpResponse<InputStream> res;
-        try { res = http.send(req, HttpResponse.BodyHandlers.ofInputStream()); }
-        catch (IOException e) { throw unreachable(e); }
+        try { res = http.send(req, read(HttpResponse.BodyHandlers.ofInputStream())); }
+        catch (IOException e) { throw unreachable(req, e); }
         catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new CancellationException("interrupted while waiting for " + shown);
@@ -614,7 +653,7 @@ final class RemoteServer {
             if (!ok) reply(res.statusCode(), new String(b, StandardCharsets.UTF_8), res.headers().firstValue("Retry-After").orElse(null));
             if (b.length > max) throw tooLarge(what, max);
             return b;
-        } catch (IOException e) { throw unreachable(e); }
+        } catch (IOException e) { throw unreachable(req, e); }
     }
 
     /** A video job's reply, read bounded ({@link #MAX_VIDEO_JOB_BYTES}): a job, or the server's fault. */
@@ -633,8 +672,8 @@ final class RemoteServer {
     /** The reply, whatever its status. */
     private HttpResponse<String> send(HttpRequest req) {
         checkOpen();
-        try { return http.send(req, HttpResponse.BodyHandlers.ofString()); }
-        catch (IOException e) { throw unreachable(e); }
+        try { return http.send(req, read(HttpResponse.BodyHandlers.ofString())); }
+        catch (IOException e) { throw unreachable(req, e); }
         catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new CancellationException("interrupted while waiting for " + shown);
@@ -645,8 +684,8 @@ final class RemoteServer {
     private byte[] bytes(HttpRequest req) {
         checkOpen();
         HttpResponse<byte[]> res;
-        try { res = http.send(req, HttpResponse.BodyHandlers.ofByteArray()); }
-        catch (IOException e) { throw unreachable(e); }
+        try { res = http.send(req, read(HttpResponse.BodyHandlers.ofByteArray())); }
+        catch (IOException e) { throw unreachable(req, e); }
         catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new CancellationException("interrupted while waiting for " + shown);
@@ -662,10 +701,10 @@ final class RemoteServer {
     private <R> CompletableFuture<R> jsonAsync(HttpRequest req, Function<Object, R> read) {
         checkOpen();
         var out = new CompletableFuture<R>();
-        var sent = http.sendAsync(req, HttpResponse.BodyHandlers.ofString());
+        var sent = http.sendAsync(req, read(HttpResponse.BodyHandlers.ofString()));
         sent.whenComplete((res, e) -> {
             Throwable c = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
-            if (c != null) { out.completeExceptionally(c instanceof IOException io ? unreachable(io) : c); return; }
+            if (c != null) { out.completeExceptionally(c instanceof IOException io ? unreachable(req, io) : c); return; }
             try { out.complete(read.apply(reply(res))); }
             catch (RuntimeException x) { out.completeExceptionally(x); }
         });
@@ -703,10 +742,10 @@ final class RemoteServer {
             StreamReader<T> read) {
         checkOpen();
         var body = new AtomicReference<InputStream>();
-        var sent = http.sendAsync(req, HttpResponse.BodyHandlers.ofInputStream());
+        var sent = http.sendAsync(req, read(HttpResponse.BodyHandlers.ofInputStream()));
         sent.whenComplete((res, e) -> {
             Throwable c = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
-            if (c != null) { out.completeExceptionally(c instanceof IOException io ? unreachable(io) : c); return; }
+            if (c != null) { out.completeExceptionally(c instanceof IOException io ? unreachable(req, io) : c); return; }
             body.set(res.body());
             if (out.isDone()) { quietlyClose(res.body()); return; }   // cancelled while the headers came
             Thread.ofVirtual().name(thread).start(() -> {
@@ -714,7 +753,7 @@ final class RemoteServer {
                     if (res.statusCode() / 100 != 2)
                         reply(res.statusCode(), new String(in.readNBytes(MAX_ERROR_BYTES), StandardCharsets.UTF_8));
                     out.complete(read.read(res, in));
-                } catch (IOException x) { out.completeExceptionally(out.isDone() ? x : unreachable(x)); }
+                } catch (IOException x) { out.completeExceptionally(out.isDone() ? x : unreachable(req, x)); }
                 catch (RuntimeException | Error x) { out.completeExceptionally(x); }
             });
         });
@@ -890,10 +929,31 @@ final class RemoteServer {
         try { in.close(); } catch (IOException ignored) { /* closing it is all that is asked */ }
     }
 
-    /** A server that can't be reached, or was lost: {@link ServerUnreachableException}, unless this is closed. */
-    private RuntimeException unreachable(IOException e) {
+    /**
+     * A server that can't be reached, or was lost: {@link ServerUnreachableException}, unless this is closed. A bound
+     * that ran out is said in this client's words, naming the bound and the setting for it, as the JDK's
+     * ({@code HTTP connect timed out}, {@code request timed out}) say neither; the JDK's exception is the cause's cause.
+     */
+    private RuntimeException unreachable(HttpRequest req, IOException e) {
         if (closed) return new IllegalStateException("this Fornax is closed", e);
-        return new ServerUnreachableException(shown, e);
+        return new ServerUnreachableException(shown, timedOut(req, e));
+    }
+
+    /** {@code e}, or, for a bound that ran out, an exception of its type that says which and how to change it. */
+    private IOException timedOut(HttpRequest req, IOException e) {
+        HttpTimeoutException jdk = null;   // the client's own, which may come wrapped
+        for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof IdleBound.ReadTimeoutException idle) return idle;   // in its own words already
+            if (jdk == null && t instanceof HttpTimeoutException h) jdk = h;
+        }
+        if (jdk == null) return e;
+        IOException said = jdk instanceof HttpConnectTimeoutException
+                ? new HttpConnectTimeoutException("not connected within " + FornaxConfig.span(timeouts.connect())
+                        + "; FornaxConfig.Builder.connectTimeout sets how long to wait")
+                : new HttpTimeoutException("no reply within " + FornaxConfig.span(req.timeout().orElse(timeouts.request()))
+                        + "; FornaxConfig.Builder.requestTimeout sets how long to wait");
+        said.initCause(e);
+        return said;
     }
 
     private Object reply(HttpResponse<String> res) {
@@ -1543,10 +1603,13 @@ final class RemoteServer {
         finally { videoJobs.remove(id); }
     }
 
-    /** A video job's {@code DELETE}, bounded by {@link #VIDEO_DELETE_TIMEOUT}. */
+    /** A video job's {@code DELETE}, bounded by {@link #videoDeleteTimeout}. */
     private HttpRequest videoDelete(String id) {
-        return request("videos/" + pathSegment(id)).timeout(VIDEO_DELETE_TIMEOUT).DELETE().build();
+        return request("videos/" + pathSegment(id)).timeout(videoDeleteTimeout()).DELETE().build();
     }
+
+    /** {@link #VIDEO_DELETE_TIMEOUT}, or the config's request timeout if that is shorter. */
+    private Duration videoDeleteTimeout() { return shorter(VIDEO_DELETE_TIMEOUT); }
 
     /** {@code id} as one path segment, encoded whole. */
     private static String pathSegment(String id) { return URLEncoder.encode(id, StandardCharsets.UTF_8).replace("+", "%20"); }

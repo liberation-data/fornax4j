@@ -9,7 +9,8 @@ import javax.net.ssl.SSLHandshakeException;
 
 /**
  * A Fornax4j Server that can't be reached ({@code can't connect to ...}), or was lost during a call ({@code lost the
- * connection to ...}: it hung up, or a streamed chat ended before {@code data: [DONE]}). Nothing it said is in it: the
+ * connection to ...}: it hung up, a streamed chat ended before {@code data: [DONE]}, or it was waited for past one of
+ * {@link FornaxConfig}'s bounds, which the message names). Nothing it said is in it: the
  * words are this client's, and the I/O failure is the cause. From every call on a server, a streamed chat's included,
  * and from {@link Fornax#open}, {@link Fornax#models}, {@link Fornax#load} and the other model routes, and
  * {@link Fornax#download}. Whether the work ran there isn't known: a call lost part-way may have.
@@ -27,7 +28,9 @@ public class ServerUnreachableException extends UncheckedIOException {
      * @param server the server, as messages show it: never with user info, a query or a fragment
      * @param cause  why it couldn't be reached: a {@link ConnectException} (refused, or a host that doesn't resolve), an
      *               {@link HttpConnectTimeoutException} or an {@link SSLHandshakeException} for one that can't be
-     *               connected to, anything else (a request that timed out, say) for one lost during the call
+     *               connected to (one not connected within {@link FornaxConfig#connectTimeout}), anything else (a
+ *               reply not begun within {@link FornaxConfig#requestTimeout}, or silent for its
+ *               {@link FornaxConfig#readTimeout}, say) for one lost during the call
      */
     public ServerUnreachableException(String server, IOException cause) {
         super((neverConnected(cause) ? "can't connect to " : "lost the connection to ") + server
