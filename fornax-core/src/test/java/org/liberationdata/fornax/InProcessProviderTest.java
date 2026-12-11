@@ -25,6 +25,7 @@ import org.liberationdata.fornax.hub.FornaxHub;
 import org.liberationdata.fornax.hub.GgufHeaderTest;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelFolders;
+import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.internal.LoadListener;
 
 import java.nio.file.Files;
@@ -703,6 +704,11 @@ class InProcessProviderTest {
                 assertTrue(e.getMessage().contains("isn't downloaded"), e.getMessage());
                 assertTrue(e.getMessage().contains("fornax pull"), e.getMessage());
             }
+            // nor a set run beside the model (a live transcription's silero-vad, #679)
+            var vad = assertThrows(UnknownModelException.class,
+                    () -> LocalRuntime.in(shared).companionForCall("silero-vad", ModelSet.Kind.VAD));
+            assertTrue(vad.getMessage().startsWith("no model silero-vad on disk here: it isn't downloaded")
+                    && vad.getMessage().contains("fornax pull silero-vad."), vad.getMessage());
             assertEquals(List.of(), p.loaded);
         }
     }
