@@ -217,16 +217,20 @@ class RequestsTest {
 
     /**
      * A detection as a server checks it, each value at its bounds: the labels first, then the image by its bytes and
-     * the size its header gives (a PNG's or a JPEG's, never decoded), then the threshold, the cap and the overlap.
+     * the size its header gives (a PNG's or a JPEG's, never decoded), then the threshold, the cap and the overlap. No
+     * labels is a request, for a model that names what it finds itself (Florence-2): whether the model takes them is
+     * the model's check, not this one.
      */
     @Test
     void refusesADetectionAServerWould() {
         byte[] png = pngHeader(64, 48);
         DetectRequest ok = DetectRequest.of(png, List.of("cup", "swimming pool"));
         assertSame(ok, Requests.detect(ok));
-        assertEquals("labels is required: at least one thing to look for", refused(() -> Requests.detect(DetectRequest.of(png, List.of()))));
-        assertEquals("labels is required: at least one thing to look for", refused(() -> Requests.detect(DetectRequest.of(new byte[0], List.of()))),
-                "the labels first, before the image");
+        DetectRequest none = DetectRequest.of(png);
+        assertSame(none, Requests.detect(none));
+        assertEquals(List.of(), none.labels());
+        assertEquals("labels can't have a blank label: it names nothing to find",
+                refused(() -> Requests.detect(DetectRequest.of(new byte[0], List.of(" ")))), "the labels first, before the image");
         Requests.detect(DetectRequest.of(png, Collections.nCopies(Requests.MAX_DETECT_LABELS, "cup")));
         assertEquals("labels can have at most 64 items; split it into several requests",
                 refused(() -> Requests.detect(DetectRequest.of(png, Collections.nCopies(Requests.MAX_DETECT_LABELS + 1, "cup")))));

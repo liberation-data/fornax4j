@@ -90,9 +90,25 @@ class RemoteDetectorTest {
     }
 
     /**
+     * A request with no labels, for a model that names what it finds itself (Florence-2), sends an empty array and
+     * takes the model's own labels, and a score that is null, or left out, as none: in the order the server gave them.
+     * A score that is null beside labels asked for is taken too, as a server's model may give none.
+     */
+    @Test void aRequestWithNoLabelsTakesTheModelsOwnAndNoScore() {
+        reply = new String[] {"200", "{\"width\":64,\"height\":48,\"detections\":[{\"label\":\"car\",\"score\":null,"
+                + "\"box\":[1,2,30,40]},{\"label\":\"person\",\"box\":[0,0,64,48]}]}"};
+        Detections d = model.detect(PNG);
+        assertEquals(List.of(), Json.map(Json.parse(posted)).get("labels"));
+        assertEquals(List.of(new Detections.Detection("car", null, 1, 2, 30, 40), new Detections.Detection("person", null, 0, 0, 64, 48)),
+                d.detections());
+        reply = new String[] {"200", "{\"width\":64,\"height\":48,\"detections\":[{\"label\":\"cup\",\"score\":null,\"box\":[0,0,1,1]}]}"};
+        assertEquals(null, model.detect(PNG, List.of("cup")).detections().getFirst().score());
+    }
+
+    /**
      * A reply that isn't the detections asked for is the server's fault, in this client's words: not an object, no
      * size or one that isn't a whole number of pixels, detections that aren't a list, a detection without a label asked
-     * for, a score, or a box of four numbers with its corners the right way round.
+     * for, a score that is neither a number nor null, or a box of four numbers with its corners the right way round.
      */
     @Test void aReplyOfAnotherShapeIsUnexpectedReplyException() {
         String size = "\"width\":64,\"height\":48,";
@@ -101,7 +117,6 @@ class RemoteDetectorTest {
                 "{" + size + "\"detections\":5}", "{" + size + "\"detections\":{}}", "{" + size + "\"detections\":[5]}",
                 "{" + size + "\"detections\":[{\"score\":1,\"box\":[0,0,1,1]}]}",
                 "{" + size + "\"detections\":[{\"label\":\"dog\",\"score\":1,\"box\":[0,0,1,1]}]}",
-                "{" + size + "\"detections\":[{\"label\":\"cup\",\"box\":[0,0,1,1]}]}",
                 "{" + size + "\"detections\":[{\"label\":\"cup\",\"score\":\"1\",\"box\":[0,0,1,1]}]}",
                 "{" + size + "\"detections\":[{\"label\":\"cup\",\"score\":1}]}",
                 "{" + size + "\"detections\":[{\"label\":\"cup\",\"score\":1,\"box\":[0,0,1]}]}",
@@ -133,8 +148,8 @@ class RemoteDetectorTest {
 
     /** What the request checks refuse is refused before anything is sent, as in-process; so is a model without the trait. */
     @Test void aRequestRefusedHereIsNeverSent() {
-        assertEquals("labels is required: at least one thing to look for",
-                assertThrows(IllegalArgumentException.class, () -> model.detect(PNG, List.of())).getMessage());
+        assertEquals("labels can't have a blank label: it names nothing to find",
+                assertThrows(IllegalArgumentException.class, () -> model.detect(PNG, List.of(" "))).getMessage());
         assertThrows(IllegalArgumentException.class, () -> model.detect(new byte[] {1, 2, 3}, List.of("cup")));
         assertThrows(IllegalArgumentException.class, () -> model.detect(DetectRequest.of(PNG, List.of("cup")).withThreshold(0)));
         var chat = remote.new RemoteModel("qwen3-4b", EnumSet.of(Capability.CHAT));
