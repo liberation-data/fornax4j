@@ -178,6 +178,23 @@ Before ONNX Runtime parses a model file, Fornax4j checks it: tensor data must be
 the catalogue pins, and operators must be ONNX's or ONNX Runtime's own. ONNX Runtime's telemetry is off.
 [ONNX models](/docs/guides/onnx/) has the details, and how to run these models, or your own, in an isolation worker.
 
+## From fornax-api, or on a server
+
+The same detector is a [fornax-api](/docs/guides/fornax-api/#detection) `Detector`, which runs `grounding-dino-tiny`
+in-process with `fornax-onnx`, in the model pool every engine's models share, or on a Fornax4j Server. The server's
+route is `POST /v1/detections`: the image as base64, the labels, and optionally `threshold`, `max_detections` and
+`nms_iou`, answered with each find's label, score and box ([OpenAI-compatible server](/docs/guides/openai-server/#detections)):
+
+```sh
+fornax server -m grounding-dino-tiny
+curl http://127.0.0.1:54154/v1/detections -H 'Content-Type: application/json' \
+  -d '{"model": "grounding-dino-tiny", "image": "'"$(base64 -w0 aerial.jpg)"'", "labels": ["roof", "swimming pool"]}'
+```
+
+Through either, a request takes `GroundingDino.Options`' threshold, overlap and cap, but not its per-label thresholds,
+largest box share or cross-label merging: for those, open `GroundingDino` as above. Images are PNG or JPEG; WebP isn't
+read yet, as the JDK has no decoder for it.
+
 ## Worked example: a property from the air
 
 We built a property-readout demo on these models. Give it an address. It fetches an aerial photo and elevation data

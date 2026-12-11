@@ -30,6 +30,10 @@ import org.liberationdata.fornax.api.SongRequest;
 import org.liberationdata.fornax.api.Stems;
 import org.liberationdata.fornax.api.Track;
 // --8<-- [end:others]
+// --8<-- [start:detect]
+import org.liberationdata.fornax.api.DetectRequest;
+import org.liberationdata.fornax.api.Detections;
+// --8<-- [end:detect]
 // --8<-- [start:models]
 import org.liberationdata.fornax.api.ModelInfo;
 import org.liberationdata.fornax.api.NoRoomException;
@@ -141,6 +145,17 @@ class FornaxApi {
         Files.write(Path.of("vocals.wav"), stems.get("vocals").wav());
         // --8<-- [end:others]
         System.out.println(best);   // --8<-- [skip]
+    }
+
+    void detect(Fornax fornax) throws Exception {
+        // --8<-- [start:detect]
+        byte[] photo = Files.readAllBytes(Path.of("aerial.jpg"));   // a PNG or JPEG
+        Detections found = fornax.detector("grounding-dino-tiny")
+                .detect(DetectRequest.of(photo, List.of("roof", "swimming pool")).withThreshold(0.35f));
+        for (Detections.Detection d : found.detections()) {          // best first, in the photo's pixels
+            System.out.printf("%s %.2f [%.0f, %.0f, %.0f, %.0f]%n", d.label(), d.score(), d.x0(), d.y0(), d.x1(), d.y1());
+        }
+        // --8<-- [end:detect]
     }
 
     void models(Fornax fornax) {

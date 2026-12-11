@@ -247,6 +247,33 @@ A `VideoMaker` makes a clip with sound from a prompt and, if given, a first fram
 (`fornax-sd`) or on a server, as a job there that fornax-api polls, and it needs ffmpeg installed where it runs. See
 [Video](/docs/guides/video/#with-fornax-api) and [on a server](/docs/guides/video/#on-a-server).
 
+## Detection
+
+A `Detector` finds what labels name in an image: give it a PNG or JPEG and the words to look for, and it answers with
+a box round each thing it finds, in the image's own pixels, with the label and a score, best first. It runs the
+catalogue's `grounding-dino-tiny` in-process with `fornax-onnx` (and ONNX Runtime's natives jar), or on a server at
+`POST /v1/detections`. A request is checked before anything is sent or loaded, in the same words on either side: 1 to
+64 labels, an image of at most 50 MB and 16 megapixels, and a `threshold` and `nmsIou` above 0 and at most 1. WebP
+isn't taken yet, as the JDK doesn't read it.
+
+<!-- snippet: FornaxApi#detect -->
+```java
+import org.liberationdata.fornax.api.DetectRequest;
+import org.liberationdata.fornax.api.Detections;
+
+byte[] photo = Files.readAllBytes(Path.of("aerial.jpg"));   // a PNG or JPEG
+Detections found = fornax.detector("grounding-dino-tiny")
+        .detect(DetectRequest.of(photo, List.of("roof", "swimming pool")).withThreshold(0.35f));
+for (Detections.Detection d : found.detections()) {          // best first, in the photo's pixels
+    System.out.printf("%s %.2f [%.0f, %.0f, %.0f, %.0f]%n", d.label(), d.score(), d.x0(), d.y0(), d.x1(), d.y1());
+}
+```
+
+`Detections` has the image's `width()` and `height()` (upright, as a JPEG's EXIF orientation turns it) beside the
+`detections()`. `withMaxDetections(n)` caps how many come back (100 by default), and `withNmsIou(x)` how much two boxes
+of a label may overlap before the better is kept alone (0.5). [Detection](/docs/guides/detection/) has what the scores
+mean and how to choose the labels and thresholds.
+
 ## Loading, unloading and pinning
 
 A model loads on its first call, and may be unloaded to make room for another or once it has been idle. A host that

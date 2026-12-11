@@ -61,12 +61,13 @@ its `close()` does nothing, and the server's `close` ends it.
 | `POST /v1/audio/stems` | a song split into stems (vocals, drums, bass, other), each a base64 WAV ([below](#stems)) |
 | `POST /v1/audio/songs` | a song from a style and lyrics, by ACE-Step or YuE2, as a base64 WAV ([below](#songs)) |
 | `POST /v1/videos`, `GET /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content`, `DELETE /v1/videos/{id}` | a clip with sound by LTX-2.5, as a job: asked for, polled, its mp4 fetched, deleted ([below](#video)) |
+| `POST /v1/detections` | boxes round what labels name in a PNG or JPEG, by Grounding DINO ([below](#detections)) |
 
 Each model in `GET /v1/models` has a `title` to show people: a language, embedding or reranking model's own name, as
 its GGUF's header gives it (`general.name`, "BGE M3"), read with the rest of the header below and kept until the file
 changes, else its `id` (also for a name with a control or format character, such as a right-to-left override, or longer than 256 characters). A
 request still names a model by its `id`. Each has `kind`, `state`, `loaded`, `resident_bytes`, `size_bytes`, `disk_bytes`, `pinned` and `capabilities`: what a request can ask of it here
-(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `image_edit`, `speech`, `transcription`, `word_times`, `language`, `stems`, `song`, `video`). A reranker is
+(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `image_edit`, `speech`, `transcription`, `word_times`, `language`, `stems`, `song`, `video`, `detection`). A reranker is
 listed with `rerank` alone (its `kind` is `rerank`), never as a chat model, and a stem-separation model with `stems`
 alone (its `kind` is `stems`). For a language, embedding or reranking
 model whose GGUF is on disk, the file's header also gives, without loading the model, `max_context_length`, the
@@ -152,12 +153,13 @@ holds the chat models that list `tools`, and its Word times option is offered fo
 `word_times`.
 
 `GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true,
-"idle_minutes": 15, "devices": [...], "video": true, "budget": {...}, "plugins": [...]}`: `load` is
+"idle_minutes": 15, "devices": [...], "video": true, "detection": true, "budget": {...}, "plugins": [...]}`: `load` is
 how models load ([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, `downloads`
 whether a client may [download a model](#downloading-a-model), `context_sizes` that a load or pin takes a
 [context size](#context-size) and the estimate route answers, `idle_minutes` how long a model stays loaded unused
 before it is unloaded (`--idle-minutes`; `null` for `--idle-minutes 0`, which never unloads one for being idle), and
-`video` whether it makes [video](#video) (fornax-sd's engine is in it and ffmpeg is installed).
+`video` whether it makes [video](#video) (fornax-sd's engine is in it and ffmpeg is installed), and `detection` whether
+it runs [detections](#detections) (ONNX Runtime's library was found and loaded).
 `budget` is the [model budget](/docs/guides/model-pool/#the-default-budget) and where it came from: `bytes`, `source`
 (`set` by `--budget-gb`, `machine` when worked out from this machine, or `default`, 24 GB, where its memory can't be
 read) and `reason`, the figures it came from, as the server's first lines say it too:
@@ -633,6 +635,69 @@ start the server with `--budget-gb` raised to fit it. A request for a set that i
 take a video set too (a pin also needs `--pin-cap-gb`, half the budget by default, raised to fit it). fornax-api's `VideoMaker` for a model on a server makes its clip through these routes
 ([video guide](/docs/guides/video/)).
 
+### Detections
+
+`POST /v1/detections` finds what labels name in an image, with a catalogue detection set: Grounding DINO
+(`grounding-dino-tiny`), which takes any words, not a fixed list of classes ([Detection](/docs/guides/detection/)).
+It takes JSON:
+
+```bash
+fornax pull grounding-dino-tiny
+fornax server -m grounding-dino-tiny
+curl http://127.0.0.1:54154/v1/detections -H 'Content-Type: application/json' -d '{
+  "model": "grounding-dino-tiny",
+  "image": "'"$(base64 -w0 aerial.jpg)"'",
+  "labels": ["roof", "swimming pool", "solar panel"],
+  "threshold": 0.3
+}'
+```
+
+```json
+{"model": "grounding-dino-tiny", "width": 1024, "height": 768,
+ "detections": [{"label": "roof", "score": 0.71, "box": [112.4, 80.0, 530.9, 402.6]},
+                {"label": "swimming pool", "score": 0.52, "box": [600.2, 410.7, 702.0, 488.3]}],
+ "timings": {"waited_ms": 0.0, "loaded_ms": 1840.2, "elapsed_ms": 2391.5}}
+```
+
+Each detection is a `label` (one of those asked for), a `score` from 0 to 1, and a `box`, `[x0, y0, x1, y1]`: left,
+top, right and bottom in the image's own pixels, as `width` and `height` give its size. They come best first, at most
+`max_detections` of them. `timings` says where the call's time went, in milliseconds: `waited_ms` for the model (its
+slot in use, or another call loading it), `loaded_ms` loading it for this call (0 when it was loaded already), and
+`elapsed_ms` the whole call. The model runs once for each label, with the image prepared once, so three labels take
+about three times one.
+
+- `image` is a PNG or JPEG, as base64 or a `data:` URL (`data:image/jpeg;base64,...`), of at most 50 MB and 16
+  megapixels, as for [image edits](#image-edits); its size is read from its header and checked before anything
+  decodes it. A JPEG that a camera stored turned (its EXIF orientation) is looked at upright, and its boxes are in the
+  upright picture's pixels. WebP isn't taken yet: the JDK doesn't read it, so convert it first
+  (`ffmpeg -i in.webp in.png`). As base64 is 4/3 of the bytes, an image of more than about 48 MB is over the body limit
+  (64 MB, `maxBodyBytes`), a 413.
+- `labels` are what to look for: 1 to 64 of them, each a word or a short phrase of at most 256 characters, not blank.
+- `threshold` (default 0.3) is the lowest score kept, `nms_iou` (default 0.5) how much two boxes of a label may overlap
+  before the better is kept alone, each above 0 and at most 1; `max_detections` (default 100) is the most returned.
+- `model` is a catalogue detection set on disk: one the server was started with (`-m`), or any downloaded one. A
+  request that names none gets the first one the server was started with; with none, the request must name one.
+
+A request that breaks one of these is a 400 on its field, in the same words fornax-api's `Detector` uses in-process,
+before any model is looked up; any other kind of model is a 400 on `model`. A request for a set that isn't loaded loads
+it, or is refused with `model_not_loaded` under [`--load explicit`](#loading-only-when-told-to---load-explicit); one
+that doesn't fit is `insufficient_memory`, as for any model. `/v1/models/{id}/load`, `/pin` and `/unload` take a
+detection set too. One image is decoded and looked through at a time; others wait with their bytes.
+
+Detection runs on [ONNX Runtime](/docs/guides/onnx/), on the CPU, not on the engines the other routes use. The
+`fornax` command carries ONNX Runtime's library for Linux and macOS; a server without it (on Windows, or an embedded
+server without a `fornax-onnxruntime` jar) still starts and serves everything else. There, `GET /health` says
+`"detection": false`, a detection set is listed with no `capabilities`, and a detection, or a load of a detection set,
+is a 400 with the code `onnxruntime_unavailable`:
+
+```json
+{"error": {"message": "this server can't detect objects: detection runs on ONNX Runtime, whose library wasn't found where the server runs, or didn't load (the server's log says which). Give the server the fornax-onnxruntime natives jar for its platform, or name the library with -Dfornax.onnxruntime.lib",
+           "type": "invalid_request_error", "param": "model", "code": "onnxruntime_unavailable"}}
+```
+
+The server's log says why, once: the library not found, and where it was looked for, or found and refused.
+fornax-api's `Detector` for a model on a server asks this route ([fornax-api](/docs/guides/fornax-api/)).
+
 ## Models
 
 A request's `model` is one of the `-m` models, or a [catalogue model](/docs/guides/models/#the-catalogue) that is
@@ -852,7 +917,7 @@ the model as `GET /v1/models` lists it, downloading; a model on disk already is 
 `--allow-downloads` isn't needed: the route is an explicit, keyed action, not a request quietly fetching the model it
 names, and a model downloaded so is served after, as an `-m` model is, and after a restart too while its files are on
 disk, if the server has a data directory ([below the pins](#load-unload-and-pin)). A catalogue model no
-route here serves (a detection or segmentation model), a reranker with `--engine jitllm`, a path or a URL is a `400`, and a name that names no model a
+route here serves (a segmentation model), a reranker with `--engine jitllm`, a path or a URL is a `400`, and a name that names no model a
 `404` (`model_not_found`), before anything is downloaded.
 
 While it runs, the listing says how far it has got, so one poll of `GET /v1/models` shows every download:
