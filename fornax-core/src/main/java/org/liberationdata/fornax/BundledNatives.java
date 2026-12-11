@@ -190,7 +190,7 @@ final class BundledNatives {
         if (ours && complete(target, text, expected)) return target.toRealPath();
         synchronized (UNPACKING) {
             try (var lockFile = java.nio.channels.FileChannel.open(versioned.resolve("." + dir + ".lock"),
-                         java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)) {
+                         java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)) {
                 lockFile.lock();   // released as the channel closes
                 if (ours && complete(target, text, expected)) return target.toRealPath();
                 // what a run that died part way left: no one else is unpacking here while this holds the lock
@@ -210,7 +210,9 @@ final class BundledNatives {
                         throw new IOException("the natives jar's " + dir + " natives: " + e.getMessage(), e);
                     }
                     if (verbose()) System.err.printf("fornax: unpacked %s natives in %d ms%n", dir, (System.nanoTime() - start) / 1_000_000);
-                    Files.writeString(tmp.resolve(NativesArchive.LIST), text);
+                    try (var out = NativesArchive.create(tmp.resolve(NativesArchive.LIST))) {
+                        out.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    }
                     if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {   // incomplete, or another jar's: out of the way first
                         Path aside = Files.createTempDirectory(versioned, "." + dir + ".part-");
                         Files.move(target, aside.resolve("old"), StandardCopyOption.ATOMIC_MOVE);

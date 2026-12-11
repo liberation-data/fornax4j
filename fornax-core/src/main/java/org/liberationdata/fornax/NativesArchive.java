@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
@@ -215,7 +216,7 @@ final class NativesArchive {
             long size = octal(h, 124, 12, "size");
             if (size != e.size()) throw new IOException(ARCHIVE + " gives " + name + " " + size + " bytes, but " + LIST + " " + e.size());
             MessageDigest sha = sha256();
-            try (OutputStream out = Files.newOutputStream(into.resolve(name), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+            try (OutputStream out = create(into.resolve(name))) {
                 for (long left = size; left > 0; ) {
                     int n = in.read(buf, 0, (int) Math.min(buf.length, left));
                     if (n < 0) throw new EOFException(name + " ends early");
@@ -232,6 +233,18 @@ final class NativesArchive {
         // the rest must be the archive's zero padding, read to the end so xz checks the stream's integrity check
         for (int n; (n = in.read(buf)) > 0; )
             for (int i = 0; i < n; i++) if (buf[i] != 0) throw new IOException(ARCHIVE + " has data after its end");
+    }
+
+    /**
+     * A new file only this user may read or write (0600 where the file system has POSIX permissions), whatever the umask:
+     * {@link BundledNatives} takes a library others could write to for one that may have been changed, and unpacks again.
+     */
+    static OutputStream create(Path file) throws IOException {
+        var options = java.util.Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        var channel = file.getFileSystem().supportedFileAttributeViews().contains("posix")
+                ? Files.newByteChannel(file, options, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))
+                : Files.newByteChannel(file, options);
+        return java.nio.channels.Channels.newOutputStream(channel);
     }
 
     /** The file name in header {@code h}, once it is checked to be a plain regular file a natives jar may hold. */

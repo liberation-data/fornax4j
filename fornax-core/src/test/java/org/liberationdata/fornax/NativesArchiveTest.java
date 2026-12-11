@@ -29,6 +29,7 @@ import java.util.stream.Stream;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -182,6 +183,17 @@ class NativesArchiveTest {
             try (Stream<Path> files = Files.list(dir.getParent())) {
                 assertEquals(List.of("." + PLATFORM + "-cpu.lock", PLATFORM + "-cpu"), files.map(p -> p.getFileName().toString()).sorted().toList(), "left a temporary folder");
             }
+            if (Files.getFileStore(dir).supportsFileAttributeView("posix")) {
+                // the user's alone whatever the umask (Fedora's is 002), or every start would take them for changed
+                try (Stream<Path> files = Files.list(dir)) {
+                    for (Path f : files.toList())
+                        assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(f)), f.toString());
+                }
+                // one others could have written to is unpacked again
+                Files.setPosixFilePermissions(lib, java.nio.file.attribute.PosixFilePermissions.fromString("rw-rw----"));
+                withCache(cache, loader, () -> BundledNatives.find(name(file)));
+                assertNotEquals(key, Files.readAttributes(lib, java.nio.file.attribute.BasicFileAttributes.class).fileKey(), "kept one others could change");
+            }
             // one whose library was cut short (a full disk, say) is unpacked again, whole
             Files.write(lib, new byte[] {1});
             withCache(cache, loader, () -> BundledNatives.find(name(file)));
@@ -243,6 +255,21 @@ class NativesArchiveTest {
             assertArrayEquals(libs.get(file), Files.readAllBytes(lib));
             assertFalse(Files.exists(versioned.resolve("." + PLATFORM + "-cpu.part-crashed")));
         }
+    }
+
+    /** A link someone put where the lock file goes isn't followed: opening it would create a file wherever it points. */
+    @Test
+    void theLockFileIsNeverALink() throws IOException {
+        Path jar = archiveJar("natives.jar", "cpu", libraries());
+        Path versioned = Files.createDirectories(tmp.resolve("cache/v"));
+        Path elsewhere = tmp.resolve("elsewhere");
+        Files.createSymbolicLink(versioned.resolve("." + PLATFORM + "-cpu.lock"), elsewhere);
+        try (var loader = loader(jar)) {
+            URL archive = loader.getResource(BundledNatives.ROOT + PLATFORM + "-cpu/" + NativesArchive.ARCHIVE);
+            URL list = loader.getResource(BundledNatives.ROOT + PLATFORM + "-cpu/" + NativesArchive.LIST);
+            assertThrows(IOException.class, () -> BundledNatives.unpacked(archive, list, versioned, PLATFORM + "-cpu", false));
+        }
+        assertFalse(Files.exists(elsewhere, java.nio.file.LinkOption.NOFOLLOW_LINKS));
     }
 
     /** Many at once in this JVM; ExtractInOtherJvms does it across processes. */

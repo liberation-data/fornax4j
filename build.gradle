@@ -210,7 +210,8 @@ configure(subprojects.findAll { published.containsKey(it.name) || it.name.starts
 
 // A natives jar: build/native/<dir>/*.so, *.dylib or *.dll packed as one natives.tar.xz under
 // org/fornax4j/natives/<os>-<arch>-<backend>/, with natives.sha256 listing them, where NativeLibrary finds them on the
-// classpath and unpacks them (see BundledNatives, NativesArchive). settings.gradle includes one per built platform.
+// classpath and unpacks them (see BundledNatives, NativesArchive); a local build's holds them unpacked (packNatives,
+// below). settings.gradle includes one per built platform.
 def engineLibraries = ['fornax_llama', 'fornax_tts', 'stable-diffusion', 'fornax_acestep', 'fornax_yue2', 'fornax_whisper', 'fornax_demucs']
 // ONNX Runtime's natives jars (settings.gradle): the library under org/fornax4j/natives/<os>-<arch>/, and its licence,
 // third-party notices and where it came from under META-INF/onnxruntime/.
@@ -290,10 +291,20 @@ configure(subprojects.findAll { it.name.startsWith('fornax-natives-') }) { p ->
         doFirst { project.delete(packed) }
         argumentProviders.add({ [libs.absolutePath, ext, packed.get().asFile.absolutePath] } as CommandLineArgumentProvider)
     }
+    // Packing takes minutes (one thread, xz -9e), so only a release (-Pfornax.natives.require=true) packs, or
+    // -Pfornax.natives.pack=true. Otherwise the jar holds the libraries themselves, as natives jars up to 0.3.14 did,
+    // which BundledNatives still loads: the tests load from build/native (fornax.library.path) either way, and
+    // NativesArchiveTest runs the packing and unpacking themselves.
+    def packing = providers.gradleProperty('fornax.natives.pack').orElse(providers.gradleProperty('fornax.natives.require'))
+            .map { it.toBoolean() }.getOrElse(false)
     tasks.named('jar', Jar) {
-        from(pack) { into "org/fornax4j/natives/$platform" }
-        // natives.tar.xz is compressed already: stored, it is read straight from the jar, with nothing to inflate
-        entryCompression = ZipEntryCompression.STORED
+        if (packing) {
+            from(pack) { into "org/fornax4j/natives/$platform" }
+            // natives.tar.xz is compressed already: stored, it is read straight from the jar, with nothing to inflate
+            entryCompression = ZipEntryCompression.STORED
+        } else {
+            from(libs) { include "*.$ext"; into "org/fornax4j/natives/$platform" }
+        }
         // The name the JDK would derive from the file name has a segment that starts with a digit ("64"), which the
         // module path rejects, so name it: org.fornax4j.natives.linux_x86_64_vulkan.
         manifest { attributes 'Automatic-Module-Name': "org.fornax4j.natives.${platform.replace('-', '_')}" }
