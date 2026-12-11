@@ -78,7 +78,7 @@ class NativesArchiveTest {
 
     @Test
     void refusesAPathOrAnAbsoluteName() throws IOException {
-        for (String name : new String[] {"../libx.so", "/tmp/libx.so", "dir/libx.so", "..", ".", ".hidden", "a\\b.so", "lib x.so"}) {
+        for (String name : new String[] {"../libx.so", "/tmp/libx.so", "dir/libx.so", "..", ".", ".hidden", "a\\b.so", "lib x.so", "CON", "nul.dll", "Aux", "com1.so", "LPT9.x", "libx.so."}) {
             var e = assertThrows(IOException.class, () -> unpack(tar(entry(name, '0', "x")), Map.of(name, entry(name, "x"))), name);
             assertTrue(e.getMessage().contains("plain library name"), e.getMessage());
         }

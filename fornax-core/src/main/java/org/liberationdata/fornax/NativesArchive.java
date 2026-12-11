@@ -48,8 +48,13 @@ final class NativesArchive {
     static final String ARCHIVE = "natives.tar.xz";
     static final String LIST = "natives.sha256";
 
-    /** A library's name: no folder, no "." or "..", nothing a file system reads as a path or a device. */
-    static final Pattern NAME = Pattern.compile("[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,99}");
+    /**
+     * A library's name: no folder, no "." or "..", nothing a file system reads as a path or a device: not a trailing
+     * dot, which Windows drops, nor one of Windows' device names (CON, PRN, AUX, NUL, COM1-9, LPT1-9), with or without
+     * an extension, in any case.
+     */
+    static final Pattern NAME = Pattern.compile(
+            "(?i)(?!(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\\.|$))[A-Za-z0-9_+-][A-Za-z0-9._+-]{0,99}(?<!\\.)");
 
     /**
      * The largest library taken, and the most in all. 0.3.14's largest is 140 MB and its Linux set 403 MB, so these

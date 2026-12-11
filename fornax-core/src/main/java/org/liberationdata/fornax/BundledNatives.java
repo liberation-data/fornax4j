@@ -35,7 +35,7 @@ import java.util.stream.Stream;
  * ({@code ~/Library/Caches/fornax} on macOS, {@code $XDG_CACHE_HOME/fornax} or {@code ~/.cache/fornax} elsewhere).
  *
  * <p>Since 0.3.15 the engines' natives jars hold their libraries as one {@code natives.tar.xz} and a
- * {@code natives.sha256} listing them ({@link NativesArchive}), a third of the size; a folder with
+ * {@code natives.sha256} listing them ({@link NativesArchive}), under half the size; a folder with
  * {@code natives.tar.xz} in it is unpacked whole ({@link #unpacked}). A folder without one holds the libraries
  * themselves, as natives jars up to 0.3.14 and ONNX Runtime's do, and each is copied out alone ({@link #extract}).
  */

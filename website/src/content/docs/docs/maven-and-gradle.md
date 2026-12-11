@@ -130,7 +130,7 @@ from there:
 - macOS: `~/Library/Caches/fornax/<version>/<platform>/`
 
 Move the cache with `-Dfornax.cache.dir` or `FORNAX_CACHE_DIR`. A natives jar holds its libraries as one
-`natives.tar.xz` (under a quarter of the jar's old size) and a `natives.sha256` giving each library's name, size and SHA-256.
+`natives.tar.xz` (under half the jar's old size) and a `natives.sha256` giving each library's name, size and SHA-256.
 Fornax4j unpacks the archive into a temporary folder beside `<platform>/`, checks every library against that list, and
 only then renames the folder into place, so a run never loads a half-unpacked library; that takes a few seconds, once
 per version. Several JVMs starting at once take turns: the first unpacks, the others find its folder. The folder is

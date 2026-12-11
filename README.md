@@ -185,7 +185,7 @@ dependencies {
 Run with `--enable-native-access=ALL-UNNAMED`. The first time an engine loads, Fornax unpacks the natives jar's
 libraries into a per-version cache (`~/.cache/fornax/<version>/` on Linux, `~/Library/Caches/fornax/<version>/` on
 macOS; move it with `-Dfornax.cache.dir`) and loads them from there. A natives jar holds them as one `natives.tar.xz`,
-under a quarter of the jar's old size, which takes a few seconds to unpack, once per version; `fornax-core` reads it with
+under half the jar's old size, which takes a few seconds to unpack, once per version; `fornax-core` reads it with
 [XZ for Java](https://tukaani.org/xz/java.html) (`org.tukaani:xz`, 0BSD), its one dependency outside the JDK.
 
 **Choosing a backend.** Each natives jar is one platform and one GPU backend, so the jar you add is the choice.
