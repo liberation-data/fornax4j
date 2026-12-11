@@ -728,26 +728,11 @@ final class RemoteServer {
      */
     Reply events(InputStream in, ChatAssembly into) throws IOException {
         var reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
-        StringBuilder event = null;   // the data lines of the event being read, joined by newlines, as SSE has it
-        for (String line; (line = reader.readLine()) != null; ) {
-            if (line.startsWith("data:")) {
-                String d = line.startsWith("data: ") ? line.substring(6) : line.substring(5);
-                event = event == null ? new StringBuilder(d) : event.append('\n').append(d);
-                continue;
-            }
-            if (line.startsWith(":")) {
-                if (into.comment(line.substring(1).strip())) into.rethrow();   // the callback's exception stops it here
-                continue;
-            }
-            if (!line.isEmpty() || event == null) continue;   // other fields; a blank line ends an event
-            String data = event.toString().strip();
-            event = null;
+        // the callback's exception stops it at a load's comment
+        for (String data; (data = nextEvent(reader, c -> { if (into.comment(c)) into.rethrow(); })) != null; ) {
             if (data.equals("[DONE]")) return into.reply();
-            Map<String, Object> chunk;
-            try { chunk = Json.map(Json.parse(data)); }
-            catch (IllegalArgumentException e) { throw new UnexpectedReplyException(shown, "streamed something that isn't JSON: " + e.getMessage()); }
+            Map<String, Object> chunk = eventJson(data);
             if (chunk == null) continue;
-            if (chunk.get("error") instanceof Map<?, ?> error) throw streamError(error);
             Object delta = Json.get(chunk, "choices", 0, "delta");
             if (Json.get(delta, "reasoning_content") instanceof String thought) into.reasoning(thought);
             // with the tokens it finishes, as the server lines them up with the content it sends (#683)
@@ -761,6 +746,35 @@ final class RemoteServer {
             if (usage != null) into.usage(Json.whole(usage.get("prompt_tokens")), Json.whole(usage.get("completion_tokens")));
         }
         throw new IOException("the reply ended before data: [DONE]");
+    }
+
+    /**
+     * The data of a stream's next server-sent event, a chat's or speech's: its data lines joined by newlines, as SSE has
+     * it, stripped, once the blank line that ends it comes; null at the stream's end. Each comment's text (after the
+     * colon) goes to {@code comment}, keep-alives among them; other fields are passed over, as other clients pass them.
+     */
+    private static String nextEvent(BufferedReader reader, Consumer<String> comment) throws IOException {
+        StringBuilder event = null;
+        for (String line; (line = reader.readLine()) != null; ) {
+            if (line.startsWith("data:")) {
+                String d = line.startsWith("data: ") ? line.substring(6) : line.substring(5);
+                event = event == null ? new StringBuilder(d) : event.append('\n').append(d);
+            } else if (line.startsWith(":")) comment.accept(line.substring(1).strip());
+            else if (line.isEmpty() && event != null) return event.toString().strip();
+        }
+        return null;
+    }
+
+    /**
+     * An event's data as JSON (null for JSON's null), or the exception an error event stands for ({@link #streamError});
+     * data that isn't JSON is the server's fault.
+     */
+    private Map<String, Object> eventJson(String data) {
+        Map<String, Object> event;
+        try { event = Json.map(Json.parse(data)); }
+        catch (IllegalArgumentException e) { throw new UnexpectedReplyException(shown, "streamed something that isn't JSON: " + e.getMessage()); }
+        if (event != null && event.get("error") instanceof Map<?, ?> error) throw streamError(error);
+        return event;
     }
 
     /**
@@ -842,25 +856,15 @@ final class RemoteServer {
      */
     void speechEvents(InputStream in, int rate, SpeechStream out) throws IOException {
         var reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
-        StringBuilder event = null;
-        for (String line; (line = reader.readLine()) != null; ) {
-            if (line.startsWith("data:")) {
-                String d = line.startsWith("data: ") ? line.substring(6) : line.substring(5);
-                event = event == null ? new StringBuilder(d) : event.append('\n').append(d);
-                continue;
-            }
-            if (!line.isEmpty() || event == null) continue;   // comments and other fields; a blank line ends an event
-            String data = event.toString().strip();
-            event = null;
-            Map<String, Object> e;
-            try { e = Json.map(Json.parse(data)); }
-            catch (IllegalArgumentException x) { throw new UnexpectedReplyException(shown, "streamed something that isn't JSON: " + x.getMessage()); }
+        for (String data; (data = nextEvent(reader, c -> {})) != null; ) {
+            Map<String, Object> e = eventJson(data);
             if (e == null) continue;
-            if (e.get("error") instanceof Map<?, ?> error) throw streamError(error);
             if ("speech.audio.done".equals(e.get("type"))) return;
             if (!"speech.audio.delta".equals(e.get("type"))) continue;
+            if (!(e.get("audio") instanceof String audio))
+                throw new UnexpectedReplyException(shown, "streamed a speech.audio.delta without its audio");
             float[] samples;
-            try { samples = Wav.pcm16le(Base64.getDecoder().decode(e.get("audio") instanceof String a ? a : "")); }
+            try { samples = Wav.pcm16le(Base64.getDecoder().decode(audio)); }
             catch (IllegalArgumentException x) { throw new UnexpectedReplyException(shown, "streamed audio that isn't 16-bit PCM: " + x.getMessage()); }
             if (!out.give(new SpeechChunk(samples, rate, e.get("text") instanceof String t ? t : ""))) return;
         }

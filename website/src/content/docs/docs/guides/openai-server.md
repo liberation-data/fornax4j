@@ -472,8 +472,8 @@ number from 8000 to 48000 (16 kHz for telephony, 48 kHz for a browser's audio co
 `Speaker.speak` does in-process.
 
 `stream_format`, as OpenAI's, streams the speech, so that a conversation's first words play while the rest is still
-being made: the server speaks `input` a sentence at a time (a long first sentence is cut at a clause after about 60
-characters, so the first audio comes quickly), as fornax-api's `Speaker.speakAsync` does in-process, and sends each
+being made: the server speaks `input` a sentence at a time (a first sentence over 60 characters is cut at its first
+clause at least 15 characters in, so the first audio comes quickly), as fornax-api's `Speaker.speakAsync` does in-process, and sends each
 as soon as it is spoken. Each piece is spoken as a whole request's speech is, on the same model. Without
 `stream_format` the reply is the one WAV, as above.
 

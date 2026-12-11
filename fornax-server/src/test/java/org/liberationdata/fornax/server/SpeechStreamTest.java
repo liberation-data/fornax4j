@@ -177,12 +177,14 @@ class SpeechStreamTest {
         var failing = new StubEngines();
         failing.speakFailure = new IllegalStateException("the GPU fell over");
         failing.speakFailAfter = 1;
-        try (var other = FornaxServer.builder().port(0).engines(failing).log(s -> {}).build().start()) {
+        List<String> otherLog = new CopyOnWriteArrayList<>();
+        try (var other = FornaxServer.builder().port(0).engines(failing).log(otherLog::add).build().start()) {
             var cut = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + other.port() + "/v1/audio/speech"))
                     .POST(HttpRequest.BodyPublishers.ofString("{\"input\": \"" + THREE + "\", \"stream_format\": \"audio\"}")).build();
             assertThrows(IOException.class, () -> http.send(cut, HttpResponse.BodyHandlers.ofByteArray()),
                     "a chunked reply that never ends");
         }
+        assertEquals(1, otherLog.stream().filter(l -> l.contains("the GPU fell over")).count(), "logged once: " + otherLog);
     }
 
     /** A client that hangs up is noticed at the next piece's write: no piece is started after that. */

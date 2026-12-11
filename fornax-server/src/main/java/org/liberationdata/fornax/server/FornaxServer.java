@@ -1585,8 +1585,7 @@ public final class FornaxServer implements AutoCloseable {
                 if (!sse.abandon()) streamError(sse, e);
                 else throw e;
             } else if (audio != null) {
-                if (!(e instanceof CancellationException)) log.accept("error mid-stream: " + e);
-                throw new Base64Json.Cut(e);
+                throw new Base64Json.Cut(e);   // handle logs it, as any reply cut off
             } else throw e;   // nothing sent yet: an error status
         } finally {
             generating.remove(stopper);
