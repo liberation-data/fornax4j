@@ -11,6 +11,9 @@ import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Chat;
 import org.liberationdata.fornax.api.ChatDelta;
 import org.liberationdata.fornax.api.ChatRequest;
+import org.liberationdata.fornax.api.DecideRequest;
+import org.liberationdata.fornax.api.Decider;
+import org.liberationdata.fornax.api.Decision;
 import org.liberationdata.fornax.api.Embedder;
 import org.liberationdata.fornax.api.Embeddings;
 import org.liberationdata.fornax.api.FornaxConfig;
@@ -44,11 +47,11 @@ import java.util.function.Function;
 import java.util.function.ToLongBiFunction;
 
 /**
- * fornax-api's chat, embeddings and reranking in-process, through llama.cpp: with fornax-llama on the classpath,
- * {@code Fornax.open()} runs a chat or vision model (a catalogue alias, an {@code org/name:TAG} reference or a GGUF's
- * path) as a {@link Chat}, and an embedding model ({@code all-minilm-l6-v2}, {@code bge-small-en-v1.5},
- * {@code nomic-embed-text-v1.5}, {@code qwen3-embedding-0.6b}, {@code bge-m3}, or an embedding GGUF by reference or
- * path) as an {@link Embedder}. A reranker ({@code qwen3-reranker-0.6b}, or a reranker GGUF by reference or path) is
+ * fornax-api's chat, decisions, embeddings and reranking in-process, through llama.cpp: with fornax-llama on the
+ * classpath, {@code Fornax.open()} runs a chat or vision model (a catalogue alias, an {@code org/name:TAG} reference or
+ * a GGUF's path) as a {@link Chat} and a {@link Decider}, and an embedding model ({@code all-minilm-l6-v2},
+ * {@code bge-small-en-v1.5}, {@code nomic-embed-text-v1.5}, {@code qwen3-embedding-0.6b}, {@code bge-m3}, or an
+ * embedding GGUF by reference or path) as an {@link Embedder}. A reranker ({@code qwen3-reranker-0.6b}, or a reranker GGUF by reference or path) is
  * opened and listed with the {@code RERANK} trait alone, as a {@link Reranker}, and Fornax4j Server reranks with it through {@link JsonChat#rerank}, which the
  * reranker's handle calls too. Models load as Fornax4j Server loads them, with its runtime's context
  * (the server's default, 8192 tokens, for {@code Fornax.open()}) and, for a chat model, its slots, so a call answers
@@ -96,7 +99,8 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
 
     /** With the templates read by {@code templates}: the engine's, but in tests. */
     LlamaProvider(Shared shared, ToLongBiFunction<String, Integer> kvCacheBytes, ChatTemplates templates) {
-        super(shared, EnumSet.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING, Capability.RERANK));
+        super(shared, EnumSet.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING, Capability.RERANK,
+                Capability.DECIDE));
         this.chatSlots = new ChatSlots(runtime().settings().parallel(), kvCacheBytes);
         this.templates = templates;
     }
@@ -295,6 +299,26 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     }
 
     /**
+     * {@link LlamaModel#decideJson}, on the model loaded for chat, after {@link #checkDecide}: a refusal of the
+     * request (rc 2) is an {@link IllegalArgumentException} with the engine's message, as {@code LlamaModel} throws it.
+     */
+    @Override public String decideJson(String model, String requestJson) {
+        checkDecide(runtime().models().find(model, Capability.CHAT, false));
+        return call(model, Capability.CHAT, (LlamaModel m) -> m.decideJson(requestJson, List.of()));
+    }
+
+    /**
+     * A chat model with several slots ({@link ChatSlots#slots}) can't decide yet: the engine scores on the sequence a
+     * serial model has, and a batched model's are its slots'. Refused before it loads, rather than once it has.
+     */
+    @Override public void checkDecide(Found f) {
+        int slots = slots(f);
+        if (slots > 1)
+            throw new IllegalStateException(f.id() + " runs with " + slots + " slots (parallel " + slots + "), and a "
+                    + "model with slots can't decide yet: run it with parallel 1 (fornax serve --parallel 1)");
+    }
+
+    /**
      * A chat on a model with slots, where {@code cancel()} would stop every slot's request. This one is stopped through
      * its subscription instead (a stop sequence, a client that has gone): the engine then ends just this request with
      * the text so far, as {@code cancel()} ends a serial chat, so the callers see what they would there. The content
@@ -454,7 +478,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      * A chat, embedding or reranking model: every interface llama.cpp has, its traits saying which it may be used as (a
      * reranker's, {@code RERANK} alone: a {@link Reranker}, and none of the others).
      */
-    final class Handle extends InProcessProvider.Handle implements Chat, Embedder, Reranker {
+    final class Handle extends InProcessProvider.Handle implements Chat, Embedder, Reranker, Decider {
         Handle(String id, Set<Capability> traits) { super(id, traits); }
 
         @Override public Reply chat(List<Message> messages) {
@@ -518,6 +542,13 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         @Override public org.liberationdata.fornax.api.Ranking rerank(String query, List<String> documents) {
             need(Capability.RERANK);
             return ranking(id(), query, documents);
+        }
+
+        @Override public Decision decide(DecideRequest request) { return decide(List.of(request)).getFirst(); }
+
+        /** Checked first as a server checks it ({@link Requests#decide}); each run of requests one engine call. */
+        @Override public List<Decision> decide(List<DecideRequest> requests) {
+            return decisions(id(), Requests.decide(requests, this::need));
         }
     }
 }

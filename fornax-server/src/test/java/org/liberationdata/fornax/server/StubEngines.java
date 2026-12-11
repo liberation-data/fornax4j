@@ -173,6 +173,37 @@ class StubEngines implements Engines {
         return new JsonChat.Ranking(scores, tokens);
     }
 
+    /** What decide was asked: the engine request JSON of each call. */
+    final List<String> decided = new CopyOnWriteArrayList<>();
+
+    /**
+     * The engine's reply to a decide request: each input's first label at a logprob of -0.1, and each other at -3 less
+     * each place after it, with each input's prompt its system and user messages' characters in tokens, as the engine
+     * counts them, and each label one token. "missing" names nothing; "vision" alone takes images; "slots" is a model
+     * the engine can't decide with, as a provider refuses one with several slots.
+     */
+    @Override public String decide(String model, String requestJson, boolean images) {
+        if (model.equals("missing")) throw ApiError.noSuchModel("no model missing");
+        if (model.equals("slots")) throw ApiError.badRequest("slots runs with 4 slots", "model");
+        if (images && !model.equals("vision")) throw ApiError.badRequest(model + " takes no images", "inputs");
+        models.add(model);
+        decided.add(requestJson);
+        Object req = org.liberationdata.fornax.Json.parse(requestJson);
+        List<?> labels = (List<?>) org.liberationdata.fornax.Json.get(req, "labels");
+        StringBuilder out = new StringBuilder("{\"decisions\":[");
+        int prompt = 0;
+        List<?> requests = (List<?>) org.liberationdata.fornax.Json.get(req, "requests");
+        for (int r = 0; r < requests.size(); r++) {
+            int tokens = Json.write(org.liberationdata.fornax.Json.get(requests.get(r), "messages")).length();
+            prompt += tokens;
+            out.append(r == 0 ? "" : ",").append("{\"labels\":[");
+            for (int i = 0; i < labels.size(); i++) out.append(i == 0 ? "" : ",").append("{\"logprob\":").append(-0.1 - 3 * i).append('}');
+            out.append("],\"prompt_tokens\":").append(tokens).append('}');
+        }
+        return out.append("],\"usage\":{\"prompt_tokens\":").append(prompt).append(",\"label_tokens\":")
+                .append(labels.size() * requests.size()).append("},\"ends_with_turn_end\":true}").toString();
+    }
+
     /** Black PNGs of the size asked for, encoded as fornax-sd's provider encodes them. */
     @Override public List<Image> images(String model, ImageJob job) {
         models.add(model);

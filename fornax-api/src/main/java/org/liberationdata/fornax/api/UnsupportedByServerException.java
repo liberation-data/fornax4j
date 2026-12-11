@@ -9,7 +9,8 @@ package org.liberationdata.fornax.api;
  * {@link Fornax#reportsIdleTimeout}), so as not to offer it.
  *
  * <p>Live transcription ({@link Transcriber#listen}) is refused the same way, before anything is sent: no server has it
- * yet, so none says it.
+ * yet, so none says it. A decision ({@link Decider#decide}) is refused once a server older than its route has answered
+ * {@code POST /v1/decide} with a 404: nothing was decided or loaded there.
  *
  * <p>It carries the server, as messages show it (without user info, a query or a fragment), and the {@code /health}
  * field it is missing. An {@link IllegalStateException}: the server's version, not the caller's argument, is why.
@@ -23,7 +24,8 @@ public class UnsupportedByServerException extends IllegalStateException {
     /**
      * @param server  the server, as messages show it: never with user info, a query or a fragment
      * @param feature the {@code /health} field that says a server has the feature, which this one doesn't say
-     *                ({@code context_sizes}, {@code idle_minutes}), or {@code listen} for live transcription
+     *                ({@code context_sizes}, {@code idle_minutes}), or {@code listen} for live transcription, or
+     *                {@code decide} for a decision
      */
     public UnsupportedByServerException(String message, String server, String feature) {
         super(message);
@@ -37,7 +39,7 @@ public class UnsupportedByServerException extends IllegalStateException {
     /**
      * The {@code /health} field the server doesn't say: {@code context_sizes} for a load, pin or estimate's size,
      * {@code idle_minutes} for {@link Fornax#idleTimeout}; {@code listen} for {@link Transcriber#listen}, which no
-     * server has yet.
+     * server has yet; {@code decide} for {@link Decider#decide}, from a server without {@code POST /v1/decide}.
      */
     public String feature() { return feature; }
 }

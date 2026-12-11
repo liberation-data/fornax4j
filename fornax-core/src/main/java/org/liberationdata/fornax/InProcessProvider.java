@@ -282,10 +282,10 @@ public abstract class InProcessProvider implements LocalProvider {
         Function<Path, Set<Capability>> read = templateReader();
         // the catalogue's declared traits need no template
         Optional<Set<Capability>> template = LocalModels.declares(use, set) ? Optional.of(Set.of()) : models.template(id, use, read);
-        Model m = model(id, LocalModels.traits(use, set, template.orElse(Set.of()), read != null));
+        Model m = model(id, own(LocalModels.traits(use, set, template.orElse(Set.of()), read != null)));
         // its GGUF not downloaded yet: its template's traits are read on each call until the first chat downloads it
         if (template.isEmpty() && m instanceof Handle h)
-            h.pending = () -> models.template(id, use, read).map(t -> LocalModels.traits(use, set, t, true));
+            h.pending = () -> models.template(id, use, read).map(t -> own(LocalModels.traits(use, set, t, true)));
         return m;
     }
 
@@ -316,7 +316,7 @@ public abstract class InProcessProvider implements LocalProvider {
         Map<String, ModelInfo> out = new LinkedHashMap<>();
         for (LocalModels.Here h : models.here(uses, templateReader())) {
             if (!runs(ModelCatalog.byName(h.id()).orElse(null))) continue;   // another engine's set, its provider's to list
-            out.put(h.id(), LocalRuntime.info(h.id(), h.use(), h.traits(), pooled.get(LocalModels.key(h.use(), h.id())),
+            out.put(h.id(), LocalRuntime.info(h.id(), h.use(), own(h.traits()), pooled.get(LocalModels.key(h.use(), h.id())),
                     runtime.sizes(h.id(), h.use()), runtime.contexts(h.id(), h.use()), runtime.facts(h.id(), h.use()).name(),
                     runtime.voices(h.id(), h.use())));
         }
@@ -341,7 +341,19 @@ public abstract class InProcessProvider implements LocalProvider {
 
     /** A model's traits as {@link #models} lists them: by its catalogue set, if any, and its template once on disk. */
     private Set<Capability> traits(String id, Capability use) {
-        return models.traits(id, use, ModelCatalog.byName(id).orElse(null), templateReader());
+        return own(models.traits(id, use, ModelCatalog.byName(id).orElse(null), templateReader()));
+    }
+
+    /**
+     * A model's traits less {@code DECIDE} where this provider doesn't decide: {@link LocalModels#traits} gives it to
+     * every chat model of an engine that reads templates, as llama.cpp's does, and a provider that reads them without
+     * deciding (a test's stand-in) mustn't list what its handle can't do, as a server over it doesn't.
+     */
+    private Set<Capability> own(Set<Capability> traits) {
+        if (!traits.contains(Capability.DECIDE) || capabilities.contains(Capability.DECIDE)) return traits;
+        EnumSet<Capability> t = EnumSet.copyOf(traits);
+        t.remove(Capability.DECIDE);
+        return Collections.unmodifiableSet(t);
     }
 
     /**

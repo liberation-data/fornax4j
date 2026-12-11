@@ -44,6 +44,8 @@ final class NoEngines implements Engines {
 
     @Override public JsonChat.Ranking rerank(String model, String query, List<String> documents) { throw none(model); }
 
+    @Override public String decide(String model, String requestJson, boolean images) { throw none(model); }
+
     @Override public List<Image> images(String model, ImageJob job) { throw none(model); }
 
     @Override public List<Image> edit(String model, EditJob job) { throw none(model); }

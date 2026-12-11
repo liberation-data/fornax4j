@@ -32,7 +32,7 @@ import java.util.stream.Collectors;
  *
  * Where each model runs is {@link FornaxConfig}'s. In-process models come from the engine modules on the classpath
  * ({@link LocalProvider}): {@code org.fornax4j:fornax} for every engine, or an engine's own module, such as
- * {@code org.fornax4j:fornax-llama} (chat, embeddings, reranking and Qwen3-ASR's transcription),
+ * {@code org.fornax4j:fornax-llama} (chat, deciding, embeddings, reranking and Qwen3-ASR's transcription),
  * {@code org.fornax4j:fornax-whisper} (Whisper's transcription), {@code org.fornax4j:fornax-sd} (images, their
  * edits and video), {@code org.fornax4j:fornax-tts} (speech), {@code org.fornax4j:fornax-acestep} or
  * {@code org.fornax4j:fornax-yue2} (songs) or {@code org.fornax4j:fornax-demucs} (stems), for an app that carries
@@ -135,6 +135,9 @@ public final class Fornax implements AutoCloseable {
 
     /** {@code open(id).as(Reranker.class)}, refused first as {@link #chat} is. */
     public Reranker reranker(String id) { return open(id, Reranker.class); }
+
+    /** {@code open(id).as(Decider.class)}, refused first as {@link #chat} is. */
+    public Decider decider(String id) { return open(id, Decider.class); }
 
     /** {@code open(id).as(ImageEditor.class)}, refused first as {@link #chat} is. */
     public ImageEditor imageEditor(String id) { return open(id, ImageEditor.class); }

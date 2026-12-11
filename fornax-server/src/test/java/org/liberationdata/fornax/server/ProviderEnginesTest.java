@@ -744,7 +744,7 @@ class ProviderEnginesTest {
             var listed = e.models();
             assertEquals(List.of("qwen3-0.6b", "qwen3-vl-4b", REF), listed.stream().map(Engines.Listed::id).limit(3).toList());
             assertEquals(List.of(false, true, true), listed.stream().map(Engines.Listed::loaded).limit(3).toList());
-            assertEquals(List.of("chat", "vision", "tools"), listed.get(1).capabilities(), "as the catalogue declares");
+            assertEquals(List.of("chat", "vision", "tools", "decide"), listed.get(1).capabilities(), "as the catalogue declares");
             assertEquals("embedding", listed.get(2).kind());
             assertEquals(List.of("embedding"), listed.get(2).capabilities());
         }
@@ -835,8 +835,8 @@ class ProviderEnginesTest {
             var byId = new java.util.HashMap<String, java.util.Map<?, ?>>();
             for (Object m : data) byId.put((String) ((java.util.Map<?, ?>) m).get("id"), (java.util.Map<?, ?>) m);
             // as the catalogue declares: their files (headers alone here) aren't read
-            assertEquals(List.of("chat", "tools", "thinking"), byId.get("qwen3-0.6b").get("capabilities"));
-            assertEquals(List.of("chat", "vision", "tools"), byId.get("qwen3-vl-4b").get("capabilities"));
+            assertEquals(List.of("chat", "tools", "thinking", "decide"), byId.get("qwen3-0.6b").get("capabilities"));
+            assertEquals(List.of("chat", "vision", "tools", "decide"), byId.get("qwen3-vl-4b").get("capabilities"));
             assertEquals(List.of("image", "image_edit"), byId.get("flux2-klein").get("capabilities"));
             assertEquals(List.of("speech"), byId.get("kokoro").get("capabilities"));
             // Qwen3-ASR's and LFM3-Audio's too, each listed once, by fornax-llama's transcription provider (#553); only

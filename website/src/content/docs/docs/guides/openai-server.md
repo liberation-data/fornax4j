@@ -50,6 +50,7 @@ try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().s
 | `POST /v1/models/{id}/download`, `DELETE /v1/models/{id}/download` | downloads a model to the server's cache, or stops it ([below](#downloading-a-model)) |
 | `POST /v1/embeddings` | embeddings, as floats or base64 |
 | `POST /v1/rerank` | documents scored against a query by a reranker, best first ([below](#rerank)) |
+| `POST /v1/decide` | a chat model's choice among labels for each input, every label's probability as its answer ([below](#decide)) |
 | `POST /v1/images/generations` | images, as base64 PNGs (`b64_json`) |
 | `POST /v1/images/edits` | images edited as a prompt says, from PNGs or JPEGs (multipart), as base64 PNGs ([below](#image-edits)) |
 | `POST /v1/audio/speech` | text to speech, as a WAV |
@@ -62,7 +63,7 @@ Each model in `GET /v1/models` has a `title` to show people: a language, embeddi
 its GGUF's header gives it (`general.name`, "BGE M3"), read with the rest of the header below and kept until the file
 changes, else its `id` (also for a name with a control or format character, such as a right-to-left override, or longer than 256 characters). A
 request still names a model by its `id`. Each has `kind`, `state`, `loaded`, `resident_bytes`, `size_bytes`, `disk_bytes`, `pinned` and `capabilities`: what a request can ask of it here
-(`chat`, `vision`, `tools`, `thinking`, `embedding`, `rerank`, `image`, `image_edit`, `speech`, `transcription`, `word_times`, `language`, `stems`, `song`, `video`). A reranker is
+(`chat`, `vision`, `tools`, `thinking`, `decide`, `embedding`, `rerank`, `image`, `image_edit`, `speech`, `transcription`, `word_times`, `language`, `stems`, `song`, `video`). A reranker is
 listed with `rerank` alone (its `kind` is `rerank`), never as a chat model, and a stem-separation model with `stems`
 alone (its `kind` is `stems`). For a language, embedding or reranking
 model whose GGUF is on disk, the file's header also gives, without loading the model, `max_context_length`, the
@@ -320,6 +321,61 @@ than there are documents, every document is in the results. It must be 1 or more
 A request for a reranker that isn't loaded loads it, or is refused with `model_not_loaded` under
 [`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
 any model. `/v1/models/{id}/load`, `/pin` and `/unload` take a reranker too.
+
+### Decide
+
+`POST /v1/decide` asks a chat model to choose among labels: each label is scored as the model's whole answer, in one
+pass rather than sampled, so the answer is always one of the labels, and says how sure the model was.
+
+```bash
+curl http://127.0.0.1:54154/v1/decide -H "Content-Type: application/json" -d '{
+  "model": "qwen3-4b",
+  "instruction": "Classify the issue by its kind.",
+  "labels": ["bug", "feature", "question"],
+  "inputs": ["The app crashes when I click save.", "Please add a dark mode."]}'
+```
+
+```json
+{"object": "list",
+ "data": [{"index": 0, "label": "bug",
+           "labels": [{"label": "bug", "logprob": -0.05, "probability": 0.9691},
+                      {"label": "feature", "logprob": -3.9, "probability": 0.0206},
+                      {"label": "question", "logprob": -4.6, "probability": 0.0102}],
+           "coverage": 0.9815, "prompt_tokens": 41},
+          {"index": 1, "label": "feature",
+           "labels": [{"label": "bug", "logprob": -2.6, "probability": 0.0795},
+                      {"label": "feature", "logprob": -0.2, "probability": 0.8768},
+                      {"label": "question", "logprob": -3.2, "probability": 0.0437}],
+           "coverage": 0.9338, "prompt_tokens": 39}],
+ "usage": {"prompt_tokens": 80, "total_tokens": 86}}
+```
+
+The model reads a system message, the `system` prompt if given, then the `instruction`, then "Answer with exactly one
+of: " and the labels, and each input as the user's message, with thinking off. Each label is scored as the model's
+answer followed by the end of its turn, so labels that share a beginning ("bug", "bug report") stand apart. All the
+inputs of a request go to the engine as one call, which reads the system message once.
+
+- `model` is any chat or vision model the llama.cpp engine runs (`--engine jitllm` doesn't decide, nor does a model
+  loaded with slots, `--parallel` above 1: each is a `400` on `model`). A request that names none gets the first chat
+  model the server was started with. Each such model lists `decide` in its `capabilities`.
+- `instruction` is a non-empty string of up to 32768 characters, and `system`, if given, one too.
+- `labels` is 2 to 64 distinct non-empty strings, each of up to 256 characters; the engine refuses a label of more
+  than 64 tokens, a `400`.
+- `input` is one non-empty string of up to 32768 characters, with its `images` beside it if any; or `inputs`, an array
+  of up to 256, each such a string or an object with a `text` string and its `images`. An image is a base64 data: URI
+  (PNG, JPEG, GIF or BMP), at most 64 megapixels for an input's images in all, for a vision model alone. Each field
+  refused is a `400` naming it, before anything is loaded.
+- Each of `data` is an input's decision, by its `index`: its best `label`, and every label in the order given, with its
+  `logprob` (the natural log of the model's probability of answering with exactly that label) and its `probability`
+  (its share of the labels': they add up to 1). `coverage` is how much of the model's probability the labels had
+  between them, from 0 to 1: well below 1, the model wanted to say something else, such as for an input none of the
+  labels fits. `prompt_tokens` is the input's prompt, its system message included.
+- `usage` counts the tokens: `prompt_tokens` every input's prompt, each whole as its `prompt_tokens` says (the
+  system message the engine read once is counted with each), and `total_tokens` those and the labels' tokens the
+  engine read.
+
+fornax-api's `Decider` (`fornax.decider(id)`) sends a `DecideRequest` here, or runs it in-process alike. A server from
+before this route answers it with a `404`, which fornax-api gives as `UnsupportedByServerException`.
 
 ### Images
 

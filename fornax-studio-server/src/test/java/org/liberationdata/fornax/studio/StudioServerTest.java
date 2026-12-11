@@ -299,8 +299,8 @@ class StudioServerTest {
      */
     @SuppressWarnings("unchecked")
     @Test void eachModelAndSetSaysWhatItCanDoToolsAmongIt() throws Exception {
-        assertEquals(List.of("chat", "tools", "thinking"), model("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf").get("capabilities"));
-        assertEquals(List.of("chat", "vision", "tools"), model("vision:qwen3-vl-4b").get("capabilities"));
+        assertEquals(List.of("chat", "tools", "thinking", "decide"), model("chat:Qwen/Qwen3-0.6B-GGUF/Qwen3-0.6B-Q8_0.gguf").get("capabilities"));
+        assertEquals(List.of("chat", "vision", "tools", "decide"), model("vision:qwen3-vl-4b").get("capabilities"));
         assertEquals(List.of("image", "image_edit"), model("image:flux2-klein").get("capabilities"));
         assertEquals(List.of("song"), model("song:acestep-turbo").get("capabilities"));
         var sets = Json.list(Json.object(call("GET", "/api/catalogue", null).body()), "models").stream()
@@ -339,7 +339,7 @@ class StudioServerTest {
                         ? Set.of(Capability.TOOLS, Capability.GENERIC_TOOLS) : Set.of())) {
             @SuppressWarnings("unchecked") var plain = Json.list(s.status(), "models").stream().map(o -> (Map<String, Object>) o)
                     .filter(m -> m.get("id").equals("chat:acme/Plain-GGUF/Plain-Q4.gguf")).findFirst().orElseThrow();
-            assertEquals(List.of("chat", "tools", "generic_tools"), plain.get("capabilities"));
+            assertEquals(List.of("chat", "tools", "generic_tools", "decide"), plain.get("capabilities"));
         }
     }
 
