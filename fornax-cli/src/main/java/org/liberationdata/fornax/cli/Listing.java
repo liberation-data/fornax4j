@@ -2,7 +2,6 @@ package org.liberationdata.fornax.cli;
 
 import org.liberationdata.fornax.HfCache;
 import org.liberationdata.fornax.LocalModels;
-import org.liberationdata.fornax.hub.GgufFiles;
 import org.liberationdata.fornax.hub.GgufHeader;
 import org.liberationdata.fornax.hub.ModelKinds;
 import org.liberationdata.fornax.hub.FornaxHub;
@@ -84,16 +83,10 @@ final class Listing {
     /** Cached GGUF models outside the catalogue, skipping repos whose GGUFs belong to an image, song or speech engine. */
     static List<LlmEntry> otherLlms(Path cacheRoot) {
         List<LlmEntry> out = new ArrayList<>();
-        for (String repo : HfCache.repos(cacheRoot)) {
-            if (isEngineRepo(repo)) continue;
-            Map<String, Path> files = HfCache.files(cacheRoot, repo);
-            for (var e : GgufFiles.models(files.keySet()).entrySet()) {
-                if (!files.keySet().containsAll(GgufFiles.allParts(e.getValue()))) continue;   // an incomplete split model
-                if (inCatalogue(repo, e.getKey())) continue;
-                long size = e.getValue().stream().mapToLong(p -> size(files.get(p))).sum();
-                out.add(new LlmEntry(repo, e.getKey(), size, e.getValue().size(),
-                        what(repo + ":" + e.getKey(), files.get(e.getValue().get(0)))));
-            }
+        for (HfCache.GgufModel m : HfCache.ggufModels(cacheRoot)) {   // complete ones: a split model with every part
+            if (isEngineRepo(m.repo()) || inCatalogue(m.repo(), m.file())) continue;
+            long size = m.parts().values().stream().mapToLong(Listing::size).sum();
+            out.add(new LlmEntry(m.repo(), m.file(), size, m.parts().size(), what(m.reference(), m.gguf())));
         }
         return out;
     }
