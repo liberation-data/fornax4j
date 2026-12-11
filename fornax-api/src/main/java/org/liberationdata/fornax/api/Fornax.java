@@ -433,7 +433,7 @@ public final class Fornax implements AutoCloseable {
 
     private synchronized RemoteServer server(FornaxConfig.Target target) {
         checkOpen();
-        return servers.computeIfAbsent(target, t -> new RemoteServer(t.server(), t.key(), config.timeouts()));
+        return servers.computeIfAbsent(target, t -> new RemoteServer(t.server(), t.key(), config.timeouts(), config.maxStreamEvent()));
     }
 
     private synchronized List<LocalProvider> providers() {

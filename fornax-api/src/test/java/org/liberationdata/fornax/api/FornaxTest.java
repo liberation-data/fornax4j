@@ -723,6 +723,23 @@ class FornaxTest {
     }
 
     @Test
+    void theStreamsCapIsSetInMiBOrInCode() {
+        assertEquals(RemoteServer.MAX_EVENT_BYTES, FornaxConfig.fromSettings(k -> null).maxStreamEvent());
+        assertEquals(64L << 20, RemoteServer.MAX_EVENT_BYTES);
+        assertEquals(128L << 20, FornaxConfig.fromSettings(Map.of("FORNAX_STREAM_MAX_EVENT_MB", "128")::get).maxStreamEvent());
+        assertEquals(2L << 20, FornaxConfig.fromSettings(Map.of("fornax.stream.max.event.mb", " 2 ", "FORNAX_STREAM_MAX_EVENT_MB", "128")::get)
+                .maxStreamEvent(), "the property first");
+        for (String bad : List.of("0", "-1", "1.5", "64MB", "2048"))
+            assertEquals("fornax.stream.max.event.mb must be a whole number of MiB from 1 to 2047, not " + bad,
+                    assertThrows(IllegalArgumentException.class, () -> FornaxConfig.fromSettings(Map.of("fornax.stream.max.event.mb", bad)::get))
+                            .getMessage());
+        assertEquals(RemoteServer.MAX_EVENT_BYTES, FornaxConfig.builder().build().maxStreamEvent());
+        assertEquals(1000, FornaxConfig.builder().maxStreamEvent(1000).build().maxStreamEvent());
+        assertThrows(IllegalArgumentException.class, () -> FornaxConfig.builder().maxStreamEvent(0));
+        assertThrows(IllegalArgumentException.class, () -> FornaxConfig.builder().maxStreamEvent(Integer.MAX_VALUE));
+    }
+
+    @Test
     void aModelListThatIsntOneIsTheServersFaultNotAnEmptyList() throws IOException {
         HttpServer b = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var body = new AtomicReference<String>();
@@ -1621,6 +1638,32 @@ class FornaxTest {
             stopped.cancel(true);
             server.speechEvents(sse(delta), 16000, stopped);   // done already: it returns at the first chunk, as nothing is wanted
         } finally { server.close(); }
+    }
+
+    /**
+     * Speech is read up to the stream's cap ({@link FornaxConfig.Builder#maxStreamEvent}): a delta past it, and an older
+     * server's whole WAV past it, are the server's fault.
+     */
+    @Test
+    void speechPastTheStreamsCapIsTheServersFault() throws Exception {
+        String audio = java.util.Base64.getEncoder().encodeToString(new byte[40]);
+        var server = new RemoteServer(url, null, FornaxConfig.Timeouts.DEFAULT, 64);
+        try {
+            var e = assertThrows(UnexpectedReplyException.class, () -> server.speechEvents(sse("data: {\"type\":\"speech.audio.delta\","
+                    + "\"audio\":\"" + audio + "\"}\n\ndata: {\"type\":\"speech.audio.done\"}\n\n"), 16000, new SpeechStream(c -> {})));
+            assertTrue(e.getMessage().contains("more than 64 bytes"), e.getMessage());
+        } finally { server.close(); }
+        try (Fornax fornax = Fornax.open(FornaxConfig.builder().server(url, "k1").maxStreamEvent(32).build())) {
+            var whole = assertThrows(ExecutionException.class,
+                    () -> fornax.speaker("kokoro").speakAsync("Hi", null, 0, 0, c -> {}).get(5, TimeUnit.SECONDS));
+            assertTrue(assertInstanceOf(UnexpectedReplyException.class, whole.getCause()).getMessage().contains("speech of more than 32 bytes"),
+                    whole.getCause().getMessage());
+        }
+        try (Fornax fornax = Fornax.open(FornaxConfig.builder().server(url, "k1").maxStreamEvent(56).build())) {
+            List<SpeechChunk> chunks = new java.util.concurrent.CopyOnWriteArrayList<>();
+            fornax.speaker("kokoro").speakAsync("Hi", null, 0, 0, chunks::add).get(5, TimeUnit.SECONDS);
+            assertEquals(3, chunks.getFirst().samples().length, "a WAV of 56 bytes, at the cap");
+        }
     }
 
     private static java.io.InputStream sse(String events) {

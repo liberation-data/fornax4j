@@ -484,6 +484,22 @@ class ChatStreamTest {
         } finally { server.close(); }
     }
 
+    /** A chat's stream is read up to its cap: an event, or a line, past it is the server's fault, and no more is read. */
+    @Test
+    void aChatStreamPastItsCapIsTheServersFault() throws IOException {
+        var server = new RemoteServer(url, null, FornaxConfig.Timeouts.DEFAULT, 200);
+        try {
+            String chunk = CHUNK.formatted("{\"content\":\"Hi\"}", "null");
+            assertTrue(chunk.length() < 200, "fits: " + chunk.length());
+            assertEquals("Hi", server.events(stream(chunk + "data: [DONE]\n\n")).text());
+            for (String past : List.of("data: {\"x\":\"" + "y".repeat(200) + "\"}\n\n", ": " + "k".repeat(220) + "\n\n",
+                    "data: {\n".repeat(120) + "\n")) {
+                var e = assertThrows(UnexpectedReplyException.class, () -> server.events(stream(past + "data: [DONE]\n\n")), past);
+                assertTrue(e.getMessage().contains("more than 200 bytes"), e.getMessage());
+            }
+        } finally { server.close(); }
+    }
+
     private static InputStream stream(String s) { return new ByteArrayInputStream(s.getBytes(StandardCharsets.UTF_8)); }
 
     // ---- put together ----

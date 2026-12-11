@@ -11,11 +11,9 @@ import org.liberationdata.fornax.api.internal.SpeechStream;
 import org.liberationdata.fornax.api.internal.Wav;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 
-import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -161,6 +159,14 @@ final class RemoteServer {
      */
     static final long MAX_VIDEO_BYTES = 1L << 30;
 
+    /**
+     * The most a server's stream may send in one event, or in one line, in bytes, unless {@link FornaxConfig} sets it
+     * ({@code fornax.stream.max.event.mb}): 64 MiB. The largest event a Fornax4j Server sends is a piece of streamed
+     * speech, its audio as base64 16-bit PCM: some 8 minutes of one unsplit piece at 48 kHz, where a piece is a sentence
+     * or a clause. An older server's whole speech in place of a stream is held to it too: some 11 minutes at 48 kHz.
+     */
+    static final long MAX_EVENT_BYTES = 64L << 20;
+
     /** The most of an error's body read where a reply is read bounded: an error is a few hundred bytes. */
     private static final int MAX_ERROR_BYTES = 64 << 10;
 
@@ -196,6 +202,8 @@ final class RemoteServer {
      */
     private volatile Map<String, Object> health;
     private volatile boolean closed;
+    /** The most a stream may send in one event or line, and an older server's whole speech: {@link #MAX_EVENT_BYTES}, or set. */
+    private final long maxEvent;
     /** How often a video job is asked after: {@link #VIDEO_POLL}, or a test's. */
     private volatile Duration videoPoll = VIDEO_POLL;
     /**
@@ -204,10 +212,13 @@ final class RemoteServer {
      */
     private final Set<String> videoJobs = ConcurrentHashMap.newKeySet();
 
-    /** With the default timeouts ({@link FornaxConfig.Timeouts#DEFAULT}). */
-    RemoteServer(URI server, String apiKey) { this(server, apiKey, FornaxConfig.Timeouts.DEFAULT); }
+    /** With the default timeouts ({@link FornaxConfig.Timeouts#DEFAULT}) and stream cap ({@link #MAX_EVENT_BYTES}). */
+    RemoteServer(URI server, String apiKey) { this(server, apiKey, FornaxConfig.Timeouts.DEFAULT, MAX_EVENT_BYTES); }
 
-    RemoteServer(URI server, String apiKey, FornaxConfig.Timeouts timeouts) {
+    /** {@code maxEvent} is the most a stream may send in one event or line, in bytes ({@link #MAX_EVENT_BYTES}). */
+    RemoteServer(URI server, String apiKey, FornaxConfig.Timeouts timeouts, long maxEvent) {
+        if (maxEvent <= 0) throw new IllegalArgumentException("a stream's cap must be positive, not " + maxEvent);
+        this.maxEvent = maxEvent;
         String s = server.toString().replaceAll("/+$", "");
         this.base = URI.create(s.endsWith("/v1") ? s : s + "/v1");
         this.shown = FornaxConfig.shown(base.toString());
@@ -646,13 +657,23 @@ final class RemoteServer {
         checkOpen();
         HttpResponse<InputStream> res = open(req);
         try (InputStream in = res.body()) {
-            boolean ok = res.statusCode() / 100 == 2;
-            if (ok && res.headers().firstValueAsLong("Content-Length").orElse(-1) > max) throw tooLarge(what, max);
-            byte[] b = in.readNBytes((int) Math.min((ok ? max : MAX_ERROR_BYTES) + 1, Integer.MAX_VALUE - 8));
-            if (!ok) reply(res.statusCode(), new String(b, StandardCharsets.UTF_8), res.headers().firstValue("Retry-After").orElse(null));
-            if (b.length > max) throw tooLarge(what, max);
-            return b;
+            if (res.statusCode() / 100 != 2) {
+                byte[] b = in.readNBytes(MAX_ERROR_BYTES);
+                reply(res.statusCode(), new String(b, StandardCharsets.UTF_8), res.headers().firstValue("Retry-After").orElse(null));
+            }
+            return bounded(res, in, max, what);
         } catch (IOException e) { throw lost(req, e); }
+    }
+
+    /**
+     * A 2xx reply's body, at most {@code max} bytes of it ({@code what} is what was asked for): a reply that says, or
+     * turns out, larger is the server's fault, refused before more of it is read.
+     */
+    private byte[] bounded(HttpResponse<?> res, InputStream in, long max, String what) throws IOException {
+        if (res.headers().firstValueAsLong("Content-Length").orElse(-1) > max) throw tooLarge(what, max);
+        byte[] b = in.readNBytes((int) Math.min(max + 1, Integer.MAX_VALUE - 8));
+        if (b.length > max) throw tooLarge(what, max);
+        return b;
     }
 
     /** A video job's reply, read bounded ({@link #MAX_VIDEO_JOB_BYTES}): a job, or the server's fault. */
@@ -815,9 +836,9 @@ final class RemoteServer {
      * and a stream that ends before {@code [DONE]} lost its connection, rather than being an answer.
      */
     Reply events(InputStream in, ChatAssembly into) throws IOException {
-        var reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
+        var events = sse(in);
         // the callback's exception stops it at a load's comment
-        for (String data; (data = nextEvent(reader, c -> { if (into.comment(c)) into.rethrow(); })) != null; ) {
+        for (String data; (data = events.next(c -> { if (into.comment(c)) into.rethrow(); })) != null; ) {
             if (data.equals("[DONE]")) return into.reply();
             Map<String, Object> chunk = eventJson(data);
             if (chunk == null) continue;
@@ -837,20 +858,11 @@ final class RemoteServer {
     }
 
     /**
-     * The data of a stream's next server-sent event, a chat's or speech's: its data lines joined by newlines, as SSE has
-     * it, stripped, once the blank line that ends it comes; null at the stream's end. Each comment's text (after the
-     * colon) goes to {@code comment}, keep-alives among them; other fields are passed over, as other clients pass them.
+     * A stream's server-sent events, a chat's or speech's, each event and line at most {@link #maxEvent} bytes: one
+     * larger is the server's fault ({@link #tooLarge}), and the stream is read no further.
      */
-    private static String nextEvent(BufferedReader reader, Consumer<String> comment) throws IOException {
-        StringBuilder event = null;
-        for (String line; (line = reader.readLine()) != null; ) {
-            if (line.startsWith("data:")) {
-                String d = line.startsWith("data: ") ? line.substring(6) : line.substring(5);
-                event = event == null ? new StringBuilder(d) : event.append('\n').append(d);
-            } else if (line.startsWith(":")) comment.accept(line.substring(1).strip());
-            else if (line.isEmpty() && event != null) return event.toString().strip();
-        }
-        return null;
+    private ServerSentEvents sse(InputStream in) {
+        return new ServerSentEvents(in, maxEvent, max -> tooLarge("a streamed event", max));
     }
 
     /**
@@ -892,7 +904,7 @@ final class RemoteServer {
             if (res.headers().firstValue("Content-Type").orElse("").startsWith("text/event-stream")) {
                 speechEvents(in, sampleRate(res), out);
             } else {
-                Speech whole = wavSpeech(in.readAllBytes());
+                Speech whole = wavSpeech(bounded(res, in, maxEvent, "speech"));
                 out.give(new SpeechChunk(whole.samples(), whole.sampleRate(), text.strip()));
             }
             return null;
@@ -918,8 +930,8 @@ final class RemoteServer {
      * its connection. Returns early once the future is done (cancelled, or failed by the callback).
      */
     void speechEvents(InputStream in, int rate, SpeechStream out) throws IOException {
-        var reader = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8));
-        for (String data; (data = nextEvent(reader, c -> {})) != null; ) {
+        var events = sse(in);
+        for (String data; (data = events.next(c -> {})) != null; ) {
             Map<String, Object> e = eventJson(data);
             if (e == null) continue;
             if ("speech.audio.done".equals(e.get("type"))) return;

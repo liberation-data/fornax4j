@@ -21,6 +21,7 @@ import java.util.regex.Pattern;
  * fornax.model.qwen3-4b.server=local              # FORNAX_MODEL_QWEN3_4B_SERVER: this one in-process
  * fornax.model.flux2-klein.server=https://render  # this one on another server...
  * fornax.model.flux2-klein.api.key=...            # FORNAX_MODEL_FLUX2_KLEIN_API_KEY: ...with that server's own key
+ * fornax.stream.max.event.mb=64                   # FORNAX_STREAM_MAX_EVENT_MB: the most a server streams at once
  * }</pre>
  *
  * A server is {@code local} or an http(s) URL; the default with none set is local. A key goes only to the server it is
@@ -35,6 +36,11 @@ import java.util.regex.Pattern;
  * byte of it, 5 minutes, which is what bounds a streamed chat. A server that takes longer is
  * {@link ServerUnreachableException}, its message naming the bound. An app that calls a server while a person waits
  * sets them shorter.
+ *
+ * <p>The most a server may send in one event of a stream, or one line, a chat's or speech's, is 64 MiB unless
+ * {@code fornax.stream.max.event.mb} says otherwise ({@link Builder#maxStreamEvent}): one larger fails the call with an
+ * {@link UnexpectedReplyException}. It holds the largest a Fornax4j Server sends, a piece of streamed speech, with room
+ * to spare; it is there so that a server, or something at its address, can't make this client hold without end.
  */
 public final class FornaxConfig {
 
@@ -107,13 +113,19 @@ public final class FornaxConfig {
     private final Map<String, Target> models;
     private final UnaryOperator<String> settings;
     private final Timeouts timeouts;
+    private final long maxStreamEvent;
 
-    private FornaxConfig(Target fallback, Map<String, Target> models, UnaryOperator<String> settings, Timeouts timeouts) {
+    private FornaxConfig(Target fallback, Map<String, Target> models, UnaryOperator<String> settings, Timeouts timeouts,
+            long maxStreamEvent) {
         this.fallback = fallback;
         this.models = Map.copyOf(models);
         this.settings = settings;
         this.timeouts = timeouts;
+        this.maxStreamEvent = maxStreamEvent;
     }
+
+    /** The most a server may send in one event of a stream, or one line, in bytes. */
+    long maxStreamEvent() { return maxStreamEvent; }
 
     /** Everything in-process. */
     public static FornaxConfig local() { return builder().build(); }
@@ -129,7 +141,20 @@ public final class FornaxConfig {
      * is looked for under the environment variable's name ({@code FORNAX_SERVER}). For tests and other sources.
      */
     public static FornaxConfig fromSettings(UnaryOperator<String> settings) {
-        return new FornaxConfig(target(settings, "fornax.server", "fornax.api.key"), Map.of(), settings, Timeouts.DEFAULT);
+        return new FornaxConfig(target(settings, "fornax.server", "fornax.api.key"), Map.of(), settings, Timeouts.DEFAULT,
+                maxStreamEvent(settings));
+    }
+
+    /** {@code fornax.stream.max.event.mb} in bytes: a whole number of MiB, at least 1; else the default. */
+    private static long maxStreamEvent(UnaryOperator<String> settings) {
+        String name = "fornax.stream.max.event.mb", mb = setting(settings, name);
+        if (mb == null) return RemoteServer.MAX_EVENT_BYTES;
+        long n;
+        try { n = Long.parseLong(mb); }
+        catch (NumberFormatException e) { n = 0; }
+        if (n < 1 || n > Integer.MAX_VALUE >> 20)
+            throw new IllegalArgumentException(name + " must be a whole number of MiB from 1 to " + (Integer.MAX_VALUE >> 20) + ", not " + mb);
+        return n << 20;
     }
 
     /** A setting from its property, else from its environment variable; null where neither has a value. */
@@ -282,8 +307,22 @@ public final class FornaxConfig {
         private final Map<String, Target> models = new HashMap<>();
         private Duration connectTimeout = DEFAULT_CONNECT_TIMEOUT, requestTimeout = DEFAULT_REQUEST_TIMEOUT,
                 readTimeout = DEFAULT_READ_TIMEOUT;
+        private long maxStreamEvent = RemoteServer.MAX_EVENT_BYTES;
 
         private Builder() {}
+
+        /**
+         * The most a server may send in one event of a stream, or one line, in bytes: 64 MiB unless set. One larger
+         * fails the call with an {@link UnexpectedReplyException}.
+         *
+         * @throws IllegalArgumentException for a cap below 1 byte or past 2 GiB
+         */
+        public Builder maxStreamEvent(long bytes) {
+            if (bytes < 1 || bytes > Integer.MAX_VALUE - 8)
+                throw new IllegalArgumentException("a stream's cap must be from 1 byte to 2 GiB, not " + bytes);
+            this.maxStreamEvent = bytes;
+            return this;
+        }
 
         /** Every model on this server, unless {@link #model} says otherwise, with no key. */
         public Builder server(URI server) { return server(server, null); }
@@ -363,7 +402,7 @@ public final class FornaxConfig {
 
         /** The config, which later changes to this builder leave as it is. */
         public FornaxConfig build() {
-            return new FornaxConfig(server, models, null, new Timeouts(connectTimeout, requestTimeout, readTimeout));
+            return new FornaxConfig(server, models, null, new Timeouts(connectTimeout, requestTimeout, readTimeout), maxStreamEvent);
         }
     }
 }
