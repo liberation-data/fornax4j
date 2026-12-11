@@ -147,7 +147,7 @@ class EmbeddedServerTest {
         studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
         Path home = dir.resolve("home");
         inside = StudioServer.embeddedServer(home, Budget.set(1L << 30), Duration.ZERO, "the-key", Pulls.standard(studio.catalog()),
-                dir.resolve("hub"), s -> {});
+                dir.resolve("hub"), 0, s -> {});
         assertTrue(Files.isDirectory(home.resolve("server")));
         assertTrue(inside.url().startsWith("http://127.0.0.1:"), inside.url());
         var bare = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + inside.port() + "/v1/models")).build(),
@@ -199,8 +199,137 @@ class EmbeddedServerTest {
         Files.writeString(keys, "laptop sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 created=2026-12-06\n");
         Files.setPosixFilePermissions(keys, java.nio.file.attribute.PosixFilePermissions.fromString("rw-rw-rw-"));
         var e = assertThrows(IllegalArgumentException.class, () -> StudioServer.embeddedServer(home, Budget.set(1L << 30),
-                Duration.ZERO, "the-key", Pulls.standard(new Catalog(dir.resolve("hub"))), dir.resolve("hub"), s -> {}));
+                Duration.ZERO, "the-key", Pulls.standard(new Catalog(dir.resolve("hub"))), dir.resolve("hub"),
+                0, s -> {}));
         assertTrue(e.getMessage().contains(keys.toString()) && e.getMessage().contains("written by"), e.getMessage());
         assertFalse(e.getMessage().contains("\n") || e.getMessage().contains("the-key"), e.getMessage());
+    }
+
+    /** The server {@code main} starts in {@code home}, on {@code port}, with the key "the-key", its log in {@code logged}. */
+    FornaxServer embedded(Path home, int port, java.util.List<String> logged) throws Exception {
+        if (studio == null)
+            studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
+        return StudioServer.embeddedServer(home, Budget.set(1L << 30), Duration.ZERO, "the-key", Pulls.standard(studio.catalog()),
+                dir.resolve("hub"), port, logged::add);
+    }
+
+    /**
+     * A port no one holds now. The tests are given one, as {@code main} is given the server's default port: none
+     * depends on 54154 being free on the machine it runs on.
+     */
+    static int freePort() throws Exception {
+        try (var s = new java.net.ServerSocket(0, 0, java.net.InetAddress.getByName("127.0.0.1"))) { return s.getLocalPort(); }
+    }
+
+    /** A port held on 127.0.0.1 until closed, as another server's would be. */
+    static java.net.ServerSocket held() throws Exception {
+        return new java.net.ServerSocket(0, 0, java.net.InetAddress.getByName("127.0.0.1"));
+    }
+
+    /** The status of {@code GET /v1/models} sent to the server with {@code host} as its Host, and the key. */
+    int statusWithHost(String host) throws Exception {
+        try (var s = new java.net.Socket("127.0.0.1", inside.port())) {
+            s.getOutputStream().write(("GET /v1/models HTTP/1.1\r\nHost: " + host
+                    + "\r\nAuthorization: Bearer the-key\r\nConnection: close\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            String status = new java.io.BufferedReader(new java.io.InputStreamReader(s.getInputStream(),
+                    java.nio.charset.StandardCharsets.US_ASCII)).readLine();
+            return Integer.parseInt(status.split(" ")[1]);
+        }
+    }
+
+    /**
+     * Unset, the server listens on the default port while it is free (the test's own, as main's is the server's),
+     * says so in its log, and its placement gives that address and no {@code portTaken}. Its Host check and the keys
+     * file work there as on any port.
+     */
+    @Test void theServerListensOnTheDefaultPortWhenItIsFree() throws Exception {
+        Path home = dir.resolve("home");
+        String laptop = org.liberationdata.fornax.server.ApiKeys.add(Files.createDirectories(home.resolve("server")).resolve("keys"), "laptop");
+        int port = freePort();
+        var logged = new CopyOnWriteArrayList<String>();
+        inside = embedded(home, port, logged);
+        assertEquals(port, inside.port());
+        assertTrue(logged.contains("listening on http://127.0.0.1:" + port), logged.toString());
+        Map<String, Object> p = StudioServer.hostedPlacement(inside, "the-key", port).status();
+        assertEquals("http://127.0.0.1:" + port, p.get("server"));
+        assertFalse(p.containsKey("portTaken"), p.toString());
+        assertEquals(200, statusWithHost("127.0.0.1:" + port));
+        assertEquals(200, statusWithHost("localhost:" + port));
+        assertEquals(403, statusWithHost("127.0.0.1:" + (port == 65535 ? 65534 : port + 1)), "another port's Host is refused");
+        var fromFile = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/models"))
+                .header("Authorization", "Bearer " + laptop).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, fromFile.statusCode(), "the keys file's key: " + fromFile.body());
+    }
+
+    /**
+     * The default port held by another program (a second Studio, or a {@code fornax server}): the server takes a free
+     * port on 127.0.0.1, the log names both, and the placement gives the address it listens on and the port taken.
+     * The Host check goes by the port it listens on.
+     */
+    @Test void aDefaultPortInUseFallsBackToAFreePortAndSaysSo() throws Exception {
+        try (var other = held()) {
+            int taken = other.getLocalPort();
+            var logged = new CopyOnWriteArrayList<String>();
+            inside = embedded(dir.resolve("home"), taken, logged);
+            int port = inside.port();
+            assertNotEquals(taken, port);
+            assertTrue(inside.url().startsWith("http://127.0.0.1:" + port + "/"), "still on loopback: " + inside.url());
+            assertTrue(logged.stream().anyMatch(l -> l.startsWith("listening on http://127.0.0.1:" + port + ", not on " + taken
+                    + ", which is in use")), logged.toString());
+            assertEquals(logged.size(), new java.util.HashSet<>(logged).size(), "built once, no line said twice: " + logged);
+            Map<String, Object> p = StudioServer.hostedPlacement(inside, "the-key", taken).status();
+            assertEquals("http://127.0.0.1:" + port, p.get("server"), "the address it listens on, for the app");
+            assertEquals(taken, ((Number) p.get("portTaken")).intValue(), p.toString());
+            assertEquals(200, statusWithHost("127.0.0.1:" + port));
+            assertEquals(403, statusWithHost("127.0.0.1:" + taken), "the port it wanted isn't its own");
+        }
+    }
+
+    /**
+     * A port held on every address (a {@code fornax server --host 0.0.0.0}) counts as in use, and so does one held on
+     * 127.0.0.1. Looking leaves the port free, and a connection of an earlier run in TIME_WAIT doesn't count.
+     */
+    @Test void aPortHeldOnAnyAddressIsInUseAndLookingLeavesItFree() throws Exception {
+        int port;
+        try (var everywhere = new java.net.ServerSocket(0, 0, java.net.InetAddress.getByName("0.0.0.0"))) {
+            port = everywhere.getLocalPort();
+            assertFalse(StudioServer.portFree(port), "held on 0.0.0.0");
+        }
+        try (var other = held()) { assertFalse(StudioServer.portFree(other.getLocalPort()), "held on 127.0.0.1"); }
+        assertTrue(StudioServer.portFree(port), "free once let go");
+        assertTrue(StudioServer.portFree(port), "and still free after a look");
+        try (var s = new java.net.ServerSocket(port, 0, java.net.InetAddress.getByName("127.0.0.1"))) {
+            assertEquals(port, s.getLocalPort(), "a look leaves nothing bound");
+            try (var c = new java.net.Socket("127.0.0.1", port); var accepted = s.accept()) {
+                accepted.shutdownOutput();   // the server's side closes first: it is the one left in TIME_WAIT
+                c.getInputStream().read();
+            }
+        }
+        assertTrue(StudioServer.portFree(port), "a connection in TIME_WAIT doesn't count");
+    }
+
+    /**
+     * A restart gets the port back: closing the server lets it go, connections that were answered included, so the
+     * next launch listens on the default port again rather than fall back.
+     */
+    @Test void aServerClosedLetsItsPortGoSoTheNextLaunchGetsItBack() throws Exception {
+        Path home = dir.resolve("home");
+        int port = freePort();
+        inside = embedded(home, port, new CopyOnWriteArrayList<>());
+        assertEquals(200, statusWithHost("127.0.0.1:" + port));
+        assertEquals(200, client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/models"))
+                .header("Authorization", "Bearer the-key").build(), HttpResponse.BodyHandlers.ofString()).statusCode());
+        inside.close(Duration.ofSeconds(5));   // as main's shutdown hook does
+        var logged = new CopyOnWriteArrayList<String>();
+        inside = embedded(home, port, logged);
+        assertEquals(port, inside.port(), logged.toString());
+        assertFalse(StudioServer.hostedPlacement(inside, "the-key", port).status().containsKey("portTaken"));
+    }
+
+    /** The port wanted is said taken only when the server listens on another; 0 wants any port. */
+    @Test void thePortTakenIsTheOneWantedWhenItListensOnAnother() {
+        assertNull(StudioServer.portTaken(4242, 4242));
+        assertEquals(Integer.valueOf(4242), StudioServer.portTaken(4242, 5000));
+        assertNull(StudioServer.portTaken(0, 5000), "any free port is the one wanted");
     }
 }

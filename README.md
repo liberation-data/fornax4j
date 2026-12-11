@@ -663,6 +663,14 @@ Its `devices` says what models run on there, as the server's `/health` lists the
 and `label`, strings only, at most 16), and is empty where the server doesn't say; `GET /api/health`'s `devices` is
 this computer's, in the same shape, empty until they are read in the background, and with a server, where none run
 here (fornax-studio#163).
+**The server in Studio's backend.** With `FORNAX_STUDIO_ENGINE=server`, a Fornax4j Server started inside the backend
+runs the models, on 127.0.0.1 only and always with a key, so other apps on this computer can use the same loaded
+models. It listens on the Fornax4j Server's default port, 54154, so they find it at the same address from one launch to
+the next, as they would a `fornax server`. When that port is in use (a second Studio, or a `fornax server` already
+there, on 127.0.0.1 or on every address), it listens on a free port instead rather than fail to start: the log says so
+(`[fornax-studio] server: listening on http://127.0.0.1:<port>, not on 54154, which is in use …`), `GET /api/placement`'s
+`server` is the address it listens on, and `portTaken` is 54154, the port it wanted (absent when it got it). Only the
+port changes, never the address ([#734](https://github.com/liberation-data/fornax4j/issues/734)).
 The model files view (`GET /api/models/files`, `POST /api/models/files/delete`) is this computer's cache alone: with a
 server it lists nothing (`"onServer": true`) and a delete is a 400
 ([#749](https://github.com/liberation-data/fornax4j/issues/749)).
