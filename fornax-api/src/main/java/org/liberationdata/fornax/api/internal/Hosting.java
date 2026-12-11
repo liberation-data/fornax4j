@@ -8,8 +8,9 @@ import java.util.Objects;
 
 /**
  * A {@link Fornax} over providers a host made and keeps, such as a Fornax4j Server's, which share its model pool:
- * what a server plugin is given ({@code PluginContext.fornax()}). Its {@code close()} does nothing, as the host closes
- * the providers; {@link #end} cuts it off once the plugin has stopped.
+ * what a server plugin is given ({@code PluginContext.fornax()}), and the app a server runs in
+ * ({@code FornaxServer.fornax()}). Its {@code close()} does nothing, as the host closes
+ * the providers; {@link #end} cuts it off once the plugin has stopped, or the server closes.
  *
  * <p>Internal: it is public only so the server can make one, and may change in any release.
  */

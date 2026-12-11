@@ -111,6 +111,16 @@ class StandInsTest {
         assertEquals(ModelInfo.State.LOADED, fornax.pin("ears").state());
     }
 
+    /** The app the server runs in gets them too, through the server's own Fornax, which its close ends. */
+    @Test void theServersOwnFornaxGivesTheStandIns() throws Exception {
+        server = builder().standIn(ears).build().start();
+        Fornax hosted = server.fornax();
+        assertSame(ears, hosted.transcriber("ears"));
+        server.close();
+        assertThrows(IllegalStateException.class, hosted::models);
+        assertFalse(ears.closed, "the caller's");
+    }
+
     @Test void aTraitNoStandInHasIsRefusedAsTheServerRefusesIt() throws Exception {
         server = builder().standIn(ears).build().start();
         Fornax fornax = context().fornax();
