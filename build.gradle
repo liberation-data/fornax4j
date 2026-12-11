@@ -162,7 +162,10 @@ ext.published = [
 // ONNX Runtime's natives jars are published at a version of their own, artifact.version in onnxruntime.properties
 // (#793): they hold the same library release after release, so a release publishes them only when Central hasn't got
 // that version. Set here, before the coordinates below read it, and over -Pversion, which sets every project's.
-configure(subprojects.findAll { it.name.startsWith('fornax-onnxruntime-') }) { version = gradle.onnxruntime.getProperty('artifact.version') }
+// A -SNAPSHOT build keeps them at its own version, as before: a local publishToMavenLocal (or one with
+// -Pfornax.onnxruntime.source=microsoft) never puts a jar at artifact.version, the one on Central, where builds resolve it.
+ext.onnxruntimeJarVersion = version.toString().endsWith('-SNAPSHOT') ? version.toString() : gradle.onnxruntime.getProperty('artifact.version')
+configure(subprojects.findAll { it.name.startsWith('fornax-onnxruntime-') }) { version = rootProject.onnxruntimeJarVersion }
 configure(subprojects.findAll { published.containsKey(it.name) || it.name.startsWith('fornax-natives') || it.name.startsWith('fornax-onnxruntime') || it.name == 'fornax-bom' }) { p ->
     if (p.name in pomOnly) apply plugin: 'java-platform'  // before the publishing plugin's configure below
     apply plugin: 'com.vanniktech.maven.publish'

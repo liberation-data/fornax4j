@@ -19,7 +19,7 @@ messages until the release that has them is on Maven Central and its advisory is
 | 8 | **Studio's release:** publish `v<version>` as a pre-release, so that it isn't the latest before its downloads are there | the .deb, .rpm, .dmg and .zip are attached | maintainer, in `release`, once per workflow |
 | 9 | **Check what was attached:** each file's hash is that of the file in the release run's own artifacts, which that run tested (step 7's are another build) | then mark it the latest | |
 | 10 | **Site and docs:** the pull request that names the version in the README, guides and samples, and `VERSION` in `plugins/fornax4j/scripts/fornax` (with a new `version` in its `plugin.json`), then the Website workflow | the live Studio links give the files whose hashes were checked, and the pull request's Skills plugin workflow passed | maintainer, to merge |
-| 11 | **Main** goes to the next `-SNAPSHOT` (with step 10) | | |
+| 11 | **Main** goes to the next `-SNAPSHOT` (with step 10); after a release that published ONNX Runtime's jars, the `artifact.sha256` lines it printed, in a pull request of their own ([below](#onnx-runtimes-jars)) | the next release's `onnxruntime-central` job passes | |
 | 12 | **The train check:** `scripts/release-train.sh` | it says Studio, the catalog and the skills plugin are on the version (it doesn't look at the site or the docs; GitHub caches the plugin's and the catalog's files for 5 minutes). It also runs daily, and fails if one of them is behind for more than a day | |
 
 The skills plugin is published by merging: people who install it get what is on main. So it names a version only once
@@ -73,8 +73,11 @@ macOS). A dry run prints them too, from its own build: record the release's.
 every build fails until `artifact.inputs` is the hash of the new inputs, and its message gives the hash. In the same
 pull request, raise `artifact.version` (a new ONNX Runtime version starts again at `-1`; anything else raises the build
 number), set `artifact.inputs`, and delete the `artifact.sha256` lines. The onnxruntime workflow then builds the new
-libraries on the pull request, and the next release publishes them. A change to how `build.gradle` packs the jars
-changes no input: raise `artifact.version` for it by hand.
+libraries on the pull request, and the next release publishes them; its first job (`onnxruntime-central.sh inputs`)
+fails the pull request when Central already has `artifact.version` from other inputs. A change to how `build.gradle`
+packs the jars, or to how the onnxruntime workflow builds them, changes no input: raise `artifact.version` for it by
+hand. A `-SNAPSHOT` build keeps the jars at its own version, so a local `publishToMavenLocal` never makes one at
+`artifact.version`.
 
 ## The docs zip
 

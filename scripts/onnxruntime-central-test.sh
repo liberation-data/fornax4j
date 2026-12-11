@@ -87,6 +87,18 @@ rm -rf "$d/central/org/fornax4j/fornax-onnxruntime-linux-x86_64"
 out=$(ONNXRUNTIME_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central-yes CENTRAL_REPOS="file://$d/central" "$here/onnxruntime-central.sh" check 2>&1) && rc=0 || rc=$?
 [ "$rc" = 2 ] && [[ $out == *"couldn't download"* ]] || { echo "FAILED: a download that fails: $rc $out"; exit 1; }
 
+# inputs, for a pull request that changes them: Central's SOURCE.txt must name them, pins or none
+rm -rf "$d/central"; props; expect 0 "nothing to compare" inputs
+on_central; props; expect 0 "was built from these inputs" inputs
+on_central; jar "$d/central" linux-x86_64 linux-lib 'ONNX Runtime 1.29.0, built.
+repository: https://example.invalid/onnxruntime
+commit: c0ffee
+inputs: 0ther'; expect 1 "SOURCE.txt has no 'inputs: 1nputs' (raise artifact.version)" inputs
+on_central; touch "$d/throttled"; expect 2 "couldn't tell" inputs; rm "$d/throttled"
+rm -rf "$d/central/org/fornax4j/fornax-onnxruntime-linux-x86_64"
+out=$(ONNXRUNTIME_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central-yes CENTRAL_REPOS="file://$d/central" "$here/onnxruntime-central.sh" inputs 2>&1) && rc=0 || rc=$?
+[ "$rc" = 2 ] && [[ $out == *"couldn't download"* ]] || { echo "FAILED: inputs, a download that fails: $rc $out"; exit 1; }
+
 # pins: the lines to record, from the jars a release signed into its local repository
 rm -rf "$d/m2"; jar "$d/m2" linux-x86_64 linux-lib; jar "$d/m2" macos-aarch64 mac-lib; props
 expect 0 "${pins[0]}"$'\n'"${pins[1]}" pins "$d/m2"

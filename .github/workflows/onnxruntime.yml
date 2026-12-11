@@ -20,6 +20,19 @@ permissions:
   contents: read
 
 jobs:
+  # A pull request that changes the inputs and artifact.inputs but not artifact.version would otherwise fail only at the
+  # release: when Central has the jars at artifact.version, they must be from these inputs (#793). Downloads one jar.
+  inputs:
+    name: Central's jars at artifact.version are from these inputs
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: scripts/onnxruntime-central.sh inputs
+
   build:
     name: Build (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}

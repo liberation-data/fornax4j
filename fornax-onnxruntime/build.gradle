@@ -6,8 +6,9 @@ plugins { id 'java-platform' }
 // Gradle Module Metadata would describe a platform with no dependencies; without it Gradle reads the POM.
 tasks.withType(GenerateModuleMetadata).configureEach { enabled = false }
 
-// This POM is at Fornax4j's version, and names the jars at theirs, artifact.version in onnxruntime.properties (#793).
+// This POM is at Fornax4j's version, and names the jars at theirs, artifact.version in onnxruntime.properties (#793;
+// a -SNAPSHOT build's own, build.gradle).
 ext.onnxruntimeProfiles = { Node project ->
     rootProject.hostProfiles(project, 'fornax-onnxruntime-', gradle.onnxruntime.getProperty('platforms').split(',')*.trim(),
-            gradle.onnxruntime.getProperty('artifact.version'))
+            rootProject.onnxruntimeJarVersion)
 }

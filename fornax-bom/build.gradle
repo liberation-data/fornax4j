@@ -10,8 +10,8 @@ dependencies {
         api "org.fornax4j:fornax-natives:${project.version}"
         api "org.fornax4j:fornax-onnxruntime:${project.version}"
         gradle.nativePlatforms.each { runtime "org.fornax4j:fornax-natives-$it:${project.version}" }
-        // ONNX Runtime's jars have a version of their own (onnxruntime.properties' artifact.version, #793)
-        gradle.onnxruntime.getProperty('platforms').split(',')*.trim().each { runtime "org.fornax4j:fornax-onnxruntime-$it:${gradle.onnxruntime.getProperty('artifact.version')}" }
+        // ONNX Runtime's jars have a version of their own (onnxruntime.properties' artifact.version, #793; build.gradle)
+        gradle.onnxruntime.getProperty('platforms').split(',')*.trim().each { runtime "org.fornax4j:fornax-onnxruntime-$it:${rootProject.onnxruntimeJarVersion}" }
     }
 }
 

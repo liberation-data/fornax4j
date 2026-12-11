@@ -10,6 +10,11 @@
 #   Exit 1 when they differ, or some are there and some not, or a pin is missing or left from an earlier version: the
 #   release stops, since it can neither publish that version again nor ship jars unlike what this commit pins.
 #   Exit 2 when it couldn't tell. on_central=... goes to $GITHUB_OUTPUT too, when that is set.
+# onnxruntime-central.sh inputs
+#   For a pull request that changes the inputs (the onnxruntime workflow): when Central has the jars at artifact.version,
+#   the first platform's SOURCE.txt must name these inputs, or artifact.version wasn't raised with them. Exit 0 when it
+#   does, or Central hasn't got that version; 1 when it doesn't; 2 when it couldn't tell. It downloads one jar, and
+#   compares no SHA-256: the release's check does that.
 # onnxruntime-central.sh pins <maven repository>
 #   The artifact.sha256.<platform> lines for the jars at artifact.version in a local Maven repository (the release's
 #   signed one, after it built them), for the commit that records them.
@@ -44,19 +49,54 @@ case ${1:-} in
       echo "artifact.sha256.$p=$sha"
     done
     exit 0 ;;
-  check) ;;
-  *) echo "usage: onnxruntime-central.sh check | pins <maven repository>"; exit 2 ;;
+  check | inputs) ;;
+  *) echo "usage: onnxruntime-central.sh check | inputs | pins <maven repository>"; exit 2 ;;
 esac
+
+tmp=$(mktemp -d) || exit 2; trap 'rm -rf "${tmp:?}"' EXIT
+fail=0
+problem() { echo "::error::fornax-onnxruntime-$p $v on Maven Central $1"; fail=1; }
+# whether fornax-onnxruntime-$p is on Central at artifact.version: 0 there, 1 not; exits 2 when it couldn't tell
+is_on_central() {
+  local rc=0; "$on_central" org.fornax4j "fornax-onnxruntime-$p" "$v" || rc=$?
+  case $rc in
+    0 | 1) return $rc ;;
+    *) echo "::error::couldn't tell whether fornax-onnxruntime-$p $v is on Maven Central; run it again"; exit 2 ;;
+  esac
+}
+# fornax-onnxruntime-$p's jar from Central, into $tmp/$p.jar; exits 2 when it couldn't
+download() {
+  local path="org/fornax4j/fornax-onnxruntime-$p/$v/fornax-onnxruntime-$p-$v.jar" r
+  for r in $repos; do
+    curl -sSfL --retry 4 --retry-delay 15 --max-time 300 -o "$tmp/$p.jar" "$r/$path" 2> /dev/null && return 0
+  done
+  echo "::error::couldn't download $path; run it again"; exit 2
+}
+# a problem for each line of $tmp/$p.jar's SOURCE.txt that isn't the pinned version, repository, commit and inputs
+check_source() {
+  local source line k
+  source=$(unzip -p "$tmp/$p.jar" META-INF/onnxruntime/SOURCE.txt 2> /dev/null)
+  [[ $(head -1 <<< "$source") == "ONNX Runtime $(get version),"* ]] || problem "isn't ONNX Runtime $(get version): its SOURCE.txt starts '$(head -1 <<< "$source")'"
+  for k in repository:source.repository commit:source.commit inputs:artifact.inputs; do
+    line="${k%%:*}: $(get "${k#*:}")"
+    grep -qxF "$line" <<< "$source" || problem "wasn't built from these inputs: its SOURCE.txt has no '$line' (raise artifact.version)"
+  done
+}
+
+if [ "$1" = inputs ]; then
+  p=${platforms[0]}
+  is_on_central || { echo "fornax-onnxruntime-$p $v isn't on Maven Central: nothing to compare these inputs with."; exit 0; }
+  download
+  check_source
+  [ "$fail" = 0 ] || exit 1
+  echo "fornax-onnxruntime-$p $v on Maven Central was built from these inputs."
+  exit 0
+fi
 
 output() { echo "on_central=$1"; [ -z "${GITHUB_OUTPUT:-}" ] || echo "on_central=$1" >> "$GITHUB_OUTPUT"; }
 there=() missing=()
 for p in "${platforms[@]}"; do
-  rc=0; "$on_central" org.fornax4j "fornax-onnxruntime-$p" "$v" || rc=$?
-  case $rc in
-    0) there+=("$p") ;;
-    1) missing+=("$p") ;;
-    *) echo "::error::couldn't tell whether fornax-onnxruntime-$p $v is on Maven Central; run the release again"; exit 2 ;;
-  esac
+  if is_on_central; then there+=("$p"); else missing+=("$p"); fi
 done
 pinned=$(grep -c '^artifact\.sha256\.' "$props")
 
@@ -77,29 +117,16 @@ if [ "${#missing[@]}" != 0 ]; then
   exit 1
 fi
 
-tmp=$(mktemp -d); trap 'rm -rf "${tmp:?}"' EXIT
-fail=0
-problem() { echo "::error::fornax-onnxruntime-$p $v on Maven Central $1"; fail=1; }
 for p in "${platforms[@]}"; do
-  jar="$tmp/$p.jar" path="org/fornax4j/fornax-onnxruntime-$p/$v/fornax-onnxruntime-$p-$v.jar"
-  got=0
-  for r in $repos; do
-    curl -sSfL --retry 4 --retry-delay 15 --max-time 300 -o "$jar" "$r/$path" 2> /dev/null && { got=1; break; }
-  done
-  [ "$got" = 1 ] || { echo "::error::couldn't download $path; run the release again"; exit 2; }
-  sha=$(lib_sha "$jar" "$p") || { problem "has no $(lib_of "$p")"; continue; }
+  download
+  sha=$(lib_sha "$tmp/$p.jar" "$p") || { problem "has no $(lib_of "$p")"; continue; }
   pin=$(get "artifact.sha256.$p")
   if [ -z "$pin" ]; then
     problem "has library SHA-256 $sha, and onnxruntime.properties pins none: record artifact.sha256.$p as the release that published it printed it (RELEASING.md), after checking it is $sha"
   elif [ "$sha" != "$pin" ]; then
     problem "has library SHA-256 $sha, not the pinned $pin"
   fi
-  source=$(unzip -p "$jar" META-INF/onnxruntime/SOURCE.txt 2> /dev/null)
-  [[ $(head -1 <<< "$source") == "ONNX Runtime $(get version),"* ]] || problem "isn't ONNX Runtime $(get version): its SOURCE.txt starts '$(head -1 <<< "$source")'"
-  for k in repository:source.repository commit:source.commit inputs:artifact.inputs; do
-    line="${k%%:*}: $(get "${k#*:}")"
-    grep -qxF "$line" <<< "$source" || problem "wasn't built from these inputs: its SOURCE.txt has no '$line' (raise artifact.version)"
-  done
+  check_source
 done
 [ "$fail" = 0 ] || exit 1
 echo "fornax-onnxruntime-* $v is on Maven Central for ${platforms[*]}, and each is the jar pinned here: this release doesn't build or publish it."
