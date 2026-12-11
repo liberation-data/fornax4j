@@ -11,7 +11,7 @@ A diffusion model is usually several files: the **diffusion model** itself, a **
 and a **text encoder** (a language model, for the models on this page). You name each one in a `Config`, and the
 model loads all of them in its constructor and keeps them loaded across calls.
 
-For the models Fornax4j's catalogue knows (`flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`), `Config.builder().model(name)`
+For the models Fornax4j's catalogue knows (`flux2-klein`, `flux3-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`), `Config.builder().model(name)`
 names every file at once and downloads what's missing. Each file option also takes a
 [model reference](/docs/guides/models/#by-reference) in place of a path, such as a GGUF quant from another repo.
 
@@ -59,6 +59,26 @@ try (var images = new DiffusionModel(config)) {
 at CFG 4.0 for klein; at 768×768 and 12 steps it took about 130 s on the Radeon 8060S with Vulkan.
 
 The text encoder here is Qwen3 4B, from Z-Image Turbo's repository: FLUX.2 [klein] 4B and Z-Image use the same one.
+
+## FLUX 3 Image Klein
+
+FLUX 3 Image Klein (`flux3-klein`) is Black Forest Labs' distilled model for drawing and editing: 16 steps without
+guidance (CFG 1.0, the defaults for it), and up to 10 reference images to edit or compose from. Fornax4j's catalogue
+takes stable-diffusion.cpp's own Q8_0 GGUF of it (6.2 GB), the FLUX.2 VAE above, and Qwen3-VL 4B as its text encoder,
+the file the `qwen3-vl-4b` chat model uses, so one download serves both.
+
+```sh
+fornax image flux3-klein "A red fox sitting in fresh snow at dawn, soft golden light, photograph"
+fornax image flux3-klein "The same fox at night under a full moon" --ref fox.png
+```
+
+On the Radeon 8060S with Vulkan, 1024x1024 took 67 s (4.2 s a step), and an edit from one reference image 160 s.
+
+Black Forest Labs trained it on full scene captions, and its model card says to expand every prompt with an LLM first:
+a short prompt gives generic pictures. Fornax4j sends the prompt as you write it, so write the caption out yourself
+(medium and style, the scene, its lighting and camera, each subject with its colours and place in the frame), or have
+a chat model write it. Its weights are under the FLUX Kommunity License: non-commercial use, except that an
+organisation under US$5M in annual revenue may use the images it makes commercially.
 
 ## Qwen-Image
 
