@@ -1087,8 +1087,9 @@ int decide_impl(fornax_llama * h, const char * request_json, const std::vector<m
     for (const auto & l : labels) longest = std::max(longest, l.size());
     llama_memory_t mem = llama_get_memory(h->ctx);
     llama_memory_clear(mem, true);
-    std::vector<llama_token> held;  // the text prompt the memory holds now (empty after media: nothing to reuse)
-    size_t held_split = 0;          // where held's shared part ended: kept only for a request split at the same token
+    // The shared piece the memory holds first, evaluated as a piece of its own (empty: nothing to reuse, as after
+    // media or a request with nothing shared).
+    std::vector<llama_token> held;
     common_json decisions = common_json::array();
     int64_t prompt_tokens = 0, label_tokens = 0;
 
@@ -1120,8 +1121,9 @@ int decide_impl(fornax_llama * h, const char * request_json, const std::vector<m
             const llama_pos first = llama_memory_seq_pos_min(mem, 0);
             // The kept part must have been evaluated as this request's own first piece: the same tokens, split at the
             // same place (an input that starts with a newline may merge it into the template's, ending the shared part
-            // a token earlier), or it would hold another piece length's sums.
-            bool kept = reuse && split > 0 && split == held_split && held.size() >= split && std::equal(prompt.begin(), prompt.begin() + (ptrdiff_t) split, held.begin())
+            // a token earlier), or it would hold another piece length's sums. A recurrent or hybrid memory is never
+            // kept: it holds its last position only, so first is past 0.
+            bool kept = reuse && split > 0 && held.size() == split && std::equal(held.begin(), held.end(), prompt.begin())
                         && first >= 0 && first <= (n_swa > 0 ? std::max(0, (int) split - n_swa + 1) : 0)
                         && llama_memory_seq_rm(mem, 0, (llama_pos) split, -1);
             held.clear();
@@ -1136,8 +1138,7 @@ int decide_impl(fornax_llama * h, const char * request_json, const std::vector<m
             int d = decode(h, prompt.data() + split, (int) (prompt.size() - split), (int) split, cb, user);
             if (d == DECODE_STOPPED) return fail("cancelled", 13);
             if (d != 0) return fail("llama_process failed: " + std::to_string(d), 3);
-            held = prompt;
-            held_split = split;
+            held.assign(prompt.begin(), prompt.begin() + (ptrdiff_t) split);
             pos = cells = (int) prompt.size();
             return 0;
         };

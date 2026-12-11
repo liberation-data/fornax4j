@@ -113,6 +113,31 @@ class DecideIT {
         assertEquals(List.of("bug", "feature", "bug"), List.of(best[0], best[1], best[3]));
     }
 
+    /**
+     * Requests in one batch whose shared messages differ by a word, the same number of tokens (so split at the same
+     * place): the second's shared part is evaluated again, not taken from the first's, and each scores as it would alone.
+     */
+    @Test
+    void aSharedPartThatDiffersIsNotKept() {
+        List<String> labels = List.of("bug", "feature");
+        String input = "The app crashes when I click save.";
+        String a = "Classify the user's issue. Answer with one of: bug, feature.";
+        String b = "Classify the user's report. Answer with one of: bug, feature.";
+        String one = "{\"messages\":[{\"role\":\"system\",\"content\":%s},{\"role\":\"user\",\"content\":%s}]}";
+        String both = "{\"requests\":[" + one.formatted(org.liberationdata.fornax.Json.quote(a), org.liberationdata.fornax.Json.quote(input))
+                + "," + one.formatted(org.liberationdata.fornax.Json.quote(b), org.liberationdata.fornax.Json.quote(input))
+                + "],\"shared_messages\":1,\"labels\":[\"bug\",\"feature\"]}";
+        Object reply = Json.parse(model.decideJson(both, List.of()));
+        List<?> ds = (List<?>) Json.get(reply, "decisions");
+        assertEquals(2, ds.size(), both);
+        for (int r = 0; r < 2; r++) {
+            List<?> ls = (List<?>) Json.get(ds.get(r), "labels");
+            double[] lp = new double[ls.size()];
+            for (int i = 0; i < lp.length; i++) lp[i] = ((Number) Json.get(ls.get(i), "logprob")).doubleValue();
+            assertArrayEquals(decide(r == 0 ? a : b, List.of(input), labels).getFirst(), lp, 1e-5, "request " + r);
+        }
+    }
+
     @Test
     void labelsAndRequestsItCantScoreAreRefusedBeforeAnythingRuns() {
         for (String bad : List.of(request(List.of(CAPITAL), List.of("Paris")), request(List.of(CAPITAL), List.of("Paris", "Paris")),
