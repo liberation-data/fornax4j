@@ -805,7 +805,8 @@ public final class FornaxHub {
      * pointed at: where links fail, the entry is a copy, and a pull stopped while copying leaves only the blob). Any
      * partial download a Fornax pull left of the part, from whichever source, goes too. A part
      * is kept whole when a set in {@code others} that is on disk (has a part present that this set doesn't share)
-     * uses the same file: evicting ACE-Step turbo keeps the VAE that ACE-Step XL, also downloaded, needs. A set all of
+     * uses the same file: evicting ACE-Step turbo keeps the VAE that ACE-Step XL, also downloaded, needs. A set's
+     * optional group counts as a set of its own here ({@link ModelSet#group}), kept for while it is on disk. A set all of
      * whose files this one shares (ACE-Step turbo, evicting ACE-Step) isn't kept whole, so call
      * {@link #planEviction} first to see which sets would break.
      * Files in model folders are never touched. A blob another pull is downloading (its lock is held) is left, and so
@@ -902,8 +903,7 @@ public final class FornaxHub {
             bytes += sizeOrZero(incomplete);
         }
         List<ModelSet> breaks = new ArrayList<>();
-        for (ModelSet o : others) {
-            if (o.id().equals(set.id())) continue;
+        for (ModelSet o : othersAndGroups(set, others)) {
             boolean loses = o.parts().stream().anyMatch(op -> lost(op, d.gone()));
             if (loses && status(o).available()) breaks.add(o);
         }
@@ -1021,13 +1021,27 @@ public final class FornaxHub {
         return !elsewhere && folders.find(part).isEmpty();
     }
 
-    private boolean sharedWithAnother(ModelSet set, Part part, Collection<ModelSet> others) {
+    /**
+     * The sets in {@code others} but {@code set}, each with its optional groups as sets of their own
+     * ({@link ModelSet#group}): a group's file is kept, or named as broken, for the group on disk, not for its set,
+     * which never needs it (removing the prompt upsampler's GGUF by reference while FLUX 3 Image Klein is on disk, #773).
+     * The groups of {@code set} itself are left out: removing a set with its groups breaks none of them.
+     */
+    private static List<ModelSet> othersAndGroups(ModelSet set, Collection<ModelSet> others) {
+        List<ModelSet> out = new ArrayList<>();
         for (ModelSet o : others) {
             if (o.id().equals(set.id())) continue;
-            // an optional group of another set counts as its: a file its pulled group uses stays (ModelSet#allParts)
-            boolean uses = o.allParts().stream().anyMatch(op -> overlap(op, part));
+            out.add(o);
+            for (ModelSet.OptionalGroup g : o.optional()) out.add(o.group(g.name()));
+        }
+        return out;
+    }
+
+    private boolean sharedWithAnother(ModelSet set, Part part, Collection<ModelSet> others) {
+        for (ModelSet o : othersAndGroups(set, others)) {
+            boolean uses = o.parts().stream().anyMatch(op -> overlap(op, part));
             if (!uses) continue;
-            boolean onDisk = o.allParts().stream()
+            boolean onDisk = o.parts().stream()
                     .filter(op -> set.parts().stream().noneMatch(sp -> overlap(sp, op)))
                     .anyMatch(op -> find(op).isPresent());
             if (onDisk) return true;

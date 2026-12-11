@@ -111,14 +111,50 @@ class OptionalPartsTest {
         serve();
         ModelSet set = image();
         // another set whose own file is the helper's: removing it keeps the file the image set's pulled group needs
-        ModelSet chat = ModelSet.of("chat", Kind.VISION, "Chat", "llama.cpp", Part.of("gguf", HELPER, "pup.gguf"),
-                Part.of("mmproj", HELPER, "mmproj-pup.gguf"));
+        ModelSet chat = ModelSet.of("chat", Kind.VISION, "Chat", "llama.cpp", Part.of("gguf", HELPER, "pup.gguf"));
         FornaxHub hub = hub(List.of(set, chat));
         hub.pull(set.including(List.of("pup")), PullListener.NONE);
         Eviction e = hub.evict(chat);
         assertEquals(0, e.bytesFreed());
-        assertEquals(List.of("gguf", "mmproj"), e.kept().stream().map(Part::role).toList());
+        assertEquals(List.of("gguf"), e.kept().stream().map(Part::role).toList());
         assertEquals(State.PRESENT, hub.status(set.group("pup")).state());
+    }
+
+    /**
+     * A group's file is kept for the group, not for its set: with the image model on disk but not its helper's other
+     * file, removing the helper's GGUF by reference ({@code fornax rm org/name:file}) removes it, as nothing on disk
+     * needs it; the set never does.
+     */
+    @Test void aGroupsFileIsntKeptForItsSetAlone() throws Exception {
+        serve();
+        ModelSet set = image();
+        ModelSet byRef = ModelSet.of(HELPER + ":pup.gguf", Kind.VISION, "pup.gguf", "llama.cpp", Part.of("gguf", HELPER, "pup.gguf"));
+        FornaxHub hub = hub(List.of(set));
+        hub.pull(set, PullListener.NONE);
+        hub.pull(byRef, PullListener.NONE);
+        EvictionPlan plan = hub.planEviction(byRef);
+        assertEquals(List.of(), plan.kept());
+        assertEquals(List.of(), plan.breaks(), "the image set doesn't need it");
+        Eviction e = hub.evict(byRef);
+        assertEquals(7_000, e.bytesFreed());
+        assertEquals(List.of(), e.kept());
+        assertTrue(hub.status(set).available());
+    }
+
+    /**
+     * Removing every file of a pulled group by reference breaks the group, and says so as for a set ({@code fornax rm}
+     * asks first); removing the set with its groups ({@link ModelSet#includingAll}) breaks none of its own.
+     */
+    @Test void removingAGroupsFilesNamesTheGroupItBreaks() throws Exception {
+        serve();
+        ModelSet set = image();
+        ModelSet byRef = ModelSet.of(HELPER, Kind.VISION, "Helper", "llama.cpp", Part.of("gguf", HELPER, "pup.gguf"),
+                Part.of("mmproj", HELPER, "mmproj-pup.gguf"));
+        FornaxHub hub = hub(List.of(set));
+        hub.pull(set.including(List.of("pup")), PullListener.NONE);
+        assertEquals(List.of("img+pup"), hub.planEviction(byRef).breaks().stream().map(ModelSet::id).toList());
+        assertEquals(List.of(), hub.planEviction(set.includingAll()).breaks());
+        assertEquals(List.of(), hub.planEviction(set.includingAll()).kept());
     }
 
     @Test void anUnknownGroupIsRefusedNamingThoseThereAre() {

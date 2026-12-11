@@ -146,6 +146,25 @@ class UpsampleTest {
         assertEquals(org.liberationdata.fornax.hub.ModelStatus.State.MISSING, hub().status(klein.group(ModelCatalog.UPSAMPLER)).state());
     }
 
+    /**
+     * The upsampler's GGUF pulled by reference alone, beside the image model: rm by reference removes it, as the image
+     * model never needs it (only the rest of its group, on disk, would keep it).
+     */
+    @Test void rmByReferenceRemovesTheUpsamplersGgufTheSetDoesntNeed() throws Exception {
+        putSet();
+        Source gguf = pup().get(0).primary();
+        Path f = put(pup().get(0), "part");
+        assertEquals(0, Remove.run(Args.parse(List.of(gguf.repo() + ":" + gguf.file()), Set.of(), Remove.FLAGS), hub(), ps(out),
+                new BufferedReader(new StringReader("")), false));
+        assertFalse(said(out).contains("kept"), said(out));
+        assertFalse(Files.exists(f));
+        assertTrue(hub().status(klein).available());
+    }
+
+    @Test void aGroupNamedTwiceIsPulledOnce() {
+        assertEquals(Pull.with(klein, "pup"), Pull.with(klein, "pup, pup,"));
+    }
+
     // ---- image --upsample ----
 
     int image(String... argv) throws Exception {
