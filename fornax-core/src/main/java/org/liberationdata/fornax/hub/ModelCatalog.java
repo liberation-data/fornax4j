@@ -105,12 +105,15 @@ public final class ModelCatalog {
     private static final At GROUNDING_DINO_TINY = new At("onnx-community/grounding-dino-tiny-ONNX", "ff690b0a8050566c290287545bd059350f3e9096");
     private static final At SAM2_1_TINY = new At("onnx-community/sam2.1-hiera-tiny-ONNX", "b9034919d2d898944252ac8984061e0efa48ed21");
     private static final At SAM2_1_SMALL = new At("onnx-community/sam2.1-hiera-small-ONNX", "e0218acf80c8609ba2c7e53ef9666927653193fa");
+    private static final At FLORENCE_2_BASE = new At("onnx-community/Florence-2-base", "d59e079711c57174f29265539fb4cc9f0f335916");
 
     /**
      * The ONNX vision models' license: Apache-2.0, as onnx-community's conversions state on their model cards at the
      * pinned commits, and the original models' too (IDEA-Research's Grounding DINO, Meta's SAM 2.1).
      */
     public static final String ONNX_COMMUNITY_LICENSE = "Apache-2.0 (onnx-community's ONNX conversion, as its model card states)";
+    /** Florence-2's license: MIT, as Microsoft released it, and onnx-community's conversion of it. */
+    public static final String FLORENCE_2_LICENSE = "MIT (Microsoft's Florence-2, and onnx-community's ONNX conversion of it)";
     private static final At FLUX2_KLEIN = new At("black-forest-labs/FLUX.2-klein-base-4b-fp8", "103db268c10d4d3921101b46057671f9ac460da6");
     private static final At FLUX3_KLEIN = new At("leejet/flux-3-image-klein-GGUF", "57dfa91df2284f4985a4107c399d05d12e0f9b63");
     private static final At FLUX2_DEV = new At("Comfy-Org/flux2-dev", "9630c1b4b6e690497ae0c19bb6b1b35d4ebedcb7");
@@ -204,6 +207,7 @@ public final class ModelCatalog {
             Map.entry("grounding-dino-tiny", EnumSet.of(DETECTION)),
             Map.entry("sam2.1-tiny", EnumSet.of(SEGMENTATION)),
             Map.entry("sam2.1-small", EnumSet.of(SEGMENTATION)),
+            Map.entry("florence-2-base", EnumSet.of(DETECTION)),
             Map.entry("silero-vad", EnumSet.noneOf(Capability.class)));
 
     private static final List<ModelSet> ALL = build();
@@ -573,6 +577,19 @@ public final class ModelCatalog {
                 SAM2_1_SMALL.part("decoder", "onnx/prompt_encoder_mask_decoder.onnx", "079c59b261f723ff5c6a125e69b0170a957b21c58738c28d2b0394ecd0587d7f"),
                 SAM2_1_SMALL.part("decoder data", "onnx/prompt_encoder_mask_decoder.onnx_data", "f9e59a584ab8ced21fa812c211bc01084204db1c9e92a5ef4fb3a49972b4e864"))
                 .withLicense(ONNX_COMMUNITY_LICENSE));
+        // Florence-2 base: detection without labels, captions and text reading, a task prompt each (fornax-onnx's
+        // Florence2). fp32, the precision checked against transformers: the vision encoder, the token embeddings, the
+        // text encoder, and the decoder with and without its cache in one file; the tokenizer, and the preprocessing
+        // and generation settings it reads
+        l.add(ModelSet.of("florence-2-base", Kind.DETECTION, "Florence-2 base", "onnxruntime",
+                FLORENCE_2_BASE.part("vision", "onnx/vision_encoder.onnx", "2c7464fce495ea43b415b48afe7dbe84a9ebbe0cfe3c31fdd81c6dd66b39ff75"),
+                FLORENCE_2_BASE.part("embed", "onnx/embed_tokens.onnx", "fec0fd20276af861afb6a23a11544bf1378c05e2a41001b610cc281e244c4b20"),
+                FLORENCE_2_BASE.part("encoder", "onnx/encoder_model.onnx", "b155b5a0e56a4244c62060751bb1b70dfe481015d0dbfa6d19b1912d9e58da0d"),
+                FLORENCE_2_BASE.part("decoder", "onnx/decoder_model_merged.onnx", "6d6e1266d7f94f5d4ec9cc07d9c1f7b3e47049c9b0de7bbe82a91e62dfd152af"),
+                FLORENCE_2_BASE.part("tokenizer", "tokenizer.json", "d69dcdb2323e124ac4f800cb9863ddccea0d7bb11e16125e8df3bd60f2f8aeac"),
+                FLORENCE_2_BASE.part("preprocessor", "preprocessor_config.json", "c892857e34a7082284983a7717717d39c9bf7e574f1f41d80d4c918c97502efa"),
+                FLORENCE_2_BASE.part("generation", "generation_config.json", "25dc666f44506e0a63f5de2d191e5809b251527b282ff4951fad9840556407b3"))
+                .withLicense(FLORENCE_2_LICENSE));
         // voice activity detection (whisper.cpp): WhisperModel.VadWeights.SILERO_V6_2_0, the version whisper.cpp's README
         // uses. Under 1 MB; WhisperModel.Options.withVad (fornax transcribe --vad) transcribes only the speech it finds
         l.add(ModelSet.of("silero-vad", Kind.VAD, "Silero VAD v6.2.0", "whisper.cpp",
