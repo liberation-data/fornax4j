@@ -664,6 +664,24 @@ class LlamaProviderTest {
     }
 
     /**
+     * A chat model with slots can't decide yet: refused before it loads, by the server's check and the handle's alike;
+     * a vision model, which has one slot, passes.
+     */
+    @Test
+    void aChatModelWithSlotsCantDecide() throws Exception {
+        try (var p = provider(2048, 4, new java.util.concurrent.CopyOnWriteArrayList<>())) {
+            var models = LocalRuntime.in(shared).models();
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
+            var refused = assertThrows(IllegalStateException.class, () -> p.checkDecide(models.find(chat, Capability.CHAT, false)));
+            assertTrue(refused.getMessage().contains("4 slots") && refused.getMessage().contains("parallel 1"), refused.getMessage());
+            p.checkDecide(models.find("qwen3-vl-4b", Capability.CHAT, false));
+            var request = org.liberationdata.fornax.api.DecideRequest.of("Kind?", "It crashes", List.of("bug", "feature"));
+            assertEquals(refused.getMessage(), assertThrows(IllegalStateException.class,
+                    () -> p.open(chat).as(org.liberationdata.fornax.api.Decider.class).decide(request)).getMessage(), "in-process too");
+        }
+    }
+
+    /**
      * A context past the model's trained window, the runtime's or a saved pin's, is capped at the window: the load is
      * given the window, and its slots' KV cache is counted for the window, not the larger size. A saved pin's size
      * within the window is its own.

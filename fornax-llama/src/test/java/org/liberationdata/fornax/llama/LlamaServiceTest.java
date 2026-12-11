@@ -19,7 +19,7 @@ class LlamaServiceTest {
     static final Options ODD = new Options(-1, 0f, 0.5f, 0.25f, 42);
 
     @Test
-    void chatJsonAndCompleteArgumentsRoundTrip() {
+    void chatJsonCompleteAndDecideArgumentsRoundTrip() {
         var in = new Wire.In(LlamaService.chatJsonArgs("{\"messages\": []}", List.of(RED), List.of(), false));
         assertEquals("{\"messages\": []}", in.string());
         assertImages(List.of(RED), LlamaService.images(in));
@@ -30,6 +30,10 @@ class LlamaServiceTest {
         assertEquals(List.of(), LlamaService.images(in));
         assertEquals(ODD, LlamaService.options(in));
         assertTrue(in.bool());
+
+        in = new Wire.In(LlamaService.decideArgs("{\"labels\": [\"a\", \"b\"]}", List.of(RED)));
+        assertEquals("{\"labels\": [\"a\", \"b\"]}", in.string());
+        assertImages(List.of(RED), LlamaService.images(in));
     }
 
     @Test

@@ -643,17 +643,23 @@ float finite_logprob(double lp) { return std::isfinite(lp) ? (float) std::min(lp
 // them (the output at idx, -1 for the last): the model's own probabilities, before the sampler's penalties, biases,
 // temperature and truncation, as OpenAI's logprobs and llama-server's (its n_probs, without post_sampling_probs) are. One
 // pass for the softmax's sum and one for the top, which stays sorted (likeliest first; a tie goes to the lower id).
+// The log of the softmax's denominator over a vocabulary's logits, shifted by the largest so no exp overflows: a token's
+// log-probability is its logit less this.
+double log_sum_exp(const float * logits, int n_vocab) {
+    float max = -INFINITY;
+    for (int i = 0; i < n_vocab; i++) max = std::max(max, logits[i]);
+    double sum = 0;
+    for (int i = 0; i < n_vocab; i++) sum += std::exp((double) logits[i] - max);
+    return max + std::log(sum);
+}
+
 token_logprob token_logprobs(fornax_llama * h, int idx, llama_token tok, int top) {
     const float * logits = llama_get_logits_ith(h->ctx, idx);
     const int n_vocab = llama_vocab_n_tokens(h->vocab);
     token_logprob out;
     out.piece = common_token_to_piece(h->vocab, tok, true);
     if (!logits || n_vocab <= 0) { out.logprob = -FLT_MAX; return out; }
-    float max = -INFINITY;
-    for (int i = 0; i < n_vocab; i++) max = std::max(max, logits[i]);
-    double sum = 0;
-    for (int i = 0; i < n_vocab; i++) sum += std::exp((double) logits[i] - max);
-    const double lse = max + std::log(sum);
+    const double lse = log_sum_exp(logits, n_vocab);
     out.logprob = tok >= 0 && tok < n_vocab ? finite_logprob(logits[tok] - lse) : -FLT_MAX;
     std::vector<llama_token> best;  // at most top, likeliest first
     best.reserve(top + 1);
@@ -969,19 +975,26 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
 // decodes a request costs (one per label), and requests the batch.
 const int DECIDE_MAX_LABELS = 64, DECIDE_MAX_LABEL_TOKENS = 64, DECIDE_MAX_REQUESTS = 256;
 
-// Every token's log-probability at the output idx (-1: the last), as token_logprobs takes them: the model's own softmax.
-std::vector<double> log_softmax(fornax_llama * h, int idx) {
+// The logits at the output idx (-1: the last), and their log_sum_exp.
+std::pair<const float *, double> scored_logits(fornax_llama * h, int idx) {
     const float * logits = llama_get_logits_ith(h->ctx, idx);
     const int n_vocab = llama_vocab_n_tokens(h->vocab);
     if (!logits || n_vocab <= 0) throw std::runtime_error("the model left no logits to score");
-    float max = -INFINITY;
-    for (int i = 0; i < n_vocab; i++) max = std::max(max, logits[i]);
-    double sum = 0;
-    for (int i = 0; i < n_vocab; i++) sum += std::exp((double) logits[i] - max);
-    const double lse = max + std::log(sum);
-    std::vector<double> out(n_vocab);
-    for (int i = 0; i < n_vocab; i++) out[i] = (double) logits[i] - lse;
+    return {logits, log_sum_exp(logits, n_vocab)};
+}
+
+// Every token's log-probability at the output idx (-1: the last), as token_logprobs takes them: the model's own softmax.
+std::vector<double> log_softmax(fornax_llama * h, int idx) {
+    const auto [logits, lse] = scored_logits(h, idx);
+    std::vector<double> out(llama_vocab_n_tokens(h->vocab));
+    for (size_t i = 0; i < out.size(); i++) out[i] = (double) logits[i] - lse;
     return out;
+}
+
+// tok's log-probability at the output idx: one entry of log_softmax, without the vocabulary-sized copy.
+double token_logprob_at(fornax_llama * h, int idx, llama_token tok) {
+    const auto [logits, lse] = scored_logits(h, idx);
+    return (double) logits[tok] - lse;
 }
 
 // Decodes toks at positions pos.. in one batch with logits for every one of them (a label: at most
@@ -1039,8 +1052,11 @@ size_t shared_tokens(fornax_llama * h, const common_json & r, size_t shared, con
     for (size_t i = 0; i < shared; i++) first.push_back(messages.at(i));
     first.push_back(common_json{{"role", "user"}, {"content", ""}});
     head["messages"] = first;
-    common_chat_session session(h->tmpls.get(), h->vocab, chat_inputs(head));
-    std::vector<llama_token> t = chat_tokens(h->vocab, session);
+    std::vector<llama_token> t;
+    // a template may refuse the shared messages with an empty user turn after them (roles that must alternate, where
+    // the shared ones end with the user's): the whole prompt in one piece then, as with nothing shared
+    try { t = chat_tokens(h->vocab, common_chat_session(h->tmpls.get(), h->vocab, chat_inputs(head))); }
+    catch (const std::exception &) { return 0; }
     size_t n = 0;
     while (n < t.size() && n < prompt.size() && t[n] == prompt[n]) n++;
     return std::min(n, prompt.size() - 1);   // the last token is always decoded: its logits are the scores
@@ -1095,8 +1111,12 @@ int decide_impl(fornax_llama * h, const char * request_json, const std::vector<m
                 held.clear();
                 return eval_chunks(h, chunks.get(), &pos, &cells);
             }
+            // A sliding-window cache reuses the cells of positions its window has passed, so the prefix kept must
+            // still hold those the rest's first token attends to (positions after split - n_swa).
+            const int n_swa = llama_model_n_swa(h->model);
             bool kept = reuse && split > 0 && held.size() >= split && std::equal(prompt.begin(), prompt.begin() + (ptrdiff_t) split, held.begin())
-                        && llama_memory_seq_rm(mem, 0, (llama_pos) split, -1);
+                        && llama_memory_seq_rm(mem, 0, (llama_pos) split, -1)
+                        && llama_memory_seq_pos_min(mem, 0) <= (n_swa > 0 ? std::max(0, (int) split - n_swa + 1) : 0);
             held.clear();
             if (!kept) {
                 llama_memory_clear(mem, true);
@@ -1140,8 +1160,8 @@ int decide_impl(fornax_llama * h, const char * request_json, const std::vector<m
                 if (int d = decode_all(h, toks, pos); d != 0) return fail("llama_process failed: " + std::to_string(d), 3);
                 synchronize(h);
                 label_tokens += (int64_t) toks.size();
-                for (size_t i = 1; i < toks.size(); i++) lp += log_softmax(h, (int) i - 1)[toks[i]];
-                if (end != LLAMA_TOKEN_NULL) lp += log_softmax(h, (int) toks.size() - 1)[end];
+                for (size_t i = 1; i < toks.size(); i++) lp += token_logprob_at(h, (int) i - 1, toks[i]);
+                if (end != LLAMA_TOKEN_NULL) lp += token_logprob_at(h, (int) toks.size() - 1, end);
                 // the label off again: the prompt is as it was for the next one
                 if (!llama_memory_seq_rm(mem, 0, (llama_pos) pos, -1)) {
                     if (int rc = evaluate(false); rc != 0) return rc;

@@ -141,11 +141,11 @@ class ListingStartsNoBackendTest {
         assertTrue(out.contains("before: library=false"), "nothing loaded it before: " + out);
         String listed = out.lines().filter(l -> l.startsWith("listed: ")).findFirst().orElse("");
         assertTrue(listed.startsWith("listed: [ModelInfo[id=qwen3-0.6b, capabilities=["), out);
-        assertEquals(Set.of("CHAT", "TOOLS", "THINKING"),
+        assertEquals(Set.of("CHAT", "TOOLS", "THINKING", "DECIDE"),
                 // the traits alone: a ModelInfo says its state, resident bytes and pin after them
                 Set.of(listed.replaceAll(".*capabilities=\\[([^]]*)].*", "$1").split(", ")), "as the catalogue declares: " + out);
         // its header has no template, so ChatML, which has no tool-call format: tools through the generic format
-        assertTrue(out.contains("opened: [CHAT, TOOLS, GENERIC_TOOLS]"), "its template read: " + out);
+        assertTrue(out.contains("opened: [CHAT, TOOLS, GENERIC_TOOLS, DECIDE]"), "its template read: " + out);
         return out;
     }
 
