@@ -21,6 +21,7 @@ import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
@@ -82,9 +83,9 @@ import java.util.function.UnaryOperator;
  * video is a job on the server ({@code POST /v1/videos}), polled until it is done: cancelling it deletes the job, which
  * stops the server's work; so does fetching its clip, which frees the job's place and storage there at once rather than
  * an hour later, and so does {@link #close} for a job still followed. Every request is waited for as its
- * {@link FornaxConfig} says: to connect, for its reply to begin, and between the reply's bytes once it has
- * ({@link IdleBound}), which is what bounds a streamed chat; a bound run out is {@link ServerUnreachableException},
- * naming it.
+ * {@link FornaxConfig} says: to connect, for its reply to begin, and, once it has, for each read of its body to get a
+ * byte, every body being read as a stream ({@link IdleBound}), which is what bounds a streamed chat; a bound run out is
+ * {@link ServerUnreachableException}, naming it.
  */
 final class RemoteServer {
 
@@ -231,7 +232,7 @@ final class RemoteServer {
         if (closed) return;
         closed = true;
         CompletableFuture<?>[] deletes = videoJobs.stream()
-                .map(id -> http.sendAsync(videoDelete(id), read(HttpResponse.BodyHandlers.discarding())))
+                .map(id -> http.sendAsync(videoDelete(id), HttpResponse.BodyHandlers.discarding()))
                 .toArray(CompletableFuture<?>[]::new);
         try { CompletableFuture.allOf(deletes).get(videoDeleteTimeout().toMillis(), TimeUnit.MILLISECONDS); }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); }
@@ -361,7 +362,7 @@ final class RemoteServer {
     private Map<String, Object> health() {
         Map<String, Object> known = health;
         if (known != null) return known;
-        HttpResponse<String> res = send(request(healthUri()).timeout(shorter(HEALTH_TIMEOUT)).GET().build());
+        Answer res = send(request(healthUri()).timeout(shorter(HEALTH_TIMEOUT)).GET().build());
         Map<String, Object> said = res.statusCode() == 404 ? Map.of() : object(reply(res), "a health");
         health = said;
         return said;
@@ -614,13 +615,17 @@ final class RemoteServer {
     }
 
     /**
-     * {@code handler}, its body failed once the server has written nothing for the config's read timeout
-     * ({@link IdleBound}): every reply is read through it, as the client's own request timeout ends with the headers.
+     * A reply's body as a stream whose reads fail once one has waited the config's read timeout for a byte
+     * ({@link IdleBound}): every reply's body is read through it, as the client's own request timeout ends with the
+     * headers.
      */
-    private <T> HttpResponse.BodyHandler<T> read(HttpResponse.BodyHandler<T> handler) {
-        return IdleBound.of(handler, timeouts.read(), "nothing from it for " + FornaxConfig.span(timeouts.read())
+    private HttpResponse.BodyHandler<InputStream> idleBound() {
+        return IdleBound.handler(timeouts.read(), "nothing from it for " + FornaxConfig.span(timeouts.read())
                 + " mid-reply; FornaxConfig.Builder.readTimeout sets how long to wait");
     }
+
+    /** A reply read whole: its status, its headers and its body, as UTF-8, as JSON is. */
+    private record Answer(int statusCode, HttpHeaders headers, String body) {}
 
     private HttpRequest get(String path) { return request(path).GET().build(); }
 
@@ -639,13 +644,7 @@ final class RemoteServer {
      */
     private byte[] bounded(HttpRequest req, long max, String what) {
         checkOpen();
-        HttpResponse<InputStream> res;
-        try { res = http.send(req, read(HttpResponse.BodyHandlers.ofInputStream())); }
-        catch (IOException e) { throw unreachable(req, e); }
-        catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new CancellationException("interrupted while waiting for " + shown);
-        }
+        HttpResponse<InputStream> res = open(req);
         try (InputStream in = res.body()) {
             boolean ok = res.statusCode() / 100 == 2;
             if (ok && res.headers().firstValueAsLong("Content-Length").orElse(-1) > max) throw tooLarge(what, max);
@@ -653,7 +652,7 @@ final class RemoteServer {
             if (!ok) reply(res.statusCode(), new String(b, StandardCharsets.UTF_8), res.headers().firstValue("Retry-After").orElse(null));
             if (b.length > max) throw tooLarge(what, max);
             return b;
-        } catch (IOException e) { throw unreachable(req, e); }
+        } catch (IOException e) { throw lost(req, e); }
     }
 
     /** A video job's reply, read bounded ({@link #MAX_VIDEO_JOB_BYTES}): a job, or the server's fault. */
@@ -669,46 +668,78 @@ final class RemoteServer {
                 + " bytes, more than this client takes");
     }
 
-    /** The reply, whatever its status. */
-    private HttpResponse<String> send(HttpRequest req) {
+    /** {@code req} sent, and its reply begun: its status and headers, its body ({@link #idleBound}) still to be read. */
+    private HttpResponse<InputStream> open(HttpRequest req) {
         checkOpen();
-        try { return http.send(req, read(HttpResponse.BodyHandlers.ofString())); }
+        try { return http.send(req, idleBound()); }
         catch (IOException e) { throw unreachable(req, e); }
         catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new CancellationException("interrupted while waiting for " + shown);
+            throw interrupted();
         }
+    }
+
+    /** The reply, whatever its status, read whole. */
+    private Answer send(HttpRequest req) {
+        HttpResponse<InputStream> res = open(req);
+        return new Answer(res.statusCode(), res.headers(), new String(whole(req, res), StandardCharsets.UTF_8));
     }
 
     /** The reply's bytes (a WAV, from the speech route), or the exception its error status stands for. */
     private byte[] bytes(HttpRequest req) {
-        checkOpen();
-        HttpResponse<byte[]> res;
-        try { res = http.send(req, read(HttpResponse.BodyHandlers.ofByteArray())); }
-        catch (IOException e) { throw unreachable(req, e); }
-        catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new CancellationException("interrupted while waiting for " + shown);
-        }
-        if (res.statusCode() / 100 != 2) reply(res.statusCode(), new String(res.body(), StandardCharsets.UTF_8));
-        return res.body();
+        HttpResponse<InputStream> res = open(req);
+        byte[] b = whole(req, res);
+        if (res.statusCode() / 100 != 2) reply(res.statusCode(), new String(b, StandardCharsets.UTF_8));
+        return b;
+    }
+
+    /** {@code res}'s body read whole, and closed. */
+    private byte[] whole(HttpRequest req, HttpResponse<InputStream> res) {
+        try (InputStream in = res.body()) { return in.readAllBytes(); }
+        catch (IOException e) { throw lost(req, e); }
     }
 
     /**
-     * {@link #json} off the calling thread, its JSON read by {@code read}. Cancelling the future aborts the exchange; a
-     * server that writes nothing until it is done (an image's reply) goes on with the work, as it can't tell.
+     * A reply's body that couldn't be read ({@link #unreachable}), or, where the reading thread was interrupted, which
+     * the JDK's body stream says as an {@code IOException}, a {@link CancellationException} as for a reply not begun.
+     */
+    private RuntimeException lost(HttpRequest req, IOException e) {
+        if (!Thread.currentThread().isInterrupted()) return unreachable(req, e);
+        RuntimeException c = interrupted();
+        c.initCause(e);
+        return c;
+    }
+
+    private CancellationException interrupted() { return new CancellationException("interrupted while waiting for " + shown); }
+
+    /**
+     * {@link #json} off the calling thread, its JSON read by {@code read}, its body on a virtual thread of its own, as a
+     * read blocks. Cancelling the future aborts the exchange and closes the body; a server that writes nothing until it
+     * is done (an image's reply) goes on with the work, as it can't tell.
      */
     private <R> CompletableFuture<R> jsonAsync(HttpRequest req, Function<Object, R> read) {
         checkOpen();
         var out = new CompletableFuture<R>();
-        var sent = http.sendAsync(req, read(HttpResponse.BodyHandlers.ofString()));
+        var body = new AtomicReference<InputStream>();
+        var sent = http.sendAsync(req, idleBound());
         sent.whenComplete((res, e) -> {
             Throwable c = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
             if (c != null) { out.completeExceptionally(c instanceof IOException io ? unreachable(req, io) : c); return; }
-            try { out.complete(read.apply(reply(res))); }
-            catch (RuntimeException x) { out.completeExceptionally(x); }
+            body.set(res.body());
+            if (out.isDone()) { quietlyClose(res.body()); return; }   // cancelled while the headers came
+            Thread.ofVirtual().name("fornax-reply").start(() -> {
+                try {
+                    String text = new String(whole(req, res), StandardCharsets.UTF_8);
+                    out.complete(read.apply(reply(res.statusCode(), text, res.headers().firstValue("Retry-After").orElse(null))));
+                } catch (RuntimeException | Error x) { out.completeExceptionally(x); }
+            });
         });
-        out.whenComplete((r, e) -> { if (e instanceof CancellationException) sent.cancel(true); });
+        out.whenComplete((r, e) -> {
+            if (!(e instanceof CancellationException)) return;
+            sent.cancel(true);
+            InputStream in = body.get();
+            if (in != null) quietlyClose(in);
+        });
         return out;
     }
 
@@ -742,7 +773,7 @@ final class RemoteServer {
             StreamReader<T> read) {
         checkOpen();
         var body = new AtomicReference<InputStream>();
-        var sent = http.sendAsync(req, read(HttpResponse.BodyHandlers.ofInputStream()));
+        var sent = http.sendAsync(req, idleBound());
         sent.whenComplete((res, e) -> {
             Throwable c = e instanceof CompletionException && e.getCause() != null ? e.getCause() : e;
             if (c != null) { out.completeExceptionally(c instanceof IOException io ? unreachable(req, io) : c); return; }
@@ -967,7 +998,7 @@ final class RemoteServer {
         return bound.equals(timeouts.request()) ? "; FornaxConfig.Builder.requestTimeout sets how long to wait" : "";
     }
 
-    private Object reply(HttpResponse<String> res) {
+    private Object reply(Answer res) {
         return reply(res.statusCode(), res.body(), res.headers().firstValue("Retry-After").orElse(null));
     }
 
@@ -1258,7 +1289,7 @@ final class RemoteServer {
             if (first.system() != null) body.put("system", first.system());
             body.put("inputs", run.stream().map(r -> r.images().isEmpty() ? (Object) r.input() : Json.obj("text", r.input(),
                     "images", r.images().stream().map(Decisions::dataUrl).toList())).toList());
-            HttpResponse<String> res = send(post("decide", body));
+            Answer res = send(post("decide", body));
             if (res.statusCode() == 404 && !MODEL_NOT_FOUND.equals(errorCode(res.body())))
                 throw new UnsupportedByServerException(shown + " has no POST /v1/decide, as a Fornax4j Server from before "
                         + "deciding hasn't: upgrade the server, or decide with the model in-process", shown, DECIDE);
