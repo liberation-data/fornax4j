@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.onnx.vision;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.function.Function;
@@ -23,7 +24,12 @@ public enum VisionWeights {
     /** SAM 2.1 tiny (Meta), as onnx-community converted it: segmentation of what a box holds ({@link Sam2}). Apache-2.0. */
     SAM2_1_TINY("sam2.1-tiny"),
     /** SAM 2.1 small: {@link #SAM2_1_TINY}'s larger sibling. Apache-2.0. */
-    SAM2_1_SMALL("sam2.1-small");
+    SAM2_1_SMALL("sam2.1-small"),
+    /**
+     * Florence-2 base (Microsoft), as onnx-community converted it: detection without labels, captions and reading text,
+     * a task prompt each ({@link Florence2}). MIT.
+     */
+    FLORENCE_2_BASE("florence-2-base");
 
     private final String id;
 
@@ -110,7 +116,17 @@ public enum VisionWeights {
 
     /** {@link #tokenizer()} for a set's files found by role. */
     static WordPiece tokenizer(ModelSet set, Function<String, Path> files) {
-        return WordPiece.fromTokenizerJson(new String(OnnxModel.read(pinned(set, "tokenizer", files)), java.nio.charset.StandardCharsets.UTF_8));
+        return WordPiece.fromTokenizerJson(text(set, "tokenizer", files));
+    }
+
+    /** The text of part {@code role}, a tokenizer or a config, checked against its pin first. */
+    String text(String role) {
+        return text(set(), role, this::file);
+    }
+
+    /** {@link #text(String)} for a set's files found by role. */
+    static String text(ModelSet set, String role, Function<String, Path> files) {
+        return new String(OnnxModel.read(pinned(set, role, files)), StandardCharsets.UTF_8);
     }
 
     private static ModelSet.Source part(ModelSet set, String role) {
