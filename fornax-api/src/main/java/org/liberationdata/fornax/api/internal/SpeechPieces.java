@@ -57,7 +57,8 @@ public final class SpeechPieces {
             }
             if (!text.substring(start, end).isBlank()) ranges.add(new int[] {start, end});
             start = i = Math.max(end, i + 1);
-            cutAtClause = ranges.isEmpty() && longSentence(text, start);
+            // until a piece has words: punctuation alone before it ("... ") joins it, so it is still the first sentence
+            cutAtClause = ranges.stream().noneMatch(r -> words(text, r)) && longSentence(text, start);
         }
         if (!text.substring(start).isBlank()) ranges.add(new int[] {start, n});
         return pieces(text, merged(text, ranges));
@@ -134,7 +135,7 @@ public final class SpeechPieces {
         List<int[]> out = new ArrayList<>();
         boolean carry = false;   // the last range kept has no words yet: the next joins it
         for (int[] r : ranges) {
-            boolean words = text.substring(r[0], r[1]).codePoints().anyMatch(Character::isLetterOrDigit);
+            boolean words = words(text, r);
             if (!out.isEmpty() && (!words || carry)) {
                 out.getLast()[1] = r[1];
                 if (words) carry = false;
@@ -144,6 +145,11 @@ public final class SpeechPieces {
             }
         }
         return out;
+    }
+
+    /** Whether the range has a letter or digit in it: something to speak. */
+    private static boolean words(String text, int[] r) {
+        return text.substring(r[0], r[1]).codePoints().anyMatch(Character::isLetterOrDigit);
     }
 
     private static List<String> pieces(String text, List<int[]> ranges) {

@@ -64,6 +64,8 @@ class SpeechPiecesTest {
         assertEquals(List.of("a".repeat(70) + "，", "然后。"), SpeechPieces.of("a".repeat(70) + "，然后。"));
         assertEquals(List.of("x".repeat(70) + " at 10:30 and 3,000 more"), SpeechPieces.of("x".repeat(70) + " at 10:30 and 3,000 more"),
                 "a clause mark inside a number isn't one");
+        assertEquals(List.of("... " + first, rest.strip()), SpeechPieces.of("... " + first + rest),
+                "the first sentence with words in it is the first, though punctuation alone comes before it");
     }
 
     @Test
