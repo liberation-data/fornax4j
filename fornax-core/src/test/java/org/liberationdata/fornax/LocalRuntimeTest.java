@@ -80,6 +80,10 @@ class LocalRuntimeTest {
         assertTrue(d.allowDownloads());
         assertEquals(LocalRuntime.Loading.ON_REQUEST, d.loading(), "a call loads the model it names");
         assertEquals(Map.of(
+                "all-minilm-l6-v2",
+                "leliuga/all-MiniLM-L6-v2-GGUF@ddf2e25d5b8530422e7b14aa39f33a657ff9aec0:all-MiniLM-L6-v2.Q8_0.gguf",
+                "bge-small-en-v1.5",
+                "ggml-org/bge-small-en-v1.5-Q8_0-GGUF@f2068edd9b54f2a369549ccc71f70ed273a2a801:bge-small-en-v1.5-q8_0.gguf",
                 "nomic-embed-text-v1.5",
                 "nomic-ai/nomic-embed-text-v1.5-GGUF@0188c9bf409793f810680a5a431e7b899c46104c:nomic-embed-text-v1.5.Q8_0.gguf",
                 "qwen3-embedding-0.6b",
@@ -219,7 +223,8 @@ class LocalRuntimeTest {
                     () -> r.models().find("qwen3-embedding-0.6b", Capability.EMBEDDING, false));
             assertTrue(qwen.getMessage().contains("fornax pull qwen3-embedding-0.6b."), qwen.getMessage());
             var chat = assertThrows(IllegalArgumentException.class, () -> r.models().find("qwen3-4b", Capability.EMBEDDING, false));
-            assertTrue(chat.getMessage().endsWith("; embeddings take nomic-embed-text-v1.5, qwen3-embedding-0.6b, bge-m3,"
+            assertTrue(chat.getMessage().endsWith("; embeddings take all-minilm-l6-v2, bge-small-en-v1.5, "
+                    + "nomic-embed-text-v1.5, qwen3-embedding-0.6b, bge-m3,"
                     + " or an embedding GGUF by "
                     + "org/name:TAG or path"), "each, in their order: " + chat.getMessage());
         }
@@ -252,7 +257,8 @@ class LocalRuntimeTest {
             fromSets.put(set.id(), f.repo() + "@" + f.revision() + ":" + f.file());
             hashes.put(fromSets.get(set.id()), f.sha256());
         }
-        assertEquals(List.of("nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3"), List.copyOf(LocalRuntime.EMBEDDINGS.keySet()));
+        assertEquals(List.of("all-minilm-l6-v2", "bge-small-en-v1.5", "nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3"),
+                List.copyOf(LocalRuntime.EMBEDDINGS.keySet()));
         assertEquals(fromSets, LocalRuntime.EMBEDDINGS);
         assertEquals(hashes, LocalRuntime.EMBEDDING_SHA256);
         try (var r = new LocalRuntime(settings(List.of()))) {

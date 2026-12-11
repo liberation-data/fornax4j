@@ -17,7 +17,15 @@ public class UnsupportedCapabilityException extends RuntimeException {
 
     /** For {@code model}, asked for {@code asked}, which has only {@code has}: providers throw it from {@link Model#as}. */
     public UnsupportedCapabilityException(String model, Capability asked, Set<Capability> has) {
-        super(model + " has no " + asked + "; it has " + names(has));
+        this(model + " has no " + asked + "; it has " + names(has), model, asked, has);
+    }
+
+    /**
+     * In its own words, for a way of using a capability the model has that its engine doesn't offer: live
+     * transcription ({@link Transcriber#listen}) from a model that transcribes whole audio alone, say.
+     */
+    public UnsupportedCapabilityException(String message, String model, Capability asked, Set<Capability> has) {
+        super(message);
         this.model = model;
         this.asked = asked;
         this.has = EnumSet.noneOf(Capability.class);

@@ -471,22 +471,46 @@ class LlamaProviderTest {
      */
     @Test
     void aBertModelsPooledContextStopsAtItsOwn() throws Exception {
+        LlamaModel.Mode embed = LlamaModel.Mode.EMBED;
         String bert = gguf("bert.gguf", "general.architecture", "bert", "bert.context_length", 512L);
-        assertEquals(512, LlamaModel.pooledContext(bert, 2048));
-        assertEquals(256, LlamaModel.pooledContext(bert, 256));
-        assertEquals(0, LlamaModel.pooledContext(bert, 0));
-        assertEquals(512, LlamaModel.pooledContext(bert, LlamaModel.defaultContext(LlamaModel.Mode.EMBED)));
-        assertEquals(512, LlamaModel.pooledContext(bert, Integer.MAX_VALUE));
+        assertEquals(512, LlamaModel.positionsContext(bert, 2048, embed));
+        assertEquals(256, LlamaModel.positionsContext(bert, 256, embed));
+        assertEquals(0, LlamaModel.positionsContext(bert, 0, embed));
+        assertEquals(512, LlamaModel.positionsContext(bert, LlamaModel.defaultContext(LlamaModel.Mode.EMBED), embed));
+        assertEquals(512, LlamaModel.positionsContext(bert, Integer.MAX_VALUE, embed));
         String gpt2 = gguf("gpt2.gguf", "general.architecture", "gpt2", "gpt2.context_length", 1024L,
                 "gpt2.pooling_type", 1L);
-        assertEquals(1024, LlamaModel.pooledContext(gpt2, 8192));
+        assertEquals(1024, LlamaModel.positionsContext(gpt2, 8192, embed));
         String starcoder = gguf("starcoder.gguf", "general.architecture", "starcoder", "starcoder.context_length", 8192L);
-        assertEquals(8192, LlamaModel.pooledContext(starcoder, 32768));
+        assertEquals(8192, LlamaModel.positionsContext(starcoder, 32768, embed));
         String noLength = gguf("bert-no-length.gguf", "general.architecture", "bert");
-        assertEquals(2048, LlamaModel.pooledContext(noLength, 2048));
+        assertEquals(2048, LlamaModel.positionsContext(noLength, 2048, embed));
         String nomic = gguf("nomic.gguf", "general.architecture", "nomic-bert", "nomic-bert.context_length", 2048L);
-        assertEquals(8192, LlamaModel.pooledContext(nomic, 8192));
-        assertEquals(2048, LlamaModel.pooledContext(dir.resolve("absent.gguf").toString(), 2048));
+        assertEquals(8192, LlamaModel.positionsContext(nomic, 8192, embed));
+        assertEquals(2048, LlamaModel.positionsContext(dir.resolve("absent.gguf").toString(), 2048, embed));
+    }
+
+    /**
+     * In chat, llama.cpp rounds the context up to a whole 256 tokens, so a model whose learnt positions aren't a whole
+     * 256 (1000 here) gets them rounded down, the model's own (0) too; whole ones (GPT-2's 1024) and pooled ones are
+     * kept.
+     */
+    @Test
+    void aChatModelsContextStaysWithinItsPositionsOnceRounded() throws Exception {
+        LlamaModel.Mode chat = LlamaModel.Mode.CHAT;
+        String gpt2 = gguf("gpt2-1024.gguf", "general.architecture", "gpt2", "gpt2.context_length", 1024L);
+        assertEquals(1024, LlamaModel.positionsContext(gpt2, 8192, chat));
+        assertEquals(0, LlamaModel.positionsContext(gpt2, 0, chat));
+        assertEquals(512, LlamaModel.positionsContext(gpt2, 512, chat));
+        String odd = gguf("gpt2-1000.gguf", "general.architecture", "gpt2", "gpt2.context_length", 1000L);
+        assertEquals(768, LlamaModel.positionsContext(odd, 8192, chat));
+        assertEquals(768, LlamaModel.positionsContext(odd, 900, chat));
+        assertEquals(768, LlamaModel.positionsContext(odd, 0, chat));
+        assertEquals(512, LlamaModel.positionsContext(odd, 512, chat));
+        assertEquals(1000, LlamaModel.positionsContext(odd, 8192, LlamaModel.Mode.EMBED));
+        String qwen = gguf("qwen.gguf", "general.architecture", "qwen3", "qwen3.context_length", 1000L);
+        assertEquals(8192, LlamaModel.positionsContext(qwen, 8192, chat));
+        assertEquals(0, LlamaModel.positionsContext(qwen, 0, chat));
     }
 
     /**
@@ -495,8 +519,9 @@ class LlamaProviderTest {
      */
     @Test
     void theRuntimesKnownEmbeddingsAreLlamasWeights() {
-        // nomic-embed-text added (#745), Qwen3 Embedding still the default where a caller names none
-        List<String> names = List.of("nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3");
+        // MiniLM, BGE small and nomic-embed-text added, smallest first (#745), Qwen3 Embedding still the default where
+        // a caller names none
+        List<String> names = List.of("all-minilm-l6-v2", "bge-small-en-v1.5", "nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3");
         var refs = new java.util.LinkedHashMap<String, String>();
         var hashes = new java.util.HashMap<String, String>();
         for (String name : names) {

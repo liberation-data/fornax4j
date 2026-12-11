@@ -30,15 +30,21 @@ public record Transcription(String text, String language, List<Word> words, Call
      * One word, in seconds from the start of the audio: Whisper's word, without the space before it, and with the
      * punctuation it attached to it ({@code Hello,}).
      *
-     * @throws IllegalArgumentException for a time that is negative or not finite, or an end before the start
+     * @param probability how sure the model is of the word, from 0 to 1 (Whisper's mean over its tokens), or null where
+     *                    the model doesn't say: from a model that gives text alone, and from a Fornax4j Server older
+     *                    than it. A caller can ask again about a word it is unsure of, or mark it
+     * @throws IllegalArgumentException for a time that is negative or not finite, an end before the start, or a
+     *         probability outside 0 to 1
      */
-    public record Word(String text, double start, double end) {
+    public record Word(String text, double start, double end, Double probability) {
         public Word {
             Objects.requireNonNull(text, "text");
-            if (!(start >= 0) || !Double.isFinite(start))
-                throw new IllegalArgumentException("start must be a finite time from 0, not " + start);
-            if (!(end >= start) || !Double.isFinite(end))
-                throw new IllegalArgumentException("end must be a finite time from the start, " + start + ", not " + end);
+            Times.span(start, end);
+            if (probability != null && !(probability >= 0 && probability <= 1))   // false of NaN
+                throw new IllegalArgumentException("probability must be from 0 to 1, not " + probability);
         }
+
+        /** With no probability: what a model that doesn't say how sure it is gives. */
+        public Word(String text, double start, double end) { this(text, start, end, null); }
     }
 }

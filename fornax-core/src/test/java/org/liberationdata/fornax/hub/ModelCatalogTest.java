@@ -312,7 +312,8 @@ class ModelCatalogTest {
      * name finds; served at /v1/embeddings.
      */
     @Test void theEmbeddingSetsArePinnedLlamaCppFiles() {
-        assertEquals(List.of("nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3"), ModelCatalog.of(Kind.EMBEDDING).stream().map(ModelSet::id).toList());
+        assertEquals(List.of("all-minilm-l6-v2", "bge-small-en-v1.5", "nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3"),
+                ModelCatalog.of(Kind.EMBEDDING).stream().map(ModelSet::id).toList());
         assertEquals(new Source("Qwen/Qwen3-Embedding-0.6B-GGUF", "Qwen3-Embedding-0.6B-Q8_0.gguf",
                         "370f27d7550e0def9b39c1f16d3fbaa13aa67728", "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439"),
                 ModelCatalog.require("qwen3-embedding-0.6b").part("gguf").orElseThrow().primary());
@@ -323,6 +324,13 @@ class ModelCatalogTest {
         assertEquals(new Source("nomic-ai/nomic-embed-text-v1.5-GGUF", "nomic-embed-text-v1.5.Q8_0.gguf",
                         "0188c9bf409793f810680a5a431e7b899c46104c", "3e24342164b3d94991ba9692fdc0dd08e3fd7362e0aacc396a9a5c54a544c3b7"),
                 ModelCatalog.require("nomic-embed-text-v1.5").part("gguf").orElseThrow().primary());
+        // the two smaller English ones, listed first (#745), at the commit and sha256 checked against sentence-transformers
+        assertEquals(new Source("leliuga/all-MiniLM-L6-v2-GGUF", "all-MiniLM-L6-v2.Q8_0.gguf",
+                        "ddf2e25d5b8530422e7b14aa39f33a657ff9aec0", "e5ec722e8c82dc4ffaf965175ca472f5da3f97b695590b5b0780bdbfa29bcaf3"),
+                ModelCatalog.require("all-minilm-l6-v2").part("gguf").orElseThrow().primary());
+        assertEquals(new Source("ggml-org/bge-small-en-v1.5-Q8_0-GGUF", "bge-small-en-v1.5-q8_0.gguf",
+                        "f2068edd9b54f2a369549ccc71f70ed273a2a801", "f046db1dc724cf4f6f0a0c5917e922823b73eb1d27b8f9a9c2797f7866974804"),
+                ModelCatalog.require("bge-small-en-v1.5").part("gguf").orElseThrow().primary());
         for (ModelSet m : ModelCatalog.of(Kind.EMBEDDING)) {
             assertEquals("llama.cpp", m.engine(), m.id());
             assertEquals("fornax-llama", m.module(), m.id());

@@ -54,7 +54,7 @@ Fornax binds native inference engines with Java's Foreign Function & Memory API 
 
 | Module | Engine | Models |
 |---|---|---|
-| `fornax-llama` | [llama.cpp](https://github.com/ggml-org/llama.cpp) (with `mtmd` for images) | any GGUF language model (Qwen, Llama, Gemma, Mistral, ...); vision language models (Qwen3-VL, PaddleOCR-VL, MedGemma, ...); embedding and reranker models (Qwen3-Embedding, EmbeddingGemma 2, bge-m3, Qwen3-Reranker) |
+| `fornax-llama` | [llama.cpp](https://github.com/ggml-org/llama.cpp) (with `mtmd` for images) | any GGUF language model (Qwen, Llama, Gemma, Mistral, ...); vision language models (Qwen3-VL, PaddleOCR-VL, MedGemma, ...); embedding and reranker models (Qwen3-Embedding, EmbeddingGemma 2, bge-m3, MiniLM, BGE small, nomic-embed-text, Qwen3-Reranker) |
 | `fornax-jitllm` | [jitllm](https://github.com/beehive-lab/jitllm) (Java, on the GPU through [TornadoVM](https://github.com/beehive-lab/TornadoVM)) | GGUF language and embedding models (Llama, Qwen, Gemma, Mistral, Granite, ...): an alternative to `fornax-llama` for text |
 | `fornax-tts` | [llama.cpp](https://github.com/ggml-org/llama.cpp) (`mtmd`) | text to speech: Kokoro, ZONOS3, LFM3-Audio, Chatterbox, VoxCPM2, ... |
 | `fornax-sd` | [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) | FLUX.1/FLUX.2, Qwen-Image and Qwen-Image-Edit, SD 1.x/2.x/XL/3, Wan, LTX |
@@ -380,11 +380,12 @@ The aliases are Fornax's model catalogue (`ModelCatalog`), with their sizes and 
 page](https://fornax4j.org/docs/models/): `qwen3-0.6b`, `qwen3-4b`, `gpt-oss-20b`, `qwen3-coder-30b`, `hy-mt3-1.8b`,
 `hy-mt3-7b`, `deepseek-r1-8b`, `deepseek-r1-14b`, `deepseek-r1-32b`, `gpt-oss-120b`, `qwen3-vl-4b`, `paddleocr-vl`,
 `glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`, `gemma4-26b`,
-`qwen3.8-27b`, `inkling-2-mini`, `nomic-embed-text-v1.5`, `qwen3-embedding-0.6b`, `bge-m3`, `qwen3-reranker-0.6b`,
-`kokoro`, `zonos3-mini`, `voxcpm2`, `lfm3-audio`, `whisper-large-v3-turbo`, `whisper-base.en`, `qwen3-asr-0.6b`,
-`qwen3-asr-1.7b`, `lfm3-audio-asr`, `flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`,
-`ernie-image-turbo`, `ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`, `ace-step-xl`, `yue2`, `ltx-2.5-distilled`,
-`ltx-2.5-dev`, `grounding-dino-tiny`, `sam2.1-tiny`, `sam2.1-small` and `silero-vad`.
+`qwen3.8-27b`, `inkling-2-mini`, `all-minilm-l6-v2`, `bge-small-en-v1.5`, `nomic-embed-text-v1.5`,
+`qwen3-embedding-0.6b`, `bge-m3`, `qwen3-reranker-0.6b`, `kokoro`, `zonos3-mini`, `voxcpm2`, `lfm3-audio`,
+`whisper-large-v3-turbo`, `whisper-base.en`, `qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `lfm3-audio-asr`, `flux2-klein`,
+`qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`, `ace-step-turbo`, `ace-step`,
+`ace-step-xl-turbo`, `ace-step-xl`, `yue2`, `ltx-2.5-distilled`, `ltx-2.5-dev`, `grounding-dino-tiny`, `sam2.1-tiny`,
+`sam2.1-small` and `silero-vad`.
 
 <!-- /catalogue:aliases -->
 `fornax pull` also takes a repo (`fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M`, or file names and globs).
@@ -399,10 +400,11 @@ reports what is on disk and evicts a model's files. Or pass file paths directly.
 [Downloading models](https://fornax4j.org/docs/guides/models/).
 
 A model that isn't in the catalogue has no alias: fetch it by repo and file name with `fornax pull` (above), or, as
-a fallback, with the Hugging Face CLI. The stem splitter the examples use is such a model (their embedder and reranker
-are in the catalogue: `fornax pull qwen3-embedding-0.6b`, `fornax pull qwen3-reranker-0.6b`):
+a fallback, with the Hugging Face CLI. The reranker and stem splitter the examples use are such models (their embedder
+is in the catalogue: `fornax pull qwen3-embedding-0.6b`):
 
 ```sh
+hf download ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF qwen3-reranker-0.6b-q8_0.gguf
 hf download thepatch/htdemucs-GGUF htdemucs-42M-v1.0-F32.gguf
 ```
 

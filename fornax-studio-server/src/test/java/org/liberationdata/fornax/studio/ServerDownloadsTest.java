@@ -505,7 +505,7 @@ class ServerDownloadsTest {
      */
     @Test void theEmbeddingSetsAreOfferedOnTheServer() throws Exception {
         remote.served = Map.of("bge-m3", List.of("embedding"));
-        for (String id : List.of("nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3")) {
+        for (String id : List.of("all-minilm-l6-v2", "bge-small-en-v1.5", "nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3")) {
             assertTrue(ServerDownloads.offered(ModelCatalog.require(id)), id);
             var set = catalogued(id);
             assertEquals("embedding", set.get("kind"), id);

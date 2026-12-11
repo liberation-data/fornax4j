@@ -461,9 +461,45 @@ public final class Requests {
             if (!(Math.abs(samples[i]) <= 0x1p32f))   // false of NaN
                 throw new IllegalArgumentException("sample " + i + " of the audio is " + samples[i]
                         + ", which is no sound: samples are numbers, from -1 to 1");
+        sampleRate(sampleRate);
+    }
+
+    /**
+     * The rate of audio to transcribe, whole or live.
+     *
+     * @throws IllegalArgumentException for a rate outside {@link #MIN_SAMPLE_RATE} to {@link #MAX_SAMPLE_RATE}
+     */
+    public static int sampleRate(int sampleRate) {
         if (sampleRate < MIN_SAMPLE_RATE || sampleRate > MAX_SAMPLE_RATE)
             throw new IllegalArgumentException("sampleRate must be from " + MIN_SAMPLE_RATE + " to " + MAX_SAMPLE_RATE
                     + " Hz, not " + sampleRate);
+        return sampleRate;
+    }
+
+    /**
+     * The most characters a live transcription's vocabulary has, its terms together: it goes in Whisper's prompt, which
+     * holds about 220 tokens, and earlier text shares it.
+     */
+    public static final int MAX_VOCABULARY = 500;
+
+    /**
+     * Words a live transcription is to spell as given, copied: none blank, none with a NUL (which would cut the
+     * engine's C string short), and at most {@link #MAX_VOCABULARY} characters in all.
+     *
+     * @throws IllegalArgumentException for a term that is blank or has a NUL, or too many characters
+     */
+    public static List<String> vocabulary(List<String> vocabulary) {
+        List<String> terms = List.copyOf(vocabulary);   // null terms refused too
+        int length = 0;
+        for (String t : terms) {
+            if (t.isBlank()) throw new IllegalArgumentException("vocabulary can't have a blank term");
+            noNul(t, "vocabulary");
+            length += t.length();
+        }
+        if (length > MAX_VOCABULARY)
+            throw new IllegalArgumentException("vocabulary can have at most " + MAX_VOCABULARY
+                    + " characters in all, not " + length + ": keep the terms the audio is likely to have");
+        return terms;
     }
 
     /**

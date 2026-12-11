@@ -663,8 +663,9 @@ class PullsTest {
     @Test void theEmbeddingSetsArentOfferedOnThisComputer() throws Exception {
         var standard = Pulls.standard(new Catalog(dir.resolve("hub"), List.of()));
         @SuppressWarnings("unchecked") var ids = standard.catalogue().stream().map(m -> ((Map<String, Object>) m).get("id")).toList();
-        assertFalse(ids.contains("bge-m3") || ids.contains("qwen3-embedding-0.6b") || ids.contains("nomic-embed-text-v1.5")
-                || ids.contains("qwen3-reranker-0.6b"), ids.toString());
+        for (String id : List.of("all-minilm-l6-v2", "bge-small-en-v1.5", "nomic-embed-text-v1.5", "qwen3-embedding-0.6b", "bge-m3",
+                "qwen3-reranker-0.6b"))
+            assertFalse(ids.contains(id), id + ": " + ids);
         assertTrue(ids.containsAll(List.of("qwen3-4b", "grounding-dino-tiny", "silero-vad")), ids.toString());
         long serverOnly = org.liberationdata.fornax.hub.ModelCatalog.all().stream()
                 .filter(m -> m.kind() == org.liberationdata.fornax.hub.ModelSet.Kind.EMBEDDING

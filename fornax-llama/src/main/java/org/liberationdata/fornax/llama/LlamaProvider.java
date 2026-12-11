@@ -46,9 +46,10 @@ import java.util.function.ToLongBiFunction;
 /**
  * fornax-api's chat, embeddings and reranking in-process, through llama.cpp: with fornax-llama on the classpath,
  * {@code Fornax.open()} runs a chat or vision model (a catalogue alias, an {@code org/name:TAG} reference or a GGUF's
- * path) as a {@link Chat}, and an embedding model ({@code nomic-embed-text-v1.5}, {@code qwen3-embedding-0.6b}, {@code bge-m3}, or an embedding GGUF
- * by reference or path) as an {@link Embedder}. A reranker ({@code qwen3-reranker-0.6b}, or a reranker GGUF by
- * reference or path) is opened and listed with the {@code RERANK} trait alone, as a {@link Reranker}, and Fornax4j Server reranks with it through {@link JsonChat#rerank}, which the
+ * path) as a {@link Chat}, and an embedding model ({@code all-minilm-l6-v2}, {@code bge-small-en-v1.5},
+ * {@code nomic-embed-text-v1.5}, {@code qwen3-embedding-0.6b}, {@code bge-m3}, or an embedding GGUF by reference or
+ * path) as an {@link Embedder}. A reranker ({@code qwen3-reranker-0.6b}, or a reranker GGUF by reference or path) is
+ * opened and listed with the {@code RERANK} trait alone, as a {@link Reranker}, and Fornax4j Server reranks with it through {@link JsonChat#rerank}, which the
  * reranker's handle calls too. Models load as Fornax4j Server loads them, with its runtime's context
  * (the server's default, 8192 tokens, for {@code Fornax.open()}) and, for a chat model, its slots, so a call answers
  * and fails alike in-process and on a server ({@link InProcessProvider} has the rest: names, downloads, the pool,

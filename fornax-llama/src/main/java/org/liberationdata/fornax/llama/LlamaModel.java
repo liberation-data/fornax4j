@@ -451,6 +451,23 @@ public final class LlamaModel implements FailableModel {
         BGE_M3("ggml-org/bge-m3-Q8_0-GGUF", "bge-m3-q8_0.gguf", null, false, false, "9eba04c5d75ba5a1595e45de734d36bef4e5cb98",
                 "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173"),
         /**
+         * all-MiniLM-L6-v2 (Q8_0, 25 MB): 384-dimension English text embeddings, mean pooled. It was trained on texts
+         * of up to 128 tokens, and sentence-transformers cuts a text at 256, so it is for short passages; here a text
+         * is taken whole up to its 512 positions, and a longer one is refused. No prefixes.
+         * Pinned to the commit and sha256 its catalogue set ({@code all-minilm-l6-v2}) pins. Apache-2.0.
+         */
+        ALL_MINILM_L6_V2("leliuga/all-MiniLM-L6-v2-GGUF", "all-MiniLM-L6-v2.Q8_0.gguf", null, false, false,
+                "ddf2e25d5b8530422e7b14aa39f33a657ff9aec0",
+                "e5ec722e8c82dc4ffaf965175ca472f5da3f97b695590b5b0780bdbfa29bcaf3"),
+        /**
+         * BAAI bge-small-en-v1.5 (Q8_0, 37 MB): 384-dimension English text embeddings, first-token (CLS) pooled, 512
+         * tokens; a text past its 512 positions is refused. No prefixes needed. Pinned to the commit and sha256 its
+         * catalogue set ({@code bge-small-en-v1.5}) pins. MIT.
+         */
+        BGE_SMALL_EN_V1_5("ggml-org/bge-small-en-v1.5-Q8_0-GGUF", "bge-small-en-v1.5-q8_0.gguf", null, false, false,
+                "f2068edd9b54f2a369549ccc71f70ed273a2a801",
+                "f046db1dc724cf4f6f0a0c5917e922823b73eb1d27b8f9a9c2797f7866974804"),
+        /**
          * Nomic nomic-embed-text-v1.5 (Q8_0, 146 MB): 768-dimension English text embeddings, mean pooled, 2048 tokens
          * here (8192 with RoPE scaling). It was trained with a prefix on every text: {@code "search_query: "} on a
          * query, {@code "search_document: "} on a document ({@link EmbedOptions#nomicQuery},
@@ -735,7 +752,10 @@ public final class LlamaModel implements FailableModel {
     private final ModelThread thread;
     private final Path gguf;          // its file, whose chat template says whether tools go through GenericTools
 
-    /** @param gpuLayers -1 offloads every layer. @param contextSize 0 uses the model's trained context. */
+    /**
+     * @param gpuLayers -1 offloads every layer. @param contextSize 0 uses the model's trained context; a model with a
+     *        learnt position table (GPT-2) gets no more than its own context length, whatever is asked.
+     */
     public LlamaModel(String ggufPath, int gpuLayers, int contextSize) { this(ggufPath, null, gpuLayers, contextSize); }
 
     public LlamaModel(String ggufPath) { this(ggufPath, -1, 8192); }
@@ -755,7 +775,8 @@ public final class LlamaModel implements FailableModel {
      * @param gpuLayers -1 offloads every layer. @param contextSize 0 uses the model's trained context. In EMBED and
      *        RERANK it is also the largest batch: the most tokens one text (or query and document) can have, and the
      *        most that go through the model at once (the context starts smaller and grows; see {@link #defaultContext}). A
-     *        model with a learnt position table (BERT) gets no more than its own context length, whatever is asked.
+     *        model with a learnt position table (BERT, GPT-2) gets no more than its own context length, whatever is
+     *        asked, in any mode.
      */
     public LlamaModel(String ggufPath, int gpuLayers, int contextSize, Mode mode) {
         this(ggufPath, null, mode, gpuLayers, contextSize, defaultWorker(ggufPath), true);
@@ -773,24 +794,33 @@ public final class LlamaModel implements FailableModel {
      * and its compute buffer grows with it: a 0.6B reranker takes about 2.7 GB at 2048 and 10.8 GB at 8192 (on Metal,
      * #104). So there the context starts at 512 tokens and grows, when a call needs it, to fit the call's longest text
      * and as much of the whole call as contextSize holds; contextSize is how large it can get. Growing rebuilds the
-     * context (not the weights), well under 0.1 s, and it never shrinks. Pass a contextSize for longer texts.
+     * context (not the weights), well under 0.1 s, and it never shrinks. Pass a contextSize for longer texts. A model
+     * with a learnt position table gets no more than its own context length, in any mode: GPT-2 chats in 1024 tokens.
      */
     public static int defaultContext(Mode mode) { return mode == Mode.CHAT ? 8192 : 2048; }
 
     /**
-     * The largest context a pooled (EMBED or RERANK) model is given: contextSize, but no more than the positions a
-     * model with a learnt position table has ({@link GgufHeader#learntPositions}), as BERT's
-     * {@code bert.context_length} (often 512). Such a model learnt one position embedding for each token up to that
-     * length and has none past it, so a longer text is refused as too long, as any text longer than the context is.
-     * llama.cpp pools any architecture whose GGUF sets a pooling type, so the rule goes by architecture, not by BERT
-     * alone. Other architectures place tokens by rotation or bias, with no such table, so theirs is left as asked. 0
-     * or less (the model's own, its trained length) is kept, and so is the size asked for a file whose header can't be
-     * read.
+     * The largest context a model is given, in any mode: contextSize, but no more than the positions a model with a
+     * learnt position table has ({@link GgufHeader#learntPositions}), as BERT's {@code bert.context_length} (often 512)
+     * or GPT-2's {@code gpt2.context_length} (1024). Such a model learnt one position embedding for each token up to
+     * that length and has none past it, so a longer text is refused as too long, as any text longer than the context
+     * is, and a chat ends with "length" there. Other architectures place tokens by rotation or bias, with no such
+     * table, so theirs is left as asked. 0 or less (the model's own, its trained length) is kept, and so is the size
+     * asked for a file whose header can't be read. For a model with slots, it is each slot's context.
+     *
+     * <p>llama.cpp rounds a chat context (each slot's too) up to a whole 256 tokens, so in CHAT a model whose positions
+     * aren't a whole 256 gets them rounded down (1000 to 768), 0 included: rounded up, they would pass its positions.
+     * EMBED and RERANK hold each text to the size itself, so theirs is kept.
      */
-    static int pooledContext(String ggufPath, int contextSize) {
-        if (contextSize <= 0) return contextSize;
-        OptionalInt positions = GgufHeader.learntPositions(GgufHeader.read(Path.of(ggufPath)));
-        return positions.isPresent() ? Math.min(contextSize, positions.getAsInt()) : contextSize;
+    static int positionsContext(String ggufPath, int contextSize, Mode mode) {
+        OptionalInt learnt = GgufHeader.learntPositions(GgufHeader.read(Path.of(ggufPath)));
+        if (learnt.isEmpty()) return contextSize;
+        int positions = learnt.getAsInt();
+        if (mode == Mode.CHAT && positions % 256 != 0 && positions > 256) {
+            positions = positions / 256 * 256;
+            if (contextSize <= 0) return positions;
+        }
+        return contextSize <= 0 ? contextSize : Math.min(contextSize, positions);
     }
 
     /**
@@ -884,7 +914,8 @@ public final class LlamaModel implements FailableModel {
         try {
         if (slots > 1) {
             try (Arena a = Arena.ofConfined()) {
-                handle = (MemorySegment) N.CREATE_BATCHED.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers, contextSize, slots);
+                handle = (MemorySegment) N.CREATE_BATCHED.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers,
+                        positionsContext(ggufPath, contextSize, mode), slots);
                 if (handle.equals(MemorySegment.NULL)) throw new IllegalStateException("fornax_llama_create_batched: " + error());
             } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
             vision = takesAudio = false;
@@ -906,12 +937,14 @@ public final class LlamaModel implements FailableModel {
         try (Arena a = Arena.ofConfined()) {
             if (mode != Mode.CHAT) {
                 handle = (MemorySegment) N.CREATE_POOLED.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers,
-                        pooledContext(ggufPath, contextSize), mode == Mode.RERANK ? 1 : 0);
+                        positionsContext(ggufPath, contextSize, mode), mode == Mode.RERANK ? 1 : 0);
                 if (handle.equals(MemorySegment.NULL)) throw new IllegalStateException("fornax_llama_create_pooled: " + error());
             } else {
                 handle = mmprojPath == null
-                        ? (MemorySegment) N.CREATE.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers, contextSize)
-                        : (MemorySegment) N.CREATE_MM.invokeExact(NativeLibrary.cString(a, ggufPath), NativeLibrary.cString(a, mmprojPath), gpuLayers, contextSize);
+                        ? (MemorySegment) N.CREATE.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers,
+                                positionsContext(ggufPath, contextSize, mode))
+                        : (MemorySegment) N.CREATE_MM.invokeExact(NativeLibrary.cString(a, ggufPath), NativeLibrary.cString(a, mmprojPath), gpuLayers,
+                                positionsContext(ggufPath, contextSize, mode));
                 if (handle.equals(MemorySegment.NULL))
                     throw new IllegalStateException((mmprojPath == null ? "fornax_llama_create: " : "fornax_llama_create_mm: ") + error());
             }

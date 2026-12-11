@@ -25,8 +25,9 @@ import java.util.function.Consumer;
 
 /**
  * What the server's routes run, by model name: {@link ProviderEngines} with Fornax's engines and their in-process
- * providers (and one {@code ModelPool}), or a test's stand-in. A name the engine can't serve is an {@link ApiError}: a 404 for one it doesn't know, a 400
- * for one of the wrong kind.
+ * providers (and one {@code ModelPool}); {@link NoEngines}, with no models at all (a server given stand-ins, which its
+ * plugins run on: {@link FornaxServer.Builder#standIn}); or a test's stand-in. A name the engine can't serve is an
+ * {@link ApiError}: a 404 for one it doesn't know, a 400 for one of the wrong kind.
  */
 interface Engines extends AutoCloseable {
 

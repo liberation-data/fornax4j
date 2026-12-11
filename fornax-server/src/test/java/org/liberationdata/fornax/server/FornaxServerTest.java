@@ -1607,6 +1607,7 @@ class FornaxServerTest {
                         assertEquals("english", get(json(r), "language"));
                         assertEquals("Hello", get(json(r), "words", 0, "word"));
                         assertEquals(0.4, get(json(r), "words", 1, "start"));
+                        assertEquals((double) 0.9f, get(json(r), "words", 0, "probability"), "whisper's, as a double");
                     }
                     default -> assertTrue(r.body().contains("00:00:00,000 --> 00:00:00,800"), r.body());
                 }

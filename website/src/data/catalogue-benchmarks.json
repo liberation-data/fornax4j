@@ -45,7 +45,9 @@
     "high-cpu-load": "Another job was using the CPU: the 1-minute load average was 12 or more (up to 22, on 32 hardware threads) when a step started, so these figures may be low."
   },
   "notMeasured": {
+    "all-minilm-l6-v2": "The fornax command has no command for this kind of model (it runs on fornax server and from the Java API), so it wasn't measured.",
     "bge-m3": "The fornax command has no command for this kind of model (it runs on fornax server and from the Java API), so it wasn't measured.",
+    "bge-small-en-v1.5": "The fornax command has no command for this kind of model (it runs on fornax server and from the Java API), so it wasn't measured.",
     "gpt-oss-120b": "Its estimated peak memory, about 85 GB, is over the 64 GB this run allowed one job, so it wasn't run.",
     "grounding-dino-tiny": "The fornax command has no command for this kind of model (it runs from the Java API), so it wasn't measured.",
     "ltx-2.5-dev": "The fornax command has no command for this kind of model (it runs from the Java API), so it wasn't measured.",

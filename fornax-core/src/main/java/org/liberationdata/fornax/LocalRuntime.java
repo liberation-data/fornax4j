@@ -58,10 +58,11 @@ public final class LocalRuntime implements AutoCloseable {
      * The embedding models known by name, each to its {@code org/name@revision:file} reference: the catalogue's
      * embedding sets ({@link ModelCatalog#of} {@link ModelSet.Kind#EMBEDDING}), read from it so the two can't drift
      * apart, each at the commit its set pins, so a download is that file ({@link #EMBEDDING_SHA256} has its hash).
-     * fornax-llama's {@code LlamaModel.Weights} of the same names ({@code NOMIC_EMBED_TEXT_V1_5},
-     * {@code QWEN3_EMBEDDING_0_6B} and {@code BGE_M3}) are the same files, which a test there pins this to. Here rather
-     * than in fornax-llama, as whichever provider makes the runtime first makes its {@link LocalModels}, and that need
-     * not be llama's. In the catalogue's order, so lists and messages name them the same way every run.
+     * fornax-llama's {@code LlamaModel.Weights} of the same names ({@code ALL_MINILM_L6_V2}, {@code BGE_SMALL_EN_V1_5},
+     * {@code NOMIC_EMBED_TEXT_V1_5}, {@code QWEN3_EMBEDDING_0_6B} and {@code BGE_M3}) are the same files, which a test
+     * there pins this to. Here rather than in fornax-llama, as whichever provider makes the runtime first makes its
+     * {@link LocalModels}, and that need not be llama's. In the catalogue's order, so lists and messages name them the
+     * same way every run.
      */
     public static final Map<String, String> EMBEDDINGS = byName(ModelSet.Kind.EMBEDDING);
 

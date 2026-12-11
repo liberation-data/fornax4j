@@ -497,11 +497,11 @@ abstract class ModelsContract {
      * A Whisper model's transcription carries each word with its start and end, the same in-process as from a server
      * (#579): in-process its provider's transcript is put into fornax-api's terms, and on a server its route sends the
      * same words in verbose_json, which the client reads back, the word without the space whisper puts before it and
-     * the times as they were.
+     * the times and probability as they were.
      */
     @Test void whisperTranscribesWithItsWordsTimed() {
         var t = fornax.transcriber(TRANSCRIPTION).transcribe(new float[16000], 16000, "en");
-        assertEquals(new Transcription("Hi.", "en", List.of(new Transcription.Word("Hi.", 0.1, 0.7))), t);
+        assertEquals(new Transcription("Hi.", "en", List.of(new Transcription.Word("Hi.", 0.1, 0.7, (double) 0.9f))), t);
         assertEquals(List.of("TRANSCRIPTION:" + TRANSCRIPTION), fake.loaded);
     }
 

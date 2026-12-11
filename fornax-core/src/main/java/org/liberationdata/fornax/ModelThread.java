@@ -369,7 +369,8 @@ public final class ModelThread implements AutoCloseable {
         if (interrupted) Thread.currentThread().interrupt();
     }
 
-    private static void joinUninterruptibly(Thread t) {
+    /** Waits for {@code t} to end, keeping an interrupt for after: for a close that must not leave work running. */
+    static void joinUninterruptibly(Thread t) {
         boolean interrupted = false;
         while (true) {
             try { t.join(); break; } catch (InterruptedException e) { interrupted = true; }
