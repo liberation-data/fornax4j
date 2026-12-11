@@ -9,8 +9,9 @@ package org.liberationdata.fornax.api;
  * {@link Fornax#reportsIdleTimeout}), so as not to offer it.
  *
  * <p>Live transcription ({@link Transcriber#listen}) is refused the same way, before anything is sent: no server has it
- * yet, so none says it. A decision ({@link Decider#decide}) is refused once a server older than its route has answered
- * {@code POST /v1/decide} with a 404: nothing was decided or loaded there.
+ * yet, so none says it. A decision ({@link Decider#decide}) is refused once a server without its route has answered
+ * {@code POST /v1/decide} with a 404, though the model was listed as deciding: nothing was decided or loaded there. (A
+ * server from before deciding lists no {@code decide}, so its models are refused as any missing trait is.)
  *
  * <p>It carries the server, as messages show it (without user info, a query or a fragment), and the {@code /health}
  * field it is missing. An {@link IllegalStateException}: the server's version, not the caller's argument, is why.

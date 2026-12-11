@@ -1452,7 +1452,7 @@ public final class LlamaModel implements FailableModel {
                 if (rc == CANCELLED) throw new CancellationException("decide was cancelled");
                 throw new IllegalArgumentException(message);
             }
-            return json(out, rc, call);
+            return json(out, rc, call, "decide");
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         finally { SINK.remove(); }
     }
@@ -1714,13 +1714,16 @@ public final class LlamaModel implements FailableModel {
     }
 
     /** A chatJson reply: freed, then the callback's exception if one threw, then the engine's error. */
-    private String json(MemorySegment out, int rc, Call call) throws Throwable {
+    private String json(MemorySegment out, int rc, Call call) throws Throwable { return json(out, rc, call, "chat"); }
+
+    /** {@link #json(MemorySegment, int, Call)}, its failure naming {@code what} failed ("chat", "decide"). */
+    private String json(MemorySegment out, int rc, Call call, String what) throws Throwable {
         MemorySegment r = out.get(ADDRESS, 0);
         String json = NativeLibrary.string(r);
         if (!r.equals(MemorySegment.NULL)) N.FREE.invokeExact(r);
-        if (rc == DEAD) throw callFailed("chat", rc);   // before a callback's exception, which mustn't hide it
+        if (rc == DEAD) throw callFailed(what, rc);   // before a callback's exception, which mustn't hide it
         call.rethrow();
-        if (rc != 0) throw callFailed("chat", rc);
+        if (rc != 0) throw callFailed(what, rc);
         return json;
     }
 

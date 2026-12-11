@@ -375,7 +375,8 @@ inputs of a request go to the engine as one call, which reads the system message
   engine read.
 
 fornax-api's `Decider` (`fornax.decider(id)`) sends a `DecideRequest` here, or runs it in-process alike. A server from
-before this route answers it with a `404`, which fornax-api gives as `UnsupportedByServerException`.
+before this route lists no `decide` for its models, so fornax-api refuses them as any missing trait
+(`UnsupportedCapabilityException`) before anything is sent.
 
 ### Images
 

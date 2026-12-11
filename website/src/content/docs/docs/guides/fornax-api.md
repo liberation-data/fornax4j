@@ -247,6 +247,34 @@ A `VideoMaker` makes a clip with sound from a prompt and, if given, a first fram
 (`fornax-sd`) or on a server, as a job there that fornax-api polls, and it needs ffmpeg installed where it runs. See
 [Video](/docs/guides/video/#with-fornax-api) and [on a server](/docs/guides/video/#on-a-server).
 
+## Decisions
+
+A `Decider` asks a chat model to choose among labels: each label is scored as the model's whole answer, the end of its
+turn included, in one pass rather than sampled, so the answer is always one of the labels and says how sure the model
+was. Every chat model llama.cpp runs decides, in-process or on a server (`POST /v1/decide`); jitllm's don't. A
+`Decision` has each label's `logprob` and `probability` (its share of the labels', which add up to 1) in the labels'
+order, its `best()`, and its `coverage()`, how much of the model's probability the labels had between them: well below
+1, the model wanted to say something else, as for an input none of the labels fits. Consecutive requests with the
+same instruction, labels and system prompt go to the engine as one call, which reads their shared system message once.
+A model loaded with slots (`parallel` above 1) can't decide yet.
+
+<!-- snippet: FornaxApi#decide -->
+```java
+import org.liberationdata.fornax.api.DecideRequest;
+import org.liberationdata.fornax.api.Decider;
+import org.liberationdata.fornax.api.Decision;
+
+Decider decider = fornax.decider("qwen3-4b");
+List<String> kinds = List.of("bug", "feature", "question");
+Decision d = decider.decide(DecideRequest.of("Classify the issue by its kind.", "The app crashes on save.", kinds));
+System.out.println(d.best().label() + " " + d.best().probability() + " coverage " + d.coverage());
+
+// many inputs against one instruction: one engine call, which reads the instruction once
+List<Decision> all = decider.decide(List.of(
+        DecideRequest.of("Classify the issue by its kind.", "Please add a dark mode.", kinds),
+        DecideRequest.of("Classify the issue by its kind.", "How do I export?", kinds)));
+```
+
 ## Loading, unloading and pinning
 
 A model loads on its first call, and may be unloaded to make room for another or once it has been idle. A host that

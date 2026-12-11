@@ -20,16 +20,17 @@ public interface Decider extends Model {
      * @throws IllegalArgumentException before anything is sent or loaded, for a request {@link DecideRequest} says is
      *         refused; and, once the model is loaded, for a label of more than 64 tokens, or a prompt and label longer
      *         than the model's context
-     * @throws UnsupportedCapabilityException for images to a model without {@link Capability#VISION}, before anything
-     *         is sent or loaded
+     * @throws UnsupportedCapabilityException for images to a model without {@link Capability#VISION}, or for a model
+     *         without {@link Capability#DECIDE} (one jitllm runs, or one on a Fornax4j Server from before deciding,
+     *         which lists no {@code decide}), before anything is sent or loaded
      * @throws IllegalStateException in-process, for a model loaded with several slots (a runtime's {@code parallel}
      *         above 1), which can't decide yet: run it with one
      * @throws ModelFailedException if the model failed part-way, usually on the GPU: not the request's fault, so not to
      *         be sent again as it is; the same message in-process and from a server
      * @throws ModelRefusedException from a Fornax4j Server whose language engine doesn't decide (jitllm), or whose model
      *         has several slots ({@code --parallel} above 1)
-     * @throws UnsupportedByServerException from a Fornax4j Server older than deciding, which has no
-     *         {@code POST /v1/decide}
+     * @throws UnsupportedByServerException from a Fornax4j Server whose model lists {@code decide} but which answers
+     *         {@code POST /v1/decide} with a 404 that isn't {@code model_not_found}, as one without the route does
      * @throws ServerRefusedException from a Fornax4j Server that refuses the key (a 401 or 403): not tried again
      * @throws ServerFailedException from a Fornax4j Server that fails the request otherwise, its words its own
      * @throws UnexpectedReplyException from a Fornax4j Server that answers with other than a decision for each request

@@ -52,6 +52,10 @@ class RemoteDecideTest {
      * index plus 10, and the best label the first.
      */
     private void handle(HttpExchange ex) throws IOException {
+        if (ex.getRequestMethod().equals("GET")) {   // a model as a server from before deciding lists it
+            send(ex, 200, "{\"id\":\"qwen3-4b\",\"kind\":\"chat\",\"capabilities\":[\"chat\",\"tools\"]}");
+            return;
+        }
         Map<String, Object> body = Json.map(Json.parse(new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
         bodies.add(body);
         String[] fixed = reply.get();
@@ -140,6 +144,20 @@ class RemoteDecideTest {
         assertThrows(UnknownModelException.class, () -> model().decide(ok));
         reply.set(new String[] {"400", "{\"error\":{\"message\":\"qwen3-4b can't decide here\",\"param\":\"model\"}}"});
         assertThrows(ModelRefusedException.class, () -> model().decide(ok));
+    }
+
+    /**
+     * A server from before deciding lists no {@code decide} for its models, so its model hasn't the trait: refused as
+     * any missing trait is, before anything is sent, not as a server without the route.
+     */
+    @Test
+    void aModelOfAServerFromBeforeDecidingHasNoDecideTrait() {
+        Model old = server.open("qwen3-4b");
+        assertFalse(old.capabilities().contains(Capability.DECIDE));
+        assertEquals(Capability.DECIDE, assertThrows(UnsupportedCapabilityException.class, () -> old.as(Decider.class)).asked());
+        assertEquals(Capability.DECIDE, assertThrows(UnsupportedCapabilityException.class,
+                () -> ((Decider) old).decide(DecideRequest.of("i", "x", LABELS))).asked());
+        assertEquals(List.of(), bodies, "nothing sent");
     }
 
     @Test

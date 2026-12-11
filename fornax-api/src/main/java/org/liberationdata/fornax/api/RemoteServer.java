@@ -69,9 +69,10 @@ import java.util.function.UnaryOperator;
  * {@link UncheckedIOException}). Each names the server as {@link #shown} has it. The fields beside an error are read
  * where they are there, and are -1, 0 or null where they aren't: the code alone picks the exception. A load, pin or
  * estimate with a context size is asked only of a server whose {@code /health} says it takes one
- * ({@link #takesContextSizes}), else it is {@link UnsupportedByServerException} with nothing sent; a decision asked
- * of a server whose {@code POST /v1/decide} is a 404 (not {@code model_not_found}: one from before the route) is one
- * too. Once the
+ * ({@link #takesContextSizes}), else it is {@link UnsupportedByServerException} with nothing sent. A server from
+ * before deciding lists no {@code decide} for its models, so a decision is refused as any missing trait is; one asked
+ * of a model listed as deciding whose {@code POST /v1/decide} is a 404 (not {@code model_not_found}: a server without
+ * the route) is an {@link UnsupportedByServerException} too. Once the
  * {@link Fornax} is closed, its models' calls, and calls it cut off, are a plain {@link IllegalStateException}.
  * An async chat is streamed, so that cancelling it stops the answer on the server, as it does in-process. An async
  * image, edit or song isn't (their routes have no stream), so cancelling it hangs up but leaves the server at work. A
@@ -124,9 +125,10 @@ final class RemoteServer {
     static final String LISTEN = "listen";
 
     /**
-     * What an {@link UnsupportedByServerException} names for {@link Decider#decide}, against a server older than
-     * {@code POST /v1/decide}: such a server says so by answering the route with a 404 that isn't
-     * {@code model_not_found}, as its health says nothing of routes.
+     * What an {@link UnsupportedByServerException} names for {@link Decider#decide}, against a server that lists a model
+     * as deciding but has no {@code POST /v1/decide}: it says so by answering the route with a 404 that isn't
+     * {@code model_not_found}, as its health says nothing of routes. (A server from before deciding lists no
+     * {@code decide}, so its models are refused as any missing trait is, before anything is sent.)
      */
     static final String DECIDE = "decide";
 
