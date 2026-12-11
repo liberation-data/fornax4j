@@ -159,8 +159,7 @@ final class ApiError extends RuntimeException {
      * path on this server's disk after it) is its set's, whose unload unloads it too; any other id is its own.
      */
     static String unloadedAs(String id) {
-        int variant = id.indexOf(org.liberationdata.fornax.LocalModels.VARIANT);
-        return variant < 0 ? id : id.substring(0, variant);
+        return org.liberationdata.fornax.LocalModels.variantOf(id);
     }
 
     /**

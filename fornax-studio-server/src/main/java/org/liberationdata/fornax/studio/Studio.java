@@ -1,11 +1,14 @@
 package org.liberationdata.fornax.studio;
 
 import org.liberationdata.fornax.Budget;
+import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.MemoryReader;
 import org.liberationdata.fornax.ModelPool;
 import org.liberationdata.fornax.VariantMismatchException;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.hub.ModelFacts;
+import org.liberationdata.fornax.hub.ModelSet;
+import org.liberationdata.fornax.hub.TextEncoders;
 import org.liberationdata.fornax.llama.LlamaModel;
 
 import java.io.IOException;
@@ -38,7 +41,10 @@ final class Studio implements AutoCloseable, ModelListing {
     /** The ids being loaded now, for the Models panel to say so while a load takes its time. */
     private final Set<String> loading = ConcurrentHashMap.newKeySet();
     private final Map<String, Double> loadSeconds = new ConcurrentHashMap<>();
-    /** Models made from the catalogue's for a request (LTX without its audio), by id: the pool may hold them too. */
+    /**
+     * Models made from the catalogue's for a request (LTX without its audio, an image model with another text encoder),
+     * by id: the pool may hold them too.
+     */
     private final Map<String, Catalog.Model> variants = new ConcurrentHashMap<>();
     /** Each GGUF's trained window ({@link ModelFacts}), by path, size and time, so a listing reads a header once. */
     private final Map<String, Integer> windows = new ConcurrentHashMap<>();
@@ -124,6 +130,32 @@ final class Studio implements AutoCloseable, ModelListing {
     }
 
     /**
+     * The image model {@code m} with {@code encoder} in place of its own text encoder ({@code llm}), once
+     * {@link TextEncoders#refusal} finds it of the shape the model was trained with, read from the headers alone, before
+     * anything loads (#813). Another model to the pool, keyed as a Fornax4j Server keys it
+     * ({@link LocalModels#variantKey}: the model's id and the file's real path), so a request with it and one without
+     * never share a loaded model, and two with the same file, however each named it, do. That key has a path in it, so
+     * it is never listed: {@link #status} lists the model it is a variant of as loaded while it is, and
+     * {@link #unload(String)} of that model unloads it too.
+     *
+     * @throws IllegalArgumentException for a model with no text encoder of its own, a file that is no text encoder
+     *                                  Fornax4j can read, or one of another shape, naming both shapes, as
+     *                                  {@code fornax image --text-encoder} refuses it; or a file gone since it was found
+     */
+    Catalog.Model withTextEncoder(Catalog.Model m, Path encoder) {
+        Path own = m.path("llm");
+        if (own == null) throw new IllegalArgumentException(m.name() + " has no text encoder of its own to put another in place of");
+        ModelSet set = Catalog.set(m);
+        var why = TextEncoders.refusal(set != null ? set.id() : m.id(), own, encoder);
+        if (why.isPresent()) throw new IllegalArgumentException(why.get());
+        Path real;
+        try { real = encoder.toRealPath(); }
+        catch (IOException e) { throw new IllegalArgumentException(encoder.getFileName() + " is gone from the cache"); }
+        return variants.computeIfAbsent(LocalModels.variantKey(m.id(), "llm", real),
+                key -> m.with(catalog.part("llm", encoder), key));
+    }
+
+    /**
      * The files of the models the pool holds, loaded or loading, by repo and path: the files view doesn't delete these
      * ({@link CachedFiles#delete}).
      */
@@ -137,7 +169,9 @@ final class Studio implements AutoCloseable, ModelListing {
                 if (listed == null) listed = catalog.models().stream().collect(Collectors.toMap(Catalog.Model::id, x -> x, (a, b) -> a));
                 m = listed.get(e.key());
             }
-            if (m != null) m.parts().forEach(p -> out.add(new CachedFiles.RepoFile(p.repo(), p.file())));
+            // a text encoder from elsewhere than the cache (repo null) is no file the files view lists
+            if (m != null) m.parts().stream().filter(p -> p.repo() != null)
+                    .forEach(p -> out.add(new CachedFiles.RepoFile(p.repo(), p.file())));
         }
         return out;
     }
@@ -179,7 +213,17 @@ final class Studio implements AutoCloseable, ModelListing {
      */
     ModelPool.Hold hold(String what, long bytes) { return pool.hold(what, bytes); }
 
-    boolean unload(String id) { return pool.unload(id); }
+    /**
+     * Unloads the model, and its variants with another text encoder ({@link #withTextEncoder}), which no listing names
+     * and so nothing else unloads: an unload is how the person gets the model's memory back. A variant made otherwise
+     * (LTX without its audio) is listed, and unloaded, by its own id.
+     */
+    boolean unload(String id) {
+        boolean unloaded = pool.unload(id);
+        for (var e : pool.entries())
+            if (!e.key().equals(id) && LocalModels.variantOf(e.key()).equals(id)) unloaded |= pool.unload(e.key());
+        return unloaded;
+    }
 
     /** Every model not in use; pinned ones only with {@code includePinned}, as {@link ModelPool#unloadAll(boolean)}. */
     void unloadAll(boolean includePinned) { pool.unloadAll(includePinned); }
@@ -347,17 +391,28 @@ final class Studio implements AutoCloseable, ModelListing {
         List<Object> models = new ArrayList<>();
         List<Catalog.Unreadable> unreadable = new ArrayList<>();
         List<Catalog.Model> all = catalog.models(unreadable);   // one scan for both lists
-        // A variant is listed while the pool holds it, so it can be seen, and unloaded, as any other model.
-        for (var v : variants.values()) if (entries.containsKey(v.id()) && entries.get(v.id()).loaded()) all.add(v);
+        // A variant is listed while the pool holds it, so it can be seen, and unloaded, as any other model; but not one
+        // with another text encoder, whose id has the encoder's path in it: its model is listed as loaded, and in use,
+        // while it is, and unloading that model unloads it (#813).
+        Set<String> variantLoaded = new HashSet<>(), variantInUse = new HashSet<>();
+        for (var e : entries.values()) {
+            String of = LocalModels.variantOf(e.key());
+            if (of.equals(e.key()) || !e.loaded()) continue;
+            variantLoaded.add(of);
+            if (e.inUse()) variantInUse.add(of);
+        }
+        Set<String> loadingNow = loading.stream().map(LocalModels::variantOf).collect(Collectors.toSet());   // as loaded
+        for (var v : variants.values())
+            if (!v.id().contains(LocalModels.VARIANT) && entries.containsKey(v.id()) && entries.get(v.id()).loaded()) all.add(v);
         for (Catalog.Model m : all) {
             var e = entries.get(m.id());
-            boolean loaded = e != null && e.loaded();
+            boolean loaded = e != null && e.loaded() || variantLoaded.contains(m.id());
             List<Object> parts = new ArrayList<>();
             for (var p : m.parts()) parts.add(Json.obj("role", p.role(), "repo", p.repo(), "file", p.file(), "present", p.present()));
             models.add(Json.obj(
                     "id", m.id(), "kind", m.kind().name(), "name", m.name(), "engine", m.engine(),
                     "available", m.available(), "sizeBytes", m.sizeBytes(), "parts", parts, "defaults", m.defaults(),
-                    "loaded", loaded, "inUse", e != null && e.inUse() && loaded, "loading", loading.contains(m.id()),
+                    "loaded", loaded, "inUse", e != null && e.inUse() && e.loaded() || variantInUse.contains(m.id()), "loading", loadingNow.contains(m.id()),
                     "lastUsed", e == null ? null : e.lastUsed().toString(), "loadSeconds", loadSeconds.get(m.id()),
                     "stub", stubbed(m.kind()), "license", m.license(),
                     // a chat model whose card says it is a text encoder for image models: which presets take it (#758)

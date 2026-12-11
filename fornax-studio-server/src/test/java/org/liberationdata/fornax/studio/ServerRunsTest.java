@@ -172,6 +172,29 @@ class ServerRunsTest {
         output(done);
     }
 
+    /**
+     * Another text encoder goes to the server as its {@code text_encoder}, on a draw and on an edit, for the server to
+     * find in its own cache and check (#813): nothing is looked up here, and done says which encoder drew.
+     */
+    @Test void aTextEncoderGoesToTheServer() throws Exception {
+        var done = event(post("/api/image", Json.obj("model", "image:qwen-image-2512", "prompt", "a fox", "seed", 7,
+                "textEncoder", "someone/enc-GGUF:Q8_0")).body(), "done");
+        assertEquals("someone/enc-GGUF:Q8_0", remote.work.getFirst().get("text_encoder"), "not in this computer's cache: the server's to find");
+        assertEquals("someone/enc-GGUF:Q8_0", done.get("textEncoder"));
+        var edited = event(post("/api/image", Json.obj("model", "image:flux2-klein", "prompt", "make it night", "seed", 5,
+                "image", List.of(png(64, 64)), "textEncoder", "qwen3-vl-4b")).body(), "done");
+        assertEquals("/v1/images/edits", remote.work.get(1).get("path"));
+        assertEquals("qwen3-vl-4b", remote.work.get(1).get("text_encoder"), "an edit carries it too");
+        assertEquals("qwen3-vl-4b", edited.get("textEncoder"));
+        var plain = event(post("/api/image", Json.obj("model", "image:qwen-image-2512", "prompt", "a fox")).body(), "done");
+        assertFalse(remote.work.get(2).containsKey("text_encoder"), "none named: the model's own");
+        assertNull(plain.get("textEncoder"));
+        var blank = post("/api/image", Json.obj("model", "image:qwen-image-2512", "prompt", "a fox", "textEncoder", ""));
+        assertEquals(400, blank.statusCode(), blank.body());
+        assertTrue(blank.body().contains("textEncoder must not be blank"), blank.body());
+        assertEquals(3, remote.work.size(), "a blank one isn't sent");
+    }
+
     @Test void whatAModelTakesOfReferenceImagesIsCheckedBeforeTheServerIsAskedToDraw() throws Exception {
         var none = post("/api/image", Json.obj("model", "image:qwen-image-edit", "prompt", "night"));
         assertEquals(400, none.statusCode(), none.body());

@@ -94,6 +94,16 @@ final class Catalog {
                     parts.stream().filter(p -> !p.role().equals(role)).toList(), defaults, license);
         }
 
+        /**
+         * The same model with {@code part} in place of its own of that role (an image model with another text encoder,
+         * #813), as a model of its own in the pool, keyed {@code id}; its name stays its own, which is what a refusal
+         * or a status names it by.
+         */
+        Model with(Part part, String id) {
+            return new Model(id, kind, name, engine, parts.stream().map(p -> p.role().equals(part.role()) ? part : p).toList(),
+                    defaults, license);
+        }
+
         long sizeBytes() {
             long n = 0;
             for (Part p : parts) {
@@ -222,6 +232,27 @@ final class Catalog {
     Catalog() { this(HfCache.root(), ModelFolders.configured().dirs()); }
 
     Path root() { return root; }
+
+    /**
+     * A file found for a request ({@code file}: a text encoder in this catalogue's cache, #813) as the part {@code role}
+     * of a model: by its repo and its path in the repo where it is in a snapshot of the cache, so that the files view
+     * doesn't delete it while a model the pool holds uses it ({@link Studio#filesInUse}); a repo of null where it is
+     * elsewhere (a model folder: the person's own, which that view neither lists nor deletes).
+     */
+    Part part(String role, Path file) {
+        Path rel = file.toAbsolutePath().normalize();
+        Path cache = root.toAbsolutePath().normalize();
+        if (rel.startsWith(cache)) {
+            rel = cache.relativize(rel);
+            String folder = rel.getNameCount() > 3 ? rel.getName(0).toString() : "";
+            if (folder.startsWith("models--") && rel.getName(1).toString().equals("snapshots")) {
+                String repo = folder.substring("models--".length()).replace("--", "/");
+                String path = rel.subpath(3, rel.getNameCount()).toString().replace(java.io.File.separatorChar, '/');
+                return new Part(role, repo, path, file);
+            }
+        }
+        return new Part(role, null, file.getFileName().toString(), file);
+    }
 
     /** The model folders searched after the cache. */
     List<Path> folders() { return folders; }

@@ -1308,4 +1308,16 @@ class LocalModelsTest {
         cached(qwen.repo(), qwen.file(), CHAT_HEADER);
         assertFalse(listed(m).contains(qwen.repo() + ":" + qwen.file()), "a part of qwen3-0.6b, not whole: not by reference");
     }
+
+    /**
+     * A variant's pool key is its model's with the file's real path after it, and reads back to its model's key, so
+     * each pool over these models (a server's, Studio's) keys and unloads a variant alike (#813).
+     */
+    @Test void aVariantsKeyReadsBackToItsModels() {
+        Path file = Path.of("models", "enc.gguf").toAbsolutePath();
+        String key = LocalModels.variantKey("IMAGE:flux2-klein", "llm", file);
+        assertEquals("IMAGE:flux2-klein (with llm " + file + ")", key);
+        assertEquals("IMAGE:flux2-klein", LocalModels.variantOf(key));
+        assertEquals("IMAGE:flux2-klein", LocalModels.variantOf("IMAGE:flux2-klein"), "any other key as it is");
+    }
 }

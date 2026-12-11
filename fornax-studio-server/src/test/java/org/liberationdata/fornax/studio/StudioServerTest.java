@@ -7,6 +7,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.Audio;
+import org.liberationdata.fornax.LocalModels;
 import org.liberationdata.fornax.acestep.AceStepModel;
 import org.liberationdata.fornax.llama.Devices;
 import org.liberationdata.fornax.llama.LlamaModel;
@@ -619,6 +620,161 @@ class StudioServerTest {
         var emptyItem = call("POST", "/api/image", "{\"model\": \"image:qwen-image-edit\", \"prompt\": \"a cat\", \"image\": [\"\"]}");
         assertEquals(400, emptyItem.statusCode());
         assertTrue(emptyItem.body().contains("add a reference image"), "an empty item is none: " + emptyItem.body());
+    }
+
+    // ---- another text encoder (#813) ----
+
+    /** FLUX.2 [klein]'s own text encoder in the test's cache: a safetensors header of Qwen3-4B's shape, 2560 wide, 36 layers. */
+    private Path ownTextEncoder() throws Exception {
+        StringBuilder json = new StringBuilder("{\"model.embed_tokens.weight\": {\"dtype\": \"BF16\", \"shape\": [151936, 2560], \"data_offsets\": [0, 0]}");
+        for (int i = 0; i < 36; i++)
+            json.append(", \"model.layers.").append(i).append(".mlp.up_proj.weight\": {\"dtype\": \"BF16\", \"shape\": [1, 1], \"data_offsets\": [0, 0]}");
+        byte[] header = json.append('}').toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var out = java.nio.ByteBuffer.allocate(8 + header.length).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        out.putLong(header.length).put(header);
+        return ModelFiles.put(dir.resolve("hub"), "Comfy-Org/z_image_turbo", "split_files/text_encoders/qwen_3_4b.safetensors", out.array());
+    }
+
+    /** A language model's GGUF in the test's cache, as {@code someone/<repo>:Q8_0} names it, of the shape given. */
+    private Path cachedEncoder(String repo, long width, long layers) throws Exception {
+        return ModelFiles.put(dir.resolve("hub"), "someone/" + repo, "enc-Q8_0.gguf", org.liberationdata.fornax.hub.GgufHeaderTest.gguf(
+                "general.architecture", "qwen3", "qwen3.embedding_length", width, "qwen3.block_count", layers,
+                "tokenizer.ggml.model", "gpt2"));
+    }
+
+    private HttpResponse<String> drawWith(Object textEncoder) throws Exception {
+        return call("POST", "/api/image", Json.write(Json.obj("model", "image:flux2-klein", "prompt", "a cat", "steps", 1,
+                "width", 256, "height", 256, "textEncoder", textEncoder)));
+    }
+
+    /**
+     * A cached text encoder of the set's shape draws, with the pool's variant of the set: another model from the plain
+     * set, listed as the set's and unloaded with it; done says which encoder drew, and no status or listing has its path.
+     */
+    @Test void anImageIsDrawnWithACachedTextEncoderOfItsShape() throws Exception {
+        ownTextEncoder();
+        Path encoder = cachedEncoder("enc-GGUF", 2560, 36);
+        String variant = LocalModels.variantKey("image:flux2-klein", "llm", encoder.toRealPath());
+        var r = drawWith("someone/enc-GGUF:Q8_0");
+        assertEquals(200, r.statusCode(), r.body());
+        var done = event(r.body(), "done");
+        assertEquals("someone/enc-GGUF:Q8_0", done.get("textEncoder"), "the name as given");
+        assertEquals("image:flux2-klein", event(r.body(), "status").get("model"), "the set's id, not the variant's");
+        assertFalse(r.body().contains(encoder.getParent().toString()), "no path in the stream: " + r.body());
+        assertTrue(studio.isLoaded(variant), "the variant is loaded");
+        assertFalse(studio.isLoaded("image:flux2-klein"), "not the plain set: they never share a loaded model");
+        String listing = call("GET", "/api/models", null).body();
+        assertFalse(listing.contains(LocalModels.VARIANT) || listing.contains(encoder.getParent().toString()),
+                "the variant's key isn't listed");
+        assertEquals(true, model("image:flux2-klein").get("loaded"), "its set is listed as loaded while it is");
+        assertTrue(studio.filesInUse().contains(new CachedFiles.RepoFile("someone/enc-GGUF", "enc-Q8_0.gguf")),
+                "the encoder's file isn't deleted while it is loaded");
+
+        var plain = event(drawWith(null).body(), "done");
+        assertNull(plain.get("textEncoder"), "the model's own");
+        assertTrue(studio.isLoaded("image:flux2-klein") && studio.isLoaded(variant), "two models in the pool");
+        assertEquals(200, call("POST", "/api/models/unload", "{\"id\": \"image:flux2-klein\"}").statusCode());
+        assertFalse(studio.isLoaded("image:flux2-klein") || studio.isLoaded(variant), "unloading the set takes its variant too");
+        assertEquals(false, model("image:flux2-klein").get("loaded"));
+    }
+
+    /** One of another shape is refused before anything loads, in words naming both shapes. */
+    @Test void aTextEncoderOfAnotherShapeIsRefusedBeforeTheSetLoads() throws Exception {
+        ownTextEncoder();
+        Path encoder = cachedEncoder("small-GGUF", 2048, 28);
+        var r = drawWith("someone/small-GGUF:Q8_0");
+        assertEquals(400, r.statusCode(), r.body());
+        String said = (String) Json.object(r.body()).get("error");
+        assertTrue(said.contains("2048 wide, 28 layers") && said.contains("2560 wide, 36 layers") && said.contains("flux2-klein"), said);
+        assertFalse(studio.isLoaded("image:flux2-klein"));
+        assertFalse(studio.isLoaded(LocalModels.variantKey("image:flux2-klein", "llm", encoder.toRealPath())), "nothing loaded");
+    }
+
+    /** One not in the cache is a 404 naming it, and nothing is downloaded for it. */
+    @Test void aTextEncoderNotInTheCacheIsA404AndIsntDownloaded() throws Exception {
+        var r = drawWith("someone/missing-GGUF:Q8_0");
+        assertEquals(404, r.statusCode(), r.body());
+        var body = Json.object(r.body());
+        assertEquals("model_not_found", body.get("code"));
+        assertEquals("textEncoder", body.get("field"));
+        assertTrue(((String) body.get("error")).contains("someone/missing-GGUF:Q8_0"), r.body());
+        assertFalse(Files.exists(dir.resolve("hub").resolve("models--someone--missing-GGUF")), "nothing fetched");
+        assertFalse(model("image:flux2-klein").get("loaded") == Boolean.TRUE);
+    }
+
+    /**
+     * A path is refused whether or not a file is there, as a server refuses one; so are a blank name, one that isn't a
+     * string, one with a control character, and an image model's alias.
+     */
+    @Test void aPathOrABadNameIsRefused() throws Exception {
+        ownTextEncoder();
+        Path encoder = cachedEncoder("enc-GGUF", 2560, 36);
+        for (String path : List.of(encoder.toString(), dir.resolve("gone.gguf").toString())) {
+            var r = drawWith(path);
+            assertEquals(400, r.statusCode(), r.body());
+            assertTrue(r.body().contains("not a path"), r.body());
+        }
+        var blank = drawWith("  ");
+        assertEquals(400, blank.statusCode(), blank.body());
+        assertTrue(blank.body().contains("textEncoder must not be blank"), blank.body());
+        var number = drawWith(5);
+        assertEquals(400, number.statusCode(), number.body());
+        assertTrue(number.body().contains("textEncoder is a string"), number.body());
+        var control = drawWith("someone/enc-GGUF:Q8_0\n");
+        assertEquals(400, control.statusCode(), control.body());
+        assertTrue(control.body().contains("textEncoder has a control character"), control.body());
+        var image = drawWith("flux2-klein");
+        assertEquals(400, image.statusCode(), image.body());
+        assertTrue(image.body().contains("not a text encoder"), image.body());
+        assertFalse(studio.isLoaded("image:flux2-klein"), "nothing loaded");
+    }
+
+    /** An edit here takes another text encoder too: its reference images go to the variant of the set that draws it. */
+    @Test void anEditIsDrawnWithACachedTextEncoder() throws Exception {
+        ownTextEncoder();
+        Path encoder = cachedEncoder("enc-GGUF", 2560, 36);
+        var r = call("POST", "/api/image", Json.write(Json.obj("model", "image:flux2-klein", "prompt", "make it night",
+                "steps", 1, "width", 256, "height", 256, "image", List.of(pngDataUrl(64, 64)), "textEncoder", "someone/enc-GGUF:Q8_0")));
+        assertEquals(200, r.statusCode(), r.body());
+        var done = event(r.body(), "done");
+        assertEquals(1L, done.get("refImages"), r.body());
+        assertEquals("someone/enc-GGUF:Q8_0", done.get("textEncoder"));
+        assertTrue(studio.isLoaded(LocalModels.variantKey("image:flux2-klein", "llm", encoder.toRealPath())));
+    }
+
+    /** A model with no text encoder of its own has none to replace: a 400's words, not a failure further on. */
+    @Test void aModelWithNoTextEncoderOfItsOwnTakesNoOther() throws Exception {
+        Path encoder = cachedEncoder("enc-GGUF", 2560, 36);
+        var none = new Catalog.Model("image:bare", Catalog.Kind.image, "Bare", "stable-diffusion.cpp", List.of(), Map.of(), null);
+        var e = assertThrows(IllegalArgumentException.class, () -> studio.withTextEncoder(none, encoder));
+        assertTrue(e.getMessage().contains("Bare has no text encoder of its own"), e.getMessage());
+    }
+
+    /**
+     * A variant the pool has no room for is refused by its set's id, as every listing names it: never by its pool key,
+     * which has the encoder's path in it.
+     */
+    @Test void aVariantThatDoesntFitIsNamedByItsSet() throws Exception {
+        ownTextEncoder();
+        Path encoder = cachedEncoder("enc-GGUF", 2560, 36);
+        // the encoder made 8 TiB, sparse: past the 1 GiB budget, so the pool refuses before the engine is asked
+        try (var f = new java.io.RandomAccessFile(encoder.toRealPath().toFile(), "rw")) { f.setLength(8L << 40); }
+        var real = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null,
+                EnumSet.complementOf(EnumSet.of(Catalog.Kind.image)), dir.resolve("outputs"));
+        var bare = new StudioServer(real, 0, null);
+        bare.start();
+        try {
+            var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + bare.port() + "/api/image"))
+                    .POST(HttpRequest.BodyPublishers.ofString(Json.write(Json.obj("model", "image:flux2-klein",
+                            "prompt", "a cat", "steps", 1, "width", 256, "height", 256, "textEncoder", "someone/enc-GGUF:Q8_0"))))
+                    .build(), HttpResponse.BodyHandlers.ofString());
+            String said = (String) event(r.body(), "error").get("message");
+            assertTrue(said.startsWith("image:flux2-klein needs "), said);
+            assertFalse(said.contains(LocalModels.VARIANT) || said.contains(encoder.getFileName().toString()), said);
+        } finally {
+            bare.stop();
+            real.close();
+        }
     }
 
     /** "" alone or in a list is no reference image, as a blank first frame is none. */

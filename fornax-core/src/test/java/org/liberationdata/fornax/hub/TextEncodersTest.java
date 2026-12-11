@@ -197,4 +197,12 @@ class TextEncodersTest {
         assertEquals(Optional.empty(), TextEncoders.onDisk("no such thing", hub));
         assertFalse(Files.exists(cache.resolve("models--other")), "nothing fetched");
     }
+
+    /** What cached takes, read from the name alone: an alias or a reference, never a path (#813). */
+    @Test void aCachedModelIsNamedByAliasOrReferenceAlone() {
+        assertTrue(TextEncoders.namesCachedModel("qwen3-vl-4b"));
+        assertTrue(TextEncoders.namesCachedModel("someone/enc-GGUF:Q8_0"));
+        assertFalse(TextEncoders.namesCachedModel(dir.resolve("enc.gguf").toString()));
+        assertFalse(TextEncoders.namesCachedModel("no such thing"));
+    }
 }

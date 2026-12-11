@@ -185,7 +185,7 @@ public final class LocalModels {
             catch (IOException e) { throw new UncheckedIOException(file + ": " + e.getMessage(), e); }
             Map<String, Path> replaced = new LinkedHashMap<>(files);
             replaced.put(role, real);
-            return new Found(key + VARIANT + role + " " + real + ")", id, use, Collections.unmodifiableMap(replaced), set);
+            return new Found(variantKey(key, role, real), id, use, Collections.unmodifiableMap(replaced), set);
         }
     }
 
@@ -195,6 +195,22 @@ public final class LocalModels {
      * it is loaded for the requests that ask for its file, and unloaded as any other model is, by the pool.
      */
     public static final String VARIANT = " (with ";
+
+    /**
+     * The pool key of the model keyed {@code key} with the file whose real path is {@code real} in {@code role} in place
+     * of its own ({@link #VARIANT}): {@link Found#withFile}'s, and Fornax4j Studio's for its own pool, so that every
+     * pool over these models keys a variant alike, and {@link #variantOf} reads any of them back.
+     */
+    public static String variantKey(String key, String role, Path real) { return key + VARIANT + role + " " + real + ")"; }
+
+    /**
+     * The key of the model a variant's key ({@link #variantKey}) is a variant of, which unloading that model unloads it
+     * with and which a listing or a refusal names it by, as the variant's own key has a path in it; any other key as it is.
+     */
+    public static String variantOf(String key) {
+        int at = key.indexOf(VARIANT);
+        return at < 0 ? key : key.substring(0, at);
+    }
 
     /**
      * @param configured     the models this was started with, which may be named whether or not they are downloaded

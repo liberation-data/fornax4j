@@ -39,6 +39,7 @@ import org.liberationdata.fornax.demucs.DemucsProvider;
 import org.liberationdata.fornax.demucs.Stems;
 import org.liberationdata.fornax.demucs.internal.Separations;
 import org.liberationdata.fornax.hub.ModelRef;
+import org.liberationdata.fornax.hub.TextEncoders;
 import org.liberationdata.fornax.hub.ModelReferences;
 import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
@@ -489,7 +490,7 @@ final class ProviderEngines implements Engines {
      * given, by its path, so that it loads the file checked here.
      */
     private Path textEncoder(String name) {
-        if (ModelCatalog.byName(name).isEmpty() && ModelRef.tryParse(name).isEmpty())
+        if (!TextEncoders.namesCachedModel(name))
             throw ApiError.badRequest("text_encoder names a model in this server's cache, by org/name:TAG or a chat model's "
                     + "alias, not a path: " + name, "text_encoder");
         try { return ImageGeneration.cachedTextEncoder(name, runtime.settings().hub()); }
