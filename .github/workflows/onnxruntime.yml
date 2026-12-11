@@ -4,7 +4,8 @@
 # Microsoft's 1.29.0 jar names). Microsoft's own builds have telemetry on by default; these are built with
 # --no_telemetry, and each library is checked for the telemetry uploader before it is kept.
 #
-# It runs when its inputs change, and by hand. The release takes its libraries from here (see RELEASING.md).
+# It runs when its inputs change, and by hand. The release takes its libraries from here when Maven Central hasn't got
+# the jars at artifact.version yet (scripts/onnxruntime-central.sh, RELEASING.md).
 name: ONNX Runtime
 
 on:
@@ -42,13 +43,19 @@ jobs:
           echo "repository=$(get source.repository)" >> "$GITHUB_OUTPUT"
           echo "commit=$(get source.commit)" >> "$GITHUB_OUTPUT"
           echo "version=$(get version)" >> "$GITHUB_OUTPUT"
+          echo "inputs=$(get artifact.inputs)" >> "$GITHUB_OUTPUT"
+          # build.py's flags: macOS adds its own to the common ones
+          flags="$(get flags)"
+          if [ "$RUNNER_OS" = macOS ]; then flags="$flags $(get flags.macos)"; fi
+          echo "flags=$flags" >> "$GITHUB_OUTPUT"
 
       - name: Cache the library
         id: cache
         uses: actions/cache@v6
         with:
           path: out
-          key: onnxruntime-${{ matrix.platform }}-${{ steps.pin.outputs.commit }}-${{ hashFiles('.github/workflows/onnxruntime.yml') }}
+          # artifact.inputs hashes the commit, the flags and the rest of what the library is built from (settings.gradle)
+          key: onnxruntime-${{ matrix.platform }}-${{ steps.pin.outputs.inputs }}-${{ hashFiles('.github/workflows/onnxruntime.yml') }}
 
       - name: Fetch the source at the pinned commit
         if: steps.cache.outputs.cache-hit != 'true'
@@ -74,12 +81,11 @@ jobs:
       - name: Build
         if: steps.cache.outputs.cache-hit != 'true'
         working-directory: ort
+        env:
+          FLAGS: ${{ steps.pin.outputs.flags }}
         run: |
-          FLAGS="--config Release --build_shared_lib --parallel --no_telemetry --skip_tests --skip_submodule_sync --compile_no_warning_as_error --cmake_generator Ninja"
-          if [ "$RUNNER_OS" = macOS ]; then
-            FLAGS="$FLAGS --use_coreml --osx_arch arm64 --apple_deploy_target 13.3"
-          fi
           echo "$FLAGS" > ../flags.txt
+          # unquoted on purpose: one argument per flag
           python3 tools/ci_build/build.py --build_dir build $FLAGS
 
       - name: Keep the library, its notices and where it came from
@@ -88,6 +94,7 @@ jobs:
           REPOSITORY: ${{ steps.pin.outputs.repository }}
           COMMIT: ${{ steps.pin.outputs.commit }}
           VERSION: ${{ steps.pin.outputs.version }}
+          INPUTS: ${{ steps.pin.outputs.inputs }}
           FILE: ${{ matrix.file }}
         run: |
           mkdir -p out
@@ -101,6 +108,7 @@ jobs:
             echo "repository: $REPOSITORY"
             echo "commit: $COMMIT"
             echo "flags: $(cat flags.txt)"
+            echo "inputs: $INPUTS"
             echo "runner: $ImageOS $ImageVersion $(uname -m)"
             echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ) by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } > out/SOURCE.txt
