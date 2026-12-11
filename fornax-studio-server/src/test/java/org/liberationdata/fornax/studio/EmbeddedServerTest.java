@@ -89,6 +89,8 @@ class EmbeddedServerTest {
         assertEquals(true, p.get("provided"));
         assertEquals("http://127.0.0.1:" + inside.port(), p.get("server"));
         assertFalse(p.containsKey("key") || p.toString().contains(KEY), "never the key");
+        // what the server's /health says, asked over HTTP with the key: it refuses a request without one
+        assertEquals(15.0, ((Number) p.get("idleMinutes")).doubleValue(), p.toString());
     }
 
     @Test void aHostedPlacementIsOnThisComputerOnly() throws Exception {
@@ -119,7 +121,7 @@ class EmbeddedServerTest {
 
     /**
      * The server {@code main} starts: its saved state in {@code home/server}, never without a key, listening on this
-     * computer; its plugins file and keys file read when there.
+     * computer; its keys file read when there.
      */
     @Test void theEmbeddedServerKeepsItsStateInStudiosHomeAndAsksForTheKey() throws Exception {
         studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
@@ -134,5 +136,51 @@ class EmbeddedServerTest {
         var keyed = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + inside.port() + "/v1/models"))
                 .header("Authorization", "Bearer the-key").build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(200, keyed.statusCode(), keyed.body());
+    }
+
+    /**
+     * Studio's port taken: the server in the backend, started before, is closed, or its listener would keep the process
+     * running with no line for the app to wait on.
+     */
+    @Test void aStudioThatCantStartClosesTheServerInIt() throws Exception {
+        inside = FornaxServer.builder().host("127.0.0.1").port(0).apiKey("k").standIn(new Ears()).log(s -> {}).build().start();
+        int insidePort = inside.port();
+        studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
+        try (var taken = new java.net.ServerSocket(0, 0, java.net.InetAddress.getLoopbackAddress())) {
+            assertThrows(java.io.IOException.class, () -> StudioServer.studioServer(studio, taken.getLocalPort(), null,
+                    Pulls.standard(studio.catalog()), null,
+                    Placement.hosted(URI.create("http://127.0.0.1:" + insidePort), "k", inside.fornax()), inside, Duration.ofSeconds(1)));
+        }
+        assertThrows(java.net.ConnectException.class, () -> client.send(
+                HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + insidePort + "/health")).build(), HttpResponse.BodyHandlers.ofString()));
+    }
+
+    /** The server's Hub token: the app's while it has given one, as it changes; else the one found at start. */
+    @Test void theServersHubTokenIsTheAppsElseTheOneFoundAtStart() {
+        var pulls = Pulls.standard(new Catalog(dir.resolve("hub")));
+        var token = StudioServer.serverHubToken(pulls, "hf_found");
+        assertEquals("hf_found", token.get());
+        pulls.token("hf_app");
+        assertEquals("hf_app", token.get());
+        pulls.token("hf_changed");
+        assertEquals("hf_changed", token.get());
+        pulls.token(null);
+        assertEquals("hf_found", token.get());
+        assertNull(StudioServer.serverHubToken(pulls, null).get());
+    }
+
+    /**
+     * A keys file others may write refuses the start, in one line naming it, never the key: main prints it and exits.
+     */
+    @Test void anUnsafeKeysFileRefusesTheStartInOneLine() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix"));
+        Path home = dir.resolve("home");
+        Path keys = Files.createDirectories(home.resolve("server")).resolve("keys");
+        Files.writeString(keys, "laptop sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 created=2026-12-06\n");
+        Files.setPosixFilePermissions(keys, java.nio.file.attribute.PosixFilePermissions.fromString("rw-rw-rw-"));
+        var e = assertThrows(IllegalArgumentException.class, () -> StudioServer.embeddedServer(home, Budget.set(1L << 30),
+                Duration.ZERO, "the-key", Pulls.standard(new Catalog(dir.resolve("hub"))), dir.resolve("hub"), s -> {}));
+        assertTrue(e.getMessage().contains(keys.toString()) && e.getMessage().contains("written by"), e.getMessage());
+        assertFalse(e.getMessage().contains("\n") || e.getMessage().contains("the-key"), e.getMessage());
     }
 }

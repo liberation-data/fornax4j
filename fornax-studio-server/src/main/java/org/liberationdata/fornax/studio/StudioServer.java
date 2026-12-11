@@ -443,14 +443,20 @@ public final class StudioServer {
         Placement placement;
         if (embeds) {
             String key = serverKey(secret);
-            embedded = embeddedServer(home, budget, idle, key, pulls, studio.catalog().root(),
-                    m -> System.err.println("[fornax-studio] server: " + m));
+            try {
+                embedded = embeddedServer(home, budget, idle, key, pulls, studio.catalog().root(),
+                        m -> System.err.println("[fornax-studio] server: " + m));
+            } catch (IOException | RuntimeException e) {   // a keys file refused, or a saved pin that fails
+                System.err.println("[fornax-studio] the Fornax4j Server in this backend didn't start: " + e.getMessage());
+                System.exit(1);
+                return;
+            }
             placement = Placement.hosted(java.net.URI.create("http://127.0.0.1:" + embedded.port()), key, embedded.fornax());
         } else {
             placement = Placement.fromEnvironment();
         }
-        var server = new StudioServer(studio, port, Mp4.find(setting("fornax.studio.ffmpeg", "FORNAX_STUDIO_FFMPEG", "")),
-                pulls, secret, placement);
+        var server = studioServer(studio, port, Mp4.find(setting("fornax.studio.ffmpeg", "FORNAX_STUDIO_FFMPEG", "")),
+                pulls, secret, placement, embedded, shutdown);
         FornaxServer inside = embedded;
         server.memory = memory;
         server.about = new ModelAbout(home, server.pulls.endpoint(), server::hubToken, Clock.systemUTC(), System.err);
@@ -497,6 +503,20 @@ public final class StudioServer {
             err.println("[fornax-studio] " + StoppedWaiting.words(e.key(), e.loading(), timeout));
     }
 
+    /**
+     * Studio's server over {@code placement}. Should it fail (its port in use, say), {@code inside}, the server in this
+     * backend ({@link #embeddedServer}, or null), is closed first: its listener's thread would otherwise keep the process
+     * running, its models loaded, with no line for the app to wait on and no shutdown hook yet to end it.
+     */
+    static StudioServer studioServer(Studio studio, int port, String ffmpeg, Pulls pulls, String secret, Placement placement,
+                                     FornaxServer inside, Duration shutdown) throws IOException {
+        try { return new StudioServer(studio, port, ffmpeg, pulls, secret, placement); }
+        catch (IOException | RuntimeException | Error e) {
+            if (inside != null) inside.close(shutdown);
+            throw e;
+        }
+    }
+
     /** Which engine runs Studio's models: Studio's own pool ({@code studio}, the default), or a Fornax4j Server in it. */
     static final String ENGINE = "FORNAX_STUDIO_ENGINE";
 
@@ -520,10 +540,10 @@ public final class StudioServer {
      * The Fornax4j Server that runs Studio's models in this backend ({@link #ENGINE}), started: on this computer only
      * (127.0.0.1, any free port), its pins and saved state in {@code home/server}, Studio's budget and idle time, and the
      * Hub token the app gives ({@link Pulls#token}), read as each download asks, else the Hub's own (HF_TOKEN, or the
-     * token file), as Studio's own downloads use them. Never without a key: {@code secret}, the app's for this launch,
-     * else one made here, which only this backend knows. A keys file at {@code home/server/keys} (the app writes it, for
-     * other apps on this computer) gives more keys; a plugins file at {@code home/server/plugins.properties} gives the
-     * server's plugins, which share its models.
+     * token file) as found at start ({@link #serverHubToken}). Never without a key: {@code key}, the app's secret for
+     * this launch, else one made here, which only this backend knows. A keys file at {@code home/server/keys} (the app
+     * writes it, for other apps on this computer) gives more keys, read only when there at start. No plugins yet: they
+     * come with step 5 of #728.
      *
      * @param key  what a request to it must carry: never null ({@link #serverKey})
      *
@@ -533,16 +553,26 @@ public final class StudioServer {
                                        java.util.function.Consumer<String> log) throws IOException {
         Path dir = home.resolve("server");
         Files.createDirectories(dir);
-        String found = HubToken.find().orElse(null);   // read once, as Studio's own hub reads it
         FornaxHub hub = FornaxHub.builder().cacheRoot(cache).endpoint(pulls.endpoint())
-                .token(() -> { String t = pulls.tokenOr(null); return t != null ? t : found; }, "Fornax4j Studio's settings, or HF_TOKEN")
+                .token(serverHubToken(pulls, HubToken.find().orElse(null)), "Fornax4j Studio's settings, or HF_TOKEN")
                 .build();
         var b = FornaxServer.builder().host("127.0.0.1").port(0)
                 .apiKey(java.util.Objects.requireNonNull(key, "key"))
                 .dataDir(dir).budget(budget).idleTimeout(idle.isZero() ? Duration.ofMillis(1) : idle).hub(hub).log(log);
         if (Files.exists(dir.resolve("keys"))) b.keysFile(dir.resolve("keys"));
-        if (Files.exists(dir.resolve("plugins.properties"))) b.plugins(dir.resolve("plugins.properties"));
         return b.build().start();
+    }
+
+    /**
+     * The embedded server's Hub token, as each request to the Hub asks it: the app's ({@link Pulls#token}) while it has
+     * given one, so a token set or cleared in Settings is used from the next request on, else {@code found}, the Hub's
+     * own (HF_TOKEN, or the token file) as it was at start; null for none.
+     */
+    static java.util.function.Supplier<String> serverHubToken(Pulls pulls, String found) {
+        return () -> {
+            String t = pulls.tokenOr(null);
+            return t != null ? t : found;
+        };
     }
 
     /** The embedded server's key: the app's secret for this launch, else one made here ({@link #madeKey}). */
