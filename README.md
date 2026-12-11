@@ -62,7 +62,7 @@ Fornax binds native inference engines with Java's Foreign Function & Memory API 
 | `fornax-yue2` | [yue2.cpp](https://github.com/ServeurpersoCom/yue2.cpp) | YuE2 songs |
 | `fornax-whisper` | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | speech to text with word timings: Whisper large-v3-turbo, base.en, any ggml Whisper |
 | `fornax-demucs` | [stems.cpp](https://github.com/betweentwomidnights/stems.cpp) | stem separation (vocals and backing, or drums, bass, other, vocals): HTDemucs v4, 6-stem and fine-tuned |
-| `fornax-onnx` | [ONNX Runtime](https://onnxruntime.ai/) | detection and segmentation: Grounding DINO finds what you name in an image, SAM 2.1 outlines it and measures it; on the CPU for now |
+| `fornax-onnx` | [ONNX Runtime](https://onnxruntime.ai/) | detection and segmentation: Grounding DINO finds what you name in an image, SAM 2.1 outlines it and measures it, Florence-2 captions it and reads its text; on the CPU for now |
 
 Images and songs work the same way, and a vision language model takes images in:
 

@@ -5,9 +5,9 @@ description: Run ONNX models from Java with fornax-onnx, through ONNX Runtime on
 
 Fornax4j's `fornax-onnx` module runs [ONNX](https://onnx.ai/) models through [ONNX Runtime](https://onnxruntime.ai/)
 1.29, in your JVM through FFM: no JNI, and no Microsoft library on the class path. You give it model files pinned by
-their sha256, and tensors in; you get tensors out. Two models already have Java around them,
-[Grounding DINO tiny and SAM 2.1 tiny and small](/docs/guides/detection/); this page is about the layer under them,
-for any other ONNX model you want to run.
+their sha256, and tensors in; you get tensors out. Some models already have Java around them,
+[Grounding DINO tiny, SAM 2.1 tiny and small, and Florence-2 base](/docs/guides/detection/); this page is about the
+layer under them, for any other ONNX model you want to run.
 
 ONNX Runtime runs these models on the CPU for now. The rest of Fornax4j runs on the GPU; `fornax-onnx` doesn't use
 the GPU natives at all.
@@ -101,6 +101,9 @@ What `open` does, in order:
 
 `OrtSession.Options.defaults()` leaves ONNX Runtime its own number of threads; `new OrtSession.Options(4)` gives it
 four. Each model opened takes its own threads, so give them fewer to share the machine with other work.
+`withInitializers` replaces initializers of the model by name (ONNX Runtime's `AddInitializer`), for an export with a
+wrong constant baked in: Florence-2's vision encoder, for one, was traced at 224 pixels and needs the scales for 768.
+ONNX Runtime ignores a name the model doesn't have, so check the outputs, not the names.
 
 The model's `inputs()` and `outputs()` are `TensorSpec`s: a name, an `ElementType` (`FLOAT32`, `UINT8`, `INT8`,
 `INT32`, `INT64`, `BOOL`, `FLOAT16`, or null for one Fornax4j doesn't use) and each dimension, a `TensorSpec.Dim.Fixed`
@@ -288,18 +291,22 @@ EmbeddingGemma 2 or bge-m3, as the [embeddings guide](/docs/guides/embeddings/) 
 
 ## Detection and segmentation
 
-Grounding DINO tiny and SAM 2.1 (tiny or small) come with Java of their own, in `org.liberationdata.fornax.onnx.vision`.
+Grounding DINO tiny, SAM 2.1 (tiny or small) and Florence-2 base come with Java of their own, in
+`org.liberationdata.fornax.onnx.vision`.
 `GroundingDino` finds what you name in an image, as boxes with labels and scores; it runs the model once per label,
 because the ONNX export only scores a prompt's first phrase the way the model was trained. `Sam2` outlines what each
 box holds: it encodes the image once, then runs its small decoder once per box, and gives a `Mask` with an area in
 square metres and how much another mask covers it. `GroundingDino.Options` sets the score threshold, the merging of
-overlapping boxes, and filters by label, box size and overlap across labels.
+overlapping boxes, and filters by label, box size and overlap across labels. `Florence2` captions an image, finds the
+things in it and reads its text; `ByteLevelBpe`, the byte-level BPE tokenizer it uses (BART's and RoBERTa's kind), is
+in `org.liberationdata.fornax.onnx` for other models.
 
 They are in Fornax4j's catalogue, so `VisionWeights` names them and the `fornax` command fetches them:
 
 ```sh
 fornax pull grounding-dino-tiny
 fornax pull sam2.1-tiny             # or sam2.1-small
+fornax pull florence-2-base
 ```
 
 The [detection and segmentation guide](/docs/guides/detection/) covers all of it, with a worked example. For another
