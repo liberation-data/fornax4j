@@ -585,6 +585,10 @@ jobs:
             cp "fornax-cli/build/distributions/fornax-cli-$VERSION.zip" "$out/$zip"
             natives=$(unzip -Z1 "$out/$zip" | grep -o 'fornax-natives-[^/]*\.jar$' || true)
             [ "$natives" = "fornax-natives-$p-$VERSION.jar" ] || { echo "::error::$zip should hold only fornax-natives-$p-$VERSION.jar, not:" $natives; exit 1; }
+            # ONNX Runtime, built here or reused from Central, for the server's detections on every platform
+            for o in $(sed -n 's/^platforms=//p' native/onnxruntime/onnxruntime.properties | tr ',' ' '); do
+              unzip -Z1 "$out/$zip" | grep -q "fornax-onnxruntime-$o-[^/]*\.jar$" || { echo "::error::$zip holds no fornax-onnxruntime-$o jar"; exit 1; }
+            done
           done
           docs="fornax4j-docs-$VERSION.zip"
           [ -f "$out/$docs" ] || { echo "::error::$docs is missing"; exit 1; }

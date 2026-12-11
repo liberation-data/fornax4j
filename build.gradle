@@ -543,10 +543,13 @@ project(':fornax-cli') {
     def natives = publishedNatives ? ["org.fornax4j:fornax-natives-${hostPlatform}:${publishedNatives}".toString()]
                                    : gradle.nativesDirs.keySet().collect { project(":fornax-natives-${it}") }
     // ONNX Runtime, for the server's detections, as fornax-onnx's tests find it: every fornax-onnxruntime jar this build
-    // has (settings.gradle includes a platform when its library is built, or always with Microsoft's). Without one, the
-    // server still starts, and /v1/detections and /health say detection can't run.
-    def onnxRuntimes = gradle.onnxruntime.getProperty('platforms').split(',')*.trim()
-            .findAll { findProject(":fornax-onnxruntime-$it") }.collect { project(":fornax-onnxruntime-$it") }
+    // has (settings.gradle includes a platform when its library is built, or always with Microsoft's), or, in a release
+    // that reuses the jars on Maven Central (settings.gradle), every platform's from there. Without one, the server
+    // still starts, and /v1/detections and /health say detection can't run.
+    def ortPlatforms = gradle.onnxruntime.getProperty('platforms').split(',')*.trim()
+    def onnxRuntimes = gradle.onnxruntimeFromCentral
+            ? ortPlatforms.collect { "org.fornax4j:fornax-onnxruntime-$it:${gradle.onnxruntime.getProperty('artifact.version')}".toString() }
+            : ortPlatforms.findAll { findProject(":fornax-onnxruntime-$it") }.collect { project(":fornax-onnxruntime-$it") }
     dependencies {
         implementation project(':fornax-llama')
         implementation project(':fornax-jitllm')
