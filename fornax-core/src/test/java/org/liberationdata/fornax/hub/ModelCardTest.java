@@ -73,6 +73,11 @@ class ModelCardTest {
         assertEquals("text-to-image", ModelCard.parse("\n  \n---  \npipeline_tag: text-to-image\n---\n").orElseThrow().pipelineTag());
     }
 
+    @Test void aDocumentEndMarkClosesTheFrontMatterToo() {
+        var card = ModelCard.parse("---\npipeline_tag: text-to-image\ntags: [text-encoder]\n...\nprose\n").orElseThrow();
+        assertTrue(card.textEncoder());
+    }
+
     @Test void oddButValidShapesNeverThrow() {
         var card = ModelCard.parse("""
                 ---
