@@ -27,8 +27,10 @@ for (( try = 1; try <= tries; try++ )); do
   esac
   echo "Maven Central answered ${code/#0/nothing}${ra:+ with retry-after $ra} (try $try of $tries)" >&2
   (( try < tries )) || break
-  if [[ $ra =~ ^[0-9]+$ ]]; then s=$ra; else s=$backoff; (( s > cap )) && s=$cap; backoff=$(( backoff * 2 )); fi
-  if (( s > budget - waited )); then
+  # a Retry-After in seconds as base 10 ("08" isn't octal); one too long for bash's arithmetic is past any budget
+  if [[ $ra =~ ^[0-9]+$ ]]; then s=$ra; (( ${#s} > 9 )) || s=$(( 10#$s ))
+  else s=$backoff; (( s > cap )) && s=$cap; backoff=$(( backoff * 2 )); fi
+  if (( ${#s} > 9 || s > budget - waited )); then
     echo "Maven Central asked for ${s} s more, past the ${budget} s this waits in all" >&2; break
   fi
   sleep "$s"; waited=$(( waited + s ))
