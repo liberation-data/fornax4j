@@ -24,6 +24,8 @@ class H(http.server.BaseHTTPRequestHandler):
             code = 429
         elif kind == 'gone':     # plainly not there
             code = 404
+        elif kind == 'pomonly':  # an artifact that is only a POM: the POM there, no jar
+            code = 200 if self.path == '/pomonly/org/example/thing/1.0/thing-1.0.pom' else 404
         else:
             code = 500
         self.send_response(code)
@@ -44,10 +46,10 @@ for _ in $(seq 300); do [ -s "$d/port" ] && break; sleep 0.1; done
 base="http://127.0.0.1:$(cat "$d/port")"
 
 fail=0
-check() {   # check <name> <expected exit> <expected text> <host path> [budget, s]
+check() {   # check <name> <expected exit> <expected text> <host path> [budget, s] [file type]
   local rc=0
   out=$(ON_CENTRAL_HOST="$base/$4" ON_CENTRAL_MAX_WAIT=1 ON_CENTRAL_BUDGET="${5:-3}" \
-        "$here/on-central.sh" org.example thing 1.0 2>&1) || rc=$?
+        "$here/on-central.sh" org.example thing 1.0 ${6:+"$6"} 2>&1) || rc=$?
   if [ "$rc" = "$2" ] && grep -q "$3" <<< "$out"; then echo "ok: $1"
   else echo "FAILED: $1 (exit $rc, wanted $2 and \"$3\")"; echo "$out"; fail=1; fi
 }
@@ -66,6 +68,9 @@ check "a Retry-After past what's left" 2 "asked for 100 s more" slow
 check "a Retry-After of 08, in base 10" 2 "asked for 8 s more" octal
 check "a Retry-After too long for bash's arithmetic" 2 "asked for 9223372036854775808 s more" huge
 check "a plain 404" 1 "isn't on Maven Central" gone
+check "a POM, asked for" 0 "is on Maven Central" pomonly 3 pom
+check "the jar, by default" 1 "isn't on Maven Central" pomonly
+check "a file type it doesn't know" 2 "no file type war" gone 3 war
 # one host: the probe's code (comments aside) has no URL but repo1's, and names no other route to Central
 code=$(grep -v '^[[:space:]]*#' "$here/on-central.sh")
 urls=$(grep -oE 'https?://[^/"}[:space:]]+' <<< "$code" | sort -u)

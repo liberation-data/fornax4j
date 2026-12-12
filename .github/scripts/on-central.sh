@@ -1,21 +1,24 @@
 #!/usr/bin/env bash
-# on-central.sh <group> <artifact> <version>: is that version's jar on Maven Central?
-# Exit 0: it is. 1: it isn't (a plain 404). 2: couldn't tell, because Central kept us waiting past the limits below.
+# on-central.sh <group> <artifact> <version> [jar|pom]: is that version's jar (or POM, for an artifact that is only a
+# POM) on Maven Central?
+# Exit 0: it is. 1: it isn't (a plain 404). 2: couldn't tell, because Central kept us waiting past the limits below
+# (or a file type other than jar or pom).
 #
 # One HEAD request to repo1 a try. Central throttles GitHub's runners with 429s, and sometimes 503s, 403s or 404s
 # that carry retry-after: those mean wait, so the next try goes to the same host after Retry-After when it is given,
 # else after a backoff doubling from 5 s to at most 60 s. Never another host or route to the same service instead.
 # At most 8 tries and 5 minutes of waiting in all; a Retry-After longer than what is left gives up at once rather
 # than ask early.
-# ON_CENTRAL_HOST (a repository URL), ON_CENTRAL_MAX_WAIT (the longest backoff) and ON_CENTRAL_BUDGET (the waiting
-# in all) override the host and the times, for tests.
+# ON_CENTRAL_BUDGET (the waiting in all) lets a caller that shares one budget among several probes pass on what is
+# left of it. ON_CENTRAL_HOST (a repository URL) and ON_CENTRAL_MAX_WAIT (the longest backoff) are for tests.
 set -uo pipefail
-g=$1 a=$2 v=$3
+g=$1 a=$2 v=$3 ext=${4:-jar}
+case $ext in jar | pom) ;; *) echo "on-central.sh: no file type $ext: jar or pom" >&2; exit 2 ;; esac
 host=${ON_CENTRAL_HOST:-https://repo1.maven.org/maven2}
 cap=${ON_CENTRAL_MAX_WAIT:-60}
 budget=${ON_CENTRAL_BUDGET:-300}
 tries=8
-path="${g//.//}/$a/$v/$a-$v.jar"
+path="${g//.//}/$a/$v/$a-$v.$ext"
 backoff=5 waited=0
 for (( try = 1; try <= tries; try++ )); do
   head=$(curl -sSI --max-time 30 "$host/$path" 2>/dev/null) || head=""
