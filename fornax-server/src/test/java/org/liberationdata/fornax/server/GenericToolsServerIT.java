@@ -54,7 +54,7 @@ class GenericToolsServerIT {
         var r = send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/models")));
         for (Object m : (List<?>) get(org.liberationdata.fornax.Json.parse(r.body()), "data"))
             if (model.equals(get(m, "id"))) {
-                assertEquals(List.of("chat", "tools", "generic_tools"), get(m, "capabilities"), r.body());
+                assertEquals(List.of("chat", "tools", "generic_tools", "decide"), get(m, "capabilities"), r.body());
                 return;
             }
         fail("not listed: " + r.body());
