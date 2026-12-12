@@ -179,7 +179,7 @@ import java.util.regex.Pattern;
  * with that server, {@code FORNAX_STUDIO_PLUGINS} (its plugins file, as {@code fornax server --plugins} takes one; blank
  * for none), {@code FORNAX_STUDIO_CORS_ORIGINS} (the web origins, comma-separated, that may call it and its plugins'
  * listeners, as {@code --cors} gives them) and {@code FORNAX_STUDIO_VOICE_PLUGIN} (the name of the plugin that listens
- * and speaks, for {@link VoiceRoutes}; blank for none) ({@link Embedding}),
+ * and speaks, the server's voice plugin: {@code fornax server --voice-plugin}; blank for none) ({@link Embedding}),
  * {@code FORNAX_STUDIO_PARENT_PID}: the pid of the app that started it, whose exit ends the server too (at once, if it has
  * gone already), so a model never stays on the GPU after the app has gone; blank is none ({@link #parentPid}), and
  * {@code FORNAX_STUDIO_SECRET} (environment only; see below). A malformed setting fails the start before anything
@@ -455,13 +455,11 @@ public final class StudioServer {
         String secret = System.getenv("FORNAX_STUDIO_SECRET");
         FornaxServer embedded = null;
         Placement placement;
-        // read once, in the background: health's gpuBackend, and the voice routes' look for a GPU
-        var backend = java.util.concurrent.CompletableFuture.supplyAsync(StudioServer::gpuBackend);
         if (embeds) {
             String key = serverKey(secret);
             try {
                 embedded = embeddedServer(home, budget, idle, key, pulls, studio.catalog().root(), FornaxServer.DEFAULT_PORT,
-                        m -> System.err.println("[fornax-studio] server: " + m), embedding, () -> backendWithin(backend));
+                        m -> System.err.println("[fornax-studio] server: " + m), embedding);
             } catch (IOException | RuntimeException e) {   // a keys file refused, or a saved pin that fails
                 System.err.println("[fornax-studio] the Fornax4j Server in this backend didn't start: " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
                 System.exit(1);
@@ -485,7 +483,7 @@ public final class StudioServer {
                     p -> p.onExit().thenRun(() -> System.exit(0)),
                     () -> System.exit(0));
         }
-        server.start(backend::join, () -> server.devicesHere(Devices::list));
+        server.start(StudioServer::gpuBackend, () -> server.devicesHere(Devices::list));
         if (budget.source() == Budget.Source.DEFAULT) System.err.println("[fornax-studio] warning: " + budget.describe());
         // The line the desktop app waits for (it then asks /api/health, as it does of the Next.js server).
         System.out.println("[fornax-studio] listening on http://127.0.0.1:" + server.port() + " (cache " + studio.catalog().root()
@@ -559,8 +557,8 @@ public final class StudioServer {
      * else the Hub's own (HF_TOKEN, or the token file) as found at start ({@link #serverHubToken}). Never without a
      * key: {@code key}, the app's secret for this launch, else one made here, which only this backend knows. A keys
      * file at {@code home/server/keys} (the app writes it, for other apps on this computer) gives more keys, read only
-     * when there at start. Its voice routes ({@link VoiceRoutes}) report no voice plugin: the app's plugins come
-     * through the overload with an {@link Embedding}.
+     * when there at start. No plugins, and so no voice plugin: the app's come through the overload with an
+     * {@link Embedding}.
      *
      * @param key  what a request to it must carry: never null ({@link #serverKey})
      *
@@ -573,7 +571,7 @@ public final class StudioServer {
      */
     static FornaxServer embeddedServer(Path home, Budget budget, Duration idle, String key, Pulls pulls, Path cache,
                                        int port, java.util.function.Consumer<String> log) throws IOException {
-        return embeddedServer(home, budget, idle, key, pulls, cache, port, log, Embedding.NONE, () -> null);
+        return embeddedServer(home, budget, idle, key, pulls, cache, port, log, Embedding.NONE);
     }
 
     /**
@@ -582,7 +580,8 @@ public final class StudioServer {
      *
      * @param plugins      the plugins file, or null for none
      * @param origins      the origins, as {@code --cors} takes them; empty for none
-     * @param voicePlugin  the plugin {@link VoiceRoutes} reports and keys, or null for none
+     * @param voicePlugin  the plugin that listens and speaks, the server's voice plugin
+     *                     ({@link FornaxServer.Builder#voicePlugin}), or null for none
      */
     record Embedding(Path plugins, List<String> origins, String voicePlugin) {
         static final Embedding NONE = new Embedding(null, List.of(), null);
@@ -602,24 +601,14 @@ public final class StudioServer {
         }
     }
 
-    /** What {@code backend} has read, waiting a little for it: null when it hasn't, or failed. */
-    static String backendWithin(java.util.concurrent.CompletableFuture<String> backend) {
-        try { return backend.get(2, java.util.concurrent.TimeUnit.SECONDS); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); return null; }
-        catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) { return null; }
-    }
-
     /**
      * {@link #embeddedServer(Path, Budget, Duration, String, Pulls, Path, int, java.util.function.Consumer)}, with what
      * the app gives besides ({@link Embedding}): its plugins, loaded as {@code fornax server --plugins} loads them, so
-     * that one runs in Studio's process on Studio's models; its origins; and {@link VoiceRoutes} at
-     * {@value VoiceRoutes#PATH}, on the server's listener and under its keys, for its voice plugin.
-     *
-     * @param gpuBackend what Studio's engines run on, for {@link VoiceRoutes}: {@code cpu} or null for no GPU
+     * that one runs in Studio's process on Studio's models; its origins; and its voice plugin, whose voice routes
+     * ({@code /api/voice}) the server serves on its listener and under its keys ({@link FornaxServer.Builder#voicePlugin}).
      */
     static FornaxServer embeddedServer(Path home, Budget budget, Duration idle, String key, Pulls pulls, Path cache,
-                                       int port, java.util.function.Consumer<String> log, Embedding embedding,
-                                       Supplier<String> gpuBackend) throws IOException {
+                                       int port, java.util.function.Consumer<String> log, Embedding embedding) throws IOException {
         Path dir = home.resolve("server");
         Files.createDirectories(dir);
         FornaxHub hub = FornaxHub.builder().cacheRoot(cache).endpoint(pulls.endpoint())
@@ -631,13 +620,8 @@ public final class StudioServer {
         if (Files.exists(dir.resolve("keys"))) b.keysFile(dir.resolve("keys"));
         if (embedding.plugins() != null) b.plugins(embedding.plugins());
         embedding.origins().forEach(b::corsOrigin);
-        // the route asks the server where the plugin serves, so it is given the server once that is built
-        var built = new java.util.concurrent.atomic.AtomicReference<FornaxServer>();
-        b.route(VoiceRoutes.PATH, new VoiceRoutes(embedding.voicePlugin(),
-                name -> built.get() == null ? java.util.Optional.empty() : built.get().pluginUrl(name), gpuBackend, key));
-        FornaxServer server = listen(b, port);
-        built.set(server);
-        server.start();
+        b.voicePlugin(embedding.voicePlugin());
+        FornaxServer server = listen(b, port).start();
         Integer taken = portTaken(port, server.port());
         // one line, with the address: the app's log shows a backend's lines as they come, and this is what to look for
         log.accept("listening on http://127.0.0.1:" + server.port() + (taken == null ? "" : ", not on " + taken

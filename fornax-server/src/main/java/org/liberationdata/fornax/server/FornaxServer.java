@@ -209,6 +209,10 @@ public final class FornaxServer implements AutoCloseable {
     private final Plugins plugins;
     /** The embedding app's own routes ({@link Builder#route}), by path. */
     private final Map<String, AppRoute> appRoutes;
+    /** Whether models run on a GPU here, for the voice routes: read in the background from {@link #start}; null before. */
+    private volatile java.util.concurrent.CompletableFuture<Boolean> gpu;
+    /** Whether it serves the voice routes ({@link Builder#voicePlugin}). */
+    private final boolean voice;
     /** {@link #fornax()}: over the engines' providers, ended as it closes. */
     private final Fornax fornax;
     /** How long stopping waits for the plugins, at most ({@link Plugins#STOP_TIMEOUT}). */
@@ -260,7 +264,10 @@ public final class FornaxServer implements AutoCloseable {
         this.origins = Set.copyOf(b.cors);
         this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys);
         this.pluginStopTimeout = b.pluginStopTimeout;
-        this.appRoutes = Map.copyOf(b.appRoutes);
+        Map<String, AppRoute> routes = new LinkedHashMap<>(b.appRoutes);
+        this.voice = b.voicePlugin != null;
+        if (voice) routes.put(VoiceRoutes.PATH, new VoiceRoutes(b.voicePlugin, this::pluginUrl, this::gpuHere));
+        this.appRoutes = Map.copyOf(routes);
         // a plugin refused (its jar not the one pinned, a name taken twice): before the port is taken and the pool made
         List<Plugins.Spec> wanted = new ArrayList<>();
         if (b.pluginsFile != null) PluginsFile.read(b.pluginsFile).forEach(e -> wanted.add(Plugins.Spec.of(e)));
@@ -361,6 +368,8 @@ public final class FornaxServer implements AutoCloseable {
     public FornaxServer start() {
         try {
             videos.start();   // the clips of earlier servers no longer running: their jobs went with them
+            // what the voice routes look for: listing the devices loads the engine library, so not on a request's time
+            if (voice && gpu == null) gpu = java.util.concurrent.CompletableFuture.supplyAsync(() -> anyGpu(engines.devices()));
             if (requested != null) requested.restore();   // first: a saved pin of one needs it served
             if (pins != null) pins.restore(engines);
             warm.run();
@@ -395,6 +404,23 @@ public final class FornaxServer implements AutoCloseable {
      */
     public java.util.Optional<java.net.URI> pluginUrl(String name) {
         return java.util.Optional.ofNullable(plugins.url(Objects.requireNonNull(name, "name")));
+    }
+
+    /**
+     * Whether models run on a GPU here, for the voice routes: what {@link #start} read, waited for a little (2 seconds,
+     * inside a voice request's {@link VoiceRoutes#BUDGET}); false while it isn't known, or when it couldn't be read.
+     */
+    boolean gpuHere() {
+        var g = gpu;
+        if (g == null) return false;
+        try { return g.get(2, java.util.concurrent.TimeUnit.SECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+        catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) { return false; }
+    }
+
+    /** Whether any of {@code devices} isn't the CPU: a GPU, an integrated one or an accelerator. */
+    static boolean anyGpu(List<Devices.Device> devices) {
+        return devices.stream().anyMatch(d -> d.type() != Devices.Type.CPU);
     }
 
     /** The port it listens on (the one chosen, for port 0). */
@@ -2128,6 +2154,7 @@ public final class FornaxServer implements AutoCloseable {
         private Duration pluginStopTimeout = Plugins.STOP_TIMEOUT;
         /** The routes given to {@link #route}, by path. */
         private final Map<String, AppRoute> appRoutes = new LinkedHashMap<>();
+        private String voicePlugin;
 
         private Builder() {}
 
@@ -2250,10 +2277,39 @@ public final class FornaxServer implements AutoCloseable {
             for (String own : List.of("/health", "/v1"))
                 if (path.equals(own) || path.startsWith(own + "/"))
                     throw new IllegalArgumentException(path + " is the server's own: an app's route is another path");
-            for (String p : appRoutes.keySet())
+            free(path);
+            appRoutes.put(path, route);
+            return this;
+        }
+
+        /** Throws unless {@code path} is neither another route's, nor under or over one (the voice routes' too). */
+        private void free(String path) {
+            List<String> taken = new ArrayList<>(appRoutes.keySet());
+            if (voicePlugin != null) taken.add(VoiceRoutes.PATH);
+            for (String p : taken)
                 if (p.equals(path) || path.startsWith(p + "/") || p.startsWith(path + "/"))
                     throw new IllegalArgumentException("the route " + path + " overlaps the route " + p);
-            appRoutes.put(path, route);
+        }
+
+        /**
+         * Voice on this computer, for an app beside the server, through the plugin named {@code name}, one of its plugins
+         * ({@link #plugins}, {@link #plugin}) that listens and speaks on its own loopback listener and keeps keys of its
+         * own: on the server's listener, beside {@code /v1}, under the server's checks and keys as {@link #route}'s
+         * are, {@code GET /api/voice} says whether that plugin can listen and speak here now ({@code {available, reason,
+         * baseUrl}}: started, on loopback, a GPU here, and a speech recognition model and a voice it has), {@code POST
+         * /api/voice/keys {"user"}} makes a key for that user's listen and speak sockets only ({@code 201 {keyId, key,
+         * baseUrl}}; a 409 with the reason while voice isn't available) and {@code DELETE /api/voice/keys/{keyId}}
+         * revokes one (204, or 404). The plugin keeps the keys, asked with the caller's own key; they open nothing on
+         * {@code /v1}. A plugin that doesn't answer within the request's 4 seconds is a 502. {@code fornax server
+         * --voice-plugin NAME}.
+         *
+         * @param name the plugin's name; null or blank for none (the default)
+         * @throws IllegalArgumentException when a {@link #route} is on {@code /api/voice} or under or over it
+         */
+        public Builder voicePlugin(String name) {
+            String n = name == null || name.isBlank() ? null : name.strip();
+            if (n != null && voicePlugin == null) free(VoiceRoutes.PATH);
+            voicePlugin = n;
             return this;
         }
 

@@ -205,6 +205,43 @@ class EmbeddedServerTest {
         assertFalse(e.getMessage().contains("\n") || e.getMessage().contains("the-key"), e.getMessage());
     }
 
+    /**
+     * What the app gives the server besides ({@link StudioServer.Embedding}): its origins, and its voice plugin, whose
+     * voice routes the server serves under its key (here none is loaded, so voice says why it isn't available).
+     */
+    @Test void theAppsOriginsAndVoicePluginReachTheServer() throws Exception {
+        studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
+        inside = StudioServer.embeddedServer(dir.resolve("home"), Budget.set(1L << 30), Duration.ZERO, "the-key",
+                Pulls.standard(studio.catalog()), dir.resolve("hub"), 0, s -> {},
+                StudioServer.Embedding.of(null, "http://127.0.0.1:5173", "voice"));
+        var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + inside.port() + "/api/voice"))
+                .header("Authorization", "Bearer the-key").header("Origin", "http://127.0.0.1:5173").build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().contains("\"available\":false") && r.body().contains("isn't running"), r.body());
+        assertEquals(java.util.Optional.of("http://127.0.0.1:5173"), r.headers().firstValue("Access-Control-Allow-Origin"));
+        assertEquals(401, client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + inside.port() + "/api/voice")).build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode());
+    }
+
+    /** Without an {@link StudioServer.Embedding}'s voice plugin, no voice routes. */
+    @Test void noVoicePluginNoVoiceRoutes() throws Exception {
+        inside = embedded(dir.resolve("home"), 0, new CopyOnWriteArrayList<>());
+        assertEquals(404, client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + inside.port() + "/api/voice"))
+                .header("Authorization", "Bearer the-key").build(), HttpResponse.BodyHandlers.ofString()).statusCode());
+    }
+
+    @Test void theEmbeddingsSettings() {
+        var e = StudioServer.Embedding.of(" /x/plugins.properties ", " http://127.0.0.1:5173 , http://127.0.0.1:8080/ ,", " voice ");
+        assertEquals(Path.of("/x/plugins.properties"), e.plugins());
+        assertEquals(java.util.List.of("http://127.0.0.1:5173", "http://127.0.0.1:8080/"), e.origins());
+        assertEquals("voice", e.voicePlugin());
+        assertEquals(StudioServer.Embedding.NONE, StudioServer.Embedding.of(null, "", " "));
+        for (String bad : java.util.List.of("127.0.0.1:5173", "http://a/b", "javascript:x"))
+            assertThrows(IllegalArgumentException.class, () -> StudioServer.Embedding.of(null, bad, null), bad);
+        assertEquals(Set.of(), Set.copyOf(StudioServer.Embedding.of(null, null, null).origins()));
+    }
+
     /** The server {@code main} starts in {@code home}, on {@code port}, with the key "the-key", its log in {@code logged}. */
     FornaxServer embedded(Path home, int port, java.util.List<String> logged) throws Exception {
         if (studio == null)

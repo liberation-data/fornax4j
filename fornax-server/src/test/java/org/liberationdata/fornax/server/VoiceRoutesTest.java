@@ -1,13 +1,11 @@
-package org.liberationdata.fornax.studio;
+package org.liberationdata.fornax.server;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-import org.liberationdata.fornax.Budget;
-import org.liberationdata.fornax.server.FornaxServer;
+import org.liberationdata.fornax.llama.Devices;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -16,12 +14,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Path;
-import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
@@ -29,15 +24,17 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Voice on this computer ({@link VoiceRoutes}, fornax4j#837): on a real in-process server, with a stand-in voice plugin
- * on loopback that answers as the bundled one's models and key routes do.
+ * Voice on this computer ({@link VoiceRoutes}, {@link FornaxServer.Builder#voicePlugin}, fornax4j#837): on a real
+ * server, with a stand-in voice plugin on loopback that answers as a voice plugin's models and key routes do.
  */
 class VoiceRoutesTest {
-    static final String KEY = "launch-key";
-    @TempDir Path dir;
+    static final String KEY = "server-key";
+    static final Devices.Device GPU = new Devices.Device("Vulkan0", "Test GPU", "Vulkan", Devices.Type.GPU,
+            Optional.empty(), 16_000_000_000L, 8_000_000_000L);
     final HttpClient client = HttpClient.newHttpClient();
     final AtomicReference<Optional<URI>> pluginUrl = new AtomicReference<>(Optional.empty());
-    final AtomicReference<String> backend = new AtomicReference<>("vulkan");
+    final java.util.concurrent.atomic.AtomicBoolean gpu = new java.util.concurrent.atomic.AtomicBoolean(true);
+    final List<String> logged = new CopyOnWriteArrayList<>();
     FakePlugin plugin;
     FornaxServer server;
 
@@ -46,6 +43,10 @@ class VoiceRoutesTest {
         final HttpServer http;
         final List<String> calls = new CopyOnWriteArrayList<>();
         final Map<String, String> keys = new ConcurrentHashMap<>();
+        /** The Authorization each call carried ("none" for none). */
+        final List<String> auths = new CopyOnWriteArrayList<>();
+        /** The Authorization it takes: the server's key as an admin key, or none (a server without keys). */
+        volatile String admin = "Token " + KEY;
         volatile String models = "{\"stt\":[{\"name\":\"whisper\"}],\"tts\":[{\"name\":\"af_heart\"}]}";
         volatile int modelsStatus = 200;
         /** How long it takes over each call. */
@@ -67,7 +68,9 @@ class VoiceRoutesTest {
             String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             calls.add(method + " " + path + (body.isEmpty() ? "" : " " + body));
             if (delayMs > 0) try { Thread.sleep(delayMs); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-            if (!("Token " + KEY).equals(ex.getRequestHeaders().getFirst("Authorization"))) { send(ex, 401, "{}"); return; }
+            String auth = ex.getRequestHeaders().getFirst("Authorization");
+            auths.add(auth == null ? "none" : auth);
+            if (!java.util.Objects.equals(admin, auth)) { send(ex, 401, "{}"); return; }
             if (path.equals("/v1/models")) { send(ex, modelsStatus, models); return; }
             if (path.equals("/v1/projects")) { send(ex, 200, "{\"projects\":[{\"project_id\":\"p1\",\"name\":\"here\"}]}"); return; }
             if (path.equals("/v1/projects/p1/keys") && method.equals("POST")) {
@@ -99,10 +102,10 @@ class VoiceRoutesTest {
     @BeforeEach void start() throws Exception {
         plugin = new FakePlugin();
         pluginUrl.set(Optional.of(plugin.url()));
-        server = FornaxServer.builder().host("127.0.0.1").port(0).apiKey(KEY).log(s -> {})
+        server = FornaxServer.builder().host("127.0.0.1").port(0).apiKey(KEY).engines(new StubEngines()).log(logged::add)
                 .route(VoiceRoutes.PATH, new VoiceRoutes("voice", name -> name.equals("voice") ? pluginUrl.get() : Optional.empty(),
-                        backend::get, KEY))
-                .standIn(new EmbeddedServerTest.Ears()).build().start();
+                        gpu::get))
+                .build().start();
     }
 
     @AfterEach void stop() {
@@ -137,11 +140,9 @@ class VoiceRoutesTest {
     }
 
     @Test void unavailableSaysWhyAndGivesNoUrl() throws Exception {
-        backend.set("cpu");
+        gpu.set(false);
         assertEquals(Map.of("available", false, "reason", VoiceRoutes.NO_GPU), without(voice(), "baseUrl"));
-        backend.set(null);
-        assertEquals(VoiceRoutes.NO_GPU, voice().get("reason"));
-        backend.set("vulkan");
+        gpu.set(true);
         plugin.models = "{\"stt\":[{\"name\":\"whisper\"}],\"tts\":[]}";
         assertEquals(VoiceRoutes.NO_MODELS, voice().get("reason"));
         plugin.modelsStatus = 500;
@@ -159,8 +160,8 @@ class VoiceRoutesTest {
     }
 
     @Test void noPluginNamedSaysSo() {
-        var none = new VoiceRoutes(null, name -> Optional.of(plugin.url()), () -> "vulkan", KEY);
-        assertEquals(new VoiceRoutes.Status(false, VoiceRoutes.NO_PLUGIN, null), none.status());
+        var none = new VoiceRoutes(null, name -> Optional.of(plugin.url()), () -> true);
+        assertEquals(new VoiceRoutes.Status(false, VoiceRoutes.NO_PLUGIN, null), none.status(KEY));
         assertTrue(plugin.calls.isEmpty());
     }
 
@@ -181,6 +182,8 @@ class VoiceRoutesTest {
         var askedBody = Json.object(asked.substring(asked.indexOf('{')));
         assertEquals(List.of("listen", "speak"), askedBody.get("scopes"));
         assertEquals("voice for ada_assistant", askedBody.get("comment"));
+        // asked with the caller's own key, as the plugin takes the server's keys
+        assertEquals(List.of("Token " + KEY), plugin.auths.stream().distinct().toList());
         // a voice key opens nothing on the server's own routes
         assertEquals(401, send("GET", "/v1/models", null, "secret-k1").statusCode());
 
@@ -201,7 +204,7 @@ class VoiceRoutesTest {
     }
 
     @Test void noKeyWhileVoiceIsUnavailable() throws Exception {
-        backend.set("cpu");
+        gpu.set(false);
         var r = send("POST", "/api/voice/keys", "{\"user\":\"ada\"}", KEY);
         assertEquals(409, r.statusCode());
         assertTrue(r.body().contains(VoiceRoutes.NO_GPU), r.body());
@@ -215,16 +218,6 @@ class VoiceRoutesTest {
         assertEquals(502, r.statusCode(), r.body());
         assertTrue(r.body().contains(VoiceRoutes.NO_ANSWER), r.body());
         assertTrue(plugin.keys.isEmpty());
-    }
-
-    /** The voice routes' look for a GPU waits a little for the shared read, and is null when it fails or is slow. */
-    @Test void theBackendReadWithinItsWait() {
-        assertEquals("Vulkan", StudioServer.backendWithin(java.util.concurrent.CompletableFuture.completedFuture("Vulkan")));
-        assertNull(StudioServer.backendWithin(java.util.concurrent.CompletableFuture.failedFuture(new IllegalStateException("x"))));
-        long t0 = System.nanoTime();
-        assertNull(StudioServer.backendWithin(new java.util.concurrent.CompletableFuture<>()));
-        long took = (System.nanoTime() - t0) / 1_000_000;
-        assertTrue(took >= 1_900 && took < 3_500, took + " ms");
     }
 
     @Test void otherMethodsAre405WithAllow() throws Exception {
@@ -256,6 +249,7 @@ class VoiceRoutesTest {
         assertEquals(502, r.statusCode(), r.body());
         assertTrue(took < 4_800, took + " ms");
         assertFalse(r.body().contains(KEY), r.body());
+        assertFalse(logged.stream().anyMatch(l -> l.contains(KEY)), logged.toString());
     }
 
     /** A plugin that sends its headers at once and then stalls its body is given up at the deadline all the same. */
@@ -268,32 +262,84 @@ class VoiceRoutesTest {
         assertTrue(took < 4_800, took + " ms");
     }
 
-    /** The server main starts: with no voice plugin named, the route is there and says so. */
-    @Test void theEmbeddedServerServesTheRouteAndItsOrigins() throws Exception {
-        var studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, java.util.EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
-        try (studio) {
-            var inside = StudioServer.embeddedServer(dir.resolve("home"), Budget.set(1L << 30), Duration.ZERO, "the-key",
-                    Pulls.standard(studio.catalog()), dir.resolve("hub"), 0, s -> {},
-                    StudioServer.Embedding.of(null, "http://127.0.0.1:5173", null), () -> "vulkan");
-            try {
-                var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + inside.port() + "/api/voice"))
-                        .header("Authorization", "Bearer the-key").header("Origin", "http://127.0.0.1:5173").build(),
-                        HttpResponse.BodyHandlers.ofString());
-                assertEquals(200, r.statusCode(), r.body());
-                assertEquals(VoiceRoutes.NO_PLUGIN, Json.object(r.body()).get("reason"));
-                assertEquals(Optional.of("http://127.0.0.1:5173"), r.headers().firstValue("Access-Control-Allow-Origin"));
-            } finally { inside.close(); }
-        }
+    @Test void theCallersKeyIsReadAsTheServersChecksReadIt() {
+        assertEquals("k", VoiceRoutes.bearer("Bearer k"));
+        assertEquals("k", VoiceRoutes.bearer("bearer  k "));
+        assertNull(VoiceRoutes.bearer(null));
+        assertNull(VoiceRoutes.bearer("Bearer "));
+        assertNull(VoiceRoutes.bearer("Token k"));
     }
 
-    @Test void theEmbeddingsSettings() {
-        var e = StudioServer.Embedding.of(" /x/plugins.properties ", " http://127.0.0.1:5173 , http://127.0.0.1:8080/ ,", " voice ");
-        assertEquals(Path.of("/x/plugins.properties"), e.plugins());
-        assertEquals(List.of("http://127.0.0.1:5173", "http://127.0.0.1:8080/"), e.origins());
-        assertEquals("voice", e.voicePlugin());
-        assertEquals(StudioServer.Embedding.NONE, StudioServer.Embedding.of(null, "", " "));
-        for (String bad : List.of("127.0.0.1:5173", "http://a/b", "javascript:x"))
-            assertThrows(IllegalArgumentException.class, () -> StudioServer.Embedding.of(null, bad, null), bad);
-        assertEquals(Set.of(), Set.copyOf(StudioServer.Embedding.of(null, null, null).origins()));
+    // ---- the server option: fornax server --voice-plugin ----
+
+    /** A plugin given to the server whose own listener is the stand-in's. */
+    record Voice(URI url) implements org.liberationdata.fornax.api.plugin.ServerPlugin {
+        @Override public String name() { return "voice"; }
+        @Override public void start(org.liberationdata.fornax.api.plugin.PluginContext context) {}
+        @Override public void stop() {}
+    }
+
+    FornaxServer withVoicePlugin(FornaxServer.Builder b, StubEngines engines) throws IOException {
+        return b.host("127.0.0.1").port(0).engines(engines).log(logged::add).plugin(new Voice(plugin.url()), null, Map.of())
+                .voicePlugin(" voice ").build().start();
+    }
+
+    HttpResponse<String> at(FornaxServer s, String method, String path, String body, String key) throws Exception {
+        var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + s.port() + path))
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body));
+        if (key != null) b.header("Authorization", "Bearer " + key);
+        return client.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test void theServerOptionServesItsPluginWithTheCallersKey() throws Exception {
+        var engines = new StubEngines();
+        engines.devices = List.of(engines.devices.getFirst(), GPU);
+        server.close();
+        server = withVoicePlugin(FornaxServer.builder().apiKey(KEY), engines);
+        var v = Json.object(at(server, "GET", "/api/voice", null, KEY).body());
+        assertEquals(true, v.get("available"), v.toString());
+        assertEquals(VoiceRoutes.baseUrl(plugin.url()), v.get("baseUrl"));
+        var made = at(server, "POST", "/api/voice/keys", "{\"user\":\"ada\"}", KEY);
+        assertEquals(201, made.statusCode(), made.body());
+        assertEquals(List.of("Token " + KEY), plugin.auths.stream().distinct().toList());
+        assertEquals(401, at(server, "GET", "/api/voice", null, null).statusCode());
+        assertFalse(logged.stream().anyMatch(l -> l.contains(KEY) || l.contains("secret-k1")), logged.toString());
+    }
+
+    @Test void aServerWithoutKeysAsksThePluginWithNone() throws Exception {
+        var engines = new StubEngines();
+        engines.devices = List.of(GPU);
+        plugin.admin = null;
+        server.close();
+        server = withVoicePlugin(FornaxServer.builder(), engines);
+        assertEquals(201, at(server, "POST", "/api/voice/keys", "{\"user\":\"ada\"}", null).statusCode());
+        assertEquals(List.of("none"), plugin.auths.stream().distinct().toList());
+    }
+
+    @Test void theServersOwnDevicesSayWhetherThereIsAGpu() throws Exception {
+        server.close();
+        var cpuOnly = new StubEngines();   // its one device is the CPU
+        server = withVoicePlugin(FornaxServer.builder().apiKey(KEY), cpuOnly);
+        assertEquals(VoiceRoutes.NO_GPU, Json.object(at(server, "GET", "/api/voice", null, KEY).body()).get("reason"));
+        server.close();
+        var unreadable = new StubEngines();
+        unreadable.devices = null;   // the engine library can't be loaded
+        server = withVoicePlugin(FornaxServer.builder().apiKey(KEY), unreadable);
+        assertEquals(VoiceRoutes.NO_GPU, Json.object(at(server, "GET", "/api/voice", null, KEY).body()).get("reason"));
+        assertTrue(FornaxServer.anyGpu(List.of(GPU)));
+        assertFalse(FornaxServer.anyGpu(List.of()));
+    }
+
+    @Test void noVoicePluginNoVoiceRoutes() throws Exception {
+        server.close();
+        server = FornaxServer.builder().host("127.0.0.1").port(0).apiKey(KEY).engines(new StubEngines()).voicePlugin(" ")
+                .log(logged::add).build().start();
+        assertEquals(404, at(server, "GET", "/api/voice", null, KEY).statusCode());
+    }
+
+    @Test void aRouteOverTheVoiceRoutesIsRefused() {
+        assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().voicePlugin("voice").route("/api", ex -> {}));
+        assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().route("/api/voice/x", ex -> {}).voicePlugin("voice"));
+        FornaxServer.builder().voicePlugin("voice").voicePlugin("other").route("/api/other", ex -> {});   // named again: fine
     }
 }
