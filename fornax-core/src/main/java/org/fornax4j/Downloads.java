@@ -148,16 +148,14 @@ public final class Downloads implements AutoCloseable {
             synchronized (this) { wasCancelled = cancelled; }
             if (wasCancelled && !(failure instanceof CancellationException) && files == null)
                 failure = new CancellationException("cancelled");
-            if (wasCancelled && discard) {
-                try { hub.discardPartial(set); }
-                catch (IOException | RuntimeException e) { /* what is left, the next download resumes */ }
-            }
+            if (wasCancelled && discard) discardPartial();
             // what it leaves (the model served, or its failure) is in place before it stops being under way, so whoever
             // follows it never sees it gone in between
             if (files != null) {
                 try { downloaded.accept(set); }
                 catch (RuntimeException e) { /* on disk all the same */ }
             }
+            stopped.run();
             // under the lock start and cancel take: neither finds it failed and still under way, to join it or to cancel
             // what has already stopped (#862)
             synchronized (active) {
@@ -165,10 +163,7 @@ public final class Downloads implements AutoCloseable {
                 synchronized (this) { lateCancel = cancelled && !wasCancelled; }
                 if (lateCancel && files == null) {
                     failure = new CancellationException("cancelled");
-                    if (discard) {
-                        try { hub.discardPartial(set); }
-                        catch (IOException | RuntimeException e) { /* what is left, the next download resumes */ }
-                    }
+                    if (discard) discardPartial();
                 }
                 if (failure != null && !(failure instanceof CancellationException)) {
                     Status at = status();
@@ -181,6 +176,12 @@ public final class Downloads implements AutoCloseable {
             if (files != null) result.complete(files);
             else result.completeExceptionally(failure);
         }
+
+        /** Deletes the partial files it leaves, as a cancel asks: what is left, the next download resumes. */
+        private void discardPartial() {
+            try { hub.discardPartial(set); }
+            catch (IOException | RuntimeException e) { /* what is left, the next download resumes */ }
+        }
     }
 
     private final Semaphore slots;
@@ -189,6 +190,8 @@ public final class Downloads implements AutoCloseable {
     private volatile boolean closed;
     /** Run as a download settles, between its failure being kept and its leaving those under way: for tests. */
     volatile Runnable settling = () -> {};
+    /** Run as a download has stopped, after it looked whether it was cancelled and before it settles: for tests. */
+    volatile Runnable stopped = () -> {};
 
     /** At most {@code atOnce} downloads running; the others wait their turn. */
     public Downloads(int atOnce) {
@@ -199,7 +202,8 @@ public final class Downloads implements AutoCloseable {
     /**
      * Downloads the set with {@code hub} in the background, or joins its download under way; null when every file is on
      * disk already, and nothing is downloaded. A new download is planned first (asking the Hub each missing file's
-     * size), and refused if the disk hasn't room for it, before it starts; it forgets the set's last failure.
+     * size), and refused if the disk hasn't room for it, before it starts; it forgets the set's last failure. A download
+     * cancelled, or one that has failed and is stopping, isn't joined: a new one starts (once the failed one has stopped).
      *
      * @throws HubException ({@link HubException.Reason#DISK_SPACE}) when the disk hasn't room, and as the hub's plan
      *                      throws (a file not on the Hub, a gated repo, offline)
@@ -280,7 +284,8 @@ public final class Downloads implements AutoCloseable {
      * Stops the set's download, if one is under way, deleting what it downloaded where {@code discardPartial} (else it
      * stays, for the next download to resume); its result fails with a {@link CancellationException} once it has
      * stopped. With none under way, forgets the set's last download's failure, if any, deleting what that one left
-     * where {@code discardPartial}. The download stopped or forgotten, if either.
+     * where {@code discardPartial}: one that has failed and is stopping as this is called is forgotten so, once it has
+     * stopped. The download stopped or forgotten, if either.
      */
     public Optional<Download> cancel(String id, boolean discardPartial) {
         Download f;
@@ -292,10 +297,7 @@ public final class Downloads implements AutoCloseable {
             }
             f = failed.remove(id);
         }
-        if (f != null && discardPartial) {
-            try { f.hub.discardPartial(f.set); }
-            catch (IOException | RuntimeException e) { /* what is left, the next download resumes */ }
-        }
+        if (f != null && discardPartial) f.discardPartial();
         return Optional.ofNullable(f);
     }
 

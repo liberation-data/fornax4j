@@ -55,7 +55,7 @@ public final class FakeHub implements AutoCloseable {
     /** Every CDN response ends after this many bytes (0: never), so the file never arrives. */
     volatile long dropEveryAfter;
     /** The CDN never sends past this byte of a file (0: no limit): a transfer that stops getting anywhere. */
-    volatile long stallAt;
+    public volatile long stallAt;
     /** Responses end after these many bytes in turn, round and round (null: off), when no other drop applies. */
     volatile long[] dropCycle;
     private final AtomicInteger dropTurn = new AtomicInteger();
