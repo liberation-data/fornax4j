@@ -19,13 +19,19 @@
 #   The artifact.sha256.<platform> lines for the jars at artifact.version in a local Maven repository (the release's
 #   signed one, after it built them), for the commit that records them.
 #
+# Asks Central as little as it can: when every platform is pinned, a release published them, so it downloads each jar
+# with one GET and asks whether it is there only when that fails; else one HEAD each (on-central.sh). Its probes and
+# downloads share one budget of 20 minutes, which fits the job's limit; past it, exit 2.
+#
 # Needs curl, unzip and sha256sum (or shasum). ONNXRUNTIME_PROPERTIES, ON_CENTRAL (a script answering as
-# .github/scripts/on-central.sh does) and CENTRAL_REPO (the repository URL to download from) are for the test.
+# .github/scripts/on-central.sh does), CENTRAL_REPO (the repository URL to download from) and CENTRAL_BUDGET (the
+# budget, in seconds) are for the test.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 props=${ONNXRUNTIME_PROPERTIES:-$here/../native/onnxruntime/onnxruntime.properties}
 on_central=${ON_CENTRAL:-$here/../.github/scripts/on-central.sh}
 repo=${CENTRAL_REPO:-https://repo1.maven.org/maven2}
+deadline=$(( $(date +%s) + ${CENTRAL_BUDGET:-1200} ))
 
 get() { awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2) }' "$props"; }
 sha256() { if command -v sha256sum > /dev/null; then sha256sum | cut -d' ' -f1; else shasum -a 256 | cut -d' ' -f1; fi; }
@@ -56,22 +62,33 @@ esac
 tmp=$(mktemp -d) || exit 2; trap 'rm -rf "${tmp:?}"' EXIT
 fail=0
 problem() { echo "::error::fornax-onnxruntime-$p $v on Maven Central $1"; fail=1; }
+# the seconds left of the budget; exits 2 when none are
+left() {
+  local s=$(( deadline - $(date +%s) ))
+  (( s > 0 )) || { echo "::error::Maven Central kept us waiting past this check's budget; run it again" >&2; exit 2; }
+  echo "$s"
+}
 # whether fornax-onnxruntime-$p is on Central at artifact.version: 0 there, 1 not; exits 2 when it couldn't tell
 is_on_central() {
-  local rc=0; "$on_central" org.fornax4j "fornax-onnxruntime-$p" "$v" || rc=$?
+  local rc=0 s; s=$(left) || exit 2
+  ON_CENTRAL_BUDGET=$s "$on_central" org.fornax4j "fornax-onnxruntime-$p" "$v" || rc=$?
   case $rc in
     0 | 1) return $rc ;;
     *) echo "::error::couldn't tell whether fornax-onnxruntime-$p $v is on Maven Central; run it again"; exit 2 ;;
   esac
 }
-# fornax-onnxruntime-$p's jar from Central, into $tmp/$p.jar; exits 2 when it couldn't
-download() {
-  local path="org/fornax4j/fornax-onnxruntime-$p/$v/fornax-onnxruntime-$p-$v.jar"
+# fornax-onnxruntime-$p's jar from Central, into $tmp/$p.jar: 0 when it could, else 1
+fetch() {
+  local s; s=$(left) || exit 2
+  [ -f "$tmp/$p.jar" ] && return 0
   # curl's own retries on a throttle (429, 503, ...): the same host, after Retry-After when given, else a doubling
-  # backoff; at most 7 of them within 5 minutes. Never another host or route to Central instead.
-  curl -sSfL --retry 7 --retry-max-time 300 --max-time 600 -o "$tmp/$p.jar" "$repo/$path" 2> /dev/null && return 0
-  echo "::error::couldn't download $path; run it again"; exit 2
+  # backoff; at most 7 of them within what is left of the budget. Never another host or route to Central instead.
+  curl -sSfL --retry 7 --retry-max-time "$s" --max-time "$s" -o "$tmp/$p.jar" \
+      "$repo/org/fornax4j/fornax-onnxruntime-$p/$v/fornax-onnxruntime-$p-$v.jar" 2> /dev/null && return 0
+  rm -f "$tmp/$p.jar"; return 1
 }
+# as fetch, but exits 2 when it couldn't
+download() { fetch || { echo "::error::couldn't download fornax-onnxruntime-$p $v; run it again"; exit 2; }; }
 # a problem for each line of $tmp/$p.jar's SOURCE.txt that isn't the pinned version, repository, commit and inputs
 check_source() {
   local source line k
@@ -85,11 +102,19 @@ check_source() {
 
 # check decides the release; inputs, on a pull request, decides nothing
 output() { [ "$mode" = check ] || return 0; echo "on_central=$1"; [ -z "${GITHUB_OUTPUT:-}" ] || echo "on_central=$1" >> "$GITHUB_OUTPUT"; }
+pinned=$(grep -c '^artifact\.sha256\.' "$props")
+all_pinned=true
+for p in "${platforms[@]}"; do [ -n "$(get "artifact.sha256.$p")" ] || all_pinned=false; done
 there=() missing=()
 for p in "${platforms[@]}"; do
-  if is_on_central; then there+=("$p"); else missing+=("$p"); fi
+  # pinned: the jar is wanted anyway, and is most likely there; a GET that fails asks whether it is, so that a 404
+  # still reads as not there, and anything else as couldn't tell
+  if $all_pinned && fetch; then there+=("$p")
+  elif is_on_central; then
+    $all_pinned && { echo "::error::couldn't download fornax-onnxruntime-$p $v, though Maven Central has it; run it again"; exit 2; }
+    there+=("$p")
+  else missing+=("$p"); fi
 done
-pinned=$(grep -c '^artifact\.sha256\.' "$props")
 
 if [ "${#there[@]}" = 0 ]; then
   # Pins beside a version Central hasn't got were recorded for an earlier one, and left when it was bumped.

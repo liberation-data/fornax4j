@@ -3,10 +3,10 @@ name: Skills plugin
 
 on:
   pull_request:
-    paths: ['plugins/**', '.claude-plugin/**', '.github/workflows/plugin.yml', '.github/scripts/on-central.sh']
+    paths: ['plugins/**', '.claude-plugin/**', '.github/workflows/plugin.yml']
   push:
     branches: [main]
-    paths: ['plugins/**', '.claude-plugin/**', '.github/workflows/plugin.yml', '.github/scripts/on-central.sh']
+    paths: ['plugins/**', '.claude-plugin/**', '.github/workflows/plugin.yml']
   workflow_dispatch:
 
 permissions:
@@ -45,8 +45,15 @@ jobs:
           [ "$(git show "HEAD^1:$m" | jq -r .version)" != "$new" ] || { echo "::error::plugins/fornax4j changed, and its version in plugin.json didn't"; exit 1; }
       - name: The pinned version is on Maven Central
         run: |
-          v=$(sed -n 's/^VERSION=${FORNAX_SKILLS_VERSION:-\([0-9][0-9.]*\)}$/\1/p' plugins/fornax4j/scripts/fornax)
+          pin() { sed -n 's/^VERSION=${FORNAX_SKILLS_VERSION:-\([0-9][0-9.]*\)}$/\1/p'; }
+          v=$(pin < plugins/fornax4j/scripts/fornax)
           [ -n "$v" ] || { echo "::error::no version in plugins/fornax4j/scripts/fornax"; exit 1; }
+          # Asked only when the pin changes (or by hand): once the change that set it passed, the answer is known (#823).
+          # HEAD^1 is the base for a pull request, the commit before for a push.
+          old=$(git show HEAD^1:plugins/fornax4j/scripts/fornax 2> /dev/null | pin) || old=
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] && [ "$old" = "$v" ]; then
+            echo "The pin, Fornax $v, is unchanged: checked when it was set"; exit 0
+          fi
           # repo1 throttles runners (429s, 403s, 404s with retry-after); the script tells that from a missing version.
           rc=0; out=$(.github/scripts/on-central.sh org.fornax4j fornax-cli "$v") || rc=$?
           echo "$out"

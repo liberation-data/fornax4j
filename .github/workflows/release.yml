@@ -637,10 +637,14 @@ jobs:
         run: |
           set -euo pipefail
           # A re-run after an upload that went through (the job failed later, or while waiting): Central refuses a
-          # version it already has, so go on to verify-central instead of failing here every time.
-          if curl -fsI -o /dev/null "https://repo1.maven.org/maven2/org/fornax4j/fornax-core/$VERSION/fornax-core-$VERSION.pom"; then
-            echo "::notice::Fornax $VERSION is already on Maven Central; not uploading it again"; exit 0
-          fi
+          # version it already has, so go on to verify-central instead of failing here every time. Only a plain 404
+          # uploads: a throttle that outlasts the probe's waits stops here rather than guess (#823).
+          rc=0; .github/scripts/on-central.sh org.fornax4j fornax-core "$VERSION" || rc=$?
+          case $rc in
+            0) echo "::notice::Fornax $VERSION is already on Maven Central; not uploading it again"; exit 0 ;;
+            1) ;;
+            *) echo "::error::Couldn't tell whether Fornax $VERSION is on Maven Central: throttled. Re-run the job"; exit 1 ;;
+          esac
           # Not --offline: the cache gradle-deps saved serves what this resolves, and the upload keeps the network it
           # has always had.
           ./gradlew --no-daemon publishAndReleaseToMavenCentral -Pversion="$VERSION" "$ORT" -Pfornax.natives.require=true
@@ -697,32 +701,25 @@ jobs:
           distribution: temurin
           java-version: 25
 
+      # Polls one file at a time, the first not there yet, honouring Retry-After and otherwise backing off; the rest
+      # are asked about once each (central-wait.sh, #823).
       - name: Wait for repo1.maven.org
         run: |
           set -euo pipefail
-          base=https://repo1.maven.org/maven2/org/fornax4j
-          files=()
-          for a in fornax fornax-api fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-server fornax-cli \
-                   fornax-natives-linux-x86_64-vulkan fornax-natives-macos-aarch64-metal; do
-            files+=("$base/$a/$VERSION/$a-$VERSION.pom" "$base/$a/$VERSION/$a-$VERSION.jar")
-          done
-          # ONNX Runtime's jars at their own version, which the selector POM and the BOM name: this release's, or an earlier one's
-          ort=$(sed -n 's/^artifact\.version=//p' native/onnxruntime/onnxruntime.properties)
-          for p in $(sed -n 's/^platforms=//p' native/onnxruntime/onnxruntime.properties | tr ',' ' '); do
-            a="fornax-onnxruntime-$p"
-            files+=("$base/$a/$ort/$a-$ort.pom" "$base/$a/$ort/$a-$ort.jar")
-          done
-          files+=("$base/fornax-bom/$VERSION/fornax-bom-$VERSION.pom" "$base/fornax-natives/$VERSION/fornax-natives-$VERSION.pom"
-                  "$base/fornax-onnxruntime/$VERSION/fornax-onnxruntime-$VERSION.pom")
-          deadline=$(( $(date +%s) + 30 * 60 ))
-          while :; do
-            missing=0
-            for f in "${files[@]}"; do curl -fsI -o /dev/null "$f" || missing=$((missing + 1)); done
-            [ "$missing" = 0 ] && { echo "All ${#files[@]} files are on Maven Central"; break; }
-            [ "$(date +%s)" -lt "$deadline" ] || { echo "::error::$missing of ${#files[@]} files still missing from Maven Central after 30 minutes"; exit 1; }
-            echo "$missing of ${#files[@]} files not there yet; waiting"
-            sleep 60
-          done
+          {
+            # the BOM first: what the sample resolves from
+            echo "org.fornax4j fornax-bom $VERSION pom"
+            for a in fornax fornax-api fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-server fornax-cli \
+                     fornax-natives-linux-x86_64-vulkan fornax-natives-macos-aarch64-metal; do
+              echo "org.fornax4j $a $VERSION pom"; echo "org.fornax4j $a $VERSION jar"
+            done
+            echo "org.fornax4j fornax-natives $VERSION pom"; echo "org.fornax4j fornax-onnxruntime $VERSION pom"
+            # ONNX Runtime's jars at their own version, which the selector POM and the BOM name: this release's, or an earlier one's
+            ort=$(sed -n 's/^artifact\.version=//p' native/onnxruntime/onnxruntime.properties)
+            for p in $(sed -n 's/^platforms=//p' native/onnxruntime/onnxruntime.properties | tr ',' ' '); do
+              echo "org.fornax4j fornax-onnxruntime-$p $ort pom"; echo "org.fornax4j fornax-onnxruntime-$p $ort jar"
+            done
+          } | .github/scripts/central-wait.sh
 
       - name: Build the sample from Maven Central
         run: |
