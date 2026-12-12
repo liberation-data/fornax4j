@@ -298,15 +298,71 @@ class HubFilesTest {
         assertTrue(Files.exists(copying));
     }
 
-    @Test void whereLinksFailTheCopyGoesAndItsBlobStays() throws Exception {
-        var f = fake.add(REPO, "bad.gguf", 4_000, true);
+    /** A hub that copies into snapshots, as where links fail (Windows without Developer Mode). */
+    FornaxHub copying() {
         FornaxHub hub = hub();
         hub.cacheLayout().copyInsteadOfLinking();
+        return hub;
+    }
+
+    Path blob(FakeHub.File f) { return cache.resolve(FOLDER + "/blobs").resolve(f.etag()); }
+
+    @Test void whereLinksFailTheCopyAndItsBlobGo() throws Exception {
+        var f = fake.add(REPO, "bad.gguf", 4_000, true);
+        FornaxHub hub = copying();
         Path entry = hub.pull(set("bad.gguf"), PullListener.NONE).get("model");
         assertFalse(Files.isSymbolicLink(entry));
+        Path blob = blob(f).toAbsolutePath().normalize();
+
+        assertEquals(new Removal(8_000, List.of(entry, blob), false), hub.deleteFile(REPO, "bad.gguf"));
+        assertFalse(Files.exists(blob));
+    }
+
+    @Test void whereLinksFailABlobAnotherEntryLinksStays() throws Exception {
+        var f = fake.add(REPO, "bad.gguf", 4_000, true);
+        FornaxHub hub = copying();
+        Path entry = hub.pull(set("bad.gguf"), PullListener.NONE).get("model");
+        Files.createSymbolicLink(entry.resolveSibling("same.gguf"), entry.getParent().relativize(blob(f)));
 
         assertEquals(new Removal(4_000, List.of(entry), false), hub.deleteFile(REPO, "bad.gguf"));
-        assertTrue(Files.exists(cache.resolve(FOLDER + "/blobs").resolve(f.etag())), "a copy names no blob");
+        assertTrue(Files.exists(blob(f)));
+    }
+
+    @Test void whereLinksFailABlobTheSizeOfACopyLeftStays() throws Exception {
+        var bad = fake.add(REPO, "bad.gguf", 4_000, true);
+        var other = fake.add(REPO, "other.gguf", 4_000, true);
+        FornaxHub hub = copying();
+        Path entry = hub.pull(set("bad.gguf"), PullListener.NONE).get("model");
+        hub.pull(set("other.gguf"), PullListener.NONE);
+
+        assertEquals(new Removal(4_000, List.of(entry), false), hub.deleteFile(REPO, "bad.gguf"));
+        assertTrue(Files.exists(blob(bad)), "other.gguf's copy may be of it: no hashing to tell");
+        assertTrue(Files.exists(blob(other)));
+    }
+
+    @Test void whereLinksFailABlobOfAnotherSizeStays() throws Exception {
+        fake.add(REPO, "bad.gguf", 4_000, true);
+        var other = fake.add(REPO, "other.gguf", 3_000, true);
+        FornaxHub hub = copying();
+        Path entry = hub.pull(set("bad.gguf"), PullListener.NONE).get("model");
+        hub.pull(set("other.gguf"), PullListener.NONE);
+        Files.delete(entry.resolveSibling("other.gguf"));   // its blob is linked by nothing now, but isn't the deleted copy's size
+
+        assertEquals(8_000, hub.deleteFile(REPO, "bad.gguf").bytesFreed());
+        assertTrue(Files.exists(blob(other)));
+    }
+
+    @Test void whereLinksFailABlobAPullHoldsStays() throws Exception {
+        var f = fake.add(REPO, "bad.gguf", 4_000, true);
+        FornaxHub hub = copying();
+        Path entry = hub.pull(set("bad.gguf"), PullListener.NONE).get("model");
+        Process p = holding(lockOf(f.etag()));
+        try {
+            assertEquals(new Removal(4_000, List.of(entry), false), hub.deleteFile(REPO, "bad.gguf"));
+        } finally {
+            release(p);
+        }
+        assertTrue(Files.exists(blob(f)));
     }
 
     @Test void aSnapshotThatIsALinkIsNotEntered() throws Exception {
@@ -381,12 +437,13 @@ class HubFilesTest {
         return entry;
     }
 
-    @Test void deletingAnEntryHardLinkedToItsBlobFreesNothing() throws Exception {
+    @Test void deletingAnEntryHardLinkedToItsBlobFreesNothingButTheBlobLeftUnlinkedGoes() throws Exception {
         var f = fake.add(REPO, "bad.gguf", 4_000, true);
         FornaxHub hub = hub();
         Path entry = hardLinked(hub, f.etag());
+        Path blob = blob(f).toAbsolutePath().normalize();
 
-        assertEquals(new Removal(0, List.of(entry), false), hub.deleteFile(REPO, "bad.gguf"));
+        assertEquals(new Removal(4_000, List.of(entry, blob), false), hub.deleteFile(REPO, "bad.gguf"));
     }
 
     @Test void evictingAnEntryHardLinkedToItsBlobFreesNothing() throws Exception {
