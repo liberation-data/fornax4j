@@ -202,12 +202,20 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
                 .header("Authorization", "Token " + key)
                 .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(Json.write(body)));
         if (body != null) b.header("Content-Type", "application/json");
+        // the request's timeout ends at the reply's headers: waiting on the whole exchange holds its body to it too
+        var reply = http.sendAsync(b.build(), HttpResponse.BodyHandlers.ofString());
         try {
-            HttpResponse<String> r = http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> r = reply.get(Math.min(TIMEOUT.toNanos(), left), java.util.concurrent.TimeUnit.NANOSECONDS);
             return new Reply(r.statusCode(), r.body());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw new IOException("interrupted", e);
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new IOException("out of time", e);
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw e.getCause() instanceof IOException io ? io : new IOException(e.getCause());
+        } finally {
+            reply.cancel(true);
         }
     }
 

@@ -50,6 +50,8 @@ class VoiceRoutesTest {
         volatile int modelsStatus = 200;
         /** How long it takes over each call. */
         volatile long delayMs;
+        /** How long it stalls between its headers and its body. */
+        volatile long bodyDelayMs;
 
         FakePlugin() throws IOException {
             http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -82,9 +84,11 @@ class VoiceRoutesTest {
             send(ex, 404, "{}");
         }
 
-        static void send(HttpExchange ex, int status, String body) throws IOException {
+        void send(HttpExchange ex, int status, String body) throws IOException {
             byte[] b = body.getBytes(StandardCharsets.UTF_8);
             ex.sendResponseHeaders(status, b.length);
+            ex.getResponseBody().flush();
+            if (bodyDelayMs > 0) try { Thread.sleep(bodyDelayMs); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             ex.getResponseBody().write(b);
             ex.close();
         }
@@ -233,6 +237,16 @@ class VoiceRoutesTest {
         assertEquals(502, r.statusCode(), r.body());
         assertTrue(took < 4_800, took + " ms");
         assertFalse(r.body().contains(KEY), r.body());
+    }
+
+    /** A plugin that sends its headers at once and then stalls its body is given up at the deadline all the same. */
+    @Test void aPluginStallingItsBodyIsGivenUpInTime() throws Exception {
+        plugin.bodyDelayMs = 8_000;
+        long t0 = System.nanoTime();
+        var v = voice();
+        long took = (System.nanoTime() - t0) / 1_000_000;
+        assertEquals(VoiceRoutes.NO_ANSWER, v.get("reason"));
+        assertTrue(took < 4_800, took + " ms");
     }
 
     /** The server main starts: with no voice plugin named, the route is there and says so. */
