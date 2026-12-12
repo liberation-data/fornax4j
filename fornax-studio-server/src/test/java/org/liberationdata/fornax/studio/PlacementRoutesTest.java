@@ -305,6 +305,32 @@ class PlacementRoutesTest {
         assertFalse(studio.isLoaded(VISION));
     }
 
+    /** MedGemma's frequency penalty (fornax4j#832) reaches the server's chat request, as it does a model here. */
+    @Test void inspectAsksTheServerWithTheModelsFrequencyPenalty() throws Exception {
+        remote.served = Map.of("medgemma-4b", List.of("chat", "vision"));
+        remote.pieces = List.of("Normal.");
+        var png = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(32, 24, BufferedImage.TYPE_INT_RGB), "png", png);
+        String url = "data:image/png;base64," + Base64.getEncoder().encodeToString(png.toByteArray());
+        String s = call("POST", "/api/inspect", "{\"model\": \"vision:medgemma-4b\", \"prompt\": \"Describe it.\","
+                + "\"image\": \"" + url + "\"}").body();
+        assertEquals("Normal.", event(s, "done").get("text"), s);
+        assertEquals(Catalog.MEDGEMMA_FREQUENCY_PENALTY, remote.chats.getFirst().get("frequency_penalty"));
+    }
+
+    /** With a schema the JSON is constrained, and a count-based penalty would shift its repeated digits: none is sent. */
+    @Test void inspectWithASchemaSendsNoFrequencyPenalty() throws Exception {
+        remote.served = Map.of("medgemma-4b", List.of("chat", "vision"));
+        remote.pieces = List.of("{\"total\": 1}");
+        var png = new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(32, 24, BufferedImage.TYPE_INT_RGB), "png", png);
+        String url = "data:image/png;base64," + Base64.getEncoder().encodeToString(png.toByteArray());
+        call("POST", "/api/inspect", "{\"model\": \"vision:medgemma-4b\", \"prompt\": \"Read it.\","
+                + "\"schema\": {\"type\": \"object\", \"properties\": {\"total\": {\"type\": \"number\"}}},\"image\": \"" + url + "\"}");
+        assertNotNull(remote.chats.getFirst().get("response_format"));
+        assertNull(remote.chats.getFirst().get("frequency_penalty"));
+    }
+
     /** An OCR read and a schema filled from it, both on the server, each step saying where it ran. */
     @Test void inspectReadsAndFillsOnTheServerSayingWhereEachRan() throws Exception {
         downloadOcrAndFiller();

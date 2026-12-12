@@ -306,7 +306,7 @@ final class Engines {
     /**
      * Says what it was shown a word at a time; asked for a JSON schema, it answers with the schema's shape filled with
      * placeholders (a box of four numbers where a schema asks for one); asked with thinking off, it says so, in its text
-     * placeholders too.
+     * placeholders too; asked with a frequency penalty, its text says which.
      */
     static Seer stubSeer() {
         return new Seer() {
@@ -316,7 +316,8 @@ final class Engines {
                 String text = req.get("json_schema") instanceof Map<?, ?> schema
                         ? Json.write(placeholder(schema)).replace("\"(stub)\"", off ? "\"(stub, thinking off)\"" : "\"(stub)\"")
                         : "(stub) An image of " + images.stream().map(i -> i.width() + "×" + i.height()).toList() + " was shown"
-                          + (off ? ", thinking off." : ".");
+                          + (off ? ", thinking off" : "")
+                          + (req.get("frequency_penalty") instanceof Number p ? ", frequency penalty " + p : "") + ".";
                 int n = 0;
                 for (String w : text.split("(?<=[ ,])")) {
                     pause(15);

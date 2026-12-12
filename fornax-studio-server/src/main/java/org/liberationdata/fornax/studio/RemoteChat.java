@@ -107,6 +107,7 @@ final class RemoteChat implements Engines.Chat, Engines.Seer {
         if (req.get("max_tokens") instanceof Number n) r = r.withMaxTokens(n.intValue());
         if (req.get("temperature") instanceof Number n) r = r.withTemperature(n.doubleValue());
         if (req.get("seed") instanceof Number n && n.longValue() >= 0) r = r.withSeed(n.longValue());
+        if (req.get("frequency_penalty") instanceof Number n) r = r.withFrequencyPenalty(n.doubleValue());
         return r;
     }
 

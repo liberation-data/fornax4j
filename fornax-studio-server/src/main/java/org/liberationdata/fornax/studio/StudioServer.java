@@ -1420,6 +1420,7 @@ public final class StudioServer {
     /**
      * {"model", "image" (a data: URL or base64 of a PNG or JPEG), "prompt", "schema" (a JSON Schema, optional),
      * "maxTokens", "temperature"}: the preset's defaults for those left out, and its "prompt" when none is given. A preset
+     * with a "frequencyPenalty" default (MedGemma's) asks the model with it, as OpenAI's frequency_penalty, unless a schema is given. A preset
      * whose "thinking" default is false (OCRia-1, Qwen3.5) is asked with its template's thinking off, as the filler too. The reply streams as tokens; with a schema it
      * is constrained to it, and done carries it parsed as "json". An OCR model (PaddleOCR-VL) reads the image with its task
      * prompt ("OCR:" unless the prompt is one); with a schema, another vision model then fills it from the text read, as
@@ -1480,6 +1481,8 @@ public final class StudioServer {
                 "max_tokens", maxTokens, "temperature", temperature);
         if (schema != null && filler == null) ask.put("json_schema", schema);
         if (!Json.bool(d, "thinking", true)) ask.put("enable_thinking", false);
+        // free text only: a count-based penalty on a schema's JSON would shift the repeated digits and keys it forces
+        if (schema == null && d.get("frequencyPenalty") instanceof Number penalty) ask.put("frequency_penalty", penalty.doubleValue());
         int width = picture.getWidth(), height = picture.getHeight();
         if (filler != null && fillerWhere == null) fillerWhere = place(filler, served, Capability.CHAT);
 

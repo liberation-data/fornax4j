@@ -362,6 +362,13 @@ class CatalogTest {
         assertEquals("vision:qwen3-vl-4b", catalog.visionPresets().getFirst().id());   // still the default
     }
 
+    /** MedGemma alone has a frequency penalty in Inspect: greedy, it can list "Cannot assess for ..." to maxTokens (#832). */
+    @Test void medgemmaAloneHasAFrequencyPenalty() {
+        for (var m : new Catalog(root).visionPresets())
+            assertEquals(m.id().equals("vision:medgemma-4b") ? Catalog.MEDGEMMA_FREQUENCY_PENALTY : null,
+                    m.defaults().get("frequencyPenalty"), m.id());
+    }
+
     @Test void theSmallOcrModelsAreNotChatModelsNorYetInInspect() throws Exception {
         for (var w : List.of(LlamaModel.Weights.GLM_OCR, LlamaModel.Weights.LIGHTONOCR_2_1B)) {
             file(w.repo, "a", w.modelFile, 4);
