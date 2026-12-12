@@ -25,6 +25,8 @@ import org.liberationdata.fornax.api.internal.Hosting;
 import org.liberationdata.fornax.api.internal.Languages;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.Resampling;
+import org.liberationdata.fornax.api.internal.SpeechPieces;
+import org.liberationdata.fornax.api.internal.SpeechStream;
 import org.liberationdata.fornax.api.internal.Wav;
 import org.liberationdata.fornax.api.spi.LocalProvider;
 import org.liberationdata.fornax.demucs.Stems;
@@ -70,6 +72,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * An OpenAI-compatible HTTP server over Fornax's engines, on the JDK's {@code com.sun.net.httpserver} with no framework
@@ -114,7 +117,8 @@ import java.util.function.Consumer;
  *       place of the model's own) beyond OpenAI's</li>
  *   <li>{@code POST /v1/images/edits}: the images sent (multipart, PNG or JPEG) edited as the prompt says by an image
  *       set that edits (Qwen-Image-Edit, FLUX.2 [klein], FLUX 3 Image Klein), answered as {@code /v1/images/generations} is</li>
- *   <li>{@code POST /v1/audio/speech} (WAV, at {@code sample_rate} beyond OpenAI's if asked) and
+ *   <li>{@code POST /v1/audio/speech} (WAV, at {@code sample_rate} beyond OpenAI's if asked; streamed a sentence at a
+ *       time with {@code stream_format}, as server-sent events or raw audio: {@link #speechStream}) and
  *       {@code POST /v1/audio/transcriptions} (a WAV file, multipart): by a Whisper model, with times (verbose_json's
  *       segments and words, srt, vtt), or a Qwen3-ASR or LFM3-Audio set, as text alone, LFM3-Audio's with a language if
  *       asked ({@code refuseTimes})</li>
@@ -1478,14 +1482,28 @@ public final class FornaxServer implements AutoCloseable {
     /** The most characters {@code /v1/audio/speech} speaks in one request, as OpenAI's ({@link Requests#MAX_SPEECH_INPUT}). */
     static final int MAX_SPEECH_INPUT = Requests.MAX_SPEECH_INPUT;
 
-    /** Its input, voice, speed and rate checked as fornax-api's clients and in-process speakers check them ({@link Requests}). */
+    /**
+     * Its input, voice, speed and rate checked as fornax-api's clients and in-process speakers check them ({@link Requests}).
+     * Without {@code stream_format}, the whole input's speech as one WAV, as before streams; with it, streamed
+     * ({@link #speechStream}): {@code sse} as OpenAI's events, of 16-bit PCM ({@code response_format} {@code pcm} or
+     * left out), {@code audio} as the raw bytes of a {@code wav} (the default) or {@code pcm}.
+     */
     private void speech(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
         Object text = body.get("input");
         String input = ProviderEngines.checkedField("input", () -> Requests.speechText(text instanceof String s ? s : null, "input"));
         String model = ChatRequest.model(body, engines.defaultModel(Capability.SPEECH));
+        Object stream = body.get("stream_format");
+        if (stream != null && !"sse".equals(stream) && !"audio".equals(stream))
+            throw ApiError.badRequest("stream_format must be sse or audio", "stream_format");
         Object format = body.get("response_format");
-        if (format != null && !"wav".equals(format)) throw ApiError.badRequest("response_format must be wav", "response_format");
+        if (stream == null && format != null && !"wav".equals(format))
+            throw ApiError.badRequest("response_format must be wav", "response_format");
+        if ("sse".equals(stream) && format != null && !"pcm".equals(format))
+            throw ApiError.badRequest("response_format must be pcm with stream_format sse, or left out: its events carry "
+                    + "16-bit PCM", "response_format");
+        if ("audio".equals(stream) && format != null && !"wav".equals(format) && !"pcm".equals(format))
+            throw ApiError.badRequest("response_format must be wav or pcm with stream_format audio", "response_format");
         Object voice = body.get("voice");
         if (voice != null && !(voice instanceof String)) throw ApiError.badRequest("voice must be a string", "voice");
         Object speed = body.get("speed");
@@ -1499,8 +1517,56 @@ public final class FornaxServer implements AutoCloseable {
         long wholeRate = sampleRate == null ? 0 : ChatRequest.whole(sampleRate, "sample_rate", 1, Integer.MAX_VALUE);
         int rate = ProviderEngines.checkedField("sample_rate", () -> Requests.speechRate((int) wholeRate));
         ProviderEngines.checkField("voice", () -> Requests.voice((String) voice));
+        if (stream != null) {
+            boolean wav = !"pcm".equals(format);
+            speechStream(ex, model, input, (String) voice, pace, rate, "sse".equals(stream)
+                    ? onGone -> new SpeechSink.Events(onGone, this::streamError)
+                    : onGone -> new SpeechSink.Raw(onGone, wav));
+            return;
+        }
         Speech speech = Resampling.speech(engines.speak(model, input, (String) voice, pace), rate);
         send(ex, 200, "audio/wav", Wav.stereo16(speech));
+    }
+
+    /**
+     * {@code stream_format}: the input cut into pieces as fornax-api's {@code Speaker.speakAsync} cuts it
+     * ({@link SpeechPieces}: sentences, and a long first sentence at a clause), each spoken as a whole request's speech
+     * is ({@code engines.speak}, so a stream holds its model as a speech request does and comes in no other way) and
+     * sent as soon as it is made, so that the first words play while the rest is being made: as server-sent events
+     * ({@link SpeechSink.Events}) or raw audio ({@link SpeechSink.Raw}), which {@code sink} makes, given what to run when
+     * the client has gone.
+     *
+     * <p>Each says its rate in {@link SpeechStream#SAMPLE_RATE_HEADER}. The status and headers go out with the first
+     * piece's speech, when its rate is known: so a request that fails before then (a model not there, a voice it hasn't)
+     * gets an error status, as an unstreamed one does. After that, the sink says what a failure does
+     * ({@link SpeechSink#fail}). A client that has gone is noticed when the next piece is written, and no piece is started
+     * after that, nor once the server closes.
+     */
+    private void speechStream(HttpExchange ex, String model, String input, String voice, float pace, int rate,
+            Function<Runnable, SpeechSink> sink) throws IOException {
+        Stopper stopper = new Stopper();
+        generating.add(stopper);
+        SpeechSink started = null;
+        try {
+            for (String piece : SpeechPieces.of(input)) {
+                if (stopper.requested()) throw new CancellationException("the client has gone, or the server is closing");
+                Speech speech = Resampling.speech(engines.speak(model, piece, voice, pace), rate);
+                if (started == null) {
+                    release(ex);
+                    SpeechSink s = sink.apply(stopper::stop);
+                    s.start(ex, speech.sampleRate());
+                    started = s;
+                }
+                started.piece(speech, piece);
+            }
+            if (started != null) started.end();
+        } catch (Throwable t) {
+            // a Cut is a raw reply's end already; nothing started: an error status
+            if (t instanceof Base64Json.Cut || started == null || !started.fail(t)) throw t;
+        } finally {
+            generating.remove(stopper);
+            if (started != null) started.close();
+        }
     }
 
     private void transcriptions(HttpExchange ex) throws IOException {

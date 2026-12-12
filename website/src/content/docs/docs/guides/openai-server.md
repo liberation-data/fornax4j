@@ -57,7 +57,7 @@ its `close()` does nothing, and the server's `close` ends it.
 | `POST /v1/decide` | a chat model's choice among labels for each input, every label's probability as its answer ([below](#decide)) |
 | `POST /v1/images/generations` | images, as base64 PNGs (`b64_json`) |
 | `POST /v1/images/edits` | images edited as a prompt says, from PNGs or JPEGs (multipart), as base64 PNGs ([below](#image-edits)) |
-| `POST /v1/audio/speech` | text to speech, as a WAV |
+| `POST /v1/audio/speech` | text to speech, as a WAV, or streamed a sentence at a time (`stream_format`) |
 | `POST /v1/audio/transcriptions` | speech to text, from a WAV file |
 | `POST /v1/audio/stems` | a song split into stems (vocals, drums, bass, other), each a base64 WAV ([below](#stems)) |
 | `POST /v1/audio/songs` | a song from a style and lyrics, by ACE-Step or YuE2, as a base64 WAV ([below](#songs)) |
@@ -470,6 +470,28 @@ The reply is a WAV, so ask for `response_format: "wav"` (an OpenAI client asking
 It comes at the model's own rate (24 kHz for Kokoro) unless `sample_rate`, beyond OpenAI's, asks for another, a whole
 number from 8000 to 48000 (16 kHz for telephony, 48 kHz for a browser's audio context); the server resamples it, as
 `Speaker.speak` does in-process.
+
+`stream_format`, as OpenAI's, streams the speech, so that a conversation's first words play while the rest is still
+being made: the server speaks `input` a sentence at a time (a first sentence over 60 characters is cut at its first
+clause at least 15 characters in, so the first audio comes quickly), as fornax-api's `Speaker.speakAsync` does in-process, and sends each
+as soon as it is spoken. Each piece is spoken as a whole request's speech is, on the same model. Without
+`stream_format` the reply is the one WAV, as above.
+
+- `"sse"`: server-sent events of OpenAI's speech stream, each piece's speech in one
+  `data: {"type": "speech.audio.delta", "audio": "<base64>", "text": "Hello there."}` (16-bit little-endian mono PCM;
+  `text`, the piece it speaks, is Fornax4j's own), then `data: {"type": "speech.audio.done"}`, with no `[DONE]`.
+  `response_format` is `pcm` or left out.
+- `"audio"`: the raw audio, chunked: `response_format: "pcm"` is 16-bit little-endian mono PCM (`audio/pcm`), and
+  `"wav"` (the default) a WAV whose two sizes say `0xFFFFFFFF` ("to the end", as a streamed WAV's do), then its
+  samples, stereo as the whole WAV is.
+
+Either way the reply's `X-Sample-Rate` header says the rate: the model's own, or `sample_rate` (exposed to a page
+`--cors` allows, which could not read it otherwise). A `stream_format` other
+than these, or a `response_format` it can't stream, is a 400 naming it, before anything is spoken. The status goes out
+with the first piece's speech, so a model that isn't there or a voice it hasn't is still an error status; a failure
+after that is an error event (`"sse"`), as a chat stream's is, or a reply cut off unended (`"audio"`), which a client
+can't take for whole. A client that hangs up stops the speech: the server notices when it next writes, and speaks no
+more pieces.
 
 `/v1/audio/transcriptions` takes a WAV `file` (multipart, as the clients send it; convert other formats first,
 `ffmpeg -i in.mp3 in.wav`) at 8 to 384 kHz, with `whisper-base.en` unless `model` names another (`whisper-large-v3-turbo` for 99

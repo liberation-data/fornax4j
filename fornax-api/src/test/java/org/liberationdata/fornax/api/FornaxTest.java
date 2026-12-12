@@ -1,6 +1,7 @@
 package org.liberationdata.fornax.api;
 
 import org.liberationdata.fornax.api.internal.Json;
+import org.liberationdata.fornax.api.internal.SpeechStream;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
@@ -135,6 +136,13 @@ class FornaxTest {
             case "/v1/audio/speech" -> {
                 if (seen.get(path).contains("\"model\":\"refused\"")) { send(ex, 400, REFUSED); return; }
                 if (seen.get(path).contains("\"model\":\"garbled-image\"")) { send(ex, 200, "<html>"); return; }
+                if (seen.get(path).contains("\"model\":\"no-images\"")) {   // a speech stream that doesn't say its rate
+                    byte[] sse = "data: {\"type\":\"speech.audio.done\"}\n\n".getBytes(StandardCharsets.UTF_8);
+                    ex.getResponseHeaders().set("Content-Type", "text/event-stream");
+                    ex.sendResponseHeaders(200, sse.length);
+                    try (var out = ex.getResponseBody()) { out.write(sse); }
+                    return;
+                }
                 // as Fornax4j Server sends speech: a stereo 16-bit WAV, the same samples on both sides
                 byte[] wav = org.liberationdata.fornax.api.internal.Wav.write(24000, new float[] {0, 0.5f, -1}, new float[] {0, 0.5f, -1});
                 ex.getResponseHeaders().set("Content-Type", "audio/wav");
@@ -1538,6 +1546,99 @@ class FornaxTest {
             fornax.speaker("kokoro").speak("Hi", "af_heart", -0f);
             assertEquals(Map.of("model", "kokoro", "input", "Hi", "voice", "af_heart", "response_format", "wav"),
                     Json.parse(seen.get("/v1/audio/speech")), "-0 is 0, the model's own pace, as Requests.speed has it");
+        }
+    }
+
+    /**
+     * A server from before streamed speech ignores stream_format and sends its WAV: the speech comes as one chunk, the
+     * whole text's. The request asks for the stream, with no response_format (a stream's is PCM; the old server's WAV is
+     * its default).
+     */
+    @Test
+    void streamedSpeechFromAServerThatDoesntStreamIsOneChunk() throws Exception {
+        try (Fornax fornax = remote()) {
+            List<SpeechChunk> chunks = new java.util.concurrent.CopyOnWriteArrayList<>();
+            fornax.speaker("kokoro").speakAsync(" Hello there. Bye. ", "alloy", 0, 16000, chunks::add).get(5, TimeUnit.SECONDS);
+            assertEquals(1, chunks.size());
+            assertEquals("Hello there. Bye.", chunks.getFirst().text());
+            assertArrayEquals(new float[] {0, 16384 / 32768f, -32767 / 32768f}, chunks.getFirst().samples());
+            assertEquals(24000, chunks.getFirst().sampleRate(), "the WAV's own");
+            assertEquals(Map.of("model", "kokoro", "input", " Hello there. Bye. ", "voice", "alloy", "sample_rate", 16000L,
+                    "stream_format", "sse"), Json.parse(seen.get("/v1/audio/speech")));
+        }
+    }
+
+    @Test
+    void streamedSpeechTheServerRefusesFailsTheFuture() {
+        try (Fornax fornax = remote()) {
+            var refused = assertThrows(ExecutionException.class,
+                    () -> fornax.speaker("refused").speakAsync("Hi", "x", 0, 0, c -> {}).get(5, TimeUnit.SECONDS));
+            assertEquals("kokoro has no voice x; its voices: af_heart", assertInstanceOf(IllegalArgumentException.class,
+                    refused.getCause()).getMessage());
+            var garbled = assertThrows(ExecutionException.class,
+                    () -> fornax.speaker("garbled-image").speakAsync("Hi", null, 0, 0, c -> {}).get(5, TimeUnit.SECONDS));
+            assertInstanceOf(UnexpectedReplyException.class, garbled.getCause());
+            seen.clear();
+            assertThrows(IllegalArgumentException.class, () -> fornax.speaker("kokoro").speakAsync("Hi", null, 0, 96000, c -> {}));
+            assertThrows(UnsupportedCapabilityException.class, () -> fornax.speaker("qwen3-4b").speakAsync("Hi", null, 0, 0, c -> {}));
+            assertFalse(seen.containsKey("/v1/audio/speech"), "refused before it is sent");
+        }
+    }
+
+    /**
+     * A speech stream as it is read: data over several lines, comments and other events passed over, the error event as
+     * the exception it stands for, and what isn't its events (not JSON, a delta without audio, audio that isn't 16-bit
+     * PCM, a stream cut off before speech.audio.done) as the server's fault or a lost connection.
+     */
+    @Test
+    void aSpeechStreamIsReadAsItsEventsAndAnythingElseRefused() throws IOException {
+        var server = new RemoteServer(url, null);
+        try {
+            String one = java.util.Base64.getEncoder().encodeToString(new byte[] {0, 0x40, 1, (byte) 0x80});
+            List<SpeechChunk> chunks = new java.util.concurrent.CopyOnWriteArrayList<>();
+            server.speechEvents(sse(": keep-alive\n\nevent: x\nid: 1\ndata: {\"type\":\"speech.audio.delta\",\n"
+                    + "data: \"audio\":\"" + one + "\",\"text\":\"Hi.\"}\n\ndata: {\"type\":\"other\"}\n\ndata: null\n\n"
+                    + "data: {\"type\":\"speech.audio.done\"}\n\ndata: {\"type\":\"speech.audio.delta\"}\n\n"),
+                    16000, new SpeechStream(chunks::add));
+            assertEquals(1, chunks.size(), "nothing after speech.audio.done is read");
+            assertArrayEquals(new float[] {16384 / 32768f, -32767 / 32768f}, chunks.getFirst().samples());
+            assertEquals(16000, chunks.getFirst().sampleRate());
+            assertEquals("Hi.", chunks.getFirst().text());
+
+            String delta = "data: {\"type\":\"speech.audio.delta\",\"audio\":\"" + one + "\"}\n\n";
+            assertEquals(ModelFailedException.FAILED, assertThrows(ModelFailedException.class, () -> server.speechEvents(sse(delta
+                    + "data: {\"error\":{\"message\":\"" + ModelFailedException.FAILED + "\",\"code\":\"model_failed\"}}\n\n"),
+                    16000, new SpeechStream(c -> {}))).getMessage());
+            for (String bad : List.of("data: <html>\n\n", "data: {\"type\":\"speech.audio.delta\"}\n\n",
+                    "data: {\"type\":\"speech.audio.delta\",\"audio\":\"not base64!\"}\n\n",
+                    "data: {\"type\":\"speech.audio.delta\",\"audio\":\"AAAA\"}\n\n")) {   // three bytes: not 16-bit samples
+                var e = assertThrows(UnexpectedReplyException.class, () -> server.speechEvents(sse(bad), 16000, new SpeechStream(c -> {})), bad);
+                assertFalse(e.getMessage().contains("<html>"), "in this client's words, not the reply's");
+            }
+            assertThrows(IOException.class, () -> server.speechEvents(sse(delta), 16000, new SpeechStream(c -> {})),
+                    "ended before speech.audio.done: a lost connection, not the whole speech");
+            var stopped = new SpeechStream(c -> {});
+            stopped.cancel(true);
+            server.speechEvents(sse(delta), 16000, stopped);   // done already: it returns at the first chunk, as nothing is wanted
+        } finally { server.close(); }
+    }
+
+    private static java.io.InputStream sse(String events) {
+        return new java.io.ByteArrayInputStream(events.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /** A server's stream that doesn't say its rate can't be read as speech; a callback's exception fails the future with it. */
+    @Test
+    void streamedSpeechWithoutItsRateOrWithAFailingCallbackFails() {
+        try (Fornax fornax = remote()) {
+            var noRate = assertThrows(ExecutionException.class,
+                    () -> fornax.speaker("no-images").speakAsync("Hi", null, 0, 0, c -> {}).get(5, TimeUnit.SECONDS));
+            assertTrue(assertInstanceOf(UnexpectedReplyException.class, noRate.getCause()).getMessage().contains("X-Sample-Rate"),
+                    noRate.getCause().getMessage());
+            var thrown = new IllegalStateException("the player is closed");
+            var failed = assertThrows(ExecutionException.class,
+                    () -> fornax.speaker("kokoro").speakAsync("Hi", null, 0, 0, c -> { throw thrown; }).get(5, TimeUnit.SECONDS));
+            assertSame(thrown, failed.getCause());
         }
     }
 

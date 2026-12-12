@@ -166,4 +166,30 @@ class WavTest {
         ByteBuffer.wrap(zeroRate).order(ByteOrder.LITTLE_ENDIAN).putInt(24, 0);
         assertThrows(IllegalArgumentException.class, () -> Wav.track(zeroRate));
     }
+
+    /** What a server streams of speech: one side of the WAV it would have sent, the same 16-bit samples, read back exactly. */
+    @Test
+    void speechAsRawPcmIsOneSideOfItsWav() {
+        Speech speech = Wav.speech(Wav.write(24000, new float[] {0, 0.5f, -1, 1, 0.25f}));
+        byte[] pcm = Wav.pcm16le(speech.samples());
+        byte[] wav = Wav.stereo16(speech);
+        var b = ByteBuffer.wrap(wav).order(ByteOrder.LITTLE_ENDIAN);
+        var p = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN);
+        assertEquals(speech.samples().length * 2, pcm.length);
+        for (int i = 0; i < speech.samples().length; i++) assertEquals(b.getShort(44 + 4 * i), p.getShort(2 * i), "sample " + i);
+        assertArrayEquals(speech.samples(), Wav.pcm16le(pcm));
+        assertThrows(IllegalArgumentException.class, () -> Wav.pcm16le(new byte[3]));
+    }
+
+    /** A streamed WAV's header: the whole WAV's, but for its two sizes, which say "to the end". */
+    @Test
+    void aStreamedWavsHeaderHasNoLength() {
+        byte[] streamed = Wav.streamedHeader(16000, 2);
+        byte[] whole = Wav.stereo16(new Speech(new float[0], 16000));
+        assertEquals(44, streamed.length);
+        var s = ByteBuffer.wrap(streamed).order(ByteOrder.LITTLE_ENDIAN);
+        assertEquals(-1, s.getInt(4));
+        assertEquals(-1, s.getInt(40));
+        assertArrayEquals(Arrays.copyOfRange(whole, 8, 40), Arrays.copyOfRange(streamed, 8, 40));
+    }
 }

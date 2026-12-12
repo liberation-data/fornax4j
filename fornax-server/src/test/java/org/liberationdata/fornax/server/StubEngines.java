@@ -261,11 +261,27 @@ class StubEngines implements Engines {
     /** What speak gives: a tenth of a second of silence at Kokoro's rate unless a test sets it. */
     volatile Speech speech = new Speech(new float[2400], 24000);
 
+    /** How long each speak takes, as a model speaking. */
+    volatile long speakMillis;
+    /** Thrown by speak once {@link #speakFailAfter} calls have spoken, or null for none: an exception or an Error. */
+    volatile Throwable speakFailure;
+    volatile int speakFailAfter;
+
     @Override public Speech speak(String model, String text, String voice, float speed) {
         models.add(model);
         requests.add(text + "|" + voice + "|" + speed);
+        if (speakFailure != null && spoken.getAndIncrement() >= speakFailAfter) {
+            if (speakFailure instanceof Error e) throw e;
+            throw (RuntimeException) speakFailure;
+        }
+        if (speakMillis > 0) {
+            try { Thread.sleep(speakMillis); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
         return speech;
     }
+
+    private final java.util.concurrent.atomic.AtomicInteger spoken = new java.util.concurrent.atomic.AtomicInteger();
 
     @Override public Transcript transcribe(String model, Audio audio, String language, String prompt) {
         if (transcribeFailure != null) throw transcribeFailure;

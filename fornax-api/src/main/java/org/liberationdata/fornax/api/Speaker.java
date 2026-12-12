@@ -2,6 +2,10 @@ package org.liberationdata.fornax.api;
 
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.api.internal.Resampling;
+import org.liberationdata.fornax.api.internal.SpeechStream;
+
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /**
  * A model that speaks text ({@link Capability#SPEECH}). Thread-safe; one speech at a time per model, so calls wait their
@@ -11,6 +15,9 @@ import org.liberationdata.fornax.api.internal.Resampling;
  * OpenAI voice name ({@code alloy}, {@code nova}, ...), which OpenAI's clients send by default, gets the model's default
  * too, unless the model has a voice by that name. A voice the model hasn't is refused with the ones it has, which is how
  * to find them.
+ *
+ * <p>{@link #speakAsync} streams it: the text is spoken a sentence at a time, each given as it is made, so that a
+ * conversation's first words play while the rest is still being made.
  */
 public interface Speaker extends Model {
 
@@ -49,5 +56,35 @@ public interface Speaker extends Model {
     default Speech speak(String text, String voice, float speed, int sampleRate) {
         Requests.speechRate(sampleRate);
         return Resampling.speech(speak(text, voice, speed), sampleRate);
+    }
+
+    /**
+     * The text, spoken as {@link #speak(String, String, float, int)} speaks it, a piece at a time, each given to
+     * {@code onChunk} as soon as it is spoken, off the calling thread: so that, for a voice agent, the first sentence
+     * plays while the rest is still being made. The pieces are the text's sentences, and a first sentence over 60 characters is
+     * cut at its first clause at least 15 characters in, so that the first chunk comes quickly; each chunk says the piece it
+     * speaks ({@link SpeechChunk#text()}), and every chunk of a call has the same rate. A model speaks each piece on its
+     * own, so a sentence may not run into the next quite as it would in one call.
+     *
+     * <p>Every call is checked as {@link #speak(String, String, float, int)} checks it, here, before anything is spoken;
+     * then each piece is spoken by that method, one after another, so every {@code Speaker} streams, a plugin's or a
+     * test's own included. A Fornax4j Server's client streams through the server instead ({@code stream_format: "sse"}).
+     *
+     * <p>Cancelling the future stops the speech: once {@code cancel} has returned, {@code onChunk} is called no more (a
+     * voice agent whose user talks over it can stop at once, and play nothing more); the piece being spoken is dropped,
+     * and no other is started. The future completes after the last chunk, or fails with what
+     * {@link #speak(String, String, float, int)} throws, with the exception itself rather than a wrapper; an exception
+     * {@code onChunk} throws fails it with that exception, and stops the speech.
+     *
+     * @param onChunk takes each chunk, in order and one at a time; quickly, as a cancel waits for a chunk being given to
+     *                be taken: hand it on to a player and return
+     * @throws IllegalArgumentException before anything is sent or loaded, as {@link #speak(String, String, float, int)}
+     *         throws it: blank text, more than 4096 characters, a NUL, a speed outside 0.25 to 4 (other than 0), a
+     *         rate outside 8000 to 48000 (other than 0), or a voice that names a file
+     * @throws NullPointerException for a null {@code onChunk}
+     */
+    default CompletableFuture<Void> speakAsync(String text, String voice, float speed, int sampleRate,
+            Consumer<SpeechChunk> onChunk) {
+        return SpeechStream.speak(this, text, voice, speed, sampleRate, onChunk);
     }
 }
