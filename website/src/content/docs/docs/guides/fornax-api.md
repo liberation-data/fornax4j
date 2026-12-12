@@ -514,7 +514,8 @@ The same exceptions in-process and from a server, with the same messages:
   `invalid_request`), so that a client tells it apart from fornax-api's own refusal. `serverMessage()` is the server's
   words as it gave them (null where it gave none), apart from `server()`, `status()` (400, 404, or
   `ServerFailedException.IN_STREAM` for an error event or a video job's error) and `code()`; its message is those
-  words, or the status, as before.
+  words, or where it gave none what it was before (the status, "an error mid-stream", or "the clip failed on" and the
+  server).
 - `NoRoomException` (an `IllegalStateException`): a load or pin that doesn't fit; nothing was unloaded for it. Its
   `holders()` name the models holding the memory.
 - `NoDiskSpaceException` (an `IllegalStateException`): a download the disk hasn't room for; nothing was downloaded for
