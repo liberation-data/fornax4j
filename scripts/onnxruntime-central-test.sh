@@ -45,7 +45,7 @@ on_central() { rm -rf "$d/central"; jar "$d/central" linux-x86_64 linux-lib; jar
 expect() {
   local want=$1 text=$2 got=0 out
   : > "$d/github-output"
-  out=$(ONNXRUNTIME_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central CENTRAL_REPOS="file://$d/elsewhere file://$d/central" \
+  out=$(ONNXRUNTIME_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central CENTRAL_REPO="file://$d/central" \
         GITHUB_OUTPUT=$d/github-output "$here/onnxruntime-central.sh" "${@:3}" 2>&1) || got=$?
   [ "$got" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: expected $want and '$text', got $got: $out"; exit 1; }
 }
@@ -84,7 +84,7 @@ on_central; rm -rf "$d/central/org/fornax4j/fornax-onnxruntime-macos-aarch64"; e
 on_central; touch "$d/throttled"; expect 2 "couldn't tell" check; rm "$d/throttled"
 on_central; printf '#!/bin/sh\nexit 0\n' > "$d/on-central-yes"; chmod +x "$d/on-central-yes"
 rm -rf "$d/central/org/fornax4j/fornax-onnxruntime-linux-x86_64"
-out=$(ONNXRUNTIME_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central-yes CENTRAL_REPOS="file://$d/central" "$here/onnxruntime-central.sh" check 2>&1) && rc=0 || rc=$?
+out=$(ONNXRUNTIME_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central-yes CENTRAL_REPO="file://$d/central" "$here/onnxruntime-central.sh" check 2>&1) && rc=0 || rc=$?
 [ "$rc" = 2 ] && [[ $out == *"couldn't download"* ]] || { echo "FAILED: a download that fails: $rc $out"; exit 1; }
 
 # inputs, for a pull request that changes them: Central's SOURCE.txt must name them, pins or none
@@ -113,7 +113,7 @@ inputs: 0ther'; expect 1 "macos-aarch64 1.29.0-1 on Maven Central wasn't built f
 on_central; props "${pins[@]}"; expect 0 "on Maven Central" inputs
 [ ! -s "$d/github-output" ] || { echo "FAILED: inputs wrote to GITHUB_OUTPUT"; exit 1; }
 rm -rf "$d/central/org/fornax4j/fornax-onnxruntime-linux-x86_64"
-out=$(ONNXRUNTIME_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central-yes CENTRAL_REPOS="file://$d/central" "$here/onnxruntime-central.sh" inputs 2>&1) && rc=0 || rc=$?
+out=$(ONNXRUNTIME_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central-yes CENTRAL_REPO="file://$d/central" "$here/onnxruntime-central.sh" inputs 2>&1) && rc=0 || rc=$?
 [ "$rc" = 2 ] && [[ $out == *"couldn't download"* ]] || { echo "FAILED: inputs, a download that fails: $rc $out"; exit 1; }
 
 # pins: the lines to record, from the jars a release signed into its local repository
