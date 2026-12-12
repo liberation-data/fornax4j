@@ -30,8 +30,8 @@ class SpeechRecognitionIT {
     static final Options GREEDY = Options.DEFAULT.withTemperature(0).withMaxTokens(256);
     static final String ASK = "Transcribe audio to text";
     /**
-     * The worst word error rate accepted. Qwen3-ASR 0.6B gets 3 of the clip's 21 words wrong (0.14), as llama-mtmd-cli
-     * does on the same file: "Fornax" and "your JVM" ("Fortis", "U GPM") and a dropped "a".
+     * The worst word error rate accepted. Qwen3-ASR 0.6B gets all of the clip's 28 words right (0); the margin is for
+     * other GPUs and backends, and for "Fornax", the name most models miss.
      */
     static final double MAX_WER = 0.25;
     static LlamaModel model;

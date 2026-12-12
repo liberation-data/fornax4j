@@ -385,7 +385,8 @@ The tests' seven speech clips (`testdata/speech`, 2.2 minutes, 342 words of Amer
 Kokoro, voice `af_heart`) were transcribed with each model and scored against their scripts: word error rate in lower
 case, without punctuation. The numbers are measured on Kokoro's speech, which is clearer than most recordings, so
 expect higher rates on your own audio. The scripts spell names as the voice says them ("Comfy U.I.", "Embaybel", "four
-J dot org"), and most of every model's errors are names: "Fornax" in the last clip, and "Embaybel". Times are per clip,
+J dot org"), and most of every model's errors are names: "Fornax" in the last clip, "Embaybel", and "Comfy U.I." written as
+"Comfy UI". Times are per clip,
 warm, without loading; Radeon 8060S (Strix Halo), Vulkan.
 
 | Model | WER | Time per clip | Speed |

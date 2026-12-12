@@ -26,9 +26,8 @@ class Gemma4E4bIT {
     static final Weights W = Weights.GEMMA4_E4B;
     static final Options GREEDY = Options.DEFAULT.withTemperature(0).withMaxTokens(256).withThinking(false);
     /**
-     * The worst word error rate accepted, looser than Qwen3-ASR's: Gemma 4 E4B, greedy, makes 8 edits to the clip's 28
-     * words (0.29). It drops "your" and "a", and hears "For those who" for "Fornax" and "errs it's key" for "earns its
-     * keep".
+     * The worst word error rate accepted, looser than Qwen3-ASR's: Gemma 4 E4B, greedy, makes 1 edit to the clip's 28
+     * words (0.036), "Forenx" for "Fornax".
      */
     static final double MAX_WER = 0.35;
     static LlamaModel model;

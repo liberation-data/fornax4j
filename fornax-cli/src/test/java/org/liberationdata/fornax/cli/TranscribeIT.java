@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * {@code fornax transcribe --model qwen3-asr-0.6b} on the tests' speech clips (testdata/speech, seven clips
  * of synthesized speech, 2.2 minutes, decoded with ffmpeg), scored against the scripts as scripts/AsrEval.java scores
- * them: one clip, and all seven twice over (4.4 minutes), which it hears in two pieces cut at a pause. Skipped unless
+ * them: one clip, and all seven twice over (4.3 minutes), which it hears in two pieces cut at a pause. Skipped unless
  * Qwen3-ASR 0.6B is in the Hugging Face cache, with ffmpeg on the PATH and the native library built.
  */
 class TranscribeIT {
@@ -57,7 +57,7 @@ class TranscribeIT {
         Path wav = dir.resolve("1.wav");
         clip(1).writeWav(wav.toFile());
         assertEquals(0, run("transcribe", wav.toString(), "--model", "qwen3-asr-0.6b"), err.toString());
-        // the clip's 21 words, 3 of them wrong as llama-mtmd-cli has them too (SpeechRecognitionIT)
+        // the clip's 28 words, all of them right (SpeechRecognitionIT)
         assertWer(script(1), out.toString(), 0.25);
         assertFalse(err.toString().contains("pieces"), err.toString());
     }
@@ -79,7 +79,7 @@ class TranscribeIT {
         all.writeWav(wav.toFile());
         assertEquals(0, run("transcribe", wav.toString(), "--model", "qwen3-asr-0.6b"), err.toString());
         assertTrue(err.toString().contains(", in 2 pieces"), err.toString());
-        // AsrEval has 9.2% over the clips one at a time; names make about half of it
+        // 5.1% here on the Radeon 8060S, against AsrEval's 2.9% over the clips one at a time; mostly "Fornax"
         assertWer(said.toString(), out.toString(), 0.15);
     }
 

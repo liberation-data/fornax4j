@@ -17,7 +17,7 @@ for part in re.split(r"(\[pause(?: [0-9.]+)?\])", t):
     m=re.fullmatch(r"\[pause(?: ([0-9.]+))?\]", part)
     if m: print("PAUSE", m.group(1) or "0.5")
     elif part.strip(): print("TEXT", " ".join(part.split()))' "$i.txt" > "$work/$i.parts"
-    while read -r kind rest; do
+    while read -r kind rest <&3; do   # fd 3: ffmpeg and fornax read stdin, and would eat the parts
       k=$((k + 1)); seg=$work/$i-$k.wav
       if [[ $kind == TEXT ]]; then
         $FORNAX speak "$rest" --voice af_heart --out "$work/raw.wav" > /dev/null
@@ -26,7 +26,7 @@ for part in re.split(r"(\[pause(?: [0-9.]+)?\])", t):
         ffmpeg -v error -f lavfi -i anullsrc=r=24000:cl=mono -t "$rest" -c:a pcm_s16le -y "$seg"
       fi
       echo "file '$seg'" >> "$list"
-    done < "$work/$i.parts"
+    done 3< "$work/$i.parts"
     ffmpeg -v error -f concat -safe 0 -i "$list" -ar 24000 -ac 1 -c:a libmp3lame -b:a 64k -map_metadata -1 -y "$i.mp3"
     echo "$i.mp3: $(ffprobe -v error -show_entries format=duration -of csv=p=0 "$i.mp3") s"
   done

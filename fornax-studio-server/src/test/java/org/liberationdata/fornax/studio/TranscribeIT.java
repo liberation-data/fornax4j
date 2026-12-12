@@ -140,7 +140,7 @@ class TranscribeIT {
             cur = t;
         }
         double wer = prev[h.size()] / (double) r.size();
-        // the clip's 21 words: Qwen3-ASR gets 3 wrong, mostly "Fornax" and "your JVM" (SpeechRecognitionIT)
+        // the clip's 28 words: Qwen3-ASR gets them all right (SpeechRecognitionIT)
         assertTrue(wer <= 0.25, "WER " + wer + ": " + text);
     }
 
