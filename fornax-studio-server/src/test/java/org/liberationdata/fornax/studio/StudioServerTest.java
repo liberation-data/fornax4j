@@ -1595,6 +1595,19 @@ class StudioServerTest {
         assertFalse(qwen.get("text").toString().contains("thinking off"), qwen.toString());
     }
 
+    /** MedGemma is asked with its frequency penalty, which ends its greedy reviews (fornax4j#832); other models without one. */
+    @Test void medgemmaIsAskedWithItsFrequencyPenalty() throws Exception {
+        put(dir.resolve("hub"), LlamaModel.Weights.MEDGEMMA_4B.repo, LlamaModel.Weights.MEDGEMMA_4B.modelFile);
+        put(dir.resolve("hub"), LlamaModel.Weights.MEDGEMMA_4B.repo, LlamaModel.Weights.MEDGEMMA_4B.mmprojFile);
+        assertEquals(Catalog.MEDGEMMA_FREQUENCY_PENALTY, ((Map<?, ?>) model("vision:medgemma-4b").get("defaults")).get("frequencyPenalty"));
+        var done = event(call("POST", "/api/inspect", "{\"model\": \"vision:medgemma-4b\", \"prompt\": \"Describe it.\", \"image\": \""
+                + pngDataUrl(64, 48) + "\"}").body(), "done");
+        assertTrue(done.get("text").toString().endsWith(", frequency penalty 0.3."), done.toString());
+        var qwen = event(call("POST", "/api/inspect", "{\"model\": \"vision:qwen3-vl-4b\", \"prompt\": \"What?\", \"image\": \""
+                + pngDataUrl(64, 48) + "\"}").body(), "done");
+        assertFalse(qwen.get("text").toString().contains("frequency penalty"), qwen.toString());
+    }
+
     @Test void inspectWithASchemaGivesItsJson() throws Exception {
         String schema = "{\"type\": \"object\", \"properties\": {\"vendor\": {\"type\": \"string\"}, \"total\": {\"type\": \"number\"},"
                 + "\"box\": {\"type\": \"array\", \"items\": {\"type\": \"integer\"}, \"minItems\": 4, \"maxItems\": 4}}}";

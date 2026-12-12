@@ -385,6 +385,9 @@ final class Catalog {
     /** A chat model's generation settings, which the page fills its form with: a fresh map, for the caller to keep. */
     static Map<String, Object> chatDefaults() { return Json.obj("maxTokens", 1024L, "temperature", 0.7, "contextSize", 8192L); }
 
+    /** MedGemma's {@code frequencyPenalty} default in Inspect, for free text: 0.1 already stopped its review on Vulkan, 0.2 on the CPU. */
+    static final double MEDGEMMA_FREQUENCY_PENALTY = 0.3;
+
     /** A vision model's, greedy as reading a document wants, before a preset's own: a fresh map, for the caller to change. */
     static Map<String, Object> visionDefaults() { return Json.obj("maxTokens", 1024L, "temperature", 0.0, "contextSize", 8192L); }
 
@@ -508,6 +511,10 @@ final class Catalog {
                 defaults.put("maxTokens", 4096L);
                 defaults.put("contextSize", 16384L);
             }
+            // MedGemma, greedy, can list "Cannot assess for ..." lines until maxTokens runs out (fornax4j#832): whether it
+            // stops turns on near-ties that a GPU's rounding decides. A light frequency penalty ends the list on every
+            // backend tried (Vulkan, Vulkan in f32, CPU), and the review keeps its sections.
+            if (w == LlamaModel.Weights.MEDGEMMA_4B) defaults.put("frequencyPenalty", MEDGEMMA_FREQUENCY_PENALTY);
             // Qwen3.5 can reason until maxTokens runs out: thinking off, as the CLI has it (ModelCatalog.thinksTooLong)
             if (w != LlamaModel.Weights.OCRIA_1 && org.liberationdata.fornax.hub.ModelCatalog.thinksTooLong(visionId(w)))
                 defaults.put("thinking", false);

@@ -206,6 +206,11 @@ From trying them on synthetic documents and parts:
   part accurately, but never found an empty slot, with or without a schema. Its boxes are on a 0 to 1000 grid over
   the image.
 - **MedGemma** (Gemma 3's vision) gives each image 256 tokens. It read the invoice to JSON correctly in about 6 s.
+  Asked greedy for free text, a chest X-ray review, it can end with a list of "Cannot assess for ..." lines that
+  repeats until `maxTokens` runs out, or stop after about 170 tokens, depending on the GPU's rounding. A light frequency
+  penalty (0.3: `withFrequencyPenalty(0.3)` on a `ChatRequest`, `frequency_penalty` on the server) ends it on every
+  backend tried; Studio's Inspect window asks it for free text with one (not with a JSON schema, where a count
+  penalty could shift the keys and digits the schema forces).
 - **Qwen3.5 needs thinking off.** Qwen3.5 4B read the invoice to JSON correctly in about 8 s (9B in 12 s), as
   Qwen3-VL 4B did in about 7 s. With thinking on it can reason until `maxTokens` runs out,
   so ask it with `withThinking(false)`; `fornax see` and Studio's Inspect window do that for it.
