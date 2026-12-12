@@ -143,11 +143,11 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
 
         /**
          * The set found, as it is, once the upsampler has written the caption: loaded, asked and freed here, holding
-         * the pool's budget for its memory meanwhile ({@link #hold}: idle models unloaded to make room, as for a load),
-         * so that it never shares memory the pool doesn't know of. A caption longer than an image prompt may be fails
-         * the call ({@link PromptUpsampler#drawable}), as one the model left empty does: the model's answer, not the
-         * request, is at fault. The engine requests are made with it here too, before the set is leased, so that one
-         * the engine would refuse (a caption naming a file) is refused before the set loads.
+         * the pool's budget for its memory meanwhile ({@link #holding}: idle models unloaded to make room, as for a
+         * load), so that it never shares memory the pool doesn't know of. A caption longer than an image prompt may be
+         * fails the call ({@link PromptUpsampler#drawable}), as one the model left empty does: the model's answer, not
+         * the request, is at fault. The engine requests are made with it here too, before the set is leased, so that
+         * one the engine would refuse (a caption naming a file) is refused before the set loads.
          *
          * @throws IllegalStateException        for an empty or too long caption, or system prompts not the model's
          * @throws java.io.UncheckedIOException for its files failing to read
@@ -155,13 +155,14 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
         Found upsampled(Found f) {
             if (files == null) return f;
             checkOpen();
-            String c;
             long bytes = PromptUpsampler.bytes(files, upsamplers);
-            try (var held = hold(id, Capability.IMAGE, "upsampling its prompt", bytes)) {
-                c = PromptUpsampler.drawable(PromptUpsampler.upsample(files, prompt, references, upsamplers));
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
-            }
+            String c = holding(id, Capability.IMAGE, "upsampling its prompt", bytes, () -> {
+                try {
+                    return PromptUpsampler.drawable(PromptUpsampler.upsample(files, prompt, references, upsamplers));
+                } catch (IOException e) {
+                    throw new UncheckedIOException(e);
+                }
+            });
             drawn = requests.stream().map(r -> r.withPrompt(c)).toList();
             caption = c;
             return f;
