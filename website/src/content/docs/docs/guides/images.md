@@ -102,8 +102,18 @@ thinking off. `fornax image` never downloads the upsampler itself: without it, `
 captions are in English, whatever the language of the request. `fornax list` shows it under `flux3-klein`, and
 `fornax rm flux3-klein` removes it with the model. Box layouts, which the upsampler can also write, aren't supported yet.
 
+A Fornax4j Server takes it as `upsample: true` on both image routes, and fornax-api as
+`ImageRequest.withUpsample(true)` (and `ImageEditRequest`'s), in-process or on a server: the upsampler is loaded once
+the image model is found, asked, and freed before the image model is drawn with, the memory it takes held from the
+models' budget meanwhile, and each image comes back with the caption it was drawn from (`Image.revisedPrompt()`, a
+server's `revised_prompt`). The upsampler must be on disk already: a request never downloads it, so `fornax pull
+flux3-klein --with pup` first; one that isn't there is refused as an unknown model, and a model without an upsampler
+refuses the request.
+
 From Java, `PromptUpsampler` (fornax-sd) asks it through any vision chat, such as a `LlamaModel` loaded with its GGUF and
-projector, and `ModelSet.including` or `ModelSet.group` pulls the optional part or finds it with `FornaxHub`.
+projector, or loads, asks and frees it in one call (`PromptUpsampler.upsample(files, request, references, loader)`,
+with `PromptUpsampler.files(set, hub)` finding its files on disk and `PromptUpsampler.LLAMA` loading it in llama.cpp);
+`ModelSet.including` or `ModelSet.group` pulls the optional part or finds it with `FornaxHub`.
 
 ### Another text encoder
 

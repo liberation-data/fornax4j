@@ -1356,6 +1356,7 @@ final class RemoteServer {
             if (r.cfgScale() != null) fields.put("cfg_scale", String.valueOf(r.cfgScale()));
             if (r.seed() != null) fields.put("seed", String.valueOf(r.seed()));
             if (r.textEncoder() != null) fields.put("text_encoder", r.textEncoder());
+            if (r.upsample()) fields.put("upsample", "true");
             List<FilePart> images = new ArrayList<>();
             for (Image i : r.images()) images.add(new FilePart("image", "image.png", "image/png", i.png()));
             return form("images/edits", fields, images);
@@ -1490,6 +1491,7 @@ final class RemoteServer {
             if (r.cfgScale() != null) body.put("cfg_scale", r.cfgScale());
             if (r.seed() != null) body.put("seed", r.seed());
             if (r.textEncoder() != null) body.put("text_encoder", r.textEncoder());
+            if (r.upsample()) body.put("upsample", true);
             return body;
         }
 
@@ -1740,7 +1742,8 @@ final class RemoteServer {
     }
 
     /**
-     * {@code /v1/images/generations}' reply: each image's PNG, its size read from the PNG itself. It must hold exactly the
+     * {@code /v1/images/generations}' reply: each image's PNG, its size read from the PNG itself, and the prompt it was
+     * drawn from where the server says (its {@code revised_prompt}: an upsampled request's). It must hold exactly the
      * {@code n} images asked for, as in-process: a short or empty list would pass for an answer (and {@code getFirst()}
      * would fail far from the cause), and a surplus isn't what was asked for, so rather than drop images a server should
      * never have sent, both are the server's fault.
@@ -1756,7 +1759,10 @@ final class RemoteServer {
             Map<String, Object> image = Json.map(o);
             if (image == null || !(image.get("b64_json") instanceof String b64))
                 throw new UnexpectedReplyException(shown, "answered with an image that isn't b64_json");
-            out.add(png(base64(b64, "an image")));
+            Object revised = image.get("revised_prompt");
+            if (revised != null && !(revised instanceof String))
+                throw new UnexpectedReplyException(shown, "answered with a revised_prompt that isn't a string");
+            out.add(png(base64(b64, "an image")).withRevisedPrompt((String) revised));
         }
         return out;
     }

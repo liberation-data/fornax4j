@@ -416,6 +416,29 @@ kept and unloaded as any model is, but not listed by `/v1/models`: unloading the
 (`POST /v1/models/{id}/unload`) unloads it too; under
 [`--load explicit`](#loading-only-when-told-to---load-explicit) a request can't load it, so it is `model_not_loaded`.
 
+`upsample`, Fornax4j's own too, `true` or `false` (anything else is a `400` on `upsample`), has the set's
+[prompt upsampler](/docs/guides/images/#the-prompt-upsampler) rewrite the prompt first, as `fornax image --upsample`
+does: FLUX 3 Image Klein's (`flux3-klein`), which turns a short request into the detailed caption the model was trained
+on. Each image of the reply then has the caption it was drawn from as `revised_prompt`, OpenAI's name for it (an image
+not upsampled has none):
+
+```python
+r = client.images.generate(model="flux3-klein", prompt="a man walking his dog, afternoon sun",
+                           extra_body={"upsample": True})
+print(r.data[0].revised_prompt)
+```
+
+A set without an upsampler is a `400` on `upsample` that names the sets with one. The upsampler must be downloaded
+already (`fornax pull flux3-klein --with pup`): the server never downloads it for a request, whether or not it was
+started with `--allow-downloads`, as it is larger than the image model, so one it hasn't is a `404` on `upsample`
+(`model_not_found`). Both are refused before anything loads. The upsampler is loaded once the set is on disk, asked,
+and freed before the set is leased or loaded for this request; the memory it takes is held from the server's budget
+while it runs, beside a set that is already loaded, unloading idle models to make room as a load does (none with
+`--load explicit`; `insufficient_memory` if it can't).
+A caption longer than an image prompt may be (4000 characters) is a `500` on `upsample`
+(`upsampled_prompt_too_long`): the request was valid and the model's answer wasn't, but the upsampler decodes
+greedily, so the same request gets the same caption again; leave `upsample` out for it.
+
 ### Image edits
 
 `POST /v1/images/edits` edits images as its prompt says, in OpenAI's multipart shape, so its clients' `images.edit`
@@ -449,12 +472,14 @@ curl http://127.0.0.1:54154/v1/images/edits -F model=qwen-image-edit -F prompt="
 - `mask`: none of these models takes one (they edit the whole picture as the prompt says, and stable-diffusion.cpp's
   mask marks what to repaint of a starting image, which they don't start from), so a mask is a `400` on `mask` rather
   than dropped: say in the prompt what to change.
-- `n`, `size`, `seed`, `steps`, `cfg_scale`, `text_encoder` and `response_format` (`b64_json` only), as
-  `/v1/images/generations` takes them and with its limits, each a `400` (a `404` for a text encoder not on disk) on its
-  own name. `size` left out (or `auto`) is the first image's,
+- `n`, `size`, `seed`, `steps`, `cfg_scale`, `text_encoder`, `upsample` (the form's text `true` or `false`) and
+  `response_format` (`b64_json` only), as `/v1/images/generations` takes them and with its limits, each a `400` (a
+  `404` for a text encoder or an upsampler not on disk) on its own name. An upsampled edit's prompt is rewritten around
+  the images, which the upsampler is shown. `size` left out (or `auto`) is the first image's,
   scaled down to 4 megapixels and to multiples of 16 where it isn't, and within 64 to 4096 a side.
 
-The reply is `/v1/images/generations`' own: `b64_json` PNGs, `output_format` and `size`. One edit at a time decodes its
+The reply is `/v1/images/generations`' own: `b64_json` PNGs (with `revised_prompt` where upsampled), `output_format`
+and `size`. One edit at a time decodes its
 images and runs; others wait with just their bytes. Its model loads as an image model does, so one loaded `flux2-klein`
 draws and edits alike: a request for one not loaded is refused with `model_not_loaded` under
 [`--load explicit`](#loading-only-when-told-to---load-explicit), one that doesn't fit is `insufficient_memory`, and

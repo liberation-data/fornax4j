@@ -1,6 +1,15 @@
 package org.liberationdata.fornax.sd;
 
 import org.liberationdata.fornax.Json;
+import org.liberationdata.fornax.ModelPool;
+import org.liberationdata.fornax.UnknownModelException;
+import org.liberationdata.fornax.api.internal.Requests;
+import org.liberationdata.fornax.hub.FornaxHub;
+import org.liberationdata.fornax.hub.ModelCatalog;
+import org.liberationdata.fornax.hub.ModelSet;
+import org.liberationdata.fornax.hub.ModelStatus;
+import org.liberationdata.fornax.llama.LlamaModel;
+import org.liberationdata.fornax.llama.LlamaProvider;
 
 import java.awt.Color;
 import java.awt.Graphics2D;
@@ -30,9 +39,13 @@ import java.util.Objects;
  *       {@value #MAX_NEW_TOKENS} new tokens, and thinking off, as their code renders the template.</li>
  * </ul>
  *
- * <p>The model itself runs elsewhere, behind {@link Engine}: in-process it is a llama.cpp vision chat (fornax-llama's
- * {@code LlamaModel.chatJson}), which this module doesn't depend on; a test gives a stand-in. A caller loads the model,
- * asks, and frees it before the image model loads, so the two are never in memory together.
+ * <p>The model itself runs behind {@link Engine}: in-process it is a llama.cpp vision chat ({@link #LLAMA},
+ * fornax-llama's {@code LlamaModel.chatJson}); a test gives a stand-in. A caller loads the model, asks, and frees it before the image
+ * model is loaded for the request (the CLI is a process of its own with nothing else loaded; a server holds the
+ * upsampler's memory from the pool's budget, beside any set already loaded): {@link #upsample(Map, String, List, Loader)} does all three,
+ * for {@code fornax image --upsample}, a Fornax4j Server's {@code upsample} and fornax-api's
+ * {@code ImageRequest.withUpsample} alike, with the upsampler's files as {@link #files} finds them on disk, and
+ * {@link #drawable} holds its caption to the length an image prompt may be.
  */
 public final class PromptUpsampler {
 
@@ -63,6 +76,126 @@ public final class PromptUpsampler {
             Reference images follow in order (the first image, the second image, ...).
             User request: %s
             Output the caption.""";
+
+    /** A loaded upsampler model, freed when closed. */
+    public interface Model extends Engine, AutoCloseable {
+        @Override void close();
+    }
+
+    /** Loads the upsampler's model and its vision projector. */
+    @FunctionalInterface
+    public interface Loader {
+        Model load(Path gguf, Path mmproj);
+
+        /**
+         * About how much memory the model takes loaded, for a pool to hold while it is: its files' bytes, by default.
+         */
+        default long bytes(Path gguf, Path mmproj) { return ModelPool.sizeOf(gguf, mmproj); }
+    }
+
+    /**
+     * The upsampler in llama.cpp's vision chat, as {@code fornax see} runs a vision model, with all its layers on the
+     * GPU and a context of {@link #CONTEXT}; where {@code fornax.isolation} says models run, as any llama.cpp model is.
+     * Its memory is its files' and its KV cache's, read from its header as fornax-llama's provider reads it.
+     */
+    public static final Loader LLAMA = new Loader() {
+        @Override public Model load(Path gguf, Path mmproj) {
+            LlamaModel model = new LlamaModel(gguf.toString(), mmproj.toString(), -1, CONTEXT);
+            return new Model() {
+                @Override public String chatJson(String requestJson, List<BufferedImage> images) {
+                    return model.chatJson(requestJson, images.stream().map(LlamaModel.Image::of).toList(), null);
+                }
+
+                @Override public void close() { model.close(); }
+            };
+        }
+
+        @Override public long bytes(Path gguf, Path mmproj) {
+            return ModelPool.sizeOf(gguf, mmproj) + LlamaProvider.kvCacheBytes(gguf.toString(), CONTEXT);
+        }
+    };
+
+    /**
+     * A caption longer than an image prompt may be ({@link Requests#MAX_IMAGE_PROMPT}): the upsampler's answer, not the
+     * request, is at fault, so it is no {@code IllegalArgumentException}.
+     */
+    public static final class TooLongException extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+        private final int length;
+
+        public TooLongException(int length) {
+            super("the upsampled prompt is " + length + " characters, more than the " + Requests.MAX_IMAGE_PROMPT
+                    + " the image model takes");
+            this.length = length;
+        }
+
+        /** The caption's length, in characters. */
+        public int length() { return length; }
+    }
+
+    /** The catalogue's sets that have a prompt upsampler ({@link ModelCatalog#UPSAMPLER}), for messages: flux3-klein. */
+    public static String sets() {
+        return String.join(", ", ModelCatalog.withGroup(ModelCatalog.UPSAMPLER).stream().map(ModelSet::id).toList());
+    }
+
+    /**
+     * The prompt upsampler's files for the image set {@code name} names (its alias), by role
+     * ({@link ModelCatalog#UPSAMPLER_MODEL}, {@link ModelCatalog#UPSAMPLER_MMPROJ},
+     * {@link ModelCatalog#UPSAMPLER_PROMPTS}), from the disk alone: it is never downloaded for a request, as it can be
+     * larger than the image model, and is the person's to pull ({@code fornax pull <set> --with pup}).
+     *
+     * @throws IllegalArgumentException for a name that is no catalogue set with an upsampler: "flux2-klein has no
+     *                                  prompt upsampler; flux3-klein has one"
+     * @throws UnknownModelException    when its upsampler isn't all on disk: "flux3-klein's prompt upsampler is not
+     *                                  downloaded: pull it with fornax pull flux3-klein --with pup" (or "only partly
+     *                                  downloaded"), for the caller to say what else to do
+     */
+    public static Map<String, Path> files(String name, FornaxHub hub) {
+        var set = ModelCatalog.byName(name).filter(m -> m.optionalGroup(ModelCatalog.UPSAMPLER).isPresent());
+        if (set.isEmpty())
+            throw new IllegalArgumentException(name + " has no prompt upsampler; " + sets() + " has one");
+        ModelStatus s = hub.status(set.get().group(ModelCatalog.UPSAMPLER));
+        if (!s.available()) throw new UnknownModelException(set.get().id() + "'s prompt upsampler is "
+                + (s.state() == ModelStatus.State.PARTIAL ? "only partly downloaded" : "not downloaded")
+                + ": pull it with fornax pull " + set.get().id() + " --with " + ModelCatalog.UPSAMPLER);
+        return s.paths();
+    }
+
+    /**
+     * The caption for {@code request} and its references ({@link #upsample(String, List)}), from the upsampler whose
+     * files {@link #files} gave: its system prompts read, its model loaded by {@code loader}, asked, and closed before
+     * this returns, whatever it answered, so that the image model loads into the memory it had.
+     *
+     * @throws IOException              for a system prompts file that can't be read
+     * @throws IllegalStateException    for one that isn't the model's ({@link #systemPrompts}), and when the model
+     *                                  answers with nothing
+     * @throws IllegalArgumentException as {@link #upsample(String, List)} refuses the request
+     */
+    public static String upsample(Map<String, Path> files, String request, List<BufferedImage> references,
+                                  Loader loader) throws IOException {
+        Map<String, String> systemPrompts;
+        try { systemPrompts = systemPrompts(files.get(ModelCatalog.UPSAMPLER_PROMPTS)); }
+        catch (IllegalArgumentException e) { throw new IllegalStateException(e.getMessage(), e); }
+        Path gguf = files.get(ModelCatalog.UPSAMPLER_MODEL), mmproj = files.get(ModelCatalog.UPSAMPLER_MMPROJ);
+        try (Model model = loader.load(gguf, mmproj)) {
+            return new PromptUpsampler(systemPrompts, model).upsample(request, references);
+        }
+    }
+
+    /** About how much memory the upsampler whose files {@link #files} gave takes, loaded by {@code loader}. */
+    public static long bytes(Map<String, Path> files, Loader loader) {
+        return loader.bytes(files.get(ModelCatalog.UPSAMPLER_MODEL), files.get(ModelCatalog.UPSAMPLER_MMPROJ));
+    }
+
+    /**
+     * The caption, if it is no longer than an image prompt may be ({@link Requests#MAX_IMAGE_PROMPT} characters).
+     *
+     * @throws TooLongException for a longer one
+     */
+    public static String drawable(String caption) {
+        if (caption.length() > Requests.MAX_IMAGE_PROMPT) throw new TooLongException(caption.length());
+        return caption;
+    }
 
     private final Map<String, String> systemPrompts;
     private final Engine engine;

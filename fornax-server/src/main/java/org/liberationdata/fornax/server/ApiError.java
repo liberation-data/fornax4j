@@ -109,6 +109,17 @@ final class ApiError extends RuntimeException {
     static ApiError noSuchModel(String message) { return noSuchModel(message, "model"); }
 
     /**
+     * A 500 on {@code upsample} ({@code upsampled_prompt_too_long}): the prompt upsampler wrote a caption longer than an
+     * image prompt may be. The request was valid, and the model's answer is at fault, as for any model that fails a
+     * request, so it is a server error rather than a 400; but its own code, as the upsampler decodes greedily, and
+     * the same request would get the same caption again: the message says to leave {@code upsample} out.
+     */
+    static ApiError upsampledTooLong(String message) {
+        return new ApiError(500, "server_error", message + "; leave upsample out", "upsample",
+                "upsampled_prompt_too_long");
+    }
+
+    /**
      * {@link #noSuchModel(String)} for a model a request names in another field than {@code model}: an image request's
      * {@code text_encoder}.
      */

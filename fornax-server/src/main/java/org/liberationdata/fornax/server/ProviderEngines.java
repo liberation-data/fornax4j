@@ -59,6 +59,7 @@ import org.liberationdata.fornax.onnx.vision.Rgb;
 import org.liberationdata.fornax.sd.DiffusionProvider;
 import org.liberationdata.fornax.sd.ImageGeneration;
 import org.liberationdata.fornax.sd.Mp4;
+import org.liberationdata.fornax.sd.PromptUpsampler;
 import org.liberationdata.fornax.sd.VideoGeneration;
 import org.liberationdata.fornax.sd.VideoProvider;
 import org.liberationdata.fornax.sd.internal.ImageEdits;
@@ -463,20 +464,47 @@ final class ProviderEngines implements Engines {
      * edits an image is refused first, as the maker would refuse it without saying what to use instead; a prompt that
      * names a file is refused by the maker before the set loads, a 400 on {@code prompt}. A text encoder the job names
      * is checked here first ({@link #textEncoder}, {@link #withTextEncoder}), so its refusals are on
-     * {@code text_encoder}; the maker loads the set with it.
+     * {@code text_encoder}; the maker loads the set with it. So is the prompt upsampler a job asks for
+     * ({@link #checkUpsampler}), its refusals on {@code upsample}; the maker loads it once the set is here, asks it,
+     * and frees it before the set loads, and each image carries its caption ({@link Image#revisedPrompt}).
      */
     @Override public List<Image> images(String model, ImageJob job) {
         Path encoder = null;
-        if (job.textEncoder() != null) {   // the set's name first, then the encoder: neither downloads anything
-            checkImage(find(model, Capability.IMAGE, false));
-            encoder = textEncoder(job.textEncoder());
+        if (job.textEncoder() != null || job.upsample()) {   // the set's name first, then the rest: nothing downloads
+            Found named = checkImage(find(model, Capability.IMAGE, false));
+            if (job.upsample()) checkUpsampler(named);
+            if (job.textEncoder() != null) encoder = textEncoder(job.textEncoder());
         }
         Found f = checkImage(find(model, Capability.IMAGE, true));
         if (encoder != null) withTextEncoder(f, encoder);
         var request = new ImageRequest(job.prompt(), job.width(), job.height(), job.n(), job.steps(), job.cfg(), job.seed(),
-                encoder == null ? null : encoder.toString());
+                encoder == null ? null : encoder.toString(), job.upsample());
         try { return opened(imageProvider, f.id(), ImageMaker.class).generate(request); }
-        catch (RuntimeException e) { throw provided(e, "prompt"); }
+        catch (RuntimeException e) { throw upsampled(e); }
+    }
+
+    /**
+     * The prompt upsampler of the set a request names, which it asks for ({@code upsample}), on disk already
+     * ({@link PromptUpsampler#files}): a set without one is a 400 on {@code upsample} naming the sets that have one,
+     * and one whose upsampler isn't all downloaded a 404 there, saying how to pull it; nothing is downloaded for it,
+     * whether or not this server downloads models, as it can be larger than the image set.
+     */
+    private void checkUpsampler(Found f) {
+        try { PromptUpsampler.files(f.set() != null ? f.set().id() : f.id(), runtime.settings().hub()); }
+        catch (UnknownModelException e) {
+            throw ApiError.noSuchModel(e.getMessage() + ", or leave upsample out: a request never downloads it", "upsample");
+        }
+        catch (IllegalArgumentException e) { throw ApiError.badRequest(e.getMessage(), "upsample"); }
+    }
+
+    /**
+     * What an image call threw, as {@link #provided} gives it for {@code prompt}; but an upsampler's caption too long to
+     * draw ({@link PromptUpsampler.TooLongException}) is {@link ApiError#upsampledTooLong}: the model's answer, not the
+     * request, was at fault.
+     */
+    private static RuntimeException upsampled(RuntimeException e) {
+        if (e instanceof PromptUpsampler.TooLongException tooLong) return ApiError.upsampledTooLong(tooLong.getMessage());
+        return provided(e, "prompt");
     }
 
     /**
@@ -530,7 +558,8 @@ final class ProviderEngines implements Engines {
      * are decoded only then, but before the set is downloaded, so a file that doesn't decode fetches nothing; and a
      * request the provider refuses is a 400 on {@code prompt}, as a draw's is. A text encoder the job names is looked
      * up on disk before the set is fetched, and checked against the set's own once it is, as a draw's is
-     * ({@link #images}).
+     * ({@link #images}); a prompt upsampler it asks for is looked up on disk in {@link #checkEdit}, and asked with the
+     * images as its references.
      */
     @Override public List<Image> edit(String model, EditJob job) {
         checkEdit(model, job);
@@ -541,19 +570,23 @@ final class ProviderEngines implements Engines {
         if (encoder != null) withTextEncoder(f, encoder);
         ImageJob j = job.image();
         var request = new ImageRequest(j.prompt(), j.width(), j.height(), j.n(), j.steps(), j.cfg(), j.seed(),
-                encoder == null ? null : encoder.toString());
+                encoder == null ? null : encoder.toString(), j.upsample());
         try { return edits.edit(f.id(), request, images); }
-        catch (RuntimeException e) { throw provided(e, "prompt"); }
+        catch (RuntimeException e) { throw upsampled(e); }
     }
 
     /**
      * The prompt, then the model's name checked as {@link #edit} finds it, but with nothing downloaded; then the job,
-     * and the text encoder it names, if any, on disk ({@link #textEncoder}: a 404 on {@code text_encoder} for one that
-     * isn't). Its shape is checked once the set is found with its files, in {@link #edit}.
+     * and the prompt upsampler it asks for ({@link #checkUpsampler}: a 400 on {@code upsample} for a set without one,
+     * a 404 there for one not on disk), and the text encoder it names, if any, on disk ({@link #textEncoder}: a 404 on
+     * {@code text_encoder} for one that isn't). Its shape is checked once the set is found with its files, in
+     * {@link #edit}.
      */
     @Override public void checkEdit(String model, EditJob job) {
         checkField("prompt", () -> Requests.imagePrompt(job.image().prompt()));
-        checkEdit(find(model, Capability.IMAGE, false), job);
+        Found f = find(model, Capability.IMAGE, false);
+        checkEdit(f, job);
+        if (job.image().upsample()) checkUpsampler(f);
         if (job.image().textEncoder() != null) textEncoder(job.image().textEncoder());
     }
 

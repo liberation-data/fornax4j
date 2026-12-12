@@ -204,7 +204,10 @@ class StubEngines implements Engines {
                 .append(labels.size() * requests.size()).append("},\"ends_with_turn_end\":true}").toString();
     }
 
-    /** Black PNGs of the size asked for, encoded as fornax-sd's provider encodes them. */
+    /**
+     * Black PNGs of the size asked for, encoded as fornax-sd's provider encodes them; an upsampled job's each with the
+     * caption "upsampled: " and its prompt, as its revised prompt.
+     */
     @Override public List<Image> images(String model, ImageJob job) {
         models.add(model);
         requests.add(job.toString());
@@ -215,7 +218,7 @@ class StubEngines implements Engines {
         List<Image> out = new ArrayList<>();
         for (int i = 0; i < job.n(); i++)
             out.add(new Image(ImageGeneration.png(new BufferedImage(job.width(), job.height(), BufferedImage.TYPE_INT_RGB)),
-                    job.width(), job.height()));
+                    job.width(), job.height(), job.upsample() ? "upsampled: " + job.prompt() : null));
         return out;
     }
 

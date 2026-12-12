@@ -119,12 +119,19 @@ interface Engines extends AutoCloseable {
     /**
      * An image request, checked. steps and cfg are null where the request leaves them to the model
      * ({@code ModelCatalog.imageSteps}, {@code imageCfg}); textEncoder where it leaves the model its own text encoder,
-     * else the path or reference it names in its place ({@code text_encoder}), checked as a name, not yet looked up.
+     * else the path or reference it names in its place ({@code text_encoder}), checked as a name, not yet looked up;
+     * upsample whether the model's prompt upsampler rewrites the prompt first ({@code upsample}).
      */
-    record ImageJob(String prompt, int width, int height, Integer steps, Double cfg, long seed, int n, String textEncoder) {
-        /** With the model's own text encoder. */
+    record ImageJob(String prompt, int width, int height, Integer steps, Double cfg, long seed, int n, String textEncoder,
+                    boolean upsample) {
+        /** Not upsampled. */
+        ImageJob(String prompt, int width, int height, Integer steps, Double cfg, long seed, int n, String textEncoder) {
+            this(prompt, width, height, steps, cfg, seed, n, textEncoder, false);
+        }
+
+        /** With the model's own text encoder, not upsampled. */
         ImageJob(String prompt, int width, int height, Integer steps, Double cfg, long seed, int n) {
-            this(prompt, width, height, steps, cfg, seed, n, null);
+            this(prompt, width, height, steps, cfg, seed, n, null, false);
         }
     }
 

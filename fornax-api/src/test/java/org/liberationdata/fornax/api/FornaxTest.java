@@ -96,12 +96,14 @@ class FornaxTest {
                     send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"chat\"]}");
             case "/v1/models/flux2-klein", "/v1/models/refused", "/v1/models/garbled-image", "/v1/models/url-image",
                  "/v1/models/bad-base64", "/v1/models/no-images", "/v1/models/not-an-object", "/v1/models/images-not-a-list",
-                 "/v1/models/short-images", "/v1/models/extra-images" ->
+                 "/v1/models/short-images", "/v1/models/extra-images", "/v1/models/bad-revised" ->
                     send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"image\",\"speech\"]}");
             case "/v1/models/kokoro" -> send(ex, 200, "{\"id\":\"kokoro\",\"capabilities\":[\"speech\"]}");
             case "/v1/models/editor" -> send(ex, 200, "{\"id\":\"editor\",\"capabilities\":[\"image_edit\"]}");
             case "/v1/images/edits" -> send(ex, 200, "{\"created\":1,\"data\":[{\"b64_json\":\""
-                    + java.util.Base64.getEncoder().encodeToString(png(32, 16)) + "\"}],\"output_format\":\"png\",\"size\":\"32x16\"}");
+                    + java.util.Base64.getEncoder().encodeToString(png(32, 16)) + "\""
+                    + (seen.get(path).contains("name=\"upsample\"\r\n\r\ntrue\r\n") ? ",\"revised_prompt\":\"upsampled\"" : "")
+                    + "}],\"output_format\":\"png\",\"size\":\"32x16\"}");
             case "/v1/models/ltx-2.5-distilled" -> send(ex, 200, "{\"id\":\"ltx-2.5-distilled\",\"capabilities\":[\"video\"]}");
             case "/v1/models/broken" -> send(ex, 500, "oops");
             case "/v1/models/garbled" -> send(ex, 200, "<html>");
@@ -125,7 +127,10 @@ class FornaxTest {
                 else if (body.contains("\"model\":\"no-images\"")) send(ex, 200, "{\"created\":1}");
                 else if (body.contains("\"model\":\"not-an-object\"")) send(ex, 200, "[]");
                 else {   // as Fornax4j Server answers: the n images asked for, each a PNG, b64_json (short or extra: one fewer or more)
-                    String png = "{\"b64_json\":\"" + java.util.Base64.getEncoder().encodeToString(png(32, 16)) + "\"}";
+                    // an upsampled request's images say what was drawn, as revised_prompt
+                    String revised = body.contains("\"model\":\"bad-revised\"") ? ",\"revised_prompt\":5"
+                            : body.contains("\"upsample\":true") ? ",\"revised_prompt\":\"upsampled \\u00e9\"" : "";
+                    String png = "{\"b64_json\":\"" + java.util.Base64.getEncoder().encodeToString(png(32, 16)) + "\"" + revised + "}";
                     if (body.contains("\"model\":\"images-not-a-list\"")) { send(ex, 200, "{\"data\":" + png + "}"); return; }
                     int n = ((Number) Json.map(Json.parse(body)).get("n")).intValue();
                     n += body.contains("\"model\":\"short-images\"") ? -1 : body.contains("\"model\":\"extra-images\"") ? 1 : 0;
@@ -1478,6 +1483,34 @@ class FornaxTest {
         }
     }
 
+    /**
+     * Upsampling is sent as Fornax4j Server's {@code upsample}, in a draw's JSON and an edit's form, only when asked
+     * for; each image of the reply carries the server's {@code revised_prompt}, and one not upsampled none. A
+     * revised_prompt that isn't a string is the server's fault (#825).
+     */
+    @Test
+    void upsampleIsSentByBothImageRoutesOnlyWhenAskedAndEachImageSaysWhatWasDrawn() {
+        try (Fornax fornax = remote()) {
+            var drawn = fornax.imageMaker("flux2-klein").generate(ImageRequest.of("a kiln").withN(2).withUpsample(true));
+            assertEquals(Boolean.TRUE, Json.map(Json.parse(seen.get("/v1/images/generations"))).get("upsample"));
+            assertEquals(List.of("upsampled \u00e9", "upsampled \u00e9"), drawn.stream().map(Image::revisedPrompt).toList());
+            var plain = fornax.imageMaker("flux2-klein").generate(ImageRequest.of("a kiln").withUpsample(false));
+            assertFalse(seen.get("/v1/images/generations").contains("upsample"), "not upsampled: not sent");
+            assertNull(plain.getFirst().revisedPrompt());
+
+            var edit = ImageEditRequest.of("a kiln", List.of(Image.of(png(32, 16))));
+            var edited = fornax.imageEditor("editor").edit(edit.withUpsample(true));
+            assertTrue(seen.get("/v1/images/edits").contains("name=\"upsample\"\r\n\r\ntrue\r\n"), seen.get("/v1/images/edits"));
+            assertEquals("upsampled", edited.getFirst().revisedPrompt());
+            assertNull(fornax.imageEditor("editor").edit(edit).getFirst().revisedPrompt());
+            assertFalse(seen.get("/v1/images/edits").contains("upsample"), "not upsampled: not sent");
+
+            var bad = assertThrows(UnexpectedReplyException.class,
+                    () -> fornax.imageMaker("bad-revised").generate(ImageRequest.of("a kiln")));
+            assertTrue(bad.getMessage().contains("revised_prompt that isn't a string"), bad.getMessage());
+        }
+    }
+
     @Test
     void anAsyncImageIsTheSyncOne() throws Exception {
         try (Fornax fornax = remote()) {
@@ -1799,6 +1832,20 @@ class FornaxTest {
         assertNull(new ImageEditRequest("p", List.of(png), 64, 64, 1, 2, 1.0, 3L).textEncoder());
         assertEquals("e.gguf", e.withTextEncoder("e.gguf").withSize(64, 64).withN(2).withSteps(1).withCfgScale(1).withSeed(1)
                 .textEncoder());
+        // the constructors of the releases before upsample still make a request not upsampled, and every wither keeps it (#825)
+        assertFalse(r.upsample());
+        assertFalse(new ImageRequest("p", 64, 128, 3, 5, 2.0, 9L, "e.gguf").upsample());
+        assertEquals(new ImageRequest("p", 64, 128, 3, 5, 2.0, 9L, "e.gguf", true), r.withUpsample(true).withSize(64, 128)
+                .withN(3).withSteps(5).withCfgScale(2).withSeed(9).withTextEncoder("e.gguf"));
+        assertFalse(e.upsample());
+        assertFalse(new ImageEditRequest("p", List.of(png), 64, 64, 1, 2, 1.0, 3L, "e.gguf").upsample());
+        assertEquals(new ImageEditRequest("p", List.of(png), 64, 64, 2, 1, 1.0, 1L, "e.gguf", true), e.withUpsample(true)
+                .withSize(64, 64).withN(2).withSteps(1).withCfgScale(1).withSeed(1).withTextEncoder("e.gguf"));
+        assertTrue(e.withUpsample(true).withUpsample(false).withUpsample(true).upsample());
+        // an image drawn from the request's own prompt has no revised one: the constructor of the releases before it
+        assertNull(new Image(png.png(), 32, 16).revisedPrompt());
+        assertEquals("caption", png.withRevisedPrompt("caption").revisedPrompt());
+        assertEquals(32, png.withRevisedPrompt("caption").width());
     }
 
     @Test

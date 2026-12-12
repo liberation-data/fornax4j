@@ -19,16 +19,24 @@ import java.util.Objects;
  *                 {@code org/name[@commit][:TAG]} reference, that must be on disk already (it is never downloaded for
  *                 this) and of the shape the model was trained with (a fine-tune of its own); see
  *                 {@link #withTextEncoder}
+ * @param upsample whether the model's prompt upsampler rewrites the prompt first, into the detailed caption the model
+ *                 was trained on, which is drawn instead: see {@link #withUpsample}
  */
 public record ImageRequest(String prompt, int width, int height, int n, Integer steps, Double cfgScale, Long seed,
-                           String textEncoder) {
+                           String textEncoder, boolean upsample) {
     public ImageRequest {
         Objects.requireNonNull(prompt, "prompt");
     }
 
+    /** Not upsampled: the constructor of the releases before {@link #upsample} came. */
+    public ImageRequest(String prompt, int width, int height, int n, Integer steps, Double cfgScale, Long seed,
+                        String textEncoder) {
+        this(prompt, width, height, n, steps, cfgScale, seed, textEncoder, false);
+    }
+
     /** With the model's own text encoder: the constructor of the releases before {@link #textEncoder} came. */
     public ImageRequest(String prompt, int width, int height, int n, Integer steps, Double cfgScale, Long seed) {
-        this(prompt, width, height, n, steps, cfgScale, seed, null);
+        this(prompt, width, height, n, steps, cfgScale, seed, null, false);
     }
 
     /** One 1024x1024 image of {@code prompt}, with the model's own steps and guidance and a random seed. */
@@ -36,21 +44,23 @@ public record ImageRequest(String prompt, int width, int height, int n, Integer 
 
     /** In multiples of 16, from 64 to 4096 a side and at most 4 megapixels. */
     public ImageRequest withSize(int width, int height) {
-        return new ImageRequest(prompt, width, height, n, steps, cfgScale, seed, textEncoder);
+        return new ImageRequest(prompt, width, height, n, steps, cfgScale, seed, textEncoder, upsample);
     }
 
-    public ImageRequest withN(int n) { return new ImageRequest(prompt, width, height, n, steps, cfgScale, seed, textEncoder); }
+    public ImageRequest withN(int n) {
+        return new ImageRequest(prompt, width, height, n, steps, cfgScale, seed, textEncoder, upsample);
+    }
 
     public ImageRequest withSteps(int steps) {
-        return new ImageRequest(prompt, width, height, n, steps, cfgScale, seed, textEncoder);
+        return new ImageRequest(prompt, width, height, n, steps, cfgScale, seed, textEncoder, upsample);
     }
 
     public ImageRequest withCfgScale(double cfgScale) {
-        return new ImageRequest(prompt, width, height, n, steps, cfgScale, seed, textEncoder);
+        return new ImageRequest(prompt, width, height, n, steps, cfgScale, seed, textEncoder, upsample);
     }
 
     public ImageRequest withSeed(long seed) {
-        return new ImageRequest(prompt, width, height, n, steps, cfgScale, seed, textEncoder);
+        return new ImageRequest(prompt, width, height, n, steps, cfgScale, seed, textEncoder, upsample);
     }
 
     /**
@@ -63,6 +73,22 @@ public record ImageRequest(String prompt, int width, int height, int n, Integer 
      * The model loaded with it is another model in the pool from the one with its own, so the two are never mixed up.
      */
     public ImageRequest withTextEncoder(String textEncoder) {
-        return new ImageRequest(prompt, width, height, n, steps, cfgScale, seed, textEncoder);
+        return new ImageRequest(prompt, width, height, n, steps, cfgScale, seed, textEncoder, upsample);
+    }
+
+    /**
+     * Drawn from the prompt as the model's prompt upsampler rewrites it, as {@code fornax image --upsample} draws: a
+     * language model that turns a short request into the detailed caption the image model was trained on (FLUX 3 Image
+     * Klein's, {@code flux3-klein}, the optional part {@code pup} of its set). The caption drawn is each image's {@link
+     * Image#revisedPrompt}. The upsampler must be on disk already ({@code fornax pull flux3-klein --with pup}): it is
+     * never downloaded for a request, whatever the server or the {@code Fornax} may download otherwise, and one that
+     * isn't there is refused as an unknown model; a model without an upsampler refuses the request. It is loaded, asked
+     * and freed before the image model is leased or loaded for this request (in a server the memory it takes is held
+     * from the pool's budget meanwhile, beside any set already loaded); a caption longer than an image
+     * prompt may be ({@link org.liberationdata.fornax.api.internal.Requests#MAX_IMAGE_PROMPT} characters) fails the
+     * request.
+     */
+    public ImageRequest withUpsample(boolean upsample) {
+        return new ImageRequest(prompt, width, height, n, steps, cfgScale, seed, textEncoder, upsample);
     }
 }

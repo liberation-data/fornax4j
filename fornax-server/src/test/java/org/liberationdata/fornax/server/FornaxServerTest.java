@@ -1260,7 +1260,7 @@ class FornaxServerTest {
         var img = ImageIO.read(new ByteArrayInputStream(Base64.getDecoder().decode((String) get(j, "data", 0, "b64_json"))));
         assertEquals(512, img.getWidth());
         assertEquals(256, img.getHeight());
-        assertEquals("ImageJob[prompt=a kiln, width=512, height=256, steps=4, cfg=null, seed=5, n=2, textEncoder=null]", engines.requests.get(0));
+        assertEquals("ImageJob[prompt=a kiln, width=512, height=256, steps=4, cfg=null, seed=5, n=2, textEncoder=null, upsample=false]", engines.requests.get(0));
         // steps left out are the model's to choose (ModelCatalog.imageSteps), as cfg is
         assertEquals(200, post("/v1/images/generations", "{\"model\": \"flux2-klein\", \"prompt\": \"p\", \"size\": \"64x64\"}").statusCode());
         assertTrue(engines.requests.get(engines.requests.size() - 1).contains("steps=null, cfg=null"), engines.requests.toString());
@@ -1320,7 +1320,7 @@ class FornaxServerTest {
         assertEquals(1, ((List<?>) get(j, "data")).size());
         var img = ImageIO.read(new ByteArrayInputStream(Base64.getDecoder().decode((String) get(j, "data", 0, "b64_json"))));
         assertEquals(192, img.getWidth());
-        assertEquals("qwen-image-edit|ImageJob[prompt=make it night, width=192, height=112, steps=4, cfg=null, seed=5, n=1, textEncoder=null]"
+        assertEquals("qwen-image-edit|ImageJob[prompt=make it night, width=192, height=112, steps=4, cfg=null, seed=5, n=1, textEncoder=null, upsample=false]"
                 + "|png 200x120|no mask", engines.edited.getLast());
     }
 
@@ -1374,7 +1374,7 @@ class FornaxServerTest {
         assertEquals(200, r.statusCode(), r.body());
         assertEquals(2, ((List<?>) get(json(r), "data")).size());
         assertEquals("128x64", get(json(r), "size"));
-        assertEquals("flux2-klein|ImageJob[prompt=the cat on the sofa, width=128, height=64, steps=null, cfg=1.5, seed=9, n=2, textEncoder=null]"
+        assertEquals("flux2-klein|ImageJob[prompt=the cat on the sofa, width=128, height=64, steps=null, cfg=1.5, seed=9, n=2, textEncoder=null, upsample=false]"
                 + "|png 100x60,jpeg 32x32,png 64x64|no mask", engines.edited.getLast());
         var auto = edit(FormPart.field("model", "flux2-klein"), FormPart.field("prompt", "p"), FormPart.field("size", "auto"),
                 FormPart.file("image[]", picture("jpeg", 32, 32)), FormPart.file("image[]", picture("png", 100, 60)));
@@ -1389,7 +1389,7 @@ class FornaxServerTest {
         var r = post("/v1/images/generations", "{\"model\": \"flux2-klein\", \"prompt\": \"p\", \"size\": \"64x64\", "
                 + "\"text_encoder\": \"someone/enc-GGUF:Q8_0\"}");
         assertEquals(200, r.statusCode(), r.body());
-        assertTrue(engines.requests.getLast().endsWith(", textEncoder=someone/enc-GGUF:Q8_0]"), engines.requests.getLast());
+        assertTrue(engines.requests.getLast().endsWith(", textEncoder=someone/enc-GGUF:Q8_0, upsample=false]"), engines.requests.getLast());
         int asked = engines.requests.size();
         String notAString = "text_encoder must be a string: an org/name:TAG reference or a chat model's alias";
         String blank = "text_encoder must not be blank: leave it out for the model's own";
@@ -1405,13 +1405,60 @@ class FornaxServerTest {
         var edit = edit(FormPart.field("model", "flux2-klein"), FormPart.field("prompt", "p"),
                 FormPart.file("image", picture("png", 64, 64)), FormPart.field("text_encoder", "someone/Enc-GGUF:Q8_0"));
         assertEquals(200, edit.statusCode(), edit.body());
-        assertTrue(engines.edited.getLast().contains(", textEncoder=someone/Enc-GGUF:Q8_0]|"), engines.edited.getLast());
+        assertTrue(engines.edited.getLast().contains(", textEncoder=someone/Enc-GGUF:Q8_0, upsample=false]|"), engines.edited.getLast());
         int edits = engines.edited.size();
         var refused = edit(FormPart.field("model", "flux2-klein"), FormPart.field("prompt", "p"),
                 FormPart.file("image", picture("png", 64, 64)), FormPart.field("text_encoder", " "));
         assertEquals(400, refused.statusCode(), refused.body());
         assertEquals("text_encoder", get(json(refused), "error", "param"));
         assertEquals(blank, get(json(refused), "error", "message"));
+        assertEquals(edits, engines.edited.size());
+    }
+
+    /**
+     * Fornax4j's own upsample is passed on by both image routes, a JSON boolean or a form's true or false, and each image
+     * of an upsampled reply carries the caption it was drawn from as revised_prompt, OpenAI's name; one not upsampled
+     * has none. Anything else is a 400 on upsample, before the engines are asked (#825).
+     */
+    @Test void upsampleIsPassedOnByBothImageRoutesAndTheirRepliesSayWhatWasDrawn() throws Exception {
+        var r = post("/v1/images/generations", "{\"model\": \"flux3-klein\", \"prompt\": \"a fox\", \"size\": \"64x64\", "
+                + "\"n\": 2, \"upsample\": true}");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(engines.requests.getLast().endsWith(", upsample=true]"), engines.requests.getLast());
+        assertEquals("upsampled: a fox", get(json(r), "data", 0, "revised_prompt"));
+        assertEquals("upsampled: a fox", get(json(r), "data", 1, "revised_prompt"), "on each image");
+        var plain = post("/v1/images/generations", "{\"model\": \"flux3-klein\", \"prompt\": \"a fox\", \"size\": \"64x64\", "
+                + "\"upsample\": false}");
+        assertEquals(200, plain.statusCode(), plain.body());
+        assertTrue(engines.requests.getLast().endsWith(", upsample=false]"), engines.requests.getLast());
+        assertFalse(((Map<?, ?>) get(json(plain), "data", 0)).containsKey("revised_prompt"), plain.body());
+        int asked = engines.requests.size();
+        for (String bad : List.of("\"true\"", "1", "0", "[]", "{}", "\"yes\"")) {
+            var x = post("/v1/images/generations", "{\"model\": \"flux3-klein\", \"prompt\": \"p\", \"upsample\": " + bad + "}");
+            assertEquals(400, x.statusCode(), bad);
+            assertEquals("upsample", get(json(x), "error", "param"));
+            assertEquals("upsample must be true or false", get(json(x), "error", "message"));
+        }
+        assertEquals(asked, engines.requests.size(), "none reached the engines");
+
+        var edit = edit(FormPart.field("model", "flux3-klein"), FormPart.field("prompt", "make it night"),
+                FormPart.file("image", picture("png", 64, 64)), FormPart.field("upsample", "true"));
+        assertEquals(200, edit.statusCode(), edit.body());
+        assertTrue(engines.edited.getLast().contains(", upsample=true]|"), engines.edited.getLast());
+        assertEquals("upsampled: make it night", get(json(edit), "data", 0, "revised_prompt"));
+        var notUpsampled = edit(FormPart.field("model", "flux3-klein"), FormPart.field("prompt", "make it night"),
+                FormPart.file("image", picture("png", 64, 64)), FormPart.field("upsample", " false "));
+        assertEquals(200, notUpsampled.statusCode(), notUpsampled.body());
+        assertTrue(engines.edited.getLast().contains(", upsample=false]|"), engines.edited.getLast());
+        assertFalse(((Map<?, ?>) get(json(notUpsampled), "data", 0)).containsKey("revised_prompt"), notUpsampled.body());
+        int edits = engines.edited.size();
+        for (String bad : List.of("yes", "1", "TRUE", "")) {
+            var refused = edit(FormPart.field("model", "flux3-klein"), FormPart.field("prompt", "p"),
+                    FormPart.file("image", picture("png", 64, 64)), FormPart.field("upsample", bad));
+            assertEquals(400, refused.statusCode(), bad + ": " + refused.body());
+            assertEquals("upsample", get(json(refused), "error", "param"));
+            assertEquals("upsample must be true or false", get(json(refused), "error", "message"));
+        }
         assertEquals(edits, engines.edited.size());
     }
 

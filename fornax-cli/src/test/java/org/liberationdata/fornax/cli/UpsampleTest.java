@@ -14,6 +14,7 @@ import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Part;
 import org.liberationdata.fornax.hub.ModelSet.Source;
 import org.liberationdata.fornax.hub.RepoIndex;
+import org.liberationdata.fornax.sd.PromptUpsampler;
 
 import java.awt.image.BufferedImage;
 import java.io.BufferedReader;
@@ -194,7 +195,7 @@ class UpsampleTest {
     }
 
     /** A stand-in for the upsampler in llama.cpp: records what it was loaded with and asked, and whether it was freed. */
-    static final class StandIn implements Image.Upsampler {
+    static final class StandIn implements PromptUpsampler.Model {
         final List<String> requests = new ArrayList<>();
         final List<Integer> images = new ArrayList<>();
         Path gguf, mmproj;
