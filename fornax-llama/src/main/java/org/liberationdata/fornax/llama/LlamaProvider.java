@@ -85,9 +85,12 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     /**
      * The KV cache's size, read from the GGUF's header where {@code fornax.isolation} says models run: in this JVM
      * ({@link LlamaModel#kvCacheBytes}), or with {@code process} in the helper process that reads headers
-     * ({@link HeaderReader}), so that this JVM never parses a downloaded file's header.
+     * ({@link HeaderReader}), so that this JVM never parses a downloaded file's header. Public for a model another
+     * module loads outside this provider's pool, but holds the pool's budget for (fornax-sd's prompt upsampler).
+     *
+     * @throws IllegalStateException if the file can't be read as a GGUF
      */
-    static long kvCacheBytes(String gguf, int contextTokens) {
+    public static long kvCacheBytes(String gguf, int contextTokens) {
         return Isolation.configured() == Isolation.PROCESS ? HeaderReader.SHARED.kvBytes(gguf, contextTokens)
                 : LlamaModel.kvCacheBytes(gguf, contextTokens);
     }

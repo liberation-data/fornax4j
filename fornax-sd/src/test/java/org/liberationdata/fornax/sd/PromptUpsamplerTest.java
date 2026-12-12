@@ -139,4 +139,52 @@ class PromptUpsamplerTest {
         assertThrows(IllegalArgumentException.class, () -> PromptUpsampler.systemPrompts(json));
         assertThrows(IllegalArgumentException.class, () -> new PromptUpsampler(Map.of("t2i", "x"), new StandIn()));
     }
+
+    /**
+     * What fornax image --upsample, a server's upsample and fornax-api's withUpsample share (#825): the model loaded,
+     * asked and freed, whatever it answered; system prompts that aren't the model's as an IllegalStateException (the
+     * files', not the request's, fault); and a caption held to the length an image prompt may be.
+     */
+    @Test void upsamplingFromItsFilesLoadsAsksAndFreesTheModel(@TempDir Path dir) throws Exception {
+        Path prompts = Files.writeString(dir.resolve("system_prompts.json"), "{\"t2i\": \"DRAW\", \"i2i\": \"EDIT\"}");
+        var files = Map.of("pup", dir.resolve("pup.gguf"), "pup-mmproj", dir.resolve("mmproj.gguf"), "pup-prompts", prompts);
+        var model = new StandIn();
+        boolean[] closed = {false};
+        List<Path> loaded = new ArrayList<>();
+        PromptUpsampler.Loader loader = (gguf, mmproj) -> {
+            loaded.add(gguf);
+            loaded.add(mmproj);
+            closed[0] = false;
+            return new PromptUpsampler.Model() {
+                @Override public String chatJson(String requestJson, List<BufferedImage> images) {
+                    return model.chatJson(requestJson, images);
+                }
+
+                @Override public void close() { closed[0] = true; }
+            };
+        };
+        assertEquals("A detailed caption.", PromptUpsampler.upsample(files, "a fox", List.of(), loader));
+        assertEquals(List.of(dir.resolve("pup.gguf"), dir.resolve("mmproj.gguf")), loaded);
+        assertTrue(closed[0], "freed");
+        assertEquals("DRAW", model.get("messages", 0, "content"));
+
+        model.reply = " ";
+        assertEquals("the prompt upsampler gave no prompt", assertThrows(IllegalStateException.class,
+                () -> PromptUpsampler.upsample(files, "a fox", List.of(), loader)).getMessage());
+        assertTrue(closed[0], "freed even so");
+
+        Files.writeString(prompts, "{\"t2i\": \"only one\"}");
+        var e = assertThrows(IllegalStateException.class, () -> PromptUpsampler.upsample(files, "a fox", List.of(), loader));
+        assertTrue(e.getMessage().endsWith("has no i2i system prompt"), e.getMessage());
+        assertEquals(4, loaded.size(), "not loaded for prompts that aren't the model's");
+
+        String longest = "a".repeat(org.liberationdata.fornax.api.internal.Requests.MAX_IMAGE_PROMPT);
+        assertSame(longest, PromptUpsampler.drawable(longest));
+        var tooLong = assertThrows(PromptUpsampler.TooLongException.class, () -> PromptUpsampler.drawable(longest + "a"));
+        assertEquals(4001, tooLong.length());
+        assertEquals("the upsampled prompt is 4001 characters, more than the 4000 the image model takes", tooLong.getMessage());
+        assertEquals("flux3-klein", PromptUpsampler.sets());
+        assertEquals(5L + 6L, PromptUpsampler.bytes(Map.of("pup", Files.writeString(dir.resolve("pup.gguf"), "12345"),
+                "pup-mmproj", Files.writeString(dir.resolve("mmproj.gguf"), "123456")), loader), "its files' bytes, by default");
+    }
 }

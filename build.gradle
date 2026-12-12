@@ -497,7 +497,12 @@ project(':fornax-acestep').tasks.withType(Test).configureEach {
 }
 
 project(':fornax-sd') {
-    dependencies { testImplementation project(':fornax-core').sourceSets.test.output }   // GgufHeaderTest.gguf, for text encoders' headers
+    dependencies {
+        testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, for text encoders' headers
+        // the prompt upsampler (PromptUpsampler.LLAMA) is a vision chat model in llama.cpp, loaded for an image request
+        // that asks for it and freed before the image model draws
+        implementation project(':fornax-llama')
+    }
 }
 
 project(':fornax-demucs') {

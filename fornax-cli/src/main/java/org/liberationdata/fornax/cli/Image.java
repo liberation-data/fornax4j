@@ -1,5 +1,6 @@
 package org.liberationdata.fornax.cli;
 
+import org.liberationdata.fornax.UnknownModelException;
 import org.liberationdata.fornax.api.internal.Requests;
 import org.liberationdata.fornax.cli.Args.UsageException;
 import org.liberationdata.fornax.hub.FornaxHub;
@@ -7,8 +8,6 @@ import org.liberationdata.fornax.hub.ModelCatalog;
 import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.hub.ModelSet.Kind;
 import org.liberationdata.fornax.hub.TextEncoders;
-import org.liberationdata.fornax.hub.ModelStatus;
-import org.liberationdata.fornax.llama.LlamaModel;
 import org.liberationdata.fornax.sd.DiffusionModel;
 import org.liberationdata.fornax.sd.PromptUpsampler;
 
@@ -60,82 +59,47 @@ final class Image {
     record Job(String prompt, int width, int height, int steps, double cfg, long seed) {
         /** The same job with another prompt (the upsampler's), held to the length the engine takes. */
         Job withPrompt(String p) {
-            if (p.length() > Requests.MAX_IMAGE_PROMPT) throw new Main.Failure("the upsampled prompt is " + p.length()
-                    + " characters, more than the " + Requests.MAX_IMAGE_PROMPT + " the image model takes; run without --upsample");
+            try { PromptUpsampler.drawable(p); }
+            catch (PromptUpsampler.TooLongException e) {
+                throw new Main.Failure(e.getMessage() + "; run without --upsample");
+            }
             return new Job(p, width, height, steps, cfg, seed);
         }
     }
 
-    /** The catalogue's sets that have a prompt upsampler ({@link ModelCatalog#UPSAMPLER}), for messages: "flux3-klein". */
-    static String upsamplerSets() {
-        return String.join(", ", ModelCatalog.withGroup(ModelCatalog.UPSAMPLER).stream().map(ModelSet::id).toList());
-    }
+    /** The catalogue's sets that have a prompt upsampler ({@link PromptUpsampler#sets}): "flux3-klein". */
+    static String upsamplerSets() { return PromptUpsampler.sets(); }
 
     /**
-     * The prompt upsampler's files for the set {@code spec} names, by role, from the disk alone: {@code --upsample}
-     * never downloads it, as it can be larger than the image model, so one not on disk is a failure that says how to
-     * pull it.
+     * The prompt upsampler's files for the set {@code spec} names, by role, from the disk alone
+     * ({@link PromptUpsampler#files}): {@code --upsample} never downloads it, as it can be larger than the image model,
+     * so one not on disk is a failure that says how to pull it.
      *
      * @throws UsageException for a model without an upsampler, naming the sets that have one
      * @throws Main.Failure   when its upsampler isn't (all) on disk
      */
     static Map<String, Path> upsamplerFiles(String spec, FornaxHub hub) {
-        var set = ModelCatalog.byName(spec).filter(m -> m.optionalGroup(ModelCatalog.UPSAMPLER).isPresent());
-        if (set.isEmpty()) throw new UsageException("--upsample: " + spec + " has no prompt upsampler; "
-                + upsamplerSets() + " has one");
-        ModelStatus s = hub.status(set.get().group(ModelCatalog.UPSAMPLER));
-        if (!s.available()) throw new Main.Failure(set.get().id() + "'s prompt upsampler is "
-                + (s.state() == ModelStatus.State.PARTIAL ? "only partly downloaded" : "not downloaded")
-                + ": pull it with fornax pull " + set.get().id() + " --with " + ModelCatalog.UPSAMPLER
-                + ", or draw without --upsample.");
-        return s.paths();
-    }
-
-    /** A loaded upsampler model, freed when closed. */
-    interface Upsampler extends PromptUpsampler.Engine, AutoCloseable {
-        @Override void close();
-    }
-
-    /** Loads the upsampler's model and its vision projector. */
-    @FunctionalInterface
-    interface UpsamplerLoader {
-        Upsampler load(Path gguf, Path mmproj);
+        try { return PromptUpsampler.files(spec, hub); }
+        catch (UnknownModelException e) { throw new Main.Failure(e.getMessage() + ", or draw without --upsample."); }
+        catch (IllegalArgumentException e) { throw new UsageException("--upsample: " + e.getMessage()); }
     }
 
     /**
-     * The upsampler's caption for the prompt and references ({@link PromptUpsampler}), printed so the person sees what
-     * is drawn and can reuse it. The model is loaded by {@code loader} and closed before this returns, so the image
-     * model loads into the memory it had.
+     * The upsampler's caption for the prompt and references ({@link PromptUpsampler#upsample(Map, String, List,
+     * PromptUpsampler.Loader)}), printed so the person sees what is drawn and can reuse it. The model is loaded by
+     * {@code loader} and closed before this returns, so the image model loads into the memory it had.
      */
     static String upsampled(Args a, Map<String, Path> files, String prompt, List<BufferedImage> refs, PrintStream err,
-                            UpsamplerLoader loader) throws IOException {
-        Map<String, String> systemPrompts;
-        try { systemPrompts = PromptUpsampler.systemPrompts(files.get(ModelCatalog.UPSAMPLER_PROMPTS)); }
-        catch (IllegalArgumentException e) { throw new Main.Failure(e.getMessage()); }
+                            PromptUpsampler.Loader loader) throws IOException {
         Path gguf = files.get(ModelCatalog.UPSAMPLER_MODEL), mmproj = files.get(ModelCatalog.UPSAMPLER_MMPROJ);
         Fit.llama(a, gguf, mmproj, -1, PromptUpsampler.CONTEXT, err);
         err.println("[fornax] upsampling the prompt with " + Fmt.name(gguf.getFileName().toString()));
         long t0 = System.nanoTime();
         String caption;
-        try (Upsampler model = loader.load(gguf, mmproj)) {
-            caption = new PromptUpsampler(systemPrompts, model).upsample(prompt, refs);
-        } catch (IllegalStateException e) {
-            throw new Main.Failure(e.getMessage());
-        }
+        try { caption = PromptUpsampler.upsample(files, prompt, refs, loader); }
+        catch (IllegalStateException e) { throw new Main.Failure(e.getMessage()); }
         err.printf(Locale.ROOT, "[fornax] upsampled in %s:%n%s%n", Fmt.seconds(secs(t0)), caption);
         return caption;
-    }
-
-    /** The upsampler in llama.cpp's in-process vision chat, as {@code fornax see} runs a vision model. */
-    static Upsampler llama(Path gguf, Path mmproj) {
-        LlamaModel model = new LlamaModel(gguf.toString(), mmproj.toString(), -1, PromptUpsampler.CONTEXT);
-        return new Upsampler() {
-            @Override public String chatJson(String requestJson, List<BufferedImage> images) {
-                return model.chatJson(requestJson, images.stream().map(LlamaModel.Image::of).toList(), null);
-            }
-
-            @Override public void close() { model.close(); }
-        };
     }
 
     static int run(Args a, FornaxHub hub, PrintStream out, PrintStream err) throws IOException {
@@ -157,7 +121,8 @@ final class Image {
         Map<String, Path> files = a.option("text-encoder", null) == null ? m.files()
                 : withEncoder(m, a.option("text-encoder", null), hub, err);
         if (upsampler != null)   // loaded, asked and freed before the image model loads: the two never share memory
-            job = job.withPrompt(upsampled(a, upsampler, prompt, ref == null ? List.of() : List.of(ref), err, Image::llama));
+            job = job.withPrompt(upsampled(a, upsampler, prompt, ref == null ? List.of() : List.of(ref), err,
+                    PromptUpsampler.LLAMA));
 
         boolean terminal = Main.terminal();
         Fit.set(a, m.set(), files.values(), err);

@@ -50,14 +50,11 @@ class UpsampleIT {
 
     /** The caption for a request and references, from the real model, loaded and freed here. */
     static String upsample(String request, List<BufferedImage> refs) throws IOException {
-        var prompts = PromptUpsampler.systemPrompts(pup.get(ModelCatalog.UPSAMPLER_PROMPTS));
         long t0 = System.nanoTime();
-        try (Image.Upsampler model = Image.llama(pup.get(ModelCatalog.UPSAMPLER_MODEL), pup.get(ModelCatalog.UPSAMPLER_MMPROJ))) {
-            String caption = new PromptUpsampler(prompts, model).upsample(request, refs);
-            System.out.printf(Locale.ROOT, "upsampled in %.1f s, %d words:%n%s%n", (System.nanoTime() - t0) / 1e9,
-                    caption.split("\\s+").length, caption);
-            return caption;
-        }
+        String caption = PromptUpsampler.upsample(pup, request, refs, PromptUpsampler.LLAMA);
+        System.out.printf(Locale.ROOT, "upsampled in %.1f s, %d words:%n%s%n", (System.nanoTime() - t0) / 1e9,
+                caption.split("\\s+").length, caption);
+        return caption;
     }
 
     /** What a caption to draw with is: English prose, no reasoning, short enough for the image model. */
