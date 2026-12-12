@@ -22,10 +22,10 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * POST /api/transcribe with the real engines, on the explainer's first narration clip (14 s of synthesized speech,
- * decoded with ffmpeg): Whisper large-v3-turbo with word times, and Qwen3-ASR 0.6B with text alone, each within a word
- * error rate of the clip's script. Each is skipped unless its model is in the Hugging Face cache; all of them without
- * ffmpeg or the native libraries.
+ * POST /api/transcribe with the real engines, on the first of the tests' speech clips (testdata/speech/1.mp3, 14 s of
+ * synthesized speech, decoded with ffmpeg): Whisper large-v3-turbo with word times, and Qwen3-ASR 0.6B with text alone,
+ * each within a word error rate of the clip's script. Each is skipped unless its model is in the Hugging Face cache;
+ * all of them without ffmpeg or the native libraries.
  */
 class TranscribeIT {
     static Studio studio;
@@ -36,9 +36,9 @@ class TranscribeIT {
 
     @BeforeAll
     static void start() throws Exception {
-        Path narration = Stream.of("videos/explainer/narration", "../videos/explainer/narration").map(Path::of)
-                .filter(Files::isDirectory).findFirst().orElse(null);
-        assumeTrue(narration != null, "the explainer's narration isn't in this checkout");
+        Path narration = Stream.of("testdata/speech", "../testdata/speech").map(Path::of)
+                .filter(d -> Files.isRegularFile(d.resolve("1.mp3"))).findFirst().orElse(null);
+        assumeTrue(narration != null, "the speech clips (testdata/speech) aren't in this checkout");
         Path wav = Files.createTempFile("narration-1", ".wav");
         try {
             Process p;
@@ -55,9 +55,9 @@ class TranscribeIT {
         } finally {
             Files.deleteIfExists(wav);
         }
-        // the script, without the voice's name on the first line or the [pause] marks
+        // the script, without its [pause] marks
         List<String> lines = Files.readAllLines(narration.resolve("1.txt"));
-        script = String.join(" ", lines.subList(1, lines.size())).replaceAll("\\[pause[^]]*]", " ");
+        script = String.join(" ", lines).replaceAll("\\[pause[^]]*]", " ");
         studio = new Studio(new Catalog(), 8L << 30, null, EnumSet.noneOf(Catalog.Kind.class), Files.createTempDirectory("studio-it"));
         server = new StudioServer(studio, 0);
         server.start();
@@ -140,7 +140,7 @@ class TranscribeIT {
             cur = t;
         }
         double wer = prev[h.size()] / (double) r.size();
-        // the clip's 21 words: Qwen3-ASR gets 3 wrong, mostly "Fornax" and "your JVM" (SpeechRecognitionIT)
+        // the clip's 28 words: Qwen3-ASR gets them all right (SpeechRecognitionIT)
         assertTrue(wer <= 0.25, "WER " + wer + ": " + text);
     }
 

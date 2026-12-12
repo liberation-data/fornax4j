@@ -20,9 +20,9 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * {@code fornax transcribe --model qwen3-asr-0.6b} on the explainer's narration (videos/explainer/narration, seven clips
+ * {@code fornax transcribe --model qwen3-asr-0.6b} on the tests' speech clips (testdata/speech, seven clips
  * of synthesized speech, 2.2 minutes, decoded with ffmpeg), scored against the scripts as scripts/AsrEval.java scores
- * them: one clip, and all seven twice over (4.4 minutes), which it hears in two pieces cut at a pause. Skipped unless
+ * them: one clip, and all seven twice over (4.3 minutes), which it hears in two pieces cut at a pause. Skipped unless
  * Qwen3-ASR 0.6B is in the Hugging Face cache, with ffmpeg on the PATH and the native library built.
  */
 class TranscribeIT {
@@ -35,11 +35,11 @@ class TranscribeIT {
         findNarration();
     }
 
-    /** Sets {@link #narration}, or skips the test when this checkout hasn't the explainer's narration. */
+    /** Sets {@link #narration}, or skips the test when this checkout hasn't the speech clips (testdata/speech). */
     static void findNarration() {
-        narration = Stream.of("videos/explainer/narration", "../videos/explainer/narration").map(Path::of)
-                .filter(Files::isDirectory).findFirst().orElse(null);
-        assumeTrue(narration != null, "the explainer's narration isn't in this checkout");
+        narration = Stream.of("testdata/speech", "../testdata/speech").map(Path::of)
+                .filter(d -> Files.isRegularFile(d.resolve("1.mp3"))).findFirst().orElse(null);
+        assumeTrue(narration != null, "the speech clips (testdata/speech) aren't in this checkout");
     }
 
     final ByteArrayOutputStream out = new ByteArrayOutputStream(), err = new ByteArrayOutputStream();
@@ -57,7 +57,7 @@ class TranscribeIT {
         Path wav = dir.resolve("1.wav");
         clip(1).writeWav(wav.toFile());
         assertEquals(0, run("transcribe", wav.toString(), "--model", "qwen3-asr-0.6b"), err.toString());
-        // the clip's 21 words, 3 of them wrong as llama-mtmd-cli has them too (SpeechRecognitionIT)
+        // the clip's 28 words, all of them right (SpeechRecognitionIT)
         assertWer(script(1), out.toString(), 0.25);
         assertFalse(err.toString().contains("pieces"), err.toString());
     }
@@ -79,7 +79,7 @@ class TranscribeIT {
         all.writeWav(wav.toFile());
         assertEquals(0, run("transcribe", wav.toString(), "--model", "qwen3-asr-0.6b"), err.toString());
         assertTrue(err.toString().contains(", in 2 pieces"), err.toString());
-        // AsrEval has 9.2% over the clips one at a time; names make about half of it
+        // 5.1% here on the Radeon 8060S, against AsrEval's 2.9% over the clips one at a time; mostly "Fornax"
         assertWer(said.toString(), out.toString(), 0.15);
     }
 
@@ -121,10 +121,10 @@ class TranscribeIT {
         return new Audio(l, r, clips.getFirst().sampleRate());
     }
 
-    /** What clip i says: its script, without the voice's name on the first line or the [pause] marks. */
+    /** What clip i says: its script, without its [pause] marks. */
     static String script(int i) throws Exception {
         List<String> lines = Files.readAllLines(narration.resolve(i + ".txt"));
-        return String.join(" ", lines.subList(1, lines.size())).replaceAll("\\[pause[^]]*]", " ");
+        return String.join(" ", lines).replaceAll("\\[pause[^]]*]", " ");
     }
 
     /** Word error rate, in lower case with punctuation as spaces and apostrophes dropped, as AsrEval scores it. */

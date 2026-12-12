@@ -546,7 +546,7 @@ final class Catalog {
      * its {@code transcription:} alias, so the studio's downloads find it. Their {@code words} default says whether the
      * model times each word, as its {@code word_times} trait does (Whisper does; Qwen3-ASR and LFM3-Audio give text alone, and
      * refuse a request for word times), and {@code fast} marks Qwen3-ASR 0.6B, about twice large-v3-turbo's
-     * speed (0.59 s a clip against 1.2 s, at a word error rate of 9.2% against 8.0%, in the speech-to-text guide's
+     * speed (0.51 s a clip against 1.09 s, at a word error rate of 2.9% against 3.5%, in the speech-to-text guide's
      * comparison). A model that gives text alone but whose prompt can name the language spoken (LFM3-Audio's) has a
      * {@code languages} default, {@code [{"code", "name"}]} in order of name, the ones it may be asked for
      * ({@link SpeechRecognition.Recogniser#languages}); Whisper takes any code and has none.

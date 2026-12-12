@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * Qwen3-ASR 0.6B transcribes the first clip of the explainer's narration (videos/explainer/narration/1.mp3, 14 s of
+ * Qwen3-ASR 0.6B transcribes the first of the tests' speech clips (testdata/speech/1.mp3, 14 s of
  * synthesized speech) through chat with an {@link Audio}, through chatJson with an MP3 input_audio part, and in a
  * worker process, each within a word error rate of its script. Skipped unless the model is in the Hugging Face cache
  * and the native library is built.
@@ -30,8 +30,8 @@ class SpeechRecognitionIT {
     static final Options GREEDY = Options.DEFAULT.withTemperature(0).withMaxTokens(256);
     static final String ASK = "Transcribe audio to text";
     /**
-     * The worst word error rate accepted. Qwen3-ASR 0.6B gets 3 of the clip's 21 words wrong (0.14), as llama-mtmd-cli
-     * does on the same file: "Fornax" and "your JVM" ("Fortis", "U GPM") and a dropped "a".
+     * The worst word error rate accepted. Qwen3-ASR 0.6B gets all of the clip's 28 words right (0); the margin is for
+     * other GPUs and backends, and for "Fornax", the name most models miss.
      */
     static final double MAX_WER = 0.25;
     static LlamaModel model;
@@ -45,18 +45,18 @@ class SpeechRecognitionIT {
     @AfterAll
     static void close() { if (model != null) model.close(); }
 
-    /** The narration's folder: the tests run in the module's directory, the eval script in the repository's. */
+    /** The speech clips' folder, testdata/speech: tests run in the module's directory, the eval script at the root. */
     static Path narration() {
-        Path p = Stream.of("videos/explainer/narration", "../videos/explainer/narration").map(Path::of)
-                .filter(Files::isDirectory).findFirst().orElse(null);
-        assumeTrue(p != null, "the explainer's narration isn't in this checkout");
+        Path p = Stream.of("testdata/speech", "../testdata/speech").map(Path::of)
+                .filter(d -> Files.isRegularFile(d.resolve("1.mp3"))).findFirst().orElse(null);
+        assumeTrue(p != null, "the speech clips (testdata/speech) aren't in this checkout");
         return p;
     }
 
-    /** What clip i says: its script, without the voice's name on the first line or the [pause] marks. */
+    /** What clip i says: its script, without its [pause] marks. */
     static String script(int i) throws Exception {
         List<String> lines = Files.readAllLines(narration().resolve(i + ".txt"));
-        return String.join(" ", lines.subList(1, lines.size())).replaceAll("\\[pause[^]]*]", " ");
+        return String.join(" ", lines).replaceAll("\\[pause[^]]*]", " ");
     }
 
     /** Lower case, punctuation as spaces (so "X-ray" is two words either way), apostrophes dropped. */

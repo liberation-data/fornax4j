@@ -6,3 +6,5 @@
 plugins/fornax4j/scripts/* text eol=lf
 # ONNX Runtime's LICENSE is hashed byte for byte into artifact.inputs (settings.gradle, #793): as CRLF, every build fails.
 native/onnxruntime/LICENSE text eol=lf
+# The speech clips and their scripts stay byte for byte as make.sh made them (testdata/speech/README.md).
+testdata/speech/* -text
