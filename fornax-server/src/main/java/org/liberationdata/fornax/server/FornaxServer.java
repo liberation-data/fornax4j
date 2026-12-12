@@ -254,8 +254,11 @@ public final class FornaxServer implements AutoCloseable {
         this.origins = Set.copyOf(b.cors);
         this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys);
         this.pluginStopTimeout = b.pluginStopTimeout;
-        // a plugin refused (its jar not the one pinned): before the port is taken and the model pool made
-        this.plugins = b.pluginsFile == null ? Plugins.none() : Plugins.load(PluginsFile.read(b.pluginsFile), keys != null, log);
+        // a plugin refused (its jar not the one pinned, a name taken twice): before the port is taken and the pool made
+        List<Plugins.Spec> wanted = new ArrayList<>();
+        if (b.pluginsFile != null) PluginsFile.read(b.pluginsFile).forEach(e -> wanted.add(Plugins.Spec.of(e)));
+        wanted.addAll(b.given);
+        this.plugins = Plugins.load(wanted, keys != null, log);
         Engines made = null;   // the engines made here, closed if the build fails after them (a test's own are its own)
         try {
             this.maxBody = Math.min(b.maxBodyBytes, Integer.MAX_VALUE - 8);   // an array's most
@@ -341,7 +344,8 @@ public final class FornaxServer implements AutoCloseable {
      * The pins first: they are absolute, so they win the memory budget, and a model given to start with that doesn't fit
      * beside them fails the start, its message naming the pinned models that hold the memory; as does one saved as
      * pinned whose pin couldn't be honoured and still can't be once it is loaded (over the pin cap): its load is a pin.
-     * Then it starts its plugins ({@link Builder#plugins}), in the order of their names. Returns this.
+     * Then it starts its plugins ({@link Builder#plugins}, {@link Builder#plugin}), in the order of their names. Returns
+     * this.
      *
      * @throws RuntimeException as the engines throw, when a model won't download or load (the server is closed then)
      * @throws IllegalStateException naming the plugin, for one whose {@code start} throws (the server is closed then,
@@ -2015,6 +2019,8 @@ public final class FornaxServer implements AutoCloseable {
         private java.time.InstantSource clock = java.time.InstantSource.system();
         private long videoStorageBytes = VideoJobs.MAX_STORED_BYTES;
         private java.nio.file.Path pluginsFile;
+        /** The plugins given to {@link #plugin}, in order. */
+        private final List<Plugins.Spec> given = new ArrayList<>();
         private Duration pluginStopTimeout = Plugins.STOP_TIMEOUT;
 
         private Builder() {}
@@ -2082,6 +2088,38 @@ public final class FornaxServer implements AutoCloseable {
          * unload. {@code /health} lists them.
          */
         public Builder plugins(java.nio.file.Path file) { this.pluginsFile = file; return this; }
+
+        /**
+         * A plugin from the embedding app's own code, run as a plugin from the {@link #plugins} file is, without a
+         * jar, a pin or a plugins file. The pin is there so that a server runs only the third-party code its operator
+         * chose; this code is the app's own, already in its JVM and trusted as the rest of it is, so there is nothing
+         * to pin. Third-party jars still go through the plugins file.
+         *
+         * <p>Its name is its {@link org.liberationdata.fornax.api.plugin.ServerPlugin#name}, asked here, as a jar's is
+         * asked as it loads; it must be distinct from every other plugin's, given here or in the plugins file, which
+         * {@link #build} checks. From then on it is a plugin like the jars' ones, by the same code: {@link #build}
+         * refuses it, as it does a jar's, when it is set to listen on an address other than loopback and the server has
+         * no API key ({@link #apiKey} or {@link #keysFile}), which its {@code ctx.guard()} then requires; it starts,
+         * among the others in the order of their names, once the models have loaded, with the same context
+         * ({@code ctx.fornax()} over the server's models, its settings as {@code ctx.config()}); a start that throws
+         * fails {@link FornaxServer#start}, naming it; and it stops before the models unload. Unlike a jar's, it has no
+         * class loader of its own: it runs in its class's, as the app's other code does. Call this once for each. An
+         * instance runs in one server at a time: {@link #build} refuses one that another server, not yet closed, holds
+         * (the same builder's earlier one included), or whose {@code start} or {@code stop} was still running as its
+         * server stopped waiting for it (10 seconds): that one is held for good.
+         *
+         * @param listen   where its own listener is to bind ({@code ctx.listenAddress()}), resolved; null for
+         *                 {@code 127.0.0.1:0}, as a plugins file without a {@code listen} line gives
+         * @param settings its own settings ({@code ctx.config()}), copied here; empty for none
+         * @throws NullPointerException     for a null plugin or settings, or settings holding a null key or value
+         * @throws IllegalArgumentException for a plugin whose name isn't 1 to 64 lower-case letters, digits and
+         *                                  hyphens, or a listen address that isn't resolved
+         */
+        public Builder plugin(org.liberationdata.fornax.api.plugin.ServerPlugin plugin, InetSocketAddress listen,
+                              Map<String, String> settings) {
+            given.add(Plugins.Spec.given(plugin, listen, settings));
+            return this;
+        }
 
         /**
          * For tests: a model of the test's own, served to the server's plugins under its {@code id()} in place of

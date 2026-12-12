@@ -49,6 +49,8 @@ import java.util.regex.Pattern;
 final class PluginsFile {
     /** A plugin's name: what {@code ServerPlugin.name()} must be. */
     static final Pattern NAME = Pattern.compile("[a-z0-9][a-z0-9-]{0,63}");
+    /** Where a plugin's listener binds unless told otherwise: loopback, any free port. */
+    static final InetSocketAddress DEFAULT_LISTEN = new InetSocketAddress(InetAddress.getLoopbackAddress(), 0);
     /** A plugin's lines the server reads; its others are the plugin's own. */
     static final List<String> SERVER_KEYS = List.of("jar", "sha256", "listen");
 
@@ -140,7 +142,7 @@ final class PluginsFile {
 
     /** {@code host:port} or {@code [v6]:port}; loopback port 0 for none. */
     static InetSocketAddress listen(Path file, String name, String value) {
-        if (value == null || value.isEmpty()) return new InetSocketAddress(InetAddress.getLoopbackAddress(), 0);
+        if (value == null || value.isEmpty()) return DEFAULT_LISTEN;
         String key = "plugin." + name + ".listen";
         int colon = value.lastIndexOf(':');
         if (colon <= 0) throw bad(file, key, "must be HOST:PORT (127.0.0.1:8095, [::1]:8095)");

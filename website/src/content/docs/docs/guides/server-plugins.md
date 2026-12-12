@@ -1,6 +1,6 @@
 ---
 title: Server plugins
-description: Run your own code inside a Fornax4j Server's process, sharing its loaded models and memory budget, from a jar the operator pins by its SHA-256.
+description: Run your own code inside a Fornax4j Server's process, sharing its loaded models and memory budget, from a jar the operator pins by its SHA-256, or from the code of an app that embeds the server.
 ---
 
 :::caution[Alpha]
@@ -18,7 +18,7 @@ server.
 A plugin is code in the server's JVM. The JDK has had no in-process sandbox since the SecurityManager was removed, so
 **a plugin is trusted the moment it loads**. The protection is in what gets loaded:
 
-- **Nothing loads unless its operator lists it.** A server loads plugins only from its plugins file:
+- **Nothing loads unless its operator lists it.** A server loads plugin jars only from its plugins file:
   `plugins/plugins.properties` in its data directory, if there is one, or the file `--plugins FILE` names. On Linux and
   macOS that file, and every folder on its path, must be root's or the server's user's and written by no one else, as
   the keys file must, or the server doesn't start. Fornax4j never downloads code.
@@ -36,6 +36,10 @@ A plugin is code in the server's JVM. The JDK has had no in-process sandbox sinc
   given is the API surface it uses, not a security boundary.
 
 Untrusted extensions belong out of process: a later option, not this one.
+
+A plugin an app that embeds the server gives it from its own code ([below](#a-plugin-from-the-apps-own-code)) has no
+jar, pin or class loader of its own: it is the app's code, already in the JVM and trusted as the rest of it is. Its
+listener is held to the same rule as a jar plugin's, and it gets the same context.
 
 ## Writing a plugin
 
@@ -103,10 +107,10 @@ started (`null`, the default, for a plugin with none).
 | | |
 |---|---|
 | `ctx.fornax()` | the server's models, in-process: a `Fornax` over the server's own engines and model pool, the same objects `Fornax.open()` gives (`transcriber(id)`, `speaker(id)`, `chat(id)`, `models()` and the rest). A model the server has loaded is used as it is, and what a plugin's calls load and hold counts against the server's budget, as a request's does. The server owns it: `close()` does nothing, and it is closed once the plugin has stopped. On a server given stand-ins, it serves those instead ([Testing a plugin](#testing-a-plugin)) |
-| `ctx.config()` | the plugin's own settings from the plugins file, read-only |
+| `ctx.config()` | the plugin's own settings from the plugins file (or given with it to the builder), read-only |
 | `ctx.log()` | a `System.Logger` named for the plugin (`org.liberationdata.fornax.plugin.NAME`): INFO and above go to the server's log as `plugin NAME: ...`, on one line: line breaks and other control characters are written escaped (`\n`) |
 | `ctx.auth()` | the server's API keys: `accepts(key)` checks one, hashed and compared in constant time, against the keys as they are now (a key added or revoked in the keys file is seen within a second); `required()` says whether the server takes keys at all |
-| `ctx.listenAddress()` | where its own listener is to bind: the plugins file's `listen`, else `127.0.0.1:0` (loopback, any free port) |
+| `ctx.listenAddress()` | where its own listener is to bind: the plugins file's `listen` (or the address given with it to the builder), else `127.0.0.1:0` (loopback, any free port) |
 | `ctx.guard()` | the server's own request checks, for its listener (below) |
 
 ### Its own listener
@@ -184,6 +188,41 @@ plugins file /srv/fornax/plugins/plugins.properties can be written by group, who
 A `dir` set in the file is held to the same rule for its folder and the folders on its path: no one else could run a
 jar from it, as each is pinned, but one put in place of a pinned jar would stop the server starting. Keep the file and
 its folders the server user's alone, such as `plugins` in the data directory (0700).
+
+## A plugin from the app's own code
+
+An app that embeds the server, and ships a plugin in its own code, gives it to the builder instead: no jar, no pin and
+no plugins file. The pin is there so that a server runs only the third-party code its operator chose; the app's own
+code is already in its JVM, so there is nothing to pin. Third-party jars still go through the plugins file.
+
+<!-- snippet: EmbeddedPlugin#builder -->
+```java
+import org.liberationdata.fornax.server.FornaxServer;
+
+import java.net.InetSocketAddress;
+import java.util.Map;
+
+// the app's own plugin, from its own code: no jar, pin or plugins file
+var server = FornaxServer.builder()
+        .plugin(new ModelsPlugin(), new InetSocketAddress("127.0.0.1", 8095), Map.of("greeting", "hello"))
+        .build().start();
+try {
+    // the plugin is running, beside the server's own routes, on the same models
+} finally {
+    server.close();
+}
+```
+
+`plugin(plugin, listen, settings)` takes the instance, where its listener binds (`null` for `127.0.0.1:0`, as a plugins
+file without a `listen` line gives) and its own settings (copied; `Map.of()` for none). Its name is its `name()`, held
+to the same rule, and no two plugins may share one, given to the builder or listed in the plugins file: `build()`
+fails, naming both. From then on it is a plugin like any other, by the same code: an address past loopback needs the
+server's API key (`apiKey` or `keysFile`), or `build()` fails; it starts among the others in the order of their names,
+with the same `ctx`; a `start` that throws stops the server from starting, naming it; and it stops before the models
+unload. It runs in its own class's loader, as the rest of the app does. Call `plugin` once for each. An instance runs
+in one server at a time: `build()` fails for one that another server, not yet closed, holds, such as the same builder's
+earlier server, or one whose `start` or `stop` was still running when its server gave up waiting for it (a new instance
+runs then).
 
 `GET /health` lists the plugins running: `"plugins": [{"name": "models-list", "version": "1.0", "url":
 "http://127.0.0.1:8095/"}]`, and the server's log says each one as it starts.

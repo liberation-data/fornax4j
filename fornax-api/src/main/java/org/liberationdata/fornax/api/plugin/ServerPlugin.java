@@ -11,7 +11,9 @@ import java.net.URI;
  * class loader sees the JDK and fornax-api, nothing else of the server's, so the jar carries any other library it uses
  * (never fornax-api itself, which the server refuses). Nothing loads unless the server's operator lists the plugin in
  * its plugins file, with the jar's SHA-256: see the server guide's "Plugins". A plugin is trusted code once it loads;
- * the protection is in what is loaded.
+ * the protection is in what is loaded. An app that embeds the server may instead give it a plugin of its own code
+ * ({@code FornaxServer.Builder.plugin}): no jar or pin, as that code is already in its JVM, and the same life
+ * otherwise.
  *
  * <p>The server calls {@link #start} once, after its models given to start with have loaded and before it answers
  * requests, and {@link #stop} once as it stops, before its models are unloaded. A plugin whose {@code start} throws
@@ -20,8 +22,9 @@ import java.net.URI;
 public interface ServerPlugin {
 
     /**
-     * Its name: from 1 to 64 lower-case letters, digits and hyphens, starting with a letter or a digit. The plugins
-     * file lists it under this name, which must match, and {@code /health} shows it.
+     * Its name: from 1 to 64 lower-case letters, digits and hyphens, starting with a letter or a digit, and no other
+     * plugin's on the server. The plugins file lists it under this name, which must match, and {@code /health} and the
+     * server's log show it.
      */
     String name();
 
