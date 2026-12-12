@@ -456,6 +456,10 @@ class ChatStreamTest {
                     + "data: {\"error\":{\"message\":\"bad schema\",\"type\":\"invalid_request_error\"}}\n\n"), new ChatAssembly(d -> {})));
             assertEquals("bad schema", bad.getMessage());
             assertFalse(bad instanceof ContextFullException, "a bad request of another kind isn't one");
+            var invalid = assertInstanceOf(ServerInvalidRequestException.class, bad, "the server's refusal, not this client's");
+            assertEquals(ServerFailedException.IN_STREAM, invalid.status());
+            assertEquals(server.base().toString(), invalid.server());
+            assertEquals("bad schema", invalid.serverMessage());
             assertEquals(FULL, assertThrows(ContextFullException.class, () -> server.events(stream(start
                     + "data: {\"error\":{\"message\":\"" + FULL + "\",\"type\":\"invalid_request_error\","
                     + "\"code\":\"context_length_exceeded\"}}\n\n"), new ChatAssembly(d -> {}))).getMessage());

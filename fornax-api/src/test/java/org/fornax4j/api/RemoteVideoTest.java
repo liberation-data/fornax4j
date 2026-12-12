@@ -281,12 +281,16 @@ class RemoteVideoTest {
                 Map.entry("model_failed", ModelFailedException.class),
                 Map.entry("model_not_loaded", NotLoadedException.class),
                 Map.entry("insufficient_memory", NoRoomException.class),
-                Map.entry("invalid_request", IllegalArgumentException.class),
+                Map.entry("invalid_request", ServerInvalidRequestException.class),
                 Map.entry("server_error", ServerFailedException.class))) {
             polls.clear();
             poll("\"status\":\"failed\",\"error\":{\"code\":\"" + c.getKey() + "\",\"message\":\"it went wrong\"}");
             var e = assertThrows(c.getValue(), () -> unwrap(model.videoAsync(VideoRequest.of("a kiln"), p -> {})), c.getKey());
             if (!(e instanceof ServerFailedException)) assertEquals("it went wrong", e.getMessage());
+            if (e instanceof ServerInvalidRequestException i) {
+                assertEquals(ServerFailedException.IN_STREAM, i.status());
+                assertEquals("invalid_request", i.code());
+            }
         }
         assertFalse(requests.contains("DELETE " + JOB));
     }
