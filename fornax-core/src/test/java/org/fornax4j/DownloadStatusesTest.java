@@ -21,7 +21,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.*;
 
 /** {@link Downloads#statuses}, read while downloads end (#860). */
-class DownloadsTest {
+class DownloadStatusesTest {
     @TempDir Path dir;
 
     /**

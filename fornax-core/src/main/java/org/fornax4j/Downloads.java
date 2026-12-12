@@ -12,7 +12,6 @@ import org.fornax4j.hub.PullTask;
 
 import java.io.IOException;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -228,7 +227,10 @@ public final class Downloads implements AutoCloseable {
     /** The set's download under way, by its id, if one is. */
     public Optional<Download> active(String id) { return Optional.ofNullable(active.get(id)); }
 
-    /** The set's download under way, or its last one's failure, by its id, if either. */
+    /**
+     * The set's download under way, or its last one's failure, by its id, if either: a download that has failed and is
+     * stopping, as failed.
+     */
     public Optional<Status> status(String id) {
         Download d = active.get(id);
         if (d != null) return Optional.of(d.failure != null ? d.failure : d.status());   // failed, about to stop: as failed
@@ -236,7 +238,10 @@ public final class Downloads implements AutoCloseable {
         return f == null ? Optional.empty() : Optional.of(f.failure);
     }
 
-    /** Every download under way, then every failure remembered. */
+    /**
+     * Every download under way, then every failure remembered: one each by set, a download that has failed and is
+     * stopping as failed.
+     */
     public List<Status> statuses() {
         // one each: a download that fails while these are read is in both maps for a moment (failed before it stops
         // being under way), so it is taken once, as failed if it has by then (#860)
