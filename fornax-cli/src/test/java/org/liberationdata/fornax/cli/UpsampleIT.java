@@ -121,15 +121,17 @@ class UpsampleIT {
         Path png = dir.resolve("upsampled.png");
         long before = GpuMemory.bytes();
         GpuMemory peak = new GpuMemory();
-        AtomicLong atLoad = new AtomicLong(-1);
+        AtomicLong atLoad = new AtomicLong(-1), peakByThen = new AtomicLong(-1);
         ByteArrayOutputStream out = new ByteArrayOutputStream(), errBytes = new ByteArrayOutputStream();
         // the moment the CLI says it loads the image model, the memory the process holds
         OutputStream watched = new OutputStream() {
             @Override public void write(int b) { errBytes.write(b); check(); }
             @Override public void write(byte[] b, int off, int len) { errBytes.write(b, off, len); check(); }
             void check() {
-                if (atLoad.get() < 0 && errBytes.toString(StandardCharsets.UTF_8).contains("[fornax] loading flux3-klein"))
+                if (peakByThen.get() < 0 && errBytes.toString(StandardCharsets.UTF_8).contains("[fornax] loading flux3-klein")) {
                     atLoad.set(GpuMemory.bytes());
+                    peakByThen.set(Math.max(peak.max(), 0));   // the upsampler's own peak, before the image model adds to it
+                }
             }
         };
         int code;
@@ -156,13 +158,17 @@ class UpsampleIT {
         assertCaption(caption);
         assertTrue(caption.toLowerCase(Locale.ROOT).contains("lighthouse"), caption);
 
-        if (atLoad.get() >= 0) {   // none open before the first model is none held
+        // readable if anything was seen held; once the upsampler is freed no DRM file may be open, which reads as none held
+        if (peak.max() > 0) {
             before = Math.max(before, 0);
-            System.out.printf(Locale.ROOT, "GPU memory: %.2f GB before, %.2f GB peak, %.2f GB as the image model loads%n",
-                    before / 1e9, peak.max() / 1e9, atLoad.get() / 1e9);
+            long atLoadBytes = Math.max(atLoad.get(), 0);
+            System.out.printf(Locale.ROOT, "GPU memory: %.2f GB before, %.2f GB upsampler peak, %.2f GB as the image model loads%n",
+                    before / 1e9, peakByThen.get() / 1e9, atLoadBytes / 1e9);
             long q8 = Files.size(pup.get(ModelCatalog.UPSAMPLER_MODEL));
-            assertTrue(peak.max() - before > q8 / 2, "the upsampler never showed in GPU memory: is it on the GPU?");
-            assertTrue(atLoad.get() - before < q8 / 4, "the upsampler is still in memory as the image model loads");
+            assertTrue(peakByThen.get() - before > q8 / 2, "the upsampler never showed in GPU memory: is it on the GPU?");
+            assertTrue(atLoadBytes - before < q8 / 4, "the upsampler is still in memory as the image model loads");
+        } else {
+            System.out.println("GPU memory not readable here (no DRM fdinfo): the freed-before-load check is skipped");
         }
     }
 
