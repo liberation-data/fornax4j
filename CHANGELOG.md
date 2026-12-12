@@ -53,6 +53,13 @@ frequency penalty, so its review stops.
   model and checks that the reply finishes well under its cap
   ([#832](https://github.com/liberation-data/fornax4j/issues/832)).
 
+### Known issues
+
+- On HIP (ROCm), Decide's scores for requests decoded together in one batch can differ slightly from the same requests
+  scored one at a time, so the batch tests `DecideIT`, `DecideSlidingWindowIT` and `DecideServerIT` fail there. Vulkan
+  and Metal agree. A label rarely changes; a fix that promises scores equal within a stated tolerance is planned for
+  0.3.17 ([#850](https://github.com/liberation-data/fornax4j/issues/850)).
+
 ## 0.3.15 (2026-12-12)
 
 Streamed speech: a conversation's first words play while the rest is still being made. Object detection, in-process

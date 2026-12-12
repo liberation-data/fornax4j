@@ -146,7 +146,8 @@ expect 2 "usage" nonsense
 real=$here/../native/onnxruntime/onnxruntime.properties
 rv=$(sed -n 's/^artifact\.version=//p' "$real") rp=$(sed -n 's/^platforms=//p' "$real")
 rm -rf "$d/central"
-out=$(ONNXRUNTIME_PROPERTIES=$real ON_CENTRAL=$d/on-central "$here/onnxruntime-central.sh" check 2>&1) && rc=0 || rc=$?
+# against the empty Central made up here, never the real one: offline, and the same answer before and after a release
+out=$(ONNXRUNTIME_PROPERTIES=$real ON_CENTRAL=$d/on-central CENTRAL_REPO="file://$d/central" "$here/onnxruntime-central.sh" check 2>&1) && rc=0 || rc=$?
 if grep -q '^artifact\.sha256\.' "$real"; then want=1 text="delete those lines"; else want=0 text="fornax-onnxruntime-* $rv isn't on Maven Central"; fi
 [ "$rc" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: the real onnxruntime.properties: $rc $out"; exit 1; }
 out=$(ONNXRUNTIME_PROPERTIES=$real "$here/onnxruntime-central.sh" pins "$d/none" 2>&1) && rc=0 || rc=$?
