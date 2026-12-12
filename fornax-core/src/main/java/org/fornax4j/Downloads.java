@@ -43,7 +43,7 @@ public final class Downloads implements AutoCloseable {
      * which says why), else null.
      */
     public record Status(String id, long downloadedBytes, long totalBytes, Throwable cause) {
-        /** Whether it failed: it is no longer under way, and {@link #cause} says why. */
+        /** Whether it failed: it is under way no longer, or about to stop, and {@link #cause} says why. */
         public boolean failed() { return cause != null; }
 
         /** How far it has got, 0 to 1, or NaN where its size isn't known. */
