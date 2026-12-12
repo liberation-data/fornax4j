@@ -2,7 +2,7 @@
   "catalogs": {},
   "aliases": {
     "fornax": {
-      "script-ref": "org.fornax4j:fornax-cli:0.3.15",
+      "script-ref": "org.fornax4j:fornax-cli:0.3.16",
       "description": "Fornax: open models in-process on your GPU, from Java. jbang fornax@fornax4j chat qwen3-4b; also image, song, speak, transcribe, see, pull, list, server",
       "java": "22+",
       "java-options": [
@@ -10,7 +10,7 @@
       ]
     },
     "chat": {
-      "script-ref": "org.fornax4j:fornax-cli:0.3.15",
+      "script-ref": "org.fornax4j:fornax-cli:0.3.16",
       "description": "Chat with a language model, downloaded on first use: jbang chat@fornax4j qwen3-4b [\"prompt\"]",
       "arguments": [
         "chat"
@@ -21,7 +21,7 @@
       ]
     },
     "image": {
-      "script-ref": "org.fornax4j:fornax-cli:0.3.15",
+      "script-ref": "org.fornax4j:fornax-cli:0.3.16",
       "description": "Draw an image: jbang image@fornax4j flux2-klein \"a red fox in the snow\"",
       "arguments": [
         "image"
@@ -32,7 +32,7 @@
       ]
     },
     "song": {
-      "script-ref": "org.fornax4j:fornax-cli:0.3.15",
+      "script-ref": "org.fornax4j:fornax-cli:0.3.16",
       "description": "Make a song: jbang song@fornax4j ace-step-turbo \"a folk song about rain\"",
       "arguments": [
         "song"
@@ -43,7 +43,7 @@
       ]
     },
     "speak": {
-      "script-ref": "org.fornax4j:fornax-cli:0.3.15",
+      "script-ref": "org.fornax4j:fornax-cli:0.3.16",
       "description": "Text to speech with Kokoro: jbang speak@fornax4j \"Hello from Fornax\"",
       "arguments": [
         "speak"
@@ -54,7 +54,7 @@
       ]
     },
     "transcribe": {
-      "script-ref": "org.fornax4j:fornax-cli:0.3.15",
+      "script-ref": "org.fornax4j:fornax-cli:0.3.16",
       "description": "Speech to text with Whisper: jbang transcribe@fornax4j talk.wav",
       "arguments": [
         "transcribe"
@@ -65,7 +65,7 @@
       ]
     },
     "see": {
-      "script-ref": "org.fornax4j:fornax-cli:0.3.15",
+      "script-ref": "org.fornax4j:fornax-cli:0.3.16",
       "description": "Ask a vision model about an image: jbang see@fornax4j qwen3-vl-4b photo.jpg",
       "arguments": [
         "see"
@@ -76,7 +76,7 @@
       ]
     },
     "server": {
-      "script-ref": "org.fornax4j:fornax-cli:0.3.15",
+      "script-ref": "org.fornax4j:fornax-cli:0.3.16",
       "description": "An OpenAI-compatible HTTP API over Fornax's models: jbang server@fornax4j",
       "arguments": [
         "server"
