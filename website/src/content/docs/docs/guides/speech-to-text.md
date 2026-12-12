@@ -352,9 +352,10 @@ for (Audio piece : talk.splitAtPauses(240))     // at most 4 minutes each, cut w
 
 That is what `fornax transcribe` and Fornax4j Studio do with Qwen3-ASR, through `SpeechRecognition` in `fornax-llama`,
 which your code can call too: `SpeechRecognition.transcribe(asr, talk, null).text()`, with the model loaded at
-`SpeechRecognition.CONTEXT`. On the seven narration clips of Fornax4j's first explainer (`testdata/speech`) joined
-twice over (4.4 minutes, two pieces), Qwen3-ASR 0.6B's word error rate was 8.3%, against 9.2% for the clips one at a
-time (below), in 8.8 s on the Radeon 8060S: cutting at a pause cost nothing here. `TranscribeIT` in `fornax-cli`
+`SpeechRecognition.CONTEXT`. On the seven speech clips of the tests (`testdata/speech`, Kokoro's speech) joined twice
+over (4.3 minutes, two pieces), Qwen3-ASR 0.6B's word error rate was 5.1%, against 2.9% for the clips one at a time
+(below), in 7.3 s on the Radeon 8060S. Most of the difference is one word: over the long audio it heard "Fornax" as
+"Fornac" each time. `TranscribeIT` in `fornax-cli`
 runs it (`./gradlew :fornax-cli:test --tests '*TranscribeIT' -Pfornax.backend=vulkan`, with the model downloaded).
 
 `new LlamaModel("qwen3-asr-0.6b")` loads it by its catalogue alias, with its mmproj, as `fornax pull qwen3-asr-0.6b`
@@ -380,22 +381,23 @@ at `audioSampleRate()` (for instance 5 samples at 44.1 kHz), which llama.cpp can
 
 ### Against Whisper
 
-The seven clips of narration from Fornax4j's first explainer video (`testdata/speech`, 2.2 minutes, 336 words of
-synthesized American English) were transcribed with each model and scored against their scripts: word error rate in
-lower case, without punctuation. The scripts spell names as the voice says them ("Comfy U.I.", "Embaybel", "four J dot
-org"), and no model writes "Fornax" as it should, so about half of every model's errors are names. Times are per clip,
+The tests' seven speech clips (`testdata/speech`, 2.2 minutes, 342 words of American English spoken by Fornax4j's own
+Kokoro, voice `af_heart`) were transcribed with each model and scored against their scripts: word error rate in lower
+case, without punctuation. The numbers are measured on Kokoro's speech, which is clearer than most recordings, so
+expect higher rates on your own audio. The scripts spell names as the voice says them ("Comfy U.I.", "Embaybel", "four
+J dot org"), and most of every model's errors are names: "Fornax" in the last clip, and "Embaybel". Times are per clip,
 warm, without loading; Radeon 8060S (Strix Halo), Vulkan.
 
 | Model | WER | Time per clip | Speed |
 |---|---|---|---|
-| Whisper large-v3-turbo (q5_0), beam 5, word timings | 8.0% (27 words) | 1.25 s | 15× real time |
-| Whisper large-v3-turbo (q5_0), greedy, word timings | 8.0% (27 words) | 1.21 s | 16× real time |
-| Qwen3-ASR 0.6B (Q8_0) | 9.2% (31 words) | 0.59 s | 32× real time |
-| Qwen3-ASR 1.7B (Q8_0) | 8.9% (30 words) | 1.07 s | 18× real time |
+| Whisper large-v3-turbo (q5_0), beam 5, word timings | 3.5% (12 words) | 1.09 s | 17× real time |
+| Whisper large-v3-turbo (q5_0), greedy, word timings | 3.5% (12 words) | 0.92 s | 20× real time |
+| Qwen3-ASR 0.6B (Q8_0) | 2.9% (10 words) | 0.51 s | 36× real time |
+| Qwen3-ASR 1.7B (Q8_0) | 4.1% (14 words) | 1.01 s | 18× real time |
 
-Whisper stays the default: it is as accurate here, and it times every word. Qwen3-ASR 0.6B is about twice as fast, but
-more of its errors are ordinary words ("a plain negative call", "stall the GPU"), where Whisper's are mostly names;
-Whisper, though, dropped the last sentence of the final clip. Whisper's times include its DTW word timing, which costs
+Whisper stays the default: it is about as accurate here, and it times every word. Qwen3-ASR 0.6B is about twice as
+fast and made two fewer errors; on both, nearly all errors are names, and the few ordinary words missed are of the
+kind of "weights" heard as "waits". Whisper's times include its DTW word timing, which costs
 it about a third (see [How words are timed](#how-words-are-timed)). On the same files, Fornax4j's Qwen3-ASR transcripts
 are the same as `llama-mtmd-cli`'s at temperature 0. To rerun the comparison, from the repository root, with ffmpeg
 on the `PATH` and the models downloaded:
@@ -455,8 +457,8 @@ try (var gemma = new LlamaModel(LlamaModel.Weights.GEMMA4_E4B)) {
 }
 ```
 
-It also transcribes when asked to, but less accurately than Qwen3-ASR: on the explainer's first clip its word
-error rate was 0.29 (8 edits to 28 words), where Qwen3-ASR's is 0.14. Use it when you want an answer about the audio rather than its words.
+It also transcribes when asked to, but less accurately than Qwen3-ASR: on the tests' first clip (Kokoro's speech) its
+word error rate was 0.036 (1 edit to 28 words: "Forenx"), where Qwen3-ASR's is 0. Use it when you want an answer about the audio rather than its words.
 It takes about 12 GB with Vulkan on an AMD Strix Halo (Radeon 8060S) with unified memory and writes about 30 tokens a
 second there. Like Qwen3-ASR, it takes the whole clip into its context, so give a long recording a context to match.
 
