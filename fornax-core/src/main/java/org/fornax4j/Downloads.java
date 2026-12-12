@@ -13,6 +13,7 @@ import org.fornax4j.hub.PullTask;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -230,17 +231,22 @@ public final class Downloads implements AutoCloseable {
     /** The set's download under way, or its last one's failure, by its id, if either. */
     public Optional<Status> status(String id) {
         Download d = active.get(id);
-        if (d != null) return Optional.of(d.status());
+        if (d != null) return Optional.of(d.failure != null ? d.failure : d.status());   // failed, about to stop: as failed
         Download f = failed.get(id);
         return f == null ? Optional.empty() : Optional.of(f.failure);
     }
 
     /** Every download under way, then every failure remembered. */
     public List<Status> statuses() {
-        List<Status> out = new ArrayList<>();
-        for (Download d : active.values()) out.add(d.status());
-        for (Download f : failed.values()) if (!active.containsKey(f.set.id())) out.add(f.failure);
-        return out;
+        // one each: a download that fails while these are read is in both maps for a moment (failed before it stops
+        // being under way), so it is taken once, as failed if it has by then (#860)
+        Map<String, Status> out = new LinkedHashMap<>();
+        for (Download d : active.values()) {
+            Status f = d.failure;
+            out.put(d.set.id(), f != null ? f : d.status());
+        }
+        for (Download f : failed.values()) out.putIfAbsent(f.set.id(), f.failure);
+        return List.copyOf(out.values());
     }
 
     /**

@@ -2758,12 +2758,18 @@ class ProviderEnginesTest {
                 .modelFolders(ModelFolders.none()).offline(false).reserveBytes(0).retryDelay(Duration.ofMillis(10)).build();
     }
 
-    /** The model as models() lists it, once {@code until} holds for it (or 30 seconds have gone). */
+    /**
+     * The model as models() lists it, once {@code until} holds for it. After 30 seconds it fails, naming the model as
+     * listed then (or not listed), so that a slow run isn't read as a wrong state (#860).
+     */
     static Engines.Listed listedOnce(ProviderEngines e, String id, java.util.function.Predicate<Engines.Listed> until) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
         while (true) {
             var l = e.models().stream().filter(m -> m.id().equals(id)).findFirst();
-            if (l.isPresent() && until.test(l.get()) || System.nanoTime() > deadline) return l.orElse(null);
+            if (l.isPresent() && until.test(l.get())) return l.get();
+            if (System.nanoTime() > deadline)
+                return fail(id + " not as awaited after 30 s: " + (l.isPresent() ? l.get().state() : "not listed")
+                        + "; downloads " + e.runtime().downloads().statuses());
             Thread.sleep(10);
         }
     }
@@ -2808,7 +2814,7 @@ class ProviderEnginesTest {
                 String bad = "test-org/Bad-GGUF:Q4_K_M";
                 e.download(bad);
                 var failed = listedOnce(e, bad, m -> m.state().error() != null);
-                assertEquals(Engines.Status.NOT_LOADED, failed.state().status());
+                assertEquals(Engines.Status.NOT_LOADED, failed.state().status(), () -> "listed as " + failed.state());
                 assertEquals("checksum_mismatch", failed.state().error().code());
                 assertEquals(-1, failed.sizeBytes(), "its part isn't the model");
                 assertFalse(failed.state().error().message().contains(dir.toString()), "no local paths");
