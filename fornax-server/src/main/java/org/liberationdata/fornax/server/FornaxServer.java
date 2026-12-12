@@ -113,8 +113,9 @@ import java.util.function.Function;
  *   <li>{@code POST /v1/decide}: a chat model's choice among labels for each input, each label's probability as the
  *       model's whole answer, scored in one pass rather than sampled ({@link #decide})</li>
  *   <li>{@code POST /v1/images/generations}: PNGs as {@code b64_json}; {@code size}, {@code n}, and {@code seed},
- *       {@code steps}, {@code cfg_scale} and {@code text_encoder} (another text encoder in the server's cache, in
- *       place of the model's own) beyond OpenAI's</li>
+ *       {@code steps}, {@code cfg_scale}, {@code text_encoder} (another text encoder in the server's cache, in
+ *       place of the model's own) and {@code upsample} (the prompt rewritten by the model's prompt upsampler first, as
+ *       each image's {@code revised_prompt}) beyond OpenAI's</li>
  *   <li>{@code POST /v1/images/edits}: the images sent (multipart, PNG or JPEG) edited as the prompt says by an image
  *       set that edits (Qwen-Image-Edit, FLUX.2 [klein], FLUX 3 Image Klein), answered as {@code /v1/images/generations} is</li>
  *   <li>{@code POST /v1/audio/speech} (WAV, at {@code sample_rate} beyond OpenAI's if asked; streamed a sentence at a
@@ -1327,11 +1328,17 @@ public final class FornaxServer implements AutoCloseable {
         sendImages(ex, engines.images(model, job), job);
     }
 
-    /** The images as both image routes answer, OpenAI's shape: each PNG as {@code b64_json} (streamed). */
+    /**
+     * The images as both image routes answer, OpenAI's shape: each PNG as {@code b64_json} (streamed), and the prompt it
+     * was drawn from as {@code revised_prompt} where that isn't the request's (an upsampled request's caption).
+     */
     private void sendImages(HttpExchange ex, List<Image> images, ImageJob job) throws IOException {
         List<Object> data = new ArrayList<>();
-        for (Image img : images)   // the provider's PNGs, as the server encoded them (ImageGeneration.png)
-            data.add(Json.obj("b64_json", Base64Json.Binary.of(img.png())));
+        for (Image img : images) {   // the provider's PNGs, as the server encoded them (ImageGeneration.png)
+            Map<String, Object> item = Json.obj("b64_json", Base64Json.Binary.of(img.png()));
+            if (img.revisedPrompt() != null) item.put("revised_prompt", img.revisedPrompt());
+            data.add(item);
+        }
         base64Json(ex, Json.obj("created", System.currentTimeMillis() / 1000, "data", data, "output_format", "png",
                 "size", job.width() + "x" + job.height()));
     }
@@ -1353,7 +1360,10 @@ public final class FornaxServer implements AutoCloseable {
      * fornax-api's clients and in-process providers check them ({@link Requests}), so the three refuse a request alike.
      * Whether the text encoder is on disk (a 404 on {@code text_encoder} if not: it is never downloaded for a request)
      * and of the model's own encoder's shape (a 400 there if not, naming both) is the engines' to check, before
-     * anything loads; the model loaded with it is another in the pool from the model with its own.
+     * anything loads; the model loaded with it is another in the pool from the model with its own. {@code upsample},
+     * true or false (a 400 on it otherwise), has the model's prompt upsampler rewrite the prompt first: whether the
+     * model has one (a 400 on {@code upsample} if not) and it is on disk (a 404 there if not: it is never downloaded
+     * for a request) is the engines' to check too, before anything loads.
      */
     static ImageJob imageJob(Map<String, Object> body) { return imageJob(body, 1024, 1024); }
 
@@ -1388,8 +1398,11 @@ public final class FornaxServer implements AutoCloseable {
             throw ApiError.badRequest("text_encoder must be a string: an org/name:TAG reference or a chat model's alias", "text_encoder");
         String textEncoder = encoder == null ? null
                 : ProviderEngines.checkedField("text_encoder", () -> Requests.textEncoder((String) encoder));
+        Object upsample = body.get("upsample");
+        if (upsample != null && !(upsample instanceof Boolean))
+            throw ApiError.badRequest("upsample must be true or false", "upsample");
         return new ImageJob(prompt, w, h, steps == null ? null : steps.intValue(), cfg == null ? null : ((Number) cfg).doubleValue(), seed, (int) n,
-                textEncoder);
+                textEncoder, Boolean.TRUE.equals(upsample));
     }
 
     /**
@@ -1418,6 +1431,8 @@ public final class FornaxServer implements AutoCloseable {
     static final long MAX_EDIT_IMAGE_PIXELS = Requests.MAX_EDIT_IMAGE_PIXELS;
     /** The form fields that are numbers, sent as text, read as JSON numbers: as {@link #imageJob} takes them. */
     private static final Set<String> NUMBER_FIELDS = Set.of("n", "steps", "seed", "cfg_scale");
+    /** The form fields that are booleans, sent as the text {@code true} or {@code false}, read as JSON's. */
+    private static final Set<String> BOOLEAN_FIELDS = Set.of("upsample");
     /** The form's file fields, read as images ({@link ImageFile}): every other part without a file name is a field. */
     private static final Set<String> EDIT_FILES = Set.of("image", "image[]", "mask");
 
@@ -1428,10 +1443,11 @@ public final class FornaxServer implements AutoCloseable {
      * characters, checked before any image is read or any model looked up; {@code mask} (a 400 on {@code mask} for
      * every model yet: none takes one); {@code model} (no default but the first edit model the server was started
      * with); and {@code n}, {@code size} ({@code auto}, the default, is the first image's, within the size limits), and
-     * Fornax4j's {@code seed}, {@code steps}, {@code cfg_scale} and {@code text_encoder}, checked as
+     * Fornax4j's {@code seed}, {@code steps}, {@code cfg_scale}, {@code text_encoder} and {@code upsample} ({@code true}
+     * or {@code false}: the prompt rewritten around the images by the model's prompt upsampler first), checked as
      * {@code /v1/images/generations} checks them ({@link #imageJob}). The reply is as that route's: PNGs as {@code b64_json}. One edit at a time decodes its
      * images and runs; others wait with their bytes. The fields, the prompt, the model and what it takes, the number of
-     * images and the mask ({@link Engines#checkEdit}), and each file's type, bytes and pixels (from its header) are
+     * images and the mask, and the upsampler asked for ({@link Engines#checkEdit}), and each file's type, bytes and pixels (from its header) are
      * refused before the request waits its turn; a file whose header reads but whose image doesn't decode is refused
      * only in its turn, as it is decoded there.
      */
@@ -1470,8 +1486,17 @@ public final class FornaxServer implements AutoCloseable {
         return new EditJob(imageJob(fields, auto.width, auto.height), images, mask);
     }
 
-    /** A form field as a JSON body has it: a number field that reads as a JSON number as that number, else its text. */
+    /**
+     * A form field as a JSON body has it: a number field that reads as a JSON number as that number, a boolean field
+     * that reads {@code true} or {@code false} as that boolean, else its text.
+     */
     private static Object field(String name, String text) {
+        if (BOOLEAN_FIELDS.contains(name))
+            return switch (text.strip()) {
+                case "true" -> Boolean.TRUE;
+                case "false" -> Boolean.FALSE;
+                default -> text;
+            };
         if (!NUMBER_FIELDS.contains(name)) return text;
         try { return org.liberationdata.fornax.Json.parse(text.strip()) instanceof Number n ? n : text; }
         catch (RuntimeException e) { return text; }

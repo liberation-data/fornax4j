@@ -762,6 +762,75 @@ class ProviderEnginesTest {
         }
     }
 
+    /** FLUX 3 Image Klein's prompt upsampler on disk, in a model folder named for each file's repo. */
+    private void upsamplerOnDisk() throws Exception {
+        for (var p : ModelCatalog.require("flux3-klein").group(ModelCatalog.UPSAMPLER).parts()) {
+            Path f = dir.resolve("models").resolve(p.primary().repo()).resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, p.role().equals(ModelCatalog.UPSAMPLER_PROMPTS)
+                    ? "{\"t2i\": \"DRAW\", \"i2i\": \"EDIT\"}".getBytes() : header(1024));
+        }
+    }
+
+    /**
+     * A request that asks for upsampling is refused on upsample, before anything is downloaded or loaded, for a draw and
+     * an edit (the edit before it waits its turn, in checkEdit): a 400 for a set without a prompt upsampler, naming the
+     * sets with one; a 404 (model_not_found) for one whose upsampler isn't on disk, saying how to pull it, with nothing
+     * downloaded though this server downloads models. With it on disk, the provider is asked to upsample; a caption it
+     * finds too long to draw is a 500 on upsample of its own code (#825).
+     */
+    @Test void upsampleIsRefusedOnItsFieldBeforeAnythingLoads() throws Exception {
+        List<Object> pulled = new CopyOnWriteArrayList<>();
+        try (var e = faked(hub(), List.of(), s -> {}, true, pulled::add)) {
+            downloaded("flux3-klein");
+            var job = new Engines.ImageJob("a fox", 64, 64, 1, null, 0, 1, null, true);
+            var edit = new Engines.EditJob(job, List.of(png(64, 64)), null);
+
+            for (org.junit.jupiter.api.function.Executable call : List.<org.junit.jupiter.api.function.Executable>of(
+                    () -> e.images("flux2-klein", job), () -> e.checkEdit("flux2-klein", edit), () -> e.edit("flux2-klein", edit))) {
+                ApiError x = assertThrows(ApiError.class, call);
+                assertEquals(400, x.status, x.getMessage());
+                assertEquals("upsample", x.param);
+                assertEquals("flux2-klein has no prompt upsampler; flux3-klein has one", x.getMessage());
+            }
+
+            for (org.junit.jupiter.api.function.Executable call : List.<org.junit.jupiter.api.function.Executable>of(
+                    () -> e.images("flux3-klein", job), () -> e.checkEdit("flux3-klein", edit), () -> e.edit("flux3-klein", edit))) {
+                ApiError x = assertThrows(ApiError.class, call);
+                assertEquals(404, x.status, x.getMessage());
+                assertEquals("upsample", x.param);
+                assertEquals("model_not_found", x.code);
+                assertEquals("flux3-klein's prompt upsampler is not downloaded: pull it with fornax pull flux3-klein --with pup, "
+                        + "or leave upsample out: a request never downloads it", x.getMessage());
+            }
+            assertEquals(List.of(), pulled, "nothing downloaded");
+            assertEquals(List.of(), fake.loaded, "refused before anything loaded");
+            assertEquals(List.of(), fake.generated);
+            assertEquals(List.of(), fake.editRequests);
+
+            upsamplerOnDisk();
+            assertEquals(1, e.images("flux3-klein", job).size());
+            assertTrue(fake.generated.getLast().upsample(), "the provider upsamples");
+            assertEquals("a fox", fake.generated.getLast().prompt(), "the request's own prompt, for the provider to rewrite");
+            e.checkEdit("flux3-klein", edit);
+            assertEquals(1, e.edit("flux3-klein", edit).size());
+            assertTrue(fake.editRequests.getLast().upsample());
+            assertEquals(List.of(), pulled);
+
+            // a caption too long to draw: the model's answer is at fault, not the request
+            fake.drawFailure = new org.liberationdata.fornax.sd.PromptUpsampler.TooLongException(4321);
+            for (org.junit.jupiter.api.function.Executable call : List.<org.junit.jupiter.api.function.Executable>of(
+                    () -> e.images("flux3-klein", job), () -> e.edit("flux3-klein", edit))) {
+                ApiError x = assertThrows(ApiError.class, call);
+                assertEquals(500, x.status, x.getMessage());
+                assertEquals("upsample", x.param);
+                assertEquals("upsampled_prompt_too_long", x.code);
+                assertEquals("the upsampled prompt is 4321 characters, more than the 4000 the image model takes; leave "
+                        + "upsample out", x.getMessage());
+            }
+        }
+    }
+
     /**
      * Where models load only when told to, a set with another text encoder can't be: its 409 names it with the encoder's
      * file name, says to leave text_encoder out, and gives the set's own id, not the variant's key with its path (#758).
@@ -1457,6 +1526,10 @@ class ProviderEnginesTest {
         final List<String> edited = new CopyOnWriteArrayList<>();
         /** The requests edit was given, as the engine is: the size, n, steps, guidance and seed asked for. */
         final List<ImageRequest> editRequests = new CopyOnWriteArrayList<>();
+        /** The requests an image handle's generate was given. */
+        final List<ImageRequest> generated = new CopyOnWriteArrayList<>();
+        /** What a draw or an edit throws on the engine's thread, if a test sets it: none, by default. */
+        volatile RuntimeException drawFailure;
         /** The requests song was given, as the engine is. */
         final List<Songs.Request> sung = new CopyOnWriteArrayList<>();
         /** Why detection can't run, as ONNX Runtime's library missing is told: null, it can, unless a test says. */
@@ -1523,6 +1596,7 @@ class ProviderEnginesTest {
         @Override public List<Image> edit(String model, ImageRequest request, List<java.awt.image.BufferedImage> images) {
             return call(model, Capability.IMAGE, (Engine e) -> {
                 editRequests.add(request);
+                if (drawFailure != null) throw drawFailure;
                 edited.add(model + "|" + images.size() + "|" + String.join(",", images.stream()
                         .map(i -> i.getWidth() + "x" + i.getHeight()).toList()));
                 return run(e, java.util.Collections.nCopies(request.n(), new Image(PNG, 1, 1)));
@@ -1653,7 +1727,11 @@ class ProviderEnginesTest {
 
             @Override public List<Image> generate(ImageRequest request) {
                 need(Capability.IMAGE);
-                return call(id(), Capability.IMAGE, (Engine e) -> run(e, List.of(new Image(new byte[] {1}, 1, 1))));
+                return call(id(), Capability.IMAGE, (Engine e) -> {
+                    generated.add(request);
+                    if (drawFailure != null) throw drawFailure;
+                    return run(e, List.of(new Image(new byte[] {1}, 1, 1)));
+                });
             }
 
             @Override public CompletableFuture<List<Image>> generateAsync(ImageRequest request) {
