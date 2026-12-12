@@ -243,7 +243,8 @@ server's checks and keys:
 The server keeps no keys for these: it asks the plugin's own key routes (`GET /v1/projects`, `POST` and `DELETE
 /v1/projects/{id}/keys`) over loopback with the caller's key, which the plugin takes as an admin key, as it takes every
 key of the server's (`ctx.auth()`). A key made so is in neither `--api-key` nor the keys file, so it opens nothing on
-`/v1`. All of a request's calls to the plugin end within 4 seconds; one that doesn't answer in time is a 502.
+`/v1`. All of a request's calls to the plugin end within 4 seconds; one that doesn't answer in time is a 502 to a POST
+or DELETE, and `GET /api/voice` says so in `reason`.
 
 ## Testing a plugin
 

@@ -2309,7 +2309,8 @@ public final class FornaxServer implements AutoCloseable {
          * /api/voice/keys {"user"}} makes a key for that user's listen and speak sockets only ({@code 201 {keyId, key,
          * baseUrl}}; a 409 with the reason while voice isn't available) and {@code DELETE /api/voice/keys/{keyId}}
          * revokes one (204, or 404). The plugin keeps the keys, asked with the caller's own key; they open nothing on
-         * {@code /v1}. A plugin that doesn't answer within the request's 4 seconds is a 502. {@code fornax server
+         * {@code /v1}. A plugin that doesn't answer within the request's 4 seconds is a 502 to a POST or
+         * DELETE ({@code GET /api/voice} says so in its reason). {@code fornax server
          * --voice-plugin NAME}.
          *
          * @param name the plugin's name; null or blank for none (the default)
