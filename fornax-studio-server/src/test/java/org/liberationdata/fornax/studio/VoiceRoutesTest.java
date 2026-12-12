@@ -48,10 +48,13 @@ class VoiceRoutesTest {
         final Map<String, String> keys = new ConcurrentHashMap<>();
         volatile String models = "{\"stt\":[{\"name\":\"whisper\"}],\"tts\":[{\"name\":\"af_heart\"}]}";
         volatile int modelsStatus = 200;
+        /** How long it takes over each call. */
+        volatile long delayMs;
 
         FakePlugin() throws IOException {
             http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             http.createContext("/", this::handle);
+            http.setExecutor(java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor());   // a slow call holds no other
             http.start();
         }
 
@@ -61,6 +64,7 @@ class VoiceRoutesTest {
             String method = ex.getRequestMethod(), path = ex.getRequestURI().getPath();
             String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             calls.add(method + " " + path + (body.isEmpty() ? "" : " " + body));
+            if (delayMs > 0) try { Thread.sleep(delayMs); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             if (!("Token " + KEY).equals(ex.getRequestHeaders().getFirst("Authorization"))) { send(ex, 401, "{}"); return; }
             if (path.equals("/v1/models")) { send(ex, modelsStatus, models); return; }
             if (path.equals("/v1/projects")) { send(ex, 200, "{\"projects\":[{\"project_id\":\"p1\",\"name\":\"here\"}]}"); return; }
@@ -213,8 +217,22 @@ class VoiceRoutesTest {
         for (String u : List.of("http://127.0.0.1:1/", "http://localhost:1/", "http://[::1]:1/", "https://127.0.0.2:1/"))
             assertTrue(VoiceRoutes.loopback(URI.create(u)), u);
         for (String u : List.of("http://192.0.2.1:1/", "http://example.com:1/", "ftp://127.0.0.1/", "http://127.0.0.1.nip.io:1/",
-                "http://0.0.0.0:1/"))
+                "http://0.0.0.0:1/", "http://127.1:1/", "http://2130706433:1/", "http://cafe:1/", "http://[::ffff:127.0.0.1]:1/"))
             assertFalse(VoiceRoutes.loopback(URI.create(u)), u);
+    }
+
+    /**
+     * A slow plugin: a key's three calls, each in time on its own, end inside the caller's 5 seconds all the same, as a
+     * 502 rather than a key the caller has given up on.
+     */
+    @Test void aSlowPluginIsAnsweredInsideTheCallersFiveSeconds() throws Exception {
+        plugin.delayMs = 1_800;   // under TIMEOUT each; three of them past 5 s
+        long t0 = System.nanoTime();
+        var r = send("POST", "/api/voice/keys", "{\"user\":\"ada\"}", KEY);
+        long took = (System.nanoTime() - t0) / 1_000_000;
+        assertEquals(502, r.statusCode(), r.body());
+        assertTrue(took < 4_800, took + " ms");
+        assertFalse(r.body().contains(KEY), r.body());
     }
 
     /** The server main starts: with no voice plugin named, the route is there and says so. */

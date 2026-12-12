@@ -103,6 +103,14 @@ class AppRoutesTest {
         assertTrue(logged.stream().anyMatch(l -> l.startsWith("error in GET /api/boom: ") && l.contains("broke at")), logged.toString());
     }
 
+    /** A request target that isn't a path ({@code OPTIONS *}, an absolute URI's empty one) is no route's, not a 500. */
+    @Test void aTargetThatIsntAPathIsNoRoutes() {
+        var routes = Map.of("/api", echo());
+        for (String p : new String[] {"*", "", "api", null}) assertNull(FornaxServer.appRoute(routes, p), p);
+        assertNotNull(FornaxServer.appRoute(routes, "/api/x/../../v1"));   // under /api as given: the app route's to refuse
+        assertNull(FornaxServer.appRoute(routes, "/v1/../api"));
+    }
+
     @Test void pathsTheServerOwnsOrThatOverlapAreRefused() {
         var b = FornaxServer.builder().route("/api/voice", echo());
         for (String p : List.of("/health", "/health/x", "/v1", "/v1/models", "/api/voice", "/api/voice/keys", "/api"))
@@ -116,7 +124,10 @@ class AppRoutesTest {
     @Test void aStartedPluginsUrlAndNoneForOthers() throws Exception {
         URI own = URI.create("http://127.0.0.1:61234/");
         ServerPlugin withUrl = new Named("voice", own), without = new Named("quiet", null);
-        start(FornaxServer.builder().plugin(withUrl, null, Map.of()).plugin(without, null, Map.of()));
+        server = FornaxServer.builder().plugin(withUrl, null, Map.of()).plugin(without, null, Map.of()).port(0)
+                .engines(engines).log(logged::add).build();
+        assertEquals(Optional.empty(), server.pluginUrl("voice"));   // built, not started yet
+        server.start();
         assertEquals(Optional.of(own), server.pluginUrl("voice"));
         assertEquals(Optional.empty(), server.pluginUrl("quiet"));
         assertEquals(Optional.empty(), server.pluginUrl("absent"));

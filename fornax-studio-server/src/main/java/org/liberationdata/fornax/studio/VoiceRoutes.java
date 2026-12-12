@@ -5,7 +5,6 @@ import org.liberationdata.fornax.server.FornaxServer;
 
 import java.io.IOException;
 import java.io.OutputStream;
-import java.net.InetAddress;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -38,7 +37,8 @@ import java.util.regex.Pattern;
  *
  * <p>The plugin is the one the app names ({@code FORNAX_STUDIO_VOICE_PLUGIN}), its address the one the server says it
  * started on ({@link FornaxServer#pluginUrl}), and only ever a loopback one. Calls to it follow no redirect, use no
- * proxy, and give up after {@link #TIMEOUT}, so an answer comes inside the 5 seconds a caller waits.
+ * proxy, and give up after {@link #TIMEOUT}, and all of a request's calls (a key takes three) within {@link #BUDGET} of
+ * its start, so an answer comes inside the 5 seconds a caller waits.
  */
 final class VoiceRoutes implements FornaxServer.AppRoute {
 
@@ -46,6 +46,11 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
     static final String PATH = "/api/voice";
     /** How long a call to the plugin may take, connecting included. */
     static final Duration TIMEOUT = Duration.ofSeconds(3);
+    /**
+     * How long a request may take, the look for a GPU and every call to the plugin in it included: inside the 5 seconds
+     * a caller waits. A call past it isn't made, and one under way when it runs out is given up.
+     */
+    static final Duration BUDGET = Duration.ofSeconds(4);
     /** The largest request body read: a user id's. */
     static final int MAX_BODY = 4 << 10;
     /** The longest user id taken: the plugin keeps a key's comment, "voice for USER", to 256 characters. */
@@ -87,14 +92,15 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
 
     @Override public void handle(HttpExchange ex) throws IOException {
         String method = ex.getRequestMethod(), path = ex.getRequestURI().getPath();
+        long deadline = System.nanoTime() + BUDGET.toNanos();
         if (path.equals(PATH)) {
-            if (method.equals("GET") || method.equals("HEAD")) { json(ex, 200, status().json()); return; }
+            if (method.equals("GET") || method.equals("HEAD")) { json(ex, 200, status(deadline).json()); return; }
             notAllowed(ex, "GET, HEAD");
         } else if (path.equals(PATH + "/keys")) {
-            if (method.equals("POST")) { issue(ex); return; }
+            if (method.equals("POST")) { issue(ex, deadline); return; }
             notAllowed(ex, "POST");
         } else if (path.startsWith(PATH + "/keys/")) {
-            if (method.equals("DELETE")) { revoke(ex, path.substring((PATH + "/keys/").length())); return; }
+            if (method.equals("DELETE")) { revoke(ex, path.substring((PATH + "/keys/").length()), deadline); return; }
             notAllowed(ex, "DELETE");
         } else {
             json(ex, 404, error("no such voice route: " + path));
@@ -112,7 +118,9 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
     }
 
     /** Whether the plugin can listen and speak here now: named, started on loopback, a GPU here, and its models there. */
-    Status status() {
+    Status status() { return status(System.nanoTime() + BUDGET.toNanos()); }
+
+    private Status status(long deadline) {
         if (plugin == null) return Status.no(NO_PLUGIN);
         URI url = urls.apply(plugin).orElse(null);
         if (url == null) return Status.no(NOT_RUNNING);
@@ -121,7 +129,7 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
         if (backend == null || backend.isBlank() || backend.equalsIgnoreCase("cpu")) return Status.no(NO_GPU);
         Map<String, Object> models;
         try {
-            Reply r = call(url, "GET", "/v1/models", null);
+            Reply r = call(url, "GET", "/v1/models", null, deadline);
             if (r.status != 200) return Status.no(NO_ANSWER);
             models = Json.object(r.body);
         } catch (IOException | RuntimeException e) {
@@ -131,7 +139,7 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
         return new Status(true, null, url);
     }
 
-    private void issue(HttpExchange ex) throws IOException {
+    private void issue(HttpExchange ex, long deadline) throws IOException {
         String user;
         try {
             user = user(body(ex));
@@ -139,12 +147,13 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
             json(ex, 400, error(e.getMessage()));
             return;
         }
-        Status s = status();
+        Status s = status(deadline);
         if (!s.available()) { json(ex, 409, Json.obj("error", Json.obj("message", s.reason(), "code", "voice_unavailable"))); return; }
         try {
-            String project = project(s.url());
+            String project = project(s.url(), deadline);
             Reply made = call(s.url(), "POST", "/v1/projects/" + segment(project) + "/keys",
-                    Json.obj("comment", "voice for " + user, "scopes", List.of("listen", "speak"), "tags", List.of("fornax-studio")));
+                    Json.obj("comment", "voice for " + user, "scopes", List.of("listen", "speak"), "tags", List.of("fornax-studio")),
+                    deadline);
             if (made.status != 200 && made.status != 201) { json(ex, 502, error(NO_ANSWER)); return; }
             Map<String, Object> k = Json.object(made.body);
             String id = Json.str(k, "api_key_id", ""), secret = Json.str(k, "key", "");
@@ -155,13 +164,13 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
         }
     }
 
-    private void revoke(HttpExchange ex, String id) throws IOException {
+    private void revoke(HttpExchange ex, String id, long deadline) throws IOException {
         if (!KEY_ID.matcher(id).matches()) { json(ex, 404, error("no such voice key")); return; }
         if (plugin == null) { json(ex, 404, error("no such voice key")); return; }
         URI url = urls.apply(plugin).orElse(null);
         if (url == null || !loopback(url)) { json(ex, 503, error(url == null ? NOT_RUNNING : NOT_LOCAL)); return; }
         try {
-            Reply r = call(url, "DELETE", "/v1/projects/" + segment(project(url)) + "/keys/" + id, null);
+            Reply r = call(url, "DELETE", "/v1/projects/" + segment(project(url, deadline)) + "/keys/" + id, null, deadline);
             if (r.status == 200 || r.status == 204) { ex.sendResponseHeaders(204, -1); return; }
             if (r.status == 404) { json(ex, 404, error("no such voice key")); return; }
             json(ex, 502, error(NO_ANSWER));
@@ -171,8 +180,8 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
     }
 
     /** The plugin's one project, which its keys are under. */
-    private String project(URI url) throws IOException {
-        Reply r = call(url, "GET", "/v1/projects", null);
+    private String project(URI url, long deadline) throws IOException {
+        Reply r = call(url, "GET", "/v1/projects", null, deadline);
         if (r.status != 200) throw new IOException("projects: " + r.status);
         List<Object> projects = Json.list(Json.object(r.body), "projects");
         if (projects.isEmpty() || !(projects.getFirst() instanceof Map<?, ?> p) || !(p.get("project_id") instanceof String id) || id.isBlank())
@@ -182,9 +191,15 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
 
     record Reply(int status, String body) {}
 
-    /** A call to the plugin at {@code url}, with the server's key, as the plugin takes a key ({@code Token}). */
-    Reply call(URI url, String method, String path, Object body) throws IOException {
-        var b = HttpRequest.newBuilder(url.resolve(path)).timeout(TIMEOUT).header("Authorization", "Token " + key)
+    /**
+     * A call to the plugin at {@code url}, with the server's key, as the plugin takes a key ({@code Token}), given up
+     * after {@link #TIMEOUT} or at {@code deadline} ({@link System#nanoTime}), whichever comes first.
+     */
+    Reply call(URI url, String method, String path, Object body, long deadline) throws IOException {
+        long left = deadline - System.nanoTime();
+        if (left <= 0) throw new IOException("out of time");
+        var b = HttpRequest.newBuilder(url.resolve(path)).timeout(Duration.ofNanos(Math.min(TIMEOUT.toNanos(), left)))
+                .header("Authorization", "Token " + key)
                 .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(Json.write(body)));
         if (body != null) b.header("Content-Type", "application/json");
         try {
@@ -205,14 +220,13 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
         return u;
     }
 
-    /** Whether {@code url} is http(s) on this computer only: 127.0.0.1 (or any 127/8), localhost or [::1]. */
+    /**
+     * Whether {@code url} is http(s) on this computer only: localhost, a 127.x address or [::1], as written
+     * ({@link Placement#loopback}): no name is looked up, and no other spelling of an address ({@code 127.1}) taken.
+     */
     static boolean loopback(URI url) {
         String scheme = url.getScheme(), host = url.getHost();
-        if (scheme == null || host == null || !(scheme.equals("http") || scheme.equals("https"))) return false;
-        if (host.equalsIgnoreCase("localhost")) return true;
-        String h = host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
-        if (!h.matches("[0-9.]+|[0-9a-fA-F:]+")) return false;   // a literal address only: no name is looked up
-        try { return InetAddress.getByName(h).isLoopbackAddress(); } catch (IOException e) { return false; }
+        return scheme != null && host != null && (scheme.equals("http") || scheme.equals("https")) && Placement.loopback(host);
     }
 
     /** {@code http://127.0.0.1:8090/} as {@code http://127.0.0.1:8090}. */

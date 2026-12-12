@@ -680,8 +680,10 @@ serves voice on this computer for an app beside Studio, through the plugin the a
 (`{available, reason, baseUrl}`: started, on loopback, a GPU here, and a speech recognition model and a voice it can
 use; `baseUrl` its own listener, which is never another computer's), `POST /api/voice/keys {"user"}` makes a key for
 that user's listen and speak sockets only (`201 {keyId, key, baseUrl}`, a 409 with the reason while voice isn't
-available), and `DELETE /api/voice/keys/{keyId}` revokes one (204, or 404). The plugin keeps the keys, not Studio:
-they open nothing on `/v1` ([#837](https://github.com/liberation-data/fornax4j/issues/837)).
+available), and `DELETE /api/voice/keys/{keyId}` revokes one (204, or 404; 503 while the plugin isn't running). A plugin that
+doesn't answer within the request's 4 seconds is a 502. The plugin keeps the keys, not Studio: they open nothing on
+`/v1`. The voice plugin the desktop app bundles is [Mauna](https://github.com/liberation-data/mauna)
+([#837](https://github.com/liberation-data/fornax4j/issues/837)).
 The model files view (`GET /api/models/files`, `POST /api/models/files/delete`) is this computer's cache alone: with a
 server it lists nothing (`"onServer": true`) and a delete is a 400
 ([#749](https://github.com/liberation-data/fornax4j/issues/749)).

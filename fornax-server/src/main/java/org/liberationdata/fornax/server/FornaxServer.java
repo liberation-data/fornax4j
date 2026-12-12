@@ -660,7 +660,7 @@ public final class FornaxServer implements AutoCloseable {
 
     /** The app's route for {@code path}: the one whose path it is, or is under ({@code /api/voice/keys/k1} under {@code /api/voice/keys}); null for none. */
     static AppRoute appRoute(Map<String, AppRoute> routes, String path) {
-        if (routes.isEmpty()) return null;
+        if (routes.isEmpty() || path == null || !path.startsWith("/")) return null;   // OPTIONS's *, say: no route's
         for (String p = path; !p.isEmpty(); p = p.substring(0, p.lastIndexOf('/'))) {
             AppRoute r = routes.get(p);
             if (r != null) return r;
