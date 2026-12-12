@@ -34,11 +34,12 @@ while (( i < ${#files[@]} )); do
   read -ra f <<< "${files[i]}"
   # each probe's own waiting, on a throttle, out of what is left: the job's time limit holds
   left=$(( deadline - $(date +%s) ))
-  rc=0; (( left > 0 )) || rc=2
+  rc=0; (( left > 0 )) || rc=3
   (( rc )) || ON_CENTRAL_BUDGET=$(( left < 300 ? left : 300 )) "$on_central" "${f[@]}" > /dev/null || rc=$?
   case $rc in
     0) i=$(( i + 1 )); continue ;;
     1) why="isn't there yet" ;;
+    3) why="wasn't asked about, with no time left" ;;
     *) why="couldn't be checked (Maven Central kept us waiting)" ;;
   esac
   left=$(( deadline - $(date +%s) ))

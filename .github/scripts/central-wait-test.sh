@@ -62,6 +62,10 @@ grep -q "waiting 1 s" <<< "$out" && grep -q "waiting 2 s" <<< "$out" || { echo "
 # couldn't tell is not yet, and said so
 reset; echo a > "$d/throttled"
 run "throttled" 1 "a 1.0 couldn't be checked" 1
+# no budget left: no probe at all, and not all there
+reset; printf 'a\nb\nc\n' > "$d/there"
+run "no budget" 1 "a 1.0 wasn't asked about, with no time left, and 3 of 3 files are still to check" 0
+[ ! -s "$d/log" ] || { echo "FAILED: no budget, yet probed: $(probes)"; fail=1; }
 reset
 out=$(ON_CENTRAL=$d/on-central "$here/central-wait.sh" < /dev/null 2>&1) && rc=0 || rc=$?
 [ "$rc" = 2 ] && [[ $out == *"no files"* ]] && echo "ok: no files" || { echo "FAILED: no files: $rc $out"; fail=1; }
