@@ -13,6 +13,7 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.http.HttpConnectTimeoutException;
@@ -184,7 +185,8 @@ class TimeoutsTest {
 
     /**
      * A server whose accept queue is full drops the next connection's SYN, so the connect waits: the bound ends it.
-     * Where the system takes connections past the queue's length, so none waits, there is nothing to test.
+     * Where the system takes connections past the queue's length, or refuses them (macOS resets them), so none waits,
+     * there is nothing to test.
      */
     @Test
     void aConnectionNotMadeInTimeFailsAtTheConnectTimeout() throws IOException {
@@ -211,6 +213,7 @@ class TimeoutsTest {
                 filling.add(s);
                 try { s.connect(at, 200); }
                 catch (SocketTimeoutException e) { waits = true; }
+                catch (SocketException e) { break; }   // macOS resets a connection past the queue rather than hold it
             }
             Assumptions.assumeTrue(waits, "this system doesn't hold a connection back from a full accept queue");
             var config = builder.server(URI.create("http://127.0.0.1:" + full.getLocalPort())).build();
