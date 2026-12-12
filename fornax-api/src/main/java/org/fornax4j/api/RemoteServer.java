@@ -57,14 +57,15 @@ import java.util.function.UnaryOperator;
  * {@link ModelRefusedException}, a 400 {@code context_too_large} or {@code context_length_unsupported}
  * {@link ContextLengthException}, a 400 {@code context_length_exceeded} (a request longer than the model's context;
  * from a streamed chat, an error event with that code too) {@link ContextFullException}, any other 400 or 404
- * {@link IllegalArgumentException}, a 409 {@code insufficient_memory} {@link NoRoomException}, a 409
- * {@code model_not_loaded} {@link NotLoadedException} and a 409 {@code context_mismatch}
+ * {@link ServerInvalidRequestException} (an {@link IllegalArgumentException}), a 409 {@code insufficient_memory}
+ * {@link NoRoomException}, a 409 {@code model_not_loaded} {@link NotLoadedException} and a 409 {@code context_mismatch}
  * {@link ContextMismatchException}, a 429 {@link ServerBusyException} (with its {@code Retry-After}), a 401 or 403
  * {@link ServerRefusedException} (from every call, a streamed chat's included), a model that failed (a 503
  * or an error event with code {@code model_failed}) {@link ModelFailedException} with the server's message, which is
- * the in-process one, and an error event of type {@code invalid_request_error} {@link IllegalArgumentException}. Any
- * other error of the server's (another status, a 404 {@code download_route_off}, another error event) is
- * {@link ServerFailedException}, carrying its status, code and words; a success that isn't what was asked for (not
+ * the in-process one, and an error event of type {@code invalid_request_error}
+ * {@link ServerInvalidRequestException}. Any other error of the server's (another status, a 404
+ * {@code download_route_off}, another error event) is {@link ServerFailedException}, carrying its status, code and
+ * words; a success that isn't what was asked for (not
  * JSON, not a model, a chat completion, embeddings, a ranking, decisions or a transcription, not the images, the
  * speech, the song, the stems or the detections asked for) {@link UnexpectedReplyException}, in this client's words;
  * and a server that can't be reached, or is lost during a call, {@link ServerUnreachableException} (an
@@ -887,7 +888,8 @@ final class RemoteServer {
         // by its code first, as an error status is read; then by its type
         if (MODEL_FAILED.equals(error.get("code"))) return new ModelFailedException(message);
         if (CONTEXT_LENGTH_EXCEEDED.equals(error.get("code"))) return new ContextFullException(message);
-        if ("invalid_request_error".equals(error.get("type"))) return new IllegalArgumentException(message);
+        if ("invalid_request_error".equals(error.get("type")))
+            return new ServerInvalidRequestException(shown, ServerFailedException.IN_STREAM, error.get("code") instanceof String c ? c : null, said);
         return new ServerFailedException(shown, ServerFailedException.IN_STREAM, error.get("code") instanceof String c ? c : null, said);
     }
 
@@ -1058,7 +1060,7 @@ final class RemoteServer {
         if (status == ServerBusyException.STATUS)
             throw new ServerBusyException(shown, code instanceof String c ? c : null, said, seconds(retryAfter));
         if (status == 404 && VIDEO_NOT_FOUND.equals(code)) throw new CancellationException(message);
-        if (status == 400 || status == 404) throw new IllegalArgumentException(message);
+        if (status == 400 || status == 404) throw new ServerInvalidRequestException(shown, status, code instanceof String c ? c : null, said);
         // the status alone: the server's words for a refusal are its own, and a proxy's page may be anything
         if (status == 401 || status == 403) throw new ServerRefusedException(shown, status);
         throw new ServerFailedException(shown, status, code instanceof String c ? c : null, said);
@@ -1723,8 +1725,8 @@ final class RemoteServer {
      * A failed job's {@code error}, as the route's own error would be thrown: {@code model_not_loaded} (a model
      * unloaded while it waited, where models load only when told to) {@link NotLoadedException},
      * {@code insufficient_memory} {@link NoRoomException}, {@code model_failed} {@link ModelFailedException},
-     * {@code invalid_request} (a first frame that doesn't decode, say) {@link IllegalArgumentException}, and any other
-     * {@link ServerFailedException}, with the status 500 the server's own failure has.
+     * {@code invalid_request} (a first frame that doesn't decode, say) {@link ServerInvalidRequestException}, and any
+     * other {@link ServerFailedException}, with the status 500 the server's own failure has.
      */
     private RuntimeException videoFailure(Map<String, Object> job) {
         Map<String, Object> error = Json.map(job.get("error"));
@@ -1736,7 +1738,7 @@ final class RemoteServer {
             case MODEL_NOT_LOADED -> new NotLoadedException(message, model, 0);
             case INSUFFICIENT_MEMORY -> new NoRoomException(message, model, 0, 0, List.of());
             case MODEL_FAILED -> new ModelFailedException(message);
-            case "invalid_request" -> new IllegalArgumentException(message);
+            case "invalid_request" -> new ServerInvalidRequestException(message, shown, ServerFailedException.IN_STREAM, code, said);
             default -> new ServerFailedException(shown, 500, code, said);
         };
     }
