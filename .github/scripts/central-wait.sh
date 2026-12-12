@@ -6,8 +6,8 @@
 # A release appears on Central as one deployment, so while the first file isn't there the rest aren't either: this
 # polls only the first missing file, and checks the rest once each after it appears. Between polls it waits 60 s,
 # doubling to at most 5 minutes; each probe goes through on-central.sh, which honours Retry-After and keeps to one
-# host, and waits no longer than is left. Exit 0 when every file is there, 1 when some still aren't after 30 minutes,
-# 2 on bad input.
+# host, and waits no longer than is left. Exit 0 when every file is there, 1 when some still aren't (or couldn't be
+# checked) after 30 minutes, 2 on bad input.
 # CENTRAL_WAIT_BUDGET, CENTRAL_WAIT_FIRST and CENTRAL_WAIT_MAX (seconds) override those times, and ON_CENTRAL a
 # script answering as on-central.sh does, for tests.
 set -uo pipefail

@@ -8,7 +8,7 @@ d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
 # answers 0 for a file whose name is in $d/there, 2 for one in $d/throttled, else 1; logs each probe
 cat > "$d/on-central" <<EOF
 #!/bin/sh
-echo "\$2" >> "$d/log"; echo "\${ON_CENTRAL_BUDGET:-unset}" >> "$d/budgets"
+echo "\$2" >> "$d/log"; echo "\$*" >> "$d/args"; echo "\${ON_CENTRAL_BUDGET:-unset}" >> "$d/budgets"
 grep -qx "\$2" "$d/throttled" 2> /dev/null && exit 2
 grep -qx "\$2" "$d/there" 2> /dev/null
 EOF
@@ -29,12 +29,15 @@ run() {   # run <name> <expected exit> <expected text> [budget]
   if [ "$rc" = "$2" ] && grep -q "$3" <<< "$out"; then echo "ok: $1"
   else echo "FAILED: $1 (exit $rc, wanted $2 and \"$3\")"; echo "$out"; fail=1; fi
 }
-reset() { : > "$d/log"; : > "$d/there"; : > "$d/throttled"; : > "$d/budgets"; }
+reset() { : > "$d/log"; : > "$d/args"; : > "$d/there"; : > "$d/throttled"; : > "$d/budgets"; }
 probes() { tr '\n' ' ' < "$d/log"; }
 
 reset; printf 'a\nb\nc\n' > "$d/there"
 run "all there" 0 "All 3 files are on Maven Central"
 [ "$(probes)" = "a b c " ] || { echo "FAILED: all there, one probe each: $(probes)"; fail=1; }
+# each line's file type reaches the probe: b is only a POM
+[ "$(tr '\n' '|' < "$d/args")" = "org.example a 1.0|org.example b 1.0 pom|org.example c 1.0|" ] \
+    || { echo "FAILED: the probe's arguments: $(tr '\n' '|' < "$d/args")"; fail=1; }
 # each probe may wait only what is left of the budget, and at most 5 minutes
 for b in $(cat "$d/budgets"); do (( b > 0 && b <= 5 )) || { echo "FAILED: a probe's budget past what is left: $b"; fail=1; }; done
 reset; printf 'a\nb\nc\n' > "$d/there"
@@ -73,6 +76,10 @@ out=$(ON_CENTRAL=$d/on-central "$here/central-wait.sh" < /dev/null 2>&1) && rc=0
 reset; printf 'a\nb\n' > "$d/there"
 out=$(ON_CENTRAL=$d/on-central "$here/central-wait.sh" < <(printf 'org.example a 1.0\norg.example b 1.0') 2>&1) && rc=0 || rc=$?
 [ "$rc" = 0 ] && [[ $out == *"All 2 files"* ]] && echo "ok: no newline at the end" || { echo "FAILED: no newline at the end: $rc $out"; fail=1; }
+# a jar named as one is a file too
+reset; echo a > "$d/there"
+out=$(ON_CENTRAL=$d/on-central "$here/central-wait.sh" <<< 'org.example a 1.0 jar' 2>&1) && rc=0 || rc=$?
+[ "$rc" = 0 ] && [ "$(cat "$d/args")" = "org.example a 1.0 jar" ] && echo "ok: jar, named" || { echo "FAILED: jar, named: $rc $out"; fail=1; }
 # a line that isn't <group> <artifact> <version> [jar|pom] is bad input, not a file to wait 30 minutes for
 for bad in 'org.example a' 'org.example a 1.0 war' 'org.example a 1.0 pom x'; do
   reset
