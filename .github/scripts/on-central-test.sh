@@ -55,4 +55,8 @@ check "throttled without Retry-After, then there" 0 "is on Maven Central" plain
 check "throttled to the end" 2 "kept us waiting (3 s" busy
 check "a Retry-After past what's left" 2 "asked for 100 s more" slow
 check "a plain 404" 1 "isn't on Maven Central" gone
+# one host: nothing in the probe names another route to Central to fall back to
+if grep -nE 'repo\.maven\.apache\.org|search\.maven\.org|maven-central\.storage' "$here/on-central.sh"; then
+  echo "FAILED: on-central.sh names another route to Maven Central"; fail=1
+else echo "ok: one host"; fi
 exit $fail
