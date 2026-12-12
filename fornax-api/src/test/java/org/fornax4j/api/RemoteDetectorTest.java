@@ -142,8 +142,20 @@ class RemoteDetectorTest {
         reply = new String[] {"503", "{\"error\":{\"message\":\"" + ModelFailedException.FAILED + "\",\"code\":\"model_failed\"}}"};
         assertThrows(ModelFailedException.class, () -> model.detect(PNG, List.of("cup")));
         reply = new String[] {"400", "{\"error\":{\"message\":\"image can't be read\",\"type\":\"invalid_request_error\",\"param\":\"image\"}}"};
-        assertEquals("image can't be read",
-                assertThrows(IllegalArgumentException.class, () -> model.detect(PNG, List.of("cup"))).getMessage());
+        var invalid = assertThrows(ServerInvalidRequestException.class, () -> model.detect(PNG, List.of("cup")));
+        assertEquals("image can't be read", invalid.getMessage());
+        assertEquals("image can't be read", invalid.serverMessage(), "the server's words, by themselves");
+        assertEquals(400, invalid.status());
+        assertNull(invalid.code());
+        assertEquals(remote.base().toString(), invalid.server());
+        reply = new String[] {"404", "{\"error\":{\"message\":\"no such route\",\"code\":\"not_found\"}}"};
+        invalid = assertThrows(ServerInvalidRequestException.class, () -> model.detect(PNG, List.of("cup")));
+        assertEquals(404, invalid.status());
+        assertEquals("not_found", invalid.code());
+        reply = new String[] {"400", "<html>a proxy's page</html>"};
+        invalid = assertThrows(ServerInvalidRequestException.class, () -> model.detect(PNG, List.of("cup")));
+        assertEquals("HTTP 400", invalid.getMessage());
+        assertNull(invalid.serverMessage(), "it gave no words: the fallback is fornax-api's, not the server's");
     }
 
     /** What the request checks refuse is refused before anything is sent, as in-process; so is a model without the trait. */
