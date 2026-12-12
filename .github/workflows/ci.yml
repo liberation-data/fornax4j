@@ -89,9 +89,6 @@ jobs:
       - name: Build and test
         run: ./gradlew --no-daemon build
 
-      - name: Test on Java 22
-        run: ./gradlew --no-daemon test -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64
-
       # The throwaway repository below starts with the Maven plugins and third-party jars of earlier runs, so the sample's
       # Maven build doesn't fetch them all from Central each time. Fornax's own artifacts are deleted before it's saved
       # (last step), so the checks only ever see what this run published.
@@ -149,3 +146,30 @@ jobs:
       - name: Keep Fornax out of the cached repository
         if: always()
         run: rm -rf "$RUNNER_TEMP/m2/org/fornax4j"
+
+  # The same tests on Java 22, what the jars are compiled for, in a job of its own beside the one above: in it, after
+  # the build, the two together ran 27–28.5 minutes of its 30, and a slower runner went past (#839).
+  java22:
+    name: Test on Java 22
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          # Gradle runs on 25 (JAVA_HOME, the last listed); the tests on 22
+          java-version: |
+            22
+            25
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          # the build job's cache serves both; this one only reads it
+          cache-read-only: true
+
+      - name: Test on Java 22
+        run: ./gradlew --no-daemon test -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64
