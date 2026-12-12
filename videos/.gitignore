@@ -5,3 +5,5 @@ node_modules/
 __pycache__/
 # The video build (the repo root ignores Gradle build/ folders)
 !/build/
+# Narration audio in a cloned voice is kept off the public repo (rebuild with --no-voice needs it locally)
+explainer/narration/*.mp3
