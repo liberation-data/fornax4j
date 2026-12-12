@@ -1,5 +1,58 @@
 # Changelog
 
+## 0.3.16 (2026-12-12)
+
+Voice on this computer: a Fornax4j Server can serve, beside `/v1`, whether a speech plugin can listen and speak here
+and a voice-only key per user, for an app beside it. An app that embeds the server can add routes of its own on its
+port. Image requests can be upsampled on a server and through fornax-api. Studio's Inspect asks MedGemma with a light
+frequency penalty, so its review stops.
+
+### Behaviour changes
+
+- Fornax4j Studio's Inspect asks MedGemma for free text with a frequency penalty of 0.3, so its replies differ from
+  0.3.15's greedy ones (see Studio, below).
+
+### Server
+
+- `fornax server --voice-plugin NAME` (`FornaxServer.Builder.voicePlugin`): voice on this computer for an app beside
+  the server, through a plugin that listens and speaks, on the server's own port beside `/v1` and under its keys:
+  `GET /api/voice` says whether it can listen and speak here now, and `POST /api/voice/keys` /
+  `DELETE /api/voice/keys/{keyId}` make and revoke a voice-only key per user, kept by the plugin
+  ([#837](https://github.com/liberation-data/fornax4j/issues/837)).
+- `FornaxServer.Builder.route(path, AppRoute)`: an app that embeds the server adds routes of its own on the server's
+  listener, beside `/v1` and held to its checks and keys; `FornaxServer.pluginUrl(name)` says where a plugin serves
+  ([#837](https://github.com/liberation-data/fornax4j/issues/837)).
+
+### Images
+
+- Image requests can be upsampled on a Fornax4j Server and through fornax-api: `upsample` on `/v1/images/generations`
+  (a JSON boolean) and `/v1/images/edits` (the form's `true` or `false`), and `ImageRequest.withUpsample(true)` and
+  `ImageEditRequest.withUpsample(true)`, in-process or on a server, have the model's prompt upsampler rewrite the
+  prompt first (FLUX 3 Image Klein's, `fornax pull flux3-klein --with pup`), around the images for an edit, as
+  `fornax image --upsample` does. It is loaded once the image model is found, asked, and freed before the image model
+  draws, the memory it takes held from the models' budget meanwhile. Each image comes back with the caption it was
+  drawn from: `revised_prompt` on each of the reply's `data`, as OpenAI's image API names it, and
+  `Image.revisedPrompt()`. A model without an upsampler is a `400` on `upsample`, and one whose upsampler isn't on
+  disk a `404` there: it is never downloaded for a request. A caption longer than 4000 characters is a `500` on
+  `upsample` (`upsampled_prompt_too_long`). From Java, `PromptUpsampler.files`, `upsample(files, request, references,
+  loader)`, `LLAMA` and `drawable` are what the CLI, the server and the in-process provider share
+  ([#825](https://github.com/liberation-data/fornax4j/issues/825)).
+
+### Studio
+
+- Fornax4j Studio with the server in its backend (`FORNAX_STUDIO_ENGINE=server`) loads the plugins file the app names
+  (`FORNAX_STUDIO_PLUGINS`), takes the web origins it names (`FORNAX_STUDIO_CORS_ORIGINS`), and serves voice through
+  the plugin it names (`FORNAX_STUDIO_VOICE_PLUGIN`), as `--voice-plugin` does
+  ([#837](https://github.com/liberation-data/fornax4j/issues/837)).
+- Fornax4j Studio's Inspect asks MedGemma for free text with a light frequency penalty (0.3), in-process and on a
+  server; with a JSON schema it asks without one, so the keys and digits the schema forces aren't penalized. Greedy, its
+  "Describe for review" preset on the chest X-ray sample listed "Cannot assess for ..." lines until the 1,024-token cap
+  on Vulkan; it had stopped after 167 tokens only by a near-tie that Vulkan flash attention's f32 output
+  ([#112](https://github.com/liberation-data/fornax4j/issues/112)) now rounds the other way. With the penalty it stops
+  after about 170 on Vulkan and on the CPU. `InspectPresetsIT` runs each Inspect preset on its sample with the real
+  model and checks that the reply finishes well under its cap
+  ([#832](https://github.com/liberation-data/fornax4j/issues/832)).
+
 ## 0.3.15 (2026-12-12)
 
 Streamed speech: a conversation's first words play while the rest is still being made. Object detection, in-process
