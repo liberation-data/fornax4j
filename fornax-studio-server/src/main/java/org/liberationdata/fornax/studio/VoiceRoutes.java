@@ -148,7 +148,8 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
             return;
         }
         Status s = status(deadline);
-        if (!s.available()) { json(ex, 409, Json.obj("error", Json.obj("message", s.reason(), "code", "voice_unavailable"))); return; }
+        if (NO_ANSWER.equals(s.reason())) { json(ex, 502, error(NO_ANSWER)); return; }   // as for its other calls
+        if (!s.available()) { json(ex, 409,Json.obj("error", Json.obj("message", s.reason(), "code", "voice_unavailable"))); return; }
         try {
             String project = project(s.url(), deadline);
             Reply made = call(s.url(), "POST", "/v1/projects/" + segment(project) + "/keys",

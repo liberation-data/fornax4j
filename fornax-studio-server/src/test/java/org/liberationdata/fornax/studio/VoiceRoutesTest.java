@@ -208,6 +208,25 @@ class VoiceRoutesTest {
         assertTrue(plugin.keys.isEmpty());
     }
 
+    /** A plugin that fails its first ask, for its models, is a 502 as it is for its later ones, not a 409. */
+    @Test void aPluginThatDoesntAnswerItsModelsIsA502ForAKey() throws Exception {
+        plugin.modelsStatus = 500;
+        var r = send("POST", "/api/voice/keys", "{\"user\":\"ada\"}", KEY);
+        assertEquals(502, r.statusCode(), r.body());
+        assertTrue(r.body().contains(VoiceRoutes.NO_ANSWER), r.body());
+        assertTrue(plugin.keys.isEmpty());
+    }
+
+    /** The voice routes' look for a GPU waits a little for the shared read, and is null when it fails or is slow. */
+    @Test void theBackendReadWithinItsWait() {
+        assertEquals("Vulkan", StudioServer.backendWithin(java.util.concurrent.CompletableFuture.completedFuture("Vulkan")));
+        assertNull(StudioServer.backendWithin(java.util.concurrent.CompletableFuture.failedFuture(new IllegalStateException("x"))));
+        long t0 = System.nanoTime();
+        assertNull(StudioServer.backendWithin(new java.util.concurrent.CompletableFuture<>()));
+        long took = (System.nanoTime() - t0) / 1_000_000;
+        assertTrue(took >= 1_900 && took < 3_500, took + " ms");
+    }
+
     @Test void otherMethodsAre405WithAllow() throws Exception {
         var r = send("POST", "/api/voice", "{}", KEY);
         assertEquals(405, r.statusCode());
