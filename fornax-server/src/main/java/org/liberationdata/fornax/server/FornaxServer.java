@@ -266,6 +266,12 @@ public final class FornaxServer implements AutoCloseable {
         this.pluginStopTimeout = b.pluginStopTimeout;
         Map<String, AppRoute> routes = new LinkedHashMap<>(b.appRoutes);
         this.voice = b.voicePlugin != null;
+        // as a plugin's own listener (Plugins.load): with no keys, the plugin admits everyone, so other machines mustn't
+        // reach its key routes through these
+        if (voice && keys == null && !address.isLoopbackAddress())
+            throw new IllegalArgumentException("the voice plugin " + b.voicePlugin + " would make and revoke its keys for "
+                    + "any caller on " + address.getHostAddress() + ", which other machines can reach: give the server an API "
+                    + "key (--api-key or --keys), or let it listen on loopback");
         if (voice) routes.put(VoiceRoutes.PATH, new VoiceRoutes(b.voicePlugin, this::pluginUrl, this::gpuHere));
         this.appRoutes = Map.copyOf(routes);
         // a plugin refused (its jar not the one pinned, a name taken twice): before the port is taken and the pool made
@@ -273,6 +279,9 @@ public final class FornaxServer implements AutoCloseable {
         if (b.pluginsFile != null) PluginsFile.read(b.pluginsFile).forEach(e -> wanted.add(Plugins.Spec.of(e)));
         wanted.addAll(b.given);
         this.plugins = Plugins.load(wanted, keys != null, log);
+        // the voice routes' "isn't running" sends the caller here: a name none of the plugins has is said
+        if (voice && plugins.loaded().stream().noneMatch(l -> l.name().equals(b.voicePlugin)))
+            log.accept("warning: the voice plugin " + b.voicePlugin + " is none of this server's plugins: voice isn't available");
         Engines made = null;   // the engines made here, closed if the build fails after them (a test's own are its own)
         try {
             this.maxBody = Math.min(b.maxBodyBytes, Integer.MAX_VALUE - 8);   // an array's most
@@ -2304,7 +2313,9 @@ public final class FornaxServer implements AutoCloseable {
          * --voice-plugin NAME}.
          *
          * @param name the plugin's name; null or blank for none (the default)
-         * @throws IllegalArgumentException when a {@link #route} is on {@code /api/voice} or under or over it
+         * @throws IllegalArgumentException when a {@link #route} is on {@code /api/voice} or under or over it; and
+         *                                  {@link #build} throws one for a server without keys listening past loopback,
+         *                                  where the plugin, admitting everyone, would make keys for any machine's caller
          */
         public Builder voicePlugin(String name) {
             String n = name == null || name.isBlank() ? null : name.strip();

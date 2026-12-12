@@ -529,8 +529,8 @@ loopback, a GPU here, and a speech recognition model and a voice it has; `baseUr
 computer's), `POST /api/voice/keys {"user"}` makes a key for that user's listen and speak sockets only (`201 {keyId,
 key, baseUrl}`, a 409 with the reason while voice isn't available), and `DELETE /api/voice/keys/{keyId}` revokes one
 (204, or 404; 503 while the plugin isn't running). The plugin keeps the keys, asked with the caller's own key: they open
-nothing on `/v1`. A plugin that doesn't answer within the request's 4 seconds is a 502
-([#837](https://github.com/liberation-data/fornax4j/issues/837)). See
+nothing on `/v1`. A plugin that doesn't answer within the request's 4 seconds is a 502. A server without keys refuses
+`--voice-plugin` when it listens past loopback ([#837](https://github.com/liberation-data/fornax4j/issues/837)). See
 [OpenAI-compatible server](https://fornax4j.org/docs/guides/openai-server/).
 
 ## Examples

@@ -337,6 +337,30 @@ class VoiceRoutesTest {
         assertEquals(404, at(server, "GET", "/api/voice", null, KEY).statusCode());
     }
 
+    /** "isn't running" sends the caller to the log: a voice plugin none of the plugins is is said there. */
+    @Test void aVoicePluginNoPluginIsIsLogged() throws Exception {
+        server.close();
+        server = FornaxServer.builder().host("127.0.0.1").port(0).apiKey(KEY).engines(new StubEngines()).voicePlugin("voise")
+                .log(logged::add).build().start();
+        assertEquals(VoiceRoutes.NOT_RUNNING, Json.object(at(server, "GET", "/api/voice", null, KEY).body()).get("reason"));
+        assertTrue(logged.contains("warning: the voice plugin voise is none of this server's plugins: voice isn't available"),
+                logged.toString());
+        server.close();
+        logged.clear();
+        server = withVoicePlugin(FornaxServer.builder().apiKey(KEY), new StubEngines());
+        assertFalse(logged.stream().anyMatch(l -> l.contains("voice plugin")), logged.toString());
+    }
+
+    /** With no keys the plugin admits everyone: its key routes, through these, stay on a loopback server. */
+    @Test void aKeylessServerPastLoopbackRefusesAVoicePlugin() throws Exception {
+        IllegalArgumentException e = assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder()
+                .host("0.0.0.0").port(0).engines(new StubEngines()).voicePlugin("voice").build());
+        assertTrue(e.getMessage().contains("give the server an API key"), e.getMessage());
+        // keyed past loopback, or keyless on loopback: both fine
+        FornaxServer.builder().host("0.0.0.0").port(0).apiKey(KEY).engines(new StubEngines()).voicePlugin("voice").build().close();
+        FornaxServer.builder().host("127.0.0.1").port(0).engines(new StubEngines()).voicePlugin("voice").build().close();
+    }
+
     @Test void aRouteOverTheVoiceRoutesIsRefused() {
         assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().voicePlugin("voice").route("/api", ex -> {}));
         assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().route("/api/voice/x", ex -> {}).voicePlugin("voice"));
