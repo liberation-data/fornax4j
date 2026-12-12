@@ -588,7 +588,11 @@ function musicCurve(music, { timeline, clips, total }) {
         const clip = clips.find((c) => c.start >= t.at && c.start < (timeline[k + 1]?.at ?? total));
         const to = k === timeline.length - 1 ? spoken : (clip?.start ?? timeline[k + 1].at);
         const g = gain(t.start, to, UNDER_LUFS);
-        points.push([t.at + (k ? 0.6 : 0), g], [to - 0.4, g]);
+        /* A long `opening:` is the music's own (an intro under the title): on its own, as after the last word. */
+        if (k === 0 && t.start > 2) {
+            const intro = gain(0, t.start, END_LUFS);
+            points.push([0, intro], [t.start - 0.6, intro], [t.start + 0.2, g], [to - 0.4, g]);
+        } else points.push([t.at + (k ? 0.6 : 0), g], [to - 0.4, g]);
         if (clip) points.push([clip.start + 0.2, g + CLIP_DUCK], [clip.end - 0.4, g + CLIP_DUCK]);
     });
     const g = gain(spoken + 0.2, Math.max(spoken + 1, total - 1), END_LUFS);
