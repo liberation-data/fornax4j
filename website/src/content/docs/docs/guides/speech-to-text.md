@@ -468,7 +468,7 @@ second there. Like Qwen3-ASR, it takes the whole clip into its context, so give 
 | | Whisper | Qwen3-ASR | LFM3-Audio |
 |---|---|---|---|
 | Gives | text, each word's start, end and probability, segments, SRT and WebVTT | text alone | text alone |
-| Speed (above) | large-v3-turbo: 1.2 s a clip, 16× real time | 0.6B: 0.59 s a clip, 32× real time | not measured here |
+| Speed (above) | large-v3-turbo: 1.09 s a clip, 17× real time | 0.6B: 0.51 s a clip, 36× real time | not measured here |
 | Languages | 99 (large-v3-turbo), or English (base.en); give one or it's detected | 30, always detected | 18; give one or it's detected |
 | Long audio | any length, in 30 s windows | cut at pauses into pieces of up to 4 minutes | as Qwen3-ASR |
 | License | MIT | Apache-2.0 | LFM Open License v1.0, not open source |
