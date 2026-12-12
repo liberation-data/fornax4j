@@ -110,7 +110,8 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
      * {@code IllegalArgumentException} for a set without one, an {@code UnknownModelException} for one not all
      * downloaded, before the set is found or downloaded, and nothing downloaded for it), and run once the set is found
      * ({@link Upsampling#upsampled}, the call's {@code as}), before it is leased: so that a set that can't be had wastes
-     * no upsampling, and the upsampler is freed before the set loads. A call runs its {@code as} and then its work on
+     * no upsampling, and the upsampler is freed before the set is leased (its memory is held from the pool's budget while it
+     * runs, beside a set already loaded). A call runs its {@code as} and then its work on
      * one thread, so the caption the work reads is the one written.
      */
     private Upsampling upsampling(String id, ImageRequest request, List<BufferedImage> references,

@@ -432,8 +432,9 @@ A set without an upsampler is a `400` on `upsample` that names the sets with one
 already (`fornax pull flux3-klein --with pup`): the server never downloads it for a request, whether or not it was
 started with `--allow-downloads`, as it is larger than the image model, so one it hasn't is a `404` on `upsample`
 (`model_not_found`). Both are refused before anything loads. The upsampler is loaded once the set is on disk, asked,
-and freed before the set is leased, so the two are never in memory together; the memory it takes is held from the
-server's budget while it runs, unloading idle models to make room as a load does (`insufficient_memory` if it can't).
+and freed before the set is leased or loaded for this request; the memory it takes is held from the server's budget
+while it runs, beside a set that is already loaded, unloading idle models to make room as a load does (none with
+`--load explicit`; `insufficient_memory` if it can't).
 A caption longer than an image prompt may be (4000 characters) is a `500` on `upsample`
 (`upsampled_prompt_too_long`): the request was valid and the model's answer wasn't, but the upsampler decodes
 greedily, so the same request gets the same caption again; leave `upsample` out for it.

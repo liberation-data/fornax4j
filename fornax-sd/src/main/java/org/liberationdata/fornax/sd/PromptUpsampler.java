@@ -41,7 +41,8 @@ import java.util.Objects;
  *
  * <p>The model itself runs behind {@link Engine}: in-process it is a llama.cpp vision chat ({@link #LLAMA},
  * fornax-llama's {@code LlamaModel.chatJson}); a test gives a stand-in. A caller loads the model, asks, and frees it before the image
- * model loads, so the two are never in memory together: {@link #upsample(Map, String, List, Loader)} does all three,
+ * model is loaded for the request (the CLI is a process of its own with nothing else loaded; a server holds the
+ * upsampler's memory from the pool's budget, beside any set already loaded): {@link #upsample(Map, String, List, Loader)} does all three,
  * for {@code fornax image --upsample}, a Fornax4j Server's {@code upsample} and fornax-api's
  * {@code ImageRequest.withUpsample} alike, with the upsampler's files as {@link #files} finds them on disk, and
  * {@link #drawable} holds its caption to the length an image prompt may be.

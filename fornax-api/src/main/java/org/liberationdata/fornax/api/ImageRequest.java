@@ -83,7 +83,8 @@ public record ImageRequest(String prompt, int width, int height, int n, Integer 
      * Image#revisedPrompt}. The upsampler must be on disk already ({@code fornax pull flux3-klein --with pup}): it is
      * never downloaded for a request, whatever the server or the {@code Fornax} may download otherwise, and one that
      * isn't there is refused as an unknown model; a model without an upsampler refuses the request. It is loaded, asked
-     * and freed before the image model draws, so the two are never in memory together; a caption longer than an image
+     * and freed before the image model is leased or loaded for this request (in a server the memory it takes is held
+     * from the pool's budget meanwhile, beside any set already loaded); a caption longer than an image
      * prompt may be ({@link org.liberationdata.fornax.api.internal.Requests#MAX_IMAGE_PROMPT} characters) fails the
      * request.
      */
