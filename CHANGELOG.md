@@ -57,7 +57,7 @@ frequency penalty, so its review stops.
 
 - On HIP (ROCm), Decide's scores for requests decoded together in one batch can differ slightly from the same requests
   scored one at a time, so the batch tests `DecideIT`, `DecideSlidingWindowIT` and `DecideServerIT` fail there. Vulkan
-  and Metal agree. A label rarely changes; a fix that promises scores equal within a stated tolerance is planned for
+  and Metal agree. A fix that promises scores equal within a stated tolerance is planned for
   0.3.17 ([#850](https://github.com/liberation-data/fornax4j/issues/850)).
 
 ## 0.3.15 (2026-12-12)
