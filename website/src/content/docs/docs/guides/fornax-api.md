@@ -455,6 +455,41 @@ downloader, else an `IllegalStateException` that says what the Hub or the disk r
 switch on that, never the message) and `message`, and `failure(id)` gives the exception above. It is gone once the
 model's next download starts or the model is on disk, and a cancelled download leaves none.
 
+## How long a server is waited for
+
+fornax-api waits for a server up to three bounds, the same on every route, a streamed chat's included: to connect
+(10 seconds), for a reply to begin (an hour, as a server writes an image, a song or a chat that isn't streamed only once
+it is made), and, once a reply has begun, for each next byte of it (5 minutes). The last is what bounds a streamed chat,
+whose reply begins at once and goes on as long as the answer does; a Fornax4j Server writes a keep-alive into it every
+3 seconds, through a load and a long prompt, so a stream silent for minutes has lost its server. The time your
+`onDelta` takes over a piece isn't counted. An app that calls a server while a person waits sets them shorter, in code:
+
+<!-- snippet: FornaxApi#timeouts -->
+```java
+import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.ServerUnreachableException;
+
+import java.net.URI;
+import java.time.Duration;
+
+var config = FornaxConfig.builder().server(URI.create("https://gpu-box:8080"))
+        .connectTimeout(Duration.ofSeconds(5))   // to connect (10 s by default)
+        .requestTimeout(Duration.ofMinutes(1))   // for a reply to begin (an hour by default)
+        .readTimeout(Duration.ofSeconds(30))     // between a begun reply's bytes, a stream's (5 minutes)
+        .build();
+try (Fornax fornax = Fornax.open(config)) {
+    System.out.println(fornax.models().size() + " models");
+} catch (ServerUnreachableException e) {
+    System.out.println(e.getMessage());          // which bound ran out, and the setting for it
+}
+```
+
+A bound that runs out is a `ServerUnreachableException` that names it and the setting for it; a stream that falls
+silent is hung up, which stops the generation on the server. A reply not begun in time is dropped, but the server may
+still be at the work (an image, say), as with an async call cancelled. `/health` is waited for a minute at most, and a
+video job's delete 2 seconds, or the request timeout where that is shorter.
+
 ## When it fails
 
 The same exceptions in-process and from a server, with the same messages:
@@ -496,7 +531,8 @@ The same exceptions in-process and from a server, with the same messages:
   asked for (not JSON, not a model, a chat completion, embeddings or a transcription, not the images or the speech
   asked for), in fornax-api's words, naming `server()`.
 - `ServerUnreachableException` (an `UncheckedIOException`): a server that can't be reached, or is lost during a call
-  (a streamed chat that ends before its end), naming `server()`; the I/O failure is its cause.
+  (a streamed chat that ends before its end, or a wait past one of [the bounds](#how-long-a-server-is-waited-for)),
+  naming `server()`; the I/O failure is its cause.
 - `IllegalStateException`: calls once the `Fornax` is closed, and calls it cut off.
 
 Every exception about a server names it as `server()` does: without user info, a query or a fragment, which may hold

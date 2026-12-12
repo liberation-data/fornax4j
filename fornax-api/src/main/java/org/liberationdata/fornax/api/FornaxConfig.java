@@ -2,6 +2,7 @@ package org.liberationdata.fornax.api;
 
 import java.net.URI;
 import java.net.URISyntaxException;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -27,8 +28,65 @@ import java.util.regex.Pattern;
  * key is never sent in the clear: with one, a server must be https, or http on this machine (localhost, 127.x, ::1).
  * Each setting comes from its property, else its environment variable; a key from the environment is refused when a
  * property names a different server from the environment's, as that server would get a key not set for it.
+ *
+ * <p>How long each server is waited for is set in code ({@link Builder#connectTimeout}, {@link Builder#requestTimeout},
+ * {@link Builder#readTimeout}), the same for every server the config names: to connect, 10 seconds; for a reply to
+ * begin, an hour, as an image or a song is written only once it is made; and, once a reply has begun, for each next
+ * byte of it, 5 minutes, which is what bounds a streamed chat. A server that takes longer is
+ * {@link ServerUnreachableException}, its message naming the bound. An app that calls a server while a person waits
+ * sets them shorter.
  */
 public final class FornaxConfig {
+
+    /** How long to wait to connect to a server, unless {@link Builder#connectTimeout} says otherwise: 10 seconds. */
+    public static final Duration DEFAULT_CONNECT_TIMEOUT = Duration.ofSeconds(10);
+
+    /**
+     * How long to wait for a reply to begin (its status and headers), unless {@link Builder#requestTimeout} says
+     * otherwise: an hour, as a server writes an image, a song or a whole chat completion only once it is made, and a
+     * large one on a slow machine takes many minutes.
+     */
+    public static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofHours(1);
+
+    /**
+     * How long a reply that has begun may go without a byte, unless {@link Builder#readTimeout} says otherwise: 5
+     * minutes. A Fornax4j Server writes a keep-alive into a streamed reply every 3 seconds from its start, through a
+     * model's load and a long prompt's reading, so a stream silent this long has lost its server; the margin is for a
+     * machine under heavy load and a proxy that holds a few writes back. A reply that isn't streamed comes all at once.
+     */
+    public static final Duration DEFAULT_READ_TIMEOUT = Duration.ofMinutes(5);
+
+    /** The longest any of the timeouts may be: a day. Longer is a slip (hours for minutes, say) more often than a wish. */
+    static final Duration MAX_TIMEOUT = Duration.ofDays(1);
+
+    /**
+     * How long to wait on a server: to connect, for a reply to begin, and for each next byte of a reply that has begun.
+     * Each is from a millisecond, as the JDK's HTTP client counts them, to {@link #MAX_TIMEOUT}.
+     */
+    record Timeouts(Duration connect, Duration request, Duration read) {
+        static final Timeouts DEFAULT = new Timeouts(DEFAULT_CONNECT_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, DEFAULT_READ_TIMEOUT);
+
+        Timeouts {
+            checkTimeout("connectTimeout", connect);
+            checkTimeout("requestTimeout", request);
+            checkTimeout("readTimeout", read);
+        }
+    }
+
+    private static void checkTimeout(String name, Duration timeout) {
+        Objects.requireNonNull(timeout, name);
+        if (timeout.compareTo(Duration.ofMillis(1)) < 0 || timeout.compareTo(MAX_TIMEOUT) > 0)
+            throw new IllegalArgumentException(name + " must be from 1 ms to 1 day, not " + timeout);
+    }
+
+    /** {@code d} as a message says it: {@code 250 ms}, {@code 10 s}, {@code 5 min}, {@code 1 h}. */
+    static String span(Duration d) {
+        long ms = d.toMillis();
+        if (ms % 3_600_000 == 0) return ms / 3_600_000 + " h";
+        if (ms % 60_000 == 0) return ms / 60_000 + " min";
+        if (ms % 1_000 == 0) return ms / 1_000 + " s";
+        return ms + " ms";
+    }
 
     /** In {@link #models}, a model run in-process whatever the default (Map.copyOf takes no nulls). */
     private static final URI LOCAL = URI.create("fornax:local");
@@ -48,11 +106,13 @@ public final class FornaxConfig {
     private final Target fallback;
     private final Map<String, Target> models;
     private final UnaryOperator<String> settings;
+    private final Timeouts timeouts;
 
-    private FornaxConfig(Target fallback, Map<String, Target> models, UnaryOperator<String> settings) {
+    private FornaxConfig(Target fallback, Map<String, Target> models, UnaryOperator<String> settings, Timeouts timeouts) {
         this.fallback = fallback;
         this.models = Map.copyOf(models);
         this.settings = settings;
+        this.timeouts = timeouts;
     }
 
     /** Everything in-process. */
@@ -69,7 +129,7 @@ public final class FornaxConfig {
      * is looked for under the environment variable's name ({@code FORNAX_SERVER}). For tests and other sources.
      */
     public static FornaxConfig fromSettings(UnaryOperator<String> settings) {
-        return new FornaxConfig(target(settings, "fornax.server", "fornax.api.key"), Map.of(), settings);
+        return new FornaxConfig(target(settings, "fornax.server", "fornax.api.key"), Map.of(), settings, Timeouts.DEFAULT);
     }
 
     /** A setting from its property, else from its environment variable; null where neither has a value. */
@@ -155,10 +215,26 @@ public final class FornaxConfig {
     /** The default server, or null for in-process. */
     public URI server() { return fallback.server(); }
 
+    /** How long to wait to connect to a server ({@link Builder#connectTimeout}). */
+    public Duration connectTimeout() { return timeouts.connect(); }
+
+    /** How long to wait for a server's reply to begin ({@link Builder#requestTimeout}). */
+    public Duration requestTimeout() { return timeouts.request(); }
+
+    /** How long a server's reply that has begun may go without a byte ({@link Builder#readTimeout}). */
+    public Duration readTimeout() { return timeouts.read(); }
+
+    /** All three, for each server's client. */
+    Timeouts timeouts() { return timeouts; }
+
     @Override public String toString() {   // never a key
         StringBuilder b = new StringBuilder("FornaxConfig[server=").append(describe(fallback)).append(", models={");
         models.forEach((m, t) -> b.append(b.charAt(b.length() - 1) == '{' ? "" : ", ").append(m).append('=').append(describe(t)));
-        return b.append("}]").toString();
+        b.append('}');
+        if (!timeouts.equals(Timeouts.DEFAULT))   // as before, unless set
+            b.append(", connectTimeout=").append(span(timeouts.connect())).append(", requestTimeout=")
+                    .append(span(timeouts.request())).append(", readTimeout=").append(span(timeouts.read()));
+        return b.append(']').toString();
     }
 
     private static String describe(Target t) {
@@ -204,6 +280,8 @@ public final class FornaxConfig {
     public static final class Builder {
         private Target server = new Target(null, null);
         private final Map<String, Target> models = new HashMap<>();
+        private Duration connectTimeout = DEFAULT_CONNECT_TIMEOUT, requestTimeout = DEFAULT_REQUEST_TIMEOUT,
+                readTimeout = DEFAULT_READ_TIMEOUT;
 
         private Builder() {}
 
@@ -240,7 +318,52 @@ public final class FornaxConfig {
             return this;
         }
 
+        /**
+         * How long to wait to connect to a server, every server this config names: {@link #DEFAULT_CONNECT_TIMEOUT}
+         * unless set. A server not connected to in time is {@link ServerUnreachableException} ({@code can't connect}).
+         *
+         * @throws IllegalArgumentException for less than a millisecond or more than a day
+         */
+        public Builder connectTimeout(Duration timeout) {
+            checkTimeout("connectTimeout", timeout);
+            this.connectTimeout = timeout;
+            return this;
+        }
+
+        /**
+         * How long to wait for a server's reply to begin (its status and headers), every server this config names:
+         * {@link #DEFAULT_REQUEST_TIMEOUT} unless set. It bounds the whole call where the server writes its answer
+         * only once it is made (an image, a song, a chat that isn't streamed, a model's load), and every model route
+         * ({@link Fornax#models}, {@link Fornax#open}, {@link Fornax#load} and the rest); {@code /health} is waited for
+         * a minute at most. A reply not begun in time is {@link ServerUnreachableException}, and the request is
+         * dropped: the server may still do the work.
+         *
+         * @throws IllegalArgumentException for less than a millisecond or more than a day
+         */
+        public Builder requestTimeout(Duration timeout) {
+            checkTimeout("requestTimeout", timeout);
+            this.requestTimeout = timeout;
+            return this;
+        }
+
+        /**
+         * How long a server's reply that has begun may go without a byte, every server this config names:
+         * {@link #DEFAULT_READ_TIMEOUT} unless set. This is what bounds a streamed chat, whose reply begins at once
+         * and then goes on for as long as the answer does: a stream silent this long is
+         * {@link ServerUnreachableException}, and the connection is closed, which stops the generation on the server.
+         * The time a caller takes over each piece ({@code onDelta}) isn't counted.
+         *
+         * @throws IllegalArgumentException for less than a millisecond or more than a day
+         */
+        public Builder readTimeout(Duration timeout) {
+            checkTimeout("readTimeout", timeout);
+            this.readTimeout = timeout;
+            return this;
+        }
+
         /** The config, which later changes to this builder leave as it is. */
-        public FornaxConfig build() { return new FornaxConfig(server, models, null); }
+        public FornaxConfig build() {
+            return new FornaxConfig(server, models, null, new Timeouts(connectTimeout, requestTimeout, readTimeout));
+        }
     }
 }

@@ -47,6 +47,14 @@ import org.liberationdata.fornax.api.NoRoomException;
 import org.liberationdata.fornax.api.Download;
 import org.liberationdata.fornax.api.NoDiskSpaceException;
 // --8<-- [end:download]
+// --8<-- [start:timeouts]
+import org.liberationdata.fornax.api.Fornax;
+import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.ServerUnreachableException;
+
+import java.net.URI;
+import java.time.Duration;
+// --8<-- [end:timeouts]
 
 /** The snippets of website/src/content/docs/docs/guides/fornax-api.md: compiled, never run. */
 class FornaxApi {
@@ -213,5 +221,20 @@ class FornaxApi {
             System.out.println(e.getMessage());      // what it needs, and what is free
         }
         // --8<-- [end:download]
+    }
+
+    void timeouts() {
+        // --8<-- [start:timeouts]
+        var config = FornaxConfig.builder().server(URI.create("https://gpu-box:8080"))
+                .connectTimeout(Duration.ofSeconds(5))   // to connect (10 s by default)
+                .requestTimeout(Duration.ofMinutes(1))   // for a reply to begin (an hour by default)
+                .readTimeout(Duration.ofSeconds(30))     // between a begun reply's bytes, a stream's (5 minutes)
+                .build();
+        try (Fornax fornax = Fornax.open(config)) {
+            System.out.println(fornax.models().size() + " models");
+        } catch (ServerUnreachableException e) {
+            System.out.println(e.getMessage());          // which bound ran out, and the setting for it
+        }
+        // --8<-- [end:timeouts]
     }
 }
