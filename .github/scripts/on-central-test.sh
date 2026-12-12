@@ -20,14 +20,14 @@ class H(http.server.BaseHTTPRequestHandler):
             code = 429 if hits[kind] <= 6 else 200
         elif kind == 'plain':    # throttled twice without Retry-After, then there: the probe's own backoff
             code = 429 if hits[kind] <= 2 else 200
-        elif kind in ('busy', 'slow', 'octal', 'huge'):   # throttled every time
+        elif kind in ('busy', 'still', 'slow', 'octal', 'huge'):   # throttled every time (still: without Retry-After)
             code = 429
         elif kind == 'gone':     # plainly not there
             code = 404
         else:
             code = 500
         self.send_response(code)
-        if code == 429 and kind != 'plain':
+        if code == 429 and kind not in ('plain', 'still'):
             self.send_header('Retry-After', {'slow': '100', 'octal': '08', 'huge': '9223372036854775808'}.get(kind, '1'))
         self.end_headers()
     def do_HEAD(self): self.answer(False)
@@ -45,7 +45,7 @@ base="http://127.0.0.1:$(cat "$d/port")"
 
 fail=0
 check() {   # check <name> <expected exit> <expected text> <host path> [budget, s]
-  local rc=0 out
+  local rc=0
   out=$(ON_CENTRAL_HOST="$base/$4" ON_CENTRAL_MAX_WAIT=1 ON_CENTRAL_BUDGET="${5:-3}" \
         "$here/on-central.sh" org.example thing 1.0 2>&1) || rc=$?
   if [ "$rc" = "$2" ] && grep -q "$3" <<< "$out"; then echo "ok: $1"
@@ -55,6 +55,10 @@ check "throttled, then there" 0 "is on Maven Central" later
 check "throttled past five tries, then there" 0 "is on Maven Central" long 8
 check "throttled without Retry-After, then there" 0 "is on Maven Central" plain
 check "throttled to the end" 2 "kept us waiting (3 s" busy
+# and by the server's 429s with Retry-After, not a server that's down or a path it doesn't know (a backoff gives 3 s too)
+grep -q "answered 429 with retry-after 1 (try 4 of 8)" <<< "$out" && grep -q "Maven Central asked for 1 s more" <<< "$out" \
+  || { echo "FAILED: throttled to the end, by the server's 429s"; fail=1; }
+check "the backoff past what's left" 2 "the backoff wants 1 s more" still 1
 check "a Retry-After past what's left" 2 "asked for 100 s more" slow
 check "a Retry-After of 08, in base 10" 2 "asked for 8 s more" octal
 check "a Retry-After too long for bash's arithmetic" 2 "asked for 9223372036854775808 s more" huge
