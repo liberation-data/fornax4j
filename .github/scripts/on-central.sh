@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # on-central.sh <group> <artifact> <version> [jar|pom]: is that version's jar (or POM, for an artifact that is only a
 # POM) on Maven Central?
-# Exit 0: it is. 1: it isn't (a plain 404). 2: couldn't tell, because Central kept us waiting past the limits below.
+# Exit 0: it is. 1: it isn't (a plain 404). 2: couldn't tell, because Central kept us waiting past the limits below
+# (or a file type other than jar or pom).
 #
 # One HEAD request to repo1 a try. Central throttles GitHub's runners with 429s, and sometimes 503s, 403s or 404s
 # that carry retry-after: those mean wait, so the next try goes to the same host after Retry-After when it is given,

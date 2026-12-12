@@ -79,8 +79,9 @@ is_on_central() {
 }
 # fornax-onnxruntime-$p's jar from Central, into $tmp/$p.jar: 0 when it could, else 1
 fetch() {
-  local s; s=$(left) || exit 2
+  local s
   [ -f "$tmp/$p.jar" ] && return 0
+  s=$(left) || exit 2
   # curl's own retries on a throttle (429, 503, ...): the same host, after Retry-After when given, else a doubling
   # backoff; at most 7 of them within what is left of the budget. Never another host or route to Central instead.
   curl -sSfL --retry 7 --retry-max-time "$s" --max-time "$s" -o "$tmp/$p.jar" \

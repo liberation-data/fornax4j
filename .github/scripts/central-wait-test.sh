@@ -8,7 +8,7 @@ d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
 # answers 0 for a file whose name is in $d/there, 2 for one in $d/throttled, else 1; logs each probe
 cat > "$d/on-central" <<EOF
 #!/bin/sh
-echo "\$2" >> "$d/log"
+echo "\$2" >> "$d/log"; echo "\${ON_CENTRAL_BUDGET:-unset}" >> "$d/budgets"
 grep -qx "\$2" "$d/throttled" 2> /dev/null && exit 2
 grep -qx "\$2" "$d/there" 2> /dev/null
 EOF
@@ -29,12 +29,17 @@ run() {   # run <name> <expected exit> <expected text> [budget]
   if [ "$rc" = "$2" ] && grep -q "$3" <<< "$out"; then echo "ok: $1"
   else echo "FAILED: $1 (exit $rc, wanted $2 and \"$3\")"; echo "$out"; fail=1; fi
 }
-reset() { : > "$d/log"; : > "$d/there"; : > "$d/throttled"; }
+reset() { : > "$d/log"; : > "$d/there"; : > "$d/throttled"; : > "$d/budgets"; }
 probes() { tr '\n' ' ' < "$d/log"; }
 
 reset; printf 'a\nb\nc\n' > "$d/there"
 run "all there" 0 "All 3 files are on Maven Central"
 [ "$(probes)" = "a b c " ] || { echo "FAILED: all there, one probe each: $(probes)"; fail=1; }
+# each probe may wait only what is left of the budget, and at most 5 minutes
+for b in $(cat "$d/budgets"); do (( b > 0 && b <= 5 )) || { echo "FAILED: a probe's budget past what is left: $b"; fail=1; }; done
+reset; printf 'a\nb\nc\n' > "$d/there"
+run "all there, a long budget" 0 "All 3 files" 1000
+[ "$(tr '\n' ' ' < "$d/budgets")" = "300 300 300 " ] || { echo "FAILED: a probe's budget, capped: $(tr '\n' ' ' < "$d/budgets")"; fail=1; }
 
 # a appears after its second probe: b and c aren't asked about until then
 reset; printf 'b\nc\n' > "$d/there"; appear_after a 1 &
@@ -60,4 +65,15 @@ run "throttled" 1 "a 1.0 couldn't be checked" 1
 reset
 out=$(ON_CENTRAL=$d/on-central "$here/central-wait.sh" < /dev/null 2>&1) && rc=0 || rc=$?
 [ "$rc" = 2 ] && [[ $out == *"no files"* ]] && echo "ok: no files" || { echo "FAILED: no files: $rc $out"; fail=1; }
+# the last line without its newline is still a file
+reset; printf 'a\nb\n' > "$d/there"
+out=$(ON_CENTRAL=$d/on-central "$here/central-wait.sh" < <(printf 'org.example a 1.0\norg.example b 1.0') 2>&1) && rc=0 || rc=$?
+[ "$rc" = 0 ] && [[ $out == *"All 2 files"* ]] && echo "ok: no newline at the end" || { echo "FAILED: no newline at the end: $rc $out"; fail=1; }
+# a line that isn't <group> <artifact> <version> [jar|pom] is bad input, not a file to wait 30 minutes for
+for bad in 'org.example a' 'org.example a 1.0 war' 'org.example a 1.0 pom x'; do
+  reset
+  out=$(ON_CENTRAL=$d/on-central "$here/central-wait.sh" <<< "$bad" 2>&1) && rc=0 || rc=$?
+  [ "$rc" = 2 ] && [[ $out == *"not <group> <artifact> <version> [jar|pom]"* ]] && [ ! -s "$d/log" ] && echo "ok: bad line '$bad'" \
+      || { echo "FAILED: bad line '$bad': $rc $out"; fail=1; }
+done
 exit $fail

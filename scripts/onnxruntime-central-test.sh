@@ -94,6 +94,17 @@ on_central; props "${pins[@]}"; printf '#!/bin/sh\nexit 0\n' > "$d/on-central-ye
 rm -rf "$d/central/org/fornax4j/fornax-onnxruntime-linux-x86_64"
 out=$(ONNXRUNTIME_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central-yes CENTRAL_REPO="file://$d/central" "$here/onnxruntime-central.sh" check 2>&1) && rc=0 || rc=$?
 [ "$rc" = 2 ] && [[ $out == *"couldn't download"* ]] || { echo "FAILED: a download that fails: $rc $out"; exit 1; }
+# ... and without every pin: the download after the probes
+on_central; props "${pins[0]}"; rm -rf "$d/central/org/fornax4j/fornax-onnxruntime-linux-x86_64"
+out=$(ONNXRUNTIME_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central-yes CENTRAL_REPO="file://$d/central" "$here/onnxruntime-central.sh" check 2>&1) && rc=0 || rc=$?
+[ "$rc" = 2 ] && [[ $out == *"couldn't download fornax-onnxruntime-linux-x86_64"* && $out != *"though Maven Central has it"* ]] \
+    || { echo "FAILED: a download that fails, not all pinned: $rc $out"; exit 1; }
+# a jar already downloaded needs none of the budget: the budget spent on the GETs isn't "couldn't tell"
+mkdir -p "$d/slow"; printf '#!/bin/sh\nsleep 3\nexec %s "$@"\n' "$(command -v curl)" > "$d/slow/curl"; chmod +x "$d/slow/curl"
+on_central; props "${pins[@]}"
+out=$(PATH="$d/slow:$PATH" ONNXRUNTIME_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central CENTRAL_REPO="file://$d/central" \
+    CENTRAL_BUDGET=5 "$here/onnxruntime-central.sh" check 2>&1) && rc=0 || rc=$?
+[ "$rc" = 0 ] && [[ $out == *"on_central=true"* ]] || { echo "FAILED: the budget spent, every jar downloaded: $rc $out"; exit 1; }
 
 # inputs, for a pull request that changes them: Central's SOURCE.txt must name them, pins or none
 rm -rf "$d/central"; props; expect 0 "isn't on Maven Central: the release builds it" inputs

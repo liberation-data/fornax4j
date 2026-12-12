@@ -18,7 +18,14 @@ wait=${CENTRAL_WAIT_FIRST:-60}
 cap=${CENTRAL_WAIT_MAX:-300}
 
 files=()
-while read -r line; do [ -z "$line" ] || files+=("$line"); done
+while read -r line || [ -n "$line" ]; do
+  [ -z "$line" ] && continue
+  read -ra f <<< "$line"
+  case ${#f[@]}:${f[3]:-jar} in
+    3:jar | 4:jar | 4:pom) files+=("$line") ;;
+    *) echo "central-wait.sh: not <group> <artifact> <version> [jar|pom]: $line"; exit 2 ;;
+  esac
+done
 [ "${#files[@]}" -gt 0 ] || { echo "central-wait.sh: no files on stdin"; exit 2; }
 
 deadline=$(( $(date +%s) + budget ))
