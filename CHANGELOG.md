@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.4.0 (2026-12-13)
+
+Fornax4j's Java packages are now `org.fornax4j`, to match its Maven group, which hasn't changed. Nothing else changes:
+the classes, methods, artifacts, settings and models are 0.3.16's. Code built for 0.3 has to be updated and rebuilt,
+as below.
+
+### Behaviour changes
+
+- **Breaking:** the Java packages are renamed from `org.liberationdata.fornax` to `org.fornax4j`. Each package keeps
+  its name under the new prefix, so code built for 0.3 neither compiles nor loads against 0.4.0 until it is updated
+  ([#844](https://github.com/liberation-data/fornax4j/issues/844)).
+
+### Moving to 0.4.0
+
+- **The packages,** by artifact:
+
+  | Artifact | 0.3 | 0.4.0 |
+  |---|---|---|
+  | `fornax-api` | `org.liberationdata.fornax.api`, `.api.plugin`, `.api.spi` | `org.fornax4j.api`, `.api.plugin`, `.api.spi` |
+  | `fornax-core` | `org.liberationdata.fornax`, `.http`, `.hub` | `org.fornax4j`, `.http`, `.hub` |
+  | `fornax-llama` | `org.liberationdata.fornax.llama` | `org.fornax4j.llama` |
+  | `fornax-sd` | `org.liberationdata.fornax.sd` | `org.fornax4j.sd` |
+  | `fornax-whisper` | `org.liberationdata.fornax.whisper` | `org.fornax4j.whisper` |
+  | `fornax-tts` | `org.liberationdata.fornax.tts` | `org.fornax4j.tts` |
+  | `fornax-onnx` | `org.liberationdata.fornax.onnx`, `.onnx.vision` | `org.fornax4j.onnx`, `.onnx.vision` |
+  | `fornax-acestep` | `org.liberationdata.fornax.acestep` | `org.fornax4j.acestep` |
+  | `fornax-yue2` | `org.liberationdata.fornax.yue2` | `org.fornax4j.yue2` |
+  | `fornax-demucs` | `org.liberationdata.fornax.demucs` | `org.fornax4j.demucs` |
+  | `fornax-jitllm` | `org.liberationdata.fornax.jitllm` | `org.fornax4j.jitllm` |
+  | `fornax-server` | `org.liberationdata.fornax.server` | `org.fornax4j.server` |
+  | `fornax-cli` | `org.liberationdata.fornax.cli` (`Main`) | `org.fornax4j.cli` (`Main`) |
+
+  The `.internal` packages move the same way; they were never for use outside Fornax4j.
+- **Your sources:** one command updates the imports, the fully qualified names and the contents of service and logging
+  files under `src`:
+  `grep -rl org.liberationdata.fornax src | xargs sed -i 's/org\.liberationdata\.fornax/org.fornax4j/g'`
+  (`sed -i ''` on macOS). Then raise the version to 0.4.0 and rebuild.
+- **Service files** are named after the interface, so rename them too: a server plugin's is now
+  `META-INF/services/org.fornax4j.api.plugin.ServerPlugin`, and an engine's is
+  `META-INF/services/org.fornax4j.api.spi.LocalProvider$Factory`. A plugin or engine jar built for 0.3 isn't found
+  by 0.4.0: rebuild it.
+- **Logging:** Fornax4j logs through `System.Logger`, under its class and package names, so a level set for
+  `org.liberationdata.fornax` in your logging configuration now goes under `org.fornax4j`.
+- **Unchanged:** the Maven coordinates (`org.fornax4j:fornax-*`), `fornax.*` system properties, `FORNAX_*`
+  environment variables, the `fornax` command and its options, Fornax4j Server's HTTP API, and the model cache.
+
+### Skills plugin
+
+- The skills plugin's 0.2.16, published with 0.3.16's docs, runs Fornax4j 0.3.16 through JBang when there's no
+  `fornax` 0.3.14 or newer on your `PATH` ([#854](https://github.com/liberation-data/fornax4j/issues/854)).
+
 ## 0.3.16 (2026-12-12)
 
 Voice on this computer: a Fornax4j Server can serve, beside `/v1`, whether a speech plugin can listen and speak here
