@@ -612,7 +612,7 @@ public final class FornaxHub {
      * a file that isn't a catalogue set's, such as a GGUF whose header can't be read; a set's files go with
      * {@link #evict}. Nothing is deleted while a pull is downloading the blob ({@link Removal#downloading}). Files in
      * model folders are never touched, nor a copy into a snapshot not yet whole ({@code <path>.copying}: a pull may be
-     * making it). Where links fail, an entry is a copy that names no blob, so the copy goes and its blob stays. A model
+     * making it). Where links fail, an entry is a copy that names no blob, so its blob is found by size ({@link #copiedBlobs}). A model
      * card ({@link ModelCard#FILE}) that would be all that is left of a snapshot goes too ({@link #cardsLeftAlone}).
      *
      * @throws IllegalArgumentException when {@code repo} isn't a repo's name, or {@code path} isn't a relative path in
@@ -636,8 +636,10 @@ public final class FornaxHub {
             }
             long freed = 0;
             List<Path> removed = new ArrayList<>();
+            Set<Long> copySizes = new HashSet<>();
             for (Path e : entries) {
                 long size = copyBytes(e);
+                if (isCopy(e)) copySizes.add(sizeOrZero(e));
                 if (Files.deleteIfExists(e)) { freed += size; removed.add(e); }
             }
             Set<Path> stillUsed = blobsLinked(repo, Set.of());
@@ -646,12 +648,47 @@ public final class FornaxHub {
                 long size = copyBytes(b);   // 0 when a deduplicating tool hard-linked it to a file elsewhere
                 if (Files.deleteIfExists(b)) { freed += size; removed.add(b); }
             }
+            Removal copied = copiedBlobs(repo, copySizes, stillUsed);
+            freed += copied.bytesFreed();
+            removed.addAll(copied.removed());
             prune(repo);
             return new Removal(freed, removed, false);
         } finally {
             for (BlobLock lock : locks) lock.close();
         }
     }
+
+    /**
+     * The blobs that copies just deleted were made from, where links fail (#744). A copy names no blob, and finding its
+     * blob by content would mean hashing files of many GB, so the size is the key: a blob goes when its size is a
+     * deleted copy's, no snapshot entry links it, and no copy left in the repo has that size (that copy may be of it).
+     * Each goes under its lock; one a pull holds is left.
+     */
+    private Removal copiedBlobs(String repo, Set<Long> copySizes, Set<Path> linked) throws IOException {
+        Path dir = cache.blobs(repo);
+        if (copySizes.isEmpty() || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) return new Removal(0, List.of(), false);
+        Set<Long> sizes = new HashSet<>(copySizes);
+        for (Path e : cache.snapshotEntries(repo)) if (isCopy(e)) sizes.remove(sizeOrZero(e));
+        List<Path> candidates;
+        try (Stream<Path> l = Files.list(dir)) {   // a blob is named by its etag: .incomplete files are a pull's
+            candidates = l.filter(b -> b.getFileName().toString().indexOf('.') < 0 && !linked.contains(b)
+                    && Files.isRegularFile(b, LinkOption.NOFOLLOW_LINKS)).sorted().toList();
+        }
+        long freed = 0;
+        List<Path> removed = new ArrayList<>();
+        for (Path b : candidates) {
+            if (!sizes.contains(sizeOrZero(b))) continue;
+            try (BlobLock lock = BlobLock.tryAcquire(cache.lock(repo, b.getFileName().toString()))) {
+                if (lock == null) continue;
+                long size = copyBytes(b);   // 0 when a deduplicating tool hard-linked it to a file elsewhere
+                if (Files.deleteIfExists(b)) { freed += size; removed.add(b); }
+            }
+        }
+        return new Removal(freed, removed, false);
+    }
+
+    /** Whether a snapshot entry is a copy of its blob, as where links fail: a file, not a link. */
+    private static boolean isCopy(Path entry) { return Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS); }
 
     /**
      * {@code path}'s entry in each snapshot of {@code repo} that has one. The path comes from outside (an HTTP body, by
