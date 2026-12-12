@@ -59,6 +59,9 @@ check "throttled to the end" 2 "kept us waiting (3 s" busy
 grep -q "answered 429 with retry-after 1 (try 4 of 8)" <<< "$out" && grep -q "Maven Central asked for 1 s more" <<< "$out" \
   || { echo "FAILED: throttled to the end, by the server's 429s"; fail=1; }
 check "the backoff past what's left" 2 "the backoff wants 1 s more" still 1
+# and by the server's 429s without Retry-After: a server that's down gives the same backoff message
+grep -q "answered 429 (try 2 of 8)" <<< "$out" \
+  || { echo "FAILED: the backoff past what's left, by the server's 429s"; fail=1; }
 check "a Retry-After past what's left" 2 "asked for 100 s more" slow
 check "a Retry-After of 08, in base 10" 2 "asked for 8 s more" octal
 check "a Retry-After too long for bash's arithmetic" 2 "asked for 9223372036854775808 s more" huge
