@@ -356,7 +356,10 @@ jobs:
       # configures with its own wrapper. Maven fetches the plugins the sample's mvn step runs, into the repository that
       # step uses, through the sample's POM at the release it names (its BOM import needs one that is on Central); that
       # release's own files are deleted after.
-      # Up to four tries, 30, 60 and 120 s apart. The retries run with --info and show what the servers answered.
+      # Up to four tries, 30, 60 and 120 s apart, within 20 minutes: each try gets at most 8 of them (a healthy fetch
+      # takes about one) and stops there, so a stalled try still leaves room for the next and its report, inside the
+      # job's 30 minutes with the cache steps after (#830). Every try runs with --info into a log, and a failed or
+      # stopped try shows what the servers answered.
       - name: Fetch them
         if: steps.cached.outputs.cache-hit != 'true'
         run: |
@@ -370,19 +373,29 @@ jobs:
               && samples/hello-fornax/gradlew --no-daemon "$@" -p samples/hello-fornax help \
               && mvn -B -ntp -f samples/hello-fornax/pom.xml "${RESOLVE%:*}:resolve-plugins" -Dmaven.repo.local="$RUNNER_TEMP/m2"
           }
+          export -f fetch
           log="$RUNNER_TEMP/gradle-deps.log"
+          budget=1200 per_try=480 SECONDS=0
           for attempt in 1 2 3 4; do
-            if [ "$attempt" = 1 ]; then
-              fetch && break
-            else
-              fetch --info > "$log" 2>&1 && { echo "Fetched on try $attempt"; break; }
-              echo "::group::Try $attempt: what the servers answered"
-              grep -Ei 'status code|resource missing|could not (get|head|resolve)|refused|timed out|reset|forbidden|too many requests' "$log" | sort | uniq -c | head -50 || true
-              tail -40 "$log"
-              echo "::endgroup::"
-            fi
-            [ "$attempt" -lt 4 ] || { echo "::error::Gradle or Maven couldn't fetch the release's dependencies in 4 tries"; exit 1; }
+            left=$((budget - SECONDS))
+            limit=$((left < per_try ? left : per_try))
+            # Into a file, not a pipe: a process the stop leaves behind can't hold the step open. Its task lines are shown
+            # as they come, so their timestamps say where a slow try spends its time.
+            : > "$log"
+            timeout -k 30 "$limit" bash -c 'fetch --info' > "$log" 2>&1 & try=$!
+            tail -n +1 -f --pid="$try" "$log" | grep --line-buffered -E '^(> Task |BUILD )' || true
+            status=0
+            wait "$try" || status=$?
+            [ "$status" != 0 ] || { echo "Fetched on try $attempt in $SECONDS s"; break; }
+            echo "::group::Try $attempt: what the servers answered"
+            [ "$status" != 124 ] && [ "$status" != 137 ] || echo "Try $attempt was stopped after $limit s"
+            grep -Ei 'status code|resource missing|could not (get|head|resolve)|refused|timed out|reset|forbidden|too many requests' "$log" | sort | uniq -c | head -50 || true
+            tail -40 "$log"
+            echo "::endgroup::"
             delay=$((30 << (attempt - 1)))
+            # No wait when no try could follow it: a minute of the budget must be left after the wait.
+            [ "$attempt" -lt 4 ] && [ $((budget - SECONDS - delay)) -ge 60 ] \
+              || { echo "::error::Gradle or Maven couldn't fetch the release's dependencies in $attempt tries ($SECONDS s)"; exit 1; }
             echo "Try $attempt failed; trying again in $delay s"
             sleep "$delay"
           done
