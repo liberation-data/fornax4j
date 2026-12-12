@@ -1,43 +1,39 @@
 #!/usr/bin/env bash
 # on-central.sh <group> <artifact> <version>: is that version's jar on Maven Central?
-# Exit 0: it is. 1: it isn't (a plain 404). 2: couldn't tell, because every source throttled us.
+# Exit 0: it is. 1: it isn't (a plain 404). 2: couldn't tell, because Central kept us waiting past the limits below.
 #
-# repo1 throttles GitHub's runners with 429s, 403s, and even 404s that carry retry-after. Those count as throttled,
-# not missing: each try asks repo1, then repo.maven.apache.org (the same repository through another CDN), with
-# backoff between tries (retry-after honoured up to 60 s). If both stay throttled, search.maven.org may still say
-# it's there; its index lags a new release by hours, so finding none there proves nothing (exit 2).
-# ON_CENTRAL_HOSTS (space-separated repository URLs), ON_CENTRAL_SEARCH and ON_CENTRAL_MAX_WAIT override the
-# sources and the cap, for tests.
+# One HEAD request to repo1 a try. Central throttles GitHub's runners with 429s, and sometimes 503s, 403s or 404s
+# that carry retry-after: those mean wait, so the next try goes to the same host after Retry-After when it is given,
+# else after a backoff doubling from 5 s to at most 60 s. Never another host or route to the same service instead.
+# At most 8 tries and 5 minutes of waiting in all; a Retry-After longer than what is left gives up at once rather
+# than ask early.
+# ON_CENTRAL_HOST (a repository URL), ON_CENTRAL_MAX_WAIT (the longest backoff) and ON_CENTRAL_BUDGET (the waiting
+# in all) override the host and the times, for tests.
 set -uo pipefail
 g=$1 a=$2 v=$3
-hosts=${ON_CENTRAL_HOSTS:-https://repo1.maven.org/maven2 https://repo.maven.apache.org/maven2}
-search=${ON_CENTRAL_SEARCH:-https://search.maven.org}
+host=${ON_CENTRAL_HOST:-https://repo1.maven.org/maven2}
 cap=${ON_CENTRAL_MAX_WAIT:-60}
+budget=${ON_CENTRAL_BUDGET:-300}
+tries=8
 path="${g//.//}/$a/$v/$a-$v.jar"
-wait=5
-for try in 1 2 3 4 5; do
-  longest=0
-  for h in $hosts; do
-    head=$(curl -sSI --max-time 30 "$h/$path" 2>/dev/null) || head=""
-    code=$(printf '%s\n' "$head" | awk 'toupper($1) ~ /^HTTP/ {c=$2} END {print c+0}')
-    ra=$(printf '%s\n' "$head" | tr -d '\r' | awk -F': *' 'tolower($1)=="retry-after" {print $2}' | tail -1)
-    case $code in
-      200) echo "$a $v is on Maven Central ($h)"; exit 0 ;;
-      404) [ -z "$ra" ] && { echo "$a $v isn't on Maven Central ($h: 404)"; exit 1; } ;;
-    esac
-    echo "$h answered ${code:-nothing}${ra:+ with retry-after $ra}: throttled or unavailable (try $try)" >&2
-    [[ $ra =~ ^[0-9]+$ ]] && (( ra > longest )) && longest=$ra
-  done
-  if (( try < 5 )); then
-    s=$wait; (( longest > s )) && s=$longest; (( s > cap )) && s=$cap
-    sleep "$s"; wait=$(( wait * 2 ))
+backoff=5 waited=0
+for (( try = 1; try <= tries; try++ )); do
+  head=$(curl -sSI --max-time 30 "$host/$path" 2>/dev/null) || head=""
+  code=$(printf '%s\n' "$head" | awk 'toupper($1) ~ /^HTTP/ {c=$2} END {print c+0}')
+  ra=$(printf '%s\n' "$head" | tr -d '\r' | awk -F': *' 'tolower($1)=="retry-after" {print $2}' | tail -1)
+  case $code in
+    200) echo "$a $v is on Maven Central"; exit 0 ;;
+    404) [ -z "$ra" ] && { echo "$a $v isn't on Maven Central (404)"; exit 1; } ;;
+  esac
+  echo "Maven Central answered ${code/#0/nothing}${ra:+ with retry-after $ra} (try $try of $tries)" >&2
+  (( try < tries )) || break
+  # a Retry-After in seconds as base 10 ("08" isn't octal); one too long for bash's arithmetic is past any budget
+  if [[ $ra =~ ^[0-9]+$ ]]; then s=$ra; why="Maven Central asked for"; (( ${#s} > 9 )) || s=$(( 10#$s ))
+  else s=$backoff; why="the backoff wants"; (( s > cap )) && s=$cap; backoff=$(( backoff * 2 )); fi
+  if (( ${#s} > 9 || s > budget - waited )); then
+    echo "$why ${s} s more, past the ${budget} s this waits in all" >&2; break
   fi
+  sleep "$s"; waited=$(( waited + s ))
 done
-n=$(curl -sS --max-time 30 "$search/solrsearch/select?q=g:$g+AND+a:$a+AND+v:$v&rows=1&wt=json" 2>/dev/null \
-    | jq -r '.response.numFound // empty' 2>/dev/null)
-if [[ $n =~ ^[0-9]+$ ]] && (( n > 0 )); then
-  echo "$a $v is on Maven Central (search.maven.org; the repository hosts were throttling)"; exit 0
-fi
-why="search.maven.org didn't answer"; [ -n "$n" ] && why="search.maven.org has none yet (its index lags new releases)"
-echo "couldn't tell whether $a $v is on Maven Central: every repository host throttled every try, and $why"
+echo "couldn't tell whether $a $v is on Maven Central: it kept us waiting (${waited} s, $try tries)"
 exit 2

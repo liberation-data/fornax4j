@@ -8,7 +8,7 @@ import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.liberationdata.fornax.NativeLibrary;
+import org.liberationdata.fornax.onnx.OrtAvailable;
 import org.liberationdata.fornax.onnx.OrtSession;
 
 /**
@@ -25,7 +25,7 @@ class VisionIT {
 
     @BeforeAll
     static void load() throws Exception {
-        assumeTrue(NativeLibrary.locate("onnxruntime").isPresent(), "no ONNX Runtime: -Pfornax.onnx.library");
+        OrtAvailable.assume();
         for (var w : List.of(VisionWeights.GROUNDING_DINO_TINY, VisionWeights.SAM2_1_TINY))
             assumeTrue(w.downloaded(), w.id() + " not downloaded: " + w.downloadCommand());
         dino = GroundingDino.open(VisionWeights.GROUNDING_DINO_TINY, new OrtSession.Options(4));

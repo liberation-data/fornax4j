@@ -9,11 +9,11 @@ import org.liberationdata.fornax.NativeLibrary;
  * {@code -Pfornax.onnx.require=true} (CI's jobs that build the library), where a missing library fails them: a test that
  * skips there would be a claim nobody checked.
  */
-final class OrtAvailable {
+public final class OrtAvailable {
 
     private OrtAvailable() {}
 
-    static void assume() {
+    public static void assume() {
         try {
             NativeLibrary.find(Ort.LIBRARY);
         } catch (UnsatisfiedLinkError e) {

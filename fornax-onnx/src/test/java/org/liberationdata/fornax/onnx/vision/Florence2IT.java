@@ -19,8 +19,8 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.liberationdata.fornax.onnx.OrtAvailable;
 import org.liberationdata.fornax.Json;
-import org.liberationdata.fornax.NativeLibrary;
 import org.liberationdata.fornax.onnx.OrtSession;
 
 /**
@@ -51,9 +51,7 @@ class Florence2IT {
         Rgb scene = SyntheticScene.draw();
         Files.createDirectories(SCENE.getParent());
         javax.imageio.ImageIO.write(image(scene), "png", SCENE.toFile());
-        boolean ort = NativeLibrary.locate("onnxruntime").isPresent();
-        if (!ort && Boolean.getBoolean("fornax.onnx.require")) throw new AssertionError("ONNX Runtime is required here but wasn't found");
-        assumeTrue(ort, "no ONNX Runtime: -Pfornax.onnx.library");
+        OrtAvailable.assume();
         assumeTrue(VisionWeights.FLORENCE_2_BASE.downloaded(), "not downloaded: " + VisionWeights.FLORENCE_2_BASE.downloadCommand());
         reference = (Map<String, Object>) Json.parse(resource("/florence2/reference.json"));
         IMAGES.put("scene", scene);

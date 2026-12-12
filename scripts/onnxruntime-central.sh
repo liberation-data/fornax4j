@@ -20,12 +20,12 @@
 #   signed one, after it built them), for the commit that records them.
 #
 # Needs curl, unzip and sha256sum (or shasum). ONNXRUNTIME_PROPERTIES, ON_CENTRAL (a script answering as
-# .github/scripts/on-central.sh does) and CENTRAL_REPOS (space-separated repository URLs to download from) are for the test.
+# .github/scripts/on-central.sh does) and CENTRAL_REPO (the repository URL to download from) are for the test.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 props=${ONNXRUNTIME_PROPERTIES:-$here/../native/onnxruntime/onnxruntime.properties}
 on_central=${ON_CENTRAL:-$here/../.github/scripts/on-central.sh}
-repos=${CENTRAL_REPOS:-https://repo1.maven.org/maven2 https://repo.maven.apache.org/maven2}
+repo=${CENTRAL_REPO:-https://repo1.maven.org/maven2}
 
 get() { awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2) }' "$props"; }
 sha256() { if command -v sha256sum > /dev/null; then sha256sum | cut -d' ' -f1; else shasum -a 256 | cut -d' ' -f1; fi; }
@@ -66,10 +66,10 @@ is_on_central() {
 }
 # fornax-onnxruntime-$p's jar from Central, into $tmp/$p.jar; exits 2 when it couldn't
 download() {
-  local path="org/fornax4j/fornax-onnxruntime-$p/$v/fornax-onnxruntime-$p-$v.jar" r
-  for r in $repos; do
-    curl -sSfL --retry 4 --retry-delay 15 --max-time 300 -o "$tmp/$p.jar" "$r/$path" 2> /dev/null && return 0
-  done
+  local path="org/fornax4j/fornax-onnxruntime-$p/$v/fornax-onnxruntime-$p-$v.jar"
+  # curl's own retries on a throttle (429, 503, ...): the same host, after Retry-After when given, else a doubling
+  # backoff; at most 7 of them within 5 minutes. Never another host or route to Central instead.
+  curl -sSfL --retry 7 --retry-max-time 300 --max-time 600 -o "$tmp/$p.jar" "$repo/$path" 2> /dev/null && return 0
   echo "::error::couldn't download $path; run it again"; exit 2
 }
 # a problem for each line of $tmp/$p.jar's SOURCE.txt that isn't the pinned version, repository, commit and inputs
