@@ -290,8 +290,15 @@ class RemoteVideoTest {
             if (e instanceof ServerInvalidRequestException i) {
                 assertEquals(ServerFailedException.IN_STREAM, i.status());
                 assertEquals("invalid_request", i.code());
+                assertEquals(remote.base().toString(), i.server());
+                assertEquals("it went wrong", i.serverMessage());
             }
         }
+        polls.clear();
+        poll("\"status\":\"failed\",\"error\":{\"code\":\"invalid_request\"}");
+        var none = assertThrows(ServerInvalidRequestException.class, () -> unwrap(model.videoAsync(VideoRequest.of("a kiln"), p -> {})));
+        assertEquals("the clip failed on " + remote.base(), none.getMessage(), "no words: the message it had before");
+        assertNull(none.serverMessage());
         assertFalse(requests.contains("DELETE " + JOB));
     }
 

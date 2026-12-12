@@ -509,6 +509,12 @@ The same exceptions in-process and from a server, with the same messages:
 - `ModelRefusedException` (an `IllegalArgumentException`): a model that is there but can't be used as asked (another
   kind, a file that isn't a GGUF, an encoder for another model to use, such as a `t5encoder` text encoder that image
   and video models use, or, to load or pin on a server, a model none of its routes runs).
+- `ServerInvalidRequestException` (an `IllegalArgumentException`): a server's refusal of a request as invalid that
+  none of the types above stands for (another 400 or 404, an `invalid_request_error` event in a stream, a video job's
+  `invalid_request`), so that a client tells it apart from fornax-api's own refusal. `serverMessage()` is the server's
+  words as it gave them (null where it gave none), apart from `server()`, `status()` (400, 404, or
+  `ServerFailedException.IN_STREAM` for an error event or a video job's error) and `code()`; its message is those
+  words, or the status, as before.
 - `NoRoomException` (an `IllegalStateException`): a load or pin that doesn't fit; nothing was unloaded for it. Its
   `holders()` name the models holding the memory.
 - `NoDiskSpaceException` (an `IllegalStateException`): a download the disk hasn't room for; nothing was downloaded for

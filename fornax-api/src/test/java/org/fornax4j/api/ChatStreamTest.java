@@ -460,6 +460,11 @@ class ChatStreamTest {
             assertEquals(ServerFailedException.IN_STREAM, invalid.status());
             assertEquals(server.base().toString(), invalid.server());
             assertEquals("bad schema", invalid.serverMessage());
+            var unsaid = assertThrows(ServerInvalidRequestException.class, () -> server.events(stream(start
+                    + "data: {\"error\":{\"type\":\"invalid_request_error\",\"code\":\"bad_schema\"}}\n\n"), new ChatAssembly(d -> {})));
+            assertEquals("an error mid-stream", unsaid.getMessage(), "no words: the message it had before");
+            assertEquals("bad_schema", unsaid.code());
+            assertNull(unsaid.serverMessage());
             assertEquals(FULL, assertThrows(ContextFullException.class, () -> server.events(stream(start
                     + "data: {\"error\":{\"message\":\"" + FULL + "\",\"type\":\"invalid_request_error\","
                     + "\"code\":\"context_length_exceeded\"}}\n\n"), new ChatAssembly(d -> {}))).getMessage());

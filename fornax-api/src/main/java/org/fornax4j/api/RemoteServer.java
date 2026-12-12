@@ -1738,7 +1738,7 @@ final class RemoteServer {
             case MODEL_NOT_LOADED -> new NotLoadedException(message, model, 0);
             case INSUFFICIENT_MEMORY -> new NoRoomException(message, model, 0, 0, List.of());
             case MODEL_FAILED -> new ModelFailedException(message);
-            case "invalid_request" -> new ServerInvalidRequestException(shown, ServerFailedException.IN_STREAM, code, said);
+            case "invalid_request" -> new ServerInvalidRequestException(message, shown, ServerFailedException.IN_STREAM, code, said);
             default -> new ServerFailedException(shown, 500, code, said);
         };
     }
