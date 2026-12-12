@@ -55,9 +55,9 @@ class TranscribeIT {
         } finally {
             Files.deleteIfExists(wav);
         }
-        // the script, without the voice's name on the first line or the [pause] marks
+        // the script, without its [pause] marks
         List<String> lines = Files.readAllLines(narration.resolve("1.txt"));
-        script = String.join(" ", lines.subList(1, lines.size())).replaceAll("\\[pause[^]]*]", " ");
+        script = String.join(" ", lines).replaceAll("\\[pause[^]]*]", " ");
         studio = new Studio(new Catalog(), 8L << 30, null, EnumSet.noneOf(Catalog.Kind.class), Files.createTempDirectory("studio-it"));
         server = new StudioServer(studio, 0);
         server.start();

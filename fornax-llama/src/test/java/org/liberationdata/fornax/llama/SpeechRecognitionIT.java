@@ -53,10 +53,10 @@ class SpeechRecognitionIT {
         return p;
     }
 
-    /** What clip i says: its script, without the voice's name on the first line or the [pause] marks. */
+    /** What clip i says: its script, without its [pause] marks. */
     static String script(int i) throws Exception {
         List<String> lines = Files.readAllLines(narration().resolve(i + ".txt"));
-        return String.join(" ", lines.subList(1, lines.size())).replaceAll("\\[pause[^]]*]", " ");
+        return String.join(" ", lines).replaceAll("\\[pause[^]]*]", " ");
     }
 
     /** Lower case, punctuation as spaces (so "X-ray" is two words either way), apostrophes dropped. */
