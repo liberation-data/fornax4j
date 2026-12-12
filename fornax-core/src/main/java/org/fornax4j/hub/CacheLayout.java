@@ -58,12 +58,12 @@ final class CacheLayout {
 
     Path repoDir(String repo) { return root.resolve(folderName(repo)); }
 
-    Path blob(String repo, String etag) { return blobs(repo).resolve(etag); }
+    Path blob(String repo, String etag) { return repoDir(repo).resolve("blobs").resolve(etag); }
 
     /** The repo's blobs folder, absolute: {@link #blobOf} gives blobs in it. */
     Path blobs(String repo) { return repoDir(repo).resolve("blobs").toAbsolutePath().normalize(); }
 
-    Path incomplete(String repo, String etag) { return blobs(repo).resolve(etag + ".incomplete"); }
+    Path incomplete(String repo, String etag) { return repoDir(repo).resolve("blobs").resolve(etag + ".incomplete"); }
 
     Path lockDir(String repo) { return root.resolve(".locks").resolve(folderName(repo)); }
 
