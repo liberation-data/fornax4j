@@ -10,13 +10,23 @@ import java.util.Objects;
  * it with {@code ImageIO.read(new ByteArrayInputStream(png))}. A chat shows a vision model images of this type too
  * ({@link Message#user(String, java.util.List)}), and an {@link ImageEditor} is given them to edit
  * ({@link ImageEditRequest}): {@link #of} makes one from a PNG file's bytes.
+ *
+ * @param revisedPrompt the prompt it was drawn from where that isn't the request's: the prompt upsampler's caption, for
+ *                      a request that asked for it ({@link ImageRequest#withUpsample}; a Fornax4j Server's
+ *                      {@code revised_prompt}, as OpenAI's image API names it); null otherwise
  */
-public record Image(byte[] png, int width, int height) {
+public record Image(byte[] png, int width, int height, String revisedPrompt) {
     public Image {
         Objects.requireNonNull(png, "png");
         if (width <= 0 || height <= 0)
             throw new IllegalArgumentException("an image is at least 1x1, not " + width + "x" + height);
     }
+
+    /** Drawn from the request's own prompt: the constructor of the releases before {@link #revisedPrompt} came. */
+    public Image(byte[] png, int width, int height) { this(png, width, height, null); }
+
+    /** This image, drawn from {@code revisedPrompt} (null: from the request's own prompt). */
+    public Image withRevisedPrompt(String revisedPrompt) { return new Image(png, width, height, revisedPrompt); }
 
     /**
      * A PNG file's bytes as an image, its size read from its header (IHDR): to show a vision model a PNG from a file.

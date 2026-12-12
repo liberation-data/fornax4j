@@ -9,6 +9,7 @@ import org.liberationdata.fornax.UnknownModelException;
 import org.liberationdata.fornax.api.Capability;
 import org.liberationdata.fornax.api.Fornax;
 import org.liberationdata.fornax.api.FornaxConfig;
+import org.liberationdata.fornax.api.ImageEditor;
 import org.liberationdata.fornax.api.ImageMaker;
 import org.liberationdata.fornax.api.ImageRequest;
 import org.liberationdata.fornax.api.UnsupportedCapabilityException;
@@ -50,6 +51,12 @@ class DiffusionProviderTest {
                 .offline(true).token(null).build();
         runtime = shared.get(LocalRuntime.class, () -> new LocalRuntime(LocalRuntime.Settings.defaults(hub)));
         return new DiffusionProvider(shared);
+    }
+
+    /** {@link #provider()}, its prompt upsampler loaded by {@code upsamplers}. */
+    DiffusionProvider provider(PromptUpsampler.Loader upsamplers) {
+        provider().close();   // the runtime, made as provider() makes it
+        return new DiffusionProvider(shared, upsamplers);
     }
 
     @Test
@@ -225,6 +232,139 @@ class DiffusionProviderTest {
         assertEquals(4, given.steps());
         assertEquals(1.5, given.cfg());
         assertTrue(given.seed() >= 0 && given.seed() < Integer.MAX_VALUE, "a random seed, as a server picks: " + given.seed());
+    }
+
+    /** An image set's files on disk, each in the model folder under its own name: stand-ins, not the model. */
+    void onDisk(String set) throws Exception {
+        for (var part : ModelCatalog.require(set).parts()) {
+            Path f = dir.resolve("models").resolve(part.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.writeString(f, part.role());
+        }
+    }
+
+    /** FLUX 3 Image Klein's prompt upsampler on disk, in a model folder named for each file's repo, prompts small stand-ins. */
+    void upsamplerOnDisk() throws Exception {
+        for (var part : ModelCatalog.require("flux3-klein").group(ModelCatalog.UPSAMPLER).parts()) {
+            Path f = dir.resolve("models").resolve(part.primary().repo()).resolve(part.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.writeString(f, part.role().equals(ModelCatalog.UPSAMPLER_PROMPTS) ? "{\"t2i\": \"DRAW\", \"i2i\": \"EDIT\"}" : part.role());
+        }
+    }
+
+    /** A stand-in for the upsampler: what it was asked, with how many images, and whether it was freed after. */
+    static final class StandIn implements PromptUpsampler.Model {
+        final List<String> asked = new java.util.ArrayList<>();
+        final List<Integer> images = new java.util.ArrayList<>();
+        volatile String caption = "A detailed caption.";
+        volatile int loads;
+        volatile boolean closed;
+
+        PromptUpsampler.Loader loader() {
+            return (gguf, mmproj) -> {
+                loads++;
+                closed = false;
+                return this;
+            };
+        }
+
+        @Override public String chatJson(String requestJson, List<BufferedImage> imgs) {
+            asked.add(requestJson);
+            images.add(imgs.size());
+            return "{\"message\": {\"content\": " + org.liberationdata.fornax.Json.quote(caption) + "}}";
+        }
+
+        @Override public void close() { closed = true; }
+
+        String system() {
+            return (String) org.liberationdata.fornax.Json.get(org.liberationdata.fornax.Json.parse(asked.getLast()), "messages", 0, "content");
+        }
+    }
+
+    /**
+     * A request that asks to be upsampled (#825) is refused before anything loads, the upsampler never downloaded: for a
+     * set without one (naming those with one), and for one whose upsampler isn't on disk (an unknown model). With it on
+     * disk, it isn't loaded for a set that can't be had: only once the set is found.
+     */
+    @Test
+    void upsamplingIsRefusedBeforeAnythingLoadsAndNeverDownloads() throws Exception {
+        var model = new StandIn();
+        try (var p = provider(model.loader())) {
+            ImageMaker flux2 = p.open("flux2-klein").as(ImageMaker.class);
+            assertEquals("flux2-klein has no prompt upsampler; flux3-klein has one", assertThrows(IllegalArgumentException.class,
+                    () -> flux2.generate(ImageRequest.of("a fox").withUpsample(true))).getMessage());
+            ImageMaker flux3 = p.open("flux3-klein").as(ImageMaker.class);
+            var missing = assertThrows(UnknownModelException.class, () -> flux3.generate(ImageRequest.of("a fox").withUpsample(true)));
+            assertEquals("flux3-klein's prompt upsampler is not downloaded: pull it with fornax pull flux3-klein --with pup",
+                    missing.getMessage());
+            var image = new BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB);
+            assertThrows(UnknownModelException.class, () -> p.edit("flux3-klein", ImageRequest.of("make it night")
+                    .withSize(64, 64).withUpsample(true), List.of(image)));
+            assertThrows(UnknownModelException.class, () -> flux3.generateAsync(ImageRequest.of("a fox").withUpsample(true)));
+            assertFalse(Files.exists(dir.resolve("hf")), "nothing in the cache");
+
+            upsamplerOnDisk();   // the set itself isn't (and the hub is offline): it is fetched first, and the upsampler never loads
+            var notHere = assertThrows(java.io.UncheckedIOException.class,
+                    () -> flux3.generate(ImageRequest.of("a fox").withUpsample(true)));
+            assertTrue(notHere.getMessage().contains("flux3-image-klein-Q8_0.gguf is not on disk"), notHere.getMessage());
+            assertEquals(0, model.loads);
+        }
+    }
+
+    /**
+     * Upsampled once the set is found and before it is leased: the upsampler loaded, asked to draw (or to edit, with the
+     * images) and freed whatever it answered, the pool's budget given back. A caption that is empty or too long to draw
+     * fails the call as the model's fault (IllegalStateException), and one the engine would refuse fails it before the
+     * set loads; asynchronously alike. No native library here: a call that got as far as loading the set would fail
+     * otherwise.
+     */
+    @Test
+    void upsamplingAsksTheUpsamplerAndFreesItBeforeTheSetIsLeased() throws Exception {
+        onDisk("flux3-klein");
+        upsamplerOnDisk();
+        var model = new StandIn();
+        try (var p = provider(model.loader())) {
+            ImageMaker flux3 = p.open("flux3-klein").as(ImageMaker.class);
+            model.caption = "a".repeat(org.liberationdata.fornax.api.internal.Requests.MAX_IMAGE_PROMPT + 1);
+            var tooLong = assertThrows(PromptUpsampler.TooLongException.class,
+                    () -> flux3.generate(ImageRequest.of("a fox").withSize(64, 64).withUpsample(true)));
+            assertEquals("the upsampled prompt is 4001 characters, more than the 4000 the image model takes", tooLong.getMessage());
+            assertEquals(1, model.loads);
+            assertTrue(model.closed, "freed");
+            assertEquals("DRAW", model.system());
+            assertEquals(List.of(0), model.images);
+            assertEquals(0, runtime.pool().loadedBytes(), "nothing loaded");
+
+            model.caption = " ";
+            assertEquals("the prompt upsampler gave no prompt", assertThrows(IllegalStateException.class,
+                    () -> flux3.generate(ImageRequest.of("a fox").withSize(64, 64).withUpsample(true))).getMessage());
+            assertTrue(model.closed);
+
+            // the engine's own refusal of the caption, before the set loads: the requests are made with it there
+            model.caption = "a fox <image:/etc/passwd>";
+            var image = new BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB);
+            var file = assertThrows(IllegalArgumentException.class, () -> p.edit("flux3-klein",
+                    ImageRequest.of("make it night").withSize(64, 64).withUpsample(true), List.of(image)));
+            assertTrue(file.getMessage().startsWith("prompt may not name a file"), file.getMessage());
+            assertEquals("EDIT", model.system(), "an edit: asked with the images");
+            assertEquals(1, model.images.getLast());
+            assertTrue(model.closed);
+
+            model.caption = "a".repeat(org.liberationdata.fornax.api.internal.Requests.MAX_IMAGE_PROMPT + 1);
+            var async = flux3.generateAsync(ImageRequest.of("a fox").withSize(64, 64).withUpsample(true));
+            var failed = assertThrows(java.util.concurrent.ExecutionException.class, () -> async.get(30, java.util.concurrent.TimeUnit.SECONDS));
+            assertInstanceOf(PromptUpsampler.TooLongException.class, failed.getCause());
+            ImageEditor editor = p.open("flux3-klein").as(ImageEditor.class);
+            var png = org.liberationdata.fornax.api.Image.of(ImageGeneration.png(image));
+            var asyncEdit = editor.editAsync(org.liberationdata.fornax.api.ImageEditRequest.of("make it night", List.of(png))
+                    .withUpsample(true));
+            assertInstanceOf(PromptUpsampler.TooLongException.class, assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> asyncEdit.get(30, java.util.concurrent.TimeUnit.SECONDS)).getCause());
+            assertEquals("EDIT", model.system());
+            assertEquals(5, model.loads, "loaded for each request, and freed after each");
+            assertTrue(model.closed);
+            assertEquals(0, runtime.pool().loadedBytes());
+        }
     }
 
     /** A GGUF text encoder's header alone: its architecture, width and layers ({@link TextEncoders#shape}). */

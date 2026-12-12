@@ -23,18 +23,26 @@ import java.util.Objects;
  * @param seed     the first image's seed (0 or more), or null for a random one
  * @param textEncoder another text encoder in place of the model's own, or null for its own, as
  *                 {@link ImageRequest#withTextEncoder} takes it
+ * @param upsample whether the model's prompt upsampler rewrites the prompt first, around the images, as
+ *                 {@link #withUpsample} says
  */
 public record ImageEditRequest(String prompt, List<Image> images, int width, int height, int n, Integer steps,
-                               Double cfgScale, Long seed, String textEncoder) {
+                               Double cfgScale, Long seed, String textEncoder, boolean upsample) {
     public ImageEditRequest {
         Objects.requireNonNull(prompt, "prompt");
         images = List.copyOf(images);
     }
 
+    /** Not upsampled: the constructor of the releases before {@link #upsample} came. */
+    public ImageEditRequest(String prompt, List<Image> images, int width, int height, int n, Integer steps,
+                            Double cfgScale, Long seed, String textEncoder) {
+        this(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder, false);
+    }
+
     /** With the model's own text encoder: the constructor of the releases before {@link #textEncoder} came. */
     public ImageEditRequest(String prompt, List<Image> images, int width, int height, int n, Integer steps,
                             Double cfgScale, Long seed) {
-        this(prompt, images, width, height, n, steps, cfgScale, seed, null);
+        this(prompt, images, width, height, n, steps, cfgScale, seed, null, false);
     }
 
     /** One image of the images as the prompt says, at the first image's size, with the model's own settings. */
@@ -44,27 +52,36 @@ public record ImageEditRequest(String prompt, List<Image> images, int width, int
 
     /** In multiples of 16, from 64 to 4096 a side and at most 4 megapixels; 0 and 0 for the first image's. */
     public ImageEditRequest withSize(int width, int height) {
-        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder);
+        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder, upsample);
     }
 
     public ImageEditRequest withN(int n) {
-        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder);
+        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder, upsample);
     }
 
     public ImageEditRequest withSteps(int steps) {
-        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder);
+        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder, upsample);
     }
 
     public ImageEditRequest withCfgScale(double cfgScale) {
-        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder);
+        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder, upsample);
     }
 
     public ImageEditRequest withSeed(long seed) {
-        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder);
+        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder, upsample);
     }
 
     /** Edited with another text encoder in place of the model's own, or null for its own ({@link ImageRequest#withTextEncoder}). */
     public ImageEditRequest withTextEncoder(String textEncoder) {
-        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder);
+        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder, upsample);
+    }
+
+    /**
+     * Edited from the prompt as the model's prompt upsampler rewrites it around the images (its edit instructions, with
+     * the images as its references), as {@code fornax image --upsample --ref} does; otherwise as
+     * {@link ImageRequest#withUpsample} says. The caption drawn is each image's {@link Image#revisedPrompt}.
+     */
+    public ImageEditRequest withUpsample(boolean upsample) {
+        return new ImageEditRequest(prompt, images, width, height, n, steps, cfgScale, seed, textEncoder, upsample);
     }
 }

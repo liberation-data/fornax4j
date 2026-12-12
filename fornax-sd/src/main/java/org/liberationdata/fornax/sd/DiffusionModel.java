@@ -206,6 +206,8 @@ public final class DiffusionModel implements FailableModel {
             this(prompt, width, height, steps, cfg, seed, List.of(), Map.of());
         }
 
+        /** This request with another prompt (a prompt upsampler's caption), checked as the constructor checks one. */
+        public Request withPrompt(String p) { return new Request(p, width, height, steps, cfg, seed, refImages, extra, initImage, strength, maskImage, controlImage, controlStrength, loras); }
         public Request withRefImages(List<BufferedImage> r) { return new Request(prompt, width, height, steps, cfg, seed, r, extra, initImage, strength, maskImage, controlImage, controlStrength, loras); }
         public Request withExtra(Map<String, Object> e) { return new Request(prompt, width, height, steps, cfg, seed, refImages, e, initImage, strength, maskImage, controlImage, controlStrength, loras); }
         /** img2img from {@code image}, at the engine's default strength (0.75). */

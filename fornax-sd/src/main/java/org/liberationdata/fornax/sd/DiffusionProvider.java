@@ -17,10 +17,13 @@ import org.liberationdata.fornax.hub.ModelSet;
 import org.liberationdata.fornax.sd.internal.ImageEdits;
 
 import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -36,7 +39,10 @@ import java.util.function.UnaryOperator;
  * provider ({@link ImageEdits}), in the same pool ({@link InProcessProvider} has the rest: names, downloads, the pool,
  * closing). A request may name another text encoder in place of a set's own ({@link ImageRequest#textEncoder}): one on
  * disk already, never downloaded for it, of the set's own encoder's shape; the set loaded with it is another model in the
- * pool ({@link ImageGeneration#withTextEncoder}).
+ * pool ({@link ImageGeneration#withTextEncoder}). A request may ask for its prompt to be upsampled
+ * ({@link ImageRequest#upsample}): the set's prompt upsampler ({@link PromptUpsampler}), on disk already and never
+ * downloaded for it, is loaded once the set is found, asked, and freed before the set is leased, the pool's budget held
+ * for it meanwhile; each image drawn from its caption carries it ({@link Image#revisedPrompt}).
  *
  * <p>Public only for {@link java.util.ServiceLoader}, which finds its {@link Factory}; use it through {@code Fornax}.
  */
@@ -52,8 +58,15 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
         }
     }
 
-    DiffusionProvider(Shared shared) {
+    /** What loads a request's prompt upsampler: llama.cpp's vision chat, but a test's stand-in. */
+    private final PromptUpsampler.Loader upsamplers;
+
+    DiffusionProvider(Shared shared) { this(shared, PromptUpsampler.LLAMA); }
+
+    /** With the prompt upsampler loaded by {@code upsamplers}: {@link PromptUpsampler#LLAMA}, but in tests. */
+    DiffusionProvider(Shared shared, PromptUpsampler.Loader upsamplers) {
         super(shared, EnumSet.of(Capability.IMAGE, Capability.IMAGE_EDIT));
+        this.upsamplers = upsamplers;
     }
 
     @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
@@ -81,8 +94,90 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
      * under {@link Capability#IMAGE}: one model loaded draws and edits alike.
      */
     @Override public List<Image> edit(String model, ImageRequest request, List<BufferedImage> images) {
-        List<DiffusionModel.Request> requests = editRequests(model, request, images);
-        return call(model, Capability.IMAGE, encoder(request), (DiffusionModel m) -> draw(m, requests));
+        Upsampling up = upsampling(model, request, images, editRequests(model, request, images));
+        return call(model, Capability.IMAGE, loaded(request, up), (DiffusionModel m) -> draw(m, up));
+    }
+
+    /** The set as a request loads it ({@link #encoder}), its prompt upsampled first once it is found if it asks. */
+    private UnaryOperator<Found> loaded(ImageRequest request, Upsampling up) {
+        UnaryOperator<Found> encoder = encoder(request);
+        return f -> up.upsampled(encoder.apply(f));
+    }
+
+    /**
+     * A request's prompt upsampling ({@link ImageRequest#upsample}), or none ({@link Upsampling#upsampled} then gives
+     * the set as it is): the set's upsampler found on disk now ({@link PromptUpsampler#files}: an
+     * {@code IllegalArgumentException} for a set without one, an {@code UnknownModelException} for one not all
+     * downloaded, before the set is found or downloaded, and nothing downloaded for it), and run once the set is found
+     * ({@link Upsampling#upsampled}, the call's {@code as}), before it is leased: so that a set that can't be had wastes
+     * no upsampling, and the upsampler is freed before the set loads. A call runs its {@code as} and then its work on
+     * one thread, so the caption the work reads is the one written.
+     */
+    private Upsampling upsampling(String id, ImageRequest request, List<BufferedImage> references,
+                                  List<DiffusionModel.Request> requests) {
+        if (!request.upsample()) return new Upsampling(id, null, null, List.of(), requests);
+        return new Upsampling(id, PromptUpsampler.files(id, runtime().settings().hub()), request.prompt(), references,
+                requests);
+    }
+
+    /**
+     * One request's engine requests, checked, and their upsampling: the upsampler's files (null: not asked for), the
+     * request's prompt and references, and once written, the caption and the engine requests drawn from it.
+     */
+    private final class Upsampling {
+        private final String id, prompt;
+        private final Map<String, Path> files;
+        private final List<BufferedImage> references;
+        private final List<DiffusionModel.Request> requests;
+        private volatile String caption;
+        private volatile List<DiffusionModel.Request> drawn;
+
+        Upsampling(String id, Map<String, Path> files, String prompt, List<BufferedImage> references,
+                   List<DiffusionModel.Request> requests) {
+            this.id = id;
+            this.files = files;
+            this.prompt = prompt;
+            this.references = references;
+            this.requests = requests;
+        }
+
+        /**
+         * The set found, as it is, once the upsampler has written the caption: loaded, asked and freed here, holding
+         * the pool's budget for its memory meanwhile ({@link #hold}: idle models unloaded to make room, as for a load),
+         * so that it never shares memory the pool doesn't know of. A caption longer than an image prompt may be fails
+         * the call ({@link PromptUpsampler#drawable}), as one the model left empty does: the model's answer, not the
+         * request, is at fault. The engine requests are made with it here too, before the set is leased, so that one
+         * the engine would refuse (a caption naming a file) is refused before the set loads.
+         *
+         * @throws IllegalStateException        for an empty or too long caption, or system prompts not the model's
+         * @throws java.io.UncheckedIOException for its files failing to read
+         */
+        Found upsampled(Found f) {
+            if (files == null) return f;
+            checkOpen();
+            String c;
+            long bytes = PromptUpsampler.bytes(files, upsamplers);
+            try (var held = hold(id, Capability.IMAGE, "upsampling its prompt", bytes)) {
+                c = PromptUpsampler.drawable(PromptUpsampler.upsample(files, prompt, references, upsamplers));
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+            drawn = requests.stream().map(r -> r.withPrompt(c)).toList();
+            caption = c;
+            return f;
+        }
+
+        /** The engine's requests: drawn from the caption where there is one. */
+        List<DiffusionModel.Request> requests() {
+            List<DiffusionModel.Request> d = drawn;
+            return d == null ? requests : d;
+        }
+
+        /** The images, each with the caption it was drawn from where there is one. */
+        List<Image> revised(List<Image> images) {
+            String c = caption;
+            return c == null ? images : images.stream().map(i -> i.withRevisedPrompt(c)).toList();
+        }
     }
 
     /**
@@ -110,13 +205,13 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
     }
 
     /** The images, one after another, as PNGs; refused between them once closed: close() stops only the one running. */
-    private List<Image> draw(DiffusionModel m, List<DiffusionModel.Request> requests) {
+    private List<Image> draw(DiffusionModel m, Upsampling up) {
         List<Image> out = new ArrayList<>();
-        for (var r : requests) {
+        for (var r : up.requests()) {
             checkOpen();
             out.addAll(images(m.generate(r)));
         }
-        return out;
+        return up.revised(out);
     }
 
     private static List<Image> images(List<BufferedImage> drawn) {
@@ -130,11 +225,11 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
      * cancelling the returned one cancels: the run stops at its next step, or never starts if it is still waiting for the
      * model's thread; the images not yet begun aren't.
      */
-    private CompletableFuture<List<Image>> drawAsync(String id, UnaryOperator<Found> as,
-                                                     List<DiffusionModel.Request> requests) {
-        return callAsync(id, Capability.IMAGE, as, (DiffusionModel m, CompletableFuture<List<Image>> out) -> {
+    private CompletableFuture<List<Image>> drawAsync(String id, ImageRequest request, Upsampling up) {
+        return callAsync(id, Capability.IMAGE, loaded(request, up), (DiffusionModel m,
+                                                                      CompletableFuture<List<Image>> out) -> {
             List<Image> images = new ArrayList<>();
-            for (var r : requests) {
+            for (var r : up.requests()) {
                 if (out.isDone()) throw new CancellationException("cancelled");
                 checkOpen();   // closed between images: close() stopped only the one under way
                 CompletableFuture<List<BufferedImage>> engine = m.generateAsync(r);
@@ -145,7 +240,7 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
                     throw e;
                 }
             }
-            return images;
+            return up.revised(images);
         });
     }
 
@@ -158,15 +253,17 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
 
         @Override public List<Image> generate(ImageRequest request) {
             need(Capability.IMAGE);
-            List<DiffusionModel.Request> requests = requests(id(), request);
-            return call(id(), Capability.IMAGE, encoder(request), (DiffusionModel m) -> draw(m, requests));
+            Upsampling up = upsampling(id(), request, List.of(), requests(id(), request));
+            return call(id(), Capability.IMAGE, loaded(request, up), (DiffusionModel m) -> draw(m, up));
         }
 
-        /** Cancelling the future stops the drawing ({@link #drawAsync}). */
+        /**
+         * Cancelling the future stops the drawing ({@link #drawAsync}); an upsampling under way runs to its end, but
+         * nothing is drawn after it.
+         */
         @Override public CompletableFuture<List<Image>> generateAsync(ImageRequest request) {
             need(Capability.IMAGE);
-            List<DiffusionModel.Request> requests = requests(id(), request);
-            return drawAsync(id(), encoder(request), requests);
+            return drawAsync(id(), request, upsampling(id(), request, List.of(), requests(id(), request)));
         }
 
         @Override public List<Image> edit(ImageEditRequest request) {
@@ -180,8 +277,7 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
             Requests.imageEdit(request);
             List<BufferedImage> images = ImageEdits.decode(request.images());
             ImageRequest drawn = ImageEdits.request(request, images);
-            List<DiffusionModel.Request> requests = editRequests(id(), drawn, images);
-            return drawAsync(id(), encoder(drawn), requests);
+            return drawAsync(id(), drawn, upsampling(id(), drawn, images, editRequests(id(), drawn, images)));
         }
     }
 }

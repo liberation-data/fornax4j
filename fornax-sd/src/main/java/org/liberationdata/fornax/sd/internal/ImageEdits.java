@@ -32,7 +32,9 @@ public interface ImageEdits {
      * The images the catalogue image set by this name makes of {@code images} as the request's prompt says, in order of
      * their seeds: each image drawn with all of them as its reference images, at the request's size. A reference larger
      * than an image the set makes ({@link org.liberationdata.fornax.api.internal.Requests#MAX_IMAGE_PIXELS}) is scaled
-     * down first, keeping its shape.
+     * down first, keeping its shape. A request that asks to be upsampled ({@link ImageRequest#upsample}) is drawn from
+     * the caption the set's prompt upsampler writes of its prompt and the images, which each image made carries
+     * ({@link Image#revisedPrompt}), as fornax-api's {@code ImageEditor} has it in-process.
      *
      * @throws IllegalArgumentException as {@link org.liberationdata.fornax.api.ImageMaker#generate} throws for the
      *                                  request, and before anything is loaded for a name no catalogue set has
@@ -81,7 +83,8 @@ public interface ImageEdits {
 
     /**
      * The edit as a draw's request: its size the first image's where it names none ({@link ImageGeneration#sizeFor}),
-     * as a server's {@code size} of {@code auto} is; its text encoder, if it names one, as it is.
+     * as a server's {@code size} of {@code auto} is; its text encoder, if it names one, and whether it is upsampled, as
+     * they are.
      */
     static ImageRequest request(ImageEditRequest r, List<BufferedImage> images) {
         int w = r.width(), h = r.height();
@@ -90,6 +93,7 @@ public interface ImageEdits {
             w = auto.width;
             h = auto.height;
         }
-        return new ImageRequest(r.prompt(), w, h, r.n(), r.steps(), r.cfgScale(), r.seed(), r.textEncoder());
+        return new ImageRequest(r.prompt(), w, h, r.n(), r.steps(), r.cfgScale(), r.seed(), r.textEncoder(),
+                r.upsample());
     }
 }
