@@ -116,11 +116,47 @@ public final class ModelCatalog {
     public static final String FLORENCE_2_LICENSE = "MIT (Microsoft's Florence-2, and onnx-community's ONNX conversion of it)";
     private static final At FLUX2_KLEIN = new At("black-forest-labs/FLUX.2-klein-base-4b-fp8", "103db268c10d4d3921101b46057671f9ac460da6");
     private static final At FLUX3_KLEIN = new At("leejet/flux-3-image-klein-GGUF", "57dfa91df2284f4985a4107c399d05d12e0f9b63");
+    /** Black Forest Labs' prompt upsampler for FLUX 3 Image Klein: its card and system prompts (its weights are safetensors). */
+    private static final At PUP = new At("black-forest-labs/flux-3-image-klein-pup", "a57899549f8f6f64c6c4d88db30827d496ff76d0");
+    /** The upsampler quantised to GGUF, with its vision projector, for llama.cpp. */
+    private static final At PUP_GGUF = new At("unsloth/flux-3-image-klein-pup-GGUF", "3dc3ad42e7ad7491e4b18ee350caba0afb9bdd9d");
     private static final At FLUX2_DEV = new At("Comfy-Org/flux2-dev", "9630c1b4b6e690497ae0c19bb6b1b35d4ebedcb7");
     private static final At Z_IMAGE = new At("Comfy-Org/z_image_turbo", "6fc90a3b1b653e935a0d175e260736de25b84df5");
     private static final At QWEN_IMAGE_EDIT = new At("Comfy-Org/Qwen-Image-Edit_ComfyUI", "f68ace85e60b4a02a323e394253731947657b7d2");
     private static final At ERNIE = new At("unsloth/ERNIE-Image-Turbo-GGUF", "a38270280633a5d318a9f51c18ef95eefb07c423");
     private static final At MINISTRAL = new At("unsloth/Ministral-3-3B-Instruct-2512-GGUF", "7564922f37fa5bbb62b87f09a55c12f1f91d7a6a");
+
+    /**
+     * The name of FLUX 3 Image Klein's optional prompt upsampler group ({@code fornax pull flux3-klein --with pup}), and
+     * its parts' roles: the model, its vision projector, and the system prompts it was trained with.
+     */
+    public static final String UPSAMPLER = "pup";
+    public static final String UPSAMPLER_MODEL = "pup", UPSAMPLER_MMPROJ = "pup-mmproj", UPSAMPLER_PROMPTS = "pup-prompts";
+
+    // The upsampler's quantisation, from unsloth's GGUF repo: Q8_0 (9,527,501,824 bytes), close to the bf16 original, or
+    // Q4_K_M (5,629,109,248 bytes) for less memory. UPSAMPLER_QUANT picks one; the mmproj (F16, 918,165,984 bytes) is
+    // the same for both.
+    private static final Part PUP_Q8_0 = PUP_GGUF.part(UPSAMPLER_MODEL, "flux-3-image-klein-pup-Q8_0.gguf",
+            "3dc80d0b5405a0f95b216a1de13487a3929a3abdf3ed7048c82e3b31d937225a");
+    private static final Part PUP_Q4_K_M = PUP_GGUF.part(UPSAMPLER_MODEL, "flux-3-image-klein-pup-Q4_K_M.gguf",
+            "929918a0708a5181dd863f522911a2ff665accc758d46d8a34509ceea2e6f1c5");
+    private static final Part UPSAMPLER_QUANT = PUP_Q8_0;
+
+    /**
+     * FLUX 3 Image Klein's prompt upsampler (#773): Black Forest Labs' {@code flux-3-image-klein-pup}, a Qwen3.5-9B
+     * vision-language fine-tune, Apache-2.0, quantised to GGUF in unsloth's repo. It rewrites a short request into the
+     * detailed caption the image model was trained on, so its card asks for it with every prompt; but it is larger than
+     * the image model's own files, so the set doesn't need it, and it is pulled only when asked for.
+     * {@code system_prompts.json} (12,602 bytes; sha256 b5da3ed8bc04ab59dbdb747930f7dbff847e868903fed8028f85ee1a4ac82fb4)
+     * is pinned by its commit alone: the Hub names a small file kept in git by its git sha1, which the pull checks, and
+     * refuses a sha256 for it ({@link Source}).
+     */
+    private static final ModelSet.OptionalGroup FLUX3_UPSAMPLER = new ModelSet.OptionalGroup(UPSAMPLER,
+            "FLUX 3 Image Klein prompt upsampler", Kind.VISION, "llama.cpp",
+            "Apache-2.0 (Black Forest Labs' flux-3-image-klein-pup, quantised to GGUF by unsloth)", List.of(
+            UPSAMPLER_QUANT,
+            PUP_GGUF.part(UPSAMPLER_MMPROJ, "mmproj-F16.gguf", "c7693f84d0896a38af84b5483b3bf68dda09ec21a20a8cca238c6b744e5b85b3"),
+            new Part(UPSAMPLER_PROMPTS, List.of(new Source(PUP.repo(), "system_prompts.json", PUP.commit())))));
 
     /** A repo at a commit, and its files there by sha256. */
     private record At(String repo, String commit) {
@@ -226,7 +262,7 @@ public final class ModelCatalog {
      * what {@link org.liberationdata.fornax.HfCache#find} looks for, so an engine loads the file the catalogue names.
      */
     public static Optional<Source> source(String repo, String file) {
-        return ALL.stream().flatMap(m -> m.parts().stream()).flatMap(p -> p.sources().stream())
+        return ALL.stream().flatMap(m -> m.allParts().stream()).flatMap(p -> p.sources().stream())
                 .filter(s -> s.repo().equals(repo) && s.file().equals(file)).findFirst();
     }
 
@@ -242,6 +278,21 @@ public final class ModelCatalog {
                 .filter(m -> files.stream().allMatch(f -> m.parts().stream().map(Part::primary).anyMatch(s ->
                         s.repo().equals(f.repo()) && s.file().equals(f.file()) && s.revision().equals(f.revision()))))
                 .min(Comparator.comparingInt((ModelSet m) -> m.parts().size()));
+    }
+
+    /**
+     * The set one of whose optional groups has {@code repo}'s {@code file}: a listing of the cache names such a file as
+     * that set's, not as a model of its own to run by reference (the prompt upsampler's GGUF is a chat model's, but
+     * only for rewriting FLUX 3 Image Klein's prompts).
+     */
+    public static Optional<ModelSet> withOptionalFile(String repo, String file) {
+        return ALL.stream().filter(m -> m.optional().stream().flatMap(g -> g.parts().stream()).anyMatch(p -> p.uses(repo, file)))
+                .findFirst();
+    }
+
+    /** The sets that have an optional group of this name, in the catalogue's order. */
+    public static List<ModelSet> withGroup(String name) {
+        return ALL.stream().filter(m -> m.optionalGroup(name).isPresent()).toList();
     }
 
     /** Like {@link #byName}, but fails with the names there are. */
@@ -527,7 +578,7 @@ public final class ModelCatalog {
                 FLUX3_KLEIN.part("diffusion_model", "flux3-image-klein-Q8_0.gguf", "8b71ffd749bcacbd50cc0acca4f2d31a044c94412743e1e780db99bf13f89752"),
                 FLUX2_DEV.part("vae", "split_files/vae/flux2-vae.safetensors", "d64f3a68e1cc4f9f4e29b6e0da38a0204fe9a49f2d4053f0ec1fa1ca02f9c4b5"),
                 QWEN3_VL.part("llm", "Qwen3VL-4B-Instruct-Q4_K_M.gguf", "66358cb18bb6b3b1b6675aa412c7a88ef01d228f481184d13668e5201c730a0a"))
-                .withLicense(FLUX_KOMMUNITY_LICENSE).withAliases("image:flux3-klein"));
+                .withLicense(FLUX_KOMMUNITY_LICENSE).withAliases("image:flux3-klein").withOptional(FLUX3_UPSAMPLER));
         l.add(ModelSet.of("qwen-image", Kind.IMAGE, "Qwen-Image 2512", "stable-diffusion.cpp",
                 QWEN_IMAGE.part("diffusion_model", "split_files/diffusion_models/qwen_image_2512_fp8_e4m3fn.safetensors", "5dc80554d5d83390046a2f4a94ece06afb7700bf7b0aaf8bde9769793875876b"),
                 QWEN_IMAGE_VAE, QWEN_VL)

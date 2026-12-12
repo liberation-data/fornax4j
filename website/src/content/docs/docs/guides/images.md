@@ -76,9 +76,34 @@ On the Radeon 8060S with Vulkan, 1024x1024 took 67 s (4.2 s a step), and an edit
 
 Black Forest Labs trained it on full scene captions, and its model card says to expand every prompt with an LLM first:
 a short prompt gives generic pictures. Fornax4j sends the prompt as you write it, so write the caption out yourself
-(medium and style, the scene, its lighting and camera, each subject with its colours and place in the frame), or have
-a chat model write it. Its weights are under the FLUX Kommunity License: non-commercial use, except that an
-organisation under US$5M in annual revenue may use the images it makes commercially.
+(medium and style, the scene, its lighting and camera, each subject with its colours and place in the frame), have
+a chat model write it, or use the prompt upsampler below. Its weights are under the FLUX Kommunity License:
+non-commercial use, except that an organisation under US$5M in annual revenue may use the images it makes commercially.
+
+### The prompt upsampler
+
+Black Forest Labs trained a model to write those captions: `flux-3-image-klein-pup`, a 9B vision-language model (a
+fine-tune of Qwen3.5-9B) under Apache-2.0. Fornax4j runs it through llama.cpp, quantised to GGUF in unsloth's
+`flux-3-image-klein-pup-GGUF` repo (Q8_0, 9.5 GB, and its 0.9 GB vision projector), with the system prompts from Black
+Forest Labs' own repo. It is an optional part of `flux3-klein`: `fornax pull flux3-klein` leaves it out, and it is
+downloaded only when asked for.
+
+```sh
+fornax pull flux3-klein --with pup
+fornax image flux3-klein "a man walking his dog, afternoon sun" --upsample
+fornax image flux3-klein "put a red bandana on the dog" --ref dog.png --upsample
+```
+
+`--upsample` loads the upsampler, has it rewrite the prompt, prints what it wrote, frees it, and then draws with that
+caption, so the two models are never in memory together. Without `--ref` it writes a caption to draw from; with one it
+looks at the image and writes the edit around what is in it. It is asked as Black Forest Labs' inference code asks it:
+their system prompt for each, the reference images before the request, greedy decoding with their settings, and
+thinking off. `fornax image` never downloads the upsampler itself: without it, `--upsample` says to pull it first. The
+captions are in English, whatever the language of the request. `fornax list` shows it under `flux3-klein`, and
+`fornax rm flux3-klein` removes it with the model. Box layouts, which the upsampler can also write, aren't supported yet.
+
+From Java, `PromptUpsampler` (fornax-sd) asks it through any vision chat, such as a `LlamaModel` loaded with its GGUF and
+projector, and `ModelSet.including` or `ModelSet.group` pulls the optional part or finds it with `FornaxHub`.
 
 ### Another text encoder
 

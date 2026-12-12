@@ -109,6 +109,7 @@ A download larger than the machine's memory is noted, and goes on. `fornax serve
 
 ```sh
 fornax pull flux2-klein                                   # three files, from three repos
+fornax pull flux3-klein --with pup                        # and an optional part: FLUX 3 Image Klein's prompt upsampler
 fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF           # lists the repo's GGUF models and asks which
 fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M    # a quant by its tag
 fornax pull Qwen/Qwen3-0.6B-GGUF Qwen3-0.6B-Q8_0.gguf README.md
@@ -158,14 +159,18 @@ line:
 fornax pull some/Odd-GGUF odd-Q8_0.gguf --kind chat
 ```
 
+Some aliases have optional parts, which `fornax pull <alias>` leaves out: `flux3-klein`'s prompt upsampler, `pup`
+([The prompt upsampler](/docs/guides/images/#the-prompt-upsampler)), is pulled only with `--with pup`. The model works
+without them, and `fornax list` shows each under its model, downloaded or not.
+
 A gated repo (`ltx-2.5-distilled`, for one) needs its terms accepted on its huggingface.co page and a token in
 `HF_TOKEN` (or from `hf auth login`). Without them, the pull stops with a message that names the repo and what to do.
 With `HF_HUB_OFFLINE=1`, `fornax pull` touches no network: an alias stops at the first file not already on disk, and
 a repo (`org/name`) stops at once, as listing its files needs the Hub.
 
 ```sh
-fornax list            # each alias: downloaded, partly downloaded or not; sizes; other GGUF models in the cache, each with what its header says it is
-fornax rm flux2-klein  # delete a model's files from the cache, keeping any another downloaded model uses
+fornax list            # each alias: downloaded, partly downloaded or not; sizes; its optional parts; other GGUF models in the cache, each with what its header says it is
+fornax rm flux2-klein  # delete a model's files from the cache (its optional parts' too), keeping any another downloaded model uses
 fornax rm ace-step --dry-run   # list each file it would delete, and each model it would break
 fornax rm unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M   # a model pulled by reference; org/name alone removes the repo's every file
 ```
@@ -237,7 +242,9 @@ chat model and names the image models.
   The seed is random unless given, and printed, so a good image can be made again. The prompt may be at most 4000
   characters, as a server takes. `--text-encoder` loads another text encoder in place of the model's own (a path, an
   `org/name:TAG` reference or a chat model's alias), checked first against the one the model was trained with
-  ([Another text encoder](/docs/guides/images/#another-text-encoder)).
+  ([Another text encoder](/docs/guides/images/#another-text-encoder)). `--upsample` (`flux3-klein`) has the model's
+  prompt upsampler rewrite the prompt into a detailed caption first, prints it, and draws with it; it must be pulled
+  first with `fornax pull flux3-klein --with pup` ([The prompt upsampler](/docs/guides/images/#the-prompt-upsampler)).
 - **song** takes a song alias and a description of the style: genre, instruments, voice, mood. `--lyrics` reads the
   words from a file (`-` for stdin), with section tags such as `[Verse]` and `[Chorus]`. Without it, `ace-step`
   and `ace-step-xl` (which have the 4B lyric LM) and `yue2` write their own words, and `ace-step-turbo` and

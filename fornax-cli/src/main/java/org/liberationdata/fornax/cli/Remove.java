@@ -33,7 +33,8 @@ final class Remove {
               --dry-run   list each file it would delete and each model it would break; delete nothing
               --yes       don't ask before removing files another downloaded model needs
 
-            Deletes the model's files from the Hugging Face cache, and any partial download of them. A model pulled by
+            Deletes the model's files from the Hugging Face cache, and any partial download of them, its optional
+            parts' too (fornax pull <alias> --with ...: FLUX 3 Image Klein's prompt upsampler). A model pulled by
             reference goes the same way: org/name[:TAG] removes the files that reference names
             (unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M, or a file by its path), and org/name alone every file of that
             repo in the cache. A file another downloaded model also uses is kept (ACE-Step's VAE, say) while that model
@@ -46,7 +47,7 @@ final class Remove {
             throw new UsageException("give one alias or org/name[:file] (see fornax list)");
         ModelSet m = model(a.positional(0), hub);
         EvictionPlan plan = hub.planEviction(m);
-        String breaks = plan.breaks().stream().map(ModelSet::id).collect(Collectors.joining(", "));
+        String breaks = plan.breaks().stream().map(Remove::name).collect(Collectors.joining(", "));
         if (a.has("dry-run")) {
             out.println(m.id() + ": would free " + Fmt.bytes(plan.bytes()) + " (" + plan.files().size() + " files and links)");
             for (Path f : plan.files()) out.println("  " + f);
@@ -75,15 +76,29 @@ final class Remove {
         return 0;
     }
 
-    /** The catalogue set by its alias, else what the cache has of the reference; a failure naming what rm takes. */
-    private static ModelSet model(String name, FornaxHub hub) throws IOException {
+    /**
+     * The catalogue set by its alias, with its optional groups ({@link ModelSet#includingAll}: no set would name their
+     * files once it is gone), else what the cache has of the reference; a failure naming what rm takes.
+     */
+    static ModelSet model(String name, FornaxHub hub) throws IOException {
         var alias = ModelCatalog.byName(name);
-        if (alias.isPresent()) return alias.get();
+        if (alias.isPresent()) return alias.get().includingAll();
         var ref = ModelRef.tryParse(name).orElseThrow(() -> new Main.Failure("No alias " + name + "; fornax rm takes "
                 + Models.aliases() + ", or a model pulled by reference, as org/name[:file]."));
         try {
             return hub.cachedSet(ref).orElseThrow(() -> new Main.Failure(ref + " isn't in the Hugging Face cache (see fornax list)."));
         } catch (IllegalArgumentException e) { throw new Main.Failure(e.getMessage()); }
+    }
+
+    /**
+     * A broken set as a person would restore it: its id, or for an optional group ({@link ModelSet#group}, id
+     * {@code set+group}) the group of its set with the pull that brings it back.
+     */
+    static String name(ModelSet set) {
+        int plus = set.id().indexOf('+');
+        if (plus < 0) return set.id();
+        String base = set.id().substring(0, plus), group = set.id().substring(plus + 1);
+        return base + "'s " + group + " (fornax pull " + base + " --with " + group + ")";
     }
 
     private static void kept(List<Part> kept, PrintStream out) {

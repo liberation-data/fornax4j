@@ -4,8 +4,10 @@ import org.liberationdata.fornax.api.Capability;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -31,9 +33,14 @@ import java.util.Set;
  * @param capabilities what the catalogue says the model can do, known before it is downloaded, so a listing can show it
  *                and a request it can't serve is refused before a download; empty where the catalogue doesn't say
  *                (a model pulled by its repo). In {@link Capability}'s order.
+ * @param optional groups of files the set can do without, pulled only when asked for by name ({@link #including}): a
+ *                companion model the set's own engine never loads, such as FLUX 3 Image Klein's prompt upsampler. They
+ *                are not among {@link #parts}, so whatever loads, requires, sizes or offers the set as it is (the
+ *                server, Fornax Studio, a pull without them) leaves them out without having to know of them; what
+ *                should see them asks for them ({@link #allParts}, {@link #including}, {@link #group}).
  */
 public record ModelSet(String id, Kind kind, String title, String engine, List<Part> parts, String license,
-                       boolean gated, List<String> aliases, Set<Capability> capabilities) {
+                       boolean gated, List<String> aliases, Set<Capability> capabilities, List<OptionalGroup> optional) {
 
     /**
      * What a model makes. {@link #noun()} names a kind in words, the same way wherever Fornax names one (the CLI, the
@@ -169,6 +176,29 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         }
     }
 
+    /**
+     * Files a set can do without, pulled together when asked for by {@link #name}: a companion model that runs beside
+     * the set's own, on its own engine, such as FLUX 3 Image Klein's prompt upsampler (a vision-language model in
+     * llama.cpp that rewrites the prompt before stable-diffusion.cpp draws). A group is all or nothing, as a set is.
+     *
+     * @param name    the name it is asked for by, such as {@code "pup"} ({@code fornax pull flux3-klein --with pup})
+     * @param title   a name for people
+     * @param kind    what its model is, which may differ from the set's
+     * @param engine  the native engine that runs it
+     * @param license its files' license where it differs from the set's or should be said; null otherwise
+     * @param parts   its files; their roles are the set's too, so no group's role is another's or a part's
+     */
+    public record OptionalGroup(String name, String title, Kind kind, String engine, String license, List<Part> parts) {
+        public OptionalGroup {
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(title, "title");
+            Objects.requireNonNull(engine, "engine");
+            parts = List.copyOf(parts);
+            if (!name.matches("[a-z0-9][a-z0-9-]*")) throw new IllegalArgumentException("not a group name: " + name);
+            if (parts.isEmpty()) throw new IllegalArgumentException(name + ": an optional group needs a part");
+        }
+    }
+
     public ModelSet {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(title, "title");
@@ -177,9 +207,20 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         aliases = List.copyOf(aliases);
         capabilities = Collections.unmodifiableSet(capabilities.isEmpty() ? EnumSet.noneOf(Capability.class)
                 : EnumSet.copyOf(capabilities));
+        optional = optional == null ? List.of() : List.copyOf(optional);
         if (parts.isEmpty()) throw new IllegalArgumentException(id + " has no parts");
-        if (parts.stream().map(Part::role).distinct().count() != parts.size())
+        List<String> roles = new ArrayList<>(parts.stream().map(Part::role).toList());
+        for (OptionalGroup g : optional) roles.addAll(g.parts().stream().map(Part::role).toList());
+        if (roles.stream().distinct().count() != roles.size())
             throw new IllegalArgumentException(id + " has two parts in the same role");
+        if (optional.stream().map(OptionalGroup::name).distinct().count() != optional.size())
+            throw new IllegalArgumentException(id + " has two optional groups of the same name");
+    }
+
+    /** A set with no {@link #optional} groups, as before there were any. */
+    public ModelSet(String id, Kind kind, String title, String engine, List<Part> parts, String license, boolean gated,
+                    List<String> aliases, Set<Capability> capabilities) {
+        this(id, kind, title, engine, parts, license, gated, aliases, capabilities, List.of());
     }
 
     /** A set the catalogue declares no {@link #capabilities} for, as before they were declared. */
@@ -214,17 +255,85 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         };
     }
 
-    public ModelSet withLicense(String license) { return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities); }
+    public ModelSet withLicense(String license) { return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities, optional); }
 
-    public ModelSet withGated(boolean gated) { return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities); }
+    public ModelSet withGated(boolean gated) { return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities, optional); }
 
-    public ModelSet withAliases(String... aliases) { return new ModelSet(id, kind, title, engine, parts, license, gated, List.of(aliases), capabilities); }
+    public ModelSet withAliases(String... aliases) { return new ModelSet(id, kind, title, engine, parts, license, gated, List.of(aliases), capabilities, optional); }
+
+    /** This set with one more {@link #optional} group. */
+    public ModelSet withOptional(OptionalGroup group) {
+        List<OptionalGroup> groups = new ArrayList<>(optional);
+        groups.add(group);
+        return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities, groups);
+    }
+
+    /** The optional group of this name. */
+    public Optional<OptionalGroup> optionalGroup(String name) {
+        return optional.stream().filter(g -> g.name().equals(name)).findFirst();
+    }
+
+    /**
+     * Every file the set knows of: its {@link #parts}, then its optional groups' (each group in order). For what must
+     * know a file is the set's whether or not it was pulled: the catalogue's pin for it ({@link ModelCatalog#source}),
+     * and a listing that would otherwise show a group's file as a model of its own. Not for loading or sizing the set.
+     */
+    public List<Part> allParts() {
+        List<Part> all = new ArrayList<>(parts);
+        for (OptionalGroup g : optional) all.addAll(g.parts());
+        return List.copyOf(all);
+    }
+
+    /**
+     * The set with the named optional groups' files among its {@link #parts}, after its own, for {@link FornaxHub} to
+     * plan, pull or report them with the set as one thing ({@code fornax pull flux3-klein --with pup}). The id stays
+     * the set's, so its messages name it and {@link FornaxHub#evict} sees itself in the catalogue; the groups taken in
+     * leave {@link #optional}. No names: this set.
+     *
+     * @throws IllegalArgumentException for a name that is none of its groups, naming those it has
+     */
+    public ModelSet including(Collection<String> groups) {
+        if (groups.isEmpty()) return this;
+        List<Part> all = new ArrayList<>(parts);
+        List<OptionalGroup> rest = new ArrayList<>();
+        Set<String> wanted = new LinkedHashSet<>(groups);
+        for (OptionalGroup g : optional) {
+            if (wanted.remove(g.name())) all.addAll(g.parts());
+            else rest.add(g);
+        }
+        if (!wanted.isEmpty()) throw new IllegalArgumentException(id + " has no optional " + String.join(", ", wanted)
+                + (optional.isEmpty() ? "; it has no optional parts" : "; it has " + groupNames()));
+        return new ModelSet(id, kind, title, engine, all, license, gated, aliases, capabilities, rest);
+    }
+
+    /**
+     * The set with every optional group among its parts ({@link #including}): what removing the set removes, so that
+     * {@code fornax rm} leaves no group's files behind without a set to name them.
+     */
+    public ModelSet includingAll() { return including(optional.stream().map(OptionalGroup::name).toList()); }
+
+    /**
+     * One optional group as a set of its own, to ask {@link FornaxHub#status} whether it is on disk or to
+     * {@link FornaxHub#require} its files before running it. Its id is the set's with {@code +name}
+     * ({@code flux3-klein+pup}); its kind, title, engine and license the group's.
+     *
+     * @throws IllegalArgumentException for a name that is none of its groups
+     */
+    public ModelSet group(String name) {
+        OptionalGroup g = optionalGroup(name).orElseThrow(() -> new IllegalArgumentException(id + " has no optional "
+                + name + (optional.isEmpty() ? "" : "; it has " + groupNames())));
+        return new ModelSet(id + "+" + g.name(), g.kind(), g.title(), g.engine(), g.parts(), g.license(), gated,
+                List.of(), Set.of());
+    }
+
+    /** The optional groups' names, for messages: "pup". */
+    public String groupNames() { return String.join(", ", optional.stream().map(OptionalGroup::name).toList()); }
 
     /** This set with these capabilities in place of its own; a capability named twice is listed once. */
     public ModelSet withCapabilities(Capability... capabilities) {
         Set<Capability> declared = EnumSet.noneOf(Capability.class);
         Collections.addAll(declared, capabilities);
-        return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, declared);
+        return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, declared, optional);
     }
 
     /** The part in {@code role}. */
@@ -241,7 +350,8 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         if (part(role).isEmpty()) throw new IllegalArgumentException(id + " has no " + role);
         List<Part> rest = new ArrayList<>(parts);
         rest.removeIf(p -> p.role().equals(role));
-        return new ModelSet(id + idSuffix, kind, title + titleSuffix, engine, rest, license, gated, List.of(), capabilities);
+        return new ModelSet(id + idSuffix, kind, title + titleSuffix, engine, rest, license, gated, List.of(), capabilities,
+                optional);
     }
 
     /** Whether {@code name} is this set's id or one of its aliases, ignoring case. */
