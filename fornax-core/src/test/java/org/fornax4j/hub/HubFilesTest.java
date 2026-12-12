@@ -365,6 +365,16 @@ class HubFilesTest {
         assertTrue(Files.exists(blob(f)));
     }
 
+    @Test void whereLinksFailACopyWhoseBlobIsAlreadyGoneIsDeletedAlone() throws Exception {
+        var f = fake.add(REPO, "bad.gguf", 4_000, true);
+        FornaxHub hub = copying();
+        Path entry = hub.pull(set("bad.gguf"), PullListener.NONE).get("model");
+        Files.delete(blob(f));
+        Files.delete(blob(f).getParent());
+
+        assertEquals(new Removal(4_000, List.of(entry), false), hub.deleteFile(REPO, "bad.gguf"));
+    }
+
     @Test void whereLinksFailAPartialDownloadTheSizeOfTheCopyStays() throws Exception {
         fake.add(REPO, "bad.gguf", 4_000, true);
         FornaxHub hub = copying();
