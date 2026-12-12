@@ -245,7 +245,7 @@ class Scripts(unittest.TestCase):
         if jbang: exe(b/"jbang", 'n=no; case "$*" in *-R--enable-native-access=ALL-UNNAMED*) n=--enable;; esac; echo "native=$n proxy=$https_proxy,$http_proxy,$HTTPS_PROXY,$no_proxy,$NO_PROXY jbang off=$HF_HUB_OFFLINE $*"')
         for t in ("sh", "awk", "grep"): os.symlink(shutil.which(t), b/t)
         if javac: exe(b/"javac", "")
-        j = d/"org/fornax4j/fornax-cli/0.3.14/fornax-cli-0.3.14.jar"
+        j = d/"org/fornax4j/fornax-cli/0.3.16/fornax-cli-0.3.16.jar"
         if jar: j.parent.mkdir(parents=True); j.touch()
         p = subprocess.run([ROOT/"scripts/fornax", *args], env={"PATH": str(b), "HOME": str(d), "JBANG_REPO": str(d), **env}, capture_output=True, text=True)
         return p.returncode, p.stdout.strip()
@@ -256,7 +256,7 @@ class Scripts(unittest.TestCase):
         self.assertEqual(self.wrap(["list"], jbang=True)[0], 65)
         self.assertIn("off=1 --offline", self.wrap(["list"], jbang=True, jar=True)[1])
         o = self.wrap(["--allow-downloads", "list"], jbang=True)[1]
-        self.assertIn("off= --java", o); self.assertTrue(o.endswith("org.fornax4j:fornax-cli:0.3.14 list"))
+        self.assertIn("off= --java", o); self.assertTrue(o.endswith("org.fornax4j:fornax-cli:0.3.16 list"))
     def test_dev_build(self): self.assertEqual(self.wrap(["list"], "(development build)")[1], "path off=1 list")
     def test_name_fornax4j(self): self.assertEqual(self.wrap(["list"], "0.3.14", name="Fornax4j")[1], "path off=1 list")
     def test_odd_versions(self): self.assertEqual(self.wrap(["list"], "0.3.14.1")[0], 0)
@@ -266,7 +266,7 @@ class Scripts(unittest.TestCase):
         p = subprocess.run([ROOT/"scripts/fornax", "list"], env={"PATH": str(d), "HOME": str(d)}, capture_output=True)
         self.assertEqual(p.returncode, 64); self.assertFalse((d/"ran").exists())
     def test_hand_made_jbang_launchers_are_not_run(self):
-        for line in ('exec jbang fornax@fornax4j "$@"', 'exec jbang --quiet run fornax@fornax4j "$@"', '"/opt/bin/jbang" --java 22+ org.fornax4j:fornax-cli:0.3.14 "$@"', "jbang.sh x"):
+        for line in ('exec jbang fornax@fornax4j "$@"', 'exec jbang --quiet run fornax@fornax4j "$@"', '"/opt/bin/jbang" --java 22+ org.fornax4j:fornax-cli:0.3.16 "$@"', "jbang.sh x"):
             d = pathlib.Path(tempfile.mkdtemp()); exe(d/"fornax", f": > {d}/ran; {line}\n")
             for t in ("sh", "awk", "grep"): os.symlink(shutil.which(t), d/t)
             p = subprocess.run([ROOT/"scripts/fornax", "list"], env={"PATH": str(d), "HOME": str(d)}, capture_output=True)
@@ -277,7 +277,7 @@ class Scripts(unittest.TestCase):
         p = subprocess.run([ROOT/"scripts/fornax", "list"], env={"PATH": str(d), "HOME": str(d)}, capture_output=True)
         self.assertEqual(p.returncode, 64); self.assertEqual((d/"n").read_text(), "x\n")
     def test_maven_settings_repository(self):
-        d = pathlib.Path(tempfile.mkdtemp()); (d/".m2").mkdir(); j = d/"else/org/fornax4j/fornax-cli/0.3.14/fornax-cli-0.3.14.jar"; j.parent.mkdir(parents=True); j.touch()
+        d = pathlib.Path(tempfile.mkdtemp()); (d/".m2").mkdir(); j = d/"else/org/fornax4j/fornax-cli/0.3.16/fornax-cli-0.3.16.jar"; j.parent.mkdir(parents=True); j.touch()
         for path in ("${user.home}/else", "${env.HOME}/else", "\n/else\n"):
             (d/".m2/settings.xml").write_text(f"<settings>\n<!-- <localRepository>/path/to</localRepository> -->\n<localRepository>{path}</localRepository></settings>")
             o = self.wrap(["list"], jbang=True, env={"HOME": str(d), "JBANG_REPO": str(d/"no")}); self.assertIn("--offline", o[1], path)
