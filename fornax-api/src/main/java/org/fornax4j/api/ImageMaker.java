@@ -1,0 +1,43 @@
+package org.fornax4j.api;
+
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+
+/**
+ * A model that draws images from a prompt ({@link Capability#IMAGE}). Thread-safe; one image at a time per model, so
+ * calls wait their turn. A model that edits an image it is given (Qwen-Image-Edit) needs one, so it hasn't this trait.
+ */
+public interface ImageMaker extends Model {
+
+    /** One 1024x1024 image of the prompt, with the model's own settings ({@link ImageRequest#of}). */
+    default Image generate(String prompt) { return generate(ImageRequest.of(prompt)).getFirst(); }
+
+    /**
+     * The images asked for, in order of their seeds.
+     *
+     * @throws IllegalArgumentException before anything is sent or loaded, for a blank prompt, one with a NUL in it or
+     *         one of more than 4000 characters (as OpenAI's), a size that isn't in multiples of 16 from 64 to 4096 a
+     *         side or is past 4 megapixels, {@code n} outside 1 to 8, steps outside 1 to 100, a negative, NaN or
+     *         infinite cfg scale, or a negative seed; and, before the model loads (by a server, once sent), for a
+     *         prompt that names a file ({@code <image:PATH>}, {@code <embedding:PATH>}), which the engine would open
+     * @throws ModelFailedException if the model failed part-way, usually on the GPU: not the request's fault, so not to
+     *         be sent again as it is; the same message in-process and from a server. The next call loads the model
+     *         again, unless the device was lost ({@link ModelFailedException#deviceLost()})
+     * @throws ServerRefusedException from a Fornax4j Server that refuses the key (a 401 or 403): not tried again
+     * @throws ServerFailedException from a Fornax4j Server that fails the request otherwise, its words its own
+     * @throws UnexpectedReplyException from a Fornax4j Server that answers with other than the {@code n} images asked
+     *         for (fewer or more: what came isn't the answer, so none of it is handed back), or with one that isn't a PNG
+     * @throws ServerUnreachableException for a Fornax4j Server that can't be reached, or is lost during the call
+     */
+    List<Image> generate(ImageRequest request);
+
+    /**
+     * {@link #generate(ImageRequest)}, off the calling thread: an image takes seconds on a GPU and minutes on a CPU. The
+     * future fails as {@link #generate} does, with the exception itself rather than a wrapper.
+     *
+     * <p>Cancelling the future stops the drawing in-process, at its next step. On a Fornax4j Server it stops the wait and
+     * hangs up, but the server goes on drawing the image under way (and the others asked for) until it is done: a reply
+     * that isn't streamed writes nothing until then, so the server can't tell that its client has gone.
+     */
+    CompletableFuture<List<Image>> generateAsync(ImageRequest request);
+}

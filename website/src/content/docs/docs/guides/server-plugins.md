@@ -43,18 +43,18 @@ listener is held to the same rule as a jar plugin's, and it gets the same contex
 
 ## Writing a plugin
 
-A plugin is one jar holding one implementation of `org.liberationdata.fornax.api.plugin.ServerPlugin`, built against
+A plugin is one jar holding one implementation of `org.fornax4j.api.plugin.ServerPlugin`, built against
 `org.fornax4j:fornax-api` without packing it in (Gradle's `compileOnly`, Maven's `provided` scope), and named in the
-jar's `META-INF/services/org.liberationdata.fornax.api.plugin.ServerPlugin`. Anything else it uses, it packs into its
+jar's `META-INF/services/org.fornax4j.api.plugin.ServerPlugin`. Anything else it uses, it packs into its
 one jar. This one lists the server's models on a listener of its own:
 
 <!-- snippet: ModelsPlugin#plugin -->
 ```java
 import com.sun.net.httpserver.HttpServer;
-import org.liberationdata.fornax.api.ModelInfo;
-import org.liberationdata.fornax.api.plugin.Admission;
-import org.liberationdata.fornax.api.plugin.PluginContext;
-import org.liberationdata.fornax.api.plugin.ServerPlugin;
+import org.fornax4j.api.ModelInfo;
+import org.fornax4j.api.plugin.Admission;
+import org.fornax4j.api.plugin.PluginContext;
+import org.fornax4j.api.plugin.ServerPlugin;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -108,7 +108,7 @@ started (`null`, the default, for a plugin with none).
 |---|---|
 | `ctx.fornax()` | the server's models, in-process: a `Fornax` over the server's own engines and model pool, the same objects `Fornax.open()` gives (`transcriber(id)`, `speaker(id)`, `chat(id)`, `models()` and the rest). A model the server has loaded is used as it is, and what a plugin's calls load and hold counts against the server's budget, as a request's does. The server owns it: `close()` does nothing, and it is closed once the plugin has stopped. On a server given stand-ins, it serves those instead ([Testing a plugin](#testing-a-plugin)) |
 | `ctx.config()` | the plugin's own settings from the plugins file (or given with it to the builder), read-only |
-| `ctx.log()` | a `System.Logger` named for the plugin (`org.liberationdata.fornax.plugin.NAME`): INFO and above go to the server's log as `plugin NAME: ...`, on one line: line breaks and other control characters are written escaped (`\n`) |
+| `ctx.log()` | a `System.Logger` named for the plugin (`org.fornax4j.plugin.NAME`): INFO and above go to the server's log as `plugin NAME: ...`, on one line: line breaks and other control characters are written escaped (`\n`) |
 | `ctx.auth()` | the server's API keys: `accepts(key)` checks one, hashed and compared in constant time, against the keys as they are now (a key added or revoked in the keys file is seen within a second); `required()` says whether the server takes keys at all |
 | `ctx.listenAddress()` | where its own listener is to bind: the plugins file's `listen` (or the address given with it to the builder), else `127.0.0.1:0` (loopback, any free port) |
 | `ctx.guard()` | the server's own request checks, for its listener (below) |
@@ -197,7 +197,7 @@ code is already in its JVM, so there is nothing to pin. Third-party jars still g
 
 <!-- snippet: EmbeddedPlugin#builder -->
 ```java
-import org.liberationdata.fornax.server.FornaxServer;
+import org.fornax4j.server.FornaxServer;
 
 import java.net.InetSocketAddress;
 import java.util.Map;
@@ -258,9 +258,9 @@ loaded. A `load`, `pin`, `unload` or `unpin` of one changes nothing.
 
 <!-- snippet: PluginTest#standin -->
 ```java
-import org.liberationdata.fornax.api.Speaker;
-import org.liberationdata.fornax.api.Transcriber;
-import org.liberationdata.fornax.server.FornaxServer;
+import org.fornax4j.api.Speaker;
+import org.fornax4j.api.Transcriber;
+import org.fornax4j.server.FornaxServer;
 
 import java.nio.file.Path;
 

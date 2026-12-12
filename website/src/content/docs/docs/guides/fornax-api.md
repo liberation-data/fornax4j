@@ -15,10 +15,10 @@ way, and so are the answers and the exceptions.
 
 <!-- snippet: FornaxApi#open -->
 ```java
-import org.liberationdata.fornax.api.Chat;
-import org.liberationdata.fornax.api.Fornax;
-import org.liberationdata.fornax.api.Message;
-import org.liberationdata.fornax.api.Reply;
+import org.fornax4j.api.Chat;
+import org.fornax4j.api.Fornax;
+import org.fornax4j.api.Message;
+import org.fornax4j.api.Reply;
 
 import java.util.List;
 
@@ -44,7 +44,7 @@ model hasn't got is refused when it is asked, an `IllegalArgumentException`), an
 
 <!-- snippet: FornaxApi#stream -->
 ```java
-import org.liberationdata.fornax.api.ChatRequest;
+import org.fornax4j.api.ChatRequest;
 
 var request = ChatRequest.of(List.of(Message.user("Write a haiku about a kiln.")))
         .withThinking(false).withTemperature(0.7).withMaxTokens(256);
@@ -122,8 +122,8 @@ has `toolCalls()` (its finish reason is `tool_calls`). Run them, add the model's
 
 <!-- snippet: FornaxApi#tools -->
 ```java
-import org.liberationdata.fornax.api.Tool;
-import org.liberationdata.fornax.api.ToolCall;
+import org.fornax4j.api.Tool;
+import org.fornax4j.api.ToolCall;
 
 import java.util.ArrayList;
 
@@ -199,7 +199,7 @@ the file's header. A model without the `VISION` trait refuses them before anythi
 
 <!-- snippet: FornaxApi#image -->
 ```java
-import org.liberationdata.fornax.api.Image;
+import org.fornax4j.api.Image;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -221,11 +221,11 @@ audio is a `Track`, stereo samples with `wav()`, on the 16-bit grid of a server'
 
 <!-- snippet: FornaxApi#others -->
 ```java
-import org.liberationdata.fornax.api.Ranking;
-import org.liberationdata.fornax.api.Song;
-import org.liberationdata.fornax.api.SongRequest;
-import org.liberationdata.fornax.api.Stems;
-import org.liberationdata.fornax.api.Track;
+import org.fornax4j.api.Ranking;
+import org.fornax4j.api.Song;
+import org.fornax4j.api.SongRequest;
+import org.fornax4j.api.Stems;
+import org.fornax4j.api.Track;
 
 Ranking ranking = fornax.reranker("ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF:qwen3-reranker-0.6b-q8_0.gguf")
         .rerank("Which glaze is food-safe?", List.of("Raw lead glazes leach.", "Celadon over stoneware is fine."));
@@ -259,8 +259,8 @@ isn't taken yet, as the JDK doesn't read it.
 
 <!-- snippet: FornaxApi#detect -->
 ```java
-import org.liberationdata.fornax.api.DetectRequest;
-import org.liberationdata.fornax.api.Detections;
+import org.fornax4j.api.DetectRequest;
+import org.fornax4j.api.Detections;
 
 byte[] photo = Files.readAllBytes(Path.of("aerial.jpg"));   // a PNG or JPEG
 Detections found = fornax.detector("grounding-dino-tiny")
@@ -318,9 +318,9 @@ a batch, to within where its tokens sit in the cache, which moves the GPU's sums
 
 <!-- snippet: FornaxApi#decide -->
 ```java
-import org.liberationdata.fornax.api.DecideRequest;
-import org.liberationdata.fornax.api.Decider;
-import org.liberationdata.fornax.api.Decision;
+import org.fornax4j.api.DecideRequest;
+import org.fornax4j.api.Decider;
+import org.fornax4j.api.Decision;
 
 Decider decider = fornax.decider("qwen3-4b");
 List<String> kinds = List.of("bug", "feature", "question");
@@ -355,8 +355,8 @@ The two behave alike.
 
 <!-- snippet: FornaxApi#models -->
 ```java
-import org.liberationdata.fornax.api.ModelInfo;
-import org.liberationdata.fornax.api.NoRoomException;
+import org.fornax4j.api.ModelInfo;
+import org.fornax4j.api.NoRoomException;
 
 try {
     fornax.load("qwen3-4b");                 // ahead of the first call; nothing is unloaded to make room
@@ -433,8 +433,8 @@ without `--allow-downloads`.
 
 <!-- snippet: FornaxApi#download -->
 ```java
-import org.liberationdata.fornax.api.Download;
-import org.liberationdata.fornax.api.NoDiskSpaceException;
+import org.fornax4j.api.Download;
+import org.fornax4j.api.NoDiskSpaceException;
 
 try {
     Download d = fornax.download("qwen3-4b", p ->   // on the server's disk with fornax.server, else this one's
@@ -466,9 +466,9 @@ whose reply begins at once and goes on as long as the answer does; a Fornax4j Se
 
 <!-- snippet: FornaxApi#timeouts -->
 ```java
-import org.liberationdata.fornax.api.Fornax;
-import org.liberationdata.fornax.api.FornaxConfig;
-import org.liberationdata.fornax.api.ServerUnreachableException;
+import org.fornax4j.api.Fornax;
+import org.fornax4j.api.FornaxConfig;
+import org.fornax4j.api.ServerUnreachableException;
 
 import java.net.URI;
 import java.time.Duration;

@@ -3,9 +3,9 @@
 // -Dfornax.library.path). The model is ggml-org's tinyllamas stories15M (19 MB), so it takes seconds on any runner.
 //   java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=<dir> -cp <fornax-api.jar><sep><fornax-core.jar><sep><fornax-llama.jar> \
 //        .github/scripts/GenerateOnce.java <stories15M-q4_0.gguf> [gpuLayers: 0, the CPU, by default; -1 for every layer]
-import org.liberationdata.fornax.llama.LlamaModel;
-import org.liberationdata.fornax.llama.LlamaModel.Mode;
-import org.liberationdata.fornax.llama.LlamaModel.Options;
+import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.llama.LlamaModel.Mode;
+import org.fornax4j.llama.LlamaModel.Options;
 
 public class GenerateOnce {
     public static void main(String[] args) {

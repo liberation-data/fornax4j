@@ -1,5 +1,5 @@
 // The contract every single-model Fornax engine follows (fornax#7): one model behind one handle, JSON in, JSON and
-// audio out. Fornax's Java class org.liberationdata.fornax.SingleModelEngine binds any library that follows it, by
+// audio out. Fornax's Java class org.fornax4j.SingleModelEngine binds any library that follows it, by
 // the engine's prefix, so a new engine is a C file of open/run over the engine's own API, a build.sh function, and
 // a small Java class on SingleModelEngine for its typed API.
 //

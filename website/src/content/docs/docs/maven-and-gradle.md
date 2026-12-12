@@ -10,8 +10,8 @@ needs no native build of its own.
 For a complete app to copy, see [`samples/hello-fornax`](https://github.com/liberation-data/fornax4j/tree/main/samples/hello-fornax):
 a standalone Gradle and Maven project that streams a chat reply from Qwen3 4B. Fetch the model, then run
 `./gradlew run` or `mvn -q compile exec:java`. To try it against a Fornax4j you built, `./gradlew publishToMavenLocal`
-in the Fornax4j repository and run the sample with `-PfornaxLocal=true -PfornaxVersion=0.3.15-SNAPSHOT` (Gradle) or
-`-Dfornax.version=0.3.15-SNAPSHOT` (Maven).
+in the Fornax4j repository and run the sample with `-PfornaxLocal=true -PfornaxVersion=0.4.0-SNAPSHOT` (Gradle) or
+`-Dfornax.version=0.4.0-SNAPSHOT` (Maven).
 
 ## The artifacts
 
@@ -46,7 +46,7 @@ The natives, one jar per platform and GPU backend, each with all seven engines' 
 
 On Linux, the GPU's Vulkan driver must be installed; it usually is. The Linux natives jar is about 130 MB.
 
-The Java packages keep their names: `org.liberationdata.fornax`, `org.liberationdata.fornax.llama` and so on.
+The Java packages keep their names: `org.fornax4j`, `org.fornax4j.llama` and so on.
 
 ## Gradle
 

@@ -54,9 +54,9 @@ repo's file list first, to 4 MiB at most: a longer one fails with `HubException`
 
 <!-- snippet: Models#pull -->
 ```java
-import org.liberationdata.fornax.hub.FornaxHub;
-import org.liberationdata.fornax.hub.ModelCatalog;
-import org.liberationdata.fornax.hub.ModelSet;
+import org.fornax4j.hub.FornaxHub;
+import org.fornax4j.hub.ModelCatalog;
+import org.fornax4j.hub.ModelSet;
 
 import java.nio.file.Path;
 import java.util.Map;

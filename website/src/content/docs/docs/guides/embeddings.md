@@ -26,11 +26,11 @@ fornax pull qwen3-embedding-0.6b
 
 <!-- snippet: Embeddings#embed -->
 ```java
-import org.liberationdata.fornax.Vectors;
-import org.liberationdata.fornax.llama.LlamaModel;
-import org.liberationdata.fornax.llama.LlamaModel.EmbedOptions;
-import org.liberationdata.fornax.llama.LlamaModel.Mode;
-import org.liberationdata.fornax.llama.LlamaModel.Weights;
+import org.fornax4j.Vectors;
+import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.llama.LlamaModel.EmbedOptions;
+import org.fornax4j.llama.LlamaModel.Mode;
+import org.fornax4j.llama.LlamaModel.Weights;
 
 import java.util.List;
 
@@ -193,7 +193,7 @@ fornax pull qwen3-reranker-0.6b
 
 <!-- snippet: Embeddings#rerank -->
 ```java
-import org.liberationdata.fornax.Scored;
+import org.fornax4j.Scored;
 
 try (var rr = new LlamaModel(Weights.QWEN3_RERANKER_0_6B, Mode.RERANK)) {
     List<Scored> ranked = rr.rerank("How hot does a fornax get?", List.of(

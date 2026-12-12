@@ -37,9 +37,9 @@ its carrier goes on running other work:
 
 <!-- snippet: Threading#virtual-threads -->
 ```java
-import org.liberationdata.fornax.llama.LlamaModel;
-import org.liberationdata.fornax.llama.LlamaModel.Message;
-import org.liberationdata.fornax.llama.LlamaModel.Options;
+import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.llama.LlamaModel.Message;
+import org.fornax4j.llama.LlamaModel.Options;
 
 try (var llm = new LlamaModel(gguf);
      var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {

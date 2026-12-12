@@ -16,7 +16,7 @@ codes), a text encoder, a DiT that generates the audio, and a VAE that decodes i
 
 <!-- snippet: Songs#acestep -->
 ```java
-import org.liberationdata.fornax.acestep.AceStepModel;
+import org.fornax4j.acestep.AceStepModel;
 
 import java.io.File;
 
@@ -99,7 +99,7 @@ YuE2's weights are CC BY-NC 4.0: no commercial use of what it makes.
 
 <!-- snippet: Songs#yue2 -->
 ```java
-import org.liberationdata.fornax.yue2.Yue2Model;
+import org.fornax4j.yue2.Yue2Model;
 
 import java.io.File;
 import java.nio.file.Files;

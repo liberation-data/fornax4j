@@ -29,7 +29,7 @@ way: they are the [`fornax` command](https://fornax4j.org/docs/guides/cli/), run
 
 > Fornax was called **Kiln** until 0.1.0. Here's what changed:
 > - **Maven:** `org.kiln4j:kiln-*` is now `org.fornax4j:fornax-*`.
-> - **Packages:** `org.liberationdata.kiln` is now `org.liberationdata.fornax`.
+> - **Packages:** `org.liberationdata.kiln` is now `org.fornax4j`.
 > - **Settings:** `kiln.*` properties are now `fornax.*`, and `KILN_*` environment variables are now `FORNAX_*`.
 > - **Studio:** Fornax4j Studio keeps using an existing `~/.kiln-studio`.
 

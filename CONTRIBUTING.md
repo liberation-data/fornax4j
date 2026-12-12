@@ -38,7 +38,7 @@ are; `-Pfornax.natives.pack=true` packs them into one `natives.tar.xz`, as a rel
   `changelog.d/<number>.<kind>.md` ([`changelog.d/README.md`](changelog.d/README.md)); CI fails without one unless
   the pull request is labelled `no-changelog`, for a change nobody using Fornax4j would notice.
 - **Java examples in the docs come from compiled code.** Every ```` ```java ```` block in the README and the guides is
-  copied from a region of a class in `fornax-examples/src/snippets/java/org/liberationdata/fornax/snippets/` (one
+  copied from a region of a class in `fornax-examples/src/snippets/java/org/fornax4j/snippets/` (one
   class per page), between `// --8<-- [start:tag]` and `// --8<-- [end:tag]`, and is marked by a
   `<!-- snippet: Class#tag -->` line before it (`{/* snippet: Class#tag */}` in `.mdx`). A line ending in
   `// --8<-- [skip]` compiles but doesn't show. Edit the snippet, not the block, then run `./gradlew syncSnippets` to

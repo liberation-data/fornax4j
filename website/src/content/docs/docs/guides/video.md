@@ -35,10 +35,10 @@ it, before anything loads.
 
 <!-- snippet: Video#videoMaker -->
 ```java
-import org.liberationdata.fornax.api.Fornax;
-import org.liberationdata.fornax.api.Image;
-import org.liberationdata.fornax.api.VideoMaker;
-import org.liberationdata.fornax.api.VideoRequest;
+import org.fornax4j.api.Fornax;
+import org.fornax4j.api.Image;
+import org.fornax4j.api.VideoMaker;
+import org.fornax4j.api.VideoRequest;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -115,8 +115,8 @@ gated, so accept its terms and set `HF_TOKEN` first. File by file, as Fornax4j's
 
 <!-- snippet: Video#ltx -->
 ```java
-import org.liberationdata.fornax.HfCache;
-import org.liberationdata.fornax.sd.DiffusionModel;
+import org.fornax4j.HfCache;
+import org.fornax4j.sd.DiffusionModel;
 
 import java.util.Map;
 

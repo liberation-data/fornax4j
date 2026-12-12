@@ -29,7 +29,7 @@ It is the module `fornax-server`, on the JDK's `com.sun.net.httpserver` with no 
 
 <!-- snippet: OpenAiServer#start -->
 ```java
-import org.liberationdata.fornax.server.FornaxServer;
+import org.fornax4j.server.FornaxServer;
 
 try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().start()) {
     System.out.println("OpenAI base URL: " + server.url());   // http://127.0.0.1:54154/v1

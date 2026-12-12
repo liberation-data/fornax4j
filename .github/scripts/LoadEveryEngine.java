@@ -2,7 +2,7 @@
 // a check that a platform's natives load and export Fornax's API (run by windows.yml, with -Dfornax.library.path).
 import java.lang.foreign.FunctionDescriptor;
 import java.util.Map;
-import org.liberationdata.fornax.NativeLibrary;
+import org.fornax4j.NativeLibrary;
 
 public class LoadEveryEngine {
     public static void main(String[] args) {
