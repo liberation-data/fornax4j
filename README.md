@@ -672,6 +672,16 @@ there, on 127.0.0.1 or on every address), it listens on a free port instead rath
 (`[fornax-studio] server: listening on http://127.0.0.1:<port>, not on 54154, which is in use …`), `GET /api/placement`'s
 `server` is the address it listens on, and `portTaken` is 54154, the port it wanted (absent when it got it). Only the
 port changes, never the address ([#734](https://github.com/liberation-data/fornax4j/issues/734)).
+That server loads the plugins file the app names (`FORNAX_STUDIO_PLUGINS`, as `fornax server --plugins` takes one), so
+a plugin runs in Studio's process on Studio's models, and lets web pages from the origins the app names call it and its
+plugins (`FORNAX_STUDIO_CORS_ORIGINS`, comma-separated, as `--cors` takes them). Beside its `/v1`, under its keys, it
+serves voice on this computer for an app beside Studio, through the plugin the app names as its voice plugin
+(`FORNAX_STUDIO_VOICE_PLUGIN`): `GET /api/voice` says whether that plugin can listen and speak here now
+(`{available, reason, baseUrl}`: started, on loopback, a GPU here, and a speech recognition model and a voice it can
+use; `baseUrl` its own listener, which is never another computer's), `POST /api/voice/keys {"user"}` makes a key for
+that user's listen and speak sockets only (`201 {keyId, key, baseUrl}`, a 409 with the reason while voice isn't
+available), and `DELETE /api/voice/keys/{keyId}` revokes one (204, or 404). The plugin keeps the keys, not Studio:
+they open nothing on `/v1` ([#837](https://github.com/liberation-data/fornax4j/issues/837)).
 The model files view (`GET /api/models/files`, `POST /api/models/files/delete`) is this computer's cache alone: with a
 server it lists nothing (`"onServer": true`) and a delete is a 400
 ([#749](https://github.com/liberation-data/fornax4j/issues/749)).

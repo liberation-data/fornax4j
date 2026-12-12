@@ -402,6 +402,16 @@ final class Plugins implements AutoCloseable {
         }
     }
 
+    /**
+     * Where the plugin named {@code name} serves, as {@code /health} lists it: its {@link ServerPlugin#url} once
+     * started, else null (not started yet, failed, stopping or stopped, no such plugin, or none of its own).
+     */
+    URI url(String name) {
+        for (Loaded l : loaded)
+            if (l.name().equals(name)) return l.phase == Phase.STARTED ? l.url() : null;
+        return null;
+    }
+
     /** The plugins, by name, as {@code /health} lists them: {@code {name, version, url}}, url null for none. */
     List<Map<String, Object>> list() {
         return loaded.stream().map(l -> {

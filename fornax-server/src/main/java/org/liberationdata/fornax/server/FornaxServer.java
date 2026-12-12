@@ -207,6 +207,8 @@ public final class FornaxServer implements AutoCloseable {
     private final Set<String> origins;
     /** Its plugins ({@link Builder#plugins}), started after its models load and stopped before they unload. */
     private final Plugins plugins;
+    /** The embedding app's own routes ({@link Builder#route}), by path. */
+    private final Map<String, AppRoute> appRoutes;
     /** {@link #fornax()}: over the engines' providers, ended as it closes. */
     private final Fornax fornax;
     /** How long stopping waits for the plugins, at most ({@link Plugins#STOP_TIMEOUT}). */
@@ -258,6 +260,7 @@ public final class FornaxServer implements AutoCloseable {
         this.origins = Set.copyOf(b.cors);
         this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys);
         this.pluginStopTimeout = b.pluginStopTimeout;
+        this.appRoutes = Map.copyOf(b.appRoutes);
         // a plugin refused (its jar not the one pinned, a name taken twice): before the port is taken and the pool made
         List<Plugins.Spec> wanted = new ArrayList<>();
         if (b.pluginsFile != null) PluginsFile.read(b.pluginsFile).forEach(e -> wanted.add(Plugins.Spec.of(e)));
@@ -385,6 +388,15 @@ public final class FornaxServer implements AutoCloseable {
      */
     public Fornax fornax() { return fornax; }
 
+    /**
+     * Where the plugin named {@code name} serves its own listener, as {@code /health} lists it: its
+     * {@code ServerPlugin.url()} once it has started; empty before then, once it is stopping, for one whose start
+     * failed or that has no listener, and for a name no plugin has.
+     */
+    public java.util.Optional<java.net.URI> pluginUrl(String name) {
+        return java.util.Optional.ofNullable(plugins.url(Objects.requireNonNull(name, "name")));
+    }
+
     /** The port it listens on (the one chosen, for port 0). */
     public int port() { return http.getAddress().getPort(); }
 
@@ -509,7 +521,23 @@ public final class FornaxServer implements AutoCloseable {
 
     private interface Route { void handle(HttpExchange ex) throws IOException; }
 
+    /**
+     * A route of the embedding app's own, on the server's listener ({@link Builder#route}): given every request to its
+     * path, or under it, that the server's checks let in, whatever its method, and answers it.
+     */
+    @FunctionalInterface
+    public interface AppRoute {
+        /**
+         * Answers the request: its status and body sent through {@code exchange}, and any method it doesn't take
+         * answered (a 405 with {@code Allow}, say). Its body is the route's to read, and to bound. What it throws is
+         * answered as the server's own routes' errors are: a 500, its message kept to the server's log.
+         */
+        void handle(HttpExchange exchange) throws IOException;
+    }
+
     private Route route(String method, String path) {
+        AppRoute app = appRoute(appRoutes, path);
+        if (app != null) return app::handle;
         boolean get = method.equals("GET") || method.equals("HEAD"), post = method.equals("POST");
         // context_sizes: a load or pin takes a context size, and the estimate route answers; a server from before them
         // doesn't say it, and drops a size it is sent, so a client asks here first (fornax-api's takesContextSizes).
@@ -628,6 +656,16 @@ public final class FornaxServer implements AutoCloseable {
                     + (key != null ? " key=" + key : ""));
         }
         if (cut != null) throw cut;   // out of the handler: the JDK's server closes the connection
+    }
+
+    /** The app's route for {@code path}: the one whose path it is, or is under ({@code /api/voice/keys/k1} under {@code /api/voice/keys}); null for none. */
+    static AppRoute appRoute(Map<String, AppRoute> routes, String path) {
+        if (routes.isEmpty()) return null;
+        for (String p = path; !p.isEmpty(); p = p.substring(0, p.lastIndexOf('/'))) {
+            AppRoute r = routes.get(p);
+            if (r != null) return r;
+        }
+        return null;
     }
 
     /**
@@ -2088,6 +2126,8 @@ public final class FornaxServer implements AutoCloseable {
         /** The plugins given to {@link #plugin}, in order. */
         private final List<Plugins.Spec> given = new ArrayList<>();
         private Duration pluginStopTimeout = Plugins.STOP_TIMEOUT;
+        /** The routes given to {@link #route}, by path. */
+        private final Map<String, AppRoute> appRoutes = new LinkedHashMap<>();
 
         private Builder() {}
 
@@ -2185,6 +2225,45 @@ public final class FornaxServer implements AutoCloseable {
                               Map<String, String> settings) {
             given.add(Plugins.Spec.given(plugin, listen, settings));
             return this;
+        }
+
+        /**
+         * A route of the embedding app's own on the server's listener, beside {@code /v1}: every request to
+         * {@code path}, or under it ({@code /api/voice/keys/k1} for {@code /api/voice/keys}), whatever its method, goes
+         * to {@code route}, once the server's own checks have let it in: its {@code Host} check, its {@link #corsOrigin}
+         * origins (a CORS preflight is answered for it) and its keys ({@link #apiKey}, {@link #keysFile}), as every
+         * route of the server's is held to them. Its request line is logged as theirs are. So an app that embeds the
+         * server adds an endpoint of its own on the server's port and under its keys, rather than a listener and
+         * keys of its own. A plugin's endpoints stay on its own listener.
+         *
+         * @param path  from {@code /}, with no {@code /} at its end, {@code .} or {@code ..} segment, {@code ?} or
+         *              {@code #}; not {@code /health} or {@code /v1}, nor under either, which are the server's own; and
+         *              neither under another app route's path nor over one
+         * @throws IllegalArgumentException for a path as above, or one given already
+         */
+        public Builder route(String path, AppRoute route) {
+            Objects.requireNonNull(path, "path");
+            Objects.requireNonNull(route, "route");
+            if (!appRoutePath(path))
+                throw new IllegalArgumentException("a route's path starts with /, has no empty, . or .. segment, ? or #, "
+                        + "and doesn't end with /: not " + path);
+            for (String own : List.of("/health", "/v1"))
+                if (path.equals(own) || path.startsWith(own + "/"))
+                    throw new IllegalArgumentException(path + " is the server's own: an app's route is another path");
+            for (String p : appRoutes.keySet())
+                if (p.equals(path) || path.startsWith(p + "/") || p.startsWith(path + "/"))
+                    throw new IllegalArgumentException("the route " + path + " overlaps the route " + p);
+            appRoutes.put(path, route);
+            return this;
+        }
+
+        /** Whether {@code path} may be an app route's ({@link #route}). */
+        static boolean appRoutePath(String path) {
+            if (path.length() < 2 || !path.startsWith("/") || path.endsWith("/")) return false;
+            if (path.indexOf('?') >= 0 || path.indexOf('#') >= 0) return false;
+            for (String seg : path.substring(1).split("/", -1))
+                if (seg.isEmpty() || seg.equals(".") || seg.equals("..")) return false;
+            return true;
         }
 
         /**

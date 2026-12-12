@@ -263,7 +263,9 @@ with models of the server's own (`model(...)`). Stand-ins are for tests only.
 
 ## Not yet
 
-- **Routes on the server's own listener.** A plugin serves on a listener of its own for now.
-- **Fornax4j Studio's server** doesn't load plugins yet: it has a model pool of its own, which a plugin's `Fornax`
-  would need to run on.
+- **Routes on the server's own listener.** A plugin serves on a listener of its own for now. An app that embeds the
+  server can add routes of its own there (`FornaxServer.Builder.route`), and find where a plugin serves with
+  `FornaxServer.pluginUrl(name)`.
+- **Fornax4j Studio's server** loads plugins only with the server in its backend (`FORNAX_STUDIO_ENGINE=server`), from
+  the plugins file the app names (`FORNAX_STUDIO_PLUGINS`). Its own model pool, used otherwise, has none.
 - **Out-of-process plugins**, for code that isn't trusted.
