@@ -378,7 +378,6 @@ jobs:
           budget=1200 per_try=480 SECONDS=0
           for attempt in 1 2 3 4; do
             left=$((budget - SECONDS))
-            [ "$left" -ge 60 ] || { echo "::error::Gradle or Maven couldn't fetch the release's dependencies in $budget s ($((attempt - 1)) tries)"; exit 1; }
             limit=$((left < per_try ? left : per_try))
             # Into a file, not a pipe: a process the stop leaves behind can't hold the step open. Its task lines are shown
             # as they come, so their timestamps say where a slow try spends its time.
@@ -389,12 +388,14 @@ jobs:
             wait "$try" || status=$?
             [ "$status" != 0 ] || { echo "Fetched on try $attempt in $SECONDS s"; break; }
             echo "::group::Try $attempt: what the servers answered"
-            [ "$status" != 124 ] || echo "Try $attempt was stopped after $limit s"
+            [ "$status" != 124 ] && [ "$status" != 137 ] || echo "Try $attempt was stopped after $limit s"
             grep -Ei 'status code|resource missing|could not (get|head|resolve)|refused|timed out|reset|forbidden|too many requests' "$log" | sort | uniq -c | head -50 || true
             tail -40 "$log"
             echo "::endgroup::"
-            [ "$attempt" -lt 4 ] || { echo "::error::Gradle or Maven couldn't fetch the release's dependencies in 4 tries"; exit 1; }
             delay=$((30 << (attempt - 1)))
+            # No wait when no try could follow it: a minute of the budget must be left after the wait.
+            [ "$attempt" -lt 4 ] && [ $((budget - SECONDS - delay)) -ge 60 ] \
+              || { echo "::error::Gradle or Maven couldn't fetch the release's dependencies in $attempt tries ($SECONDS s)"; exit 1; }
             echo "Try $attempt failed; trying again in $delay s"
             sleep "$delay"
           done
