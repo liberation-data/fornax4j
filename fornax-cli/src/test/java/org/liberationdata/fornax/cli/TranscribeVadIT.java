@@ -16,10 +16,10 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * {@code fornax transcribe --vad} (#353): Whisper base.en hears only the speech Silero VAD finds. Two clips of the
- * explainer's narration with long silences around them are transcribed as well as without VAD, and silence alone is
- * nothing. Skipped unless whisper-base.en and silero-vad are in the Hugging Face cache, with ffmpeg on the PATH and the
- * native library built.
+ * {@code fornax transcribe --vad} (#353): Whisper base.en hears only the speech Silero VAD finds. Two of the tests'
+ * speech clips (testdata/speech) with long silences around them are transcribed as well as without VAD, and silence
+ * alone is nothing. Skipped unless whisper-base.en and silero-vad are in the Hugging Face cache, with ffmpeg on the
+ * PATH and the native library built.
  */
 class TranscribeVadIT {
     @BeforeAll

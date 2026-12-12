@@ -352,7 +352,7 @@ for (Audio piece : talk.splitAtPauses(240))     // at most 4 minutes each, cut w
 
 That is what `fornax transcribe` and Fornax4j Studio do with Qwen3-ASR, through `SpeechRecognition` in `fornax-llama`,
 which your code can call too: `SpeechRecognition.transcribe(asr, talk, null).text()`, with the model loaded at
-`SpeechRecognition.CONTEXT`. On the explainer's seven narration clips joined
+`SpeechRecognition.CONTEXT`. On the seven narration clips of Fornax4j's first explainer (`testdata/speech`) joined
 twice over (4.4 minutes, two pieces), Qwen3-ASR 0.6B's word error rate was 8.3%, against 9.2% for the clips one at a
 time (below), in 8.8 s on the Radeon 8060S: cutting at a pause cost nothing here. `TranscribeIT` in `fornax-cli`
 runs it (`./gradlew :fornax-cli:test --tests '*TranscribeIT' -Pfornax.backend=vulkan`, with the model downloaded).
@@ -380,11 +380,11 @@ at `audioSampleRate()` (for instance 5 samples at 44.1 kHz), which llama.cpp can
 
 ### Against Whisper
 
-The seven clips of narration in Fornax4j's explainer video (2.2 minutes, 336 words of synthesized American English) were
-transcribed with each model and scored against their scripts: word error rate in lower case, without punctuation. The
-scripts spell names as the voice says them ("Comfy U.I.", "Embaybel", "four J dot org"), and no model writes "Fornax"
-as it should, so about half of every model's errors are names. Times are per clip, warm, without loading; Radeon
-8060S (Strix Halo), Vulkan.
+The seven clips of narration from Fornax4j's first explainer video (`testdata/speech`, 2.2 minutes, 336 words of
+synthesized American English) were transcribed with each model and scored against their scripts: word error rate in
+lower case, without punctuation. The scripts spell names as the voice says them ("Comfy U.I.", "Embaybel", "four J dot
+org"), and no model writes "Fornax" as it should, so about half of every model's errors are names. Times are per clip,
+warm, without loading; Radeon 8060S (Strix Halo), Vulkan.
 
 | Model | WER | Time per clip | Speed |
 |---|---|---|---|

@@ -34,5 +34,5 @@ indent_style = tab
 end_of_line = crlf
 
 # What each scene's mp3 says, compared byte for byte by videos/build/build.mjs: a final newline would re-voice it.
-[videos/explainer/narration/*.txt]
+[{videos/explainer/narration,testdata/speech}/*.txt]
 insert_final_newline = false

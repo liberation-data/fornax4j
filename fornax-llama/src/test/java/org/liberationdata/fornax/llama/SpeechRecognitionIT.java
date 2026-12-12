@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * Qwen3-ASR 0.6B transcribes the first clip of the explainer's narration (videos/explainer/narration/1.mp3, 14 s of
+ * Qwen3-ASR 0.6B transcribes the first of the tests' speech clips (testdata/speech/1.mp3, 14 s of
  * synthesized speech) through chat with an {@link Audio}, through chatJson with an MP3 input_audio part, and in a
  * worker process, each within a word error rate of its script. Skipped unless the model is in the Hugging Face cache
  * and the native library is built.
@@ -45,11 +45,11 @@ class SpeechRecognitionIT {
     @AfterAll
     static void close() { if (model != null) model.close(); }
 
-    /** The narration's folder: the tests run in the module's directory, the eval script in the repository's. */
+    /** The speech clips' folder, testdata/speech: tests run in the module's directory, the eval script at the root. */
     static Path narration() {
-        Path p = Stream.of("videos/explainer/narration", "../videos/explainer/narration").map(Path::of)
-                .filter(Files::isDirectory).findFirst().orElse(null);
-        assumeTrue(p != null, "the explainer's narration isn't in this checkout");
+        Path p = Stream.of("testdata/speech", "../testdata/speech").map(Path::of)
+                .filter(d -> Files.isRegularFile(d.resolve("1.mp3"))).findFirst().orElse(null);
+        assumeTrue(p != null, "the speech clips (testdata/speech) aren't in this checkout");
         return p;
     }
 

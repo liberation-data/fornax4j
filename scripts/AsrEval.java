@@ -11,8 +11,8 @@ import java.util.List;
 import java.util.function.Function;
 
 /**
- * Word error rate and speed of speech recognition models on the explainer's narration: seven clips of synthesized
- * speech (videos/explainer/narration/1.mp3 to 7.mp3, 2.2 minutes in all), each against its exact script (N.txt, without
+ * Word error rate and speed of speech recognition models on the tests' speech clips: seven clips of synthesized
+ * speech (testdata/speech/1.mp3 to 7.mp3, 2.2 minutes in all), each against its exact script (N.txt, without
  * the voice's name on its first line or the [pause] marks). Words are compared in lower case with punctuation as
  * spaces and apostrophes dropped. Each clip is decoded with ffmpeg and given to the model as the same {@link Audio};
  * the times are per transcription, after one untimed warm-up, and leave out loading. The numbers in the
@@ -29,7 +29,7 @@ import java.util.function.Function;
  * Qwen3-ASR runs greedy, as its model card does.
  */
 public class AsrEval {
-    static final Path DIR = Path.of("videos/explainer/narration");
+    static final Path DIR = Path.of("testdata/speech");
 
     public static void main(String[] args) throws Exception {
         if (!(args.length >= 2 && args.length <= 3 && args[0].equals("whisper") || args.length == 2 && args[0].equals("llama"))) {

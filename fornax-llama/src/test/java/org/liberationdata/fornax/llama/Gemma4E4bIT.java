@@ -18,8 +18,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * Gemma 4 E4B (#346), the catalogue's first model that hears audio in a chat: it takes images and audio, transcribes
- * the explainer's first narration clip (as {@link SpeechRecognitionIT} has Qwen3-ASR do), and answers a question about
- * it. Skipped unless the model is in the Hugging Face cache, ffmpeg is on the PATH and the native library is built.
+ * the first of the tests' speech clips (testdata/speech, as {@link SpeechRecognitionIT} has Qwen3-ASR do), and answers
+ * a question about it. Skipped unless the model is in the Hugging Face cache, ffmpeg is on the PATH and the native
+ * library is built.
  */
 class Gemma4E4bIT {
     static final Weights W = Weights.GEMMA4_E4B;

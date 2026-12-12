@@ -20,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * {@code fornax transcribe --model qwen3-asr-0.6b} on the explainer's narration (videos/explainer/narration, seven clips
+ * {@code fornax transcribe --model qwen3-asr-0.6b} on the tests' speech clips (testdata/speech, seven clips
  * of synthesized speech, 2.2 minutes, decoded with ffmpeg), scored against the scripts as scripts/AsrEval.java scores
  * them: one clip, and all seven twice over (4.4 minutes), which it hears in two pieces cut at a pause. Skipped unless
  * Qwen3-ASR 0.6B is in the Hugging Face cache, with ffmpeg on the PATH and the native library built.
@@ -35,11 +35,11 @@ class TranscribeIT {
         findNarration();
     }
 
-    /** Sets {@link #narration}, or skips the test when this checkout hasn't the explainer's narration. */
+    /** Sets {@link #narration}, or skips the test when this checkout hasn't the speech clips (testdata/speech). */
     static void findNarration() {
-        narration = Stream.of("videos/explainer/narration", "../videos/explainer/narration").map(Path::of)
-                .filter(Files::isDirectory).findFirst().orElse(null);
-        assumeTrue(narration != null, "the explainer's narration isn't in this checkout");
+        narration = Stream.of("testdata/speech", "../testdata/speech").map(Path::of)
+                .filter(d -> Files.isRegularFile(d.resolve("1.mp3"))).findFirst().orElse(null);
+        assumeTrue(narration != null, "the speech clips (testdata/speech) aren't in this checkout");
     }
 
     final ByteArrayOutputStream out = new ByteArrayOutputStream(), err = new ByteArrayOutputStream();

@@ -22,10 +22,10 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
- * POST /api/transcribe with the real engines, on the explainer's first narration clip (14 s of synthesized speech,
- * decoded with ffmpeg): Whisper large-v3-turbo with word times, and Qwen3-ASR 0.6B with text alone, each within a word
- * error rate of the clip's script. Each is skipped unless its model is in the Hugging Face cache; all of them without
- * ffmpeg or the native libraries.
+ * POST /api/transcribe with the real engines, on the first of the tests' speech clips (testdata/speech/1.mp3, 14 s of
+ * synthesized speech, decoded with ffmpeg): Whisper large-v3-turbo with word times, and Qwen3-ASR 0.6B with text alone,
+ * each within a word error rate of the clip's script. Each is skipped unless its model is in the Hugging Face cache;
+ * all of them without ffmpeg or the native libraries.
  */
 class TranscribeIT {
     static Studio studio;
@@ -36,9 +36,9 @@ class TranscribeIT {
 
     @BeforeAll
     static void start() throws Exception {
-        Path narration = Stream.of("videos/explainer/narration", "../videos/explainer/narration").map(Path::of)
-                .filter(Files::isDirectory).findFirst().orElse(null);
-        assumeTrue(narration != null, "the explainer's narration isn't in this checkout");
+        Path narration = Stream.of("testdata/speech", "../testdata/speech").map(Path::of)
+                .filter(d -> Files.isRegularFile(d.resolve("1.mp3"))).findFirst().orElse(null);
+        assumeTrue(narration != null, "the speech clips (testdata/speech) aren't in this checkout");
         Path wav = Files.createTempFile("narration-1", ".wav");
         try {
             Process p;
