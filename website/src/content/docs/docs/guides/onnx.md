@@ -65,10 +65,10 @@ An `OnnxModel` is opened from an `OnnxModel.Source`: the model file, and the fil
 
 <!-- snippet: OnnxGuide#open -->
 ```java
-import org.liberationdata.fornax.HfCache;
-import org.liberationdata.fornax.onnx.OnnxModel;
-import org.liberationdata.fornax.onnx.OrtSession;
-import org.liberationdata.fornax.onnx.TensorSpec;
+import org.fornax4j.HfCache;
+import org.fornax4j.onnx.OnnxModel;
+import org.fornax4j.onnx.OrtSession;
+import org.fornax4j.onnx.TensorSpec;
 
 import java.util.List;
 
@@ -134,9 +134,9 @@ default, or `process`. To choose in code, pass an `Isolation`:
 
 <!-- snippet: OnnxGuide#isolated -->
 ```java
-import org.liberationdata.fornax.Isolation;
-import org.liberationdata.fornax.WorkerCrashedException;
-import org.liberationdata.fornax.onnx.SessionBroken;
+import org.fornax4j.Isolation;
+import org.fornax4j.WorkerCrashedException;
+import org.fornax4j.onnx.SessionBroken;
 
 try (var model = OnnxModel.open(source, OrtSession.Options.defaults(), Isolation.PROCESS,
         notice -> System.err.println(notice));             // the memory check's warning, if it may not fit
@@ -194,8 +194,8 @@ write into your logs or replies through it. You can run the scan yourself, to se
 
 <!-- snippet: OnnxGuide#scan -->
 ```java
-import org.liberationdata.fornax.onnx.ModelRefused;
-import org.liberationdata.fornax.onnx.OnnxScan;
+import org.fornax4j.onnx.ModelRefused;
+import org.fornax4j.onnx.OnnxScan;
 
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
@@ -225,10 +225,10 @@ hf download sentence-transformers/all-MiniLM-L6-v2 onnx/model.onnx tokenizer.jso
 
 <!-- snippet: OnnxGuide#embed -->
 ```java
-import org.liberationdata.fornax.Vectors;
-import org.liberationdata.fornax.hub.ModelSet;
-import org.liberationdata.fornax.onnx.Tensor;
-import org.liberationdata.fornax.onnx.WordPiece;
+import org.fornax4j.Vectors;
+import org.fornax4j.hub.ModelSet;
+import org.fornax4j.onnx.Tensor;
+import org.fornax4j.onnx.WordPiece;
 
 import java.lang.foreign.Arena;
 import java.nio.charset.StandardCharsets;
@@ -292,14 +292,14 @@ EmbeddingGemma 2 or bge-m3, as the [embeddings guide](/docs/guides/embeddings/) 
 ## Detection and segmentation
 
 Grounding DINO tiny, SAM 2.1 (tiny or small) and Florence-2 base come with Java of their own, in
-`org.liberationdata.fornax.onnx.vision`.
+`org.fornax4j.onnx.vision`.
 `GroundingDino` finds what you name in an image, as boxes with labels and scores; it runs the model once per label,
 because the ONNX export only scores a prompt's first phrase the way the model was trained. `Sam2` outlines what each
 box holds: it encodes the image once, then runs its small decoder once per box, and gives a `Mask` with an area in
 square metres and how much another mask covers it. `GroundingDino.Options` sets the score threshold, the merging of
 overlapping boxes, and filters by label, box size and overlap across labels. `Florence2` captions an image, finds the
 things in it and reads its text; `ByteLevelBpe`, the byte-level BPE tokenizer it uses (BART's and RoBERTa's kind), is
-in `org.liberationdata.fornax.onnx` for other models.
+in `org.fornax4j.onnx` for other models.
 
 They are in Fornax4j's catalogue, so `VisionWeights` names them and the `fornax` command fetches them:
 

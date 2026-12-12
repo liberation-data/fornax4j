@@ -1,0 +1,1095 @@
+package org.fornax4j;
+
+import org.fornax4j.internal.LoadListener;
+import org.fornax4j.internal.WarmListener;
+
+import org.fornax4j.LocalModels.Found;
+import org.fornax4j.api.Capability;
+import org.fornax4j.api.ContextEstimate;
+import org.fornax4j.api.ContextLengthException;
+import org.fornax4j.api.ContextMismatchException;
+import org.fornax4j.api.ModelInfo;
+import org.fornax4j.api.Voice;
+import org.fornax4j.api.spi.LocalProvider;
+import org.fornax4j.hub.FornaxHub;
+import org.fornax4j.hub.HubException;
+import org.fornax4j.hub.ModelCatalog;
+import org.fornax4j.hub.ModelFacts;
+import org.fornax4j.hub.ModelRef;
+import org.fornax4j.hub.ModelSet;
+import org.fornax4j.hub.PullListener;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+
+/**
+ * What the in-process providers ({@link InProcessProvider}) of one {@code Fornax}, or of one Fornax4j Server, share:
+ * one {@link ModelPool} with its budget, the threads their async calls wait on, and one {@link LocalModels}, made from
+ * one {@link Settings}. Kept in the providers' {@link LocalProvider.Shared} state, so it is made once and closed after
+ * every provider.
+ *
+ * <p>{@code Fornax.open()} gives no settings: the first provider to ask makes one with {@link Settings#defaults()}, the
+ * settings every provider had before there was a choice. A server has its own (its hub, budget, {@code -m} models, no
+ * downloads, its wording), so it makes one, puts it in a fresh {@code SharedState} before any provider is made
+ * ({@code SharedState.put}), and makes the providers from their factories over that state: they then find models, and
+ * keep them, as the server's own routes do.
+ *
+ * <p>Internal plumbing for Fornax4j's own modules (the engine providers and the server), public only because they are
+ * other modules; not an API for applications, and it may change in any release.
+ */
+public final class LocalRuntime implements AutoCloseable {
+
+    /**
+     * The embedding models known by name, each to its {@code org/name@revision:file} reference: the catalogue's
+     * embedding sets ({@link ModelCatalog#of} {@link ModelSet.Kind#EMBEDDING}), read from it so the two can't drift
+     * apart, each at the commit its set pins, so a download is that file ({@link #EMBEDDING_SHA256} has its hash).
+     * fornax-llama's {@code LlamaModel.Weights} of the same names ({@code ALL_MINILM_L6_V2}, {@code BGE_SMALL_EN_V1_5},
+     * {@code NOMIC_EMBED_TEXT_V1_5}, {@code QWEN3_EMBEDDING_0_6B} and {@code BGE_M3}) are the same files, which a test
+     * there pins this to. Here rather than in fornax-llama, as whichever provider makes the runtime first makes its
+     * {@link LocalModels}, and that need not be llama's. In the catalogue's order, so lists and messages name them the
+     * same way every run.
+     */
+    public static final Map<String, String> EMBEDDINGS = byName(ModelSet.Kind.EMBEDDING);
+
+    /**
+     * The rerankers known by name, each to its {@code org/name@revision:file} reference, as {@link #EMBEDDINGS} are:
+     * the catalogue's reranker sets ({@link ModelSet.Kind#RERANK}), at the commit each pins ({@link #RERANKER_SHA256}
+     * has its hash), in the catalogue's order. fornax-llama's {@code LlamaModel.Weights} of the same names
+     * ({@code QWEN3_RERANKER_0_6B}) are the same files, which a test there pins this to. Every {@link LocalModels}
+     * knows them: unlike the embedding models, they are no setting of the runtime's, as no caller has others.
+     */
+    public static final Map<String, String> RERANKERS = byName(ModelSet.Kind.RERANK);
+
+    /** The catalogue's sets of a kind found by name, each to its pinned reference, in the catalogue's order. */
+    private static Map<String, String> byName(ModelSet.Kind kind) {
+        Map<String, String> m = new LinkedHashMap<>();
+        for (ModelSet s : ModelCatalog.of(kind)) m.put(s.id(), reference(s));
+        return Collections.unmodifiableMap(m);
+    }
+
+    /** An embedding or reranker set's one file as a reference, at the commit the catalogue pins it to. */
+    private static String reference(ModelSet s) {
+        ModelSet.Source f = s.parts().getFirst().primary();
+        return new ModelRef(f.repo(), f.revision(), f.file()).toString();
+    }
+
+    /**
+     * The sha256 of each file {@link #EMBEDDINGS} pins to a commit, by its reference: its first download is checked
+     * against it, and the same file under another commit of the repo (a snapshot that links to the blob of that hash)
+     * is it too, as a catalogue file's is. By reference rather than by name, as the hash is the file's at that commit,
+     * not whatever a caller calls bge-m3.
+     */
+    public static final Map<String, String> EMBEDDING_SHA256 = sha256(ModelSet.Kind.EMBEDDING);
+
+    /** The sha256 of each file {@link #RERANKERS} pins to a commit, by its reference, as {@link #EMBEDDING_SHA256}. */
+    public static final Map<String, String> RERANKER_SHA256 = sha256(ModelSet.Kind.RERANK);
+
+    /** The sha256 of each of the catalogue's sets of a kind found by name, by its pinned reference. */
+    private static Map<String, String> sha256(ModelSet.Kind kind) {
+        return ModelCatalog.of(kind).stream().collect(java.util.stream.Collectors.toUnmodifiableMap(
+                LocalRuntime::reference, s -> s.parts().getFirst().primary().sha256()));
+    }
+
+    /**
+     * How models are found and kept: one record, so a server states every choice once and the defaults are in one place.
+     *
+     * @param hub            where models are found and downloaded
+     * @param budgetBytes    the pool's memory budget ({@link ModelPool})
+     * @param pinCapBytes    the most the pinned models may take of it together ({@link ModelPool#pin}): from 0 to the
+     *                       budget; half of it unless given
+     * @param idleTimeout    how long an unused model stays loaded; null to keep it until the budget needs the room
+     * @param contextSize    a language model's context in tokens, each slot's when it has several; 0 for the model's own.
+     *                       A load or pin may ask for another ({@link #manage(String, LocalProvider.Action, int,
+     *                       Consumer)}), and a host's saved pin may have its own ({@link #savedPins(java.util.function.Predicate,
+     *                       java.util.function.ToIntFunction)}); either way capped at the model's trained window
+     *                       ({@link #context})
+     * @param parallel       chat requests a language model takes at once: its slots, each with contextSize tokens
+     * @param models         the models it was started with ({@code -m}), which may be named whether or not they are
+     *                       downloaded, and which {@link #warm} loads
+     * @param allowDownloads whether a name not among them, and not downloaded, may be: it is downloaded on first use
+     *                       (but never by a call when models load only when told to: {@link Loading#EXPLICIT})
+     * @param loading        whether a call loads a model it names that isn't loaded ({@link Loading})
+     * @param embeddings     the embedding models known by name ({@link #EMBEDDINGS})
+     * @param embeddingSha256 the sha256 of each of their references pinned to a commit ({@link #EMBEDDING_SHA256})
+     * @param wording        how refusals name what serves the models ({@link LocalModels.Wording})
+     * @param pulls          told each download's progress
+     * @param log            where "downloading ...", "loading ..." and "loaded ..." go
+     */
+    public record Settings(FornaxHub hub, long budgetBytes, long pinCapBytes, Duration idleTimeout, int contextSize,
+                           int parallel, List<String> models, boolean allowDownloads, Loading loading,
+                           Map<String, String> embeddings, Map<String, String> embeddingSha256,
+                           LocalModels.Wording wording, PullListener pulls, Consumer<String> log) {
+
+        /** The context a language model gets by default: llama.cpp's chat default, as Fornax4j Server's. */
+        public static final int DEFAULT_CONTEXT = 8192;
+
+        /** Whether {@link #defaults(FornaxHub, Budget)} has warned of the stated default budget in this process. Tests reset it. */
+        static final java.util.concurrent.atomic.AtomicBoolean warnedDefault = new java.util.concurrent.atomic.AtomicBoolean();
+
+        /**
+         * Checked here rather than on a model's first load, where a bad setting would fail a request instead of the
+         * start: as the server's flags are.
+         *
+         * @throws IllegalArgumentException for a budget or idle timeout that isn't positive, a pin cap that is negative or
+         *                                  over the budget, a negative context, parallel below 1, or parallel above 1
+         *                                  with the model's own context (0), which slots can't split
+         */
+        public Settings {
+            Objects.requireNonNull(hub, "hub");
+            Objects.requireNonNull(wording, "wording");
+            Objects.requireNonNull(pulls, "pulls");
+            Objects.requireNonNull(log, "log");
+            Objects.requireNonNull(loading, "loading");
+            if (budgetBytes <= 0) throw new IllegalArgumentException("budgetBytes must be positive: " + budgetBytes);
+            if (pinCapBytes < 0 || pinCapBytes > budgetBytes)   // pinned models are kept within the budget
+                throw new IllegalArgumentException("pinCapBytes must be from 0 to the budget (" + budgetBytes + "), not "
+                        + pinCapBytes);
+            if (idleTimeout != null && !idleTimeout.isPositive())   // the pool would unload each model a second after use
+                throw new IllegalArgumentException("idleTimeout must be more than 0 (null never unloads an idle model), not "
+                        + idleTimeout);
+            if (contextSize < 0) throw new IllegalArgumentException("contextSize can't be negative: " + contextSize);
+            if (parallel < 1) throw new IllegalArgumentException("parallel must be at least 1: " + parallel);
+            if (parallel > 1 && contextSize == 0)
+                throw new IllegalArgumentException("parallel needs each slot's context size: set contextSize (not 0)");
+            models = List.copyOf(models);
+            embeddings = Collections.unmodifiableMap(new LinkedHashMap<>(embeddings));
+            embeddingSha256 = Map.copyOf(embeddingSha256);
+        }
+
+        /**
+         * These settings with a pin cap of half the budget, and models loaded on request ({@link Loading#ON_REQUEST}):
+         * what they were before either could be given.
+         */
+        public Settings(FornaxHub hub, long budgetBytes, Duration idleTimeout, int contextSize, int parallel,
+                        List<String> models, boolean allowDownloads, Map<String, String> embeddings,
+                        Map<String, String> embeddingSha256, LocalModels.Wording wording, PullListener pulls,
+                        Consumer<String> log) {
+            this(hub, budgetBytes, budgetBytes / 2, idleTimeout, contextSize, parallel, models, allowDownloads,
+                    Loading.ON_REQUEST, embeddings, embeddingSha256, wording, pulls, log);
+        }
+
+        /** {@link #defaults(FornaxHub)} with the standard hub: what {@code Fornax.open()} runs with. */
+        public static Settings defaults() { return defaults(FornaxHub.standard()); }
+
+        /**
+         * What {@code Fornax.open()}'s providers have always had, over this hub: the server's default budget (this
+         * machine's, {@link Budget#of}) and idle
+         * timeout, an 8192-token context and one slot, no models of its own, downloads on first use (logged), the
+         * known embedding models, and refusals worded for an application ({@link LocalModels.Wording#IN_PROCESS}).
+         */
+        public static Settings defaults(FornaxHub hub) { return defaults(hub, Budget.ofThisMachine()); }
+
+        /**
+         * Where the budget is the stated default (the machine's memory couldn't be read, as on Windows), said as the
+         * server says it, but once per process ({@link #warnedDefault}): each {@code Fornax.open()} makes its settings
+         * anew, and would otherwise warn on every open, as {@link ModelPool}'s own warning is kept from doing.
+         */
+        static Settings defaults(FornaxHub hub, Budget budget) {
+            System.Logger logger = System.getLogger(LocalRuntime.class.getName());
+            if (budget.source() == Budget.Source.DEFAULT && warnedDefault.compareAndSet(false, true))
+                logger.log(System.Logger.Level.WARNING, budget.describe());
+            return new Settings(hub, budget.bytes(), ModelPool.DEFAULT_IDLE_TIMEOUT, DEFAULT_CONTEXT, 1,
+                    List.of(), true, EMBEDDINGS, EMBEDDING_SHA256, LocalModels.Wording.IN_PROCESS,
+                    PullListener.logging(), s -> logger.log(System.Logger.Level.INFO, s));
+        }
+    }
+
+    /** When a model is loaded: whenever a call names it, or only when told to ({@link Settings#loading}). */
+    public enum Loading {
+        /**
+         * A call that names a model not loaded loads it, downloading it first where downloads are allowed: the default,
+         * as it has always been.
+         */
+        ON_REQUEST,
+        /**
+         * Only {@link LocalRuntime#load}, {@link LocalRuntime#pin} and {@link LocalRuntime#warm} load a model: a call
+         * that names one not loaded is refused with {@link NotLoadedException}, and nothing is downloaded or loaded for
+         * it ({@link LocalRuntime#forCall}). A call for a
+         * model being loaded waits for that load, and is refused if it fails. For a host sharing the machine with other
+         * work (a desktop app), so that no caller quietly loads a large model.
+         */
+        EXPLICIT
+    }
+
+    private final Settings settings;
+    private final ModelPool pool;
+    private final LocalModels models;
+    /** The downloads asked for ({@link #download}), into its hub's cache. */
+    private final Downloads downloads = new Downloads(Downloads.DEFAULT_AT_ONCE);
+    /**
+     * Platform threads: one waits for a lease (the model may be loading, or in another call) and then for the engine,
+     * and on JDK 22 and 23 a virtual thread waiting on a monitor pins its carrier.
+     */
+    private final ExecutorService executor = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "fornax-in-process");
+        t.setDaemon(true);
+        return t;
+    });
+    /** Which models a call's load pins ({@link #savedPins}): none unless its host says. */
+    private volatile java.util.function.Predicate<String> savedPinned = id -> false;
+    /** The context each model its host keeps pinned was pinned with ({@link #savedPins}), by id; 0 for none. */
+    private volatile java.util.function.ToIntFunction<String> savedContext = id -> 0;
+    /** Told of each model served as requested ({@link #requested}): nothing unless its host says. */
+    private volatile Consumer<String> onRequested = id -> {};
+    /**
+     * Each GGUF's facts ({@link ModelFacts}), by use, file and {@link LocalModels#stamp}: a file is read again only once
+     * it changes.
+     */
+    private final Map<String, ModelFacts> facts = new ConcurrentHashMap<>();
+    /**
+     * For each use, how the providers that run it lease a model found for it, in the order registered: what
+     * {@link #warm} loads with. A use has one provider but songs and transcription, whose sets two engines run
+     * ({@link #leases(Capability, Set, Leases)}).
+     */
+    private final Map<Capability, List<Registered>> leases = new ConcurrentHashMap<>();
+
+    /**
+     * A provider's way to lease a use's models, for the catalogue engines it runs (all of them when empty), and for a
+     * model named by reference or path, which has no catalogue set, if {@code files}.
+     */
+    private record Registered(Set<String> engines, boolean files, Leases leases) {
+        boolean runs(String engine) { return engine == null ? files : engines.isEmpty() || engines.contains(engine); }
+    }
+
+    /**
+     * How a provider leases and pins the models it runs, with its own loader, size and slots for each: what
+     * {@link #warm}, {@link #load} and {@link #pin} go through, so a model loads the same way whoever asks.
+     */
+    public interface Leases {
+        /**
+         * The model from the pool, loaded first if it isn't, as {@code admission} allows; {@code loads} is told of a load
+         * this call runs.
+         */
+        ModelPool.Lease<?> lease(Found f, ModelPool.Admission admission, LoadListener loads);
+
+        /** Pins the model ({@link ModelPool#pin}), loading it strictly first if it isn't; {@code loads} as for a lease. */
+        void pin(Found f, LoadListener loads);
+
+        /**
+         * What loading the model claims of the pool's budget, as {@link #lease} and {@link #pin} size it
+         * ({@link LocalModels#sizeBytes}), worked out without loading it: what {@link #sizes} lists.
+         *
+         * @throws RuntimeException as the provider's sizing fails: a file gone, a header it can't read
+         */
+        long sizeBytes(Found f);
+
+        /**
+         * Whether a load or pin of the model may ask for a context size of its own ({@link #manage(String,
+         * LocalProvider.Action, int, Consumer)}): a language model's, which its engine loads with that context. False
+         * by default, for an engine where a size means nothing (an image model), or where the context isn't the
+         * caller's to choose.
+         */
+        default boolean takesContextSize(Found f) { return false; }
+
+        /**
+         * {@link #lease(Found, ModelPool.Admission, LoadListener)}, loading it with {@code context} if it loads it: the
+         * pool's variant for it ({@link ModelPool#acquire(String, long, int, ModelPool.Admission, Object, boolean,
+         * java.util.function.Supplier)}). With {@code exact} (a size asked for), a model loaded or loading with another
+         * isn't lent ({@link VariantMismatchException}); without, it is lent with whatever it has.
+         */
+        default ModelPool.Lease<?> lease(Found f, Context context, boolean exact, ModelPool.Admission admission,
+                                         LoadListener loads) {
+            return lease(f, admission, loads);
+        }
+
+        /**
+         * {@link #pin(Found, LoadListener)}, loading it with {@code context} if it loads it, and with {@code exact} not
+         * pinning a model loaded or loading with another, as {@link #lease(Found, Context, boolean, ModelPool.Admission,
+         * LoadListener)} doesn't lend one.
+         */
+        default void pin(Found f, Context context, boolean exact, LoadListener loads) { pin(f, loads); }
+
+        /** {@link #sizeBytes(Found)} for a load with {@code context}: what that load would claim of the budget. */
+        default long sizeBytes(Found f, Context context) { return sizeBytes(f); }
+
+        /**
+         * The context, in tokens, the model has once loaded with a context of {@code contextSize} tokens: what a listing
+         * says of it. {@code contextSize} itself by default; less where the engine loads a model with less (jitllm's
+         * embedding models).
+         */
+        default int contextLength(Found f, int contextSize) { return contextSize; }
+
+        /**
+         * A speech model's own voices, as its files say them without loading it: what {@link LocalRuntime#voices}
+         * lists. None by default, for a model that isn't a speech model, or whose voices aren't known until it is
+         * loaded. Listings call it for every model on disk, so it must be cheap once worked out (cached by file) and
+         * start no engine.
+         *
+         * @throws RuntimeException as the provider's reading fails: a file gone, a header it can't read
+         */
+        default List<Voice> voices(Found f) { return List.of(); }
+    }
+
+    /**
+     * A context a model is loaded with: its {@code size} in tokens (each slot's), 0 for the model's own where its header
+     * doesn't say how long that is. Its KV cache, and so what the model takes, depends on the size alone, however it
+     * was come by: a size asked for, a saved pin's or the default. It is the pool's variant of the model
+     * ({@link ModelPool.Entry#variant}), so the pool says what a model is loaded, or loading, with.
+     */
+    public record Context(int size) {}
+
+    /**
+     * A model's contexts as fornax-api's {@link ModelInfo} and the server's {@code /v1/models} list them, each -1 where
+     * not known: the context it has ({@code context_length}: loaded with, or that a load without a size would give it),
+     * and the longest it was trained for ({@code max_context_length}).
+     */
+    public record Contexts(int contextLength, int maxContextLength) {
+        /** For a model not wholly on disk, one with no context (an image model), or one whose header says nothing. */
+        public static final Contexts UNKNOWN = new Contexts(-1, -1);
+    }
+
+    /**
+     * The uses whose models have a context: a language model's (one GGUF), as {@link ModelFacts} reads it. Not a song
+     * set's, though some have a language model: its context is the engine's, shared with what that model writes and the
+     * song's own tokens, so no length a caller could hold a request to; a song too long for it is refused naming it
+     * ({@code SongProvider.contextLimit}, #557).
+     */
+    private static final Set<Capability> CONTEXT_USES =
+            EnumSet.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK);
+
+    /**
+     * A model's sizes as fornax-api's {@link ModelInfo} and the server's {@code /v1/models} list them, each -1 where not
+     * known: what loading it claims of the budget ({@link Leases#sizeBytes}) and its files' bytes.
+     */
+    public record Sizes(long sizeBytes, long diskBytes) {
+        /** For a model not wholly on disk, or one whose size can't be worked out: neither is listed. */
+        public static final Sizes UNKNOWN = new Sizes(-1, -1);
+    }
+
+    /**
+     * Its pool, its threads and its {@link LocalModels}, made now; nothing is loaded or downloaded.
+     *
+     * @throws IllegalArgumentException for an embedding reference that doesn't name its file, or a sha256 that isn't
+     *                                  one, is for a reference that isn't at a commit, or is for none of the references
+     */
+    public LocalRuntime(Settings settings) { this(settings, MemoryReader.thisMachine()); }
+
+    /**
+     * {@link #LocalRuntime(Settings)}, with its pool's free-memory floor held against the machine {@code memory} reads,
+     * and that machine's default floor ({@link ModelPool#defaultFloorBytes}): a test's made-up machine
+     * ({@link MemoryReader#linux}), so that what an explicit load or a pin does doesn't hang on the memory free where
+     * the test runs.
+     *
+     * @throws IllegalArgumentException as {@link #LocalRuntime(Settings)} throws it
+     */
+    public LocalRuntime(Settings settings, MemoryReader memory) {
+        this.settings = Objects.requireNonNull(settings, "settings");
+        this.pool = new ModelPool(settings.budgetBytes(), settings.idleTimeout(), settings.pinCapBytes(),
+                Objects.requireNonNull(memory, "memory"));
+        try {
+            this.models = new LocalModels(settings.hub(), pool, settings.models(), settings.allowDownloads(),
+                    settings.embeddings(), settings.embeddingSha256(), settings.pulls(), settings.log(),
+                    settings.wording());
+        } catch (RuntimeException e) {   // an embedding or hash LocalModels refuses: nobody else could stop the reaper
+            close();
+            throw e;
+        }
+    }
+
+    /**
+     * The runtime in this shared state: the one put there (a server's), else one with {@link Settings#defaults()},
+     * made by the first provider to ask.
+     */
+    public static LocalRuntime in(LocalProvider.Shared shared) {
+        return shared.get(LocalRuntime.class, () -> new LocalRuntime(Settings.defaults()));
+    }
+
+    public Settings settings() { return settings; }
+
+    /** The pool its providers' models are kept in. */
+    public ModelPool pool() { return pool; }
+
+    /** Its providers' models by name: one, so the server's routes and its providers find a name alike, once. */
+    public LocalModels models() { return models; }
+
+    /** The threads async calls run on. */
+    ExecutorService executor() { return executor; }
+
+    /** Whether it is closed: its pool takes no more leases. */
+    public boolean closed() { return executor.isShutdown(); }
+
+    /**
+     * How models found for {@code use} are leased (and so loaded), for {@link #warm}: each provider registers its own
+     * uses when it is made. The first provider made for a use keeps it, as {@code Fornax.open} asks the first that
+     * opens a name.
+     */
+    public void leases(Capability use, Leases lease) { leases(use, Set.of(), lease); }
+
+    /**
+     * {@link #leases(Capability, Leases)} for the catalogue sets of these engines alone ({@link ModelSet#engine}, such
+     * as {@code acestep.cpp}): a use two engine modules run, each its own sets, as songs are. The first provider made
+     * for an engine keeps it; an empty set is every engine, as {@link #leases(Capability, Leases)} is.
+     */
+    public void leases(Capability use, Set<String> engines, Leases lease) { leases(use, engines, true, lease); }
+
+    /**
+     * {@link #leases(Capability, Set, Leases)}, and for a model named by reference or path only if {@code files}: false
+     * for a provider that runs its engines' catalogue sets alone, as Qwen3-ASR's (llama.cpp) transcription does, so that
+     * a whisper.cpp file named for transcription goes to the provider that runs those.
+     */
+    public void leases(Capability use, Set<String> engines, boolean files, Leases lease) {
+        Objects.requireNonNull(use, "use");
+        Objects.requireNonNull(lease, "lease");
+        leases.computeIfAbsent(use, u -> new CopyOnWriteArrayList<>()).add(new Registered(Set.copyOf(engines), files, lease));
+    }
+
+    /**
+     * Whether some provider here has registered to lease {@code use}'s models of this catalogue engine ({@link #leases}),
+     * or, for a null engine, a model named by reference or path: so that a provider that doesn't run a model can tell
+     * whether one here does, whichever was made first.
+     */
+    public boolean runs(Capability use, String engine) {
+        return leases.getOrDefault(use, List.of()).stream().anyMatch(r -> r.runs(engine));
+    }
+
+    /** The uses some provider has registered a way to lease models for ({@link #leases}): the ones {@link #warm} loads. */
+    public Set<Capability> leasable() {
+        Set<Capability> out = EnumSet.noneOf(Capability.class);
+        out.addAll(leases.keySet());
+        return Collections.unmodifiableSet(out);
+    }
+
+    /**
+     * Loads, downloading first if need be, each model it was started with ({@link Settings#models}), for what
+     * {@link LocalModels#use} says it is, and leaves it in the pool, so the first request doesn't wait for it: as a
+     * server does before it answers. A reference just downloaded has a header to read, which may say otherwise.
+     *
+     * @throws IllegalStateException for a model whose use no provider here runs, before it is downloaded (but after,
+     *         for a reference whose header, read once downloaded, names a use no provider here runs)
+     * @throws RuntimeException      as {@link LocalModels#find} and the provider's lease throw, for a model that won't
+     *                               download or load
+     */
+    public void warm() { warm(WarmListener.NONE); }
+
+    /** {@link #warm()}, telling {@code listener} which model loads next, and how far its load has got. */
+    public void warm(WarmListener listener) {
+        List<String> names = settings.models();
+        for (int i = 0; i < names.size(); i++) {
+            String name = names.get(i);
+            Capability use = models.use(name);
+            leases(name, use);   // before the download: a model nothing here runs isn't fetched only to be refused
+            Found f;
+            try { f = models.find(name, use, true); }
+            catch (IllegalArgumentException e) {
+                // a reranker its name didn't say was one, refused for chat once fetched, or a model its name called a
+                // reranker, refused for reranking: its header, read then, says what it is for
+                Capability now = models.use(name);
+                if (now == use) throw e;
+                f = models.find(name, use = now, true);
+            }
+            // read from the file found, as the cache alone can't say which file a branch or tag (@main) names
+            Path gguf = f.set() == null ? f.files().get("gguf") : null;
+            if (gguf != null) {
+                Capability now = models.reread(name, gguf);
+                if (now != use) f = models.find(name, use = now, true);
+            }
+            var lease = leases(name, use);
+            String key = f.key();
+            listener.loading(f.id(), i, names.size(), () -> pool.entries().stream().filter(e -> e.key().equals(key) && e.loading())
+                    .mapToDouble(ModelPool.Entry::loadFraction).findFirst().orElse(Double.NaN));
+            long t0 = System.nanoTime();
+            lease.lease(f, ModelPool.Admission.ON_DEMAND, LoadListener.NONE).close();   // loaded, and left in the pool
+            settings.log().accept(String.format(Locale.ROOT, "loaded %s in %.1fs", f.id(), (System.nanoTime() - t0) / 1e9));
+        }
+    }
+
+    /**
+     * Loads the model found unless it is loaded, as an explicit load ({@link ModelPool.Admission#STRICT}: nothing is
+     * unloaded to make room for it), through its use's provider, and leaves it in the pool, logging "loaded ... in ...s"
+     * if it loaded it. A load under way is waited for; a model loaded already isn't leased, so the requests running on
+     * it aren't waited for. The model must be found with its files: this downloads nothing.
+     *
+     * @throws NoRoomException       if it doesn't fit in the budget, or would break the free-memory floor, as things are
+     * @throws IllegalStateException for a model whose use no provider here runs
+     * @throws RuntimeException      as the provider's load throws
+     */
+    public void load(Found f) { load(f, context(f, 0), false); }
+
+    /**
+     * {@link #load(Found)} with this context, if it loads it ({@link #context}); with {@code exact}, refused for a model
+     * loaded or loading with another ({@link VariantMismatchException}), else left with the one it has.
+     */
+    void load(Found f, Context context, boolean exact) {
+        var leases = leases(f.id(), f.use());
+        if (pool.touchIfLoaded(f.key(), context, exact)) return;
+        leases.lease(f, context, exact, ModelPool.Admission.STRICT, loadedLog(f)).close();
+    }
+
+    /**
+     * Pins the model found ({@link ModelPool#pin}), loading it first as {@link #load} does unless it is loaded: it stays
+     * loaded until it is unpinned or unloaded. Pinning a pinned model does nothing.
+     *
+     * @throws NoRoomException       as {@link #load} throws it, or if the pinned models with it would be over the pin cap
+     * @throws IllegalStateException for a model whose use no provider here runs
+     */
+    public void pin(Found f) { pin(f, context(f, 0), false); }
+
+    /** {@link #pin(Found)} with this context, if it loads it, and {@code exact} as {@link #load(Found, Context, boolean)}. */
+    void pin(Found f, Context context, boolean exact) { leases(f.id(), f.use()).pin(f, context, exact, loadedLog(f)); }
+
+    /**
+     * Does {@code action} to the model by this name, as a Fornax4j Server's model routes and fornax-api's
+     * {@code Fornax.load}, {@code unload}, {@code pin} and {@code unpin} in-process all do, so the two can't differ: a
+     * load or pin takes only a model already downloaded ({@link LocalModels#findDownloaded}) that something can be asked
+     * of here, checked by {@code check} first (a server's refusal of one no route of its runs, in its words), and goes
+     * through {@link #load} or {@link #pin}, strictly; an
+     * unload or unpin takes one in memory as well, and goes to the pool ({@link ModelPool#unload}, which waits for the
+     * model's calls to finish, and {@link ModelPool#unpin}); an unload takes the model's variants with it
+     * ({@link LocalModels.Found#withFile}). Nothing is downloaded.
+     *
+     * @return the model found, for the caller to list as it lists models
+     * @throws UnknownModelException  for a name that names nothing here, or a model not on disk (nor, to unload or
+     *                                unpin, in memory)
+     * @throws ModelRefusedException  for a model nothing can be asked of here, and for one the lookup or its
+     *                                provider's load refuses (another kind, a file that isn't a GGUF, an architecture
+     *                                the engine doesn't run): an {@link IllegalArgumentException} from either, as a
+     *                                call's lease takes it
+     * @throws NoRoomException        for a load or pin that doesn't fit as things are, or a pin over the pin cap
+     * @throws IllegalStateException  for a model whose use no provider here runs
+     * @throws RuntimeException       as {@code check} throws, and as the provider's load throws
+     */
+    public Found manage(String name, LocalProvider.Action action, Consumer<Found> check) {
+        return manage(name, action, 0, check);
+    }
+
+    /**
+     * {@link #manage(String, LocalProvider.Action, Consumer)}, a load or a pin with a context of {@code contextSize}
+     * tokens (each slot's), or with the default for 0 ({@link #context}): only a model whose provider takes a size
+     * ({@link Leases#takesContextSize}), and at most its trained window. A model loaded already (or loading) with that
+     * size is left as it is, as a load of a loaded model is; one loaded with another size is refused (unless it has
+     * failed, and is loaded anew with the size asked), and kept as it is:
+     * its context is fixed while it is loaded, and reloading it would hold up or cut off every other caller's calls on
+     * it, so the caller who wants another size unloads it first. The pool holds the size a model is loaded or loading
+     * with ({@link ModelPool.Entry#variant}), from before its loader runs, so a load asking for another while the first
+     * is under way is refused too, and the model kept as the first loads it; a load or a call without a size takes the
+     * model with whatever size it has. Its KV cache for the size counts in its size
+     * ({@link Leases#sizeBytes(Found, Context)}), so a size that doesn't fit is refused as any load that doesn't is.
+     *
+     * @throws ContextLengthException   for a size past the model's trained window, or for a model that takes none
+     * @throws ContextMismatchException for a size other than the one the model is loaded, or loading, with
+     * @throws IllegalArgumentException for a negative size, or a size with an unload or unpin
+     */
+    public Found manage(String name, LocalProvider.Action action, int contextSize, Consumer<Found> check) {
+        Objects.requireNonNull(action, "action");
+        if (contextSize < 0) throw new IllegalArgumentException("contextSize can't be negative: " + contextSize);
+        if (contextSize > 0 && (action == LocalProvider.Action.UNLOAD || action == LocalProvider.Action.UNPIN))
+            throw new IllegalArgumentException("only a load or a pin takes a context size, not " + action);
+        Capability use = models.use(name);
+        try {
+            Found f = switch (action) {
+                case LOAD, PIN -> models.findDownloaded(name, use);
+                case UNLOAD, UNPIN -> inMemoryOrDownloaded(name, use);
+            };
+            switch (action) {
+                case LOAD, PIN -> {
+                    runnable(f, check);
+                    Context c = asked(f, contextSize);
+                    boolean exact = contextSize > 0;
+                    // at once, rather than once the load under way is done: the pool's check below is the one that holds.
+                    // Not a model that failed: the pool loads it anew with the size asked
+                    Context has = exact && !pool.failed(f.key()) ? loadedWith(f.key()) : null;
+                    if (has != null && !has.equals(c)) throw mismatch(f, has, c);
+                    try {
+                        if (action == LocalProvider.Action.LOAD) load(f, c, exact);
+                        else pin(f, c, exact);
+                    } catch (VariantMismatchException e) {
+                        throw mismatch(f, e.held() instanceof Context held ? held : new Context(0), c);
+                    } catch (NoRoomException e) {   // the window, for a caller to weigh a smaller size against
+                        throw takesContext(f) ? e.withMaxContextLength(window(f)) : e;
+                    }
+                }
+                case UNLOAD -> {
+                    pool.unload(f.key());
+                    // and its variants (LocalModels.VARIANT: an image set with another text encoder), which no listing
+                    // names and so nothing else unloads: an unload is how a host gets the model's memory back
+                    for (ModelPool.Entry e : pool.entries())
+                        if (!e.key().equals(f.key()) && LocalModels.variantOf(e.key()).equals(f.key())) pool.unload(e.key());
+                }
+                case UNPIN -> pool.unpin(f.key());
+            }
+            return f;
+        } catch (IllegalArgumentException e) { throw refused(e); }
+    }
+
+    /**
+     * What {@link #manage(String, LocalProvider.Action, int, Consumer)} and {@link #estimate} throw for a refusal of
+     * the model's lookup, its check or its load: as it is where it already says why (no such model, a model refused, a
+     * context size it can't have), else a {@link ModelRefusedException} of it.
+     */
+    private static IllegalArgumentException refused(IllegalArgumentException e) {
+        return e instanceof org.fornax4j.api.UnknownModelException
+                || e instanceof org.fornax4j.api.ModelRefusedException
+                || e instanceof ContextLengthException ? e : new ModelRefusedException(e);
+    }
+
+    /**
+     * The context a load or pin of the model gets for {@code contextSize} asked (0 for none), checked as
+     * {@link #manage(String, LocalProvider.Action, int, Consumer)} says: a size for a model that takes none, or past its
+     * window, refused.
+     */
+    private Context asked(Found f, int contextSize) {
+        if (contextSize > 0 && !leases(f.id(), f.use()).takesContextSize(f))
+            throw new ContextLengthException(f.id() + " takes no context size: only a language model is loaded with a "
+                    + "context of the caller's choosing. Load it without one",
+                    ContextLengthException.Reason.CONTEXT_LENGTH_UNSUPPORTED, -1);
+        return context(f, contextSize);
+    }
+
+    /** The refusal of a size {@code asked} for a model loaded, or loading, with {@code has}: it is kept as it is. */
+    private static ContextMismatchException mismatch(Found f, Context has, Context asked) {
+        return new ContextMismatchException(f.id() + " is loaded with a context of " + has.size() + " tokens, not "
+                + asked.size() + ": unload it first, then load it with the new size", f.id(), has.size());
+    }
+
+    /**
+     * The context a load of the model found gets, asked for {@code contextSize} tokens (0 for none): that size; else,
+     * for a model pinned that failed, the one it was pinned with, which its pin holds of the pin cap
+     * ({@link ModelPool.Entry#variant}); else the size its host saved with its pin ({@link #savedPins(java.util.function.Predicate,
+     * java.util.function.ToIntFunction)}), if its provider takes a size; else the settings' {@link Settings#contextSize}, 0 meaning the model's own
+     * window. Capped at the window its header says it was trained for, as a context past it is one the model doesn't
+     * know what to do with (and a KV cache the size of one it will never fill); 0 where neither says.
+     *
+     * @throws ContextLengthException for a size asked for past the window
+     */
+    public Context context(Found f, int contextSize) {
+        int window = window(f);
+        if (contextSize > 0) {
+            if (window > 0 && contextSize > window)
+                throw new ContextLengthException(f.id() + " was trained for a context of at most " + window + " tokens, not "
+                        + contextSize, ContextLengthException.Reason.CONTEXT_TOO_LARGE, window);
+            return new Context(contextSize);
+        }
+        // pinned, and failed since: loaded again as it was pinned, whether or not its host saved that size
+        ModelPool.Entry e = entry(f.key());
+        if (e != null && e.pinned() && e.variant() instanceof Context c) return c;
+        // a saved pin's size, where its provider takes one: one saved under another engine is kept, and not honoured here
+        int saved = takesContext(f) ? savedContext.applyAsInt(f.id()) : 0;
+        if (saved > 0) return new Context(window > 0 ? Math.min(saved, window) : saved);
+        return defaultContext(f);
+    }
+
+    /**
+     * The context a load of the model found gets when neither the caller nor a saved pin says one: the settings'
+     * {@link Settings#contextSize}, 0 meaning the model's own window, capped at that window. What a host weighs a
+     * loaded model's size against to tell whether it was chosen for it, to remember with a pin.
+     */
+    public Context defaultContext(Found f) {
+        int window = window(f), set = settings.contextSize();
+        return new Context(set == 0 ? window : window > 0 ? Math.min(set, window) : set);
+    }
+
+    /** Whether the model's provider, if one here runs its use, loads it with a context of the caller's choosing. */
+    private boolean takesContext(Found f) {
+        return leasable().contains(f.use()) && leases(f.id(), f.use()).takesContextSize(f);
+    }
+
+    /** The longest context the model's GGUF says it was trained for, in tokens; 0 where it doesn't say. */
+    private int window(Found f) {
+        if (!CONTEXT_USES.contains(f.use())) return 0;
+        Path gguf = f.files().get("gguf");
+        Integer n = gguf == null ? null : facts(gguf, f.use()).contextLength();
+        return n == null ? 0 : n;
+    }
+
+    /**
+     * What a language, embedding or reranking model's GGUF says of it ({@link ModelFacts}), if it is here (nothing is
+     * fetched): its width, its trained window and its own name. Each file is read once, and again once it changes. A reranker's
+     * dimensions aren't given: it scores, and makes no vectors.
+     */
+    public ModelFacts facts(String id, Capability use) {
+        if (!CONTEXT_USES.contains(use)) return ModelFacts.NONE;
+        return models.gguf(id, use).map(p -> facts(p, use)).orElse(ModelFacts.NONE);
+    }
+
+    private ModelFacts facts(Path gguf, Capability use) {
+        return facts.computeIfAbsent(use + ":" + gguf + ":" + LocalModels.stamp(gguf),
+                k -> ModelFacts.of(gguf, use == Capability.EMBEDDING));
+    }
+
+    /**
+     * The context the model under {@code key} is loaded, or loading, with, as its pool entry has it
+     * ({@link ModelPool.Entry#variant}); else null.
+     */
+    private Context loadedWith(String key) {
+        ModelPool.Entry e = entry(key);
+        return e != null && (e.loaded() || e.loading()) && e.variant() instanceof Context c ? c : null;
+    }
+
+    /** The context the model has now: the one it was loaded with, or, not loaded, the one a load would give it. */
+    private Context contextNow(Found f) {
+        Context c = loadedWith(f.key());
+        return c != null ? c : context(f, 0);
+    }
+
+    /**
+     * What loading the model by this name with each context size would claim of the budget, and whether each would be
+     * let in now, as a load and as a pin, as {@link #manage(String, LocalProvider.Action, int, Consumer)} would load,
+     * pin or refuse it: sized by the provider a load goes to ({@link Leases#sizeBytes(Found, Context)}) and weighed by
+     * the pool as a strict load and a pin are ({@link ModelPool#room}), the model's own memory counted as free if it is
+     * loaded, and its own pin if it is pinned. A size past its window doesn't fit, for that reason. Only a model on
+     * disk that something here runs ({@code check} first, as for a load); nothing is loaded or downloaded.
+     *
+     * @throws UnknownModelException  for a name that names nothing here, or a model not on disk
+     * @throws ModelRefusedException  as {@link #manage(String, LocalProvider.Action, int, Consumer)} refuses a model, and
+     *                                for one whose files can't be sized (a header its engine can't read)
+     * @throws ContextLengthException for a model that takes no context size
+     */
+    public List<ContextEstimate> estimate(String name, List<Integer> contextSizes, Consumer<Found> check) {
+        Capability use = models.use(name);
+        Found f;
+        try {
+            f = models.findDownloaded(name, use);
+            runnable(f, check);
+        } catch (IllegalArgumentException e) { throw refused(e); }
+        Leases leases = leases(f.id(), use);
+        if (!leases.takesContextSize(f))
+            throw new ContextLengthException(f.id() + " takes no context size: only a language model's memory depends on "
+                    + "one", ContextLengthException.Reason.CONTEXT_LENGTH_UNSUPPORTED, -1);
+        int window = window(f);
+        List<ContextEstimate> out = new ArrayList<>();
+        for (int n : contextSizes) {
+            if (n < 1) throw new IllegalArgumentException("a context size must be 1 or more, not " + n);
+            boolean tooLarge = window > 0 && n > window;
+            long bytes;
+            try { bytes = leases.sizeBytes(f, new Context(n)); }
+            catch (RuntimeException e) {   // a file gone, a header the engine can't size a KV cache from
+                // past the window, so many tokens in all its slots that no engine takes them: not a fault of the model's,
+                // and refused for its size alone
+                if (tooLarge) bytes = -1;
+                else throw new ModelRefusedException(
+                        new IllegalArgumentException(f.id() + " can't be sized: " + e.getMessage(), e));
+            }
+            ModelPool.Room room = pool.room(f.key(), Math.max(0, bytes));
+            ContextEstimate.Reason why = tooLarge ? ContextEstimate.Reason.CONTEXT_TOO_LARGE
+                    : room.fits() ? null : ContextEstimate.Reason.INSUFFICIENT_MEMORY;
+            // in the order a pin checks: its size (manage), then the pin cap, then the memory (ModelPool#pin)
+            ContextEstimate.Reason pinWhy = tooLarge ? ContextEstimate.Reason.CONTEXT_TOO_LARGE
+                    : !room.inPinCap() ? ContextEstimate.Reason.PIN_CAP_EXCEEDED
+                    : room.fits() ? null : ContextEstimate.Reason.INSUFFICIENT_MEMORY;
+            out.add(new ContextEstimate(n, bytes, why == null, room.budgetBytes(), room.freeBytes(), why,
+                    pinWhy == null, pinWhy, room.pinCapBytes(), room.pinnedBytes()));
+        }
+        return List.copyOf(out);
+    }
+
+    /**
+     * Refuses to load a model nothing can be asked of here (one with no traits for its use: {@link LocalModels#traits}),
+     * as loading it would only hold memory; after {@code check}, whose refusal, if any, is the caller's own wording of
+     * it.
+     */
+    private static void runnable(Found f, Consumer<Found> check) {
+        check.accept(f);
+        if (LocalModels.traits(f.use(), f.set()).isEmpty())
+            throw new IllegalArgumentException(f.id() + " can't be asked for anything here, so loading it would only hold memory");
+    }
+
+    /** The model, if it is loaded, loading or pinned; else only if it is on disk ({@link LocalModels#findDownloaded}). */
+    private Found inMemoryOrDownloaded(String name, Capability use) {
+        Found f = models.find(name, use, false);
+        ModelPool.Entry e = entry(f.key());
+        return e != null && (e.loaded() || e.loading() || e.pinned()) ? f : models.findDownloaded(name, use);
+    }
+
+    /** The pool's entry for this key, or null if it isn't there (not loaded). */
+    private ModelPool.Entry entry(String key) {
+        return pool.entries().stream().filter(e -> e.key().equals(key)).findFirst().orElse(null);
+    }
+
+    /**
+     * The model as fornax-api lists it, its state, resident bytes and pin from the pool now, and its {@link #sizes}:
+     * what {@link #manage}'s callers in-process give after it, titled by its {@link #facts} as the listing titles it.
+     */
+    public ModelInfo info(String id, Capability use, Set<Capability> traits) {
+        return info(id, use, traits, entry(LocalModels.key(use, id)), sizes(id, use), contexts(id, use),
+                facts(id, use).name(), voices(id, use));
+    }
+
+    /**
+     * The model as fornax-api lists it, from its pool entry ({@code null} for none: not loaded) and its {@link #sizes},
+     * as a Fornax4j Server lists it too. A model loading holds its size of the budget already, as the pool counts it
+     * (and a refusal names it holding it), so its resident bytes are that size, not 0.
+     */
+    public static ModelInfo info(String id, Set<Capability> traits, ModelPool.Entry e, Sizes sizes) {
+        return info(id, traits, e, sizes, Contexts.UNKNOWN, null);
+    }
+
+    /**
+     * {@link #info(String, Set, ModelPool.Entry, Sizes)}, with its {@link #contexts} and its kind by {@code use}
+     * ({@link LocalModels#kind}).
+     */
+    public static ModelInfo info(String id, Capability use, Set<Capability> traits, ModelPool.Entry e, Sizes sizes,
+            Contexts contexts) {
+        return info(id, use, traits, e, sizes, contexts, null);
+    }
+
+    /**
+     * {@link #info(String, Capability, Set, ModelPool.Entry, Sizes, Contexts)}, titled with the model's own name
+     * ({@link ModelFacts#name}), where its file gives one (null for its id).
+     */
+    public static ModelInfo info(String id, Capability use, Set<Capability> traits, ModelPool.Entry e, Sizes sizes,
+            Contexts contexts, String title) {
+        return info(id, use, traits, e, sizes, contexts, title, List.of());
+    }
+
+    /**
+     * {@link #info(String, Capability, Set, ModelPool.Entry, Sizes, Contexts, String)}, with a speech model's
+     * {@link #voices}.
+     */
+    public static ModelInfo info(String id, Capability use, Set<Capability> traits, ModelPool.Entry e, Sizes sizes,
+            Contexts contexts, String title, List<Voice> voices) {
+        return info(id, traits, e, sizes, contexts, LocalModels.kind(id, use), title, voices);
+    }
+
+    private static ModelInfo info(String id, Set<Capability> traits, ModelPool.Entry e, Sizes sizes, Contexts contexts,
+            String kind) {
+        return info(id, traits, e, sizes, contexts, kind, null, List.of());
+    }
+
+    private static ModelInfo info(String id, Set<Capability> traits, ModelPool.Entry e, Sizes sizes, Contexts contexts,
+            String kind, String title, List<Voice> voices) {
+        ModelInfo.State state = e == null ? ModelInfo.State.NOT_LOADED : e.loaded() ? ModelInfo.State.LOADED
+                : e.loading() ? ModelInfo.State.LOADING : ModelInfo.State.NOT_LOADED;
+        return new ModelInfo(id, traits, state, state == ModelInfo.State.NOT_LOADED ? 0 : e.sizeBytes(),
+                sizes.sizeBytes(), sizes.diskBytes(), e != null && e.pinned(), null, contexts.contextLength(),
+                contexts.maxContextLength(), kind, title, voices);
+    }
+
+    /** Logs "loaded ... in ...s" once a load it is told of is done, as {@link #warm} logs each. */
+    private LoadListener loadedLog(Found f) {
+        return LoadListener.of(() -> {}, took -> settings.log().accept(
+                String.format(Locale.ROOT, "loaded %s in %.1fs", f.id(), took.toNanos() / 1e9)));
+    }
+
+    /**
+     * The model a call names, for use, as the call takes it: with its files, downloaded first if need be
+     * ({@link LocalModels#find}); or, when models load only when told to ({@link Loading#EXPLICIT}), only if it is on
+     * disk already ({@link LocalModels#findDownloaded}), as such a call loads nothing, so has nothing to download.
+     *
+     * @throws UnknownModelException    as {@link LocalModels#find} throws it, or, when models load only when told to, for
+     *                                  a model that isn't downloaded
+     * @throws IllegalArgumentException as {@link LocalModels#find} throws it
+     */
+    public Found forCall(String name, Capability use) {
+        return settings.loading() == Loading.EXPLICIT ? models.findDownloaded(name, use) : models.find(name, use, true);
+    }
+
+    /**
+     * The files of a catalogue set a call runs beside its model ({@link LocalModels#companion}), as {@link #forCall}
+     * finds a model: downloaded first if need be, where downloads are allowed; when models load only when told to
+     * ({@link Loading#EXPLICIT}), only if it is on disk already.
+     *
+     * @throws UnknownModelException as {@link LocalModels#companion} throws it
+     */
+    public Map<String, Path> companionForCall(String id, ModelSet.Kind kind) {
+        return models.companion(id, kind, settings.loading() != Loading.EXPLICIT);
+    }
+
+    /**
+     * How a call leases the model {@link #forCall} gave it: loaded on demand ({@link ModelPool.Admission#ON_DEMAND}),
+     * or, when models load only when told to, only if it is loaded already ({@link ModelPool.Admission#EXISTING}), so
+     * that a model unloaded since it was found isn't loaded again by the call.
+     */
+    public ModelPool.Admission callAdmission() {
+        return settings.loading() == Loading.EXPLICIT ? ModelPool.Admission.EXISTING : ModelPool.Admission.ON_DEMAND;
+    }
+
+    /**
+     * The models its host keeps pinned, by id ({@link Found#id}), even when not pinned now: Fornax4j Server's saved
+     * pins, one kept from a start that couldn't honour it. A call that leases one, where calls load models
+     * ({@link Loading#ON_REQUEST}), pins it first ({@link #pinsOnCall}), downloaded first if need be: its load is a pin,
+     * held to the pin cap and the strict budget, and a pin that fails fails the call. None unless set (in-process).
+     */
+    public void savedPins(java.util.function.Predicate<String> saved) { savedPins(saved, id -> 0); }
+
+    /**
+     * {@link #savedPins(java.util.function.Predicate)}, with the context each was pinned with ({@code contextSize}, by
+     * id; 0 for none): a load of such a model without a size of its own, a call's or the listing's, gets that one
+     * ({@link #context}).
+     */
+    public void savedPins(java.util.function.Predicate<String> saved,
+            java.util.function.ToIntFunction<String> contextSize) {
+        this.savedPinned = Objects.requireNonNull(saved, "saved");
+        this.savedContext = Objects.requireNonNull(contextSize, "contextSize");
+    }
+
+    /**
+     * Whether a call pins the model {@link #forCall} gave it before it leases it ({@link #savedPins}): the one place
+     * a call's load becomes a pin, so that every call, whatever it is for, loads such a model alike.
+     */
+    public boolean pinsOnCall(Found f) {
+        return settings.loading() == Loading.ON_REQUEST && savedPinned.test(f.id());
+    }
+
+    /**
+     * How {@code name}'s models are leased for {@code use}: by the first provider registered for it that runs its
+     * catalogue set's engine; or {@link #warm}'s refusal if no provider here runs it.
+     */
+    private Leases leases(String name, Capability use) {
+        String engine = ModelCatalog.byName(name).map(ModelSet::engine).orElse(null);
+        for (Registered r : leases.getOrDefault(use, List.of()))
+            if (r.runs(engine)) return r.leases();
+        if (engine != null && leases.containsKey(use))   // the use is run here, by another engine than this set's
+            throw new IllegalStateException(name + " runs on " + engine + ", which no engine module here has");
+        throw new IllegalStateException(name + " is for " + use.name().toLowerCase(Locale.ROOT) + ", which no engine module here runs");
+    }
+
+    /**
+     * What the model by this name would claim of the budget if loaded for {@code use}, and its files' bytes, as its
+     * use's provider sizes a load ({@link Leases#sizeBytes(Found, Context)}), so that a client's "won't fit" agrees with
+     * a load's refusal (a catalogue set by the provider for its engine, as a load is), with the context a load without
+     * a size would give it ({@link #context}); for a model loaded, what it was sized at, with the context it was loaded
+     * with, unless its files have changed since. Only a model wholly on disk is sized ({@link LocalModels#onDiskWithFiles},
+     * found as a load finds it): nothing is downloaded or loaded, and the Hub isn't asked. {@link Sizes#UNKNOWN} for
+     * one that isn't (a download under way, a catalogue model not pulled), one no provider here runs, or one that can't
+     * be sized (a file gone since it was found, a header the engine can't read, its library missing): a listing leaves
+     * out what it can't say rather than fail or guess.
+     */
+    public Sizes sizes(String id, Capability use) {
+        if (!leases.containsKey(use)) return Sizes.UNKNOWN;
+        try {
+            Found f = models.onDiskWithFiles(id, use).orElse(null);
+            // by the provider a load goes to: for a catalogue set, the one that runs its engine ({@link #leases})
+            return f == null ? Sizes.UNKNOWN
+                    : new Sizes(leases(f.id(), use).sizeBytes(f, contextNow(f)), LocalModels.diskBytes(f));
+        } catch (RuntimeException | LinkageError e) {   // LinkageError: the engine's library, for a header, isn't here
+            return Sizes.UNKNOWN;
+        }
+    }
+
+    /**
+     * A speech model's own voices, as its provider reads them from its files without loading it
+     * ({@link Leases#voices}): what a listing gives, in-process and from a Fornax4j Server. As for {@link #sizes}, only
+     * for a model wholly on disk, found as a load finds it, that a provider here runs; nothing is downloaded or loaded.
+     * Empty for any other, and for one whose files can't be read (a file gone since it was found, a damaged header):
+     * a listing leaves out what it can't say rather than fail or guess.
+     */
+    public List<Voice> voices(String id, Capability use) {
+        if (!leases.containsKey(use)) return List.of();
+        try {
+            Found f = models.onDiskWithFiles(id, use).orElse(null);
+            return f == null ? List.of() : List.copyOf(leases(f.id(), use).voices(f));
+        } catch (RuntimeException | LinkageError e) {   // as sizes: what can't be read is not known
+            return List.of();
+        }
+    }
+
+    /**
+     * The model's contexts as a listing gives them ({@link Contexts}): the one it was loaded with, if it is loaded or
+     * loading, else the one a load without a size would give it now ({@link #context}), as its provider says a model
+     * loaded with it has it ({@link Leases#contextLength}); and its trained window. Only for a language, embedding or
+     * reranking model wholly on disk, as {@link #sizes} says its sizes: {@link Contexts#UNKNOWN} for any other, and -1
+     * for what its header doesn't say.
+     */
+    public Contexts contexts(String id, Capability use) { return contexts(id, use, this::contextNow); }
+
+    /**
+     * The {@link Contexts#contextLength} a load of the model without a size, and without a saved pin's, would give it
+     * ({@link #defaultContext}), as {@link #contexts} lists one: what a host compares a model's listed context with, to
+     * remember with a pin only a size chosen for it. -1 as {@link #contexts} has it.
+     */
+    public int defaultContextLength(String id, Capability use) {
+        return contexts(id, use, this::defaultContext).contextLength();
+    }
+
+    private Contexts contexts(String id, Capability use, java.util.function.Function<Found, Context> context) {
+        if (!CONTEXT_USES.contains(use) || !leases.containsKey(use)) return Contexts.UNKNOWN;
+        try {
+            Found f = models.onDiskWithFiles(id, use).orElse(null);
+            if (f == null) return Contexts.UNKNOWN;
+            int window = window(f), size = context.apply(f).size();
+            int has = size > 0 ? leases(f.id(), use).contextLength(f, size) : 0;
+            return new Contexts(has > 0 ? has : -1, window > 0 ? window : -1);
+        } catch (RuntimeException e) {
+            return Contexts.UNKNOWN;
+        }
+    }
+
+    /** Unloads every model, once the calls holding them (which their providers stopped) give them back. */
+    @Override public void close() {
+        downloads.close();
+        executor.shutdownNow();
+        pool.close();
+    }
+
+    /**
+     * {@link #close()}, but waiting at most {@code timeout} for the calls and loads under way
+     * ({@link ModelPool#close(Duration)}): for a server about to exit.
+     *
+     * @return the models still loading or in use when the time ran out; empty when every model was unloaded
+     */
+    public List<ModelPool.Entry> close(Duration timeout) {
+        downloads.close();
+        executor.shutdownNow();
+        return pool.close(timeout);
+    }
+
+    // ---- downloads asked for ----
+
+    /**
+     * Downloads the model a name names into its hub's cache, in the background, without loading it ({@link Downloads}):
+     * a catalogue alias, an embedding model known by name, or an {@code org/name[@revision][:TAG]} reference, by
+     * {@code fornax pull}'s rules ({@link LocalModels#downloadable}); or joins its download under way. Once on disk, the
+     * model is served as if this were started with it ({@link LocalModels#requested}), downloads allowed or not: asking
+     * is the consent a request that quietly fetched a model wouldn't have.
+     *
+     * @return the download, or null when the model is on disk already (and is served from now on)
+     * @throws IllegalArgumentException for a path or a URL
+     * @throws UnknownModelException    for a name that names no model, or a reference that isn't on the Hub
+     * @throws IOException              as the hub's plan throws: {@link HubException} for too little disk
+     *                                  ({@code DISK_SPACE}), a gated repo, offline
+     */
+    public Downloads.Download download(String name) throws IOException {
+        ModelSet set = models.downloadable(name);
+        // served once on disk, before the download ends: a client following it never finds the model gone in between
+        Downloads.Download d = downloads.start(set, settings.hub(), s -> requested(s.id()));
+        if (d == null) requested(set.id());
+        return d;
+    }
+
+    /**
+     * Serves a model on disk as one downloaded here when asked ({@link LocalModels#requested}): requests may name it,
+     * and it is listed, downloads allowed or not; then tells its host ({@link #onRequested}), which may keep it for its
+     * next start, as Fornax4j Server keeps a model named by reference in its data directory. What {@link #download}
+     * does once its model is on disk, and what a host does for a model it kept, or one loaded by its own route.
+     */
+    public void requested(String id) {
+        models.requested(id);
+        onRequested.accept(id.strip());
+    }
+
+    /**
+     * Who is told of each model served as requested ({@link #requested}), after it is: from a download's thread for one
+     * that just finished, so it must not throw or block for long. One listener, the last set; none unless set (in-process).
+     */
+    public void onRequested(Consumer<String> listener) { this.onRequested = Objects.requireNonNull(listener, "listener"); }
+
+    /**
+     * The id a download of this name goes by ({@link #download}'s set's), without asking the Hub: a catalogue alias's
+     * set's id, an embedding model's name, a reference as written canonically; else the name.
+     */
+    public String downloadId(String name) {
+        String n = name.strip();
+        var alias = ModelCatalog.byName(n);
+        if (alias.isPresent()) return alias.get().id();
+        if (settings.embeddings().keySet().stream().anyMatch(n::equalsIgnoreCase)) return models.canonical(n, Capability.EMBEDDING);
+        return ModelRef.tryParse(n).map(ModelRef::toString).orElse(n);
+    }
+
+    /** The downloads asked for here: those under way, and the last failure of each that failed. */
+    public Downloads downloads() { return downloads; }
+}

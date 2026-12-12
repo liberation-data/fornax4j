@@ -297,7 +297,7 @@ configure(subprojects.findAll { it.name.startsWith('fornax-natives-') }) { p ->
     def pack = tasks.register('packNatives', JavaExec) {
         description = "Packs the $platform libraries into natives.tar.xz and natives.sha256"
         classpath = configurations.nativesPacker
-        mainClass = 'org.liberationdata.fornax.NativesArchive'
+        mainClass = 'org.fornax4j.NativesArchive'
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         maxHeapSize = '2g'   // the encoder's 128 MiB dictionary takes about 1.3 GiB
         inputs.files(fileTree(libs) { include "*.$ext" })
@@ -385,9 +385,9 @@ project(':fornax-examples') {
     [chat: 'Chat', image: 'Image', edit: 'Edit', upscale: 'Upscale', song: 'Song', yue2: 'Yue2Song', single: 'Single', video: 'VideoClip', speak: 'Speak', speakBatch: 'SpeakBatch', see: 'See', invoice: 'Invoice', defects: 'Defects', transcribe: 'Transcribe', search: 'Search', separate: 'Separate'].each { task, cls ->
         tasks.register(task, JavaExec) {
             group = 'fornax examples'
-            description = "Runs org.liberationdata.fornax.examples.${cls}"
+            description = "Runs org.fornax4j.examples.${cls}"
             classpath = sourceSets.main.runtimeClasspath
-            mainClass = "org.liberationdata.fornax.examples.${cls}"
+            mainClass = "org.fornax4j.examples.${cls}"
             javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
             jvmArgs '--enable-native-access=ALL-UNNAMED'
             systemProperty 'fornax.library.path', nativeDir.absolutePath
@@ -414,7 +414,7 @@ project(':fornax-core') {
         group = 'fornax examples'
         description = 'Isolation overhead: a trivial echo service in-process vs in a worker process'
         classpath = sourceSets.test.runtimeClasspath
-        mainClass = 'org.liberationdata.fornax.WorkerBenchmark'
+        mainClass = 'org.fornax4j.WorkerBenchmark'
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         jvmArgs '--enable-native-access=ALL-UNNAMED'
     }
@@ -442,7 +442,7 @@ project(':fornax-llama') {
         group = 'fornax examples'
         description = 'Isolation overhead with a real model: tokens/s and short-call latency, in-process vs isolated'
         classpath = sourceSets.test.runtimeClasspath
-        mainClass = 'org.liberationdata.fornax.llama.IsolationBenchmark'
+        mainClass = 'org.fornax4j.llama.IsolationBenchmark'
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         jvmArgs '--enable-native-access=ALL-UNNAMED'
         systemProperty 'fornax.library.path', nativeDir.absolutePath
@@ -612,7 +612,7 @@ project(':fornax-cli') {
     // The launchers are src/dist/bin/fornax and fornax.cmd, not Gradle's: their inputs (the java, the jars folder, the
     // natives folder) are environment variables or placeholders an installer such as Fornax Studio fills in.
     application {
-        mainClass = 'org.liberationdata.fornax.cli.Main'
+        mainClass = 'org.fornax4j.cli.Main'
         applicationName = 'fornax'
         applicationDefaultJvmArgs = ['--enable-native-access=ALL-UNNAMED']
     }
@@ -699,7 +699,7 @@ project(':fornax-bench') {
         group = 'documentation'
         description = "Writes website/src/data/catalog.json and the docs' catalogue lists from ModelCatalog"
         classpath = sourceSets.main.runtimeClasspath
-        mainClass = 'org.liberationdata.fornax.bench.CatalogPage'
+        mainClass = 'org.fornax4j.bench.CatalogPage'
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         workingDir = rootProject.projectDir
     }
@@ -709,7 +709,7 @@ project(':fornax-bench') {
         group = 'fornax examples'
         description = "Fornax against each engine's own command-line tool, on the same model files and settings"
         classpath = sourceSets.main.runtimeClasspath
-        mainClass = 'org.liberationdata.fornax.bench.Benchmarks'
+        mainClass = 'org.fornax4j.bench.Benchmarks'
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         jvmArgs '--enable-native-access=ALL-UNNAMED'
         systemProperty 'fornax.library.path', nativeDir.absolutePath
@@ -723,7 +723,7 @@ project(':fornax-bench') {
         group = 'fornax examples'
         description = 'A/B: the same jobs through ComfyUI and through Fornax'
         classpath = sourceSets.main.runtimeClasspath
-        mainClass = 'org.liberationdata.fornax.bench.Bench'
+        mainClass = 'org.fornax4j.bench.Bench'
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         jvmArgs '--enable-native-access=ALL-UNNAMED'
         systemProperty 'fornax.library.path', nativeDir.absolutePath
@@ -737,7 +737,7 @@ project(':fornax-bench') {
         group = 'fornax examples'
         description = 'The backends against each other: the same workloads for speed, peak memory and output agreement'
         classpath = sourceSets.main.runtimeClasspath
-        mainClass = 'org.liberationdata.fornax.bench.CrossBackend'
+        mainClass = 'org.fornax4j.bench.CrossBackend'
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         jvmArgs '--enable-native-access=ALL-UNNAMED'
         workingDir = rootProject.projectDir
@@ -821,7 +821,7 @@ project(':fornax-studio-server') {
                 def patches = new File(enginePatches, name).listFiles({ f -> f.name.endsWith('.patch') } as FileFilter)
                 facts["${name}.patches".toString()] = String.valueOf(patches == null ? 0 : patches.length)
             }
-            def out = aboutDir.get().file('org/liberationdata/fornax/studio/about.properties').asFile
+            def out = aboutDir.get().file('org/fornax4j/studio/about.properties').asFile
             out.parentFile.mkdirs()
             // Sorted and without store()'s date, so the same checkout builds the same jar.
             def written = new StringWriter()
@@ -831,7 +831,7 @@ project(':fornax-studio-server') {
     }
     sourceSets.main.resources.srcDir(files(aboutDir).builtBy(aboutFacts))
     application {
-        mainClass = 'org.liberationdata.fornax.studio.StudioServer'
+        mainClass = 'org.fornax4j.studio.StudioServer'
         applicationDefaultJvmArgs = ['--enable-native-access=ALL-UNNAMED']
     }
     // ./gradlew studioServer: the backend on its own, for the studio's dev server to talk to (-Pport=7860, -Pstub=image,song,video)
@@ -839,7 +839,7 @@ project(':fornax-studio-server') {
         group = 'fornax examples'
         description = 'Runs the Fornax Studio backend'
         classpath = sourceSets.main.runtimeClasspath
-        mainClass = 'org.liberationdata.fornax.studio.StudioServer'
+        mainClass = 'org.fornax4j.studio.StudioServer'
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         jvmArgs '--enable-native-access=ALL-UNNAMED'
         systemProperty 'fornax.library.path', nativeDir.absolutePath
@@ -853,7 +853,7 @@ project(':fornax-studio-server') {
         group = 'build'
         description = 'The Fornax Studio backend as one runnable jar'
         archiveFileName = 'fornax-studio-server.jar'
-        manifest { attributes 'Main-Class': 'org.liberationdata.fornax.studio.StudioServer', 'Enable-Native-Access': 'ALL-UNNAMED' }
+        manifest { attributes 'Main-Class': 'org.fornax4j.studio.StudioServer', 'Enable-Native-Access': 'ALL-UNNAMED' }
         from sourceSets.main.output
         dependsOn configurations.runtimeClasspath
         from { configurations.runtimeClasspath.findAll { it.name.endsWith('.jar') }.collect { zipTree(it) } }

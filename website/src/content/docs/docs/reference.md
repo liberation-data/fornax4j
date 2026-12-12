@@ -10,7 +10,7 @@ For every method and parameter, build the Javadoc from a clone:
 ./gradlew javadoc        # one site per module, in <module>/build/docs/javadoc/index.html
 ```
 
-All packages are under `org.liberationdata.fornax`. Every model class is `AutoCloseable` (its weights are freed on
+All packages are under `org.fornax4j`. Every model class is `AutoCloseable` (its weights are freed on
 `close()`, which is idempotent, and not before: the garbage collector doesn't free them, see
 [Native memory isn't garbage-collected](/docs/guides/model-pool/#native-memory-isnt-garbage-collected)).
 A model can be called from any thread, one call at a time; the `...Async` methods run
@@ -18,7 +18,7 @@ on its own thread. See [Threading](/docs/guides/threading/).
 
 ## fornax-core
 
-Package `org.liberationdata.fornax`. The engine modules depend on it.
+Package `org.fornax4j`. The engine modules depend on it.
 
 | Type | |
 |---|---|
@@ -125,7 +125,7 @@ The catalogue's ids, each with its kind and the other names `ModelCatalog.byName
 
 ## fornax-llama
 
-Package `org.liberationdata.fornax.llama`. See [Language models](/docs/guides/language-models/).
+Package `org.fornax4j.llama`. See [Language models](/docs/guides/language-models/).
 
 | Type | |
 |---|---|
@@ -161,7 +161,7 @@ Package `org.liberationdata.fornax.llama`. See [Language models](/docs/guides/la
 
 ## fornax-tts
 
-Package `org.liberationdata.fornax.tts`. See [Speech](/docs/guides/speech/).
+Package `org.fornax4j.tts`. See [Speech](/docs/guides/speech/).
 
 | Type | |
 |---|---|
@@ -176,7 +176,7 @@ Package `org.liberationdata.fornax.tts`. See [Speech](/docs/guides/speech/).
 
 ## fornax-sd
 
-Package `org.liberationdata.fornax.sd`. See [Images](/docs/guides/images/) and [Video](/docs/guides/video/).
+Package `org.fornax4j.sd`. See [Images](/docs/guides/images/) and [Video](/docs/guides/video/).
 
 | Type | |
 |---|---|
@@ -205,7 +205,7 @@ Option keys are stable-diffusion.cpp's, from its
 
 ## fornax-acestep
 
-Package `org.liberationdata.fornax.acestep`. See [Songs](/docs/guides/songs/).
+Package `org.fornax4j.acestep`. See [Songs](/docs/guides/songs/).
 
 | Type | |
 |---|---|
@@ -219,7 +219,7 @@ Package `org.liberationdata.fornax.acestep`. See [Songs](/docs/guides/songs/).
 
 ## fornax-yue2
 
-Package `org.liberationdata.fornax.yue2`. See [Songs](/docs/guides/songs/#yue2).
+Package `org.fornax4j.yue2`. See [Songs](/docs/guides/songs/#yue2).
 
 | Type | |
 |---|---|
@@ -233,7 +233,7 @@ Package `org.liberationdata.fornax.yue2`. See [Songs](/docs/guides/songs/#yue2).
 
 ## fornax-whisper
 
-Package `org.liberationdata.fornax.whisper`. See [Speech to text](/docs/guides/speech-to-text/).
+Package `org.fornax4j.whisper`. See [Speech to text](/docs/guides/speech-to-text/).
 
 | Type | |
 |---|---|
@@ -252,7 +252,7 @@ Package `org.liberationdata.fornax.whisper`. See [Speech to text](/docs/guides/s
 
 ## fornax-demucs
 
-Package `org.liberationdata.fornax.demucs`. See [Stem separation](/docs/guides/stem-separation/).
+Package `org.fornax4j.demucs`. See [Stem separation](/docs/guides/stem-separation/).
 
 | Type | |
 |---|---|
@@ -268,7 +268,7 @@ Package `org.liberationdata.fornax.demucs`. See [Stem separation](/docs/guides/s
 
 ## fornax-onnx
 
-Package `org.liberationdata.fornax.onnx.vision`, on ONNX Runtime, on the CPU for now. See
+Package `org.fornax4j.onnx.vision`, on ONNX Runtime, on the CPU for now. See
 [Detection and segmentation](/docs/guides/detection/).
 
 | Type | |
@@ -281,11 +281,11 @@ Package `org.liberationdata.fornax.onnx.vision`, on ONNX Runtime, on the CPU for
 | `Mask` | an image's pixels, one bit each: `count()`, `squareMetres(metresPerPixel)`, `and`, `or`, `shareCoveredBy(cover)`, `bounds()` |
 | `Rgb`, `Rgb.Limits` | an 8-bit RGB image: `read(path, limits)`, `decode(bytes, limits)` (sizes checked before decoding; `Rgb.Refused` if over), `of(BufferedImage)`; `Limits.standard()` |
 | `VisionWeights` | the models Fornax4j knows by name: `GROUNDING_DINO_TINY`, `SAM2_1_TINY`, `SAM2_1_SMALL`, `FLORENCE_2_BASE`; `named(...)`, `title()`, `kind()`, `license()`, `downloaded()`, `downloadCommand()` |
-| `OrtSession.Options` | `defaults()`, or `new OrtSession.Options(threads)` (package `org.liberationdata.fornax.onnx`) |
+| `OrtSession.Options` | `defaults()`, or `new OrtSession.Options(threads)` (package `org.fornax4j.onnx`) |
 
 ## fornax-api
 
-Package `org.liberationdata.fornax.api`, JDK only: ask for a capability rather than an engine. A preview
+Package `org.fornax4j.api`, JDK only: ask for a capability rather than an engine. A preview
 ([#324](https://github.com/liberation-data/fornax4j/issues/324)).
 
 Where a model runs is the configuration's: on a Fornax4j Server (`fornax.server`), or in-process, by the engine modules
@@ -338,7 +338,7 @@ on the GPU a `ModelFailedException` with the same message on either, and `close(
 
 ## fornax-server
 
-Package `org.liberationdata.fornax.server`, on the JDK's HTTP server (and `org.tukaani:xz`, through fornax-core): an OpenAI-compatible HTTP server over the engines. Its routes:
+Package `org.fornax4j.server`, on the JDK's HTTP server (and `org.tukaani:xz`, through fornax-core): an OpenAI-compatible HTTP server over the engines. Its routes:
 `POST /v1/chat/completions`, `GET /v1/models` (and `/v1/models/{id}`), `POST /v1/models/{id}/load`, `/unload` and
 `/pin`, `DELETE /v1/models/{id}/pin`, `POST` and `DELETE /v1/models/{id}/download`, `POST /v1/embeddings`, `POST /v1/rerank` (llama-server's, Jina's and Cohere's
 shape: `model`, `query` (at most 32768 characters), `documents` (strings, or objects with `text`; at most 1000), `top_n`; `results` of `index` and
@@ -383,7 +383,7 @@ its `videos` folder, a folder per server, deleted on close; without one, in a te
 
 ## fornax-examples
 
-Package `org.liberationdata.fornax.examples`: runnable programs, each a Gradle task, and the best place to see the API
+Package `org.fornax4j.examples`: runnable programs, each a Gradle task, and the best place to see the API
 used end to end.
 
 | Task | Class | |

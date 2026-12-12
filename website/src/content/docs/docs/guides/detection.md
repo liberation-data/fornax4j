@@ -60,11 +60,11 @@ it actually ran.
 
 <!-- snippet: DetectionGuide#detect -->
 ```java
-import org.liberationdata.fornax.onnx.OrtSession;
-import org.liberationdata.fornax.onnx.vision.Detection;
-import org.liberationdata.fornax.onnx.vision.GroundingDino;
-import org.liberationdata.fornax.onnx.vision.Rgb;
-import org.liberationdata.fornax.onnx.vision.VisionWeights;
+import org.fornax4j.onnx.OrtSession;
+import org.fornax4j.onnx.vision.Detection;
+import org.fornax4j.onnx.vision.GroundingDino;
+import org.fornax4j.onnx.vision.Rgb;
+import org.fornax4j.onnx.vision.VisionWeights;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -118,7 +118,7 @@ the things in the image (`OD`), or regions each with a caption of its own (`DENS
 
 <!-- snippet: DetectionGuide#florence -->
 ```java
-import org.liberationdata.fornax.onnx.vision.Florence2;
+import org.fornax4j.onnx.vision.Florence2;
 
 try (var florence = Florence2.open(VisionWeights.FLORENCE_2_BASE, OrtSession.Options.defaults())) {
     var caption = (Florence2.Text) florence.run(photo, Florence2.Task.CAPTION).answer();
@@ -158,8 +158,8 @@ the pixel.
 
 <!-- snippet: DetectionGuide#segment -->
 ```java
-import org.liberationdata.fornax.onnx.vision.Mask;
-import org.liberationdata.fornax.onnx.vision.Sam2;
+import org.fornax4j.onnx.vision.Mask;
+import org.fornax4j.onnx.vision.Sam2;
 
 double metresPerPixel = 0.1;                       // the photo's ground size per pixel
 

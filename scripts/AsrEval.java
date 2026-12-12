@@ -1,8 +1,8 @@
-import org.liberationdata.fornax.Audio;
-import org.liberationdata.fornax.llama.LlamaModel;
-import org.liberationdata.fornax.llama.LlamaModel.Message;
-import org.liberationdata.fornax.llama.LlamaModel.Options;
-import org.liberationdata.fornax.whisper.WhisperModel;
+import org.fornax4j.Audio;
+import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.llama.LlamaModel.Message;
+import org.fornax4j.llama.LlamaModel.Options;
+import org.fornax4j.whisper.WhisperModel;
 
 import java.nio.file.Files;
 import java.nio.file.Path;

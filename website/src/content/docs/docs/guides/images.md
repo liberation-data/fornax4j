@@ -34,8 +34,8 @@ fornax pull flux2-klein     # the diffusion model, the VAE and the text encoder,
 
 <!-- snippet: Images#flux -->
 ```java
-import org.liberationdata.fornax.HfCache;
-import org.liberationdata.fornax.sd.DiffusionModel;
+import org.fornax4j.HfCache;
+import org.fornax4j.sd.DiffusionModel;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -346,7 +346,7 @@ hf download Comfy-Org/Real-ESRGAN RealESRGAN_x4plus.safetensors
 
 <!-- snippet: Images#upscale -->
 ```java
-import org.liberationdata.fornax.sd.Upscaler;
+import org.fornax4j.sd.Upscaler;
 
 try (var up = new Upscaler(HfCache.require("Comfy-Org/Real-ESRGAN", "RealESRGAN_x4plus.safetensors"))) {
     BufferedImage big = up.upscale(img, 4);      // 512×512 -> 2048×2048

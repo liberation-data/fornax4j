@@ -1,9 +1,9 @@
 // Chats a few tokens from Qwen3 0.6B through Fornax's LlamaModel on the Metal natives it's given. check.sh then
 // checks llama.cpp's log (stderr) for the model's layers offloaded to Metal, not left on the CPU.
 import java.util.List;
-import org.liberationdata.fornax.llama.LlamaModel;
-import org.liberationdata.fornax.llama.LlamaModel.Message;
-import org.liberationdata.fornax.llama.LlamaModel.Options;
+import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.llama.LlamaModel.Message;
+import org.fornax4j.llama.LlamaModel.Options;
 
 public class MetalSmoke {
     public static void main(String[] args) {

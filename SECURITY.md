@@ -25,7 +25,7 @@ memory corruption here. In scope:
 - **Parsing model files.** GGUF and safetensors parsing in the native engines, as Fornax
   builds and calls them (including the patches in `native/patches/`). A model file from the Hub is untrusted input: a
   crafted one that crashes, corrupts memory or runs code is a vulnerability.
-- **Downloads and the model cache.** The hub client (`org.liberationdata.fornax.hub`) and `fornax pull`: path
+- **Downloads and the model cache.** The hub client (`org.fornax4j.hub`) and `fornax pull`: path
   traversal out of the cache, a token sent to a host other than the Hub, a checksum that isn't checked, or a cache
   entry another model can overwrite.
 - **The isolated worker.** The child process, its socket and its shared memory (`fornax.isolation=process`).

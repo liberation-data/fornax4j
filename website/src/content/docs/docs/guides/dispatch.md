@@ -21,10 +21,10 @@ holds a model or two, a plain model or a [ModelPool](/docs/guides/model-pool/) i
 
 <!-- snippet: DispatchGuide#dispatch -->
 ```java
-import org.liberationdata.fornax.Dispatch;
-import org.liberationdata.fornax.Dispatch.QoS;
-import org.liberationdata.fornax.ModelPool;
-import org.liberationdata.fornax.llama.LlamaModel;
+import org.fornax4j.Dispatch;
+import org.fornax4j.Dispatch.QoS;
+import org.fornax4j.ModelPool;
+import org.fornax4j.llama.LlamaModel;
 
 try (var dispatch = new Dispatch(Dispatch.Options.of(2, 48L << 30))) {   // two worker processes, a 48 GB budget
     var qwen = dispatch.register("qwen3-4b", ModelPool.sizeOf(gguf),

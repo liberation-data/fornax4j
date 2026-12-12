@@ -1,0 +1,66 @@
+package org.fornax4j;
+
+import java.util.OptionalInt;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * An engine's failure as its message carries it, {@code llama chat failed (rc=2): the prompt is ...}: whether the
+ * request caused it, and what it says without the code. Fornax4j Server answers a request's fault with a 400 and the
+ * in-process providers with an {@link IllegalArgumentException}, the same message in both; one reading of the codes,
+ * so the two can't come to disagree about one.
+ */
+public final class EngineFailure {
+    private EngineFailure() {}
+
+    private static final Pattern RC = Pattern.compile("\\(rc=(\\d+)\\)");
+
+    /** The codes a request causes: 2, a prompt longer than the context; 6, a schema the grammar can't take; 7, bad input. */
+    private static final Set<Integer> BY_REQUEST = Set.of(2, 6, 7);
+
+    /** The code a prompt longer than the context fails with, which OpenAI clients check for to trim a conversation. */
+    public static final int CONTEXT_EXCEEDED = 2;
+
+    /** The engine's return code in the message ({@code (rc=N)}), or none for a failure that doesn't carry one. */
+    public static OptionalInt code(Throwable e) {
+        Matcher m = RC.matcher(String.valueOf(e.getMessage()));
+        return m.find() ? OptionalInt.of(Integer.parseInt(m.group(1))) : OptionalInt.empty();
+    }
+
+    /** Whether the request caused it (its code is one of {@link #BY_REQUEST}), rather than the engine or the machine. */
+    public static boolean byRequest(Throwable e) {
+        OptionalInt c = code(e);
+        return c.isPresent() && BY_REQUEST.contains(c.getAsInt());
+    }
+
+    /** Its message without the {@code "engine (rc=N): "} before it: what to tell the caller. */
+    public static String withoutCode(Throwable e) {
+        String m = String.valueOf(e.getMessage());
+        int at = m.indexOf("): ");
+        return at < 0 ? m : m.substring(at + 3);
+    }
+
+    /**
+     * An engine's failure as the exception its request's fault is: a prompt longer than the context
+     * ({@link #CONTEXT_EXCEEDED}) as a {@link ContextFullException}, fornax-api's type of it, and the request's other
+     * faults ({@link #byRequest}) as an {@link IllegalArgumentException}, each with the engine's message without its
+     * code and the engine's failure as its cause, which keeps the code. Any other failure, the engine's or the
+     * machine's, is returned as it is.
+     * <p>
+     * A model's own calls (fornax-llama's {@code LlamaModel.chat}, say) throw the engine's {@link IllegalStateException}
+     * with its code, for a server to read; the providers give their callers the typed exceptions through this. It is
+     * public for code that runs an engine's model directly, such as Fornax4j Studio's server, so that its callers get
+     * the same types as a provider's, or a server's {@code context_length_exceeded} through fornax-api, without a copy of
+     * the codes to drift from these.
+     *
+     * @param e what the engine's call threw
+     * @return the exception to throw in its place: a new one for the request's fault, else {@code e}
+     */
+    public static RuntimeException typed(IllegalStateException e) {
+        if (!byRequest(e)) return e;
+        String message = withoutCode(e);
+        return code(e).getAsInt() == CONTEXT_EXCEEDED ? new ContextFullException(message, e)
+                : new IllegalArgumentException(message, e);
+    }
+}

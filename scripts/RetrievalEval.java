@@ -1,8 +1,8 @@
-import org.liberationdata.fornax.Scored;
-import org.liberationdata.fornax.Vectors;
-import org.liberationdata.fornax.llama.LlamaModel;
-import org.liberationdata.fornax.llama.LlamaModel.EmbedOptions;
-import org.liberationdata.fornax.llama.LlamaModel.Mode;
+import org.fornax4j.Scored;
+import org.fornax4j.Vectors;
+import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.llama.LlamaModel.EmbedOptions;
+import org.fornax4j.llama.LlamaModel.Mode;
 
 import java.nio.file.Files;
 import java.nio.file.Path;

@@ -23,10 +23,10 @@ fornax pull qwen3-vl-4b     # the model and its mmproj, by the name in Fornax4j'
 
 <!-- snippet: Vision#chat -->
 ```java
-import org.liberationdata.fornax.llama.LlamaModel;
-import org.liberationdata.fornax.llama.LlamaModel.Image;
-import org.liberationdata.fornax.llama.LlamaModel.Message;
-import org.liberationdata.fornax.llama.LlamaModel.Options;
+import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.llama.LlamaModel.Image;
+import org.fornax4j.llama.LlamaModel.Message;
+import org.fornax4j.llama.LlamaModel.Options;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -120,8 +120,8 @@ try (var vlm = new LlamaModel(LlamaModel.Weights.QWEN3_VL_4B)) {
             List.of(Message.user("Extract this invoice's fields.", Image.read(Path.of("invoice.png")))),
             schema, Options.DEFAULT.withTemperature(0).withMaxTokens(1024));
 
-    Object invoice = org.liberationdata.fornax.llama.Json.parse(json);
-    System.out.println(org.liberationdata.fornax.llama.Json.get(invoice, "total"));
+    Object invoice = org.fornax4j.llama.Json.parse(json);
+    System.out.println(org.fornax4j.llama.Json.get(invoice, "total"));
 }
 ```
 

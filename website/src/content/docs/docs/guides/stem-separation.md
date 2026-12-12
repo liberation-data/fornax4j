@@ -18,9 +18,9 @@ hf download thepatch/htdemucs-GGUF htdemucs-42M-v1.0-F32.gguf
 
 <!-- snippet: StemSeparation#separate -->
 ```java
-import org.liberationdata.fornax.Audio;
-import org.liberationdata.fornax.demucs.DemucsModel;
-import org.liberationdata.fornax.demucs.Stems;
+import org.fornax4j.Audio;
+import org.fornax4j.demucs.DemucsModel;
+import org.fornax4j.demucs.Stems;
 
 import java.io.File;
 

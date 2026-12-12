@@ -314,7 +314,7 @@ pin](/docs/guides/openai-server/#load-unload-and-pin)). See
 
 ## The launcher
 
-`bin/fornax` (and `bin/fornax.cmd` on Windows) runs `org.liberationdata.fornax.cli.Main` from three inputs. Each comes from
+`bin/fornax` (and `bin/fornax.cmd` on Windows) runs `org.fornax4j.cli.Main` from three inputs. Each comes from
 an environment variable, else from a value written into the launcher, else from a default:
 
 | Input | Environment variable | Placeholder | Default |

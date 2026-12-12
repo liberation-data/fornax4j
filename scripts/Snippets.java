@@ -20,7 +20,7 @@ import java.util.stream.Stream;
  * ...
  * ```
  * </pre>
- * and its body is the region {@code flux} of {@code fornax-examples/src/snippets/java/org/liberationdata/fornax/snippets/Images.java}:
+ * and its body is the region {@code flux} of {@code fornax-examples/src/snippets/java/org/fornax4j/snippets/Images.java}:
  * every stretch between {@code // --8<-- [start:flux]} and {@code // --8<-- [end:flux]}, each dedented, joined by a
  * blank line (so a block can show its imports, then code from inside a method). Lines with other regions' markers are
  * dropped. A line ending in {@code // --8<-- [skip]} is left out of every region, for code that must compile but
@@ -38,7 +38,7 @@ public class Snippets {
     /** The repository: the script's parent's parent when run as {@code java scripts/Snippets.java}, so any directory works. */
     static final Path ROOT = Optional.ofNullable(System.getProperty("jdk.launcher.sourcefile"))
             .map(f -> Path.of(f).toAbsolutePath().getParent().getParent()).orElse(Path.of("").toAbsolutePath());
-    static final Path SOURCES = rel(ROOT.resolve("fornax-examples/src/snippets/java/org/liberationdata/fornax/snippets"));
+    static final Path SOURCES = rel(ROOT.resolve("fornax-examples/src/snippets/java/org/fornax4j/snippets"));
     static final Pattern MARKER = Pattern.compile("^\\s*(?:<!--|\\{/\\*)\\s*snippet:\\s*([\\w-]+)#([\\w-]+)\\s*(?:-->|\\*/})\\s*$");
     // a fence opens with 3+ backticks or tildes, then the info string, whose first word is the language
     static final Pattern FENCE = Pattern.compile("^(\\s*)(`{3,}|~{3,})\\s*([^\\s`]*).*$");

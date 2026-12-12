@@ -15,9 +15,9 @@ fornax pull whisper-large-v3-turbo    # by the name in Fornax4j's catalogue
 
 <!-- snippet: SpeechToText#transcribe -->
 ```java
-import org.liberationdata.fornax.Audio;
-import org.liberationdata.fornax.whisper.Transcript;
-import org.liberationdata.fornax.whisper.WhisperModel;
+import org.fornax4j.Audio;
+import org.fornax4j.whisper.Transcript;
+import org.fornax4j.whisper.WhisperModel;
 
 import java.io.File;
 
@@ -236,11 +236,11 @@ Every time is in seconds from the start of the stream, counted in the audio fed,
 
 <!-- snippet: SpeechToText#listen -->
 ```java
-import org.liberationdata.fornax.api.Fornax;
-import org.liberationdata.fornax.api.FornaxConfig;
-import org.liberationdata.fornax.api.ListenEvent;
-import org.liberationdata.fornax.api.ListenOptions;
-import org.liberationdata.fornax.api.TranscriptionStream;
+import org.fornax4j.api.Fornax;
+import org.fornax4j.api.FornaxConfig;
+import org.fornax4j.api.ListenEvent;
+import org.fornax4j.api.ListenOptions;
+import org.fornax4j.api.TranscriptionStream;
 
 import javax.sound.sampled.AudioFormat;
 import javax.sound.sampled.AudioSystem;
@@ -319,8 +319,8 @@ fornax pull qwen3-asr-0.6b    # the model and its mmproj, the audio encoder
 
 <!-- snippet: SpeechToText#qwen3asr -->
 ```java
-import org.liberationdata.fornax.llama.LlamaModel;
-import org.liberationdata.fornax.llama.LlamaModel.Message;
+import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.llama.LlamaModel.Message;
 
 import java.util.List;
 

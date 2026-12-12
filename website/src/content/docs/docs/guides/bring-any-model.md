@@ -198,9 +198,9 @@ Art emerges, life is forged.
 
 <!-- snippet: BringAnyModel#llama -->
 ```java
-import org.liberationdata.fornax.llama.LlamaModel;
-import org.liberationdata.fornax.llama.LlamaModel.Options;
-import org.liberationdata.fornax.llama.LlamaModel.Result;
+import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.llama.LlamaModel.Options;
+import org.fornax4j.llama.LlamaModel.Result;
 
 import java.util.List;
 
@@ -220,10 +220,10 @@ So does [fornax-api](/docs/guides/fornax-api/), in-process or on a server:
 
 <!-- snippet: BringAnyModel#api -->
 ```java
-import org.liberationdata.fornax.api.Chat;
-import org.liberationdata.fornax.api.Fornax;
-import org.liberationdata.fornax.api.Message;
-import org.liberationdata.fornax.api.Reply;
+import org.fornax4j.api.Chat;
+import org.fornax4j.api.Fornax;
+import org.fornax4j.api.Message;
+import org.fornax4j.api.Reply;
 
 import java.util.List;
 

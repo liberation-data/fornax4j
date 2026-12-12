@@ -11,7 +11,7 @@ Gemma, Mistral and the rest. The class is `LlamaModel`. The same class embeds te
 
 <!-- snippet: LanguageModels#load -->
 ```java
-import org.liberationdata.fornax.llama.LlamaModel;
+import org.fornax4j.llama.LlamaModel;
 
 try (var llm = new LlamaModel("unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M")) {   // all layers on the GPU, 8192 tokens
     // ...
@@ -34,7 +34,7 @@ A model with a learnt table of positions, such as GPT-2 (1024), gets no more con
 size you ask for: a longer prompt is refused as too long, and a reply stops there.
 
 The first time, Fornax4j downloads the model into the Hugging Face cache, logging its progress (through
-`System.Logger` `org.liberationdata.fornax.hub`). After that, the model loads from the cache with no network, under
+`System.Logger` `org.fornax4j.hub`). After that, the model loads from the cache with no network, under
 `HF_HUB_OFFLINE` too. A path that names an existing file is always a path, and a URL is refused with the reference to
 use instead. To download ahead of time, run `fornax pull qwen3-4b`, the same file by its catalogue name, or
 `fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M`, the reference the code names. Both put it in the same
@@ -52,9 +52,9 @@ use `chatAsync`, `chatJsonAsync` and `extractAsync`, which return a `Completable
 
 <!-- snippet: LanguageModels#chat -->
 ```java
-import org.liberationdata.fornax.llama.LlamaModel.Message;
-import org.liberationdata.fornax.llama.LlamaModel.Options;
-import org.liberationdata.fornax.llama.LlamaModel.Result;
+import org.fornax4j.llama.LlamaModel.Message;
+import org.fornax4j.llama.LlamaModel.Options;
+import org.fornax4j.llama.LlamaModel.Result;
 
 import java.util.List;
 

@@ -15,8 +15,8 @@ fornax pull kokoro    # the model and its audio decoder, by the name in Fornax4j
 
 <!-- snippet: Speech#speak -->
 ```java
-import org.liberationdata.fornax.Audio;
-import org.liberationdata.fornax.tts.TtsModel;
+import org.fornax4j.Audio;
+import org.fornax4j.tts.TtsModel;
 
 import java.io.File;
 
@@ -148,7 +148,7 @@ first clause at least 15 characters in, so the first chunk comes quickly) and gi
 
 <!-- snippet: Speech#streamed -->
 ```java
-import org.liberationdata.fornax.api.Fornax;
+import org.fornax4j.api.Fornax;
 
 import java.util.concurrent.CompletableFuture;
 

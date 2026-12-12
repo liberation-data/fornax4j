@@ -16,8 +16,8 @@ loads the model again.
 
 <!-- snippet: Isolation#isolated -->
 ```java
-import org.liberationdata.fornax.WorkerCrashedException;
-import org.liberationdata.fornax.llama.LlamaModel;
+import org.fornax4j.WorkerCrashedException;
+import org.fornax4j.llama.LlamaModel;
 
 try (var llm = LlamaModel.isolated(gguf)) {           // the model loads in a worker process of its own
     llm.chat(messages, Options.DEFAULT, System.out::print);

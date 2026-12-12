@@ -46,7 +46,7 @@ The natives, one jar per platform and GPU backend, each with all seven engines' 
 
 On Linux, the GPU's Vulkan driver must be installed; it usually is. The Linux natives jar is about 130 MB.
 
-The Java packages keep their names: `org.liberationdata.fornax`, `org.liberationdata.fornax.llama` and so on.
+The Java packages keep their names: `org.fornax4j`, `org.fornax4j.llama` and so on.
 
 ## Gradle
 

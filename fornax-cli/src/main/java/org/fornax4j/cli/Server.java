@@ -1,0 +1,328 @@
+package org.fornax4j.cli;
+
+import org.fornax4j.Budget;
+import org.fornax4j.LocalRuntime;
+import org.fornax4j.cli.Args.UsageException;
+import org.fornax4j.hub.FornaxHub;
+import org.fornax4j.hub.ModelCatalog;
+import org.fornax4j.hub.ModelSet.Kind;
+import org.fornax4j.internal.StdinEnd;
+import org.fornax4j.server.FornaxServer;
+
+import java.io.IOException;
+import java.io.PrintStream;
+import java.net.BindException;
+import java.net.InetAddress;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * {@code fornax server}: Fornax's engines behind an OpenAI-compatible HTTP API ({@link FornaxServer}). On Linux and macOS
+ * its core dumps are off ({@link Main#main}), unless {@code FORNAX_CORE_DUMPS=on}
+ * ({@link org.fornax4j.CoreDumps#offForThisServer}).
+ */
+final class Server {
+    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file", "shutdown-seconds", "plugins", "voice-plugin");
+    static final Set<String> FLAGS = Set.of("allow-downloads", "no-download-route", "exit-on-stdin-eof");
+    static final Map<String, String> SHORT = Map.of("m", "model");
+
+    static final String USAGE = """
+            usage: fornax server [-m MODEL]... [options]
+                   fornax server keys add|revoke|list ...   (API keys: fornax server keys --help)
+
+            Serves models over an OpenAI-compatible HTTP API, for any OpenAI client, agent framework or tool:
+              POST /v1/chat/completions (streaming, tools, JSON schemas, images for a vision model)
+              GET  /v1/models
+              POST /v1/embeddings          (%s, or an embedding GGUF)
+              POST /v1/rerank              (documents scored against a query, best first: %s, or a reranker GGUF)
+              POST /v1/images/generations  (b64_json PNGs)
+              POST /v1/images/edits        (PNG or JPEG images edited as a prompt says, multipart; b64_json PNGs)
+              POST /v1/audio/speech        (WAV)
+              POST /v1/audio/transcriptions (a WAV file)
+              POST /v1/audio/stems         (a WAV file split into stems by a stems.cpp GGUF such as HTDemucs,
+                                           each a base64 WAV; at most 15 minutes)
+              POST /v1/audio/songs         (a song from a style and lyrics by a catalogue song set, ACE-Step or
+                                           YuE2, as a base64 WAV)
+              POST /v1/videos              (a clip with sound by a catalogue video set, LTX-2.5, as a job: poll
+                                           GET /v1/videos/ID, then GET /v1/videos/ID/content for its mp4; needs
+                                           ffmpeg, and about 45 GB of --budget-gb)
+              POST /v1/detections          (boxes round the things in a PNG or JPEG, by a catalogue detection set:
+                                           what labels name, by Grounding DINO, or with no labels what
+                                           Florence-2 finds and names; needs ONNX Runtime's library: GET /health says)
+
+            The -m models are downloaded if need be, and loaded, before it starts; the first chat one answers
+            requests that name no model. A request may also name a catalogue model already downloaded, or any GGUF
+            in the Hugging Face cache by org/name:TAG, which is loaded on first use and kept loaded within
+            --budget-gb; any other is refused (404) unless
+            --allow-downloads lets a request name any model (an alias, org/name:TAG or a path), downloaded on first use.
+            With --load explicit, a request loads nothing: load models first with POST /v1/models/ID/load or /pin.
+            POST /v1/models/ID/download downloads a model to the cache (an alias or org/name:TAG), with its progress
+            in GET /v1/models; DELETE stops it.
+
+              -m, --model M        a model to load at start (repeat for more): an alias, org/name:TAG or a path
+              --port N             default %d
+              --host ADDR          default 127.0.0.1 (this machine only); 0.0.0.0 for every interface, with an API key
+              --api-key K          require Authorization: Bearer K (default FORNAX_API_KEY, if set)
+              --keys FILE          take the named keys in FILE, made with fornax server keys add (default
+                                   FORNAX_KEYS_FILE, if set); with --api-key, either works
+              --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
+              --plugins FILE       load the plugins FILE lists, each jar pinned by its SHA-256, into this process,
+                                   sharing its models (default: plugins/plugins.properties in --data-dir, if it
+                                   is there); the file and its folders must be root's or the server's user's,
+                                   written by no one else; see the server guide's Plugins
+              --voice-plugin NAME  serve voice on this computer through the plugin NAME (one that listens and
+                                   speaks): GET /api/voice, and voice-only keys per user at /api/voice/keys,
+                                   beside /v1 and under its keys; see the server guide's Plugins
+              --budget-gb N        memory for loaded models: their files and the KV caches of llama.cpp chat
+                                   models, Qwen3-ASR and LFM3-Audio (default: this machine's memory less the
+                                   free-memory floor, within what its GPU may hold; 24 where it can't be read)
+              --pin-cap-gb N       the most of --budget-gb pinned models may take together (default half of it;
+                                   at most all of it)
+              --load WHEN          on-request (default): a request naming a model not loaded loads it; explicit:
+                                   it is refused (409) and only POST /v1/models/ID/load or /pin load a model, so no
+                                   client quietly loads a large one (the -m models still load at start)
+              --data-dir DIR       where the pinned models, and those downloaded or loaded by reference, are saved,
+                                   to come back at the next start (default FORNAX_DATA_DIR, if set, else %s);
+                                   its videos folder keeps the video jobs' mp4s, a folder per server, deleted
+                                   when it stops (or at a later start, if it didn't stop cleanly)
+              --idle-minutes N     unload a model unused this long (default 15; 0 = never)
+              --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
+                                   jitllm's embedding models: at most 2048)
+              --parallel N         chat requests each language model answers at once, decoded together in one batch
+                                   (default 1); each gets its own --ctx, which --budget-gb counts. Vision models: 1
+              --engine E           what runs language and embedding models: llama.cpp (default) or jitllm, a Java
+                                   engine on the GPU through TornadoVM (needs TORNADOVM_HOME; no tools, JSON
+                                   schemas, images, --parallel or BERT embedding models such as bge-m3)
+              --allow-downloads    let a request name any model, downloading it on first use (default: only the -m
+                                   models and models already downloaded: catalogue models, and GGUFs in the cache
+                                   by org/name:TAG); with --load explicit, any model on disk, as nothing is
+                                   downloaded then but the -m models
+              --no-download-route  refuse POST /v1/models/ID/download (404): for a host that manages its models
+                                   another way
+              --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its
+                                   stdin, which closes when that program ends, however it ends. A terminal,
+                                   /dev/null or a file as stdin is refused (Linux and macOS)
+              --shutdown-seconds N how long stopping (Ctrl-C, a signal, --exit-on-stdin-eof) waits for a model's
+                                   load or call under way before it exits anyway, naming the model in the log
+                                   (default 10)
+              --progress-file F    write how far startup has got to F, replaced whole at each step, for a program
+                                   that shows a bar: {"schema":1,"done":D,"next":N}, 0 <= D <= N <= 1; D = N = 1
+                                   just before the URL is printed
+
+            curl -s localhost:%d/v1/chat/completions -d '{"messages":[{"role":"user","content":"Hi"}]}'"""
+            .formatted(String.join(", ", LocalRuntime.EMBEDDINGS.keySet()),
+                    String.join(", ", LocalRuntime.RERANKERS.keySet()), FornaxServer.DEFAULT_PORT, defaultDataDirWords(),
+                    FornaxServer.DEFAULT_PORT);
+
+    /**
+     * The JDK HTTP server's limits on slow clients, which it reads once per JVM, when its classes load, so they are set
+     * as the {@code fornax} command starts ({@link Main#main}), not by the library: a client gets 120 seconds to send its
+     * request (headers and body), and the server takes 512 connections at once, a dribbling client otherwise holding a
+     * thread and a connection forever. No limit on answering ({@code sun.net.httpserver.maxRspTime}): that clock runs
+     * from the request read to the reply's end, so it would cut off a long stream, or a request waiting for a model to
+     * load. A {@code -D} in {@code FORNAX_OPTS} or {@code JAVA_OPTS} wins.
+     */
+    static final Map<String, String> HTTP_LIMITS = Map.of("sun.net.httpserver.maxReqTime", "120", "jdk.httpserver.maxConnections", "512");
+
+    static void httpLimits() {
+        HTTP_LIMITS.forEach((k, v) -> { if (System.getProperty(k) == null) System.setProperty(k, v); });
+    }
+
+    /** The environment variable that sets {@code --data-dir}'s default. */
+    static final String DATA_DIR_ENV = "FORNAX_DATA_DIR";
+
+    /**
+     * {@code --data-dir}: {@value #DATA_DIR_ENV} if set, else the platform's place for an application's own data
+     * ({@link #defaultDataDir}).
+     */
+    static Path dataDir(Args a, java.util.function.UnaryOperator<String> env) {
+        String dir = a.option("data-dir", blankAsNone(env.apply(DATA_DIR_ENV)));
+        if (dir != null && dir.isBlank()) throw new UsageException("--data-dir needs a directory");
+        return dir != null ? Path.of(dir)
+                : defaultDataDir(System.getProperty("os.name"), System::getenv, System.getProperty("user.home"));
+    }
+
+    /**
+     * Where {@code fornax server} keeps what outlasts it (its pins) unless told: the platform's place for an
+     * application's data, a {@code fornax/server} folder in {@code ~/Library/Application Support} on macOS, in
+     * {@code %LOCALAPPDATA%} on Windows (beside the natives' {@code fornax\cache}; pins name models on this machine's
+     * disk, so they don't roam), and in {@code $XDG_DATA_HOME} ({@code ~/.local/share}) elsewhere, inside the
+     * {@code fornax} folder install.sh installs into, so deleting that folder to uninstall takes it too.
+     */
+    static Path defaultDataDir(String osName, java.util.function.UnaryOperator<String> env, String home) {
+        String os = osName == null ? "" : osName.toLowerCase(Locale.ROOT);
+        if (os.startsWith("mac")) return Path.of(home, "Library", "Application Support", "fornax", "server");
+        if (os.startsWith("windows")) {
+            String local = env.apply("LOCALAPPDATA");
+            return local != null && !local.isBlank() ? Path.of(local, "fornax", "server")
+                    : Path.of(home, "AppData", "Local", "fornax", "server");
+        }
+        String xdg = env.apply("XDG_DATA_HOME");
+        return xdg != null && !xdg.isBlank() && Path.of(xdg).isAbsolute() ? Path.of(xdg, "fornax", "server")
+                : Path.of(home, ".local", "share", "fornax", "server");
+    }
+
+    /** The default data directory, as the usage says it for this platform. */
+    private static String defaultDataDirWords() {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        return os.startsWith("mac") ? "~/Library/Application Support/fornax/server"
+                : os.startsWith("windows") ? "%LOCALAPPDATA%\\fornax\\server" : "$XDG_DATA_HOME/fornax/server or\n"
+                + "                                   ~/.local/share/fornax/server";
+    }
+
+    /** Where the plugins file is unless {@code --plugins} says: in the data directory ({@link #pluginsFile}). */
+    static final Path DEFAULT_PLUGINS = Path.of("plugins", "plugins.properties");
+
+    /**
+     * The plugins file to load: {@code --plugins}'s, else {@link #DEFAULT_PLUGINS} in {@code dataDir} if it is there,
+     * else none. A fixed place, as a server's plugins folder usually is, so an operator who installs plugins doesn't
+     * also have to change how the server is started; the server checks it as it checks any plugins file, so the file
+     * and its folders must be root's or the server's user's. "There" counts a link that leads nowhere, and a file
+     * that can't be looked for (a folder on the way the server's user can't search), each then refused with the reason
+     * rather than skipped: whoever made it meant a plugins file to load.
+     */
+    static Path pluginsFile(String option, Path dataDir) {
+        if (option != null) return Path.of(option);
+        Path file = dataDir.resolve(DEFAULT_PLUGINS);
+        return Files.notExists(file, LinkOption.NOFOLLOW_LINKS) ? null : file;
+    }
+
+    /** {@code --load}: {@code on-request} (the default) or {@code explicit}. */
+    static LocalRuntime.Loading loading(Args a) {
+        String l = a.option("load", "on-request").strip().toLowerCase(Locale.ROOT);
+        return switch (l) {
+            case "on-request" -> LocalRuntime.Loading.ON_REQUEST;
+            case "explicit" -> LocalRuntime.Loading.EXPLICIT;
+            default -> throw new UsageException("--load must be on-request or explicit, not " + l);
+        };
+    }
+
+    static int run(Args a, FornaxHub hub, PrintStream out, PrintStream err) throws IOException {
+        if (!a.positional().isEmpty()) throw new UsageException("give models with -m (fornax server -m qwen3-4b), not " + a.positional());
+        int port = a.intOption("port", FornaxServer.DEFAULT_PORT);
+        if (port < 0 || port > 65535) throw new UsageException("--port must be from 0 to 65535");
+        String host = a.option("host", "127.0.0.1");
+        String key = a.option("api-key", System.getenv("FORNAX_API_KEY"));
+        String keys = a.option("keys", blankAsNone(System.getenv(Keys.ENV)));
+        if (keys != null && keys.isBlank()) throw new UsageException("--keys needs a file");
+        String plugins = a.option("plugins", null);
+        if (plugins != null && plugins.isBlank()) throw new UsageException("--plugins needs a file");
+        String voicePlugin = a.option("voice-plugin", null);
+        if (voicePlugin != null && voicePlugin.isBlank()) throw new UsageException("--voice-plugin needs a plugin's name");
+        // not given: worked out from this machine, as the server's own default is, and said at start
+        Budget chosen = a.option("budget-gb", null) == null ? Budget.ofThisMachine() : null;
+        if (chosen == null) {
+            float gb = a.floatOption("budget-gb", 24);
+            if (!(gb > 0) || (long) (gb * (1L << 30)) <= 0) throw new UsageException("--budget-gb must be more than 0");
+            chosen = Budget.set((long) (gb * (1L << 30)));
+        }
+        // in bytes, as the server holds them: a pin cap at the budget is never refused for a float's rounding
+        float pinCapGb = a.floatOption("pin-cap-gb", 0);
+        if (!(pinCapGb >= 0)) throw new UsageException("--pin-cap-gb must be 0 or more");
+        long pinCap = a.option("pin-cap-gb", null) == null ? chosen.bytes() / 2 : (long) (pinCapGb * (1L << 30));
+        if (pinCap > chosen.bytes())
+            throw new UsageException("--pin-cap-gb can't be more than --budget-gb (" + (chosen.source() == Budget.Source.SET
+                    ? a.option("budget-gb", null) : chosen.describe()) + "): pinned models are kept within the budget");
+        var loading = loading(a);
+        Path dataDir = dataDir(a, System::getenv);
+        int idle = a.intOption("idle-minutes", 15);
+        if (idle < 0) throw new UsageException("--idle-minutes must be 0 or more");
+        int shutdown = a.intOption("shutdown-seconds", 10);
+        if (shutdown < 0) throw new UsageException("--shutdown-seconds must be 0 or more");
+        int ctx = a.intOption("ctx", 8192);
+        if (ctx < 0) throw new UsageException("--ctx must be 0 or more");
+        int parallel = a.intOption("parallel", 1);
+        if (parallel < 1 || parallel > 256) throw new UsageException("--parallel must be from 1 to 256");
+        if (parallel > 1 && ctx == 0) throw new UsageException("--parallel needs a context size for each request: --ctx N, not 0");
+        var engine = Chat.engine(a) == Chat.Engine.JITLLM ? FornaxServer.LanguageEngine.JITLLM : FornaxServer.LanguageEngine.LLAMA_CPP;
+        if (parallel > 1 && engine == FornaxServer.LanguageEngine.JITLLM)
+            throw new UsageException("--parallel is for llama.cpp; jitllm answers one request at a time per model");
+        boolean terminal = Main.terminal();
+
+        var b = FornaxServer.builder().host(host).port(port).apiKey(key).hub(hub)
+                .budget(chosen).pinCapBytes(pinCap).loading(loading).dataDir(dataDir)
+                .keysFile(keys == null ? null : Path.of(keys))
+                .plugins(pluginsFile(plugins, dataDir)).voicePlugin(voicePlugin)
+                .idleTimeout(idle == 0 ? null : Duration.ofMinutes(idle)).contextSize(ctx).parallel(parallel)
+                .languageEngine(engine)
+                .allowDownloads(a.has("allow-downloads"))
+                .downloadRoute(!a.has("no-download-route"))
+                .pullListener(new PullLine(err, terminal)).log(s -> err.println("[fornax] " + Fmt.name(s)));
+        for (String origin : a.all("cors")) b.corsOrigin(origin);
+        for (String spec : a.all("model")) {
+            var set = ModelCatalog.byName(spec);
+            if (set.isPresent() && !ModelCatalog.hasServerEndpoint(set.get().kind()))
+                throw new Main.Failure(set.get().id() + " is " + set.get().kind().aNoun() + "; fornax server serves chat, "
+                        + "vision-language, embedding, reranker, image, speech, speech-to-text, stem-separation, song and video models, "
+                        + "and object detectors");
+            // else it would be downloaded first, and only then refused as the server warms it
+            if (set.isPresent() && set.get().kind() == Kind.VISION && engine == FornaxServer.LanguageEngine.JITLLM)
+                throw new Main.Failure(set.get().id() + " is " + Kind.VISION.aNoun() + ", which --engine jitllm doesn't run; vision-language "
+                        + "models run on llama.cpp");
+            b.model(spec);
+        }
+        boolean loopback;
+        try { loopback = InetAddress.getByName(host).isLoopbackAddress(); }
+        catch (java.net.UnknownHostException e) { throw new Main.Failure("--host " + host + ": no such address"); }
+        String open = openWarning(host, loopback, key, keys);
+        if (open != null) err.println(open);
+        String progressPath = a.option("progress-file", null);
+        if (progressPath != null && progressPath.isBlank()) throw new UsageException("--progress-file needs a file");
+        boolean exitOnEof = a.has("exit-on-stdin-eof");
+        String stdinRefused = exitOnEof ? StdinCheck.refusal() : null;
+        if (stdinRefused != null) throw new Main.Failure(stdinRefused);
+
+        // every mistake above, a bad keys file and a port in use, are said before any model is downloaded
+        StartupProgress progress = progressPath == null ? null
+                : StartupProgress.of(Path.of(progressPath), a.all("model"), hub, s -> err.println("[fornax] " + s));
+        if (progress != null) b.preloading(progress::loading);
+        FornaxServer server;
+        try { server = b.build(); }
+        catch (BindException e) { throw new Main.Failure("can't listen on " + host + ":" + port + " (" + e.getMessage() + "); try another --port"); }
+        if (progress != null) progress.built();   // keys read, port bound
+        // Watched from here, so a parent that goes while the models download and load is noticed too. Exiting stops
+        // the server as Ctrl-C or SIGTERM does: by the shutdown hook below once it is serving, and before that by
+        // the process ending. The JVM's exit status is the 0 given here.
+        if (exitOnEof) StdinEnd.watch(System.in, "fornax-stdin-eof", () -> {
+            err.println("[fornax] stdin closed: shutting down");
+            System.exit(0);
+        });
+        try {
+            for (String spec : a.all("model")) {
+                var set = ModelCatalog.byName(spec);   // downloaded first, with its notes; anything else as the server loads it
+                if (set.isPresent())
+                    Models.fetch(spec, set.get().kind(), "server", set.get().kind() != Kind.IMAGE, hub, err, terminal,
+                            progress == null ? org.fornax4j.hub.PullListener.NONE : progress.download(set.get()));
+            }
+        } catch (IOException | RuntimeException e) { server.close(); throw e; }
+        try { server.start(); }
+        finally { if (progress != null) progress.stop(); }
+        // "Shutdown in progress" when stdin ended just as it started: the exit under way ends the server, and this
+        // isn't an error to print. Bounded: a load stuck in native code would otherwise keep the process from exiting
+        Duration bound = Duration.ofSeconds(shutdown);
+        try { Runtime.getRuntime().addShutdownHook(new Thread(() -> server.close(bound), "fornax-server-shutdown")); }
+        catch (IllegalStateException ignored) { }
+        if (progress != null) progress.finish();
+        err.println("[fornax] serving an OpenAI-compatible API at " + server.url() + (key != null && !key.isBlank() || keys != null ? " (API key required)" : "")
+                + "; Ctrl-C stops");
+        out.println(server.url());
+        out.flush();
+        try { server.await(); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        return 0;
+    }
+
+    /** The warning for a server other machines can reach that takes no key (neither --api-key nor --keys); else null. */
+    static String openWarning(String host, boolean loopback, String key, String keys) {
+        if (loopback || key != null && !key.isBlank() || keys != null) return null;
+        return "[fornax] warning: listening on " + host + " without an API key: anyone who can reach it can use it (--keys or --api-key)";
+    }
+
+    /** An environment variable set to nothing, as unset. */
+    static String blankAsNone(String s) { return s == null || s.isBlank() ? null : s; }
+}

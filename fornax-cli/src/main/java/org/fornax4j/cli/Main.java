@@ -1,0 +1,202 @@
+package org.fornax4j.cli;
+
+import org.fornax4j.CoreDumps;
+import org.fornax4j.hub.RepoIndex;
+import org.fornax4j.cli.Args.UsageException;
+import org.fornax4j.hub.HubException;
+import org.fornax4j.hub.FornaxHub;
+import org.fornax4j.hub.ModelCatalog;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.PrintStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/** The {@code fornax} command. */
+public final class Main {
+    private Main() {}
+
+    /** A failure with a message meant for people: printed without a stack trace, exit code 1. */
+    static final class Failure extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+        Failure(String message) { super(message); }
+    }
+
+    static final String USAGE = """
+            usage: fornax <command> [args]
+
+              pull <model> [file...]   download from Hugging Face into the HF cache
+              list                     the catalogue's models, what's downloaded, other GGUFs in the cache
+              rm <alias|org/name>      delete a model's files from the cache
+              chat <model> ["prompt"]  chat with a GGUF language model (interactive without a prompt)
+              image <model> "prompt"   draw an image (flux2-klein, ...)
+              song <model> "about"     make a song (ace-step-turbo, ...)
+              speak ["text"]           text to speech (kokoro)
+              transcribe <audio.wav>   speech to text (whisper-base.en)
+              see <model> <image>      ask a vision model about an image (qwen3-vl-4b, ...)
+              server [-m model]...     serve models over an OpenAI-compatible HTTP API
+              server keys add|revoke|list   the API keys a server takes with --keys
+              test <model>             load, generate a little, report speed
+              info                     native libraries, Java and cache locations
+
+            <model> is an alias, org/name[:TAG|:file.gguf], or a .gguf path. Aliases (Fornax's model catalogue):
+            %s
+            fornax <command> --help for more. Set FORNAX_VERBOSE=1 to see the engines' logs.""";
+
+    private static final Map<String, String> COMMAND_USAGE = Map.ofEntries(
+            Map.entry("pull", Pull.USAGE), Map.entry("list", Listing.USAGE), Map.entry("rm", Remove.USAGE),
+            Map.entry("chat", Chat.USAGE), Map.entry("image", Image.USAGE), Map.entry("song", Song.USAGE),
+            Map.entry("speak", Speak.USAGE), Map.entry("transcribe", Transcribe.USAGE), Map.entry("see", See.USAGE),
+            Map.entry("server", Server.USAGE), Map.entry("test", SmokeTest.USAGE), Map.entry("info", Info.USAGE));
+
+    public static void main(String[] argv) {
+        Server.httpLimits();   // before any HTTP server class loads
+        // fornax server loads models in this process, so an engine's abort() would leave a core holding the prompts, the
+        // models and the API key: off before any engine loads. The other commands run in the user's own terminal, at
+        // the user's limit.
+        if (argv.length > 0 && argv[0].equals("server")) CoreDumps.offForThisServer("fornax server");
+        System.exit(run(argv, System.out, System.err));
+    }
+
+    static int run(String[] argv, PrintStream out, PrintStream err) { return run(argv, FornaxHub::standard, out, err); }
+
+    /**
+     * {@link #run(String[], PrintStream, PrintStream)} with the Hub's cache and endpoint from {@code hubs}, which is
+     * asked only once the arguments are parsed: for a test that runs a command line against an empty cache, offline, so
+     * a command it takes goes as far as the download and no further.
+     */
+    static int run(String[] argv, java.util.function.Supplier<FornaxHub> hubs, PrintStream out, PrintStream err) {
+        if (argv.length == 0) { err.println(usage()); return 2; }
+        String cmd = argv[0];
+        List<String> rest = Arrays.asList(argv).subList(1, argv.length);
+        if (cmd.equals("-h") || cmd.equals("--help") || cmd.equals("help")) {
+            String sub = rest.isEmpty() ? null : rest.equals(List.of("server", "keys")) ? Keys.USAGE : COMMAND_USAGE.get(rest.get(0));
+            out.println(sub != null ? sub : usage());
+            return 0;
+        }
+        if (cmd.equals("--version") || cmd.equals("version")) {
+            String v = Main.class.getPackage().getImplementationVersion();
+            out.println("fornax " + (v == null ? "dev" : v));
+            return 0;
+        }
+        // fornax server keys ...: a command of its own under server's name, with its own options and help
+        boolean keys = cmd.equals("server") && !rest.isEmpty() && rest.get(0).equals("keys");
+        if (keys) { cmd = "server keys"; rest = rest.subList(1, rest.size()); }
+        String help = keys ? Keys.USAGE : COMMAND_USAGE.get(cmd);
+        if (help == null) { err.println("fornax: unknown command " + cmd + "\n\n" + usage()); return 2; }
+        try {
+            Args a = keys ? Args.parse(rest, Keys.OPTIONS, Set.of())
+                    : Args.parse(rest, valueOptions(cmd), flags(cmd), cmd.equals("server") ? Server.SHORT : Map.of());
+            if (a.has("help")) { out.println(help); return 0; }
+            if (keys) return Keys.run(a, System.getenv(Keys.ENV), out, err);
+            FornaxHub hub = hubs.get();
+            BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
+            return switch (cmd) {
+                case "pull" -> new Pull(hub, RepoIndex.standard(), out, err, in, terminal()).run(a);
+                case "list" -> { noArgs(a); yield Listing.run(hub, out); }
+                case "rm" -> Remove.run(a, hub, out, in, terminal());
+                case "chat" -> Chat.run(a, hub, in, out, err);
+                case "image" -> Image.run(a, hub, out, err);
+                case "song" -> Song.run(a, hub, in, out, err);
+                case "speak" -> Speak.run(a, hub, in, out, err);
+                case "transcribe" -> Transcribe.run(a, hub, out, err);
+                case "see" -> See.run(a, hub, out, err);
+                case "server" -> Server.run(a, hub, out, err);
+                case "test" -> SmokeTest.run(a, hub, out, err);
+                case "info" -> { noArgs(a); yield Info.run(hub, out); }
+                default -> throw new IllegalStateException(cmd);
+            };
+        } catch (UsageException e) {
+            err.println("fornax " + cmd + ": " + Fmt.message(e.getMessage()) + "\n\n" + help);
+            return 2;
+        } catch (Failure | HubException | IllegalArgumentException e) {   // IAE: a bad --revision, say
+            err.println("fornax " + cmd + ": " + Fmt.message(e.getMessage()));
+            return 1;
+        } catch (LinkageError e) {   // the engine's native library is missing or wouldn't load
+            Throwable root = e;
+            while (root.getCause() != null) root = root.getCause();
+            err.println("fornax " + cmd + ": couldn't load the native engine: " + Fmt.message(root.getMessage())
+                    + "\n  run fornax info to see where Fornax looks for " + Info.names());
+            return 1;
+        } catch (IOException e) {
+            err.println("fornax " + cmd + ": " + Fmt.name(describe(e)));   // its message may be a path in the cache
+            return 1;
+        } catch (UncheckedIOException e) {   // reading the cache, say: uncaught, the JVM would print it as it is
+            err.println("fornax " + cmd + ": " + Fmt.name(e.getMessage()));
+            return 1;
+        } catch (IllegalStateException e) {   // an engine reporting a failure (load or generate)
+            err.println("fornax " + cmd + ": " + Fmt.message(e.getMessage()));
+            return 1;
+        } catch (RuntimeException e) {   // a mistake here or in a library: its trace, whose messages the JVM would print as they are
+            var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
+            for (Throwable t = e; t != null && seen.add(t); t = t.getCause()) {   // causes may go round, which the JVM stops too
+                err.println((t == e ? "fornax " + cmd + ": " : "Caused by: ") + Fmt.message(t.toString()));
+                for (var frame : t.getStackTrace()) err.println("\tat " + Fmt.name(frame.toString()));
+            }
+            return 1;
+        }
+    }
+
+    /** An I/O failure in words: no connection to the Hub says so, rather than a bare java.net.ConnectException. */
+    static String describe(IOException e) {
+        if (!(e instanceof java.net.ConnectException || e instanceof java.net.UnknownHostException
+                || e instanceof java.net.http.HttpTimeoutException)) return e.toString();
+        Throwable t = e;
+        while (t.getMessage() == null && t.getCause() != null) t = t.getCause();
+        return "couldn't reach " + RepoIndex.endpoint() + " (" + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName())
+                + "). Check the network connection; with HF_HUB_OFFLINE=1, fornax uses only what is already downloaded.";
+    }
+
+    private static Set<String> valueOptions(String cmd) {
+        return switch (cmd) {
+            case "pull" -> Pull.OPTIONS;
+            case "chat" -> Chat.OPTIONS;
+            case "image" -> Image.OPTIONS;
+            case "song" -> Song.OPTIONS;
+            case "speak" -> Speak.OPTIONS;
+            case "transcribe" -> Transcribe.OPTIONS;
+            case "see" -> See.OPTIONS;
+            case "server" -> Server.OPTIONS;
+            case "test" -> SmokeTest.OPTIONS;
+            default -> Set.of();
+        };
+    }
+
+    private static Set<String> flags(String cmd) {
+        return switch (cmd) {
+            case "chat" -> Chat.FLAGS;
+            case "image" -> Image.FLAGS;
+            case "song" -> Song.FLAGS;
+            case "test" -> SmokeTest.FLAGS;
+            case "speak" -> Speak.FLAGS;
+            case "transcribe" -> Transcribe.FLAGS;
+            case "see" -> See.FLAGS;
+            case "server" -> Server.FLAGS;
+            case "rm" -> Remove.FLAGS;
+            default -> Set.of();
+        };
+    }
+
+    private static void noArgs(Args a) {
+        if (!a.positional().isEmpty() || !a.options().isEmpty()) throw new UsageException("takes no arguments");
+    }
+
+    static String usage() {
+        StringBuilder b = new StringBuilder();
+        for (var m : ModelCatalog.all())
+            b.append(String.format("  %-22s %-13s %s%n", m.id(), m.kind().name().toLowerCase(java.util.Locale.ROOT), m.title()));
+        return USAGE.formatted(b.toString().stripTrailing());
+    }
+
+    /** True when the user is at a terminal (for prompts, progress redrawing and interactive chat). */
+    static boolean terminal() {
+        var c = System.console();
+        return c != null && c.isTerminal();
+    }
+}
