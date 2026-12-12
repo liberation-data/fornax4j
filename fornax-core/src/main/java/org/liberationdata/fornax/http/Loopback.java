@@ -4,7 +4,7 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
- * The Host check shared by fornax-server and fornax-studio-server. A server bound to loopback is still reachable from
+ * The Host check shared by fornax-server and fornax-studio-server, and the loopback check of an address they call. A server bound to loopback is still reachable from
  * the web pages open in the user's browser, through DNS rebinding: a page's own name is pointed at 127.0.0.1, and its
  * requests carry that name as their Host. Answering only a Host that is a loopback address (or localhost) refuses them.
  *
@@ -21,7 +21,16 @@ public final class Loopback {
         if (host == null) return false;
         String h = host.toLowerCase(Locale.ROOT), suffix = ":" + port;
         if (!h.endsWith(suffix)) return false;
-        String name = h.substring(0, h.length() - suffix.length());
-        return name.equals("localhost") || name.equals("[::1]") || V4.matcher(name).matches();
+        return name(h.substring(0, h.length() - suffix.length()));
+    }
+
+    /**
+     * Whether name (a host, without its port) is localhost, [::1] or a 127.x.y.z address, as written; case aside. No
+     * name is looked up, and no other spelling of an address ({@code 127.1}, {@code 2130706433}) taken.
+     */
+    public static boolean name(String name) {
+        if (name == null) return false;
+        String n = name.toLowerCase(Locale.ROOT);
+        return n.equals("localhost") || n.equals("[::1]") || V4.matcher(n).matches();
     }
 }

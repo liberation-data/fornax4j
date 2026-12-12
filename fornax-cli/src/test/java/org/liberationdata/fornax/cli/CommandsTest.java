@@ -765,6 +765,39 @@ class CommandsTest {
     }
 
     /**
+     * {@code --voice-plugin NAME} reaches the server: its voice routes answer, under its key, that the plugin named
+     * isn't running (none is loaded here); a blank name is refused before anything starts.
+     */
+    @Test
+    void aServerStartedWithAVoicePluginServesTheVoiceRoutes() throws Exception {
+        var hub = org.liberationdata.fornax.hub.FornaxHub.builder().cacheRoot(tmp.resolve("hub")).offline(true).build();
+        var ps = new PrintStream(err, true, StandardCharsets.UTF_8);
+        Set<String> options = Set.of("port", "api-key", "data-dir", "voice-plugin");
+        var blank = assertThrows(Args.UsageException.class, () -> Server.run(args(options, "--port", "0", "--voice-plugin", " "),
+                hub, ps, ps));
+        assertEquals("--voice-plugin needs a plugin's name", blank.getMessage());
+        Path data = Files.createDirectories(tmp.resolve("data"));
+        var o = new java.io.PipedOutputStream();
+        var lines = new java.io.BufferedReader(new java.io.InputStreamReader(new java.io.PipedInputStream(o)));
+        var t = new Thread(() -> {
+            try { Server.run(args(options, "--port", "0", "--api-key", "sk-voice", "--data-dir", data.toString(),
+                    "--voice-plugin", "voice"), hub, new PrintStream(o, true), ps); }
+            catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+        });
+        t.start();
+        try (var http = java.net.http.HttpClient.newHttpClient()) {
+            var url = java.net.URI.create(lines.readLine()).resolve("/api/voice");
+            var r = http.send(java.net.http.HttpRequest.newBuilder(url).header("Authorization", "Bearer sk-voice")
+                    .timeout(java.time.Duration.ofSeconds(10)).build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, r.statusCode(), r.body());
+            assertTrue(r.body().replace(" ", "").contains("\"available\":false") && r.body().contains("isn't running"), r.body());
+        } finally {
+            t.interrupt();
+            t.join();
+        }
+    }
+
+    /**
      * {@code --load explicit} reaches the server: its {@code /health} says so. And {@code --data-dir} does: a pin saved
      * there is tried at start, one for a model that isn't here logged and kept, and the server starts all the same.
      */

@@ -1231,6 +1231,9 @@ fornax server [-m MODEL]... [options]
                        sharing its models (default: plugins/plugins.properties in --data-dir, if it
                        is there); the file and its folders must be root's or the server's user's,
                        written by no one else; see the server guide's Plugins
+  --voice-plugin NAME  serve voice on this computer through the plugin NAME (one that listens and
+                       speaks): GET /api/voice, and voice-only keys per user at /api/voice/keys,
+                       beside /v1 and under its keys; see the server guide's Plugins
   --budget-gb N        memory for loaded models: their files and the KV caches of llama.cpp chat
                        models, Qwen3-ASR and LFM3-Audio (default: this machine's memory less the
                        free-memory floor, within what its GPU may hold; 24 where it can't be read)

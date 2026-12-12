@@ -27,7 +27,7 @@ import java.util.Set;
  * ({@link org.liberationdata.fornax.CoreDumps#offForThisServer}).
  */
 final class Server {
-    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file", "shutdown-seconds", "plugins");
+    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file", "shutdown-seconds", "plugins", "voice-plugin");
     static final Set<String> FLAGS = Set.of("allow-downloads", "no-download-route", "exit-on-stdin-eof");
     static final Map<String, String> SHORT = Map.of("m", "model");
 
@@ -75,6 +75,9 @@ final class Server {
                                    sharing its models (default: plugins/plugins.properties in --data-dir, if it
                                    is there); the file and its folders must be root's or the server's user's,
                                    written by no one else; see the server guide's Plugins
+              --voice-plugin NAME  serve voice on this computer through the plugin NAME (one that listens and
+                                   speaks): GET /api/voice, and voice-only keys per user at /api/voice/keys,
+                                   beside /v1 and under its keys; see the server guide's Plugins
               --budget-gb N        memory for loaded models: their files and the KV caches of llama.cpp chat
                                    models, Qwen3-ASR and LFM3-Audio (default: this machine's memory less the
                                    free-memory floor, within what its GPU may hold; 24 where it can't be read)
@@ -209,6 +212,8 @@ final class Server {
         if (keys != null && keys.isBlank()) throw new UsageException("--keys needs a file");
         String plugins = a.option("plugins", null);
         if (plugins != null && plugins.isBlank()) throw new UsageException("--plugins needs a file");
+        String voicePlugin = a.option("voice-plugin", null);
+        if (voicePlugin != null && voicePlugin.isBlank()) throw new UsageException("--voice-plugin needs a plugin's name");
         // not given: worked out from this machine, as the server's own default is, and said at start
         Budget chosen = a.option("budget-gb", null) == null ? Budget.ofThisMachine() : null;
         if (chosen == null) {
@@ -242,7 +247,7 @@ final class Server {
         var b = FornaxServer.builder().host(host).port(port).apiKey(key).hub(hub)
                 .budget(chosen).pinCapBytes(pinCap).loading(loading).dataDir(dataDir)
                 .keysFile(keys == null ? null : Path.of(keys))
-                .plugins(pluginsFile(plugins, dataDir))
+                .plugins(pluginsFile(plugins, dataDir)).voicePlugin(voicePlugin)
                 .idleTimeout(idle == 0 ? null : Duration.ofMinutes(idle)).contextSize(ctx).parallel(parallel)
                 .languageEngine(engine)
                 .allowDownloads(a.has("allow-downloads"))

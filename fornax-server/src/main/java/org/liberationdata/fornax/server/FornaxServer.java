@@ -207,6 +207,12 @@ public final class FornaxServer implements AutoCloseable {
     private final Set<String> origins;
     /** Its plugins ({@link Builder#plugins}), started after its models load and stopped before they unload. */
     private final Plugins plugins;
+    /** The embedding app's own routes ({@link Builder#route}), by path. */
+    private final Map<String, AppRoute> appRoutes;
+    /** Whether models run on a GPU here, for the voice routes: read in the background from {@link #start}; null before. */
+    private volatile java.util.concurrent.CompletableFuture<Boolean> gpu;
+    /** Whether it serves the voice routes ({@link Builder#voicePlugin}). */
+    private final boolean voice;
     /** {@link #fornax()}: over the engines' providers, ended as it closes. */
     private final Fornax fornax;
     /** How long stopping waits for the plugins, at most ({@link Plugins#STOP_TIMEOUT}). */
@@ -258,11 +264,24 @@ public final class FornaxServer implements AutoCloseable {
         this.origins = Set.copyOf(b.cors);
         this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys);
         this.pluginStopTimeout = b.pluginStopTimeout;
+        Map<String, AppRoute> routes = new LinkedHashMap<>(b.appRoutes);
+        this.voice = b.voicePlugin != null;
+        // as a plugin's own listener (Plugins.load): with no keys, the plugin admits everyone, so other machines mustn't
+        // reach its key routes through these
+        if (voice && keys == null && !address.isLoopbackAddress())
+            throw new IllegalArgumentException("the voice plugin " + b.voicePlugin + " would make and revoke its keys for "
+                    + "any caller on " + address.getHostAddress() + ", which other machines can reach: give the server an API "
+                    + "key (--api-key or --keys), or let it listen on loopback");
+        if (voice) routes.put(VoiceRoutes.PATH, new VoiceRoutes(b.voicePlugin, this::pluginUrl, this::gpuHere));
+        this.appRoutes = Map.copyOf(routes);
         // a plugin refused (its jar not the one pinned, a name taken twice): before the port is taken and the pool made
         List<Plugins.Spec> wanted = new ArrayList<>();
         if (b.pluginsFile != null) PluginsFile.read(b.pluginsFile).forEach(e -> wanted.add(Plugins.Spec.of(e)));
         wanted.addAll(b.given);
         this.plugins = Plugins.load(wanted, keys != null, log);
+        // the voice routes' "isn't running" sends the caller here: a name none of the plugins has is said
+        if (voice && plugins.loaded().stream().noneMatch(l -> l.name().equals(b.voicePlugin)))
+            log.accept("warning: the voice plugin " + b.voicePlugin + " is none of this server's plugins: voice isn't available");
         Engines made = null;   // the engines made here, closed if the build fails after them (a test's own are its own)
         try {
             this.maxBody = Math.min(b.maxBodyBytes, Integer.MAX_VALUE - 8);   // an array's most
@@ -358,6 +377,8 @@ public final class FornaxServer implements AutoCloseable {
     public FornaxServer start() {
         try {
             videos.start();   // the clips of earlier servers no longer running: their jobs went with them
+            // what the voice routes look for: listing the devices loads the engine library, so not on a request's time
+            if (voice && gpu == null) gpu = java.util.concurrent.CompletableFuture.supplyAsync(() -> anyGpu(engines.devices()));
             if (requested != null) requested.restore();   // first: a saved pin of one needs it served
             if (pins != null) pins.restore(engines);
             warm.run();
@@ -384,6 +405,32 @@ public final class FornaxServer implements AutoCloseable {
      * a plugin's ({@link #close(Duration)} at most its timeout).
      */
     public Fornax fornax() { return fornax; }
+
+    /**
+     * Where the plugin named {@code name} serves its own listener, as {@code /health} lists it: its
+     * {@code ServerPlugin.url()} once it has started; empty before then, once it is stopping, for one whose start
+     * failed or that has no listener, and for a name no plugin has.
+     */
+    public java.util.Optional<java.net.URI> pluginUrl(String name) {
+        return java.util.Optional.ofNullable(plugins.url(Objects.requireNonNull(name, "name")));
+    }
+
+    /**
+     * Whether models run on a GPU here, for the voice routes: what {@link #start} read, waited for a little (2 seconds,
+     * inside a voice request's {@link VoiceRoutes#BUDGET}); false while it isn't known, or when it couldn't be read.
+     */
+    boolean gpuHere() {
+        var g = gpu;
+        if (g == null) return false;
+        try { return g.get(2, java.util.concurrent.TimeUnit.SECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+        catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) { return false; }
+    }
+
+    /** Whether any of {@code devices} isn't the CPU: a GPU, an integrated one or an accelerator. */
+    static boolean anyGpu(List<Devices.Device> devices) {
+        return devices.stream().anyMatch(d -> d.type() != Devices.Type.CPU);
+    }
 
     /** The port it listens on (the one chosen, for port 0). */
     public int port() { return http.getAddress().getPort(); }
@@ -509,7 +556,23 @@ public final class FornaxServer implements AutoCloseable {
 
     private interface Route { void handle(HttpExchange ex) throws IOException; }
 
+    /**
+     * A route of the embedding app's own, on the server's listener ({@link Builder#route}): given every request to its
+     * path, or under it, that the server's checks let in, whatever its method, and answers it.
+     */
+    @FunctionalInterface
+    public interface AppRoute {
+        /**
+         * Answers the request: its status and body sent through {@code exchange}, and any method it doesn't take
+         * answered (a 405 with {@code Allow}, say). Its body is the route's to read, and to bound. What it throws is
+         * answered as the server's own routes' errors are: a 500, its message kept to the server's log.
+         */
+        void handle(HttpExchange exchange) throws IOException;
+    }
+
     private Route route(String method, String path) {
+        AppRoute app = appRoute(appRoutes, path);
+        if (app != null) return app::handle;
         boolean get = method.equals("GET") || method.equals("HEAD"), post = method.equals("POST");
         // context_sizes: a load or pin takes a context size, and the estimate route answers; a server from before them
         // doesn't say it, and drops a size it is sent, so a client asks here first (fornax-api's takesContextSizes).
@@ -628,6 +691,16 @@ public final class FornaxServer implements AutoCloseable {
                     + (key != null ? " key=" + key : ""));
         }
         if (cut != null) throw cut;   // out of the handler: the JDK's server closes the connection
+    }
+
+    /** The app's route for {@code path}: the one whose path it is, or is under ({@code /api/voice/keys/k1} under {@code /api/voice/keys}); null for none. */
+    static AppRoute appRoute(Map<String, AppRoute> routes, String path) {
+        if (routes.isEmpty() || path == null || !path.startsWith("/")) return null;   // OPTIONS's *, say: no route's
+        for (String p = path; !p.isEmpty(); p = p.substring(0, p.lastIndexOf('/'))) {
+            AppRoute r = routes.get(p);
+            if (r != null) return r;
+        }
+        return null;
     }
 
     /**
@@ -2088,6 +2161,9 @@ public final class FornaxServer implements AutoCloseable {
         /** The plugins given to {@link #plugin}, in order. */
         private final List<Plugins.Spec> given = new ArrayList<>();
         private Duration pluginStopTimeout = Plugins.STOP_TIMEOUT;
+        /** The routes given to {@link #route}, by path. */
+        private final Map<String, AppRoute> appRoutes = new LinkedHashMap<>();
+        private String voicePlugin;
 
         private Builder() {}
 
@@ -2185,6 +2261,77 @@ public final class FornaxServer implements AutoCloseable {
                               Map<String, String> settings) {
             given.add(Plugins.Spec.given(plugin, listen, settings));
             return this;
+        }
+
+        /**
+         * A route of the embedding app's own on the server's listener, beside {@code /v1}: every request to
+         * {@code path}, or under it ({@code /api/voice/keys/k1} for {@code /api/voice/keys}), whatever its method, goes
+         * to {@code route}, once the server's own checks have let it in: its {@code Host} check, its {@link #corsOrigin}
+         * origins (a CORS preflight is answered for it) and its keys ({@link #apiKey}, {@link #keysFile}), as every
+         * route of the server's is held to them. Its request line is logged as theirs are. So an app that embeds the
+         * server adds an endpoint of its own on the server's port and under its keys, rather than a listener and
+         * keys of its own. A plugin's endpoints stay on its own listener.
+         *
+         * @param path  from {@code /}, with no {@code /} at its end, {@code .} or {@code ..} segment, {@code ?} or
+         *              {@code #}; not {@code /health} or {@code /v1}, nor under either, which are the server's own; and
+         *              neither under another app route's path nor over one
+         * @throws IllegalArgumentException for a path as above, or one given already
+         */
+        public Builder route(String path, AppRoute route) {
+            Objects.requireNonNull(path, "path");
+            Objects.requireNonNull(route, "route");
+            if (!appRoutePath(path))
+                throw new IllegalArgumentException("a route's path starts with /, has no empty, . or .. segment, ? or #, "
+                        + "and doesn't end with /: not " + path);
+            for (String own : List.of("/health", "/v1"))
+                if (path.equals(own) || path.startsWith(own + "/"))
+                    throw new IllegalArgumentException(path + " is the server's own: an app's route is another path");
+            free(path);
+            appRoutes.put(path, route);
+            return this;
+        }
+
+        /** Throws unless {@code path} is neither another route's, nor under or over one (the voice routes' too). */
+        private void free(String path) {
+            List<String> taken = new ArrayList<>(appRoutes.keySet());
+            if (voicePlugin != null) taken.add(VoiceRoutes.PATH);
+            for (String p : taken)
+                if (p.equals(path) || path.startsWith(p + "/") || p.startsWith(path + "/"))
+                    throw new IllegalArgumentException("the route " + path + " overlaps the route " + p);
+        }
+
+        /**
+         * Voice on this computer, for an app beside the server, through the plugin named {@code name}, one of its plugins
+         * ({@link #plugins}, {@link #plugin}) that listens and speaks on its own loopback listener and keeps keys of its
+         * own: on the server's listener, beside {@code /v1}, under the server's checks and keys as {@link #route}'s
+         * are, {@code GET /api/voice} says whether that plugin can listen and speak here now ({@code {available, reason,
+         * baseUrl}}: started, on loopback, a GPU here, and a speech recognition model and a voice it has), {@code POST
+         * /api/voice/keys {"user"}} makes a key for that user's listen and speak sockets only ({@code 201 {keyId, key,
+         * baseUrl}}; a 409 with the reason while voice isn't available) and {@code DELETE /api/voice/keys/{keyId}}
+         * revokes one (204, or 404). The plugin keeps the keys, asked with the caller's own key; they open nothing on
+         * {@code /v1}. A plugin that doesn't answer within the request's 4 seconds is a 502 to a POST or
+         * DELETE ({@code GET /api/voice} says so in its reason). {@code fornax server
+         * --voice-plugin NAME}.
+         *
+         * @param name the plugin's name; null or blank for none (the default)
+         * @throws IllegalArgumentException when a {@link #route} is on {@code /api/voice} or under or over it; and
+         *                                  {@link #build} throws one for a server without keys listening past loopback,
+         *                                  where the plugin, admitting everyone, would make keys for any machine's caller
+         */
+        public Builder voicePlugin(String name) {
+            String n = name == null || name.isBlank() ? null : name.strip();
+            if (n != null && voicePlugin == null) free(VoiceRoutes.PATH);
+            voicePlugin = n;
+            return this;
+        }
+
+        /** Whether {@code path} may be an app route's ({@link #route}). */
+        static boolean appRoutePath(String path) {
+            if (path.length() < 2 || !path.startsWith("/") || path.endsWith("/")) return false;
+            if (path.indexOf('?') >= 0 || path.indexOf('#') >= 0) return false;
+            for (String seg : path.substring(1).split("/", -1))
+                if (seg.isEmpty() || seg.equals(".") || seg.equals("..")) return false;
+            return true;
         }
 
         /**

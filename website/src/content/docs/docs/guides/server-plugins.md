@@ -227,6 +227,25 @@ runs then).
 `GET /health` lists the plugins running: `"plugins": [{"name": "models-list", "version": "1.0", "url":
 "http://127.0.0.1:8095/"}]`, and the server's log says each one as it starts.
 
+## Voice on this computer
+
+A plugin that listens and speaks on its own listener, and keeps keys of its own, such as
+[Mauna](https://github.com/liberation-data/mauna), can serve voice to an app beside the server through the server's
+own port. `fornax server --voice-plugin NAME` (`FornaxServer.Builder.voicePlugin`) adds, beside `/v1` and under the
+server's checks and keys:
+
+| Route | Answer |
+|---|---|
+| `GET /api/voice` | `{available, reason, baseUrl}`: whether the plugin NAME has started, listens on loopback, a GPU is here (one of the server's devices isn't the CPU) and it has a speech recognition model and a voice (its `GET /v1/models` lists `stt` and `tts`); `reason` says which isn't so; `baseUrl` is its own listener, only ever a loopback one |
+| `POST /api/voice/keys {"user"}` | `201 {keyId, key, baseUrl}`: a key for that user's listen and speak sockets only; a 409 with the reason while voice isn't available |
+| `DELETE /api/voice/keys/{keyId}` | 204 revoked; 404 for no such key; 503 while the plugin isn't running |
+
+The server keeps no keys for these: it asks the plugin's own key routes (`GET /v1/projects`, `POST` and `DELETE
+/v1/projects/{id}/keys`) over loopback with the caller's key, which the plugin takes as an admin key, as it takes every
+key of the server's (`ctx.auth()`). A key made so is in neither `--api-key` nor the keys file, so it opens nothing on
+`/v1`. All of a request's calls to the plugin end within 4 seconds; one that doesn't answer in time is a 502 to a POST
+or DELETE, and `GET /api/voice` says so in `reason`.
+
 ## Testing a plugin
 
 A plugin's integration test can run a real server, and the plugin's own code unchanged, without native libraries or
@@ -263,7 +282,10 @@ with models of the server's own (`model(...)`). Stand-ins are for tests only.
 
 ## Not yet
 
-- **Routes on the server's own listener.** A plugin serves on a listener of its own for now.
-- **Fornax4j Studio's server** doesn't load plugins yet: it has a model pool of its own, which a plugin's `Fornax`
-  would need to run on.
+- **Routes on the server's own listener.** A plugin serves on a listener of its own for now. An app that embeds the
+  server can add routes of its own there (`FornaxServer.Builder.route`), and find where a plugin serves with
+  `FornaxServer.pluginUrl(name)`.
+- **Fornax4j Studio's server** loads plugins only with the server in its backend (`FORNAX_STUDIO_ENGINE=server`), from
+  the plugins file the app names (`FORNAX_STUDIO_PLUGINS`), with its voice plugin (`FORNAX_STUDIO_VOICE_PLUGIN`). Its
+  own model pool, used otherwise, has none.
 - **Out-of-process plugins**, for code that isn't trusted.

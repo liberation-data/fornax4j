@@ -16,4 +16,12 @@ class LoopbackTest {
             assertFalse(Loopback.host(h, 8080), h);
         assertFalse(Loopback.host(null, 8080));
     }
+
+    @Test void aNameIsLoopbackAsWrittenOnly() {
+        for (String n : new String[]{"localhost", "LocalHost", "127.0.0.1", "127.1.2.3", "[::1]"}) assertTrue(Loopback.name(n), n);
+        for (String n : new String[]{"127.1", "2130706433", "127.999.0.1", "cafe", "[::ffff:127.0.0.1]", "0.0.0.0",
+                "127.0.0.1.evil.example", "", "localhost:8080"})
+            assertFalse(Loopback.name(n), n);
+        assertFalse(Loopback.name(null));
+    }
 }

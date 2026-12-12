@@ -1090,10 +1090,7 @@ final class Placement implements AutoCloseable {
     }
 
     /** localhost, a 127.x address or [::1]: plain http there doesn't cross the network. */
-    static boolean loopback(String host) {
-        String h = host.toLowerCase(Locale.ROOT);
-        return h.equals("localhost") || h.matches("127(\\.\\d{1,3}){3}") || h.equals("[::1]");
-    }
+    static boolean loopback(String host) { return org.liberationdata.fornax.http.Loopback.name(host); }
 
     @Override public void close() {
         if (fornax != null) fornax.close();
