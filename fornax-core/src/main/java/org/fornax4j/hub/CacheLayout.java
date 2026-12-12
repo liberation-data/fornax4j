@@ -60,6 +60,9 @@ final class CacheLayout {
 
     Path blob(String repo, String etag) { return repoDir(repo).resolve("blobs").resolve(etag); }
 
+    /** The repo's blobs folder, absolute: {@link #blobOf} gives blobs in it. */
+    Path blobs(String repo) { return repoDir(repo).resolve("blobs").toAbsolutePath().normalize(); }
+
     Path incomplete(String repo, String etag) { return repoDir(repo).resolve("blobs").resolve(etag + ".incomplete"); }
 
     Path lockDir(String repo) { return root.resolve(".locks").resolve(folderName(repo)); }
@@ -253,7 +256,6 @@ final class CacheLayout {
     Path blobOf(String repo, Path entry) throws IOException {
         if (!Files.isSymbolicLink(entry)) return null;
         Path target = entry.getParent().resolve(Files.readSymbolicLink(entry)).toAbsolutePath().normalize();
-        Path blobs = repoDir(repo).resolve("blobs").toAbsolutePath().normalize();
-        return blobs.equals(target.getParent()) ? target : null;
+        return blobs(repo).equals(target.getParent()) ? target : null;
     }
 }
