@@ -1,5 +1,252 @@
 # Changelog
 
+## 0.3.15 (2026-12-12)
+
+Streamed speech: a conversation's first words play while the rest is still being made. Object detection, in-process
+and on a Fornax4j Server, with Grounding DINO and Florence-2, which also captions images and reads their text.
+Decisions: a chat model chooses among labels in one pass and says how sure it is. An image model can draw with
+another text encoder. An app that embeds a Fornax4j Server can use its models in-process and give it plugins from its
+own code, and a server serves what is in its Hugging Face cache. fornax-api's client has timeouts, including one that
+ends a streamed chat whose server went silent. The natives jars are about a quarter of their old size, and ONNX
+Runtime's are published only when they change.
+
+### Behaviour changes
+
+- Fornax4j Server serves every GGUF model in its Hugging Face cache by reference, without `-m` or
+  `--allow-downloads`; remove a model from the cache, or give the server a cache of its own, to keep it from being
+  served (see Server, below).
+- A streamed chat from a Fornax4j Server that sends nothing for 5 minutes fails with `ServerUnreachableException`
+  rather than waiting for ever (`FornaxConfig.Builder.readTimeout`).
+- A streamed event or line from a Fornax4j Server of more than 64 MiB fails the call with `UnexpectedReplyException`
+  (`FornaxConfig.Builder.maxStreamEvent`, `fornax.stream.max.event.mb`).
+- `fornax-core` and `fornax-server` depend on `org.tukaani:xz` 1.12 to unpack the natives jars, so they are no longer
+  JDK only (`fornax-api` still is).
+- A build that names Fornax4j's version on a `fornax-onnxruntime-<os>-<arch>` jar takes `1.29.0-1` from this release
+  on; through the BOM nothing changes.
+
+### Streamed speech
+
+- Streamed speech, so that a conversation's first words play while the rest is still being made: fornax-api's
+  `Speaker.speakAsync(text, voice, speed, sampleRate, onChunk)` speaks the text a sentence at a time (a first
+  sentence over 60 characters is cut at its first clause at least 15 characters in, so the first chunk comes quickly)
+  and gives each `SpeechChunk`
+  (`samples`, `sampleRate`, the `text` it speaks) to the callback as soon as it is spoken, off the calling thread. It is
+  checked as `speak` is before it returns, and every `Speaker` has it; cancelling the future stops the speech, and once
+  `cancel` has returned no chunk comes (barge-in). A Fornax4j Server's `/v1/audio/speech` takes OpenAI's
+  `stream_format`: `sse` sends OpenAI's `speech.audio.delta` events of 16-bit PCM, with the piece's `text`, then
+  `speech.audio.done`; `audio` sends the raw `pcm`, or a `wav` of no length; the rate goes in `X-Sample-Rate`, and a
+  client that hangs up stops the speech. Without `stream_format` the reply is the one WAV, as before. The server's
+  client streams through `sse`; from a server from before it, the whole WAV comes as one chunk
+  ([#680](https://github.com/liberation-data/fornax4j/issues/680))
+
+### Object detection and Florence-2
+
+- Object detection through fornax-api: `Detector.detect(DetectRequest)` finds what labels name in a PNG or JPEG, each
+  as a label, a score and a box in the image's pixels, best first (`Detections`). With fornax-onnx on the classpath,
+  `Fornax.open()` runs the catalogue's `grounding-dino-tiny` in-process, listed, loaded, pinned and unloaded in the one
+  model pool as every engine's model is; `Fornax.detector(id)` opens one. `Capability.DETECTION` is now its trait.
+  WebP isn't taken: the JDK reads none ([#751](https://github.com/liberation-data/fornax4j/issues/751)).
+- Fornax4j Server detects too, at `POST /v1/detections`: JSON with the image as base64 or a `data:` URL, the labels,
+  and optionally `threshold`, `max_detections` and `nms_iou`, answered with the image's size, each detection's label,
+  score and box, and `timings` (`waited_ms`, `loaded_ms`, `elapsed_ms`). A detection set is listed with kind
+  `detection`, and loads, pins and unloads in the server's pool; `fornax server -m grounding-dino-tiny` serves one, and
+  `fornax pull` says so. fornax-server depends on fornax-onnx, and the `fornax` command carries ONNX Runtime's natives
+  jar for each platform it has one for. Without the library the server still starts: `GET /health` says
+  `"detection": false`, and a detection is a 400 `onnxruntime_unavailable` that says what to do
+  ([#751](https://github.com/liberation-data/fornax4j/issues/751)).
+- Florence-2 base in fornax-onnx: one model that captions an image, finds the things in it with their names, and reads
+  its text, line by line with each line's corners. `Florence2.open(VisionWeights.FLORENCE_2_BASE, options)` runs a
+  `Florence2.Task` (`OD`, `CAPTION`, `DETAILED_CAPTION`, `MORE_DETAILED_CAPTION`, `DENSE_REGION_CAPTION`, `OCR`,
+  `OCR_WITH_REGION`) and gives its answer as `Florence2.Text`, `Florence2.Boxes` or `Florence2.Lines`, in the image's
+  own pixels. It decodes with 3 beams as the model's generation config asks, or greedily with `Florence2.Options`, and
+  gives the same tokens and boxes as transformers' Florence-2 on the images it is tested with. The catalogue's
+  `florence-2-base` is onnx-community's export, MIT, about 1.1 GB (`fornax pull florence-2-base`). With it:
+  `ByteLevelBpe`, the byte-level BPE tokenizer of BART and RoBERTa, in plain Java; `Rgb.resize(width, height,
+  Rgb.Filter.BICUBIC)`, Pillow's bicubic resize; and `OrtSession.Options.withInitializers`, which replaces a model's
+  initializers by name, for an export with a wrong constant baked in, as Florence-2's vision encoder has
+  ([#752](https://github.com/liberation-data/fornax4j/issues/752)).
+- Florence-2 detects through fornax-api and Fornax4j Server too: `POST /v1/detections` with `florence-2-base` and no
+  `labels` (left out, or `[]`) answers with what it finds in the image, each named by the model, its `score` null, as
+  Florence-2 gives none, in the order it wrote them; `Detector.detect(image)` and `DetectRequest.of(image)` do the same
+  in Java, in-process or through a server. `labels` may now be empty: Grounding DINO still needs at least one, and a
+  request with labels to it is answered as before. What a model can't use is a 400 on its field before the model is
+  loaded, never ignored: no labels for Grounding DINO; labels, `threshold` or `nms_iou` for Florence-2, which scores
+  nothing (`max_detections` keeps the first it wrote). `Detections.Detection`'s `score` is a `Float`, null from a model
+  that gives none. ONNX Runtime failing part-way through a detection, with either model, fails the model as any engine's
+  does: a `ModelFailedException`, a 503 `model_failed` from a server, and the next call loads it again. In the model
+  budget `florence-2-base` counts its 1,038 MB of files and 4 GB besides, as measured on the CPU
+  ([#752](https://github.com/liberation-data/fornax4j/issues/752)).
+
+### Decisions
+
+- Decisions: a chat model chooses among labels, each scored as its whole answer in one pass rather than sampled, so
+  the answer is always one of the labels and says how sure the model was. fornax-api's new `Decider`
+  (`fornax.decider(id)`, the `DECIDE` trait of every chat model llama.cpp runs) takes a `DecideRequest` (an
+  instruction, an input and 2 to 64 labels, with a system prompt and images if given) and gives a `Decision`: each
+  label's `logprob` and `probability`, its `best()` and its `coverage()`. A list of requests against one instruction
+  goes to the engine as one call, which reads the instruction once. A Fornax4j Server runs it at `POST /v1/decide`;
+  a server from before it lists no `decide` for its models, so fornax-api's client refuses them as any missing trait. A model loaded with
+  slots (`--parallel` above 1) can't decide yet, nor can jitllm
+  ([#769](https://github.com/liberation-data/fornax4j/issues/769)).
+
+### Text encoders
+
+- `fornax image <model> --text-encoder <file|org/name:TAG|alias>` loads another text encoder in place of the image
+  model's own, after checking from both headers that it is the same architecture, width and number of layers; one that
+  isn't is refused, naming both. Java code makes the same check with `TextEncoders.mismatch(own, replacement)`
+  ([#758](https://github.com/liberation-data/fornax4j/issues/758)).
+- Fornax4j Server's `/v1/images/generations` and `/v1/images/edits` take `text_encoder`, Fornax4j's own field like
+  `steps` and `cfg_scale`, and fornax-api's `ImageRequest` and `ImageEditRequest` take `withTextEncoder(...)`, sent as
+  that field to a server and run alike in-process: another text encoder in place of the image model's own, by path
+  (in-process only), `org/name[@commit][:TAG]` reference or chat model's alias, checked against the model's own as
+  `fornax image --text-encoder` checks it. It must be on disk already: one that isn't is a `404` on `text_encoder`
+  (`UnknownModelException` in-process), and nothing is downloaded for it, whatever the server or `Fornax` may download
+  otherwise; one of another shape is a `400` there naming both. The model loaded with it is kept apart from the model
+  with its own, and unloaded with it. The records' constructors without it still compile
+  ([#758](https://github.com/liberation-data/fornax4j/issues/758)).
+- `fornax pull` of a repo's GGUF brings the repo's model card (`README.md`, up to 1 MiB) into the same snapshot, and a
+  language model whose card says it is a text encoder for image models (`pipeline_tag: text-to-image` and the tag
+  `text-encoder`) is named for the image models whose own encoder has its architecture, width and layers:
+  `Try it: fornax image <model> "…" --text-encoder <org/name:TAG>` in place of `fornax chat`, or a line saying it fits
+  none. `fornax list` lists it as a text encoder for those models, Fornax4j Studio's model list and lookups give them as
+  `textEncoderFor`, and Java code asks `TextEncoders.imageSets(gguf)`. It stays a language model for loading, and
+  deleting or removing (`fornax rm`) a snapshot's last model file takes its card with it
+  ([#758](https://github.com/liberation-data/fornax4j/issues/758)).
+- Fornax4j Studio's `POST /api/image` takes an optional `textEncoder`: another text encoder in place of the image
+  model's own, an `org/name[@commit][:TAG]` reference or a chat model's alias, as `/api/models`' `textEncoderFor`
+  names them. With a Fornax4j Server, the one in Studio's backend included, it is sent as the request's
+  `text_encoder`, and the server finds and checks it. On this computer it is found in the cache and model folders
+  alone, never downloaded (a 404 `model_not_found` when it isn't there), a path is refused as a server refuses one,
+  and one of another shape than the model's own is refused before anything loads, naming both shapes. It draws with
+  a model of its own in the pool, never shared with the model loaded with its own encoder, and unloading the model
+  unloads it too. The `done` event says which text encoder drew, null for the model's own
+  ([#813](https://github.com/liberation-data/fornax4j/issues/813)).
+- `LocalModels.variantKey` and `LocalModels.variantOf`: the pool key of a model with another file in one of its roles,
+  and the model's key read back from it; `TextEncoders.namesCachedModel`: whether a name is one `TextEncoders.cached`
+  takes, read from the name alone ([#813](https://github.com/liberation-data/fornax4j/issues/813)).
+
+### Server
+
+- `FornaxServer.fornax()`: a Fornax4j Server's models to the process it runs in, in-process: a `Fornax` over the same
+  engines and model pool as its routes and its plugins, without HTTP or keys, so that an app running a server inside
+  itself calls the same loaded models rather than loading a second copy. Ended by the server's `close`
+  ([#728](https://github.com/liberation-data/fornax4j/issues/728)).
+- Fornax4j Server serves what is in its Hugging Face cache: every GGUF model there that runs by reference is listed in
+  `GET /v1/models` and served by its `org/name:file` reference (or any reference to the same file, `org/name:Q4_K_M`)
+  without `-m` or `--allow-downloads`, from disk, never fetched. Until now, without `--allow-downloads`, a server
+  served only its `-m` models and catalogue models already downloaded. To keep a model from being served, remove it
+  from the cache or give the server a cache of its own (`HF_HUB_CACHE`); with GGUFs in the cache from repos you don't
+  trust, run the server with `FORNAX_ISOLATION=process`. A reference on a branch or tag (`@main`) is still served only
+  with `-m` or `--allow-downloads`
+  ([#747](https://github.com/liberation-data/fornax4j/issues/747)).
+- `fornax server` loads `plugins/plugins.properties` from its data directory (`--data-dir`) when it is there and
+  `--plugins` isn't given, so a plugin is installed by putting its jar and its pin in that folder; `--plugins FILE`
+  still names another file, and `FornaxServer.Builder.plugins(path)` loads only the file it is given. The plugins file
+  is held to the keys file's ownership rules: on Linux and macOS, a plugins file, or a `dir` it sets, that someone other
+  than root or the server's user could write, or that is on a path they could change, stops the server starting, with
+  the `chmod` that fixes it ([#789](https://github.com/liberation-data/fornax4j/issues/789)).
+- `FornaxServer.Builder.plugin(ServerPlugin, InetSocketAddress, Map)`: a server plugin from the code of an app that
+  embeds the server, with no jar, SHA-256 pin or plugins file, as that code is already in the JVM and trusted. It runs
+  as a plugins file's plugin does, by the same code: started after the models load and stopped before they unload,
+  with the same `ctx` (its settings, and `ctx.fornax()` over the server's models), the same start-failure handling,
+  and the same rule for its listener (past loopback only with the server's API key). Its name is its `name()`, which no
+  other plugin, given or in the plugins file, may share, and an instance runs in one server at a time. Third-party jars
+  still go through the plugins file
+  ([#812](https://github.com/liberation-data/fornax4j/issues/812)).
+
+### fornax-api (preview)
+
+- fornax-api: how long a Fornax4j Server is waited for is set on `FornaxConfig.builder()`, the same for every server
+  the config names: `connectTimeout` (10 s), `requestTimeout`, for a reply to begin (an hour), and `readTimeout`, for
+  each next byte of a reply that has begun (5 minutes), each from 1 ms to 1 day. The read timeout is new: a streamed
+  chat whose server stalled after its first bytes waited for ever, and now fails and hangs up, which stops the
+  generation there. Every route is bounded alike, `models()` and opening a model included; `/health` a minute at most
+  and a video job's delete 2 seconds, or the request timeout where shorter. A bound that runs out is a
+  `ServerUnreachableException` that names it and its setting. The connect and request defaults are the waits from
+  before ([#809](https://github.com/liberation-data/fornax4j/issues/809)).
+- `FornaxHub.Builder.token(Supplier<String>, from)`: a Hugging Face token that may change while the hub is in use, as
+  an app's settings change it, asked for as each request to the Hub is made, so a new one is used from the next request
+  on, with the same hub ([#728](https://github.com/liberation-data/fornax4j/issues/728)).
+- fornax-api reads a server's streamed reply, a chat's or speech's, up to a cap: an event, or a line, of more than
+  64 MiB fails the call with an `UnexpectedReplyException`, and the stream is closed. An older server's whole WAV in
+  place of streamed speech is held to the same cap. The cap holds the largest a Fornax4j Server sends, a piece of
+  streamed speech, with room to spare; set it with `fornax.stream.max.event.mb` (`FORNAX_STREAM_MAX_EVENT_MB`) or
+  `FornaxConfig.builder().maxStreamEvent(bytes)` ([#776](https://github.com/liberation-data/fornax4j/issues/776)).
+
+### Models
+
+- A model set can have optional parts, which its pull leaves out: `ModelSet.optional()`, its `OptionalGroup`s, are
+  not among `parts()`, so the server, Fornax4j Studio and a plain pull never load, require or size them.
+  `fornax pull <alias> --with <part>` pulls one with the model, `fornax list` shows each under its model, downloaded
+  or not, and `fornax rm` removes them with it. From Java, `ModelSet.including(names)`, `includingAll()` and
+  `group(name)` ([#773](https://github.com/liberation-data/fornax4j/issues/773)).
+- FLUX 3 Image Klein's prompt upsampler, Black Forest Labs' `flux-3-image-klein-pup` (Apache-2.0, a Qwen3.5-9B
+  fine-tune), quantised to GGUF in unsloth's repo, as the optional part `pup` of `flux3-klein`:
+  `fornax pull flux3-klein --with pup` pulls it (the Q8_0 GGUF, its F16 projector and Black Forest Labs' system
+  prompts, pinned), and `fornax image flux3-klein "…" --upsample` has it rewrite the prompt into the detailed caption
+  the model was trained on, prints that caption, frees the upsampler and draws with it; with `--ref`, it writes the
+  edit around the reference image. `fornax image` never downloads it: without it, `--upsample` says to pull it first.
+  From Java, `PromptUpsampler` (fornax-sd) asks it through any vision chat, as Black Forest Labs' inference code
+  does ([#773](https://github.com/liberation-data/fornax4j/issues/773)).
+
+### Studio
+
+- Fornax4j Studio's backend can run its models on a Fornax4j Server started inside it (`FORNAX_STUDIO_ENGINE=server`,
+  off by default): one model pool, which the server's routes and other apps on this computer share with Studio. It
+  listens on 127.0.0.1 only, always with a key (the app's secret for the launch, else one made at start, and the keys
+  in `<home>/server/keys`), keeps its pins in `<home>/server`, and uses the Hub token the app gives, as it changes.
+  `/api/placement` says `inProcess` ([#728](https://github.com/liberation-data/fornax4j/issues/728)).
+- The Fornax4j Server in Fornax4j Studio's backend (`FORNAX_STUDIO_ENGINE=server`) listens on the server's default
+  port, 54154, rather than any free port, so other apps on this computer find it at the same address from one launch to
+  the next. When that port is in use (a second Studio, or a `fornax server`, on 127.0.0.1 or on every address), it
+  listens on a free port on 127.0.0.1 instead, its log line saying which and why, and `GET /api/placement` gives
+  `server` as the address it listens on and `portTaken` as the port it wanted
+  ([#734](https://github.com/liberation-data/fornax4j/issues/734)).
+
+### Smaller downloads
+
+- The natives jars hold the engines' libraries as one `natives.tar.xz`, stored, with a `natives.sha256` giving each
+  library's name, size and SHA-256: the Linux Vulkan jar is about 29 MB rather than 131 MB. The first load of a
+  version unpacks it into the cache as before, in a temporary folder whose every library is checked against the list
+  before it is renamed into place, which takes a few seconds once; several JVMs starting at once take turns. An archive
+  holding anything but those libraries (a path, a link, a device), cut short, or not matching its list is refused, and
+  nothing of it kept. `fornax-core` depends on `org.tukaani:xz` 1.12 (XZ for Java, 0BSD) to read it, so `fornax-core`
+  and `fornax-server` are no longer JDK only. Natives jars up to 0.3.14 still load
+  ([#794](https://github.com/liberation-data/fornax4j/issues/794)).
+- ONNX Runtime's natives jars, `org.fornax4j:fornax-onnxruntime-<os>-<arch>`, have a version of their own: ONNX
+  Runtime's and a build number, starting at `1.29.0-1`. They are published once per change to what goes into them,
+  not with every release, which saves about 25 MB on Maven Central each time. The selector POM `fornax-onnxruntime` and
+  `fornax-bom` stay at Fornax4j's version and name the jars at theirs, so dependencies that take their versions from
+  the BOM resolve as before; a build that named Fornax4j's version on a `fornax-onnxruntime-<os>-<arch>` jar takes
+  `1.29.0-1` from this release on. 0.3.14 and earlier are unchanged
+  ([#793](https://github.com/liberation-data/fornax4j/issues/793)).
+- The javadoc jars are built without web fonts, about 4 MB smaller each; the pages use the system's fonts
+  ([#792](https://github.com/liberation-data/fornax4j/issues/792)).
+
+### Release
+
+- The release asks Maven Central less, and waits as Central asks: a throttled answer is retried on the same host after
+  its Retry-After, or else after a doubling backoff, within a limit, and never read as "not there". A version already
+  on Central is never uploaded again because a check was throttled, and the wait for a release to appear polls one
+  file at a time ([#823](https://github.com/liberation-data/fornax4j/issues/823)).
+
+### Fixes
+
+- Fornax4j Server's `GET /v1/models` (and so Fornax4j Studio's Models list on a server) and `Fornax.models()` list
+  every GGUF model in the Hugging Face cache by its `org/name:file` reference, with its kind read from its header: a
+  model pulled with `fornax pull org/name:TAG`, or fetched by another Hugging Face tool, shows without a load or a
+  restart and stays listed once unloaded. Downloads under way, split models not wholly there, projectors, catalogue
+  sets' files, unreadable files and encoders that run nothing on their own stay out, and a file listed by another name
+  isn't listed twice; headers are read once per file. The pull's "Try it" line for a reference names the server's
+  route ([#747](https://github.com/liberation-data/fornax4j/issues/747)).
+- `FornaxServer.Builder.build()` that fails once it has made the server's model pool (its port in use, a
+  `java.net.BindException`) closes that pool, rather than leave its reaper thread running: an app that tries another
+  port after a busy one leaves nothing behind for each try
+  ([#734](https://github.com/liberation-data/fornax4j/issues/734)).
+- Fornax4j Studio with the server in its backend (`FORNAX_STUDIO_ENGINE=server`) takes the Hugging Face token the app sets,
+  as without a server, and the server inside uses it; it was refused as on a server elsewhere
+  ([#797](https://github.com/liberation-data/fornax4j/issues/797)).
+
 ## 0.3.14 (2026-12-11)
 
 Live transcription: a local Whisper model listens to audio as it arrives and says what was said as it goes, with a
