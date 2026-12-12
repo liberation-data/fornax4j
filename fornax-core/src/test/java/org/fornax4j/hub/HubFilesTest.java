@@ -365,6 +365,29 @@ class HubFilesTest {
         assertTrue(Files.exists(blob(f)));
     }
 
+    @Test void whereLinksFailAPartialDownloadTheSizeOfTheCopyStays() throws Exception {
+        fake.add(REPO, "bad.gguf", 4_000, true);
+        FornaxHub hub = copying();
+        hub.pull(set("bad.gguf"), PullListener.NONE);
+        Path incomplete = partial("e".repeat(64), "other.gguf", 4_000, 9_000);
+
+        assertEquals(8_000, hub.deleteFile(REPO, "bad.gguf").bytesFreed());
+        assertTrue(Files.exists(incomplete), "a pull's, not a blob");
+    }
+
+    @Test void whereLinksFailAModelsLastFileTakesItsCardsBlobToo() throws Exception {
+        fake.add(REPO, "one-Q4_0.gguf", 3_000, true);
+        fake.add(REPO, ModelCard.FILE, 100, false);
+        FornaxHub hub = copying();
+        Path card = hub.fetch(REPO + ":one-Q4_0.gguf", PullListener.NONE).get("gguf").resolveSibling(ModelCard.FILE);
+        assertTrue(Files.isRegularFile(card, java.nio.file.LinkOption.NOFOLLOW_LINKS));
+
+        Removal r = hub.deleteFile(REPO, "one-Q4_0.gguf");
+        assertEquals(6_200, r.bytesFreed(), "each copy and the blob it was made from");
+        assertTrue(r.removed().contains(card), r.removed().toString());
+        assertFalse(Files.exists(cache.resolve(FOLDER)), "the repo it emptied goes too");
+    }
+
     @Test void aSnapshotThatIsALinkIsNotEntered() throws Exception {
         fake.add(REPO, "bad.gguf", 4_000, true);
         hub().pull(set("bad.gguf"), PullListener.NONE);
