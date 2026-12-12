@@ -265,6 +265,7 @@ public final class FornaxConfig {
         if (!timeouts.equals(Timeouts.DEFAULT))   // as before, unless set
             b.append(", connectTimeout=").append(span(timeouts.connect())).append(", requestTimeout=")
                     .append(span(timeouts.request())).append(", readTimeout=").append(span(timeouts.read()));
+        if (maxStreamEvent != RemoteServer.MAX_EVENT_BYTES) b.append(", maxStreamEvent=").append(maxStreamEvent);
         return b.append(']').toString();
     }
 

@@ -742,6 +742,9 @@ class FornaxTest {
         assertEquals("a stream's cap must be from 1 byte to 2047 MiB, not " + ((2047L << 20) + 1),
                 assertThrows(IllegalArgumentException.class, () -> FornaxConfig.builder().maxStreamEvent((2047L << 20) + 1)).getMessage());
         assertThrows(IllegalArgumentException.class, () -> new RemoteServer(URI.create("http://127.0.0.1:1"), null, 0));
+        assertEquals("FornaxConfig[server=local, models={}]", FornaxConfig.builder().build().toString(), "the default unsaid");
+        assertEquals("FornaxConfig[server=local, models={}, maxStreamEvent=1000]",
+                FornaxConfig.builder().maxStreamEvent(1000).build().toString());
     }
 
     @Test
