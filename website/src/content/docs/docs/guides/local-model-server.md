@@ -18,18 +18,20 @@ route, field and option.
 
 ## Turn it on
 
-In Studio, open **Settings → Other apps** and turn on **Let other apps use these models**. Studio reads the setting
+In Studio (0.4.1 or later), open **Settings → Other apps** and turn on **Let other apps use these models**. Studio reads the setting
 when it starts, so quit Studio and open it again.
 
-<!-- screenshot: Settings → Other apps, the switch on, with the address and Copy key (Studio 0.4.1) -->
+![Settings → Other apps in Fornax4j Studio 0.4.1: Let other apps use these models, turned on, saying From the next start: on](/guides/studio-other-apps-switch.png)
 
-Settings → Other apps then shows two things:
+After the restart, Settings → Other apps shows two things:
 
 - **The address**, normally `http://127.0.0.1:54154`, with **Copy address**. If another program has port 54154, Studio's server takes a free
   port and Settings shows that one. Look again after Studio restarts.
 - **Copy key.** Other apps send this key as a bearer token, which is what an OpenAI client's `api_key` is. Studio
   makes the key and keeps it in the system keychain. **Copy key** puts it on the clipboard and never shows it. Where
   there's no keychain, Studio makes no key, says why, and its server takes only Studio's own requests.
+
+![After the restart: the address Studio's server listens on, with Copy address and Copy key](/guides/studio-other-apps-running.png)
 
 The examples below read both from the environment:
 
