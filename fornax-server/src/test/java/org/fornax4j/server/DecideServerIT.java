@@ -77,6 +77,6 @@ class DecideServerIT {
         // one at a time, as in the batch: the instruction kept between requests changes nothing
         Decider d = local.decider(model);
         for (int i = 0; i < INPUTS.size(); i++)
-            assertEquals(here.get(i).labels().getFirst().logprob(), d.decide(requests().get(i)).labels().getFirst().logprob(), 1e-5);
+            assertEquals(here.get(i).labels().getFirst().logprob(), d.decide(requests().get(i)).labels().getFirst().logprob());
     }
 }

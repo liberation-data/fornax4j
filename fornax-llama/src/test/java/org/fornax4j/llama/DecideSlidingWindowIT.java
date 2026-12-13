@@ -12,16 +12,12 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * Decide on a sliding-window model, Gemma 4 E4B (#769), with inputs longer than its window and a request kept after
  * one that ran past it. Gemma's template also folds the system message into the first user turn, so the shared part
- * ends inside that turn. Each request scores as it would alone to within {@link #TOLERANCE}: after a long request the
- * rest of the next sits elsewhere in the cache than it would alone, and the GPU sums its attention in another order (a
- * thousandth of a nat here; on Qwen3 0.6B, DecideIT's, under a millionth). When the model is in the Hugging Face
- * cache; skipped otherwise.
+ * ends inside that turn. Each request scores exactly as it would alone: what an earlier request left in the cache,
+ * taken off or passed by the window, is zeroed before the next request reads it, so the cells a request masks hold what
+ * they would on a fresh cache (#875). When the model is in the Hugging Face cache; skipped otherwise.
  */
 class DecideSlidingWindowIT {
     static final Weights W = Weights.GEMMA4_E4B;
-    /** How far a request in a batch may score from itself alone, in nats. */
-    static final double TOLERANCE = 5e-3;
-
     @Test
     void aBatchPastTheWindowScoresEachRequestAsAlone() {
         assumeTrue(W.downloaded(), "model not downloaded: " + W.downloadCommand());
@@ -34,7 +30,7 @@ class DecideSlidingWindowIT {
         try (LlamaModel model = new LlamaModel(W, -1, 8192)) {
             List<double[]> batch = decide(model, system, inputs, labels);
             for (int i = 0; i < inputs.size(); i++)
-                assertArrayEquals(decide(model, system, List.of(inputs.get(i)), labels).getFirst(), batch.get(i), TOLERANCE, "request " + i);
+                assertArrayEquals(decide(model, system, List.of(inputs.get(i)), labels).getFirst(), batch.get(i), "request " + i);
         }
     }
 

@@ -312,9 +312,9 @@ A decision takes longer than a short reply, about as many evaluations as it has 
 every label's probability, and an answer that is always one of them. Fewer labels cost less.
 
 Its logprobs are llama.cpp's own: on the CPU, each label's is within 3e-5 nats of llama-server's for the same prompt
-and GGUF, read a token at a time from its `/completion` (`DecideReferenceIT`). A request scores the same alone or in
-a batch, to within where its tokens sit in the cache, which moves the GPU's sums: under a millionth of a nat on Qwen3
-0.6B, about a thousandth on Gemma 4 E4B after a request longer than its sliding window.
+and GGUF, read a token at a time from its `/completion` (`DecideReferenceIT`). A request scores exactly the same alone or
+in a batch, on every backend. On a GPU its scores can differ from the CPU's, though: see
+[GPU backends](/docs/guides/gpu-backends/).
 
 <!-- snippet: FornaxApi#decide -->
 ```java
