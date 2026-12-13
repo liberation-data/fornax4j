@@ -208,6 +208,9 @@ curl -s $FORNAX_URL/v1/chat/completions -H "$auth" -H "Content-Type: application
 
 Each has more options than these: see [Endpoints](/docs/guides/openai-server/#endpoints) in the reference.
 
+Studio's server doesn't run detection yet (`/v1/detections`, with Grounding DINO or Florence-2), nor other models
+that run on ONNX Runtime: Studio's package doesn't include ONNX Runtime. `fornax server` runs them.
+
 ## Without Studio: `fornax server`
 
 `fornax server` is the same server with no window, for a server, a container or CI. Studio's
