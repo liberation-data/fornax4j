@@ -1,5 +1,6 @@
 package org.fornax4j.hub;
 
+import org.fornax4j.api.Secret;
 import org.fornax4j.hub.HubException.Reason;
 import org.fornax4j.hub.ModelSet.Source;
 
@@ -202,8 +203,8 @@ final class HubHttp {
     }
 
     /** Adds the token. One no header can carry is refused here, with a message of our own that doesn't repeat it. */
-    static void authorize(HttpRequest.Builder b, String token, String from) throws HubException {
-        try { b.header("Authorization", "Bearer " + token); }
+    static void authorize(HttpRequest.Builder b, Secret token, String from) throws HubException {
+        try { b.header("Authorization", "Bearer " + token.reveal()); }
         catch (IllegalArgumentException e) {   // not as the cause, which would print it too
             throw new HubException(Reason.ACCESS_DENIED, null, theToken(from) + " can't be sent: it has a character that no HTTP header can carry.");
         }

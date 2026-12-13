@@ -42,7 +42,7 @@ class RemoteDetectorTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", this::handle);
         server.start();
-        remote = new RemoteServer(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), "k1");
+        remote = new RemoteServer(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), Secret.of("k1"));
         model = remote.new RemoteModel("grounding-dino-tiny", EnumSet.of(Capability.DETECTION));
     }
 

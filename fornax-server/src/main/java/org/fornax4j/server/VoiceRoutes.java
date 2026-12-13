@@ -1,6 +1,7 @@
 package org.fornax4j.server;
 
 import com.sun.net.httpserver.HttpExchange;
+import org.fornax4j.api.Secret;
 import org.fornax4j.http.Loopback;
 
 import java.io.IOException;
@@ -93,7 +94,7 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
     @Override public void handle(HttpExchange ex) throws IOException {
         String method = ex.getRequestMethod(), path = ex.getRequestURI().getPath();
         long deadline = System.nanoTime() + BUDGET.toNanos();
-        String key = bearer(ex.getRequestHeaders().getFirst("Authorization"));
+        Secret key = bearer(ex.getRequestHeaders().getFirst("Authorization"));
         if (path.equals(PATH)) {
             if (method.equals("GET") || method.equals("HEAD")) { json(ex, 200, status(key, deadline).json()); return; }
             notAllowed(ex, "GET, HEAD");
@@ -119,9 +120,9 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
     }
 
     /** Whether the plugin can listen and speak here now: named, started on loopback, a GPU here, and its models there. */
-    Status status(String key) { return status(key, System.nanoTime() + BUDGET.toNanos()); }
+    Status status(Secret key) { return status(key, System.nanoTime() + BUDGET.toNanos()); }
 
-    private Status status(String key, long deadline) {
+    private Status status(Secret key, long deadline) {
         if (plugin == null) return Status.no(NO_PLUGIN);
         URI url = urls.apply(plugin).orElse(null);
         if (url == null) return Status.no(NOT_RUNNING);
@@ -139,7 +140,7 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
         return new Status(true, null, url);
     }
 
-    private void issue(HttpExchange ex, String key, long deadline) throws IOException {
+    private void issue(HttpExchange ex, Secret key, long deadline) throws IOException {
         String user;
         try {
             user = user(body(ex));
@@ -165,7 +166,7 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
         }
     }
 
-    private void revoke(HttpExchange ex, String id, String key, long deadline) throws IOException {
+    private void revoke(HttpExchange ex, String id, Secret key, long deadline) throws IOException {
         if (!KEY_ID.matcher(id).matches()) { json(ex, 404, error("no such voice key")); return; }
         if (plugin == null) { json(ex, 404, error("no such voice key")); return; }
         URI url = urls.apply(plugin).orElse(null);
@@ -181,7 +182,7 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
     }
 
     /** The plugin's one project, which its keys are under. */
-    private String project(URI url, String key, long deadline) throws IOException {
+    private String project(URI url, Secret key, long deadline) throws IOException {
         Reply r = call(url, key, "GET", "/v1/projects", null, deadline);
         if (r.status != 200) throw new IOException("projects: " + r.status);
         List<Object> projects = Json.list(Json.object(r.body).get("projects"));
@@ -196,12 +197,12 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
      * A call to the plugin at {@code url}, with the caller's key as the plugin takes a key ({@code Token}; none for
      * null), given up after {@link #TIMEOUT} or at {@code deadline} ({@link System#nanoTime}), whichever comes first.
      */
-    Reply call(URI url, String key, String method, String path, Object body, long deadline) throws IOException {
+    Reply call(URI url, Secret key, String method, String path, Object body, long deadline) throws IOException {
         long left = deadline - System.nanoTime();
         if (left <= 0) throw new IOException("out of time");
         var b = HttpRequest.newBuilder(url.resolve(path)).timeout(Duration.ofNanos(Math.min(TIMEOUT.toNanos(), left)))
                 .method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(Json.write(body)));
-        if (key != null) b.header("Authorization", "Token " + key);
+        if (key != null) b.header("Authorization", "Token " + key.reveal());
         if (body != null) b.header("Content-Type", "application/json");
         // the request's timeout ends at the reply's headers: waiting on the whole exchange holds its body to it too
         var reply = http.sendAsync(b.build(), HttpResponse.BodyHandlers.ofString());
@@ -233,10 +234,10 @@ final class VoiceRoutes implements FornaxServer.AppRoute {
      * The key a request carries ({@code Authorization: Bearer KEY}, as the server's checks read it), or null for none:
      * a server with keys has let in only a request with one of its own.
      */
-    static String bearer(String auth) {
+    static Secret bearer(String auth) {
         if (auth == null || !auth.regionMatches(true, 0, "Bearer ", 0, 7)) return null;
         String key = auth.substring(7).strip();
-        return key.isEmpty() ? null : key;
+        return key.isEmpty() ? null : Secret.of(key);
     }
 
     /**

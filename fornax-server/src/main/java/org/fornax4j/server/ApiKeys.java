@@ -1,5 +1,7 @@
 package org.fornax4j.server;
 
+import org.fornax4j.api.Secret;
+
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
@@ -60,7 +62,7 @@ import java.util.regex.Pattern;
  *
  * a name, the SHA-256 of the key, and the day it was made; blank lines and {@code #} comments are kept as they are.
  * The file holds only hashes, so reading it gives no key away and grants no access, and a key is shown once, when it
- * is made ({@link #add}). It does let its reader impersonate the server to clients that check its attestation, as a
+ * is made ({@link #create}). It does let its reader impersonate the server to clients that check its attestation, as a
  * key's hash is what the server proves it holds (the {@code X-Desk-Attestation} header): keep the file private. A
  * name is a label for the logs and for revoking, not a permission: every key may do everything.
  *
@@ -138,14 +140,15 @@ public final class ApiKeys {
     /**
      * Makes a key named {@code name} and adds its line to the file, creating the file, and its directories, if missing.
      *
-     * @return the key, which isn't kept anywhere: the caller shows it once
+     * @return the key, which isn't kept anywhere: the caller shows it once ({@link Secret#reveal}), and a log of it
+     *         shows only {@code fxk_…[hidden]}
      * @throws IllegalArgumentException for a name that isn't {@link #validName valid}, one the file already has, a
      *                                  file that is malformed (its reason), or one this user may not write
      *                                  ({@link #checked}: a link, not a regular file, someone else's, or on an unsafe
      *                                  path)
      * @throws IOException              when the file can't be read or written
      */
-    public static String add(Path file, String name) throws IOException {
+    public static Secret create(Path file, String name) throws IOException {
         checkName(name);
         Path parent = file.toAbsolutePath().getParent();
         if (parent != null && !Files.isDirectory(parent)) makeDirectories(file, parent);
@@ -163,8 +166,11 @@ public final class ApiKeys {
                 target.write(old + (old.isEmpty() || old.endsWith("\n") ? "" : "\n") + line + "\n");
             });
         }
-        return key;
+        return Secret.of(key);
     }
+
+    /** {@link #create}'s key, as text: for a caller that shows it at once. */
+    public static String add(Path file, String name) throws IOException { return create(file, name).reveal(); }
 
     /**
      * Removes the key named {@code name}, leaving every other line as it was. A server reading the file refuses the key
@@ -298,6 +304,9 @@ public final class ApiKeys {
 
     /** SHA-256 of the token's UTF-8 bytes: what the file holds, and what the server compares. */
     static byte[] digest(String token) { return digest(token.getBytes(StandardCharsets.UTF_8)); }
+
+    /** {@link #digest(String)} of a secret's value. */
+    static byte[] digest(Secret token) { return digest(token.reveal()); }
 
     /** SHA-256 of bytes, for the server's look at whether the file changed. */
     static byte[] digest(byte[] content) {

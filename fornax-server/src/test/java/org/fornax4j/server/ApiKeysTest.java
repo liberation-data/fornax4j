@@ -52,6 +52,15 @@ class ApiKeysTest {
         assertNotEquals(key, ApiKeys.add(f, "phone"), "each key is new");
     }
 
+    /** A made key prints as {@code fxk_…[hidden]}: shown only by {@code reveal()}, as the CLI shows it once (#886). */
+    @Test void aCreatedKeyPrintsOnlyItsPrefix() throws Exception {
+        Path f = dir.resolve("keys");
+        org.fornax4j.api.Secret key = ApiKeys.create(f, "laptop");
+        assertTrue(key.reveal().startsWith(ApiKeys.PREFIX), "a key");
+        assertEquals(ApiKeys.PREFIX + "…" + org.fornax4j.api.Secret.HIDDEN, key.toString());
+        assertTrue(Files.readString(f).contains(hex(key.reveal())), "the same key as the file's line");
+    }
+
     @Test void parsesCommentsBlanksAndKeys() {
         String text = "# who may call\n\n  # indented comment\nlaptop sha256:" + hex("a") + " created=2026-12-06\r\n"
                 + "ci.runner-2\tsha256:" + hex("b") + "   created=2025-01-31\n";

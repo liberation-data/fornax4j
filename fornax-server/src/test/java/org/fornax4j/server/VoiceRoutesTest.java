@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.fornax4j.api.Secret;
 import org.fornax4j.llama.Devices;
 
 import java.io.IOException;
@@ -161,7 +162,7 @@ class VoiceRoutesTest {
 
     @Test void noPluginNamedSaysSo() {
         var none = new VoiceRoutes(null, name -> Optional.of(plugin.url()), () -> true);
-        assertEquals(new VoiceRoutes.Status(false, VoiceRoutes.NO_PLUGIN, null), none.status(KEY));
+        assertEquals(new VoiceRoutes.Status(false, VoiceRoutes.NO_PLUGIN, null), none.status(Secret.of(KEY)));
         assertTrue(plugin.calls.isEmpty());
     }
 
@@ -263,8 +264,9 @@ class VoiceRoutesTest {
     }
 
     @Test void theCallersKeyIsReadAsTheServersChecksReadIt() {
-        assertEquals("k", VoiceRoutes.bearer("Bearer k"));
-        assertEquals("k", VoiceRoutes.bearer("bearer  k "));
+        assertEquals(Secret.of("k"), VoiceRoutes.bearer("Bearer k"));
+        assertEquals(Secret.of("k"), VoiceRoutes.bearer("bearer  k "));
+        assertEquals("fxk_…[hidden]", VoiceRoutes.bearer("Bearer fxk_0123456789abcdef").toString(), "a caller's key never prints");
         assertNull(VoiceRoutes.bearer(null));
         assertNull(VoiceRoutes.bearer("Bearer "));
         assertNull(VoiceRoutes.bearer("Token k"));

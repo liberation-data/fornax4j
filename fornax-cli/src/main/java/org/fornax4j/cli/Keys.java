@@ -1,5 +1,6 @@
 package org.fornax4j.cli;
 
+import org.fornax4j.api.Secret;
 import org.fornax4j.cli.Args.UsageException;
 import org.fornax4j.server.ApiKeys;
 
@@ -57,8 +58,8 @@ final class Keys {
         switch (command) {
             case "add" -> {
                 String name = oneName(rest, "add");
-                String key = ApiKeys.add(file, name);
-                out.println(key);
+                Secret key = ApiKeys.create(file, name);
+                out.println(key.reveal());   // the one place it is shown, on purpose
                 out.flush();
                 if (out.checkError()) {   // nobody saw it: a key no one has would stay usable, so take it out again
                     ApiKeys.revoke(file, name);

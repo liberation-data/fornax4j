@@ -481,7 +481,7 @@ class FornaxTest {
     void aRefusedKeyIsServerRefusedExceptionFromEveryCall() throws Exception {
         for (String key : List.of("wrong", "barred")) {
             int status = key.equals("wrong") ? 401 : 403;
-            var refusing = new RemoteServer(URI.create(url.toString().replace("http://", "http://me:hunter2@")), key);
+            var refusing = new RemoteServer(URI.create(url.toString().replace("http://", "http://me:hunter2@")), Secret.of(key));
             try {
                 for (Executable call : everyCall(refusing)) {
                     var e = assertThrows(ServerRefusedException.class, call);
@@ -523,7 +523,7 @@ class FornaxTest {
 
     /** A server with a password in its URL, as {@link #aRefusedKeyIsServerRefusedExceptionFromEveryCall} has one. */
     private RemoteServer withPassword(String key) {
-        return new RemoteServer(URI.create(url.toString().replace("http://", "http://me:hunter2@")), key);
+        return new RemoteServer(URI.create(url.toString().replace("http://", "http://me:hunter2@")), Secret.of(key));
     }
 
     /**
@@ -605,7 +605,7 @@ class FornaxTest {
     void anUnreachableServerIsServerUnreachableExceptionFromEveryCall() throws Exception {
         int closed;
         try (var socket = new java.net.ServerSocket(0)) { closed = socket.getLocalPort(); }
-        var unreachable = new RemoteServer(URI.create("http://me:hunter2@127.0.0.1:" + closed), "k1");
+        var unreachable = new RemoteServer(URI.create("http://me:hunter2@127.0.0.1:" + closed), Secret.of("k1"));
         try {
             for (Executable call : everyCall(unreachable)) {
                 var e = assertThrows(ServerUnreachableException.class, call);
@@ -714,11 +714,11 @@ class FornaxTest {
                 "fornax.model.sam.server", "https://seg-box", "FORNAX_API_KEY", " secret ");
         var config = FornaxConfig.fromSettings(s::get);
         assertEquals(URI.create("https://gpu-box:8080"), config.serverFor("whisper-base.en"));
-        assertEquals("secret", config.target("whisper-base.en").key());
+        assertEquals(Secret.of("secret"), config.target("whisper-base.en").key());
         assertNull(config.serverFor("qwen3-4b"));
         assertNull(config.target("qwen3-4b").key());
         assertEquals(URI.create("https://render-box"), config.serverFor("flux2-klein"));
-        assertEquals("render-key", config.target("flux2-klein").key());
+        assertEquals(Secret.of("render-key"), config.target("flux2-klein").key());
         assertNull(config.target("sam").key(), "a model's own server gets its own key or none, never the default's");
         assertFalse(config.toString().contains("secret"), config.toString());
         assertFalse(config.target("flux2-klein").toString().contains("render-key"));
@@ -899,7 +899,7 @@ class FornaxTest {
             });
             assertThrows(UnsupportedCapabilityException.class, () -> fornax.songMaker("qwen3-4b"));
         }
-        var server = new RemoteServer(url, "k1");
+        var server = new RemoteServer(url, Secret.of("k1"));
         try {
             var chat = server.new RemoteModel("qwen3-4b", EnumSet.of(Capability.CHAT));
             var song = new Track(new float[1], new float[1], 44100);
@@ -991,18 +991,18 @@ class FornaxTest {
         assertNull(local.fallback().key());
         // allowed: a property server and an environment key with no environment server (the usual setup)
         var usual = FornaxConfig.fromSettings(Map.of("fornax.server", "https://a", "FORNAX_API_KEY", "k")::get);
-        assertEquals("k", usual.fallback().key());
+        assertEquals(Secret.of("k"), usual.fallback().key());
         // allowed: both name the same server
         var same = FornaxConfig.fromSettings(Map.of("fornax.server", "https://a/", "FORNAX_SERVER", "https://a", "FORNAX_API_KEY", "k")::get);
-        assertEquals("k", same.fallback().key());
+        assertEquals(Secret.of("k"), same.fallback().key());
         var sameCase = FornaxConfig.fromSettings(Map.of("fornax.server", "https://A", "FORNAX_SERVER", "https://a/", "FORNAX_API_KEY", "k")::get);
-        assertEquals("k", sameCase.fallback().key());
+        assertEquals(Secret.of("k"), sameCase.fallback().key());
         // allowed: the key from the same source as the server
         var both = FornaxConfig.fromSettings(Map.of("fornax.server", "https://a", "FORNAX_SERVER", "https://b", "fornax.api.key", "k")::get);
         assertEquals(URI.create("https://a"), both.server());
-        assertEquals("k", both.fallback().key());
+        assertEquals(Secret.of("k"), both.fallback().key());
         var env = FornaxConfig.fromSettings(Map.of("FORNAX_SERVER", "https://b", "FORNAX_API_KEY", "k")::get);
-        assertEquals("k", env.fallback().key());
+        assertEquals(Secret.of("k"), env.fallback().key());
     }
 
     @Test

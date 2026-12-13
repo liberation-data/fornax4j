@@ -191,7 +191,7 @@ final class RemoteServer {
     private final URI base;   // ends in /v1
     /** {@link #base} as messages show it: never its user info, query or fragment ({@link FornaxConfig#shown}). */
     private final String shown;
-    private final String apiKey;
+    private final Secret apiKey;
     /** How long to wait to connect, for a reply to begin, and between a reply's bytes ({@link FornaxConfig}). */
     private final FornaxConfig.Timeouts timeouts;
     private final HttpClient http;
@@ -214,10 +214,10 @@ final class RemoteServer {
     private final Set<String> videoJobs = ConcurrentHashMap.newKeySet();
 
     /** With the default timeouts ({@link FornaxConfig.Timeouts#DEFAULT}) and stream cap ({@link #MAX_EVENT_BYTES}). */
-    RemoteServer(URI server, String apiKey) { this(server, apiKey, FornaxConfig.Timeouts.DEFAULT, MAX_EVENT_BYTES); }
+    RemoteServer(URI server, Secret apiKey) { this(server, apiKey, FornaxConfig.Timeouts.DEFAULT, MAX_EVENT_BYTES); }
 
     /** {@code maxEvent} is the most a stream may send in one event or line, in bytes ({@link #MAX_EVENT_BYTES}). */
-    RemoteServer(URI server, String apiKey, FornaxConfig.Timeouts timeouts, long maxEvent) {
+    RemoteServer(URI server, Secret apiKey, FornaxConfig.Timeouts timeouts, long maxEvent) {
         if (maxEvent <= 0) throw new IllegalArgumentException("a stream's cap must be positive, not " + maxEvent);
         this.maxEvent = maxEvent;
         String s = server.toString().replaceAll("/+$", "");
@@ -617,7 +617,7 @@ final class RemoteServer {
      */
     private HttpRequest.Builder request(URI uri) {
         var b = HttpRequest.newBuilder(uri).timeout(timeouts.request());
-        if (apiKey != null) b.header("Authorization", "Bearer " + apiKey);
+        if (apiKey != null) b.header("Authorization", "Bearer " + apiKey.reveal());
         return b;
     }
 
