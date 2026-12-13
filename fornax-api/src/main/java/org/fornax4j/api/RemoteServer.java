@@ -613,11 +613,17 @@ final class RemoteServer {
 
     /**
      * A request to {@code uri} with this server's key, waited for as long as the config says
-     * ({@link FornaxConfig#requestTimeout}): every request is built here, so every route is bounded alike.
+     * ({@link FornaxConfig#requestTimeout}): every request is built here, so every route is bounded alike. A key no
+     * header can carry is refused with a message of our own: the JDK's repeats the header's value.
      */
     private HttpRequest.Builder request(URI uri) {
         var b = HttpRequest.newBuilder(uri).timeout(timeouts.request());
-        if (apiKey != null) b.header("Authorization", "Bearer " + apiKey.reveal());
+        if (apiKey != null) {
+            try { b.header("Authorization", "Bearer " + apiKey.reveal()); }
+            catch (IllegalArgumentException e) {   // not as the cause, which would print it too
+                throw new IllegalArgumentException("the API key for " + shown + " can't be sent: it has a character that no HTTP header can carry");
+            }
+        }
         return b;
     }
 

@@ -635,6 +635,22 @@ class FornaxTest {
         }
     }
 
+    /** A key no header can carry is refused by every call with a message that doesn't repeat it (#886). */
+    @Test
+    void aKeyNoHeaderCanCarryIsRefusedWithoutRepeatingIt() throws Exception {
+        var server = new RemoteServer(URI.create("http://127.0.0.1:1"), Secret.of("sk-hunter2\nhunter2"));
+        try {
+            for (Executable call : everyCall(server)) {
+                var e = assertThrows(IllegalArgumentException.class, call);
+                assertEquals("the API key for http://127.0.0.1:1/v1 can't be sent: it has a character that no HTTP header can carry",
+                        e.getMessage());
+                assertNoPassword(e);
+            }
+        } finally {
+            server.close();
+        }
+    }
+
     /** What a future fails with, as it is. */
     private static void unwrap(Future<?> future) throws Throwable {
         try { future.get(10, TimeUnit.SECONDS); }
