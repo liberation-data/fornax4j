@@ -148,24 +148,39 @@ public final class Downloads implements AutoCloseable {
             synchronized (this) { wasCancelled = cancelled; }
             if (wasCancelled && !(failure instanceof CancellationException) && files == null)
                 failure = new CancellationException("cancelled");
-            if (wasCancelled && discard) {
-                try { hub.discardPartial(set); }
-                catch (IOException | RuntimeException e) { /* what is left, the next download resumes */ }
-            }
+            if (wasCancelled && discard) discardPartial();
             // what it leaves (the model served, or its failure) is in place before it stops being under way, so whoever
             // follows it never sees it gone in between
             if (files != null) {
                 try { downloaded.accept(set); }
                 catch (RuntimeException e) { /* on disk all the same */ }
             }
-            if (failure != null && !(failure instanceof CancellationException)) {
-                Status at = status();
-                this.failure = new Status(set.id(), at.downloadedBytes(), at.totalBytes(), failure);
-                failed.put(set.id(), this);
+            stopped.run();
+            // under the lock start and cancel take: neither finds it failed and still under way, to join it or to cancel
+            // what has already stopped (#862)
+            synchronized (active) {
+                boolean lateCancel;   // since it looked above: the cancel found it under way, so it ends as cancelled
+                synchronized (this) { lateCancel = cancelled && !wasCancelled; }
+                if (lateCancel && files == null) {
+                    failure = new CancellationException("cancelled");
+                    if (discard) discardPartial();
+                }
+                if (failure != null && !(failure instanceof CancellationException)) {
+                    Status at = status();
+                    this.failure = new Status(set.id(), at.downloadedBytes(), at.totalBytes(), failure);
+                    failed.put(set.id(), this);
+                }
+                settling.run();
+                active.remove(set.id(), this);
             }
-            active.remove(set.id(), this);
             if (files != null) result.complete(files);
             else result.completeExceptionally(failure);
+        }
+
+        /** Deletes the partial files it leaves, as a cancel asks: what is left, the next download resumes. */
+        private void discardPartial() {
+            try { hub.discardPartial(set); }
+            catch (IOException | RuntimeException e) { /* what is left, the next download resumes */ }
         }
     }
 
@@ -173,6 +188,10 @@ public final class Downloads implements AutoCloseable {
     private final Map<String, Download> active = new ConcurrentHashMap<>();
     private final Map<String, Download> failed = new ConcurrentHashMap<>();
     private volatile boolean closed;
+    /** Run as a download settles, between its failure being kept and its leaving those under way: for tests. */
+    volatile Runnable settling = () -> {};
+    /** Run as a download has stopped, after it looked whether it was cancelled and before it settles: for tests. */
+    volatile Runnable stopped = () -> {};
 
     /** At most {@code atOnce} downloads running; the others wait their turn. */
     public Downloads(int atOnce) {
@@ -183,7 +202,8 @@ public final class Downloads implements AutoCloseable {
     /**
      * Downloads the set with {@code hub} in the background, or joins its download under way; null when every file is on
      * disk already, and nothing is downloaded. A new download is planned first (asking the Hub each missing file's
-     * size), and refused if the disk hasn't room for it, before it starts; it forgets the set's last failure.
+     * size), and refused if the disk hasn't room for it, before it starts; it forgets the set's last failure. A download
+     * cancelled, or one that has failed and is stopping, isn't joined: a new one starts (once the failed one has stopped).
      *
      * @throws HubException ({@link HubException.Reason#DISK_SPACE}) when the disk hasn't room, and as the hub's plan
      *                      throws (a file not on the Hub, a gated repo, offline)
@@ -203,7 +223,7 @@ public final class Downloads implements AutoCloseable {
         Objects.requireNonNull(downloaded, "downloaded");
         if (closed) throw new IllegalStateException("closed");
         Download under = active.get(set.id());
-        if (under != null && !under.cancelled()) return under;   // a cancelled one is stopping: this starts afresh
+        if (joinable(under)) return under;
         PullPlan plan = hub.plan(set);   // outside any lock: it asks the Hub
         if (plan.complete()) {
             failed.remove(set.id());
@@ -212,7 +232,7 @@ public final class Downloads implements AutoCloseable {
         hub.checkDisk(plan);
         synchronized (active) {
             under = active.get(set.id());
-            if (under != null && !under.cancelled()) return under;   // started meanwhile
+            if (joinable(under)) return under;   // started meanwhile
             if (closed) throw new IllegalStateException("closed");
             Download d = new Download(set, hub, plan, downloaded);
             // its thread before it is listed: a cancel that finds it waiting for its turn interrupts the wait
@@ -223,6 +243,12 @@ public final class Downloads implements AutoCloseable {
             return d;
         }
     }
+
+    /**
+     * Whether a new download of the set joins {@code d} rather than start afresh: not one cancelled (it is stopping), nor
+     * one that has failed and is settling, whose failure a joiner would get (#862).
+     */
+    private static boolean joinable(Download d) { return d != null && !d.cancelled() && d.failure == null; }
 
     /** The set's download under way, by its id, if one is. */
     public Optional<Download> active(String id) { return Optional.ofNullable(active.get(id)); }
@@ -258,19 +284,20 @@ public final class Downloads implements AutoCloseable {
      * Stops the set's download, if one is under way, deleting what it downloaded where {@code discardPartial} (else it
      * stays, for the next download to resume); its result fails with a {@link CancellationException} once it has
      * stopped. With none under way, forgets the set's last download's failure, if any, deleting what that one left
-     * where {@code discardPartial}. The download stopped or forgotten, if either.
+     * where {@code discardPartial}: one that has failed and is stopping as this is called is forgotten so, once it has
+     * stopped. The download stopped or forgotten, if either.
      */
     public Optional<Download> cancel(String id, boolean discardPartial) {
-        Download d = active.get(id);
-        if (d != null) {
-            d.cancel(discardPartial);
-            return Optional.of(d);
+        Download f;
+        synchronized (active) {   // as a download settles: one that has failed is cancelled as a failure, forgotten (#862)
+            Download d = active.get(id);
+            if (d != null && d.failure == null) {
+                d.cancel(discardPartial);
+                return Optional.of(d);
+            }
+            f = failed.remove(id);
         }
-        Download f = failed.remove(id);
-        if (f != null && discardPartial) {
-            try { f.hub.discardPartial(f.set); }
-            catch (IOException | RuntimeException e) { /* what is left, the next download resumes */ }
-        }
+        if (f != null && discardPartial) f.discardPartial();
         return Optional.ofNullable(f);
     }
 
