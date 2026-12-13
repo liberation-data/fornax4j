@@ -653,6 +653,24 @@ class PullTest {
         }
     }
 
+    /** A repo with a whole model beside a set's parts (#889): the chooser offers the model, never a part. */
+    @Test
+    void theChooserLeavesOutASetsPartsAndOffersTheRest() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        var files = comfySplit();
+        files.put("LLM/prompter-Q4_K_M.gguf", GgufHeaderTest.gguf("general.architecture", "llama"));
+        HttpServer hub = repoHub("acme/Tune", files, seen);
+        try {
+            assertEquals(0, pullFrom(hub, "acme/Tune"));
+            String s = out.toString(StandardCharsets.UTF_8);
+            assertTrue(s.contains("acme/Tune has 1 GGUF model:") && s.contains("LLM/prompter-Q4_K_M.gguf"), s);
+            assertFalse(s.contains("diffusion_models"), s);
+            assertEquals(List.of("API /api/models/acme/Tune/revision/main"), seen, "nothing downloaded");
+        } finally {
+            hub.stop(0);
+        }
+    }
+
     @Test
     void aFileInAFolderIsLinkedIntoTheSnapshot() throws Exception {
         List<String> seen = new CopyOnWriteArrayList<>();

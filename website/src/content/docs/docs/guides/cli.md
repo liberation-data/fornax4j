@@ -119,7 +119,10 @@ fornax pull some/repo@v1.0:Q8_0                           # a revision in the re
 
 `org/name[@REV][:TAG]` is the same reference `new LlamaModel("org/name:TAG")` and `FornaxHub.fetch` take, so a model
 your code names can be fetched ahead of time with `fornax pull` and the same string. One difference: with no `:TAG`,
-`fornax pull` lists the repo's GGUF models to choose from, where the code takes the repo's only one.
+`fornax pull` lists the repo's GGUF models to choose from, where the code takes the repo's only one. Another: a part
+of a ComfyUI model set (below) that your code names for an engine's per-file option (`DiffusionModel`'s `vae_path`)
+is downloaded by the engine when it loads, but `fornax pull` refuses it; to fetch one ahead of time, use
+`hf download <repo> <file>`, which puts it in the same cache.
 
 A file in one of ComfyUI's model folders (`diffusion_models/`, `text_encoders/`, `vae/` and the others, at any depth,
 as a fine-tune's `split/` layout has them) is one part of a model set, which runs only beside the set's other parts.

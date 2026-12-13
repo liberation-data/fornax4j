@@ -99,6 +99,23 @@ class FetchTest {
         assertFalse(Files.exists(cache.resolve("models--acme--Tune")));
     }
 
+    /**
+     * A part already in the cache, as an engine's per-file reference downloads it ({@link ModelReferences#locate}), is
+     * still no model to run alone: fetch refuses it from the cache too, while the engine's reference still takes it.
+     */
+    @Test void aPartInTheCacheIsRefusedToo() throws Exception {
+        fake.add("acme/Tune", "split/diffusion_models/tune-Q8_0.gguf", 1_000, true);
+        String ref = "acme/Tune:split/diffusion_models/tune-Q8_0.gguf";
+        assertTrue(Files.isRegularFile(hub().pull(hub().resolve(ModelRef.parse(ref), false), PullListener.NONE).get("gguf")));
+        int listings = fake.listings.size();
+        for (String r : List.of("acme/Tune", "acme/Tune:Q8_0", ref)) {
+            var e = assertThrows(IllegalArgumentException.class, () -> hub().fetch(r, PullListener.NONE), r);
+            assertTrue(e.getMessage().contains("part of a ComfyUI model set"), e.getMessage());
+        }
+        assertEquals(listings, fake.listings.size(), "from the cache, no listing");
+        assertEquals("tune-Q8_0.gguf", hub().resolve(ModelRef.parse(ref), false).parts().get(0).primary().file().replaceAll(".*/", ""));
+    }
+
     /** A file in ComfyUI's checkpoints/ or LLM/ is a whole model, not one part of a set: fetched as any other. */
     @Test void aWholeModelInAComfyUiFolderIsFetched() throws Exception {
         fake.add("acme/Comfy-LLM", "LLM/qwen-Q4_K_M.gguf", 1_000, true);

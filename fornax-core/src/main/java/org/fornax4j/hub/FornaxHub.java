@@ -208,8 +208,8 @@ public final class FornaxHub {
      * The set a reference names, without downloading it: from the cache when the model is there (for the default
      * revision or a commit), else from the repo's file list on the Hub, a branch or tag pinned to the commit it names.
      *
-     * @throws IllegalArgumentException for files on the Hub that are a part of a ComfyUI model set
-     *         ({@link ModelFolders#refuseSetParts}), which can't run alone, as well as {@link ModelRef#pick}'s
+     * @throws IllegalArgumentException for files that are a part of a ComfyUI model set ({@link ModelFolders#refuseSetParts}),
+     *         which can't run alone, on the Hub or in the cache, as well as {@link ModelRef#pick}'s
      */
     public ModelSet resolve(ModelRef ref) throws IOException { return resolve(ref, true); }
 
@@ -219,6 +219,7 @@ public final class FornaxHub {
      */
     ModelSet resolve(ModelRef ref, boolean wholeModel) throws IOException {
         var cached = cachedFiles(ref);
+        if (!cached.isEmpty() && wholeModel) ModelFolders.refuseSetParts(ref.repo(), cached.keySet());   // one an engine's reference fetched (#889)
         if (!cached.isEmpty())
             return refSet(ref, ref.revision() == null ? "main" : ref.revision(), List.copyOf(cached.keySet()), cached);
         String revision = ref.revision() == null ? "main" : ref.revision();
