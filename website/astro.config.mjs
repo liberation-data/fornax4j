@@ -69,6 +69,7 @@ export default defineConfig({
                         { slug: 'docs/guides/bring-any-model' },
                         { slug: 'docs/guides/cli', badge: { text: 'Next', variant: 'default' } },
                         { slug: 'docs/guides/claude-code' },
+                        { slug: 'docs/guides/local-model-server' },
                         { slug: 'docs/guides/openai-server', badge: { text: 'Next', variant: 'default' } },
                         { slug: 'docs/guides/server-plugins', badge: { text: 'Next', variant: 'default' } },
                         { slug: 'docs/guides/fornax-api', badge: { text: 'Next', variant: 'default' } },

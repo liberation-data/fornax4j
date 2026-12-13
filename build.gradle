@@ -354,6 +354,8 @@ project(':fornax-examples') {
     dependencies { snippetsImplementation project(':fornax-server') }
     // the detection guide opens Grounding DINO and SAM 2.1
     dependencies { snippetsImplementation project(':fornax-onnx') }
+    // the local-model-server guide calls a Fornax4j Server from LangChain4j, as an app would (compiled only, never shipped)
+    dependencies { snippetsImplementation 'dev.langchain4j:langchain4j-open-ai:1.25.0' }
     def snippetJava = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
     def docs = rootProject.fileTree(rootProject.projectDir) { include 'README.md', 'website/src/content/docs/**/*.md', 'website/src/content/docs/**/*.mdx' }
     def checkSnippets = tasks.register('checkSnippets', Exec) {
