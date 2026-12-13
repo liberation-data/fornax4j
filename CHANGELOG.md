@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.4.1 (2026-12-13)
+
+Downloads that fail, are cancelled or are started again at the same moment now settle the way you would expect, and
+fornax-api says a server's invalid-request refusal with an exception of its own. Fornax4j Studio 0.4.1 ships on this
+release, with a switch in Settings that lets other apps on the computer use its models.
+
+### Server and fornax-api
+
+- fornax-api: a Fornax4j Server's refusal of a request as invalid (a 400 or 404 no more specific exception stands
+  for, an `invalid_request_error` event in a stream, a video job's `invalid_request`) is now
+  `ServerInvalidRequestException`, carrying the server, the status, the error's code and the server's own words. It
+  is an `IllegalArgumentException`, as before, so existing catches still work
+  ([#702](https://github.com/liberation-data/fornax4j/issues/702)).
+
+### Downloads and the Hugging Face cache
+
+- A download that failed while its models were listed could, for one listing, show the model as still downloading:
+  on a server with its download's error, in-process without it. It now shows as failed, with its model not loaded
+  ([#860](https://github.com/liberation-data/fornax4j/issues/860)).
+- Cancelling or starting a download in the moment it failed now acts on the failure: a cancel forgets it, and a new
+  download starts afresh, instead of the cancel leaving the failure listed and the start getting the old failure
+  ([#862](https://github.com/liberation-data/fornax4j/issues/862)).
+- `Downloads.close()` now stops a download that a `start()` was listing as it closed. Before, that download ran on
+  after the close ([#870](https://github.com/liberation-data/fornax4j/issues/870)).
+- A cancel that discards, after an earlier one that kept the partial, now deletes it even when the download is already
+  stopping ([#871](https://github.com/liberation-data/fornax4j/issues/871)).
+- Starting a download of a set already on disk now also forgets the failure of an earlier download that failed as it
+  started. Before, that failure could stay listed ([#872](https://github.com/liberation-data/fornax4j/issues/872)).
+- Deleting a cached file where the cache copies instead of linking (Windows without Developer Mode) now deletes the
+  blob it was copied from too, instead of leaving it on disk with nothing pointing at it. A blob goes when its size
+  is the deleted copy's, nothing links it, and no copy left in the repo has that size
+  ([#744](https://github.com/liberation-data/fornax4j/issues/744)).
+
+### Skills plugin
+
+- The skills plugin (0.2.17) runs Fornax4j 0.4.0 through JBang when there's no `fornax` 0.3.14 or newer on your
+  `PATH` ([#866](https://github.com/liberation-data/fornax4j/issues/866)).
+
 ## 0.4.0 (2026-12-13)
 
 Fornax4j's Java packages are now `org.fornax4j`, to match its Maven group, which hasn't changed. Nothing else changes:
