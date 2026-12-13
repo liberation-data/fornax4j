@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.2 (2026-12-14)
+
+- The skills plugin (0.2.18) runs Fornax4j 0.4.1 through JBang when there's no `fornax` 0.3.14 or newer on your
+  `PATH` ([#882](https://github.com/liberation-data/fornax4j/issues/882)).
+- Decide: a request now scores exactly the same in a batch as alone, on every backend. On HIP it could differ by up
+  to about 2 nats for a small model on a borderline input: the cache cells an earlier request left were masked, but
+  their old contents still moved the GPU's rounding. llama.cpp now zeroes the cells it frees (Fornax4j's patch 0031).
+  ([#875](https://github.com/liberation-data/fornax4j/issues/875))
+
 ## 0.4.1 (2026-12-13)
 
 Downloads that fail, are cancelled or are started again at the same moment now settle the way you would expect, and
