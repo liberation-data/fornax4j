@@ -25,7 +25,7 @@ when it starts, so quit Studio and open it again.
 
 Settings → Other apps then shows two things:
 
-- **The address**, normally `http://127.0.0.1:54154`. If another program has port 54154, Studio's server takes a free
+- **The address**, normally `http://127.0.0.1:54154`, with **Copy address**. If another program has port 54154, Studio's server takes a free
   port and Settings shows that one. Look again after Studio restarts.
 - **Copy key.** Other apps send this key as a bearer token, which is what an OpenAI client's `api_key` is. Studio
   makes the key and keeps it in the system keychain. **Copy key** puts it on the clipboard and never shows it. Where
@@ -38,8 +38,9 @@ export FORNAX_URL=http://127.0.0.1:54154
 export FORNAX_KEY=...        # paste from Copy key
 ```
 
-Studio's windows keep working as before. They and your apps share the same loaded models, so a model that Chat has
-loaded answers an app's request without loading again.
+Studio's windows keep working as before, except Video, which says "Not supported in server mode yet" while the setting
+is on. The windows and your apps share the same loaded models, so a model that Chat has loaded answers an app's request
+without loading again.
 
 ## Models: get, load, pin
 
@@ -208,7 +209,7 @@ Each has more options than these: see [Endpoints](/docs/guides/openai-server/#en
 ## Without Studio: `fornax server`
 
 `fornax server` is the same server with no window, for a server, a container or CI. Studio's
-**Install fornax command…** puts `fornax` on your `PATH`, or run it with JBang (`jbang fornax@fornax4j server`).
+**Install fornax command…** (in the Fornax4j Studio menu) puts `fornax` on your `PATH`, or run it with JBang (`jbang fornax@fornax4j server`).
 
 ```sh
 fornax pull qwen3-4b
@@ -229,7 +230,7 @@ once, and running it as a child process of your app.
 | `fornax server` | `127.0.0.1:54154`, unless `--host` or `--port` say otherwise | programs on this computer; with `--api-key` or `--keys`, only those that send a key |
 | Studio's own backend | `127.0.0.1:5191` | Studio's window only |
 
-Both servers listen on 127.0.0.1 alone, so other machines can't reach them. They also refuse web pages open in your
+Studio's server, and `fornax server` without `--host`, listen on 127.0.0.1 alone, so other machines can't reach them. They also refuse web pages open in your
 browser, which can send requests to 127.0.0.1 too, unless you allow a page's origin. [Who may call
 it](/docs/guides/openai-server/#who-may-call-it) says how, and what `--cors` changes.
 
