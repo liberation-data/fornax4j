@@ -57,6 +57,34 @@ public final class ModelFolders {
     private static final List<String> ALL_FOLDERS = List.of("diffusion_models", "unet", "checkpoints", "text_encoders", "clip",
             "clip_vision", "vae", "loras", "latent_upscale_models", "upscale_models", "LLM");
 
+    /**
+     * The ComfyUI folder ({@code diffusion_models}, {@code vae}, {@code text_encoders}, ...) a file of a repo is in, at
+     * any depth ({@code split/vae/x.safetensors}, Comfy-Org's {@code split_files/vae/...}): such a file is one part of a
+     * model set, which ComfyUI loads beside the set's other parts, so not a model to run by reference (#889). Empty for
+     * a file in no such folder.
+     */
+    public static Optional<String> setFolder(String path) {
+        String[] steps = path.split("/");
+        for (int i = steps.length - 2; i >= 0; i--) if (ALL_FOLDERS.contains(steps[i])) return Optional.of(steps[i]);
+        return Optional.empty();
+    }
+
+    /**
+     * Refuses to download {@code files} of {@code repo} when one is a part of a ComfyUI model set ({@link #setFolder}),
+     * before anything is downloaded: alone it can't run, and a diffusion model's file is tens of GB (#889).
+     *
+     * @throws IllegalArgumentException naming the first such file, why, and what runs such a model instead
+     */
+    public static void refuseSetParts(String repo, java.util.Collection<String> files) {
+        for (String f : files) {
+            Optional<String> folder = setFolder(f);
+            if (folder.isPresent())
+                throw new IllegalArgumentException(repo + " " + f + " is a part of a ComfyUI model set (" + folder.get()
+                        + "/), which runs only beside the set's other parts, not as a model of its own. Fornax4j runs image "
+                        + "and video models as the sets fornax models lists. Nothing was downloaded.");
+        }
+    }
+
     /** A projector's name with nothing of its model in it: mmproj.gguf, mmproj-F16.gguf, mmproj-model-Q8_0.gguf. */
     private static final Pattern NAMELESS_PROJECTOR =
             Pattern.compile("mmproj([-_.](model|bf16|fp?16|fp?32|q\\d+(_(\\d+|x{0,2}[a-z]))*))*\\.gguf", Pattern.CASE_INSENSITIVE);

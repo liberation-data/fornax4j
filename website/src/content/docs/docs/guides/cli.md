@@ -121,6 +121,11 @@ fornax pull some/repo@v1.0:Q8_0                           # a revision in the re
 your code names can be fetched ahead of time with `fornax pull` and the same string. One difference: with no `:TAG`,
 `fornax pull` lists the repo's GGUF models to choose from, where the code takes the repo's only one.
 
+A file in one of ComfyUI's model folders (`diffusion_models/`, `text_encoders/`, `vae/` and the others, at any depth,
+as a fine-tune's `split/` layout has them) is one part of a model set, which runs only beside the set's other parts.
+`fornax pull` and `FornaxHub.fetch` refuse it before downloading anything, and the list of a repo's models leaves such
+files out. Image and video models run as the catalogue's sets.
+
 An alias is a model set from [the catalogue](/docs/guides/models/#the-catalogue); `fornax` with no arguments lists
 them. `fornax pull` downloads with [`FornaxHub`](/docs/guides/models/): into the Hugging Face cache, in the layout
 `hf download` uses, so `fornax`, `hf`, Fornax4j Studio and your own app share one copy of each file. Files already in

@@ -206,6 +206,9 @@ public final class FornaxHub {
     /**
      * The set a reference names, without downloading it: from the cache when the model is there (for the default
      * revision or a commit), else from the repo's file list on the Hub, a branch or tag pinned to the commit it names.
+     *
+     * @throws IllegalArgumentException for files on the Hub that are a part of a ComfyUI model set
+     *         ({@link ModelFolders#refuseSetParts}), which can't run alone, as well as {@link ModelRef#pick}'s
      */
     public ModelSet resolve(ModelRef ref) throws IOException {
         var cached = cachedFiles(ref);
@@ -213,9 +216,10 @@ public final class FornaxHub {
             return refSet(ref, ref.revision() == null ? "main" : ref.revision(), List.copyOf(cached.keySet()), cached);
         String revision = ref.revision() == null ? "main" : ref.revision();
         RepoIndex.RepoInfo info = index.info(ref.repo(), revision);
+        List<String> files = ref.pick(info.files().stream().map(RepoIndex.RepoFile::path).toList(), true);
+        ModelFolders.refuseSetParts(ref.repo(), files);   // before any download: a set's part can't run alone (#889)
         // a named revision is pinned to the commit it names now, so main's copy of the same file in the cache isn't taken for it
-        return refSet(ref, ref.revision() == null ? revision : info.commit(),
-                ref.pick(info.files().stream().map(RepoIndex.RepoFile::path).toList(), true), Map.of());
+        return refSet(ref, ref.revision() == null ? revision : info.commit(), files, Map.of());
     }
 
     /**
