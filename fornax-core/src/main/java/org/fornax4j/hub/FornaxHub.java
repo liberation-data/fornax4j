@@ -194,7 +194,8 @@ public final class FornaxHub {
      * once it has been downloaded.
      *
      * @throws IllegalArgumentException for a name that is neither (a URL says which reference to use instead), or a
-     *         tag that matches several files, or when the Hub is needed and its address is unusable ({@link Builder#endpoint})
+     *         tag that matches several files, or a file that is a part of a ComfyUI model set ({@link #resolve}), or
+     *         when the Hub is needed and its address is unusable ({@link Builder#endpoint})
      * @throws HubException for a repo or tag that isn't there, and as {@link #pull} throws
      */
     public Map<String, Path> fetch(String ref, PullListener listener) throws IOException {
@@ -210,14 +211,20 @@ public final class FornaxHub {
      * @throws IllegalArgumentException for files on the Hub that are a part of a ComfyUI model set
      *         ({@link ModelFolders#refuseSetParts}), which can't run alone, as well as {@link ModelRef#pick}'s
      */
-    public ModelSet resolve(ModelRef ref) throws IOException {
+    public ModelSet resolve(ModelRef ref) throws IOException { return resolve(ref, true); }
+
+    /**
+     * {@link #resolve(ModelRef)}, refusing a ComfyUI set's part only when {@code wholeModel}: an engine that loads each
+     * part from its own reference ({@link ModelReferences#locate}: DiffusionModel's {@code vae_path}) asks for one.
+     */
+    ModelSet resolve(ModelRef ref, boolean wholeModel) throws IOException {
         var cached = cachedFiles(ref);
         if (!cached.isEmpty())
             return refSet(ref, ref.revision() == null ? "main" : ref.revision(), List.copyOf(cached.keySet()), cached);
         String revision = ref.revision() == null ? "main" : ref.revision();
         RepoIndex.RepoInfo info = index.info(ref.repo(), revision);
         List<String> files = ref.pick(info.files().stream().map(RepoIndex.RepoFile::path).toList(), true);
-        ModelFolders.refuseSetParts(ref.repo(), files);   // before any download: a set's part can't run alone (#889)
+        if (wholeModel) ModelFolders.refuseSetParts(ref.repo(), files);   // before any download: a set's part can't run alone (#889)
         // a named revision is pinned to the commit it names now, so main's copy of the same file in the cache isn't taken for it
         return refSet(ref, ref.revision() == null ? revision : info.commit(), files, Map.of());
     }

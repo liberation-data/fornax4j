@@ -53,6 +53,18 @@ class ModelReferencesTest {
         assertEquals(0, fake.heads.get());
     }
 
+    /**
+     * An engine that loads several files takes a reference for each (DiffusionModel's vae_path, AceStepModel's DiT), so
+     * one part of a ComfyUI model set by reference is what it asks for, and is downloaded: fetch's refusal (#889) is
+     * for a model to run alone.
+     */
+    @Test void aPartOfAComfyUiSetIsFetchedForAnEngineThatLoadsEachPart() {
+        var perFile = new ModelReferences.Engine("DiffusionModel", "one file per path option", Set.of(), Set.of("gguf", "model"), "a model file");
+        fake.add("Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors", 1_000, true);
+        Map<String, Path> files = ModelReferences.locate("Comfy-Org/flux2-dev:split_files/vae/flux2-vae.safetensors", perFile, hub(List.of())).orElseThrow();
+        assertEquals("flux2-vae.safetensors", ModelReferences.file(files, perFile).getFileName().toString());
+    }
+
     @Test void aReferenceIsDownloadedAndTheEnginesFileFound() {
         Map<String, Path> files = ModelReferences.locate("ggerganov/whisper.cpp:ggml-base.en.bin", STT, hub(List.of())).orElseThrow();
         assertEquals("ggml-base.en.bin", ModelReferences.file(files, STT).getFileName().toString());

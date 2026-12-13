@@ -56,16 +56,19 @@ public final class ModelFolders {
             Map.entry("lora", List.of("loras")));
     private static final List<String> ALL_FOLDERS = List.of("diffusion_models", "unet", "checkpoints", "text_encoders", "clip",
             "clip_vision", "vae", "loras", "latent_upscale_models", "upscale_models", "LLM");
+    /** The folders whose files are parts of a set ({@link #setFolder}): not checkpoints/ or LLM/, which hold whole models. */
+    private static final List<String> PART_FOLDERS = ALL_FOLDERS.stream().filter(f -> !f.equals("checkpoints") && !f.equals("LLM")).toList();
 
     /**
      * The ComfyUI folder ({@code diffusion_models}, {@code vae}, {@code text_encoders}, ...) a file of a repo is in, at
      * any depth ({@code split/vae/x.safetensors}, Comfy-Org's {@code split_files/vae/...}): such a file is one part of a
      * model set, which ComfyUI loads beside the set's other parts, so not a model to run by reference (#889). Empty for
-     * a file in no such folder.
+     * a file in no such folder, and in {@code checkpoints/} or {@code LLM/}, whose files are whole models (an all-in-one
+     * checkpoint, a language model).
      */
     public static Optional<String> setFolder(String path) {
         String[] steps = path.split("/");
-        for (int i = steps.length - 2; i >= 0; i--) if (ALL_FOLDERS.contains(steps[i])) return Optional.of(steps[i]);
+        for (int i = steps.length - 2; i >= 0; i--) if (PART_FOLDERS.contains(steps[i])) return Optional.of(steps[i]);
         return Optional.empty();
     }
 

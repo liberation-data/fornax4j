@@ -47,7 +47,9 @@ Map<String, Path> vlm = hub.fetch("qwen3-vl-4b", PullListener.logging());   // a
 The name is a catalogue alias, or a `ModelRef`: `owner/repo[@revision][:tag]`, the form `fornax pull` takes. The tag
 is a quant, matched against the repo's GGUF file names ignoring case, or a file's name or path (an mmproj only this way). With no tag, the repo
 must hold one GGUF model, not counting mmproj files. A split GGUF brings all its parts. A tag that matches several
-files fails and lists them. A model already in the cache needs no request to the Hub (with no revision, or a commit); otherwise `fetch` reads the
+files fails and lists them. A file in one of ComfyUI's model folders (`diffusion_models/`, `vae/`, `text_encoders/`
+and the others but `checkpoints/` and `LLM/`, at any depth) is one part of a model set: `fetch` refuses it before
+downloading anything, while an engine's per-file reference (`vae_path`) takes it. A model already in the cache needs no request to the Hub (with no revision, or a commit); otherwise `fetch` reads the
 repo's file list first, to 4 MiB at most: a longer one fails with `HubException` (reason `PROTOCOL`). `hub.isReference(s)` says whether a string is a name to fetch rather than a path.
 
 ## Pulling a model
