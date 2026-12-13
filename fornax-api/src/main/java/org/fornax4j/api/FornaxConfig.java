@@ -98,7 +98,7 @@ public final class FornaxConfig {
     private static final URI LOCAL = URI.create("fornax:local");
 
     /** Where a model runs: a server (null for in-process) and the key for that server alone, or null. */
-    record Target(URI server, String key) {
+    record Target(URI server, Secret key) {
         Target {
             if (key != null) checkKeyCanGoTo(server);
         }
@@ -175,6 +175,12 @@ public final class FornaxConfig {
 
     private static String blankToNull(String s) { return s == null || s.isBlank() ? null : s.strip(); }
 
+    /** A key as given, stripped, as a {@link Secret}; null for none (null or blank). */
+    private static Secret key(String s) {
+        String k = blankToNull(s);
+        return k == null ? null : Secret.of(k);
+    }
+
     /** {@code fornax.model.qwen3-4b.server} -> {@code FORNAX_MODEL_QWEN3_4B_SERVER}. */
     static String envName(String property) {
         return property.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "_");
@@ -189,7 +195,7 @@ public final class FornaxConfig {
         String serverEnv = envName(server), keyEnv = envName(key);
         String fromProperty = blankToNull(settings.apply(server)), fromEnv = blankToNull(settings.apply(serverEnv));
         URI where = fromProperty != null ? where(fromProperty, server) : where(fromEnv, serverEnv);
-        String k = where == null ? null : setting(settings, key);   // a key for no server goes nowhere
+        Secret k = where == null ? null : key(setting(settings, key));   // a key for no server goes nowhere
         if (k != null && fromProperty != null && blankToNull(settings.apply(key)) == null && fromEnv != null
                 && !sameServer(where, where(fromEnv, serverEnv)))
             throw new IllegalArgumentException(server + " (" + shown(fromProperty) + ") and " + serverEnv + " (" + shown(fromEnv) + ") name different "
@@ -341,7 +347,7 @@ public final class FornaxConfig {
          * @throws IllegalArgumentException for a key that would go in the clear (plain http to another machine)
          */
         public Builder server(URI server, String apiKey) {
-            this.server = new Target(where(Objects.requireNonNull(server, "server").toString(), "server"), blankToNull(apiKey));
+            this.server = new Target(where(Objects.requireNonNull(server, "server").toString(), "server"), key(apiKey));
             return this;
         }
 
@@ -354,7 +360,7 @@ public final class FornaxConfig {
          */
         public Builder model(String model, URI server, String apiKey) {
             URI where = where(Objects.requireNonNull(server, "server").toString(), "server");
-            models.put(Objects.requireNonNull(model, "model"), where == null ? new Target(LOCAL, null) : new Target(where, blankToNull(apiKey)));
+            models.put(Objects.requireNonNull(model, "model"), where == null ? new Target(LOCAL, null) : new Target(where, key(apiKey)));
             return this;
         }
 

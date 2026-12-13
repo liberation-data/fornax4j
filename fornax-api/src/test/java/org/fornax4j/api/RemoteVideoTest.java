@@ -56,7 +56,7 @@ class RemoteVideoTest {
         server.createContext("/", this::handle);
         server.setExecutor(handlers);
         server.start();
-        remote = new RemoteServer(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), "k1");
+        remote = new RemoteServer(URI.create("http://127.0.0.1:" + server.getAddress().getPort()), Secret.of("k1"));
         remote.videoPoll(Duration.ofMillis(5));
         model = remote.new RemoteModel(MODEL, EnumSet.of(Capability.VIDEO));
     }

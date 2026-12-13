@@ -17,6 +17,14 @@ class HubHttpTest {
         assertTrue(HubHttp.sendsToken(URI.create("HTTPS://HuggingFace.co/x"), HUB));
     }
 
+    /** A found token prints as its kind and where it came from, never its value (#886). */
+    @Test void aFoundTokenPrintsNoValue() {
+        String token = "hf_" + "Abc123xyz789QRS";
+        HubToken.Found found = HubToken.fixed("  " + token + " ", "HF_TOKEN").get();
+        assertEquals(token, found.token().reveal(), "trimmed, as before");
+        assertEquals("Found[token=hf_…[hidden], from=HF_TOKEN]", found.toString());
+    }
+
     @Test void theTokenIsNotSentInTheClearOnARedirectToHttp() {
         assertFalse(HubHttp.sendsToken(URI.create("http://huggingface.co/org/repo/resolve/main/a.gguf"), HUB));
     }

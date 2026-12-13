@@ -15,6 +15,7 @@ import org.fornax4j.api.Fornax;
 import org.fornax4j.api.Image;
 import org.fornax4j.api.LabelScore;
 import org.fornax4j.api.Model;
+import org.fornax4j.api.Secret;
 import org.fornax4j.api.Speech;
 import org.fornax4j.api.VideoRequest;
 import org.fornax4j.api.Voice;
@@ -334,9 +335,9 @@ public final class FornaxServer implements AutoCloseable {
      * What a request's key is checked against: the API key's SHA-256 as {@value ApiKeys#DEFAULT_NAME} (the key itself
      * isn't kept), and the keys file's, looked at again as requests come ({@link KeysFile}); null for neither.
      */
-    private static java.util.function.Supplier<KeySet> keys(String apiKey, java.nio.file.Path file, Consumer<String> log,
+    private static java.util.function.Supplier<KeySet> keys(Secret apiKey, java.nio.file.Path file, Consumer<String> log,
             java.util.function.LongSupplier nanos) {
-        byte[] main = apiKey == null || apiKey.isBlank() ? null : ApiKeys.digest(apiKey.strip());
+        byte[] main = apiKey == null ? null : ApiKeys.digest(apiKey);
         if (file != null) return new KeysFile(file, main, log, nanos)::current;
         if (main == null) return null;
         KeySet fixed = KeySet.of(main, List.of());
@@ -2152,7 +2153,8 @@ public final class FornaxServer implements AutoCloseable {
     public static final class Builder {
         private String host = "127.0.0.1";
         private int port = DEFAULT_PORT;
-        private String apiKey;
+        /** {@link #apiKey}'s, stripped; null for none. */
+        private Secret apiKey;
         private java.nio.file.Path keysFile;
         private java.nio.file.Path dataDir;
         private final Set<String> cors = new LinkedHashSet<>();
@@ -2207,7 +2209,7 @@ public final class FornaxServer implements AutoCloseable {
          * Only its SHA-256 is kept, as the key named {@value ApiKeys#DEFAULT_NAME}; with a {@link #keysFile}, a request
          * may carry this key or one of the file's.
          */
-        public Builder apiKey(String key) { this.apiKey = key; return this; }
+        public Builder apiKey(String key) { this.apiKey = key == null || key.isBlank() ? null : Secret.of(key.strip()); return this; }
 
         /**
          * A file of named keys ({@link ApiKeys}, written by {@code fornax server keys add}), any of which a request may

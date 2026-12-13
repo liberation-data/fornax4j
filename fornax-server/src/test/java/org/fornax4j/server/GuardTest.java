@@ -245,6 +245,16 @@ class GuardTest {
         assertEquals(1 + 1, engines.requests.size());
     }
 
+    /** The key as given is stripped, and a blank one is no key, as before it was held as a {@code Secret} (#886). */
+    @Test void anApiKeyIsStrippedAndABlankOneIsNone() throws Exception {
+        start(FornaxServer.builder().apiKey(" \tk \n"));
+        assertEquals(200, status(send("GET", "/v1/models", null, host(), "Authorization: Bearer k")));
+        assertEquals(401, status(send("GET", "/v1/models", null, host(), "Authorization: Bearer kk")));
+        server.close();
+        start(FornaxServer.builder().apiKey(" \t"));
+        assertEquals(200, status(send("GET", "/v1/models", null, host())));
+    }
+
     @Test void theHostIsCheckedBeforeTheKey() throws Exception {
         start(FornaxServer.builder().apiKey("k"));
         assertEquals(403, status(send("POST", "/v1/chat/completions", CHAT, "Host: attacker.example:" + server.port(), "Authorization: Bearer k")));

@@ -1509,7 +1509,10 @@ a key the server refuses (a 401 or 403) as a `ServerRefusedException`, naming th
 What the log says: an authorised request's line ends with `key=NAME` (`POST /v1/chat/completions 200 1.20s
 key=laptop`); a refused one logs `refused: invalid API key from 192.0.2.7`, the address alone; the keys in use are
 logged at start and when the file changes (`API keys: 2 (laptop, ci)`). The `Authorization` header, the key, any
-part of it and its hash are never logged. Without keys, the log is as it was.
+part of it and its hash are never logged. Without keys, the log is as it was. In code, the server's own key, its
+client's (fornax-api's `FornaxConfig`) and the Hub download's token are held as an `org.fornax4j.api.Secret`, whose
+`toString()` is only its kind and a marker (`fxk_…[hidden]`, `hf_…[hidden]`, or `[hidden]` alone), so a config or a
+record printed into your own log shows no key either; `reveal()` gives the value where it is used.
 
 It fails closed:
 
