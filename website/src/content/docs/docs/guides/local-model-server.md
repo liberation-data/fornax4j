@@ -118,6 +118,7 @@ spring.ai.openai.embedding.options.model=bge-m3
 
 ### LangChain4j
 
+<!-- snippet: LocalModelServer#langchain4j -->
 ```java
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import dev.langchain4j.model.openai.OpenAiEmbeddingModel;
