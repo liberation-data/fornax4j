@@ -1,4 +1,4 @@
-# For novocab.sh and nobos.sh: a made-up, tiny llama-architecture GGUF (one layer of 8, random weights) with a vocabulary,
+# For novocab.sh, nobos.sh and zeroed_cells.sh: a made-up, tiny llama-architecture GGUF (one layer of 8, random weights) with a vocabulary,
 # or with one that llama.cpp loads, or starts to, and then ends the process on:
 #   --no-vocab[=none]  tokenizer.ggml.model "no_vocab" (or "none") and no tokens: aborts at the first token
 #   --no-tokens        tokenizer "test" and an empty token list: divides by zero as it loads (only the header is written)
@@ -14,6 +14,8 @@
 #   --speech-mtl       the same with 257 tokens, so one is the multilingual start of text (255): loads
 #   --tokens-int       tokenizer "llama" with tokens of numbers, not text: llama.cpp refuses it (and the check reads none)
 #   --bert-str-types   tokenizer "bert" with token types of text, not numbers: the same
+#   --inf-v            tokenizer "llama" with a BOS, and weights that give token "d" (7) an infinite V in an f16 cache
+#                      but a finite K, and every other token a finite V (for zeroed_cells.sh)
 #   novocab_gguf.py <llama.cpp/gguf-py> <out> [one of the above]
 import struct
 import sys
@@ -77,7 +79,16 @@ else:
     elif mode != "--no-bos":
         w.add_bos_token_id(1); w.add_eos_token_id(2)
 r = np.random.default_rng(0)
-def t(name, *shape): w.add_tensor(name, (r.standard_normal(shape) * 0.02).astype(np.float32))
+fixed = {}
+if mode == "--inf-v":
+    # token "d" alone has embedding dimension 0, normalized to sqrt(E); V's column for it (x 1e5) passes f16's 65504,
+    # K's is zero
+    embd = (r.standard_normal((V, E)) * 0.5).astype(np.float32); embd[:, 0] = 0; embd[7] = 0; embd[7, 0] = 1
+    k = (r.standard_normal((E, E)) * 0.3).astype(np.float32); k[:, 0] = 0
+    v = (r.standard_normal((E, E)) * 0.3).astype(np.float32); v[:, 0] = 1e5
+    fixed = {"token_embd.weight": embd, "blk.0.attn_norm.weight": np.ones(E, np.float32), "blk.0.attn_k.weight": k,
+             "blk.0.attn_v.weight": v}
+def t(name, *shape): w.add_tensor(name, fixed.get(name, (r.standard_normal(shape) * 0.02).astype(np.float32)))
 t("token_embd.weight", V, E); t("output_norm.weight", E); t("output.weight", V, E)
 for n, sh in [("attn_norm", (E,)), ("attn_q", (E, E)), ("attn_k", (E, E)), ("attn_v", (E, E)), ("attn_output", (E, E)),
               ("ffn_norm", (E,)), ("ffn_gate", (F, E)), ("ffn_up", (F, E)), ("ffn_down", (E, F))]:

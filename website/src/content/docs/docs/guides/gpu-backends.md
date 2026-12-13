@@ -84,6 +84,11 @@ embeddings, reranking and Demucs. A borderline rerank score (near 0.5) moves by 
 document alone and in a batch, on HIP as in llama.cpp's own `llama-embedding`; decided scores and the ranking hold
 ([#80](https://github.com/liberation-data/fornax4j/issues/80)).
 
+A GPU sums in other orders and precisions than the CPU (on RDNA3, the 8060S among them, attention and some matrix
+products in fp16), so its scores can differ from the CPU's: a label's probability in a decision by up to about 0.15 on
+a borderline input, for a small model such as Qwen3 0.6B, on Vulkan, HIP and Metal alike. On any one backend, a request
+scores exactly alike alone or in a batch ([#875](https://github.com/liberation-data/fornax4j/issues/875)).
+
 What Fornax4j has learned on HIP so far, with LTX-2.5 video on the 8060S:
 
 - **No compute timeout.** ROCm work goes through user queues that the driver's compute timeout doesn't cover, so the

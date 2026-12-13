@@ -87,11 +87,12 @@ class DecideIT {
     }
 
     /**
-     * A batch against one instruction keeps its tokens from one request to the next, and each request scores as it would
-     * alone, to within a millionth: its prompt is evaluated in the same two pieces either way, so the GPU runs the same
-     * kernels on it (evaluated whole instead, a reused prefix moved the logprobs by a tenth). What is left is where the
-     * kept tokens sit in the cache. The last input starts with a newline, which merges with the template's own before
-     * it: its shared part ends a token earlier than the one before's, so it is evaluated again rather than kept.
+     * A batch against one instruction keeps its tokens from one request to the next, and each request scores exactly as
+     * it would alone: its prompt is evaluated in the same two pieces either way, so the GPU runs the same kernels on it
+     * (evaluated whole instead, a reused prefix moved the logprobs by a tenth), and the cells an earlier request left
+     * are zeroed before the next one reads them, so the cells a request masks hold what they would on a fresh cache
+     * (#875). The last input starts with a newline, which merges with the template's own before it: its shared part
+     * ends a token earlier than the one before's, so it is evaluated again rather than kept.
      */
     @Test
     void aBatchScoresEachRequestExactlyAsItWouldAlone() {
@@ -101,7 +102,7 @@ class DecideIT {
                 "The app crashes when I click save.", "\nPlease add dark mode.");
         List<double[]> batch = decide(ask, users, labels);
         for (int i = 0; i < users.size(); i++)
-            assertArrayEquals(decide(ask, List.of(users.get(i)), labels).getFirst(), batch.get(i), 1e-5, "request " + i);
+            assertArrayEquals(decide(ask, List.of(users.get(i)), labels).getFirst(), batch.get(i), "request " + i);
         String[] best = new String[users.size()];
         for (int i = 0; i < best.length; i++) {
             double[] p = probabilities(batch.get(i));
@@ -134,7 +135,7 @@ class DecideIT {
             List<?> ls = (List<?>) Json.get(ds.get(r), "labels");
             double[] lp = new double[ls.size()];
             for (int i = 0; i < lp.length; i++) lp[i] = ((Number) Json.get(ls.get(i), "logprob")).doubleValue();
-            assertArrayEquals(decide(r == 0 ? a : b, List.of(input), labels).getFirst(), lp, 1e-5, "request " + r);
+            assertArrayEquals(decide(r == 0 ? a : b, List.of(input), labels).getFirst(), lp, "request " + r);
         }
     }
 
@@ -159,6 +160,6 @@ class DecideIT {
         double[] before = decide(ask, List.of("The app crashes."), labels).getFirst();
         String tooLong = request(ask, List.of("Please add dark mode.", "word ".repeat(4000)), labels);
         assertThrows(IllegalArgumentException.class, () -> model.decideJson(tooLong, List.of()));
-        assertArrayEquals(before, decide(ask, List.of("The app crashes."), labels).getFirst(), 1e-5);
+        assertArrayEquals(before, decide(ask, List.of("The app crashes."), labels).getFirst());
     }
 }

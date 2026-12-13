@@ -39,10 +39,10 @@ public interface Decider extends Model {
     Decision decide(DecideRequest request);
 
     /**
-     * Each request's decision, in order: what {@link #decide(DecideRequest)} gives for each, alike whether it is asked
-     * alone or here. Consecutive requests with the same instruction, labels and system go to the engine (or the server)
-     * as one call, which reads their shared system message once rather than for each, so many inputs against one
-     * instruction cost little more than their own tokens.
+     * Each request's decision, in order: what {@link #decide(DecideRequest)} gives for each, exactly, whether it is
+     * asked alone or here. Consecutive requests with the same instruction, labels and system go to the engine (or the
+     * server) as one call, which reads their shared system message once rather than for each, so many inputs against
+     * one instruction cost little more than their own tokens.
      *
      * @throws IllegalArgumentException before anything is sent or loaded, for no requests, more than 256, or one
      *         {@link DecideRequest} says is refused; and as {@link #decide(DecideRequest)} throws
