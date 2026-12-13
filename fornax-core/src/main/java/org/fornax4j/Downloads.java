@@ -144,11 +144,11 @@ public final class Downloads implements AutoCloseable {
             } finally {
                 if (turn) slots.release();
             }
-            boolean wasCancelled;
-            synchronized (this) { wasCancelled = cancelled; }
+            boolean wasCancelled, discarded;
+            synchronized (this) { wasCancelled = cancelled; discarded = cancelled && discard; }
             if (wasCancelled && !(failure instanceof CancellationException) && files == null)
                 failure = new CancellationException("cancelled");
-            if (wasCancelled && discard) discardPartial();
+            if (discarded) discardPartial();
             // what it leaves (the model served, or its failure) is in place before it stops being under way, so whoever
             // follows it never sees it gone in between
             if (files != null) {
@@ -159,18 +159,22 @@ public final class Downloads implements AutoCloseable {
             // under the lock start and cancel take: neither finds it failed and still under way, to join it or to cancel
             // what has already stopped (#862)
             synchronized (active) {
-                boolean lateCancel;   // since it looked above: the cancel found it under way, so it ends as cancelled
-                synchronized (this) { lateCancel = cancelled && !wasCancelled; }
-                if (lateCancel && files == null) {
-                    failure = new CancellationException("cancelled");
-                    if (discard) discardPartial();
+                // since it looked above, a cancel found it under way: it ends as cancelled, and its partial goes where a
+                // cancel asked, an earlier one having kept it or not (#871)
+                boolean lateCancel, lateDiscard;
+                synchronized (this) {
+                    lateCancel = cancelled && !wasCancelled;
+                    lateDiscard = cancelled && discard && !discarded;
                 }
-                if (failure != null && !(failure instanceof CancellationException)) {
+                if (lateCancel && files == null) failure = new CancellationException("cancelled");
+                if (lateDiscard && files == null) discardPartial();
+                boolean failedSo = failure != null && !(failure instanceof CancellationException);
+                if (failedSo) {
                     Status at = status();
                     this.failure = new Status(set.id(), at.downloadedBytes(), at.totalBytes(), failure);
-                    failed.put(set.id(), this);
                 }
                 settling.run();
+                if (failedSo) failed.put(set.id(), this);
                 active.remove(set.id(), this);
             }
             if (files != null) result.complete(files);
@@ -188,10 +192,12 @@ public final class Downloads implements AutoCloseable {
     private final Map<String, Download> active = new ConcurrentHashMap<>();
     private final Map<String, Download> failed = new ConcurrentHashMap<>();
     private volatile boolean closed;
-    /** Run as a download settles, between its failure being kept and its leaving those under way: for tests. */
+    /** Run as a download settles, between its failure being set and its being kept and leaving those under way: for tests. */
     volatile Runnable settling = () -> {};
     /** Run as a download has stopped, after it looked whether it was cancelled and before it settles: for tests. */
     volatile Runnable stopped = () -> {};
+    /** Run as {@link #start} lists a new download, under the lock, before it is listed: for tests. */
+    volatile Runnable listing = () -> {};
 
     /** At most {@code atOnce} downloads running; the others wait their turn. */
     public Downloads(int atOnce) {
@@ -226,7 +232,7 @@ public final class Downloads implements AutoCloseable {
         if (joinable(under)) return under;
         PullPlan plan = hub.plan(set);   // outside any lock: it asks the Hub
         if (plan.complete()) {
-            failed.remove(set.id());
+            synchronized (active) { failed.remove(set.id()); }   // after a download settling as failed is kept (#872)
             return null;
         }
         hub.checkDisk(plan);
@@ -234,6 +240,7 @@ public final class Downloads implements AutoCloseable {
             under = active.get(set.id());
             if (joinable(under)) return under;   // started meanwhile
             if (closed) throw new IllegalStateException("closed");
+            listing.run();
             Download d = new Download(set, hub, plan, downloaded);
             // its thread before it is listed: a cancel that finds it waiting for its turn interrupts the wait
             synchronized (d) { d.thread = Thread.ofVirtual().name("fornax-download-" + set.id()).unstarted(d::run); }
@@ -337,8 +344,10 @@ public final class Downloads implements AutoCloseable {
 
     /** Stops every download under way, keeping what each has downloaded for the next to resume; starts no more. */
     @Override public void close() {
-        closed = true;
-        for (Download d : active.values()) d.cancel(false);
+        synchronized (active) {   // a start lists its download before this, and is stopped, or finds it closed (#870)
+            closed = true;
+            for (Download d : active.values()) d.cancel(false);
+        }
     }
 
 }

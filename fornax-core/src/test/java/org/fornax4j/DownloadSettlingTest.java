@@ -81,6 +81,12 @@ class DownloadSettlingTest {
         return ModelSet.of("stalled", Kind.CHAT, "stalled", "test", Part.of("model", STALLED, "stalled-Q4_K_M.gguf"));
     }
 
+    /** A set whose download is slow enough to cancel or close as it runs: the CDN pauses after each 16 KB. */
+    ModelSet slow() {
+        fake.pauseMillis = 150;
+        return ModelSet.of("stalled", Kind.CHAT, "stalled", "test", Part.of("model", STALLED, "stalled-Q4_K_M.gguf"));
+    }
+
     long partials() throws IOException {
         if (!Files.exists(dir.resolve("hf"))) return 0;
         try (Stream<Path> s = Files.walk(dir.resolve("hf"))) { return s.filter(f -> f.toString().endsWith(".incomplete")).count(); }
@@ -126,5 +132,68 @@ class DownloadSettlingTest {
         assertEquals(List.of(), downloads.statuses(), "a cancel isn't a failure");
         assertEquals(1L, left.get(), "it had a partial file");
         assertEquals(0, partials(), "which the cancel deleted");
+    }
+
+    /** A close as a download is being listed: it waits for it, and stops it (#870). */
+    @Test void aCloseAsADownloadStartsStopsIt() throws Exception {
+        set = slow();
+        var closer = new AtomicReference<Thread>();
+        downloads.listing = () -> {
+            Thread t = Thread.ofPlatform().start(downloads::close);
+            closer.set(t);
+            try { waited.set(!t.join(Duration.ofMillis(200))); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        };
+        first = downloads.start(set, hub);
+        closer.get().join();
+        assertThrows(CancellationException.class, () -> first.result().get(30, TimeUnit.SECONDS), "stopped by the close");
+        assertThrows(IllegalStateException.class, () -> downloads.start(set, hub), "closed: starts no more");
+        assertTrue(waited.get(), "the close waited for it to be listed");
+    }
+
+    /**
+     * A cancel that discards after one that kept the partial, once the download has looked what to do as it stops: the
+     * partial goes all the same (#871).
+     */
+    @Test void aDiscardingCancelAfterAKeepingOneDeletesThePartial() throws Exception {
+        set = slow();
+        var cancelled = new AtomicReference<Optional<Downloads.Download>>();
+        var left = new AtomicReference<Long>();
+        downloads.stopped = () -> {
+            try { left.set(partials()); } catch (IOException e) { throw new RuntimeException(e); }
+            cancelled.set(downloads.cancel("stalled", true));
+        };
+        first = downloads.start(set, hub);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (downloads.status("stalled").map(s -> s.downloadedBytes()).orElse(0L) == 0) {
+            assertTrue(System.nanoTime() < deadline, "it got under way");
+            Thread.sleep(5);
+        }
+        assertSame(first, downloads.cancel("stalled", false).orElseThrow());
+        assertThrows(CancellationException.class, () -> first.result().get(30, TimeUnit.SECONDS));
+        assertSame(first, cancelled.get().orElseThrow(), "the second cancel found it under way");
+        assertEquals(1L, left.get(), "the first cancel kept its partial");
+        assertEquals(0, partials(), "which the second deleted");
+    }
+
+    /**
+     * A start of a set already on disk as its failed download settles: the failure is forgotten, not listed after the
+     * start found the set complete (#872).
+     */
+    @Test void aStartOfACompleteSetAsAFailedDownloadSettlesForgetsItsFailure() throws Exception {
+        // the same set, whole, from a Hub that serves it intact
+        try (FakeHub good = new FakeHub()) {
+            good.add(REPO, "bad-Q4_K_M.gguf", 64, true);
+            FornaxHub whole = FornaxHub.builder().cacheRoot(dir.resolve("whole")).endpoint(good.endpoint())
+                    .token(good.token).modelFolders(ModelFolders.none()).offline(false).reserveBytes(0)
+                    .retryDelay(Duration.ofMillis(1)).catalogue(List.of()).build();
+            whole.pullAsync(set, p -> {}).result().join();
+            Downloads.Download again = asItSettles(() -> {
+                try { return downloads.start(set, whole); } catch (Exception e) { throw new RuntimeException(e); }
+            });
+            assertNull(again, "the set is on disk: nothing to download");
+            assertEquals(List.of(), downloads.statuses(), "its failure forgotten");
+            assertTrue(waited.get(), "it waited for the download to settle");
+        }
     }
 }
