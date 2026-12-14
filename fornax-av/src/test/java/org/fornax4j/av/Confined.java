@@ -16,6 +16,8 @@ final class Confined {
 
     /** As {@link #decoder(Worker.Options)}, from {@code confinement} rather than the default. */
     static synchronized AudioDecoder decoder(Worker.Options options, Confinement confinement) {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Natives.linux(),
+                "fornax-av decodes only on Linux for now: on macOS and Windows its worker isn't confined yet (#900)");
         if (full == null || full) {
             AudioDecoder d = AudioDecoder.open(options, confinement);
             try {
