@@ -23,5 +23,6 @@ versions (the numbers in the libraries' file names). Point -Dfornax.ffmpeg.libra
 libavutil, libavcodec, libavformat and libswresample, and Fornax4j's ffmpeg binding loads them from there instead
 of this jar's.
 
-On Windows, MinGW-w64's winpthreads library is linked into each DLL. It is under its own MIT-style licence, which
-ships beside these notices as WINPTHREADS-COPYING.
+On Windows, MinGW-w64's winpthreads library is linked into each DLL. It is under its own licences, MIT and, for the
+parts derived from Lockless Inc.'s, BSD-3-Clause, not the LGPL; their text, with the copyright notices they require be
+reproduced, ships beside these notices as WINPTHREADS-COPYING.

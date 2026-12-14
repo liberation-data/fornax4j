@@ -173,7 +173,7 @@ check() {   # check <dir> <include dir>
 }
 
 build() {
-    local platform=$OS-$ARCH version url want got tarball src work out install jobs args=() lib file f
+    local platform=$OS-$ARCH version url want got tarball src work out install jobs args=() lib file f copying
     case $platform in linux-x86_64|linux-aarch64|macos-aarch64|windows-x86_64) ;; *) echo "no ffmpeg build for $platform" >&2; exit 1 ;; esac
     version=$(pin version); url=$(pin source.url); want=$(pin source.sha256)
     tarball=$ROOT/build/ffmpeg/download/${url##*/}
@@ -207,7 +207,8 @@ build() {
                args+=(--enable-pthreads --install-name-dir=@loader_path) ;;
         # Windows' own threads for ffmpeg's, but MinGW's runtime still calls winpthread (clock_gettime, nanosleep): it
         # and libgcc are linked in, as native/build.sh links the engines', so each DLL needs only Windows' own and the
-        # others beside it by name. winpthreads' licence (MIT-style) then goes with them: WINPTHREADS-COPYING, below.
+        # others beside it by name. winpthreads' licences (MIT, and BSD-3-Clause for parts) then go with them:
+        # WINPTHREADS-COPYING, below.
         windows) args+=(--enable-w32threads --extra-ldsoflags=-static-libgcc '--extra-libs=-Wl,-Bstatic -lwinpthread -Wl,-Bdynamic') ;;
     esac
     echo "configure ${args[*]}"
@@ -228,7 +229,9 @@ build() {
     cp "$tarball" "$out/"           # the exact source, for the -sources jar
     cp "$src/LICENSE.md" "$out/"    # ffmpeg's own summary of its licensing
     if [ "$OS" = windows ]; then    # winpthread is linked into the DLLs: its notice ships with them, or nothing does
-        copying=$(find "$(dirname "$(command -v gcc)")/../share/licenses" -ipath '*winpthread*' -iname 'COPYING*' 2> /dev/null | head -1)
+        # MSYS2's winpthreads and libwinpthread packages each install the same COPYING in share/licenses/<package>/.
+        # || true: a find that fails (no such folder) gets the message below, not a silent exit through set -e
+        copying=$(find "$(dirname "$(command -v gcc)")/../share/licenses" -ipath '*winpthread*' -iname 'COPYING*' 2> /dev/null | head -1 || true)
         [ -n "$copying" ] || { echo "ffmpeg: no winpthreads licence under the toolchain's share/licenses" >&2; rm -rf "$out"; exit 1; }
         cp "$copying" "$out/WINPTHREADS-COPYING"
     fi
