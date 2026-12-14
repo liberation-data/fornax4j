@@ -3,8 +3,8 @@
 # reports (the report below is what linux-x86_64's printed), and fails each way a build could go wrong: a GPL, nonfree
 # or LGPL 3 build, an encoder, muxer, bitstream filter or protocol, a decoder, demuxer or parser beyond the allowlist,
 # or one of the allowlist's missing. And that check fails closed (on Linux): probe.c not compiling, the probe failing
-# or printing nothing, a library missing from the folder or there twice. Also: build.sh flags turns the allowlist into
-# configure's flags. Needs no ffmpeg.
+# or printing nothing, a library missing from the folder or there twice, or needing one neither beside it (through
+# $ORIGIN) nor the system's C runtime. Also: build.sh flags turns the allowlist into configure's flags. Needs no ffmpeg.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
@@ -104,6 +104,22 @@ EOF
   check 1 "0 files of libavcodec"
   : > "$d/libs/libavcodec.so.63"; : > "$d/libs/libavcodec.so.62"
   check 1 "2 files of libavcodec"
+  # what each library needs, with real (tiny) libraries: the others found beside it through $ORIGIN, and nothing but
+  # the system's C runtime besides
+  rm -f "$d/libs"/*
+  echo 'int f(void) { return 1; }' > "$d/a.c"; echo 'int f(void); int g(void) { return f(); }' > "$d/b.c"
+  lib() {   # lib <file> [cc args...]: a shared library of that name in $d/libs, needing what the args link
+    local f=$1; shift
+    cc -shared -fPIC -o "$d/libs/$f" -Wl,-soname,"$f" "$@"
+  }
+  lib libavutil.so.61 "$d/a.c"
+  for f in libswresample.so.7 libavformat.so.63 libavcodec.so.63; do lib "$f" "$d/b.c" -L"$d/libs" -l:libavutil.so.61 -Wl,-rpath,'$ORIGIN'; done
+  check 0 "ffmpeg check: passed"
+  lib libavcodec.so.63 "$d/b.c" -L"$d/libs" -l:libavutil.so.61
+  check 1 "libavcodec.so.63 needs libavutil.so.61 but has no \$ORIGIN rpath"
+  cc -shared -fPIC -o "$d/libfoo.so.1" -Wl,-soname,libfoo.so.1 "$d/a.c"
+  lib libavcodec.so.63 "$d/b.c" -L"$d/libs" -l:libavutil.so.61 -L"$d" -l:libfoo.so.1 -Wl,-rpath,'$ORIGIN'
+  check 1 "libavcodec.so.63 needs libfoo.so.1, which isn't the system's C runtime"
   # and leaves no folder behind, passed or failed
   [ -z "$(ls -A "$d/tmp")" ] || { echo "FAILED: check left $(ls -A "$d/tmp") in its temp folder"; exit 1; }
 fi
