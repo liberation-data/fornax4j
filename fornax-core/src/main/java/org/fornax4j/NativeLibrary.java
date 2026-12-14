@@ -109,6 +109,19 @@ public final class NativeLibrary {
     }
 
     /**
+     * The folder holding a set of libraries that a natives jar on the classpath carries for every backend, under
+     * {@code org/fornax4j/natives/<os>-<arch>/}, with {@code list} beside them naming each, as {@code natives.sha256}
+     * does ({@code <sha256> <size> <name>} a line): ffmpeg's libraries and fornax-av's shim. They are extracted together
+     * to the cache, as one library is by {@link #find}, so each finds the others beside it, and each is checked against
+     * the list's size and SHA-256 every time. Empty when no jar on the classpath has {@code list} for this platform.
+     *
+     * @throws UnsatisfiedLinkError if the jar lacks a library it lists, one doesn't match the list, or the cache can't be written
+     */
+    public static Optional<Path> bundledSet(String list) {
+        return BundledNatives.set(list);
+    }
+
+    /**
      * The GPU runtime the library file at {@code path} is built for: "Vulkan", "HIP (ROCm)", "CUDA" or "Metal". Read from
      * the file, without loading it. Empty for a CPU build, or a file that can't be read.
      */

@@ -3,8 +3,9 @@
 # reports (the report below is what linux-x86_64's printed), and fails each way a build could go wrong: a GPL, nonfree
 # or LGPL 3 build, an encoder, muxer, bitstream filter or protocol, a decoder, demuxer or parser beyond the allowlist,
 # or one of the allowlist's missing. And that check fails closed (on Linux): probe.c not compiling, the probe failing
-# or printing nothing, a library missing from the folder or there twice, or needing one neither beside it (through
-# $ORIGIN) nor the system's C runtime. Also: build.sh flags turns the allowlist into configure's flags. Needs no ffmpeg.
+# or printing nothing, a library missing from the folder or there twice, needing one neither beside it (through
+# $ORIGIN) nor the system's C runtime, or (the shim too) needing one the dynamic loader can't find. Also: build.sh
+# flags turns the allowlist into configure's flags. Needs no ffmpeg.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
@@ -121,6 +122,15 @@ EOF
   cc -shared -fPIC -o "$d/libfoo.so.1" -Wl,-soname,libfoo.so.1 "$d/a.c"
   lib libavcodec.so.63 "$d/b.c" -L"$d/libs" -l:libavutil.so.61 -L"$d" -l:libfoo.so.1 -Wl,-rpath,'$ORIGIN'
   check 1 "libavcodec.so.63 needs libfoo.so.1, which isn't the system's C runtime"
+  # each file is looked at where it is, the shim beside the libraries too: one needing a library the loader can't find
+  # (named as the C runtime's, so only that finds it) fails, as one finding ffmpeg's beside it through $ORIGIN passes
+  lib libavcodec.so.63 "$d/b.c" -L"$d/libs" -l:libavutil.so.61 -Wl,-rpath,'$ORIGIN'
+  lib libfornax_av.so "$d/b.c" -L"$d/libs" -l:libavutil.so.61 -Wl,-rpath,'$ORIGIN'
+  check 0 "ffmpeg check: passed"
+  cc -shared -fPIC -o "$d/librt.so.99" -Wl,-soname,librt.so.99 "$d/a.c"
+  lib libfornax_av.so "$d/b.c" -L"$d/libs" -l:libavutil.so.61 -L"$d" -l:librt.so.99 -Wl,-rpath,'$ORIGIN'
+  check 1 "libfornax_av.so can't find a library it needs"
+  rm "$d/libs/libfornax_av.so"
   # and leaves no folder behind, passed or failed
   [ -z "$(ls -A "$d/tmp")" ] || { echo "FAILED: check left $(ls -A "$d/tmp") in its temp folder"; exit 1; }
 fi
@@ -157,4 +167,31 @@ odd ffmpeg.properties "version should be on one line of its own" 's/^version=/ve
 odd ffmpeg.properties "source.sha256 should be on one line of its own" '/^source.sha256=/d'
 odd allowlist.properties "decoders should be on one line of its own" '/^decoders=/{p;s/=.*/=h264/;}'
 odd allowlist.properties "parsers should be on one line of its own" 's/^parsers=/parsers:/'
+
+# build.sh fails closed: any failure exits non-zero and leaves no SOURCE.txt, so nothing makes a jar of it. That holds
+# for the shell's own failures too, an unbound variable as much as a failing step: with set -e and an EXIT trap, macOS's
+# bash 3.2 exits a script that set -u stops with the status of the command before the one that stopped it (here a test
+# that passed: 0). Through build.sh shim, in a copy laid out as the repository is, whose shim() starts with an unbound
+# variable when FAIL_UNBOUND is set; and a stand-in compiler that fails. Run it under bash 3.2 too: macOS's bash, or
+# one first on PATH.
+os=$(uname -s | tr '[:upper:]' '[:lower:]'); arch=$(uname -m)
+[ "$os" != darwin ] || os=macos
+[ "$arch" != arm64 ] || arch=aarch64
+case $os in mingw*|msys*|cygwin*) ;; *)
+  repo=$d/repo; out=$repo/build/ffmpeg/$os-$arch
+  mkdir -p "$repo/native/ffmpeg" "$out" "$repo/build/ffmpeg/work/$os-$arch/install/include"
+  cp "$here"/* "$repo/native/ffmpeg/"
+  awk '{ print } /^shim\(\) \{/ { print "    if [ -n \"${FAIL_UNBOUND:-}\" ]; then : \"$no_such_variable\"; fi" }' "$here/build.sh" > "$repo/native/ffmpeg/build.sh"
+  grep -q no_such_variable "$repo/native/ffmpeg/build.sh" || { echo "FAILED: no shim() in build.sh to put the failure in"; exit 1; }
+  fails() {   # fails <text in the output> [env...]
+    local text=$1 got=0 said; shift
+    echo "an earlier build's" > "$out/SOURCE.txt"
+    said=$(env CC=false "$@" "$repo/native/ffmpeg/build.sh" shim 2>&1) || got=$?
+    [ "$got" != 0 ] && [[ $said == *"$text"* ]] || { echo "FAILED: build.sh shim $* expected a failure and '$text', got $got: $said"; exit 1; }
+    [ ! -e "$out/SOURCE.txt" ] || { echo "FAILED: build.sh shim $* failed and left SOURCE.txt"; exit 1; }
+  }
+  fails "libfornax_av didn't compile"
+  fails "no_such_variable: unbound variable" FAIL_UNBOUND=1
+  ;;
+esac
 echo "native/ffmpeg/build-test.sh: all pass"

@@ -63,6 +63,7 @@ Fornax binds native inference engines with Java's Foreign Function & Memory API 
 | `fornax-whisper` | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | speech to text with word timings: Whisper large-v3-turbo, base.en, any ggml Whisper |
 | `fornax-demucs` | [stems.cpp](https://github.com/betweentwomidnights/stems.cpp) | stem separation (vocals and backing, or drums, bass, other, vocals): HTDemucs v4, 6-stem and fine-tuned |
 | `fornax-onnx` | [ONNX Runtime](https://onnxruntime.ai/) | detection and segmentation: Grounding DINO finds what you name in an image, SAM 2.1 outlines it and measures it, Florence-2 finds and names what's in it, captions it and reads its text; on the CPU for now |
+| `fornax-av` | [FFmpeg](https://ffmpeg.org/) (LGPL-only build) | audio decoding to `Audio`: MP3, Ogg Opus and Vorbis, FLAC, WebM, WAV, from files, bytes and live streams, always in a confined worker process ([guide](https://fornax4j.org/docs/guides/audio-decoding/)) |
 
 Images and songs work the same way, and a vision language model takes images in:
 
@@ -758,7 +759,7 @@ error says what to install) unless `FORNAX_ALLOW_CPU=true` is set in the server'
 
 ## License
 
-Apache 2.0. The engines Fornax builds against are MIT-licensed; see [NOTICE](NOTICE). The ffmpeg natives jars
-(`fornax-ffmpeg-<os>-<arch>`, not published yet) are FFmpeg's libraries under the LGPL 2.1 or later, built without its
-GPL or nonfree parts, with the LGPL's text and the exact source they were built from beside them
+Apache 2.0. The engines Fornax builds against are MIT-licensed; see [NOTICE](NOTICE). The ffmpeg natives jars that
+fornax-av decodes audio with (`fornax-ffmpeg-<os>-<arch>`) are FFmpeg's libraries under the LGPL 2.1 or later, built
+without its GPL or nonfree parts, with the LGPL's text and the exact source they were built from beside them
 ([native/ffmpeg/NOTICE](native/ffmpeg/NOTICE)).

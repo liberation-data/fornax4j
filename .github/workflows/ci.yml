@@ -61,18 +61,18 @@ jobs:
       - name: Check install.sh
         run: shellcheck website/public/install.sh
 
-      # How the release decides whether to build ONNX Runtime's jars or take Maven Central's (#793), against a made-up
-      # Central. The release runs it with no chance to try it first.
-      - name: Test the release's ONNX Runtime check
+      # How the release decides whether to build ONNX Runtime's and ffmpeg's jars or take Maven Central's (#793, #894),
+      # against a made-up Central. The release runs it with no chance to try it first.
+      - name: Test the release's natives check
         run: |
-          shellcheck -S warning scripts/onnxruntime-central.sh scripts/onnxruntime-central-test.sh
-          scripts/onnxruntime-central-test.sh
+          shellcheck -S warning scripts/natives-central.sh scripts/natives-central-test.sh
+          scripts/natives-central-test.sh
 
       # The check that fails an ffmpeg build holding anything but the LGPL-only allowlist (#894), against made-up probe
       # reports, and the configure flags the allowlist makes. Needs no ffmpeg build; the ffmpeg workflow runs the real one.
       - name: Test the ffmpeg build's check
         run: |
-          shellcheck -S warning native/ffmpeg/build.sh native/ffmpeg/build-test.sh
+          shellcheck -S warning native/ffmpeg/build.sh native/ffmpeg/build-test.sh fornax-av/src/test/resources/org/fornax4j/av/make-fixtures.sh
           native/ffmpeg/build-test.sh
 
       # The probe that check, the release's publish and verify-central (and plugin.yml) ask whether a version is on

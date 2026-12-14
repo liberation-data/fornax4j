@@ -1,0 +1,13 @@
+// org.fornax4j:fornax-ffmpeg: a POM whose profiles depend on ffmpeg's natives jar for the host (fornax-ffmpeg-<os>-<arch>),
+// as fornax-onnxruntime does for ONNX Runtime's, so a Maven build that adds fornax-av gets the right jar (fornax-av's POM
+// depends on this one). Gradle doesn't activate a dependency's profiles: a Gradle build names its jar.
+plugins { id 'java-platform' }
+
+// Gradle Module Metadata would describe a platform with no dependencies; without it Gradle reads the POM.
+tasks.withType(GenerateModuleMetadata).configureEach { enabled = false }
+
+// This POM is at Fornax4j's version, and names the jars at theirs, artifact.version in ffmpeg.properties (#894; a
+// -SNAPSHOT build's own, build.gradle).
+ext.ffmpegProfiles = { Node project ->
+    rootProject.hostProfiles(project, 'fornax-ffmpeg-', gradle.ffmpeg.getProperty('platforms').split(',')*.trim(), rootProject.ffmpegJarVersion)
+}

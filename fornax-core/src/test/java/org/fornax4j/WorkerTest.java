@@ -870,6 +870,27 @@ class WorkerTest {
         assertNotEquals(first, pid(svc), "the next call started a new worker");
     }
 
+    /** kill() ends the running process: the call in flight fails as in a crash, the next starts a new one; with none running it does nothing. */
+    @Test
+    void killEndsTheRunningWorkerAsACrashWould() throws Exception {
+        Worker w = worker(FAST);
+        w.kill();   // none running yet: nothing to kill
+        var svc = w.open(SERVICE, null);
+        long first = pid(svc);
+        var started = new CompletableFuture<Void>();
+        CompletableFuture<byte[]> spin = CompletableFuture.supplyAsync(() -> svc.invoke("spin", null, null, x -> started.complete(null)));
+        started.get(30, TimeUnit.SECONDS);
+        w.kill();
+        var e = assertThrows(ExecutionException.class, () -> spin.get(30, TimeUnit.SECONDS));
+        assertInstanceOf(WorkerCrashedException.class, e.getCause());
+        assertEquals(first, ((WorkerCrashedException) e.getCause()).pid());
+        assertNotEquals(first, pid(svc), "the next call started a new worker");
+        assertEquals(2, w.starts());
+        w.close();
+        w.kill();   // closed: nothing to kill
+        assertFalse(w.isRunning());
+    }
+
     @Test
     void anAbortFailsTheCallAndTheNextCallRestartsTheWorker() {
         Worker w = worker(FAST);
@@ -1558,6 +1579,86 @@ class WorkerTest {
         assertEquals(List.of(), made.stream().filter(Files::exists).toList());
         for (int i = 0; i < 100 && ProcessHandle.current().children().anyMatch(ProcessHandle::isAlive); i++) Thread.sleep(50);
         assertEquals(0, ProcessHandle.current().children().filter(ProcessHandle::isAlive).count(), "nor the process");
+    }
+
+    @Test void aLauncherStartsTheWorkerInItsPlaceWithWhatItWouldHaveHad() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.isExecutable(java.nio.file.Path.of("/usr/bin/env")), "no /usr/bin/env here");
+        List<java.nio.file.Path> given = new java.util.concurrent.CopyOnWriteArrayList<>();
+        java.util.concurrent.atomic.AtomicBoolean bound = new java.util.concurrent.atomic.AtomicBoolean();
+        Worker w = new Worker("test", FAST, (socket, shared) -> {
+            bound.set(Files.exists(socket));
+            given.add(socket);
+            given.add(shared);
+            return List.of("/usr/bin/env");   // runs the java command it is given, in its own place (execvp)
+        });
+        workers.add(w);
+        var svc = w.open(SERVICE, null);
+        assertEquals(w.pid(), pid(svc), "the launcher's process is the worker's");
+        assertEquals(2, given.size());
+        assertTrue(bound.get(), "the socket, bound before the launcher is asked");
+        java.nio.file.Path shared = given.get(1);
+        assertEquals(shared, w.sharedDir());
+        if (shared.getFileSystem().supportedFileAttributeViews().contains("posix"))
+            assertEquals("rwx------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(shared)));
+        var names = List.of(new Wire.In(svc.invoke("env", null)).string().split("\n"));
+        for (String n : names) assertTrue(WorkerEnvironment.passes(n), "the environment is trimmed as ever: " + n);
+        w.close();
+        assertFalse(Files.exists(shared), "its shared folder is deleted as it ends");
+    }
+
+    /** A launcher that passes the worker its channel (#894): the worker connects nothing, and works as one that does. */
+    @Test @org.junit.jupiter.api.condition.EnabledOnOs({org.junit.jupiter.api.condition.OS.LINUX, org.junit.jupiter.api.condition.OS.MAC})
+    void aLauncherThatPassesTheChannelHasTheWorkerConnectNothing() {
+        Worker w = new Worker("test", FAST, new ChannelPassingLauncher(false));
+        workers.add(w);
+        var svc = w.open(SERVICE, null);
+        assertEquals(w.pid(), pid(svc), "the launcher's process is the worker's");
+        String in = new Wire.In(svc.invoke("inherited", null)).string();
+        assertTrue(in.contains("SocketChannel") && in.contains("connected"), "its standard input is its channel: " + in);
+        assertEquals("hi", new Wire.In(svc.invoke("echo", str("hi"))).string());
+        byte[] big = svc.invoke("big", num(1 << 20));   // through shared memory, as ever
+        assertEquals(1 << 20, big.length);
+        assertTrue(w.ping().toMillis() < 10_000);
+        java.nio.file.Path shared = w.sharedDir();
+        long pid = w.pid();
+        w.close();
+        ProcessHandle.of(pid).ifPresent(h -> h.onExit().orTimeout(10, TimeUnit.SECONDS).join());
+        assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false), "it goes when it is closed");
+        assertFalse(Files.exists(shared), "its shared folder is deleted as it ends");
+    }
+
+    /** Connected before its JVM starts, a worker that never starts is timed by the start timeout, and fails as one that didn't start. */
+    @Test @org.junit.jupiter.api.condition.EnabledOnOs({org.junit.jupiter.api.condition.OS.LINUX, org.junit.jupiter.api.condition.OS.MAC})
+    void aPassedChannelsWorkerThatNeverStartsTimesOut() {
+        var o = new Worker.Options(List.of(), null, Duration.ofMillis(200), Duration.ofMillis(1000), Duration.ofSeconds(4), FAST.sharedMemoryThreshold(),
+                FAST.backoff(), FAST.maxBackoff(), true);
+        Worker w = new Worker("test", o, new ChannelPassingLauncher(true));
+        workers.add(w);
+        long start = System.nanoTime();
+        WorkerCrashedException e = assertThrows(WorkerCrashedException.class, () -> w.open(SERVICE, null));
+        long ms = (System.nanoTime() - start) / 1_000_000;
+        assertTrue(e.getMessage().contains("did not start within PT4S"), e.getMessage());
+        assertTrue(ms >= 3500 && ms < 30_000, "by its start timeout, not the heartbeat's: " + ms + " ms");
+    }
+
+    @Test @org.junit.jupiter.api.condition.EnabledOnOs({org.junit.jupiter.api.condition.OS.LINUX, org.junit.jupiter.api.condition.OS.MAC})
+    void aWorkerPassedItsChannelDiesWithItsParent() throws Exception {
+        var r = ForkedJvm.run(ForkedMains.WorkerParent.class, List.of(), "passed");
+        long pid = ForkedJvm.value(r.output(), "worker");
+        var handle = ProcessHandle.of(pid);
+        if (handle.isPresent()) handle.get().onExit().get(15, TimeUnit.SECONDS);
+        assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false), "worker " + pid + " outlived its parent");
+    }
+
+    @Test void aLauncherThatRefusesFailsTheStartAndLeavesNothing() {
+        java.util.Set<java.nio.file.Path> made = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        Worker w = new Worker("test", FAST, (socket, shared) -> { throw new IllegalStateException("not this folder"); });
+        workers.add(w);
+        w.madeFolder = made::add;
+        assertEquals("not this folder", assertThrows(IllegalStateException.class, () -> w.open(SERVICE, null)).getMessage());
+        assertFalse(w.isRunning());
+        assertFalse(made.isEmpty());
+        assertEquals(List.of(), made.stream().filter(Files::exists).toList());
     }
 
     /**

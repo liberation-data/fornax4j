@@ -1,19 +1,24 @@
 # ffmpeg's libraries for the natives jars org.fornax4j:fornax-ffmpeg-<os>-<arch> (#894): libavutil, libavcodec,
-# libavformat and libswresample, LGPL-only, decoding only what native/ffmpeg/allowlist.properties lists. Each platform
-# runs native/ffmpeg/build.sh, which fetches ffmpeg's release tarball (checked against the SHA-256 that
-# native/ffmpeg/ffmpeg.properties pins), builds it, and fails when the built libraries hold anything else (its check,
-# through probe.c). Then the jars, and their -sources jars (the tarball and the script: the LGPL's corresponding source),
-# are built from what the platforms left, and kept as an artifact.
+# libavformat and libswresample, LGPL-only, decoding only what native/ffmpeg/allowlist.properties lists, and fornax-av's
+# shim libfornax_av beside them. Each platform runs native/ffmpeg/build.sh, which fetches ffmpeg's release tarball
+# (checked against the SHA-256 that native/ffmpeg/ffmpeg.properties pins), builds it, fails when the built libraries
+# hold anything else (its check, through probe.c), builds the shim against them and checks it (shim_test.c), and on
+# Linux fornax-av-sandbox, the launcher that starts fornax-av's worker confined, and checks it; then
+# fornax-av's tests run against that build there, crash, time-limit and (where the kernel allows) Landlock tests
+# included. Then the jars, and their -sources jars (the tarball, the script and the shim's source: the LGPL's
+# corresponding source), are built from what the platforms left, and kept as an artifact.
 #
-# It runs when its inputs change, and by hand. Not part of a release yet: the jars aren't published until the binding
-# that loads them is (RELEASING.md). Uses no secrets.
+# It runs when its inputs change, by hand, and from the release, which publishes the jars when Maven Central hasn't got
+# them at artifact.version (scripts/natives-central.sh, RELEASING.md). Uses no secrets.
 name: ffmpeg
 
 on:
   workflow_dispatch:
+  workflow_call:
   pull_request:
     paths:
       - native/ffmpeg/**
+      - fornax-av/**
       - .github/workflows/ffmpeg.yml
 
 permissions:
@@ -24,6 +29,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The release's own check of Central's jars and the pins, as the onnxruntime workflow's: a pull request that changes
+  # the inputs or the pins without what goes with them fails here, not after the tag.
+  inputs:
+    name: Central's jars at artifact.version are the ones pinned here
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: scripts/natives-central.sh ffmpeg inputs
+
   build:
     name: Build (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
@@ -76,8 +94,36 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-nasm
 
+      # build.sh's own tests (ci.yml runs them on Linux) under macOS's bash 3.2, which build.sh runs in here: that the
+      # build fails closed there too, an unbound variable included
+      - name: Test build.sh under bash 3.2 (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bash-3.2" && ln -sf /bin/bash "$RUNNER_TEMP/bash-3.2/bash"
+          PATH="$RUNNER_TEMP/bash-3.2:$PATH" bash -c 'echo "bash $BASH_VERSION"; native/ffmpeg/build-test.sh'
+
       - name: Build and check
         run: native/ffmpeg/build.sh
+
+      # fornax-av's tests against this build, in its worker processes: every format, the limits, streams, a crash and a
+      # decoder stuck past its time limit (with the shim's test copy), and on Linux the confinement tests: the worker
+      # started through fornax-av-sandbox, under Landlock and a system-call filter. Those skip where the kernel's Landlock
+      # is below ABI 4, and on macOS and Windows, where there is no launcher.
+      # -Pfornax.av.require: no ffmpeg build is a failure here, not a skip. PowerShell splits an unquoted -Pa.b=c at the
+      # dot, so the Windows step quotes it.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+      - name: Test fornax-av against it
+        if: runner.os != 'Windows'
+        run: ./gradlew --no-daemon :fornax-av:test -Pfornax.av.require=true
+      - name: Test fornax-av against it (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          ./gradlew --no-daemon :fornax-av:test '-Pfornax.av.require=true'
 
       # The newest glibc the Linux libraries need (2.39 at most on Ubuntu 24.04), and macOS's minimum (13.3), for the record.
       - name: What the libraries need of the system

@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Builds ffmpeg's libraries for the natives jars org.fornax4j:fornax-ffmpeg-<os>-<arch> (#894): libavutil, libavcodec,
-# libavformat and libswresample as shared libraries, LGPL-only, decoding only what allowlist.properties lists.
+# libavformat and libswresample as shared libraries, LGPL-only, decoding only what allowlist.properties lists; and
+# beside them fornax-av's shim, libfornax_av (fornax_av.c, Apache-2.0), linked to them dynamically; and on Linux
+# fornax-av-sandbox (fornax_av_sandbox.c, Apache-2.0), the program that starts fornax-av's worker JVM confined by Landlock.
 #
 #   native/ffmpeg/build.sh               build for this machine into build/ffmpeg/<os>-<arch>/, and check it
+#   native/ffmpeg/build.sh shim          build the shim (and on Linux fornax-av-sandbox) again against the ffmpeg build
+#                                        already there (its work folder), check them, and write SOURCE.txt again
 #   native/ffmpeg/build.sh flags         print the configure flags every platform shares (ffmpeg.properties' configure,
 #                                        and allowlist.properties' demuxers, decoders and parsers)
 #   native/ffmpeg/build.sh check <dir> <include dir>
@@ -20,6 +24,13 @@
 # that from the built libraries, through probe.c compiled against them, not from configure's output. It also fails on a
 # library that needs anything beyond the system's own libraries and each other, or that can't find the others in its
 # own folder.
+#
+# The shim is built twice: the one for the jar, into build/ffmpeg/<os>-<arch>/, and a test copy with -DFORNAX_AV_TEST
+# (an input starting FORNAX-AV-CRASH crashes it, one starting FORNAX-AV-HANG hangs it), into
+# build/ffmpeg/<os>-<arch>-test/ beside copies of the libraries, for fornax-av's tests only: never in a jar.
+# shim_test.c, linked to each, decodes a WAV it makes and checks the versions the shim was built for are the ones it
+# loads. On Linux fornax-av-sandbox goes into both folders, and is checked: it says the kernel's Landlock ABI, refuses
+# what it should, and where the kernel has Landlock ABI 4, a program it starts can't run another.
 #
 # Runs on Linux, macOS and, in MSYS2's MinGW-w64 UCRT64 shell, Windows. Needs a C compiler, GNU make, curl, tar with xz,
 # and on x86_64 nasm (ffmpeg's assembly). Env: JOBS (default: every core).
@@ -63,9 +74,26 @@ flags() {
 
 # The probe's compiler: MinGW's is gcc; elsewhere the system's cc.
 PROBE_CC=${CC:-$([ "$OS" = windows ] && echo gcc || echo cc)}
-# Fresh folders for check, removed on exit.
-TMPS=()
-trap 'for d in "${TMPS[@]:-}"; do [ -z "$d" ] || rm -rf "$d"; done' EXIT
+# Fresh folders for check, removed on exit; and what a run that fails would leave half made (PARTIAL), removed then.
+# Every expansion of an array that can be empty is ${a[@]+"${a[@]}"}: macOS's bash 3.2 calls an empty "${a[@]}"
+# unbound under set -u.
+TMPS=() PARTIAL=() DONE=
+# A run fails unless it reached the end of this script (DONE). With set -e and this trap, bash 3.2 stops at an unbound
+# variable with $? here the status of the command before (0, as often as not), and exits with it: so a failure the
+# shell itself stops at fails the build all the same, and removes what it half made.
+on_exit() {
+    local rc=$? d
+    [ -n "$DONE" ] || [ "$rc" != 0 ] || rc=1
+    if [ "$rc" != 0 ]; then for d in ${PARTIAL[@]+"${PARTIAL[@]}"}; do rm -rf "$d"; done; fi
+    for d in ${TMPS[@]+"${TMPS[@]}"}; do rm -rf "$d"; done
+    exit "$rc"
+}
+trap on_exit EXIT
+
+# the shim's file, as System.mapLibraryName names it
+case $OS in macos) SHIM=libfornax_av.dylib ;; windows) SHIM=fornax_av.dll ;; *) SHIM=libfornax_av.so ;; esac
+SHIM_SOURCES="fornax_av.c fornax_av.h shim_test.c fornax_av_sandbox.c"
+SANDBOX=fornax-av-sandbox   # Linux only
 
 library_file() {   # library_file <dir> <name>: the one file of that library in <dir>, by the platform's naming
     local f found=()
@@ -127,9 +155,12 @@ check() {   # check <dir> <include dir>
     for f in $need; do command -v "$f" > /dev/null || { echo "ffmpeg check: no $f, to read what the libraries need" >&2; return 1; }; done
     for lib in $LIBS; do file=$(library_file "$dir" "$lib") || return 1; files+=("$file"); cp "$file" "$t/"; done
     ours=$(for f in "${files[@]}"; do echo "${f##*/}"; done)
+    local needs=("${files[@]}")
+    [ ! -f "$dir/$SHIM" ] || needs+=("$dir/$SHIM")   # the shim, where it has been built: the same rules
+    [ ! -f "$dir/$SANDBOX" ] || needs+=("$dir/$SANDBOX")   # and the launcher (Linux): the C runtime alone
 
     # what each library needs: the system's own libraries and the others, found in its own folder
-    for file in "${files[@]}"; do
+    for file in "${needs[@]}"; do
         echo "== ${file##*/}"
         case $OS in
             linux)
@@ -142,7 +173,8 @@ check() {   # check <dir> <include dir>
                         echo "ffmpeg check: ${file##*/} needs $need, which isn't the system's C runtime" >&2; bad=1
                     fi
                 done
-                (cd "$t" && ldd "./${file##*/}") | grep 'not found' >&2 && { echo "ffmpeg check: ${file##*/} can't find a library it needs" >&2; bad=1; } ;;
+                # the file where it is, beside the others, as at run time ($ORIGIN): nothing from LD_LIBRARY_PATH
+                env -u LD_LIBRARY_PATH ldd "$file" | grep 'not found' >&2 && { echo "ffmpeg check: ${file##*/} can't find a library it needs" >&2; bad=1; } ;;
             macos)
                 otool -L "$file"
                 # line 1 is the file, line 2 the library's own name (its install name); then what it links
@@ -184,15 +216,167 @@ check() {   # check <dir> <include dir>
     echo "ffmpeg check: passed: LGPL 2.1+ only, and nothing but allowlist.properties' demuxers, decoders and parsers"
 }
 
+# shim <out dir> <ffmpeg install dir> <test dir>: libfornax_av into <out dir>, linked to the libraries there (by the
+# import names the install's link libraries give them), and its test copy into <test dir> beside copies of them; then
+# shim_test.c against each. Every symbol it exports is fornax_av_*: -fvisibility=hidden, and the header marks the ABI.
+shim() {
+    local out=$1 install=$2 test=$3 cc=$PROBE_CC lib t exe f
+    local common=(-std=c11 -O2 -Wall -Wextra -Werror -fvisibility=hidden -I"$install/include" -I"$HERE")
+    local link=(-L"$install/lib" -lavformat -lavcodec -lswresample -lavutil)
+    case $OS in
+        linux) common+=(-fPIC -shared); link+=('-Wl,--no-undefined' '-Wl,-z,noexecstack' '-Wl,-rpath,$ORIGIN') ;;
+        macos) common+=(-dynamiclib) ;;
+        windows) common+=(-shared); link+=('-Wl,--no-undefined' -static-libgcc) ;;
+    esac
+    build_one() {   # build_one <dir> [defines...]
+        local dir=$1 name=()
+        shift
+        case $OS in linux) name=("-Wl,-soname,$SHIM") ;; macos) name=(-install_name "@loader_path/$SHIM") ;; esac
+        "$cc" "${common[@]}" "$@" -o "$dir/$SHIM" "$HERE/fornax_av.c" ${name[@]+"${name[@]}"} "${link[@]}" \
+            || { echo "ffmpeg: libfornax_av didn't compile" >&2; return 1; }
+        case $OS in macos) strip -x "$dir/$SHIM" ;; *) strip --strip-unneeded "$dir/$SHIM" ;; esac
+    }
+    build_one "$out" || return 1
+    rm -rf "$test"; mkdir -p "$test" || return 1
+    for lib in $LIBS; do f=$(library_file "$out" "$lib") && cp "$f" "$test/" || return 1; done
+    build_one "$test" -DFORNAX_AV_TEST || return 1
+    if [ "$OS" = linux ]; then
+        sandbox "$out" || return 1
+        sandbox_test "$test" || return 1
+    fi
+    # shim_test.c, beside each copy (macOS finds them by @loader_path, Windows in the program's folder)
+    for dir in "$out" "$test"; do
+        t=$(mktemp -d) || return 1; TMPS+=("$t")
+        for lib in $LIBS; do f=$(library_file "$dir" "$lib") && cp "$f" "$t/" || return 1; done
+        cp "$dir/$SHIM" "$t/" || return 1
+        exe=$t/shim_test; [ "$OS" = windows ] && exe=$t/shim_test.exe
+        local extra=(); [ "$OS" != linux ] || extra=('-Wl,-rpath,$ORIGIN')
+        "$cc" -std=c11 -Wall -Wextra -Werror -I"$HERE" -o "$exe" "$HERE/shim_test.c" "$t/$SHIM" ${extra[@]+"${extra[@]}"} -lm \
+            || { echo "ffmpeg: shim_test.c didn't compile against $dir/$SHIM" >&2; return 1; }
+        "$exe" "$([ "$dir" = "$test" ] && echo test || echo release)" | tr -d '\r' \
+            || { echo "ffmpeg: shim_test failed against $dir/$SHIM" >&2; return 1; }
+    done
+}
+
+# sandbox_build <dir> [defines...]: fornax-av-sandbox (Linux), a position-independent program needing the C runtime alone
+sandbox_build() {
+    local out=$1
+    shift
+    "$PROBE_CC" -std=c11 -O2 -Wall -Wextra -Werror "$@" -fPIE -pie -Wl,-z,noexecstack -Wl,-z,relro -Wl,-z,now \
+        -o "$out/$SANDBOX" "$HERE/fornax_av_sandbox.c" || { echo "ffmpeg: $SANDBOX didn't compile" >&2; return 1; }
+    strip --strip-unneeded "$out/$SANDBOX"
+}
+
+# sandbox_test <test dir>: its test copy (-DFORNAX_AV_TEST: options to cap the Landlock ABI and to set no system-call
+# filter, for fornax-av's tests), beside the shim's test copy; never in a jar
+sandbox_test() {
+    local said
+    sandbox_build "$1" -DFORNAX_AV_TEST || return 1
+    # it knows them: past them, it finds no --write folder (where the jar's copy finds an option it doesn't know)
+    said=$("$1/$SANDBOX" --test-filter off --test-landlock-abi 4 -- /bin/true 2>&1) && { echo "ffmpeg: $SANDBOX's test copy ran without a --write folder" >&2; return 1; }
+    [[ $said == *"no --write folder"* ]] || { echo "ffmpeg: $SANDBOX's test copy doesn't know its test options: $said" >&2; return 1; }
+}
+
+# sandbox <out dir>: fornax-av-sandbox for the jar; then checked
+sandbox() {
+    local out=$1 t abi interp sh_ true_ bash_ sock
+    sandbox_build "$out" || return 1
+    abi=$("$out/$SANDBOX" --abi) || { echo "ffmpeg: $SANDBOX --abi failed" >&2; return 1; }
+    [[ $abi =~ ^-?[0-9]+$ ]] || { echo "ffmpeg: $SANDBOX --abi printed '$abi', not a number" >&2; return 1; }
+    t=$(mktemp -d) || return 1; TMPS+=("$t"); chmod 700 "$t"
+    sandbox_expect() {   # sandbox_expect <exit> <text> <args...>
+        local want=$1 text=$2 got=0 said
+        shift 2
+        said=$("$out/$SANDBOX" "$@" 2>&1) || got=$?
+        [ "$got" = "$want" ] && [[ $said == *"$text"* ]] || { echo "ffmpeg: $SANDBOX $*: expected exit $want and '$text', got $got: $said" >&2; return 1; }
+    }
+    sandbox_expect 2 "no --write folder" --exec /bin/true -- /bin/true || return 1
+    sandbox_expect 2 "isn't one of the --exec files" --write "$t" --exec /bin/true -- /bin/false || return 1
+    sandbox_expect 2 "give a full path" --read relative --write "$t" -- /bin/true || return 1
+    # the test copy's options are unknown to it: nothing it ships can be told to confine less
+    sandbox_expect 2 "unknown option --test-filter" --test-filter off --write "$t" --exec /bin/true -- /bin/true || return 1
+    sandbox_expect 2 "unknown option --test-landlock-abi" --test-landlock-abi 4 --write "$t" --exec /bin/true -- /bin/true || return 1
+    if [ "$abi" -ge 4 ]; then
+        mkdir -m 755 "$t/open"
+        sandbox_expect 4 "has mode 0755, not 0700" --write "$t/open" --exec /bin/true -- /bin/true || return 1
+        # a program it starts runs; one that program tries to start doesn't: nothing but the --exec files runs
+        sh_=$(readlink -f /bin/sh); true_=$(readlink -f "$(type -P true)")
+        interp=$(readelf -l "$sh_" | sed -n 's/.*interpreter: \(.*\)]/\1/p')
+        local libs=(--read /usr --read /lib --read /lib64 --read /etc/ld.so.cache)
+        sandbox_expect 0 "" "${libs[@]}" --write "$t" --exec "$true_" --exec "$interp" -- "$true_" || return 1
+        sandbox_expect 126 "" "${libs[@]}" --write "$t" --exec "$sh_" --exec "$interp" -- "$sh_" -c "exec $true_" || return 1
+        # the system-call filter: a confined program can't make a socket (bash's /dev/tcp makes one), whatever Landlock allows
+        if bash_=$(readlink -f "$(type -P bash)") && [ -n "$bash_" ] && [ "$(readelf -l "$bash_" | sed -n 's/.*interpreter: \(.*\)]/\1/p')" = "$interp" ]; then
+            sandbox_expect 1 "socket: Operation not permitted" "${libs[@]}" --write "$t" --exec "$bash_" --exec "$interp" -- "$bash_" -c 'exec 3<> /dev/tcp/127.0.0.1/9' || return 1
+        fi
+        # --connect: a socket that isn't there fails before anything runs
+        sock=$t/none.sock
+        sandbox_expect 6 "could not connect to $sock" --connect "$sock" "${libs[@]}" --write "$t" --exec "$true_" --exec "$interp" -- "$true_" || return 1
+        echo "$SANDBOX check: passed: Landlock ABI $abi here; it refuses a folder that isn't private, a confined program can't run another, and can't make a socket"
+    else
+        echo "$SANDBOX check: passed its usage checks; this kernel's Landlock is ABI $abi, below 4, so confinement wasn't tried here"
+    fi
+}
+
+# source_txt <out dir> <work dir> <platform>: SOURCE.txt, from what build left in the work folder
+source_txt() {
+    local out=$1 work=$2 platform=$3 version url want lib file f
+    version=$(pin version); url=$(pin source.url); want=$(pin source.sha256)
+    [ -f "$work/configure.args" ] || { echo "ffmpeg: no $work/configure.args: run native/ffmpeg/build.sh first" >&2; return 1; }
+    {
+        echo "FFmpeg $version: libavutil, libavcodec, libavformat and libswresample, LGPL 2.1 or later, for $platform."
+        echo "And $SHIM, fornax-av's shim (Apache-2.0), linked to them dynamically."
+        [ "$OS" != linux ] || echo "And $SANDBOX, fornax-av's launcher (Apache-2.0), which starts its worker JVM confined by Landlock and a system-call filter."
+        echo "repository: $(pin source.repository)"
+        echo "tag: $(pin source.tag)"
+        echo "commit: $(pin source.commit)"
+        echo "tarball: $url sha256 $want"
+        echo "configure: $(cat "$work/configure.args")"
+        echo "build script: native/ffmpeg/build.sh sha256 $(sha256 "$HERE/build.sh")"
+        for f in $SHIM_SOURCES; do echo "shim source: native/ffmpeg/$f sha256 $(sha256 "$HERE/$f")"; done
+        echo "inputs: $(pin artifact.inputs)"
+        echo "demuxers: $(allowed demuxers | tr '\n' ' ' | sed 's/ $//')"
+        echo "decoders: $(allowed decoders | tr '\n' ' ' | sed 's/ $//')"
+        echo "parsers: $(allowed parsers | tr '\n' ' ' | sed 's/ $//')"
+        echo "bitstream filters: source sink (ffmpeg 9's configure adds these two, its filter graph's ends, to every build; the check allows no other)"
+        echo "compiler: $(sed -n 's/^#define CC_IDENT "\(.*\)"$/\1/p' "$work/build/config.h")"
+        sed -n 's/^license /license: /p; s/^version /version: /p' "$work/report.txt"
+        if [ -n "${GITHUB_RUN_ID:-}" ]; then
+            echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ) by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (${ImageOS:-} ${ImageVersion:-} $(uname -m))"
+        else
+            echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(uname -srm)"
+        fi
+        for lib in $LIBS; do file=$(library_file "$out" "$lib") || return 1; echo "sha256: ${file##*/} $(sha256 "$file")"; done
+        echo "sha256: $SHIM $(sha256 "$out/$SHIM")"
+        [ ! -f "$out/$SANDBOX" ] || echo "sha256: $SANDBOX $(sha256 "$out/$SANDBOX")"
+    } > "$out/SOURCE.txt"
+}
+
+# shim_again: the shim from the build already in build/ffmpeg/ (its work folder), checked, and SOURCE.txt again. Its
+# SOURCE.txt goes first: one that fails leaves none, so nothing makes a jar of it.
+shim_again() {
+    local platform=$OS-$ARCH out work test
+    out=$ROOT/build/ffmpeg/$platform; work=$ROOT/build/ffmpeg/work/$platform; test=$ROOT/build/ffmpeg/$platform-test
+    [ -d "$work/install/include" ] && [ -d "$out" ] || { echo "ffmpeg: no build in $out and $work: run native/ffmpeg/build.sh" >&2; exit 1; }
+    PARTIAL=("$out/SOURCE.txt" "$test"); rm -f "$out/SOURCE.txt"
+    shim "$out" "$work/install" "$test" || exit 1
+    REPORT=$work/report.txt check "$out" "$work/install/include" || exit 1
+    source_txt "$out" "$work" "$platform" || exit 1
+    cat "$out/SOURCE.txt"
+}
+
 build() {
-    local platform=$OS-$ARCH version url want got tarball src work out install jobs args=() lib file f copying
+    local platform=$OS-$ARCH version url want got tarball src work out test install jobs args=() lib file f copying
     case $platform in linux-x86_64|linux-aarch64|macos-aarch64|windows-x86_64) ;; *) echo "no ffmpeg build for $platform" >&2; exit 1 ;; esac
     version=$(pin version); url=$(pin source.url); want=$(pin source.sha256)
     tarball=$ROOT/build/ffmpeg/download/${url##*/}
     work=$ROOT/build/ffmpeg/work/$platform
     out=$ROOT/build/ffmpeg/$platform
+    test=$ROOT/build/ffmpeg/$platform-test
     install=$work/install
     jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 4)}
+    # a build that fails, however, leaves nothing for a jar: neither what it half made nor an earlier build's
+    PARTIAL=("$out" "$test"); rm -rf "$out" "$test"
 
     # the pinned tarball, and only it
     mkdir -p "${tarball%/*}"
@@ -229,14 +413,14 @@ build() {
     make -C "$work/build" -j"$jobs" > "$work/make.log" 2>&1 || { tail -60 "$work/make.log"; exit 1; }
     make -C "$work/build" install > "$work/install.log" 2>&1 || { tail -40 "$work/install.log"; exit 1; }
 
-    rm -rf "$out"; mkdir -p "$out"
+    mkdir -p "$out"
     for lib in $LIBS; do
         file=$(library_file "$install/$([ "$OS" = windows ] && echo bin || echo lib)" "$lib")
         cp -L "$file" "$out/"
         case $OS in macos) strip -x "$out/${file##*/}" ;; *) strip --strip-unneeded "$out/${file##*/}" ;; esac
     done
-    # a build that fails its check leaves nothing for a jar
-    REPORT=$work/report.txt check "$out" "$install/include" || { rm -rf "$out"; exit 1; }
+    shim "$out" "$install" "$test" || exit 1
+    REPORT=$work/report.txt check "$out" "$install/include" || exit 1
 
     cp "$tarball" "$out/"           # the exact source, for the -sources jar
     cp "$src/LICENSE.md" "$out/"    # ffmpeg's own summary of its licensing
@@ -244,40 +428,22 @@ build() {
         # MSYS2's winpthreads and libwinpthread packages each install the same COPYING in share/licenses/<package>/.
         # || true: a find that fails (no such folder) gets the message below, not a silent exit through set -e
         copying=$(find "$(dirname "$(command -v gcc)")/../share/licenses" -ipath '*winpthread*' -iname 'COPYING*' 2> /dev/null | head -1 || true)
-        [ -n "$copying" ] || { echo "ffmpeg: no winpthreads licence under the toolchain's share/licenses" >&2; rm -rf "$out"; exit 1; }
+        [ -n "$copying" ] || { echo "ffmpeg: no winpthreads licence under the toolchain's share/licenses" >&2; exit 1; }
         cp "$copying" "$out/WINPTHREADS-COPYING"
     fi
-    {
-        echo "FFmpeg $version: libavutil, libavcodec, libavformat and libswresample, LGPL 2.1 or later, for $platform."
-        echo "repository: $(pin source.repository)"
-        echo "tag: $(pin source.tag)"
-        echo "commit: $(pin source.commit)"
-        echo "tarball: $url sha256 $want"
-        echo "configure: ${args[*]/#--prefix=*/--prefix=<work>/install}"
-        echo "build script: native/ffmpeg/build.sh sha256 $(sha256 "$HERE/build.sh")"
-        echo "inputs: $(pin artifact.inputs)"
-        echo "demuxers: $(allowed demuxers | tr '\n' ' ' | sed 's/ $//')"
-        echo "decoders: $(allowed decoders | tr '\n' ' ' | sed 's/ $//')"
-        echo "parsers: $(allowed parsers | tr '\n' ' ' | sed 's/ $//')"
-        echo "bitstream filters: source sink (ffmpeg 9's configure adds these two, its filter graph's ends, to every build; the check allows no other)"
-        echo "compiler: $(sed -n 's/^#define CC_IDENT "\(.*\)"$/\1/p' "$work/build/config.h")"
-        sed -n 's/^license /license: /p; s/^version /version: /p' "$work/report.txt"
-        if [ -n "${GITHUB_RUN_ID:-}" ]; then
-            echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ) by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (${ImageOS:-} ${ImageVersion:-} $(uname -m))"
-        else
-            echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(uname -srm)"
-        fi
-        for lib in $LIBS; do file=$(library_file "$out" "$lib"); echo "sha256: ${file##*/} $(sha256 "$file")"; done
-    } > "$out/SOURCE.txt"
+    echo "${args[*]/#--prefix=*/--prefix=<work>/install}" > "$work/configure.args"
+    source_txt "$out" "$work" "$platform" || exit 1
     ls -l "$out"
     cat "$out/SOURCE.txt"
 }
 
 case ${1:-build} in
     build) build ;;
+    shim) shim_again ;;
     flags) flags ;;
     # as build runs it, in a test (||), which turns set -e off inside it: so build-test.sh tests check as build uses it
     check) check "${2:?usage: build.sh check <dir> <include dir>}" "${3:?usage: build.sh check <dir> <include dir>}" || exit 1 ;;
     verify) verify "${2:?usage: build.sh verify <probe report>}" ;;
-    *) echo "usage: native/ffmpeg/build.sh [build | flags | check <dir> <include dir> | verify <probe report>]" >&2; exit 2 ;;
+    *) echo "usage: native/ffmpeg/build.sh [build | shim | flags | check <dir> <include dir> | verify <probe report>]" >&2; exit 2 ;;
 esac
+DONE=1   # the end: the one way out that on_exit lets pass

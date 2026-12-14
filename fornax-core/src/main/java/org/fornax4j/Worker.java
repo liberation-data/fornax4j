@@ -48,15 +48,17 @@ import java.util.stream.Stream;
  * <ul>
  *   <li><b>Process.</b> {@code java} from this JVM's {@code java.home}, with the same class path, every {@code -Dfornax.*}
  *   property, and {@code --enable-native-access=ALL-UNNAMED}: it finds the same natives this JVM would. It starts on first
- *   use.</li>
+ *   use. A {@link Launcher} may start it instead (a sandbox that confines itself, then runs that same command in its
+ *   own place).</li>
  *   <li><b>Environment.</b> Only what a worker needs: the system's own variables, and the GPU drivers', the engines' and
  *   Fornax's settings. Not the rest of this JVM's, where an app keeps its tokens, keys and passwords. Pass a service what
  *   else it needs with {@link Options#withEnvironment}.</li>
  *   <li><b>No core files.</b> On Linux and macOS a worker turns its core dumps off as it starts: a core holds the prompts
  *   and the model.</li>
  *   <li><b>Transport.</b> A Unix domain socket in a private temporary directory, for calls, results, cancels and each
- *   streamed item. Payloads over {@link Options#sharedMemoryThreshold} (images, audio) go through a memory-mapped file
- *   on {@code /dev/shm} instead.</li>
+ *   streamed item: the worker connects to it, or, with a {@link Launcher} that {@linkplain Launcher#passesChannel()
+ *   passes the channel}, is handed the connection already made, as its standard input. Payloads over
+ *   {@link Options#sharedMemoryThreshold} (images, audio) go through a memory-mapped file on {@code /dev/shm} instead.</li>
  *   <li><b>Health.</b> A ping every {@link Options#heartbeat}; a worker that answers nothing for
  *   {@link Options#heartbeatTimeout} is killed, and counts as crashed. {@link #ping()} measures a round trip.</li>
  *   <li><b>Restart.</b> After a crash the next call starts a new worker, waiting first for a backoff that doubles with
@@ -74,7 +76,7 @@ import java.util.stream.Stream;
  *   calls still in it fail with it. Models whose calls never stop for long can't keep a failed one out of use. Until it
  *   ends it holds what it held, beside the new one.</li>
  *   <li><b>Reaping.</b> The worker exits when its standard input or its socket closes: when this JVM closes it, or
- *   dies.</li>
+ *   dies. (With a channel passed as its standard input, they are one.)</li>
  * </ul>
  */
 public final class Worker implements AutoCloseable {
@@ -150,8 +152,46 @@ public final class Worker implements AutoCloseable {
         return t;
     });
 
+    /**
+     * A program that starts the worker's JVM in its own place: a sandbox that confines itself, then runs the JVM. The
+     * worker's command becomes {@link #prefix} followed by the {@code java} command it would run otherwise. The program
+     * must run that command with {@code execve} (the same process: the worker's pid, pipes and environment), and change
+     * nothing it is given: it is started as the JVM would be, with the trimmed environment ({@link WorkerEnvironment})
+     * and {@link Options#environment}, and its standard input, output and error are the worker's. So everything a worker
+     * is promised still holds: it is killed, watched and reaped by that pid, and given only that environment.
+     *
+     * <p>A launcher is the application's own code, trusted as such: what it returns is run as given, so it decides
+     * what runs as the worker. Fornax checks nothing of it; never build a prefix from input the application doesn't
+     * trust.
+     */
+    @FunctionalInterface
+    public interface Launcher {
+        /**
+         * The program and its arguments, put before the {@code java} command, for a worker about to start. Called on each
+         * start, after its folders are made and before the process starts; a throw fails that start (the folders are
+         * removed). It may refuse the folders it is given.
+         * @param socket          the Unix domain socket the worker connects to, or the launcher does where it
+         *                        {@linkplain #passesChannel() passes the channel} (its folder is private to this user)
+         * @param sharedDirectory the folder the worker and this JVM pass big payloads through: made for this start,
+         *                        private to this user (mode 0700 on POSIX), and deleted when the worker ends
+         */
+        List<String> prefix(Path socket, Path sharedDirectory);
+
+        /**
+         * Whether this launcher hands the worker its channel to this JVM, rather than have the worker connect: it connects
+         * to {@code socket} itself, before it runs the JVM (before it confines itself, say), and makes the connection the
+         * JVM's standard input (file descriptor 0), which the worker takes as its channel
+         * ({@link System#inheritedChannel()}). So the worker never makes or connects a socket of its own, and a launcher
+         * may deny it that altogether. The worker then goes when that channel ends (it is its standard input too), and
+         * its start is timed from the connection to its first answer, by {@link Options#startTimeout}. Payloads still go
+         * through the shared-memory folder. False by default: the worker connects to the socket by its path.
+         */
+        default boolean passesChannel() { return false; }
+    }
+
     private final String name;
     private final Options options;
+    private final Launcher launcher;   // null: java itself
     private final ReentrantLock lock = new ReentrantLock();
     private final java.util.concurrent.locks.Condition changed = lock.newCondition();
     private final AtomicLong ids = new AtomicLong();
@@ -178,9 +218,16 @@ public final class Worker implements AutoCloseable {
     public Worker() { this("worker", Options.DEFAULT); }
 
     /** @param name for the worker's threads and messages (an engine passes its model file's name) */
-    public Worker(String name, Options options) {
+    public Worker(String name, Options options) { this(name, options, null); }
+
+    /**
+     * A worker whose JVM {@code launcher} starts (a sandbox, say): see {@link Launcher}.
+     * @param name for the worker's threads and messages
+     */
+    public Worker(String name, Options options, Launcher launcher) {
         this.name = Objects.requireNonNull(name);
         this.options = Objects.requireNonNull(options);
+        this.launcher = launcher;
     }
 
     /**
@@ -240,6 +287,20 @@ public final class Worker implements AutoCloseable {
     public int starts() {
         lock.lock();
         try { return generation; } finally { lock.unlock(); }
+    }
+
+    /**
+     * Kills the running worker process, if there is one, as a crash would end it: the calls in flight in it fail with a
+     * {@link WorkerCrashedException}, and the next call starts a new process (after the backoff). Through the process
+     * itself, never by its pid: a process that has already ended, whose pid may since be another's, is never signalled.
+     * For a caller's own deadline on its calls. Safe from any thread, beside calls and {@link #close}; it does nothing
+     * when no worker process runs (none started yet, or the worker closed); one being started is killed once it has.
+     */
+    public void kill() {
+        Incarnation inc;
+        lock.lock();
+        try { inc = current != null && !current.dead ? current : null; } finally { lock.unlock(); }
+        if (inc != null) inc.process.destroyForcibly();
     }
 
     /** The running worker's shared-memory directory, or null: for tests. */
@@ -426,6 +487,10 @@ public final class Worker implements AutoCloseable {
         final AtomicBoolean pingWaits = new AtomicBoolean();
         final ScheduledFuture<?> heartbeat;
         final Silence silence = new Silence(System::nanoTime);
+        /** Its channel was passed to it by the launcher: connected before the JVM starts, so started once it first answers. */
+        final boolean passed = launcher != null && launcher.passesChannel();
+        final long startedNanos = System.nanoTime();
+        volatile boolean answered, startTimedOut;
         /** The heartbeat's timeout: one too long for nanoseconds (some 292 years) is as long as there are. */
         private final long timeoutNanos = saturated(options.heartbeatTimeout::toNanos);
         volatile boolean dead, stopping, unresponsive, modelFailed, ending, retired;
@@ -503,6 +568,7 @@ public final class Worker implements AutoCloseable {
 
         private List<String> command(Path sock, Path shared) {
             List<String> cmd = new ArrayList<>();
+            if (launcher != null) cmd.addAll(launcher.prefix(sock, shared));
             cmd.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
             cmd.add("--enable-native-access=ALL-UNNAMED");
             // A crash report, not a core file. This is for the JVM's own crash handler only; WorkerMain sees to the rest.
@@ -515,7 +581,7 @@ public final class Worker implements AutoCloseable {
             cmd.add("-cp");
             cmd.add(options.classPath != null ? options.classPath : System.getProperty("java.class.path"));
             cmd.add(WorkerMain.class.getName());
-            cmd.add(sock.toString());
+            cmd.add(passed ? WorkerMain.INHERITED : sock.toString());
             cmd.add(shared.toString());
             cmd.add(Integer.toString(options.sharedMemoryThreshold));
             return cmd;
@@ -572,6 +638,7 @@ public final class Worker implements AutoCloseable {
             try (Frames.Reader reader = new Frames.Reader(channel, sharedDir)) {
                 while (true) {
                     Frames.Head h = reader.readHead();
+                    answered = true;
                     silence.heard();   // as soon as it says anything: a big answer's copy here is this JVM's time
                     Frames.Frame f = new Frames.Frame(h.type(), h.id(), h.ref(), h.name(), reader.payload(h));
                     silence.heard();
@@ -586,6 +653,13 @@ public final class Worker implements AutoCloseable {
 
         private void beat() {
             if (dead) return;
+            if (passed && !answered) {   // connected before its JVM started: that start is timed as a start, not as silence
+                if (System.nanoTime() - startedNanos > saturated(options.startTimeout::toNanos)) {
+                    startTimedOut = true;
+                    process.destroyForcibly();
+                } else if (pingWaits.compareAndSet(false, true)) outbox.addFirst(PING);   // answered once it is up
+                return;
+            }
             if (silence.nanos() > timeoutNanos) {
                 unresponsive = true;
                 process.destroyForcibly();  // the reader sees the socket close, and reports the crash
@@ -685,7 +759,8 @@ public final class Worker implements AutoCloseable {
             if (stopping) {
                 why = new IllegalStateException("worker " + name + " was closed");
             } else {
-                String reason = unresponsive ? "stopped answering for " + options.heartbeatTimeout.toMillis() + " ms and was killed"
+                String reason = startTimedOut ? "did not start within " + options.startTimeout
+                        : unresponsive ? "stopped answering for " + options.heartbeatTimeout.toMillis() + " ms and was killed"
                         : ending ? process.isAlive() ? "was killed, as a computation in its model failed, but has not ended"
                                 : "was ended: a computation in its model failed"
                         : process.isAlive() ? "closed its connection (" + cause + ")" : "crashed";
@@ -704,9 +779,10 @@ public final class Worker implements AutoCloseable {
                 changed.signalAll();
             } finally { lock.unlock(); }
             for (Pending p : pending.values()) p.queue.add(why);
-            gone.countDown();
+            // its folders go before it counts as gone: once close() returns, its shared memory is deleted
             deleteQuietly(dir);
             if (sharedDir != dir) deleteQuietly(sharedDir);
+            gone.countDown();
         }
 
         /** Whether it has gone, within 30 s; an interrupt doesn't cut the wait short. */

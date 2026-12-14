@@ -20,6 +20,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * <p>It exits as soon as its standard input or its socket closes, which is when the parent closes the worker or dies
  * (the OS closes a dead process's pipes and sockets): a worker never outlives its parent. It halts rather than exits,
  * so a native call still running can't hold the process up.
+ *
+ * <p>Given {@link #INHERITED} in place of the socket's path, it connects nothing: its launcher has connected it, and its
+ * standard input is that connection ({@link Worker.Launcher#passesChannel()}). Then the channel's end is the parent's.
  */
 public final class WorkerMain {
     private record Hosted(WorkerService service, ModelThread thread) {}
@@ -42,12 +45,34 @@ public final class WorkerMain {
         this.out = new Frames.Writer(channel, sharedDir, threshold, "w");
     }
 
-    /** args: the parent's socket, the shared-memory directory, the shared-memory threshold in bytes. */
+    private static volatile Path shared;
+
+    /**
+     * In a worker process, the folder its parent made for the payloads they pass each other through shared memory (the
+     * worker writes its own big answers there); empty in any other process. A service that confines its worker (fornax-av
+     * does, with Landlock) leaves it writable, and can tell from it that it runs in a worker at all.
+     */
+    public static java.util.Optional<Path> sharedDirectory() { return java.util.Optional.ofNullable(shared); }
+
+    /** In place of the socket's path: the channel to the parent is this process's standard input, connected already. */
+    static final String INHERITED = "--inherited-channel";
+
+    /** args: the parent's socket (or {@link #INHERITED}), the shared-memory directory, the shared-memory threshold in bytes. */
     public static void main(String[] args) throws IOException {
         CoreDumps.off("this worker");   // always: FORNAX_CORE_DUMPS is for servers, and a worker isn't given it
-        dirs = new Path[]{Path.of(args[0]).getParent(), Path.of(args[1])};
-        StdinEnd.watch(System.in, "fornax-worker-watchdog", WorkerMain::exit);   // the parent closed us or died
-        SocketChannel ch = SocketChannel.open(UnixDomainSocketAddress.of(Path.of(args[0])));
+        boolean inherited = args[0].equals(INHERITED);
+        dirs = inherited ? new Path[]{Path.of(args[1])} : new Path[]{Path.of(args[0]).getParent(), Path.of(args[1])};
+        shared = Path.of(args[1]);
+        SocketChannel ch;
+        if (inherited) {
+            // its end, when the parent closes it or dies, is seen by serve(): standard input is the channel, so no watchdog reads it
+            if (!(System.inheritedChannel() instanceof SocketChannel c) || !c.isConnected())
+                throw new IllegalStateException("this worker was to be given its channel as its standard input, and has none");
+            ch = c;
+        } else {
+            StdinEnd.watch(System.in, "fornax-worker-watchdog", WorkerMain::exit);   // the parent closed us or died
+            ch = SocketChannel.open(UnixDomainSocketAddress.of(Path.of(args[0])));
+        }
         new WorkerMain(ch, Path.of(args[1]), Integer.parseInt(args[2])).serve();
     }
 
