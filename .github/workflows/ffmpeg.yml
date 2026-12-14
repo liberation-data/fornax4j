@@ -94,13 +94,23 @@ jobs:
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-nasm
 
+      # build.sh's own tests (ci.yml runs them on Linux) under macOS's bash 3.2, which build.sh runs in here: that the
+      # build fails closed there too, an unbound variable included
+      - name: Test build.sh under bash 3.2 (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bash-3.2" && ln -sf /bin/bash "$RUNNER_TEMP/bash-3.2/bash"
+          PATH="$RUNNER_TEMP/bash-3.2:$PATH" bash -c 'echo "bash $BASH_VERSION"; native/ffmpeg/build-test.sh'
+
       - name: Build and check
         run: native/ffmpeg/build.sh
 
       # fornax-av's tests against this build, in its worker processes: every format, the limits, streams, a crash and a
-      # decoder stuck past its time limit (with the shim's test copy), and on a Linux kernel whose Landlock confines
-      # every thread at once, the Landlock tests (they skip on one without, and the rest decode as WARN allows).
-      # -Pfornax.av.require: no ffmpeg build is a failure here, not a skip.
+      # decoder stuck past its time limit (with the shim's test copy), and on Linux the confinement tests: the worker
+      # started through fornax-av-sandbox, under Landlock and a system-call filter. Those skip where the kernel's Landlock
+      # is below ABI 4, and on macOS and Windows, where there is no launcher.
+      # -Pfornax.av.require: no ffmpeg build is a failure here, not a skip. PowerShell splits an unquoted -Pa.b=c at the
+      # dot, so the Windows step quotes it.
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -113,7 +123,7 @@ jobs:
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          ./gradlew --no-daemon :fornax-av:test -Pfornax.av.require=true
+          ./gradlew --no-daemon :fornax-av:test '-Pfornax.av.require=true'
 
       # The newest glibc the Linux libraries need (2.39 at most on Ubuntu 24.04), and macOS's minimum (13.3), for the record.
       - name: What the libraries need of the system

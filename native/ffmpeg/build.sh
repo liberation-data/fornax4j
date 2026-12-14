@@ -74,9 +74,21 @@ flags() {
 
 # The probe's compiler: MinGW's is gcc; elsewhere the system's cc.
 PROBE_CC=${CC:-$([ "$OS" = windows ] && echo gcc || echo cc)}
-# Fresh folders for check, removed on exit.
-TMPS=()
-trap 'for d in "${TMPS[@]:-}"; do [ -z "$d" ] || rm -rf "$d"; done' EXIT
+# Fresh folders for check, removed on exit; and what a run that fails would leave half made (PARTIAL), removed then.
+# Every expansion of an array that can be empty is ${a[@]+"${a[@]}"}: macOS's bash 3.2 calls an empty "${a[@]}"
+# unbound under set -u.
+TMPS=() PARTIAL=() DONE=
+# A run fails unless it reached the end of this script (DONE). With set -e and this trap, bash 3.2 stops at an unbound
+# variable with $? here the status of the command before (0, as often as not), and exits with it: so a failure the
+# shell itself stops at fails the build all the same, and removes what it half made.
+on_exit() {
+    local rc=$? d
+    [ -n "$DONE" ] || [ "$rc" != 0 ] || rc=1
+    if [ "$rc" != 0 ]; then for d in ${PARTIAL[@]+"${PARTIAL[@]}"}; do rm -rf "$d"; done; fi
+    for d in ${TMPS[@]+"${TMPS[@]}"}; do rm -rf "$d"; done
+    exit "$rc"
+}
+trap on_exit EXIT
 
 # the shim's file, as System.mapLibraryName names it
 case $OS in macos) SHIM=libfornax_av.dylib ;; windows) SHIM=fornax_av.dll ;; *) SHIM=libfornax_av.so ;; esac
@@ -208,7 +220,7 @@ check() {   # check <dir> <include dir>
 # import names the install's link libraries give them), and its test copy into <test dir> beside copies of them; then
 # shim_test.c against each. Every symbol it exports is fornax_av_*: -fvisibility=hidden, and the header marks the ABI.
 shim() {
-    local out=$1 install=$2 test=$3 cc=$PROBE_CC lib t exe
+    local out=$1 install=$2 test=$3 cc=$PROBE_CC lib t exe f
     local common=(-std=c11 -O2 -Wall -Wextra -Werror -fvisibility=hidden -I"$install/include" -I"$HERE")
     local link=(-L"$install/lib" -lavformat -lavcodec -lswresample -lavutil)
     case $OS in
@@ -220,13 +232,13 @@ shim() {
         local dir=$1 name=()
         shift
         case $OS in linux) name=("-Wl,-soname,$SHIM") ;; macos) name=(-install_name "@loader_path/$SHIM") ;; esac
-        "$cc" "${common[@]}" "$@" -o "$dir/$SHIM" "$HERE/fornax_av.c" "${name[@]}" "${link[@]}" \
+        "$cc" "${common[@]}" "$@" -o "$dir/$SHIM" "$HERE/fornax_av.c" ${name[@]+"${name[@]}"} "${link[@]}" \
             || { echo "ffmpeg: libfornax_av didn't compile" >&2; return 1; }
         case $OS in macos) strip -x "$dir/$SHIM" ;; *) strip --strip-unneeded "$dir/$SHIM" ;; esac
     }
     build_one "$out" || return 1
-    rm -rf "$test"; mkdir -p "$test"
-    for lib in $LIBS; do cp "$(library_file "$out" "$lib")" "$test/"; done
+    rm -rf "$test"; mkdir -p "$test" || return 1
+    for lib in $LIBS; do f=$(library_file "$out" "$lib") && cp "$f" "$test/" || return 1; done
     build_one "$test" -DFORNAX_AV_TEST || return 1
     if [ "$OS" = linux ]; then
         sandbox "$out" || return 1
@@ -235,11 +247,11 @@ shim() {
     # shim_test.c, beside each copy (macOS finds them by @loader_path, Windows in the program's folder)
     for dir in "$out" "$test"; do
         t=$(mktemp -d) || return 1; TMPS+=("$t")
-        for lib in $LIBS; do cp "$(library_file "$dir" "$lib")" "$t/"; done
-        cp "$dir/$SHIM" "$t/"
+        for lib in $LIBS; do f=$(library_file "$dir" "$lib") && cp "$f" "$t/" || return 1; done
+        cp "$dir/$SHIM" "$t/" || return 1
         exe=$t/shim_test; [ "$OS" = windows ] && exe=$t/shim_test.exe
         local extra=(); [ "$OS" != linux ] || extra=('-Wl,-rpath,$ORIGIN')
-        "$cc" -std=c11 -Wall -Wextra -Werror -I"$HERE" -o "$exe" "$HERE/shim_test.c" "$t/$SHIM" "${extra[@]}" -lm \
+        "$cc" -std=c11 -Wall -Wextra -Werror -I"$HERE" -o "$exe" "$HERE/shim_test.c" "$t/$SHIM" ${extra[@]+"${extra[@]}"} -lm \
             || { echo "ffmpeg: shim_test.c didn't compile against $dir/$SHIM" >&2; return 1; }
         "$exe" "$([ "$dir" = "$test" ] && echo test || echo release)" | tr -d '\r' \
             || { echo "ffmpeg: shim_test failed against $dir/$SHIM" >&2; return 1; }
@@ -334,32 +346,37 @@ source_txt() {
         else
             echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(uname -srm)"
         fi
-        for lib in $LIBS; do file=$(library_file "$out" "$lib"); echo "sha256: ${file##*/} $(sha256 "$file")"; done
+        for lib in $LIBS; do file=$(library_file "$out" "$lib") || return 1; echo "sha256: ${file##*/} $(sha256 "$file")"; done
         echo "sha256: $SHIM $(sha256 "$out/$SHIM")"
         [ ! -f "$out/$SANDBOX" ] || echo "sha256: $SANDBOX $(sha256 "$out/$SANDBOX")"
     } > "$out/SOURCE.txt"
 }
 
-# shim_again: the shim from the build already in build/ffmpeg/ (its work folder), checked, and SOURCE.txt again
+# shim_again: the shim from the build already in build/ffmpeg/ (its work folder), checked, and SOURCE.txt again. Its
+# SOURCE.txt goes first: one that fails leaves none, so nothing makes a jar of it.
 shim_again() {
-    local platform=$OS-$ARCH out work
-    out=$ROOT/build/ffmpeg/$platform; work=$ROOT/build/ffmpeg/work/$platform
+    local platform=$OS-$ARCH out work test
+    out=$ROOT/build/ffmpeg/$platform; work=$ROOT/build/ffmpeg/work/$platform; test=$ROOT/build/ffmpeg/$platform-test
     [ -d "$work/install/include" ] && [ -d "$out" ] || { echo "ffmpeg: no build in $out and $work: run native/ffmpeg/build.sh" >&2; exit 1; }
-    shim "$out" "$work/install" "$ROOT/build/ffmpeg/$platform-test" || exit 1
+    PARTIAL=("$out/SOURCE.txt" "$test"); rm -f "$out/SOURCE.txt"
+    shim "$out" "$work/install" "$test" || exit 1
     REPORT=$work/report.txt check "$out" "$work/install/include" || exit 1
     source_txt "$out" "$work" "$platform" || exit 1
     cat "$out/SOURCE.txt"
 }
 
 build() {
-    local platform=$OS-$ARCH version url want got tarball src work out install jobs args=() lib file f copying
+    local platform=$OS-$ARCH version url want got tarball src work out test install jobs args=() lib file f copying
     case $platform in linux-x86_64|linux-aarch64|macos-aarch64|windows-x86_64) ;; *) echo "no ffmpeg build for $platform" >&2; exit 1 ;; esac
     version=$(pin version); url=$(pin source.url); want=$(pin source.sha256)
     tarball=$ROOT/build/ffmpeg/download/${url##*/}
     work=$ROOT/build/ffmpeg/work/$platform
     out=$ROOT/build/ffmpeg/$platform
+    test=$ROOT/build/ffmpeg/$platform-test
     install=$work/install
     jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 4)}
+    # a build that fails, however, leaves nothing for a jar: neither what it half made nor an earlier build's
+    PARTIAL=("$out" "$test"); rm -rf "$out" "$test"
 
     # the pinned tarball, and only it
     mkdir -p "${tarball%/*}"
@@ -396,15 +413,14 @@ build() {
     make -C "$work/build" -j"$jobs" > "$work/make.log" 2>&1 || { tail -60 "$work/make.log"; exit 1; }
     make -C "$work/build" install > "$work/install.log" 2>&1 || { tail -40 "$work/install.log"; exit 1; }
 
-    rm -rf "$out"; mkdir -p "$out"
+    mkdir -p "$out"
     for lib in $LIBS; do
         file=$(library_file "$install/$([ "$OS" = windows ] && echo bin || echo lib)" "$lib")
         cp -L "$file" "$out/"
         case $OS in macos) strip -x "$out/${file##*/}" ;; *) strip --strip-unneeded "$out/${file##*/}" ;; esac
     done
-    shim "$out" "$install" "$ROOT/build/ffmpeg/$platform-test" || { rm -rf "$out" "$ROOT/build/ffmpeg/$platform-test"; exit 1; }
-    # a build that fails its check leaves nothing for a jar
-    REPORT=$work/report.txt check "$out" "$install/include" || { rm -rf "$out" "$ROOT/build/ffmpeg/$platform-test"; exit 1; }
+    shim "$out" "$install" "$test" || exit 1
+    REPORT=$work/report.txt check "$out" "$install/include" || exit 1
 
     cp "$tarball" "$out/"           # the exact source, for the -sources jar
     cp "$src/LICENSE.md" "$out/"    # ffmpeg's own summary of its licensing
@@ -412,11 +428,11 @@ build() {
         # MSYS2's winpthreads and libwinpthread packages each install the same COPYING in share/licenses/<package>/.
         # || true: a find that fails (no such folder) gets the message below, not a silent exit through set -e
         copying=$(find "$(dirname "$(command -v gcc)")/../share/licenses" -ipath '*winpthread*' -iname 'COPYING*' 2> /dev/null | head -1 || true)
-        [ -n "$copying" ] || { echo "ffmpeg: no winpthreads licence under the toolchain's share/licenses" >&2; rm -rf "$out"; exit 1; }
+        [ -n "$copying" ] || { echo "ffmpeg: no winpthreads licence under the toolchain's share/licenses" >&2; exit 1; }
         cp "$copying" "$out/WINPTHREADS-COPYING"
     fi
     echo "${args[*]/#--prefix=*/--prefix=<work>/install}" > "$work/configure.args"
-    source_txt "$out" "$work" "$platform" || { rm -rf "$out"; exit 1; }
+    source_txt "$out" "$work" "$platform" || exit 1
     ls -l "$out"
     cat "$out/SOURCE.txt"
 }
@@ -430,3 +446,4 @@ case ${1:-build} in
     verify) verify "${2:?usage: build.sh verify <probe report>}" ;;
     *) echo "usage: native/ffmpeg/build.sh [build | shim | flags | check <dir> <include dir> | verify <probe report>]" >&2; exit 2 ;;
 esac
+DONE=1   # the end: the one way out that on_exit lets pass
