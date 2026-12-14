@@ -2,7 +2,9 @@
 # build.sh's check, against probe reports made up here: it passes what an LGPL-only build of allowlist.properties
 # reports (the report below is what linux-x86_64's printed), and fails each way a build could go wrong: a GPL, nonfree
 # or LGPL 3 build, an encoder, muxer, bitstream filter or protocol, a decoder, demuxer or parser beyond the allowlist,
-# or one of the allowlist's missing. Also: build.sh flags turns the allowlist into configure's flags. Needs no ffmpeg.
+# or one of the allowlist's missing. And that check fails closed (on Linux): probe.c not compiling, the probe failing
+# or printing nothing, a library missing from the folder or there twice. Also: build.sh flags turns the allowlist into
+# configure's flags. Needs no ffmpeg.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
@@ -72,6 +74,37 @@ expect 1 "the build lacks the demuxer wav, which allowlist.properties lists" "$(
 expect 1 "the build has 5 parsers, not the 4" "$report"$'\n'"parser h264"
 expect 1 "the build has a parser for h264, which none of the allowed decoders decodes" "${report/parser flac/parser h264}"
 expect 1 "the build has 3 parsers, not the 4" "$(grep -v '^parser opus' <<< "$report")"
+
+# check fails closed: probe.c not compiling, or its run failing part way (whatever it printed before), fails the build,
+# as do Windows' line ends passing. On Linux, with empty files for the libraries and a stand-in compiler whose "probe"
+# prints the report above.
+if [ "$(uname -s)" = Linux ]; then
+  mkdir -p "$d/libs" "$d/include"
+  for f in libavutil.so.61 libswresample.so.7 libavcodec.so.63 libavformat.so.63; do : > "$d/libs/$f"; done
+  cat > "$d/cc" <<'EOF'
+#!/usr/bin/env bash
+while [ "$1" != -o ]; do shift; done
+printf '#!/bin/sh\nsed "s/$/$CR/" %s\nexit %s\n' "$REPORT_FILE" "${PROBE_EXIT:-0}" > "$2"; chmod +x "$2"
+exit "${CC_EXIT:-0}"
+EOF
+  chmod +x "$d/cc"
+  printf '%s\n' "$report" > "$d/good.txt"
+  check() {   # check <exit> <text in the output> [env...]
+    local want=$1 text=$2 got=0 out; shift 2
+    out=$(env CC="$d/cc" REPORT_FILE="$d/good.txt" CR= "$@" "$here/build.sh" check "$d/libs" "$d/include" 2>&1) || got=$?
+    [ "$got" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: check expected $want and '$text', got $got: $out"; exit 1; }
+  }
+  check 0 "ffmpeg check: passed"
+  check 0 "ffmpeg check: passed" CR=$'\r'
+  check 1 "probe.c didn't compile" CC_EXIT=1
+  check 1 "the probe failed" PROBE_EXIT=1
+  check 1 "ffmpeg check: FAILED" REPORT_FILE=/dev/null   # a probe that prints nothing
+  # each library exactly once in the folder
+  rm "$d/libs/libavcodec.so.63"
+  check 1 "0 files of libavcodec"
+  : > "$d/libs/libavcodec.so.63"; : > "$d/libs/libavcodec.so.62"
+  check 1 "2 files of libavcodec"
+fi
 
 # the flags: every platform's configure flags, then one --enable-<kind>=<name> per name in the allowlist
 flags=$("$here/build.sh" flags)

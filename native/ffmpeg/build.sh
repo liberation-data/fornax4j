@@ -109,7 +109,10 @@ verify() {   # verify <probe report>
 
 check() {   # check <dir> <include dir>
     local dir=$1 include=$2 t lib file f need bad=0 files=() ours
-    t=$(mktemp -d); TMPS+=("$t")
+    t=$(mktemp -d) || return 1; TMPS+=("$t")
+    # the tools that read what each library needs: without them the checks below would find nothing, and pass
+    case $OS in linux) need="readelf ldd" ;; macos) need=otool ;; windows) need=objdump ;; esac
+    for f in $need; do command -v "$f" > /dev/null || { echo "ffmpeg check: no $f, to read what the libraries need" >&2; return 1; }; done
     for lib in $LIBS; do file=$(library_file "$dir" "$lib") || return 1; files+=("$file"); cp "$file" "$t/"; done
     ours=$(for f in "${files[@]}"; do echo "${f##*/}"; done)
 
@@ -157,8 +160,10 @@ check() {   # check <dir> <include dir>
     local exe=$t/probe; [ "$OS" = windows ] && exe=$t/probe.exe
     local link=("$HERE/probe.c"); for f in "${files[@]}"; do link+=("$t/${f##*/}"); done
     [ "$OS" != linux ] || link+=("-Wl,-rpath,\$ORIGIN")   # on macOS their install names, on Windows the folder, find them
-    "$PROBE_CC" -std=c11 -I"$include" -o "$exe" "${link[@]}"
-    "$exe" > "$t/report.txt"
+    # check runs with set -e off (build calls it in a test), so every step that could pass it by failing is tested here
+    "$PROBE_CC" -std=c11 -I"$include" -o "$exe" "${link[@]}" || { echo "ffmpeg check: probe.c didn't compile against $dir" >&2; return 1; }
+    # a run that fails part way may have printed only some of what the build holds; Windows' line ends dropped
+    "$exe" | tr -d '\r' > "$t/report.txt" || { echo "ffmpeg check: the probe failed against $dir" >&2; return 1; }
     grep -v '^configuration' "$t/report.txt"
     verify "$t/report.txt" || bad=1
     # the report goes to SOURCE.txt with the build
@@ -200,8 +205,10 @@ build() {
         # The oldest macOS the libraries run on, as for Fornax's other natives (release.yml); install names in the folder
         macos) export MACOSX_DEPLOYMENT_TARGET=13.3
                args+=(--enable-pthreads --install-name-dir=@loader_path) ;;
-        # Windows' own threads, so nothing of winpthread's; a DLL's dependencies are found beside it by name
-        windows) args+=(--enable-w32threads) ;;
+        # Windows' own threads for ffmpeg's, but MinGW's runtime still calls winpthread (clock_gettime, nanosleep): it
+        # and libgcc are linked in, as native/build.sh links the engines', so each DLL needs only Windows' own and the
+        # others beside it by name. winpthreads' licence (MIT-style) then goes with them: WINPTHREADS-COPYING, below.
+        windows) args+=(--enable-w32threads --extra-ldsoflags=-static-libgcc '--extra-libs=-Wl,-Bstatic -lwinpthread -Wl,-Bdynamic') ;;
     esac
     echo "configure ${args[*]}"
     (cd "$work/build" && "$src/configure" "${args[@]}") > "$work/configure.log" 2>&1 \
@@ -220,6 +227,11 @@ build() {
 
     cp "$tarball" "$out/"           # the exact source, for the -sources jar
     cp "$src/LICENSE.md" "$out/"    # ffmpeg's own summary of its licensing
+    if [ "$OS" = windows ]; then    # winpthread is linked into the DLLs: its notice ships with them, or nothing does
+        copying=$(find "$(dirname "$(command -v gcc)")/../share/licenses" -ipath '*winpthread*' -iname 'COPYING*' 2> /dev/null | head -1)
+        [ -n "$copying" ] || { echo "ffmpeg: no winpthreads licence under the toolchain's share/licenses" >&2; rm -rf "$out"; exit 1; }
+        cp "$copying" "$out/WINPTHREADS-COPYING"
+    fi
     {
         echo "FFmpeg $version: libavutil, libavcodec, libavformat and libswresample, LGPL 2.1 or later, for $platform."
         echo "repository: $(pin source.repository)"
@@ -232,6 +244,7 @@ build() {
         echo "demuxers: $(allowed demuxers | tr '\n' ' ' | sed 's/ $//')"
         echo "decoders: $(allowed decoders | tr '\n' ' ' | sed 's/ $//')"
         echo "parsers: $(allowed parsers | tr '\n' ' ' | sed 's/ $//')"
+        echo "bitstream filters: source sink (ffmpeg 9's configure adds these two, its filter graph's ends, to every build; the check allows no other)"
         echo "compiler: $(sed -n 's/^#define CC_IDENT "\(.*\)"$/\1/p' "$work/build/config.h")"
         sed -n 's/^license /license: /p; s/^version /version: /p' "$work/report.txt"
         if [ -n "${GITHUB_RUN_ID:-}" ]; then
@@ -248,7 +261,8 @@ build() {
 case ${1:-build} in
     build) build ;;
     flags) flags ;;
-    check) check "${2:?usage: build.sh check <dir> <include dir>}" "${3:?usage: build.sh check <dir> <include dir>}" ;;
+    # as build runs it, in a test (||), which turns set -e off inside it: so build-test.sh tests check as build uses it
+    check) check "${2:?usage: build.sh check <dir> <include dir>}" "${3:?usage: build.sh check <dir> <include dir>}" || exit 1 ;;
     verify) verify "${2:?usage: build.sh verify <probe report>}" ;;
     *) echo "usage: native/ffmpeg/build.sh [build | flags | check <dir> <include dir> | verify <probe report>]" >&2; exit 2 ;;
 esac

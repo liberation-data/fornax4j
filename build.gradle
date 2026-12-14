@@ -307,7 +307,7 @@ configure(subprojects.findAll { it.name.startsWith('fornax-ffmpeg-') }) { p ->
     tasks.named('jar', Jar) {
         manifest { attributes 'Automatic-Module-Name': "org.fornax4j.ffmpeg.${platform.replace('-', '_')}" }
         from(dir) { include { isLibrary(it.name) }; into "org/fornax4j/natives/$platform" }
-        from(dir) { include 'SOURCE.txt', 'LICENSE.md'; into notes }
+        from(dir) { include 'SOURCE.txt', 'LICENSE.md', 'WINPTHREADS-COPYING'; into notes }   // the last on Windows only
         from(rootProject.file('native/ffmpeg')) { include 'COPYING.LGPLv2.1', 'NOTICE'; into notes }
         from(rootProject.file('native/ffmpeg/allowlist.properties')) { rename { 'formats.properties' }; into notes }
         doFirst {
@@ -316,10 +316,16 @@ configure(subprojects.findAll { it.name.startsWith('fornax-ffmpeg-') }) { p ->
                 if (found.size() != 1) throw new GradleException("$platform: ${found.size()} files of lib$name in $dir, not one: $found")
             }
             ['SOURCE.txt', 'LICENSE.md'].each { if (!new File(dir, it).isFile()) throw new GradleException("$platform: no $it in $dir") }
+            if (platform.startsWith('windows-') && !new File(dir, 'WINPTHREADS-COPYING').isFile()) throw new GradleException("$platform: no WINPTHREADS-COPYING in $dir: winpthread is linked into its DLLs")
             def source = new File(dir, 'SOURCE.txt').readLines()
             // the jar would be published at artifact.version, so its libraries must be built from the inputs pinned for it
             ["commit: ${ff.getProperty('source.commit')}", "inputs: ${ff.getProperty('artifact.inputs')}"].each { line ->
                 if (!source.contains(line.toString())) throw new GradleException("$platform: $dir wasn't built from what ffmpeg.properties pins (its SOURCE.txt has no '$line'): run native/ffmpeg/build.sh again")
+            }
+            // and they are the libraries build.sh's check passed: SOURCE.txt, written after it, has each one's sha256
+            dir.list().findAll { isLibrary(it) }.each { name ->
+                def sha = java.security.MessageDigest.getInstance('SHA-256').digest(new File(dir, name).bytes).encodeHex().toString()
+                if (!source.contains("sha256: $name $sha".toString())) throw new GradleException("$platform: $name in $dir isn't the library build.sh checked (its sha256 $sha isn't in SOURCE.txt): run native/ffmpeg/build.sh again")
             }
         }
     }

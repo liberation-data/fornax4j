@@ -22,3 +22,6 @@ Using your own build: you may replace these libraries with your own build of FFm
 versions (the numbers in the libraries' file names). Point -Dfornax.ffmpeg.library.path at a folder holding your
 libavutil, libavcodec, libavformat and libswresample, and Fornax4j's ffmpeg binding loads them from there instead
 of this jar's.
+
+On Windows, MinGW-w64's winpthreads library is linked into each DLL. It is under its own MIT-style licence, which
+ships beside these notices as WINPTHREADS-COPYING.
