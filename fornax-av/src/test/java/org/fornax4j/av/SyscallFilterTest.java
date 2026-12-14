@@ -108,13 +108,13 @@ class SyscallFilterTest {
         assertEquals(8000, decoder.decode(Natives.fixture("tone-s16.wav"), Decode.DEFAULT).sampleRate());
     }
 
-    /** Two listening Unix sockets the worker could find by path: stand-ins for a D-Bus session bus and docker.sock. */
+    /** Two listening Unix sockets at paths the worker could find: other programs' local sockets, which it must not reach. */
     @Test void onLandlockAbi4TheFilterIsWhatKeepsItFromLocalSocketsAndSignals() throws Exception {
         Path natives = Natives.assumeTestNatives();
         List<ServerSocketChannel> servers = new ArrayList<>();
         Path dir = java.nio.file.Files.createTempDirectory(Path.of("/tmp"), "fornax-av-");   // short: a socket's path is 108 bytes at most
         try {
-            for (String name : List.of("bus", "docker.sock")) {
+            for (String name : List.of("one.sock", "two.sock")) {
                 ServerSocketChannel s = ServerSocketChannel.open(StandardProtocolFamily.UNIX);
                 s.bind(UnixDomainSocketAddress.of(dir.resolve(name)));
                 s.configureBlocking(false);
@@ -124,7 +124,7 @@ class SyscallFilterTest {
             try (AudioDecoder d = abi4(natives, false)) {
                 assertEquals(8000, d.decode(Natives.fixture("tone-s16.wav"), Decode.DEFAULT).sampleRate());
                 Worker.Instance p = d.worker().open(LandlockProbe.class.getName(), new byte[0]);
-                for (String name : List.of("bus", "docker.sock")) {
+                for (String name : List.of("one.sock", "two.sock")) {
                     String answer = ask(p, "unix", dir.resolve(name));
                     assertTrue(answer.startsWith("denied: ") && answer.contains("Operation not permitted"), name + ": " + answer);
                 }
@@ -137,14 +137,14 @@ class SyscallFilterTest {
                 assertTrue(e.getMessage().contains("making a socket (family 1, type 1) works") && e.getMessage().contains("refuses to decode"), e.getMessage());
                 Worker.Instance p = d.worker().open(LandlockProbe.class.getName(), new byte[0]);
                 for (int i = 0; i < 2; i++) {
-                    assertEquals("ok", ask(p, "unix", dir.resolve(List.of("bus", "docker.sock").get(i))));
+                    assertEquals("ok", ask(p, "unix", dir.resolve(List.of("one.sock", "two.sock").get(i))));
                     try (SocketChannel accepted = servers.get(i).accept()) { assertTrue(accepted != null, "connected"); }
                 }
                 assertEquals("ok", ask(p, "kill", PARENT + " 0"));
             }
         } finally {
             for (ServerSocketChannel s : servers) s.close();
-            for (String name : List.of("bus", "docker.sock")) java.nio.file.Files.deleteIfExists(dir.resolve(name));
+            for (String name : List.of("one.sock", "two.sock")) java.nio.file.Files.deleteIfExists(dir.resolve(name));
             java.nio.file.Files.delete(dir);
         }
     }
