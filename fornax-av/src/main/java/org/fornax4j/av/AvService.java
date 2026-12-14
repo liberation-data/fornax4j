@@ -35,7 +35,8 @@ public final class AvService implements WorkerService {
 
     private final Shim shim;
     private final Map<Long, Session> sessions = new ConcurrentHashMap<>();
-    private final AtomicLong ids = new AtomicLong();
+    /** Streams' ids, from a random start: a stream from an earlier worker never names one in this (a crash, then a restart). */
+    private final AtomicLong ids = new AtomicLong(java.util.concurrent.ThreadLocalRandom.current().nextLong());
 
     public AvService(byte[] config) {
         if (WorkerMain.sharedDirectory().isEmpty())

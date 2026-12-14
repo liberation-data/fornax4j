@@ -74,6 +74,9 @@ public final class AudioDecoder implements AutoCloseable {
     private byte[] serviceConfig;       // guarded by this
     private boolean closed;             // guarded by this
     private Worker.Instance instance;   // guarded by this
+    private final java.util.concurrent.locks.ReentrantLock calls = new java.util.concurrent.locks.ReentrantLock();
+    /** For tests: the worker's pid the last timed call's deadline would kill. */
+    volatile long deadlinePid;
 
     private AudioDecoder(Worker.Options options, Confinement confinement) {
         this.confinement = Objects.requireNonNull(confinement);
@@ -157,7 +160,7 @@ public final class AudioDecoder implements AutoCloseable {
     public PushDecoder stream(Decode options) {
         Objects.requireNonNull(options);
         int starts = instanceStarts();
-        byte[] r = call("stream.open", args(options).toBytes(), null, e -> {});
+        byte[] r = call("stream.open", args(options).toBytes(), options.timeLimit(), e -> {});
         Wire.In in = new Wire.In(r);
         Result.read(in).check();
         return new PushDecoder(this, in.longValue(), options, starts);
@@ -262,35 +265,45 @@ public final class AudioDecoder implements AutoCloseable {
     String confinementApplied() { return new Wire.In(call("confinement", new byte[0], null, e -> {})).string(); }
 
     /**
-     * Runs a call in the worker. With a time limit, the worker is killed when the call runs {@link #KILL_AFTER} past
-     * it (the worker's own guard ends it at two seconds); a call that ends with the worker gone is TIMED_OUT then, and
-     * DECODER_CRASHED otherwise.
+     * Runs a call in the worker, one at a time (as the worker would anyway), so that a call's deadline is timed from when
+     * it starts, not from when it was queued behind another's. With a time limit, the worker is killed when the call runs
+     * {@link #KILL_AFTER} past it (the worker's own guard ends it at two seconds); a call that ends with the worker gone
+     * is TIMED_OUT then, and DECODER_CRASHED otherwise.
      */
     byte[] call(String method, byte[] args, Duration limit, Consumer<byte[]> events) {
-        Worker.Instance i = instance();
-        AtomicBoolean killed = new AtomicBoolean();
-        ScheduledFuture<?> kill = null;
-        if (limit != null) {
-            long pid = worker().pid();
-            long ms = saturatedMillis(limit) > Long.MAX_VALUE - KILL_AFTER.toMillis() ? -1 : saturatedMillis(limit) + KILL_AFTER.toMillis();
-            if (ms > 0) kill = KILLER.schedule(() -> {
-                killed.set(true);
-                ProcessHandle.of(pid).ifPresent(ProcessHandle::destroyForcibly);
-            }, ms, TimeUnit.MILLISECONDS);
-        }
+        calls.lock();
         try {
-            return i.invoke(method, args, null, events);
-        } catch (WorkerCrashedException e) {
-            var refused = launcherRefused(e);   // a new worker, after a crash, that the launcher wouldn't start
-            if (refused.isPresent()) throw refused.get();
-            if (killed.get() || e.exitCode() == AvService.STUCK)
-                throw new AvException(AvException.Reason.TIMED_OUT, "decoding took longer than its time limit of " + (limit == null ? "?" : limit.toMillis())
-                        + " ms and didn't stop, so its worker was ended: the next decode starts a new one");
-            // not e's message, nor e as the cause: the worker's last output may be a crash's, and hold bytes of the input
-            throw new AvException(AvException.Reason.DECODER_CRASHED, "the decoder crashed its worker process on this input (exit code " + e.exitCode()
-                    + e.signal().stream().mapToObj(s -> ", signal " + s).findFirst().orElse("") + "); the next decode starts a new worker");
+            Worker.Instance i = instance();
+            AtomicBoolean killed = new AtomicBoolean();
+            ScheduledFuture<?> kill = null;
+            try {
+                if (limit != null) {
+                    // after a crash the next worker starts with the next call: started first (with the service open in it,
+                    // before any input), so that the pid the deadline kills is the one this call runs in
+                    if (worker().pid() < 0) i.invoke("confinement", new byte[0], null, e -> {});
+                    long pid = worker().pid();
+                    deadlinePid = pid;
+                    long ms = saturatedMillis(limit) > Long.MAX_VALUE - KILL_AFTER.toMillis() ? -1 : saturatedMillis(limit) + KILL_AFTER.toMillis();
+                    if (ms > 0) kill = KILLER.schedule(() -> {
+                        killed.set(true);
+                        ProcessHandle.of(pid).ifPresent(ProcessHandle::destroyForcibly);
+                    }, ms, TimeUnit.MILLISECONDS);
+                }
+                return i.invoke(method, args, null, events);
+            } catch (WorkerCrashedException e) {
+                var refused = launcherRefused(e);   // a new worker, after a crash, that the launcher wouldn't start
+                if (refused.isPresent()) throw refused.get();
+                if (killed.get() || e.exitCode() == AvService.STUCK)
+                    throw new AvException(AvException.Reason.TIMED_OUT, "decoding took longer than its time limit of " + (limit == null ? "?" : limit.toMillis())
+                            + " ms and didn't stop, so its worker was ended: the next decode starts a new one");
+                // not e's message, nor e as the cause: the worker's last output may be a crash's, and hold bytes of the input
+                throw new AvException(AvException.Reason.DECODER_CRASHED, "the decoder crashed its worker process on this input (exit code " + e.exitCode()
+                        + e.signal().stream().mapToObj(s -> ", signal " + s).findFirst().orElse("") + "); the next decode starts a new worker");
+            } finally {
+                if (kill != null) kill.cancel(false);
+            }
         } finally {
-            if (kill != null) kill.cancel(false);
+            calls.unlock();
         }
     }
 

@@ -16,7 +16,7 @@ import org.fornax4j.Wire;
  */
 public final class PushDecoder implements AutoCloseable {
     private final AudioDecoder decoder;
-    private final long id;
+    final long id;
     private final Decode options;
     private final int starts;
     private long fed;
@@ -35,13 +35,14 @@ public final class PushDecoder implements AutoCloseable {
     /** Hands the worker the chunk's remaining bytes (the buffer is read to its limit). */
     public void feed(ByteBuffer chunk) {
         live();
-        byte[] b = new byte[chunk.remaining()];
-        chunk.get(b);
-        fed += b.length;
-        if (fed > options.maxInputBytes()) {
+        fed += chunk.remaining();
+        if (fed > options.maxInputBytes()) {   // before copying it
+
             close();
             throw fail(new AvException(AvException.Reason.TOO_LARGE, "the stream is over its limit of " + options.maxInputBytes() + " bytes"));
         }
+        byte[] b = new byte[chunk.remaining()];
+        chunk.get(b);
         check(call("stream.feed", new Wire.Out().longValue(id).bytes(b).toBytes(), null));
     }
 
@@ -79,7 +80,7 @@ public final class PushDecoder implements AutoCloseable {
         closed = true;
         if (finished || failed != null || decoder.instanceStarts() != starts) return;
         try {
-            decoder.call("stream.close", new Wire.Out().longValue(id).toBytes(), null, e -> {});
+            decoder.call("stream.close", new Wire.Out().longValue(id).toBytes(), options.timeLimit(), e -> {});
         } catch (RuntimeException ignored) {
             // the worker is gone: so is the stream
         }
@@ -99,7 +100,8 @@ public final class PushDecoder implements AutoCloseable {
 
     private byte[] call(String method, byte[] args, AudioDecoder.Collector events) {
         try {
-            return decoder.call(method, args, null, events == null ? e -> {} : events);
+            // timed as a decode is, though the worker answers at once: a worker that doesn't is killed, not waited for
+            return decoder.call(method, args, options.timeLimit(), events == null ? e -> {} : events);
         } catch (AvException e) {
             throw fail(e);
         }

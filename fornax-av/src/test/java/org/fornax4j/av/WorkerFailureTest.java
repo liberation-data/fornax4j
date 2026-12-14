@@ -2,6 +2,7 @@ package org.fornax4j.av;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -45,6 +46,7 @@ class WorkerFailureTest {
             assertNull(e.getCause(), "nor the worker's crash, whose output could hold them");
             assertEquals(8000, d.decode(wav, Decode.DEFAULT).sampleRate());
             assertEquals(starts + 1, d.worker().starts(), "in a new worker");
+            assertEquals(d.worker().pid(), d.deadlinePid, "whose pid its deadline would kill, though the call started it");
             if (shared != null) assertFalse(java.nio.file.Files.exists(shared), "the crashed worker's shared-memory folder is deleted: " + shared);
         }
     }
@@ -63,6 +65,21 @@ class WorkerFailureTest {
         }
     }
 
+    @Test void aCallQueuedBehindAStuckOneIsntFailedByIt() throws Exception {
+        Path natives = Natives.assumeTestNatives();
+        try (AudioDecoder d = decoder(natives)) {
+            byte[] wav = Natives.fixture("tone-s16.wav");
+            assertEquals(8000, d.decode(wav, Decode.DEFAULT).sampleRate());
+            var stuck = java.util.concurrent.CompletableFuture.supplyAsync(() ->
+                    assertThrows(AvException.class, () -> d.decode(input("FORNAX-AV-HANG"), Decode.DEFAULT.withTimeLimit(Duration.ofSeconds(3)))));
+            Thread.sleep(500);   // the stuck decode is running in the worker
+            // its deadline (some 3 s from here) is timed from when it starts, after the stuck one: it kills no worker of the other's
+            assertEquals(8000, d.decode(wav, Decode.DEFAULT.withTimeLimit(Duration.ofMillis(400))).sampleRate());
+            AvException e = stuck.get(30, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(AvException.Reason.TIMED_OUT, e.reason(), "ended by its own deadline, not the other call's: " + e.getMessage());
+        }
+    }
+
     @Test void aStreamWhoseWorkerCrashedSaysSo() {
         Path natives = Natives.assumeTestNatives();
         try (AudioDecoder d = decoder(natives)) {
@@ -75,6 +92,7 @@ class WorkerFailureTest {
             s.close();
             // a new stream decodes, in the new worker
             try (PushDecoder again = d.stream(Decode.DEFAULT)) {
+                assertNotEquals(s.id, again.id, "a stream in the new worker never has the id of one in the old");
                 again.feed(ByteBuffer.wrap(webm));
                 assertEquals(48000, again.finish().sampleRate());
             }
