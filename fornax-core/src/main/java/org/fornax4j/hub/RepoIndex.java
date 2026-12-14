@@ -231,11 +231,12 @@ public final class RepoIndex {
     }
 
     /**
-     * The most of a file {@link #safetensorsHeader} and {@link #ggufHeader} read: 64 MiB, as
-     * {@code TextEncoders.MAX_SAFETENSORS_HEADER} caps a safetensors header on disk. A 22B diffusion model's header is a
-     * few MB, its GGUF's tensor table less; a header longer than this isn't read, rather than read cut short.
+     * The most of a file {@link #safetensorsHeader} and {@link #ggufHeader} read: 64 MiB, the
+     * {@link TextEncoders#MAX_SAFETENSORS_HEADER} a safetensors header's own length is held to, so {@link #maxRead}'s 8
+     * bytes over it are exactly its length and that header. A 22B diffusion model's header is a few MB, its GGUF's
+     * tensor table less; a header longer than this isn't read, rather than read cut short.
      */
-    static final long MAX_TABLE_BYTES = 64L << 20;
+    static final long MAX_TABLE_BYTES = TextEncoders.MAX_SAFETENSORS_HEADER;
 
     /**
      * The most bytes a header read takes from the start of a file: a GGUF's {@link #MAX_TABLE_BYTES}, and a safetensors
