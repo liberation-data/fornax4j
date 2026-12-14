@@ -99,10 +99,6 @@ class FetchTest {
         assertFalse(Files.exists(cache.resolve("models--acme--Tune")));
     }
 
-    /**
-     * A part already in the cache, as an engine's per-file reference downloads it ({@link ModelReferences#locate}), is
-     * still no model to run alone: fetch refuses it from the cache too, while the engine's reference still takes it.
-     */
     /** The refusal saves a download: a part already in the cache (an engine's reference fetched it) is used as it is. */
     @Test void aPartInTheCacheIsUsedAsItIs() throws Exception {
         fake.add("acme/Tune", "split/diffusion_models/tune-Q8_0.gguf", 1_000, true);

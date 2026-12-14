@@ -293,6 +293,55 @@ class ModelsTest {
     }
 
     /**
+     * The same part on the Hub, not yet downloaded (#889): {@code fornax chat} refuses it before any download, as a
+     * whole model it can't be, while {@code image --text-encoder}'s per-file reference downloads it.
+     */
+    @Test
+    void aSetsPartOnTheHubIsRefusedForChatAndFetchedAsAPart() throws Exception {
+        String commit = "0123456789abcdef0123456789abcdef01234567", file = "split/text_encoders/te-Q4_K_M.gguf";
+        byte[] content = org.fornax4j.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
+        String etag = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(content));
+        List<String> seen = new java.util.concurrent.CopyOnWriteArrayList<>();
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", ex -> {
+            String path = ex.getRequestURI().getPath();
+            seen.add(ex.getRequestMethod() + " " + path);
+            byte[] body = new byte[0];
+            int code = 404;
+            if (path.equals("/api/models/someone/LTX-Split/revision/main")) {
+                code = 200;
+                body = ("{\"sha\": \"" + commit + "\", \"siblings\": [{\"rfilename\": \"" + file + "\", \"size\": " + content.length + "}]}")
+                        .getBytes(StandardCharsets.UTF_8);
+            } else if (path.matches("/someone/LTX-Split/resolve/(main|" + commit + ")/" + file)) {
+                code = 200;
+                ex.getResponseHeaders().set("X-Repo-Commit", commit);
+                ex.getResponseHeaders().set("ETag", "\"" + etag + "\"");
+                if (ex.getRequestMethod().equals("HEAD")) ex.getResponseHeaders().set("Content-Length", String.valueOf(content.length));
+                else body = content;
+            }
+            boolean head = ex.getRequestMethod().equals("HEAD");
+            ex.sendResponseHeaders(code, head || body.length == 0 ? -1 : body.length);
+            if (!head) ex.getResponseBody().write(body);
+            ex.close();
+        });
+        server.start();
+        try {
+            var hub = FornaxHub.builder().cacheRoot(root.resolve("empty")).modelFolders(ModelFolders.none()).token(null).offline(false)
+                    .endpoint(java.net.URI.create("http://127.0.0.1:" + server.getAddress().getPort())).reserveBytes(0).build();
+            var ps = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+            String spec = "someone/LTX-Split:" + file;
+            var e = assertThrows(IllegalArgumentException.class, () -> Models.fetch(spec, CHAT, "chat", true, hub, ps, false));
+            assertTrue(e.getMessage().contains("part of a ComfyUI model set"), e.getMessage());
+            assertEquals(List.of("GET /api/models/someone/LTX-Split/revision/main"), seen, "the file list only");
+            assertFalse(Files.exists(root.resolve("empty/models--someone--LTX-Split")), "nothing downloaded");
+            Path gguf = Models.fetchPart(spec, CHAT, "image --text-encoder", hub, ps, false).file("gguf");
+            assertArrayEquals(content, Files.readAllBytes(gguf));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /**
      * A GGUF pulled by repo before #707 and sitting in the cache is listed by what its header says now, and refused for
      * chat saying what it is, before anything loads: an LTX model's weights, a Flux model's, a TTS model's and one whose
      * header doesn't say are no chat models, as the chat and embedding models beside them still are.
