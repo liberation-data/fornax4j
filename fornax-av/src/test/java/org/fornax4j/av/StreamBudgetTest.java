@@ -336,6 +336,47 @@ class StreamBudgetTest {
     }
 
     /**
+     * Unread input takes at most half the budget, even with room left in the whole: a feed past that half is refused
+     * (BACKLOGGED), so a decoder paused with a chunk unread is never left without room for its PCM. Pulled, the
+     * decoder goes on: the input drains, feeds are taken again, and the streams keep within the budget throughout.
+     */
+    @Test void unreadInputTakesAtMostHalfTheBudgetAndDecodingGoesOn() throws Exception {
+        final int budget = 256 << 10, half = budget / 2, small = 1 << 10;
+        Decode six = Decode.DEFAULT.withSampleRate(48_000);   // 12 bytes of PCM for each byte in, in blocks of some 48 KiB
+        try (AudioDecoder d = Confined.decoder(Worker.Options.DEFAULT, Confinement.DEFAULT.withStreamBudget(budget))) {
+            PushDecoder s = d.stream(six);
+            s.feed(ByteBuffer.wrap(wavHeader(600)));
+            assertEquals(0, settled(d).unread(), "the header read");
+            // one chunk of half the budget: it counts as unread until read whole, and its PCM fills the rest, so the
+            // decoder pauses partway through it, with room left in the budget but none in the input's half
+            s.feed(ByteBuffer.wrap(pcm(half)));
+            AudioDecoder.Held h = settled(d);
+            assertEquals(1, h.paused(), "paused, a chunk unread: " + h);
+            while (fed(s, ByteBuffer.wrap(pcm(small)))) {
+                // until refused
+            }
+            h = settled(d);
+            assertTrue(h.unread() <= AvService.inputShare(budget), "unread input within half the budget: " + h);
+            assertTrue(h.total() + small <= budget, "refused for the input's half, not the whole budget: " + h);
+            assertTrue(!fed(s, ByteBuffer.wrap(pcm(small))), "a feed past the input's half is refused");
+
+            // pulled in turn and fed: decoding goes on, the input drains, and feeds are taken again
+            long pulled = 0, fedAfter = 0;
+            long until = System.nanoTime() + Duration.ofSeconds(60).toNanos();
+            while (fedAfter < 4L * budget) {
+                assertTrue(System.nanoTime() < until, "decoding went on: " + pulled + " bytes pulled, " + fedAfter + " fed, " + d.heldInWorker());
+                pulled += (long) s.pull().left().length * Float.BYTES;
+                while (fed(s, ByteBuffer.wrap(pcm(small)))) fedAfter += small;
+                AudioDecoder.Held now = d.heldInWorker();
+                assertTrue(now.total() <= budget && now.unread() <= AvService.inputShare(budget), "within the budget: " + now);
+            }
+            assertTrue(pulled > 4L * budget, "pulls return audio: " + pulled);
+            s.finish();
+            assertEquals(new AudioDecoder.Held(0, 0, 0, 0, budget), d.heldInWorker(), "nothing is held once the stream is done");
+        }
+    }
+
+    /**
      * The worker copies a feed in before it can check it against the budget: a chunk as large as the default budget,
      * sent to the worker while the streams hold the budget's worth, is refused (BACKLOGGED), not the worker's heap run
      * out (which would end the worker, and every stream in it).
