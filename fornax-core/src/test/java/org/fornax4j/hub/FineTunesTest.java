@@ -248,31 +248,71 @@ class FineTunesTest {
 
     /**
      * A header on disk over the cap isn't read, as one from the Hub isn't: a file in the cache is whatever its repo put
-     * there, and a header of many MB would otherwise be kept whole. One just over 64 MiB, whose JSON is well formed.
+     * there, and a header of many MB would otherwise be kept whole. A safetensors header of exactly 64 MiB, whose JSON
+     * is well formed, is read, as the Hub's copy would be; one a byte longer isn't, nor one declaring 2^62 bytes, which
+     * is refused by its length before anything is kept for it.
      */
     @Test void aHeaderOnDiskOverTheCapIsntRead() throws Exception {
         String json = "{\"a.weight\":{\"dtype\":\"F16\",\"shape\":[2,2],\"data_offsets\":[0,8]}";
-        int len = (int) RepoIndex.MAX_TABLE_BYTES + 1024;
-        byte[] header = new byte[len];
+        int len = (int) RepoIndex.MAX_TABLE_BYTES;
+        byte[] header = new byte[len + 1];
         java.util.Arrays.fill(header, (byte) ' ');
         byte[] start = json.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
         System.arraycopy(start, 0, header, 0, start.length);
         header[len - 1] = '}';
-        Path file = dir.resolve("big.safetensors");
-        try (var out = Files.newOutputStream(file)) {
+        Path atCap = dir.resolve("at-cap.safetensors");
+        try (var out = Files.newOutputStream(atCap)) {
             out.write(java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).putLong(len).array());
+            out.write(header, 0, len);
+            out.write(new byte[8]);
+        }
+        assertTrue(PartHeader.read(atCap).isPresent());
+        header[len - 1] = ' ';
+        header[len] = '}';
+        Path over = dir.resolve("over.safetensors");
+        try (var out = Files.newOutputStream(over)) {
+            out.write(java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).putLong(len + 1).array());
             out.write(header);
             out.write(new byte[8]);
         }
-        assertTrue(PartHeader.read(file).isEmpty());
-        Path small = dir.resolve("small.safetensors");   // the same header within the cap is read
-        byte[] fits = (json + "}").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-        try (var out = Files.newOutputStream(small)) {
-            out.write(java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).putLong(fits.length).array());
-            out.write(fits);
-            out.write(new byte[8]);
+        assertTrue(PartHeader.read(over).isEmpty());
+        Path huge = dir.resolve("huge.safetensors");
+        Files.write(huge, java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).putLong(1L << 62).array());
+        assertTrue(PartHeader.read(huge).isEmpty());
+    }
+
+    /**
+     * A GGUF's table has no length of its own to refuse, so the cap is all that stops its read: one whose header ends
+     * at exactly 64 MiB is read, as the Hub's copy would be, and one a byte longer isn't, nor one cut short. The files
+     * are sparse: the header's bulk is a u8 array, which the reader passes over.
+     */
+    @Test void aGgufHeaderOnDiskOverTheCapOrCutShortIsntRead() throws Exception {
+        long cap = RepoIndex.MAX_TABLE_BYTES;
+        assertTrue(PartHeader.read(paddedGguf("at-cap.gguf", cap)).isPresent());
+        assertTrue(PartHeader.read(paddedGguf("over.gguf", cap + 1)).isEmpty());
+        Path cut = paddedGguf("cut.gguf", 1 << 20);
+        try (var ch = java.nio.channels.FileChannel.open(cut, java.nio.file.StandardOpenOption.WRITE)) { ch.truncate((1 << 20) - 1); }
+        assertTrue(PartHeader.read(cut).isEmpty());
+    }
+
+    /** A GGUF of one tensor, whose header (metadata, then its table) is {@code size} bytes, padded by a u8 array. */
+    private Path paddedGguf(String name, long size) throws Exception {
+        var head = java.nio.ByteBuffer.allocate(64).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        head.put("GGUF".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(3).putLong(1).putLong(1)
+                .putLong(3).put("pad".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(9).putInt(0);
+        var tail = java.nio.ByteBuffer.allocate(64).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        tail.putLong(1).put((byte) 'w').putInt(1).putLong(4).putInt(0).putLong(0);
+        long pad = size - (head.position() + 8) - tail.position();
+        head.putLong(pad).flip();
+        tail.flip();
+        Path file = dir.resolve(name);
+        try (var ch = java.nio.channels.FileChannel.open(file, java.nio.file.StandardOpenOption.CREATE_NEW,
+                java.nio.file.StandardOpenOption.WRITE)) {
+            ch.write(head);
+            ch.write(tail, ch.position() + pad);
         }
-        assertTrue(PartHeader.read(small).isPresent());
+        assertEquals(size, Files.size(file));
+        return file;
     }
 
     @Test void aServerThatIgnoresRangeStillGivesTheHeaderAndNoDownload() throws Exception {

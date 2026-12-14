@@ -238,6 +238,13 @@ public final class RepoIndex {
     static final long MAX_TABLE_BYTES = 64L << 20;
 
     /**
+     * The most bytes a header read takes from the start of a file: a GGUF's {@link #MAX_TABLE_BYTES}, and a safetensors
+     * file's 8-byte length before its header too. One cap for a read from the Hub and from disk
+     * ({@link PartHeader#read(java.nio.file.Path)}), so a file in the cache isn't read further than its repo's copy.
+     */
+    static long maxRead(boolean gguf) { return gguf ? MAX_TABLE_BYTES : MAX_TABLE_BYTES + 8; }
+
+    /**
      * A safetensors file's header in the repo, as JSON (each tensor's {@code dtype}, {@code shape} and
      * {@code data_offsets}, and {@code __metadata__}), without downloading the file: its 8-byte little-endian length,
      * then that many bytes, from a {@code Range} request with the rules {@link #ggufMetadata} has (the token to the Hub
@@ -248,7 +255,7 @@ public final class RepoIndex {
      *                     IllegalArgumentException for an unusable endpoint or redirect
      */
     public Optional<Map<String, Object>> safetensorsHeader(String repo, String commit, String path) throws IOException {
-        return head(repo, commit, path, MAX_TABLE_BYTES + 8, HEADER_TIMEOUT, PartHeader::safetensors);
+        return head(repo, commit, path, maxRead(false), HEADER_TIMEOUT, PartHeader::safetensors);
     }
 
     /**
@@ -261,7 +268,7 @@ public final class RepoIndex {
      *                     IllegalArgumentException for an unusable endpoint or redirect
      */
     public Optional<GgufHeader.Table> ggufHeader(String repo, String commit, String path) throws IOException {
-        return head(repo, commit, path, MAX_TABLE_BYTES, HEADER_TIMEOUT, GgufHeader::table);
+        return head(repo, commit, path, maxRead(true), HEADER_TIMEOUT, GgufHeader::table);
     }
 
     /** What reads the start of a file from its body, which it leaves open. */
