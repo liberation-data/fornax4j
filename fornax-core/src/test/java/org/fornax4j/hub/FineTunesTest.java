@@ -306,6 +306,20 @@ class FineTunesTest {
         assertEquals(tuned, kept.saved(tuned.id(), List.of(base)).orElseThrow());
     }
 
+    @Test void aManifestOfAnEarlierBaseTakesThePartsTheBaseGainedSinceFromTheBase() throws Exception {
+        // kept when the base had no upscaler; a later release's base has one: the fine-tune has none of its own, so the base's
+        String commit = "0123456789abcdef0123456789abcdef01234567";
+        ModelSet earlier = ModelSet.of(base.id(), Kind.VIDEO, base.title(), base.engine(),
+                base.parts().stream().filter(p -> !p.role().equals("upscaler")).toArray(Part[]::new));
+        FineTune ft = new FineTune(base.id(), TUNE, null, commit, "q8_0", List.of());
+        Map<String, Source> own = Map.of("diffusion_model", new Source(TUNE, "split/diffusion_models/t-Q8_0.gguf", commit));
+        FineTunes kept = new FineTunes(dir.resolve("sets"));
+        kept.save(FineTunes.assemble(earlier, ft, own), Map.of());
+        ModelSet now = kept.saved(ft.reference().toString(), List.of(base)).orElseThrow();
+        assertEquals(FineTunes.assemble(base, ft, own), now);
+        assertEquals(base.part("upscaler").orElseThrow(), now.part("upscaler").orElseThrow());
+    }
+
 
     @Test void aPullPinsTheSetAndKeepsItSoItsReferenceNamesItOffline() throws Exception {
         FornaxHub hub = hub(false);

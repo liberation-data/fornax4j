@@ -155,6 +155,8 @@ public final class FineTunes {
                     Json.get(json, "variant") instanceof String v ? v : null, kept);
             Map<String, Source> sources = new LinkedHashMap<>();
             for (Part p : base.parts()) {
+                // a part the base gained in a later release than the pull's: the fine-tune had none of it, so the base's
+                if (!parts.containsKey(p.role())) continue;
                 if (!(parts.get(p.role()) instanceof Map<?, ?> s) || !(s.get("repo") instanceof String r)
                         || !(s.get("path") instanceof String path) || !(s.get("revision") instanceof String rev)
                         || RepoIndex.CONTROL.matcher(path).find() || RepoIndex.CONTROL.matcher(rev).find())

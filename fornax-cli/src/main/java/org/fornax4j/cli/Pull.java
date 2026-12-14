@@ -188,6 +188,15 @@ final class Pull {
         if (a.options().containsKey("with")) throw new UsageException("--with names an optional part of a set, not of a fine-tune");
         List<String> keep = a.option("keep", null) == null ? List.of() : java.util.Arrays.stream(a.option("keep", null).split(","))
                 .map(String::strip).filter(k -> !k.isEmpty()).toList();
+        // misused as --with's group is: a usage error naming what it takes, before any request
+        if (a.option("keep", null) != null && keep.isEmpty()) throw new UsageException("--keep needs a role: one of the set's parts");
+        var named = ModelCatalog.byName(ref.base()).filter(b -> b.fineTune() == null);
+        if (named.isPresent()) {
+            List<String> roles = named.get().parts().stream().map(Part::role).toList();
+            for (String k : keep)
+                if (!roles.contains(k)) throw new UsageException(named.get().id() + " has no part " + k + " to keep; its parts are "
+                        + String.join(", ", roles));
+        }
         ModelSet m;
         try {
             m = hub.fineTune(ref, keep);

@@ -148,6 +148,11 @@ class PullFineTuneTest {
         assertTrue(err().contains("give the variant once"), err());
         assertEquals(2, run("pull", "acme/Thing", "--from", TUNE));
         assertTrue(err().contains("--from names a fine-tune of a set, and acme/Thing isn't one"), err());
+        // a role to keep that the set hasn't, or none, is misused as --with's group is: usage, naming the set's parts
+        assertEquals(2, run("pull", REF, "--keep", "upscaler"));
+        assertTrue(err().contains("z-image-turbo has no part upscaler to keep; its parts are "), err());
+        assertEquals(2, run("pull", REF, "--keep", ","));
+        assertTrue(err().contains("--keep needs a role"), err());
         assertFalse(Files.exists(root.resolve("hub")), "nothing asked of the Hub, nor downloaded");
     }
 }
