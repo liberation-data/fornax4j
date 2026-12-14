@@ -165,7 +165,8 @@ final class Decoding implements AutoCloseable {
             if (av.equals(MemorySegment.NULL)) throw failure(error.get(JAVA_INT, 0), "");
             AudioInfo info = new AudioInfo(string((MemorySegment) shim.container.invokeExact(av)), string((MemorySegment) shim.codec.invokeExact(av)),
                     (int) shim.channels.invokeExact(av), (int) shim.sampleRate.invokeExact(av), (long) shim.durationUs.invokeExact(av));
-            if (info.durationMicros() >= 0 && info.durationMicros() * 1000L > limits.maxDurationNanos)
+            // compared in microseconds: a container may claim ages, and those in nanoseconds overflow a long
+            if (info.durationMicros() >= 0 && info.durationMicros() > limits.maxDurationNanos / 1000L)
                 throw new Failure(AvException.Reason.TOO_LONG, "its container says it lasts " + info.durationMicros() / 1000 + " ms, over the limit of "
                         + limits.maxDurationNanos / 1_000_000 + " ms");
             return info;

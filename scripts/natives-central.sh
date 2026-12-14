@@ -23,7 +23,7 @@
 #
 # A pin is the SHA-256 of the jar's libraries, the files under org/fornax4j/natives/<platform>/: of the library itself
 # when there is one (ONNX Runtime's), and of the list sha256sum makes of them, sorted by name, when there are several
-# (ffmpeg's four and fornax-av's shim, and their ffmpeg.sha256). The jar must hold its one library that is always there
+# (ffmpeg's four, fornax-av's shim and on Linux fornax-av-sandbox, and their ffmpeg.sha256). The jar must hold its one library that is always there
 # (libonnxruntime; the shim, libfornax_av).
 #
 # Asks Central as little as it can: when every platform is pinned, a release published them, so it downloads each jar

@@ -107,7 +107,8 @@ crashes in a row), and the next decode runs in the new one. No message ever quot
 bytes, not the worker's crash report, which the worker doesn't write (it could hold bytes of the input).
 
 Some damage can't be told from sound: FLAC drops a frame whose checksum fails and goes on with the next, and Opus has
-no checksum, so garbage in the middle of those decodes as noise, as it would in any decoder of them.
+no checksum, so garbage in the middle of those decodes as noise, as it would in any decoder of them. The same goes for
+WAV's PCM, μ-law and A-law, where any bytes are valid samples.
 
 ## Live streams
 
@@ -179,9 +180,13 @@ your process before each start and handed to it on its command line:
   anyway).
 - **Write**: its shared-memory folder alone (below).
 - **Run**: `java` and its dynamic loader, which the kernel opens to start it. Nothing else: not a shell, not a JDK
-  helper, not a file it wrote.
-- **Network**: no TCP bind or connect; on kernels with Landlock ABI 10, no UDP either. No abstract Unix sockets or
-  signals to processes outside it (ABI 6). It connects only to its own socket, in a folder private to your process.
+  helper, not a file it wrote. (The loader can load a program it may read, as `ld.so FILE` does, and Landlock doesn't
+  govern mapping a file as code; whatever runs that way runs in the worker's own confinement, which every process it
+  starts inherits.)
+- **Network**: no TCP bind or connect; on kernels with Landlock ABI 10, no UDP either. From ABI 6, no abstract Unix
+  sockets or signals to processes outside it. From ABI 9, it connects to no Unix socket by path but its own, in a
+  folder private to your process; below 9, Landlock doesn't govern connecting to one, so the worker could reach any
+  your user can (a D-Bus session bus, say). `fornax-av-sandbox --abi` prints your kernel's ABI.
 
 Inside, before its first input, the worker checks that it is confined (it can't list `/` or bind a TCP socket), and
 refuses to decode if it isn't.
@@ -192,7 +197,8 @@ refuses to decode if it isn't.
 1. **Private to the worker.** It is made with mode `0700`, owned by you; your process checks that before it starts
    the worker, and `fornax-av-sandbox` checks again (not a link, your user's, `0700`) and refuses to start otherwise.
 2. **Nothing runs from it.** Landlock lets the worker write files there, but not run them: running is allowed on
-   `java` and its loader alone. Where `/dev/shm` is mounted `noexec`, that holds too.
+   `java` and its loader alone (the loader's way round that, above, stays as confined). Where `/dev/shm` is mounted
+   `noexec`, that holds too.
 3. **Deleted after use.** Your process deletes it when the decoder closes (before `close()` returns) and when the
    worker ends any other way, a crash or a kill included.
 

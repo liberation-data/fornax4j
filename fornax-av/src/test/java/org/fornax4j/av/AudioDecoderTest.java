@@ -142,6 +142,38 @@ class AudioDecoderTest {
         assertEquals(44100, decoder.decode(mp3, Decode.DEFAULT).sampleRate());
     }
 
+    /** An input of more than the AVIO buffer's 64 KiB, at its byte limit exactly, decodes; a byte under, it is TOO_LARGE. */
+    @Test void anInputAtItsByteLimitDecodes() {
+        byte[] wav = wav(48000, 48000 * 2);   // 2 s, 192 KB
+        Audio a = decoder.decode(wav, Decode.DEFAULT.withMaxInputBytes(wav.length));
+        assertEquals(2.0, a.seconds(), 0.01);
+        assertEquals(AvException.Reason.TOO_LARGE, assertThrows(AvException.class,
+                () -> decoder.decode(wav, Decode.DEFAULT.withMaxInputBytes(wav.length - 1))).reason());
+    }
+
+    /**
+     * A container that claims thousands of years (a FLAC STREAMINFO of 2^36 samples at 1 Hz) is too long by its word,
+     * not lost to overflow on the way to nanoseconds.
+     */
+    @Test void aContainerClaimingAgesIsTooLong() {
+        byte[] flac = Natives.fixture("tone.flac");
+        ByteBuffer info = ByteBuffer.wrap(flac);   // at 18, STREAMINFO's sample rate (20 bits), channels, bits, total samples (36)
+        long bits = info.getLong(18);
+        info.putLong(18, (1L << 44) | (bits & (0xFFL << 36)) | ((1L << 36) - 1));
+        AvException e = assertThrows(AvException.class, () -> decoder.probe(flac));
+        assertEquals(AvException.Reason.TOO_LONG, e.reason(), e.getMessage());
+    }
+
+    /** A mono 16-bit PCM WAV of {@code frames} frames of a quiet sine at {@code rate}. */
+    static byte[] wav(int rate, int frames) {
+        ByteBuffer b = ByteBuffer.allocate(44 + 2 * frames).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.put("RIFF".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(36 + 2 * frames).put("WAVEfmt ".getBytes(java.nio.charset.StandardCharsets.US_ASCII))
+                .putInt(16).putShort((short) 1).putShort((short) 1).putInt(rate).putInt(2 * rate).putShort((short) 2).putShort((short) 16)
+                .put("data".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(2 * frames);
+        for (int i = 0; i < frames; i++) b.putShort((short) (4000 * Math.sin(2 * Math.PI * 440 * i / rate)));
+        return b.array();
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"tone.webm", "tone.opus", "tone.ogg", "tone.flac", "tone-s16.wav", "tone-mulaw.wav", "tone.mp3"})
     void aStreamInOddChunksDecodesAsOneShotDoes(String file) {

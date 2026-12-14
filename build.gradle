@@ -198,7 +198,7 @@ configure(subprojects.findAll { published.containsKey(it.name) || it.name.starts
                     : p.name == 'fornax-ffmpeg' ? "ffmpeg's LGPL libraries for fornax-av, for the host: Maven picks this OS and arch's fornax-ffmpeg jar"
                     : ffmpegJar ? "FFmpeg ${gradle.ffmpeg.getProperty('version')}'s libavutil, libavcodec, libavformat and libswresample for ${p.name - 'fornax-ffmpeg-'}, " +
                     'LGPL-2.1-or-later only, decoding Opus, Vorbis, FLAC, MP3 and WAV (no encoders, muxers or protocols), with fornax-av\'s ' +
-                    'Apache-2.0 shim libfornax_av linked to them dynamically; the -sources jar holds the exact FFmpeg source'
+                    'Apache-2.0 shim libfornax_av linked to them dynamically (and on Linux its Apache-2.0 fornax-av-sandbox); the -sources jar holds the exact FFmpeg source'
                     : p.name.startsWith('fornax-onnxruntime-') ? "ONNX Runtime ${gradle.onnxruntime.getProperty('version')} for ${p.name - 'fornax-onnxruntime-'}, for fornax-onnx" +
                     (gradle.onnxruntimeSource == 'build' ? ', built from source without telemetry' : ", Microsoft's build")
                     : natives ? "Fornax's native engine libraries for ${p.name - 'fornax-natives-'}: llama.cpp, " +
@@ -223,7 +223,7 @@ configure(subprojects.findAll { published.containsKey(it.name) || it.name.starts
                     name = 'The Apache License, Version 2.0'
                     url = 'https://www.apache.org/licenses/LICENSE-2.0.txt'
                     distribution = 'repo'
-                    if (ffmpegJar) comments = "libfornax_av, fornax-av's shim"
+                    if (ffmpegJar) comments = "libfornax_av, fornax-av's shim, and fornax-av-sandbox"
                 }
             }
             developers {

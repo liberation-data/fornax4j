@@ -104,13 +104,8 @@ static uint64_t net_rights(int abi) {
 /** Abstract Unix sockets and signals outside the domain, from ABI 6. */
 static uint64_t scopes(int abi) { return abi >= 6 ? 3 : 0; }
 
-/** Adds a rule for path; a path that isn't there is skipped when optional. */
-static void rule(int ruleset, const char * path, uint64_t access, uint64_t handled, int optional, int want_file) {
-    int fd = open(path, O_PATH | O_CLOEXEC);
-    if (fd < 0) {
-        if (errno == ENOENT && optional) return;   // a class path entry that isn't there, say: nothing to allow
-        die(1, "could not open %s for a rule: %s", path, strerror(errno));
-    }
+/** Adds a rule for fd, open on path; closes fd. */
+static void rule_fd(int ruleset, int fd, const char * path, uint64_t access, uint64_t handled, int want_file) {
     struct stat st;
     if (fstat(fd, &st) != 0) die(1, "could not stat %s: %s", path, strerror(errno));
     if (want_file && !S_ISREG(st.st_mode)) die(2, "%s isn't a regular file", path);
@@ -120,17 +115,30 @@ static void rule(int ruleset, const char * path, uint64_t access, uint64_t handl
     close(fd);
 }
 
-/** The --write folder: a folder, not a link, this user's, mode 0700. */
-static void check_private(const char * dir) {
+/** Adds a rule for path; a path that isn't there is skipped when optional. */
+static void rule(int ruleset, const char * path, uint64_t access, uint64_t handled, int optional, int want_file) {
+    int fd = open(path, O_PATH | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno == ENOENT && optional) return;   // a class path entry that isn't there, say: nothing to allow
+        die(1, "could not open %s for a rule: %s", path, strerror(errno));
+    }
+    rule_fd(ruleset, fd, path, access, handled, want_file);
+}
+
+/**
+ * The --write folder: a folder, not a link, this user's, mode 0700. Returns it open, for its rule: the folder checked
+ * is the one allowed, even should its path be swapped for another (a link, say) in between.
+ */
+static int check_private(const char * dir) {
     int fd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) die(4, "the shared-memory folder %s can't be used: %s (it must be a folder, not a link)", dir, strerror(errno));
     struct stat st;
     if (fstat(fd, &st) != 0) die(1, "could not stat %s: %s", dir, strerror(errno));
-    close(fd);
     if (st.st_uid != geteuid())
         die(4, "the shared-memory folder %s belongs to user %u, not this one (%u)", dir, (unsigned) st.st_uid, (unsigned) geteuid());
     if ((st.st_mode & 07777) != 0700)
         die(4, "the shared-memory folder %s has mode %04o, not 0700", dir, (unsigned) (st.st_mode & 07777));
+    return fd;
 }
 
 int main(int argc, char ** argv) {
@@ -166,7 +174,7 @@ int main(int argc, char ** argv) {
         if (found == 0) die(3, "Landlock ABI 0: Landlock is built into this kernel but turned off (it isn't in the lsm= boot parameter)");
         die(3, "Landlock ABI %d: confining the network needs ABI 4 (Linux 6.7)", found);
     }
-    check_private(write);
+    int shared = check_private(write);
 
     struct ll_ruleset_attr attr = { fs_rights(found), net_rights(found), scopes(found) };
     size_t size = found >= 6 ? sizeof attr : 2 * sizeof(uint64_t);
@@ -174,7 +182,7 @@ int main(int argc, char ** argv) {
     if (ruleset < 0) die(1, "could not create a Landlock rule set: %s", strerror(errno));
     uint64_t handled = attr.handled_access_fs, reading = LL_FS_READ_FILE | LL_FS_READ_DIR;
     for (int k = 0; k < n_read; k++) rule(ruleset, reads[k], reading, handled, 1, 0);
-    rule(ruleset, write, reading | LL_FS_WRITE_FILE | LL_FS_MAKE_REG | LL_FS_REMOVE_FILE | LL_FS_TRUNCATE, handled, 0, 0);
+    rule_fd(ruleset, shared, write, reading | LL_FS_WRITE_FILE | LL_FS_MAKE_REG | LL_FS_REMOVE_FILE | LL_FS_TRUNCATE, handled, 0);
     for (int k = 0; k < n_exec; k++) rule(ruleset, execs[k], LL_FS_EXECUTE | LL_FS_READ_FILE, handled, 0, 1);
     for (int k = 0; k < n_unix; k++) rule(ruleset, unixes[k], LL_FS_RESOLVE_UNIX, handled, 0, 0);
 

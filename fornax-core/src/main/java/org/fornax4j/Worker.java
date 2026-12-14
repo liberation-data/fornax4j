@@ -158,6 +158,10 @@ public final class Worker implements AutoCloseable {
      * nothing it is given: it is started as the JVM would be, with the trimmed environment ({@link WorkerEnvironment})
      * and {@link Options#environment}, and its standard input, output and error are the worker's. So everything a worker
      * is promised still holds: it is killed, watched and reaped by that pid, and given only that environment.
+     *
+     * <p>A launcher is the application's own code, trusted as such: what it returns is run as given, so it decides
+     * what runs as the worker. Fornax checks nothing of it; never build a prefix from input the application doesn't
+     * trust.
      */
     @FunctionalInterface
     public interface Launcher {
