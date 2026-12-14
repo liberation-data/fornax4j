@@ -159,8 +159,15 @@ public final class AudioDecoder implements AutoCloseable {
      */
     public PushDecoder stream(Decode options) {
         Objects.requireNonNull(options);
-        int starts = instanceStarts();
-        byte[] r = call("stream.open", args(options).toBytes(), options.timeLimit(), e -> {});
+        byte[] r;
+        int starts;
+        calls.lock();   // no other call between the open and the count: the stream is the worker's the open ran in (it may start one)
+        try {
+            r = call("stream.open", args(options).toBytes(), options.timeLimit(), e -> {});
+            starts = worker().starts();
+        } finally {
+            calls.unlock();
+        }
         Wire.In in = new Wire.In(r);
         Result.read(in).check();
         return new PushDecoder(this, in.longValue(), options, starts);

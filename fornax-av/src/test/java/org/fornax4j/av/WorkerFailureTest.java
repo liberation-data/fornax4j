@@ -98,4 +98,17 @@ class WorkerFailureTest {
             }
         }
     }
+
+    @Test void aStreamOpenedRightAfterACrashDecodes() {
+        Path natives = Natives.assumeTestNatives();
+        try (AudioDecoder d = decoder(natives)) {
+            byte[] webm = Natives.fixture("tone.webm");
+            assertEquals(AvException.Reason.DECODER_CRASHED, assertThrows(AvException.class, () -> d.decode(input("FORNAX-AV-CRASH"), Decode.DEFAULT)).reason());
+            // its open starts the next worker: the stream is that worker's, not taken for the crashed one's
+            try (PushDecoder s = d.stream(Decode.DEFAULT)) {
+                s.feed(ByteBuffer.wrap(webm));
+                assertEquals(48000, s.finish().sampleRate());
+            }
+        }
+    }
 }
