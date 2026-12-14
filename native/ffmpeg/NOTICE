@@ -15,8 +15,9 @@ script that built them.
 The corresponding source: the -sources jar that goes with this jar, at the same version (classifier "sources"),
 holds the exact FFmpeg release tarball the libraries were built from, and the script and list that built them
 (build.sh, allowlist.properties, probe.c and ffmpeg.properties, from native/ffmpeg/ in
-https://github.com/liberation-data/fornax4j). FFmpeg's source is also at https://ffmpeg.org/releases/ and
-https://git.ffmpeg.org/ffmpeg.git, at the tag and commit SOURCE.txt names.
+https://github.com/liberation-data/fornax4j). Unpacked, "bash native/ffmpeg/build.sh" in it rebuilds the libraries
+from that tarball (build/ffmpeg/download/), with no download, into build/ffmpeg/<os>-<arch>/. FFmpeg's source is also
+at https://ffmpeg.org/releases/ and https://git.ffmpeg.org/ffmpeg.git, at the tag and commit SOURCE.txt names.
 
 Using your own build: you may replace these libraries with your own build of FFmpeg, modified or not, of the same major
 versions (the numbers in the libraries' file names). Point -Dfornax.ffmpeg.library.path at a folder holding your

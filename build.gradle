@@ -330,7 +330,8 @@ configure(subprojects.findAll { it.name.startsWith('fornax-ffmpeg-') }) { p ->
         }
     }
     tasks.named('sourcesJar', Jar) {
-        from(dir) { include tarball }
+        // where build.sh looks for it first: the jar, unpacked, rebuilds the libraries with no download
+        from(dir) { include tarball; into 'build/ffmpeg/download' }
         from(rootProject.file('native/ffmpeg')) {
             include 'build.sh', 'probe.c', 'allowlist.properties', 'ffmpeg.properties', 'COPYING.LGPLv2.1', 'NOTICE'
             into 'native/ffmpeg'
