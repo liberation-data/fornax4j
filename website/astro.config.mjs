@@ -64,6 +64,7 @@ export default defineConfig({
                         { slug: 'docs/guides/speech' },
                         { slug: 'docs/guides/speech-to-text' },
                         { slug: 'docs/guides/stem-separation' },
+                        { slug: 'docs/guides/audio-decoding', badge: { text: 'Next', variant: 'default' } },
                         { slug: 'docs/guides/images' },
                         { slug: 'docs/guides/video' },
                         { slug: 'docs/guides/songs' },

@@ -42,10 +42,20 @@ public final class WorkerMain {
         this.out = new Frames.Writer(channel, sharedDir, threshold, "w");
     }
 
+    private static volatile Path shared;
+
+    /**
+     * In a worker process, the folder its parent made for the payloads they pass each other through shared memory (the
+     * worker writes its own big answers there); empty in any other process. A service that confines its worker (fornax-av
+     * does, with Landlock) leaves it writable, and can tell from it that it runs in a worker at all.
+     */
+    public static java.util.Optional<Path> sharedDirectory() { return java.util.Optional.ofNullable(shared); }
+
     /** args: the parent's socket, the shared-memory directory, the shared-memory threshold in bytes. */
     public static void main(String[] args) throws IOException {
         CoreDumps.off("this worker");   // always: FORNAX_CORE_DUMPS is for servers, and a worker isn't given it
         dirs = new Path[]{Path.of(args[0]).getParent(), Path.of(args[1])};
+        shared = Path.of(args[1]);
         StdinEnd.watch(System.in, "fornax-worker-watchdog", WorkerMain::exit);   // the parent closed us or died
         SocketChannel ch = SocketChannel.open(UnixDomainSocketAddress.of(Path.of(args[0])));
         new WorkerMain(ch, Path.of(args[1]), Integer.parseInt(args[2])).serve();

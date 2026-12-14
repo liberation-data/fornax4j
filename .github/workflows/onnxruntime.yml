@@ -5,7 +5,7 @@
 # --no_telemetry, and each library is checked for the telemetry uploader before it is kept.
 #
 # It runs when its inputs change, and by hand. The release takes its libraries from here when Maven Central hasn't got
-# the jars at artifact.version yet (scripts/onnxruntime-central.sh, RELEASING.md).
+# the jars at artifact.version yet (scripts/natives-central.sh, RELEASING.md).
 name: ONNX Runtime
 
 on:
@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: scripts/onnxruntime-central.sh inputs
+      - run: scripts/natives-central.sh onnxruntime inputs
 
   build:
     name: Build (${{ matrix.platform }})

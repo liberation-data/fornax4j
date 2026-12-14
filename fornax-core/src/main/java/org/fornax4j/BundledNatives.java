@@ -74,6 +74,48 @@ final class BundledNatives {
         }
     }
 
+    /** {@link NativeLibrary#bundledSet}: the folder every library {@code list} names was extracted to, or empty. */
+    static Optional<Path> set(String list) {
+        ClassLoader loader = loader();
+        String platform = platform(System.getProperty("os.name"), System.getProperty("os.arch"));
+        URL listed = loader.getResource(ROOT + platform + "/" + list);
+        if (listed == null) return Optional.empty();
+        try {
+            var expected = NativesArchive.list(read(listed));
+            Path root = cacheRoot();
+            boolean ours = makeOurs(root);
+            Path versioned = root.toRealPath().resolve(version());
+            ours &= makeOurs(versioned);
+            Path dir = null;
+            for (var e : expected.values()) {
+                URL resource = loader.getResource(ROOT + platform + "/" + e.name());
+                if (resource == null) throw new UnsatisfiedLinkError("the natives jar's " + platform + "/" + list + " lists " + e.name() + ", which it hasn't got");
+                Path lib = extract(resource, versioned.resolve(platform), e.name(), ours);
+                dir = lib.getParent();
+                if (Files.size(lib) != e.size() || !e.sha256().equals(sha256(lib)))
+                    throw new UnsatisfiedLinkError(lib + " isn't the " + e.name() + " that " + platform + "/" + list + " lists (its size or SHA-256 differs)");
+            }
+            if (verbose()) System.err.println("fornax: " + expected.keySet() + " from " + platform + " natives, at " + dir);
+            return Optional.of(dir);
+        } catch (IOException e) {
+            UnsatisfiedLinkError err = new UnsatisfiedLinkError("Fornax could not extract the libraries " + list + " lists (" + platform + ") to "
+                    + cacheRoot() + " (" + e.getMessage() + "). Set -Dfornax.cache.dir=<dir> to extract them somewhere writable.");
+            err.initCause(e);
+            throw err;
+        }
+    }
+
+    private static String sha256(Path file) throws IOException {
+        try (InputStream in = Files.newInputStream(file)) {
+            var md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[1 << 16];
+            for (int n; (n = in.read(buf)) > 0; ) md.update(buf, 0, n);
+            return java.util.HexFormat.of().formatHex(md.digest());
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);   // every JDK has SHA-256
+        }
+    }
+
     /** {@code <os>-<arch>} as natives jars name it: {@code linux-x86_64}, {@code macos-aarch64}, ... */
     static String platform(String osName, String osArch) {
         String n = osName.toLowerCase(Locale.ROOT);

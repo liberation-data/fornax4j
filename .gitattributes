@@ -10,3 +10,5 @@ native/onnxruntime/LICENSE text eol=lf
 native/ffmpeg/* text eol=lf
 # The speech clips and their scripts stay byte for byte as make.sh made them (testdata/speech/README.md).
 testdata/speech/* -text
+# fornax-av's test fixtures, byte for byte as make-fixtures.sh made them.
+fornax-av/src/test/resources/org/fornax4j/av/* -text

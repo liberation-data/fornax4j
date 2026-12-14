@@ -7,6 +7,10 @@ summary of its licensing is LICENSE.md. Some of FFmpeg's files are under MIT, X1
 file; in combination the LGPL 2.1+ applies. The libraries are not covered by Fornax4j's Apache 2.0 licence, and Fornax4j's
 code does not become LGPL by loading them: they stay separate shared libraries, loaded at run time.
 
+Beside them is libfornax_av (fornax_av.dll on Windows), fornax-av's shim: Fornax4j's own code (native/ffmpeg/fornax_av.c),
+under the Apache License 2.0, whose text is LICENSE-libfornax_av beside this file. It is a separate shared library too,
+linked to FFmpeg's dynamically, never statically.
+
 They were built without any of FFmpeg's GPL or nonfree parts (configure's --disable-gpl, --disable-nonfree and
 --disable-version3), with no external library, and with nothing enabled but the demuxers, decoders and parsers listed
 in formats.properties. SOURCE.txt, beside this file, names the release, its commit, the full configure line and the
@@ -14,15 +18,17 @@ script that built them.
 
 The corresponding source: the -sources jar that goes with this jar, at the same version (classifier "sources"),
 holds the exact FFmpeg release tarball the libraries were built from, and the script and list that built them
-(build.sh, allowlist.properties, probe.c and ffmpeg.properties, from native/ffmpeg/ in
+(build.sh, allowlist.properties, probe.c and ffmpeg.properties, and the shim's fornax_av.c, fornax_av.h and shim_test.c,
+from native/ffmpeg/ in
 https://github.com/liberation-data/fornax4j). Unpacked, "bash native/ffmpeg/build.sh" in it rebuilds the libraries
 from that tarball (build/ffmpeg/download/), with no download, into build/ffmpeg/<os>-<arch>/. FFmpeg's source is also
 at https://ffmpeg.org/releases/ and https://git.ffmpeg.org/ffmpeg.git, at the tag and commit SOURCE.txt names.
 
 Using your own build: you may replace these libraries with your own build of FFmpeg, modified or not, of the same major
 versions (the numbers in the libraries' file names). Point -Dfornax.ffmpeg.library.path at a folder holding your
-libavutil, libavcodec, libavformat and libswresample, and Fornax4j's ffmpeg binding loads them from there instead
-of this jar's.
+libavutil, libavcodec, libavformat and libswresample, and libfornax_av beside them (this jar's, or one native/ffmpeg/
+build.sh builds against your FFmpeg's headers), and fornax-av loads them from there instead of this jar's. It checks
+that their major versions are the ones the shim was built against, and refuses them, saying which, when they aren't.
 
 On Windows, MinGW-w64's winpthreads library is linked into each DLL. It is under its own licences, MIT and, for the
 parts derived from Lockless Inc.'s, BSD-3-Clause, not the LGPL; their text, with the copyright notices they require be

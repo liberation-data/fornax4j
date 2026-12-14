@@ -54,8 +54,8 @@ they are published at a version of their own, `artifact.version` in `native/onnx
 ([#793](https://github.com/liberation-data/fornax4j/issues/793)). The selector POM `fornax-onnxruntime` and the BOM
 stay at Fornax4j's version and name those jars at `artifact.version`, so a user's dependencies resolve as before.
 
-**How a release decides.** Its `onnxruntime-central` job runs `scripts/onnxruntime-central.sh check` before anything
-is built:
+**How a release decides.** Its `onnxruntime-central` job runs `scripts/natives-central.sh onnxruntime check` before
+anything is built:
 
 - Maven Central has none of the jars at `artifact.version`: the release builds them from source (the onnxruntime
   workflow) and publishes them. The upload job's "Sign into a local repository" step prints the
@@ -78,7 +78,7 @@ macOS). A dry run prints them too, from its own build: record the release's.
 every build fails until `artifact.inputs` is the hash of the new inputs, and its message gives the hash. In the same
 pull request, raise `artifact.version` (a new ONNX Runtime version starts again at `-1`; anything else raises the build
 number), set `artifact.inputs`, and delete the `artifact.sha256` lines. The onnxruntime workflow then builds the new
-libraries on the pull request, and the next release publishes them; its first job (`onnxruntime-central.sh inputs`)
+libraries on the pull request, and the next release publishes them; its first job (`natives-central.sh onnxruntime inputs`)
 runs the release's check on the pull request, and fails it wherever the release would stop (Central already has
 `artifact.version` from other inputs, `artifact.sha256` lines left beside a version it hasn't got, or a pin missing or
 unlike Central's jar). A change to how `build.gradle`
@@ -90,20 +90,35 @@ hand. A `-SNAPSHOT` build keeps the jars at its own version, so a local `publish
 
 `org.fornax4j:fornax-ffmpeg-<os>-<arch>` (for `linux-x86_64`, `linux-aarch64`, `macos-aarch64` and `windows-x86_64`)
 hold FFmpeg's libavutil, libavcodec, libavformat and libswresample, LGPL-only, decoding only what
-`native/ffmpeg/allowlist.properties` lists ([#894](https://github.com/liberation-data/fornax4j/issues/894)). The ffmpeg
-workflow builds them with `native/ffmpeg/build.sh` on each platform, and their `-sources` jars, which hold the FFmpeg
-tarball they were built from (the LGPL's corresponding source). **A release doesn't publish them yet:** nothing loads
-them until the binding does, and it comes with the release steps that publish them, at `artifact.version` and once, as
-ONNX Runtime's are. settings.gradle includes a platform's project only when `build/ffmpeg/<platform>/` is there, and a
-release never puts it there.
+`native/ffmpeg/allowlist.properties` lists ([#894](https://github.com/liberation-data/fornax4j/issues/894)), and beside
+them fornax-av's shim, `libfornax_av` (Apache-2.0, `native/ffmpeg/fornax_av.c`), linked to them dynamically. The ffmpeg
+workflow builds them with `native/ffmpeg/build.sh` on each platform, checks them, runs fornax-av's tests against them
+there, and builds their `-sources` jars, which hold the FFmpeg tarball they were built from (the LGPL's corresponding
+source) and the shim's source. Their POMs say LGPL-2.1-or-later (and Apache-2.0 for the shim), and the jars carry no
+root `META-INF/LICENSE`: their licences are under `META-INF/ffmpeg/`.
 
-**Changing ffmpeg** (its version, tarball or commit, `platforms`, `configure`, the allowlist, `build.sh`, `probe.c`,
-`COPYING.LGPLv2.1` or `NOTICE` in `native/ffmpeg/`): every build fails until `artifact.inputs` in `ffmpeg.properties`
-is the hash of the new inputs, and its message gives the hash. In the same pull request, raise `artifact.version` (a new
-ffmpeg version starts again at `-1`; anything else raises the build number) and set `artifact.inputs`. A new release
-tarball needs its `source.sha256`, the commit its tag names, and its signature checked against FFmpeg's release key.
+They are published as ONNX Runtime's are: at `artifact.version` in `native/ffmpeg/ffmpeg.properties` (ffmpeg's version
+and a build number, such as `9.1-1`), and only once. The selector POM `fornax-ffmpeg` (which fornax-av's POM depends on,
+so Maven takes the host's jar) and the BOM stay at Fornax4j's version and name them at `artifact.version`. The release's
+`ffmpeg-central` job runs `scripts/natives-central.sh ffmpeg check`, which decides as `onnxruntime-central` does:
+Central has none of them, and the release builds them (the ffmpeg workflow) and publishes them, printing the
+`artifact.sha256.<platform>` lines to record in `ffmpeg.properties`; Central has all of them, each the jar pinned there,
+and the release takes them (`-Pfornax.ffmpeg.central=true`); anything else stops it. A jar holds several libraries, so
+its pin is the SHA-256 of the list `sha256sum` makes of every file under `org/fornax4j/natives/<platform>/`, sorted by
+name (`unzip` the jar and run `sha256sum * | sha256sum` in that folder to check one). Record the lines a release prints
+at once after it, in a pull request of their own, as for ONNX Runtime.
+
+**Changing ffmpeg or the shim** (its version, tarball or commit, `platforms`, `configure`, the allowlist, `build.sh`,
+`probe.c`, `COPYING.LGPLv2.1`, `NOTICE`, or `fornax_av.c`, `fornax_av.h` and `shim_test.c` in `native/ffmpeg/`): every
+build fails until `artifact.inputs` in `ffmpeg.properties` is the hash of the new inputs, and its message gives the
+hash. In the same pull request, raise `artifact.version` (a new ffmpeg version starts again at `-1`; anything else
+raises the build number), set `artifact.inputs`, and delete the `artifact.sha256` lines. A new release tarball needs
+its `source.sha256`, the commit its tag names, and its signature checked against FFmpeg's release key.
 `native/ffmpeg/build.sh` then fails any build whose libraries are not LGPL 2.1+ or hold anything the allowlist doesn't
-list (`native/ffmpeg/build-test.sh` tests that check; CI runs it).
+list (`native/ffmpeg/build-test.sh` tests that check; CI runs it). A change to the shim's C ABI changes
+`FORNAX_AV_ABI` in `fornax_av.h` and `Shim.ABI` in fornax-av together: fornax-av refuses a shim of another ABI. While
+`artifact.version` hasn't been published, its inputs may change without raising it (nothing on Central is built from
+them yet).
 
 ## The docs zip
 
