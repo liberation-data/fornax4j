@@ -266,9 +266,11 @@ test('the sidebar\'s Next badges give the next release\'s pages, by slug or link
             { slug: 'docs/guides/beta', badge: { text: 'Beta', variant: 'caution' } },
             { slug: 'docs/guides/plain' },
             'docs/guides/bare',
+            { slug: 'docs/guides/short', badge: 'Next' },
+            { slug: 'docs/guides/new', badge: 'New' },
         ] },
     ]`);
-    assert.deepEqual([...next], ['/docs/guides/cli/', '/docs/guides/server/']);
+    assert.deepEqual([...next], ['/docs/guides/cli/', '/docs/guides/server/', '/docs/guides/short/']);
     assert.throws(() => nextPagesOf("sidebar: [{ label: 'Out', badge: { text: 'Next' } }]"), /Next badge on a sidebar item with no docs slug/);
 });
 
@@ -349,6 +351,28 @@ test('a zip entry\'s name can only be a relative path inside the zip', () => {
         assert.throws(() => zip([{ name, data }]), FlattenError, name);
     }
     assert.deepEqual([...unzip(zip([{ name: 'docs/guides/cli.md', data }])).keys()], ['docs/guides/cli.md']);
+});
+
+/** A zip's bytes with every copy of one entry name (its local and central records' own) swapped for another as long. */
+const renamed = (z: Buffer, from: string, to: string): Buffer =>
+    Buffer.from(z.toString('latin1').split(from).join(to), 'latin1');
+
+test('unzip refuses an entry named outside the zip, as zip() does', () => {
+    const z = zip([{ name: 'aa/x.md', data: Buffer.from('x') }, { name: 'b.md', data: Buffer.from('y') }]);
+    for (const name of ['../x.md', '/aa/x.m', 'aa\\x.md']) {
+        assert.throws(() => unzipEntries(renamed(z, 'aa/x.md', name)), (e: Error) => e instanceof FlattenError && /not a path for a zip entry/.test(e.message), name);
+    }
+});
+
+test('unzip refuses a zip that inflates beyond its records, or past the limit in all', () => {
+    const big = zip([{ name: 'a.md', data: Buffer.alloc(1_000_000) }, { name: 'b.md', data: Buffer.alloc(1_000_000) }]);
+    assert.equal(unzipEntries(big).length, 2);
+    assert.throws(() => unzipEntries(big, 1_500_000), (e: Error) => e instanceof FlattenError && /more than 1500000 bytes unzipped/.test(e.message));
+    // The central record says 10 bytes; the data inflates to a million.
+    const bomb = Buffer.from(big);
+    const central = bomb.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    bomb.writeUInt32LE(10, central + 24);
+    assert.throws(() => unzipEntries(bomb), FlattenError);
 });
 
 test('a zip that isn\'t one, or is damaged, is an error rather than a partial read', () => {

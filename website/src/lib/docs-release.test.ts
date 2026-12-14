@@ -27,25 +27,35 @@ const about = (version: string) => ({ summary: 'Java and models.', version, comm
 const sha = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 
 const API = 'https://api.github.com/repos/liberation-data/fornax4j/releases/latest';
-const DL = 'https://github.example/download/';
+const DL = 'https://github.com/liberation-data/fornax4j/releases/download/';
+/** Where GitHub's download URLs redirect to, as fetch reports a response's final URL. */
+const CDN = 'https://release-assets.githubusercontent.com/github-production-release-asset/';
+
+/** A response as fetch gives it after following redirects to `url`. */
+const at = (response: Response, url: string): Response => Object.defineProperty(response, 'url', { value: url });
 
 /**
  * A GitHub whose latest release is `tag` with `files` attached (name to bytes), answering the API and each asset's
  * download, and recording every URL asked for.
  */
-const github = (tag: string, files: Record<string, Buffer>, over: { status?: number; sizes?: Record<string, number> } = {}) => {
-    const asked: string[] = [];
-    globalThis.fetch = (async (input: string | URL) => {
+const github = (tag: string, files: Record<string, Buffer>, over: { status?: number; sizes?: Record<string, number>; dl?: string; to?: string } = {}) => {
+    const asked: { url: string; auth: boolean }[] = [];
+    const dl = over.dl ?? DL;
+    globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
         const url = String(input);
-        asked.push(url);
+        asked.push({ url, auth: !!(init?.headers as Record<string, string> | undefined)?.Authorization });
         if (url === API) {
-            const assets = Object.entries(files).map(([name, data]) => ({ name, size: over.sizes?.[name] ?? data.length, browser_download_url: DL + name }));
+            const assets = Object.entries(files).map(([name, data]) => ({ name, size: over.sizes?.[name] ?? data.length, browser_download_url: dl + name }));
             return new Response(JSON.stringify({ tag_name: tag, html_url: `https://github.com/liberation-data/fornax4j/releases/tag/${tag}`, assets }), { status: over.status ?? 200 });
         }
-        const data = url.startsWith(DL) ? files[url.slice(DL.length)] : undefined;
-        return data ? new Response(data) : new Response('Not Found', { status: 404 });
+        const name = url.startsWith(dl) ? url.slice(dl.length) : undefined;
+        const data = name ? files[name] : undefined;
+        return data ? at(new Response(data), (over.to ?? CDN) + name) : new Response('Not Found', { status: 404 });
     }) as typeof fetch;
-    return asked;
+    return {
+        urls: () => asked.map((a) => a.url),
+        authorized: () => asked.filter((a) => a.auth).map((a) => a.url),
+    };
 };
 
 /** A release's docs as release.yml attaches them: the zip, optionally the .md, SHA256SUMS and a .sha256 each. */
@@ -76,8 +86,8 @@ test('the latest release\'s zip is taken as it is, checked; a release without th
     assert.deepEqual(docs.zip, r.zip);
     assert.equal(docs.markdownFrom, 'zip');
     assert.equal(docs.markdown.toString(), r.md.toString(), 'the .md made from the zip is the one a release builds');
-    assert.ok(!asked.some((u) => u.includes('fornax-cli')), 'only the docs and their checksums are downloaded');
-    assert.equal(asked.filter((u) => u === API).length, 1);
+    assert.ok(!asked.urls().some((u) => u.includes('fornax-cli')), 'only the docs and their checksums are downloaded');
+    assert.equal(asked.urls().filter((u) => u === API).length, 1);
 });
 
 test('a release with its own .md serves that file, checked too, and GitHub is asked once per build', async () => {
@@ -88,7 +98,7 @@ test('a release with its own .md serves that file, checked too, and GitHub is as
     assert.equal(docs.markdownFrom, 'asset');
     assert.deepEqual(docs.markdown, r.md);
     await docsRelease();
-    assert.equal(asked.filter((u) => u === API).length, 1);
+    assert.equal(asked.urls().filter((u) => u === API).length, 1);
 });
 
 test('a docs file whose sha256 isn\'t the release\'s, or that has none, is refused', async () => {
@@ -132,6 +142,58 @@ test('a release whose zip names another version, has no docs zip yet, or comes s
 
     github('v0.4.2', r.files, { status: 403 });
     await assert.rejects((await load()).docsRelease(), /GitHub answered 403/);
+});
+
+test('docs are downloaded only from the release\'s own github.com URLs, over https, and GitHub\'s token goes to its API alone', async () => {
+    const r = released('0.4.3', true);
+    const token = process.env.GITHUB_TOKEN;
+    process.env.GITHUB_TOKEN = 'secret';
+    try {
+        const asked = github('v0.4.3', r.files);
+        await (await load()).docsRelease();
+        assert.deepEqual(asked.authorized(), [API]);
+    } finally {
+        if (token === undefined) delete process.env.GITHUB_TOKEN; else process.env.GITHUB_TOKEN = token;
+    }
+
+    // An asset GitHub lists somewhere else is never fetched.
+    const elsewhere = github('v0.4.3', r.files, { dl: 'https://evil.example/fornax4j/releases/download/' });
+    await assert.rejects((await load()).docsRelease(), /isn't a download from https:\/\/github\.com\/liberation-data\/fornax4j\/releases\/download\//);
+    assert.deepEqual(elsewhere.urls(), [API]);
+    for (const dl of ['http://github.com/liberation-data/fornax4j/releases/download/', 'https://github.com/someone/else/releases/download/']) {
+        github('v0.4.3', r.files, { dl });
+        await assert.rejects((await load()).docsRelease(), /isn't a download from/);
+    }
+
+    // A redirect off GitHub's hosts, or to plain http, is refused.
+    for (const to of ['https://evil.example/', 'http://release-assets.githubusercontent.com/']) {
+        github('v0.4.3', r.files, { to });
+        await assert.rejects((await load()).docsRelease(), /was redirected to .*not one of GitHub's download hosts over https/);
+    }
+    github('v0.4.3', r.files, { to: 'https://objects.githubusercontent.com/x/' });
+    assert.equal((await (await load()).docsRelease()).version, '0.4.3');
+});
+
+test('a download bigger than the release lists is cut off, not read whole', async () => {
+    const r = released('0.4.2', false);
+    const zipName = 'fornax4j-docs-0.4.2.zip';
+    let pulled = 0;
+    github('v0.4.2', r.files);
+    const stubbed = globalThis.fetch;
+    globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+        if (String(input) !== DL + zipName) {
+            return stubbed(input, init);
+        }
+        // An endless body: the zip, then zeros for ever.
+        const body = new ReadableStream<Uint8Array>({
+            pull(controller) {
+                controller.enqueue(pulled++ === 0 ? new Uint8Array(r.zip) : new Uint8Array(65536));
+            },
+        });
+        return at(new Response(body), CDN + zipName);
+    }) as typeof fetch;
+    await assert.rejects((await load()).docsRelease(), /fornax4j-docs-0\.4\.2\.zip came as more than the \d+ bytes the release lists/);
+    assert.ok(pulled < 10, `read ${pulled} chunks`);
 });
 
 test('sha256sum\'s lines, text or binary mode', () => {

@@ -39,16 +39,43 @@ export const checksumsOf = (text: string): Map<string, string> => {
     return sums;
 };
 
-/** A release asset's bytes, which must be the size GitHub lists; given up after 60 s. */
+/** Where a release's assets are: what GitHub's API lists as each one's browser_download_url. */
+const DOWNLOAD_FROM = `https://github.com/${FORNAX_REPO}/releases/download/`;
+/** The hosts github.com redirects a release download to, over https. */
+const DOWNLOAD_HOSTS = new Set(['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com']);
+
+/**
+ * A release asset's bytes, which must be the size GitHub lists; given up after 60 s. Fetched only from the release's
+ * own github.com URL, redirected only to GitHub's download hosts, over https, and with no token (GitHub's API alone gets
+ * that, github.ts); never read past the listed size.
+ */
 const download = async (asset: Asset): Promise<Buffer> => {
     if (!(asset.size > 0 && asset.size <= MAX_ASSET)) {
         throw new DocsReleaseError(`${asset.name} is ${asset.size} bytes, not a docs file's size`);
+    }
+    if (typeof asset.browser_download_url !== 'string' || !asset.browser_download_url.startsWith(DOWNLOAD_FROM)) {
+        throw new DocsReleaseError(`${asset.name}'s URL, ${asset.browser_download_url}, isn't a download from ${DOWNLOAD_FROM}`);
     }
     const response = await fetch(asset.browser_download_url, { signal: AbortSignal.timeout(60_000) });
     if (!response.ok) {
         throw new DocsReleaseError(`GitHub answered ${response.status} for ${asset.name}`);
     }
-    const data = Buffer.from(await response.arrayBuffer());
+    const final = new URL(response.url);
+    if (final.protocol !== 'https:' || !DOWNLOAD_HOSTS.has(final.hostname)) {
+        await response.body?.cancel();
+        throw new DocsReleaseError(`${asset.name} was redirected to ${final.origin}, not one of GitHub's download hosts over https`);
+    }
+    const chunks: Uint8Array[] = [];
+    let length = 0;
+    // Leaving the loop early cancels the rest of the body.
+    for await (const chunk of response.body ?? []) {
+        length += chunk.length;
+        if (length > asset.size) {
+            throw new DocsReleaseError(`${asset.name} came as more than the ${asset.size} bytes the release lists`);
+        }
+        chunks.push(chunk);
+    }
+    const data = Buffer.concat(chunks);
     if (data.length !== asset.size) {
         throw new DocsReleaseError(`${asset.name} came as ${data.length} bytes; the release lists ${asset.size}`);
     }

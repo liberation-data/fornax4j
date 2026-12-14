@@ -432,7 +432,7 @@ export const sidebarOf = (config: string): Section[] => {
 
 /**
  * The URL paths of the pages the sidebar badges Next, read from astro.config.mjs's text as sidebarOf reads it: an item
- * `{ slug: 'docs/...', badge: { text: 'Next', ... } }` (or `link: '/docs/...'`), its keys in any order.
+ * `{ slug: 'docs/...', badge: { text: 'Next', ... } }` or `badge: 'Next'` (or `link: '/docs/...'`), its keys in any order.
  */
 export const nextPagesOf = (config: string): Set<string> => {
     const start = config.indexOf('sidebar:');
@@ -440,11 +440,12 @@ export const nextPagesOf = (config: string): Set<string> => {
         throw new FlattenError('astro.config.mjs has no sidebar');
     }
     const urls = new Set<string>();
-    for (const m of config.slice(start).matchAll(/\{([^{}]*)badge:\s*\{([^{}]*)\}([^{}]*)\}/g)) {
-        if (!/\btext:\s*'Next'/.test(m[2])) {
+    // `badge: { text: 'Next', ... }`, or Starlight's shorthand, `badge: 'Next'`.
+    for (const m of config.slice(start).matchAll(/\{([^{}]*)badge:\s*(?:\{([^{}]*)\}|'([^']*)')([^{}]*)\}/g)) {
+        if (!(m[3] === 'Next' || (m[2] !== undefined && /\btext:\s*'Next'/.test(m[2])))) {
             continue;
         }
-        const item = m[1] + m[3];
+        const item = m[1] + m[4];
         const target = /slug:\s*'(docs\/[^']*)'/.exec(item)?.[1] ?? /link:\s*'(\/docs\/[^']*)'/.exec(item)?.[1];
         if (!target) {
             throw new FlattenError(`a Next badge on a sidebar item with no docs slug or link: {${item.trim()}}`);
@@ -570,6 +571,17 @@ export const manifestOf = (pages: Page[], sidebar: Section[], version: string, c
 // ---------------------------------------------------------------------------------------------------------------------
 // The zip
 
+/** A relative path of plain segments, or an error: nothing a reader's unzip could write outside its folder. */
+const entryPath = (name: string): string => {
+    if (!name || name.split('/').some((s) => s === '' || s === '.' || s === '..') || /[\\:\u0000]/.test(name)) {
+        throw new FlattenError(`not a path for a zip entry: ${JSON.stringify(name)}`);
+    }
+    return name;
+};
+
+/** The most unzip() inflates from one zip, all entries together: a docs zip holds a few MB. */
+export const MAX_UNZIPPED = 100_000_000;
+
 /**
  * A zip of the given files, deflated, in the order given. Every entry is dated 1980-01-01, so the same files make
  * the same bytes, and the same sha256.
@@ -580,10 +592,7 @@ export const zip = (files: { name: string; data: Buffer }[]): Buffer => {
     const centrals: Buffer[] = [];
     let offset = 0;
     for (const f of files) {
-        // A relative path of plain segments: nothing a reader's unzip could write outside its folder.
-        if (!f.name || f.name.split('/').some((s) => s === '' || s === '.' || s === '..') || /[\\:\u0000]/.test(f.name)) {
-            throw new FlattenError(`not a path for a zip entry: ${JSON.stringify(f.name)}`);
-        }
+        entryPath(f.name);
         const name = Buffer.from(f.name, 'utf8');
         const deflated = deflateRawSync(f.data, { level: 9 });
         const crc = crc32(f.data);
@@ -629,9 +638,10 @@ export const zip = (files: { name: string; data: Buffer }[]): Buffer => {
 
 /**
  * A zip's entries, in order, read back through its central directory: what zip() writes (stored or deflated entries,
- * no zip64). Anything else is an error, never a partial read.
+ * no zip64, each named a relative path inside the zip). Anything else is an error, never a partial read, and so is an
+ * entry that inflates past its recorded length or entries past `limit` bytes in all.
  */
-export const unzip = (z: Buffer): { name: string; data: Buffer }[] => {
+export const unzip = (z: Buffer, limit = MAX_UNZIPPED): { name: string; data: Buffer }[] => {
     const end = z.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
     if (end < 0 || end + 22 > z.length) {
         throw new FlattenError('not a zip: no end of central directory');
@@ -639,6 +649,7 @@ export const unzip = (z: Buffer): { name: string; data: Buffer }[] => {
     const count = z.readUInt16LE(end + 10);
     let at = z.readUInt32LE(end + 16);
     const out: { name: string; data: Buffer }[] = [];
+    let total = 0;
     for (let i = 0; i < count; i++) {
         if (at + 46 > end || z.readUInt32LE(at) !== 0x02014b50) {
             throw new FlattenError(`not a zip: entry ${i} has no central directory record`);
@@ -648,7 +659,11 @@ export const unzip = (z: Buffer): { name: string; data: Buffer }[] => {
         const length = z.readUInt32LE(at + 24);
         const nameLength = z.readUInt16LE(at + 28);
         const local = z.readUInt32LE(at + 42);
-        const name = z.subarray(at + 46, at + 46 + nameLength).toString('utf8');
+        const name = entryPath(z.subarray(at + 46, at + 46 + nameLength).toString('utf8'));
+        total += length;
+        if (total > limit) {
+            throw new FlattenError(`not a docs zip: more than ${limit} bytes unzipped`);
+        }
         if (local + 30 > z.length || z.readUInt32LE(local) !== 0x04034b50) {
             throw new FlattenError(`not a zip: ${name} has no local header`);
         }
@@ -657,7 +672,13 @@ export const unzip = (z: Buffer): { name: string; data: Buffer }[] => {
         if (method !== 0 && method !== 8) {
             throw new FlattenError(`${name}: compression method ${method}, not stored or deflated`);
         }
-        const data = method === 8 ? inflateRawSync(raw) : Buffer.from(raw);
+        let data: Buffer;
+        try {
+            // Never more than the record says: a zip bomb stops there.
+            data = method === 8 ? inflateRawSync(raw, { maxOutputLength: Math.max(length, 1) }) : Buffer.from(raw);
+        } catch (e) {
+            throw new FlattenError(`${name}: it doesn't inflate to the zip's recorded ${length} bytes (${(e as Error).message})`);
+        }
         if (data.length !== length || crc32(data) !== z.readUInt32LE(at + 16)) {
             throw new FlattenError(`${name}: its length or CRC doesn't match the zip's record`);
         }
