@@ -155,7 +155,8 @@ public final class FornaxHub {
         }
         if (!missing.isEmpty()) throw new IllegalStateException(set.id() + " is missing " + String.join(", ", missing)
                 + " in " + cache.root() + (folders.dirs().isEmpty() ? "" : " and " + folders.dirs())
-                + ". Pull it with FornaxHub.pull, or `fornax pull " + pullArgs(set.id()) + "`." + where);
+                + ". Pull it with FornaxHub.pull, or `fornax pull " + (set.fineTune() != null ? set.fineTune().pullArgs() : pullArgs(set.id()))
+                + "`." + where);
         return out;
     }
 

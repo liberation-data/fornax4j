@@ -120,11 +120,13 @@ final class Listing {
             for (ModelSet m : sets) {
                 ModelStatus s = hub.status(m);
                 List<String> groups = m.optional().stream().map(g -> group(hub, m, g)).toList();
-                if (s.state() == State.MISSING && groups.stream().allMatch(g -> g.endsWith(NOT_PULLED))) { missing.add(m.id()); continue; }
+                // a fine-tune gone from disk keeps its line: its pull again is its reference and its --keep
+                if (s.state() == State.MISSING && m.fineTune() == null && groups.stream().allMatch(g -> g.endsWith(NOT_PULLED))) { missing.add(m.id()); continue; }
+                String pull = "fornax pull " + (m.fineTune() != null ? m.fineTune().pullArgs() : m.id());   // a fine-tune as kept
                 String state = switch (s.state()) {
                     case PRESENT -> "";
-                    case PARTIAL -> "  partly downloaded (fornax pull " + m.id() + " finishes it)";
-                    case MISSING -> "  not downloaded (fornax pull " + m.id() + ")";
+                    case PARTIAL -> "  partly downloaded (" + pull + " finishes it)";
+                    case MISSING -> "  not downloaded (" + pull + ")";
                 };
                 lines.add(String.format("  %-" + w + "s  %9s  %s%s", m.id(), Fmt.bytes(s.bytesOnDisk()), m.title(), state));
                 for (String g : groups) lines.add("  " + " ".repeat(w) + "  " + g);

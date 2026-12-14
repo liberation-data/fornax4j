@@ -132,6 +132,15 @@ class FineTunesTest {
         assertEquals("q4_k_m", Variants.of("a/tune-Q4_K_M.gguf").orElseThrow());
         assertEquals("fp8_e4m3fn", Variants.of("a/tune_fp8_e4m3fn.safetensors").orElseThrow());
         assertTrue(Variants.of("a/tune-vae.safetensors").isEmpty());
+        // names as repos write them: an underscore before a quant, mixed case, a word after a precision
+        assertEquals("q4_k_m", Variants.of("split/diffusion_models/LTX-2.5_Distilled_Q4_K_M.gguf").orElseThrow());
+        assertEquals("fp8_e4m3fn", Variants.of("ltx-2.5-22b-distilled-fp8_e4m3fn.safetensors").orElseThrow());
+        assertEquals("int8", Variants.of("Tune-INT8-convrot.safetensors").orElseThrow());
+        assertEquals("bf16", Variants.of("Tune_BF16.safetensors").orElseThrow());
+        assertTrue(Variants.has("Tune-INT8-convrot.safetensors", "int8-convrot"));
+        assertTrue(Variants.has("Tune-INT8-convrot.safetensors", "int8"));
+        assertFalse(Variants.has("Tune_BF16.safetensors", "fp16"));
+        assertTrue(Variants.of("qwen-image-2512.safetensors").isEmpty());
     }
 
     // ---- matching ----
@@ -337,6 +346,50 @@ class FineTunesTest {
         hub.evict(base);
         assertTrue(Files.exists(tune.get("upscaler")));
         assertTrue(hub.status(hub.named("tiny-distilled+acme/Tune:q8_0").orElseThrow()).available());
+    }
+
+    @Test void evictingOneFineTuneKeepsWhatAnotherOnDiskUses() throws Exception {
+        FornaxHub hub = hub(false);
+        Map<String, Path> q8Files = hub.fetch("tiny-distilled+acme/Tune:q8_0", PullListener.NONE);
+        Map<String, Path> q4Files = hub.fetch("tiny-distilled+acme/Tune:q4_k_m", PullListener.NONE);
+        assertEquals(q8Files.get("vae"), q4Files.get("vae"));   // one repo's VAE, text encoder: the two share them
+        ModelSet q8set = hub.named("tiny-distilled+acme/Tune:q8_0").orElseThrow();
+        assertTrue(hub.planEviction(q8set).breaks().isEmpty());
+        hub.evict(q8set);
+        assertFalse(Files.exists(q8Files.get("diffusion_model")));
+        assertTrue(hub.status(hub.named("tiny-distilled+acme/Tune:q4_k_m").orElseThrow()).available());
+        assertEquals(List.of("tiny-distilled+acme/Tune:q4_k_m"), hub.savedSets().stream().map(ModelSet::id).toList());
+    }
+
+    @Test void aPullThatFailsPartWayKeepsNoSet() throws Exception {
+        // the header reads whole, so the set is assembled; its download is corrupt, past the header
+        byte[] tuned = gguf(Map.of(), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
+        fake.corrupt(fake.add("acme/Broken", "split/diffusion_models/broken-Q8_0.gguf", java.util.Arrays.copyOf(tuned, tuned.length * 4), true));
+        fake.add("acme/Broken", "split/vae/broken-vae.safetensors", VIDEO_VAE, true);
+        FornaxHub hub = hub(false);
+        assertThrows(java.io.IOException.class, () -> hub.fetch("tiny-distilled+acme/Broken", PullListener.NONE));
+        assertTrue(hub.savedSets().isEmpty());
+        assertTrue(hub.named("tiny-distilled+acme/Broken").isEmpty());
+    }
+
+    @Test void twoPullsOfOneReferenceAtOnceEachKeepAWholeManifest() throws Exception {
+        String commit = "0123456789abcdef0123456789abcdef01234567";
+        ModelSet tuned = FineTunes.assemble(base, new FineTune(base.id(), TUNE, null, commit, "q8_0", List.of("llm")),
+                Map.of("diffusion_model", new Source(TUNE, "split/diffusion_models/t-Q8_0.gguf", commit)));
+        FineTunes kept = new FineTunes(dir.resolve("sets"));
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(8);
+        try {
+            List<java.util.concurrent.Future<?>> saves = new java.util.ArrayList<>();
+            for (int i = 0; i < 200; i++) saves.add(pool.submit(() -> { kept.save(tuned, Map.of()); return null; }));
+            for (var f : saves) f.get();   // none failed: no save moved another's half-written file, or found it gone
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(List.of(tuned), kept.saved(List.of(base)));
+        try (Stream<Path> l = Files.list(kept.dir())) { assertEquals(1, l.count(), "no temporary file is left"); }
+        // a missing part's message names the pull that brings the set back as it was kept
+        var e = assertThrows(IllegalStateException.class, () -> hub(true).require(tuned));
+        assertTrue(e.getMessage().contains("`fornax pull tiny-distilled+acme/Tune:q8_0 --keep llm`"), e.getMessage());
     }
 
     // ---- base behaviour ----

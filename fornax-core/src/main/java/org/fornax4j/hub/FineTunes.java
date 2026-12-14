@@ -111,9 +111,14 @@ public final class FineTunes {
         }
         b.append("\n  }\n}\n");
         Files.createDirectories(dir);
-        Path target = manifest(ft.reference()), tmp = target.resolveSibling(target.getFileName() + ".tmp");
-        Files.writeString(tmp, b, StandardCharsets.UTF_8);
-        Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        // a temporary file of its own: two pulls of one reference at once each move a whole manifest into place
+        Path target = manifest(ft.reference()), tmp = Files.createTempFile(dir, target.getFileName().toString(), ".tmp");
+        try {
+            Files.writeString(tmp, b, StandardCharsets.UTF_8);
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
     }
 
     /** Deletes a fine-tune's manifest, once its files are gone ({@link FornaxHub#evict}); whether there was one. */

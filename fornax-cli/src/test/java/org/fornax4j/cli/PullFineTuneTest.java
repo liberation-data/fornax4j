@@ -117,6 +117,13 @@ class PullFineTuneTest {
         assertTrue(out().matches("(?s).*Image \\(fornax image <alias>\\):.*" + java.util.regex.Pattern.quote(REF)
                 + " .*Z-Image Turbo, acme/Turbo Q8_0 \\(fine-tune\\).*"), out());
 
+        // its own file gone, the listing says how to pull it again as it was kept
+        try (Stream<Path> w = Files.walk(root.resolve("hub"))) {
+            for (Path p : w.filter(p -> p.getFileName().toString().endsWith(".gguf")).toList()) Files.delete(p);
+        }
+        assertEquals(0, run("list"), err());
+        assertTrue(out().contains("partly downloaded (fornax pull " + REF + " --keep llm finishes it)"), out());
+
         assertEquals(0, run("rm", REF), err());
         assertTrue(out().startsWith(REF + ": freed "), out());
         assertTrue(ModelCatalog.byName(REF).isEmpty());

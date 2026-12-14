@@ -231,6 +231,12 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
 
         /** The reference that names the set: {@code <base>+<owner>/<repo>[@revision][:variant]}. */
         public FineTuneRef reference() { return new FineTuneRef(base, repo, revision, variant); }
+
+        /**
+         * What {@code fornax pull} takes to pull this set again as it was kept: its reference, and {@code --keep} with
+         * its kept roles, as a pull without them takes the repo's part for each and replaces the set.
+         */
+        public String pullArgs() { return reference() + (kept.isEmpty() ? "" : " --keep " + String.join(",", kept)); }
     }
 
     public ModelSet {

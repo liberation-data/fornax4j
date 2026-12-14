@@ -369,7 +369,8 @@ a small JSON manifest in `sets/` under Fornax4j's own folder, `FORNAX_HOME` (def
 `ModelCatalog.byName` and `hub.named` find it, `fornax list`, a server's `GET /v1/models` and `ModelCatalog.withSaved()`
 list it beside the catalogue's sets, titled after its base, repo and variant ("LTX-2.5 22B distilled, some/fine-tune
 Q8_0 (fine-tune)"), and `fornax rm` or `hub.evict` removes its files and its manifest, keeping the base's files while the
-base has files of its own on disk. A pull of the same reference again resolves the revision again, and replaces it.
+base has files of its own on disk. A pull of the same reference again resolves the revision again, and replaces it,
+with the roles that pull keeps: give `--keep` again to keep them (`fornax list` shows the pull to repeat).
 
 A fine-tune behaves as its base wherever Fornax4j keys behaviour on a set: its steps, guidance and reference images,
 its video recipe (the distilled set's two stages), its capabilities and kind. `ModelCatalog.base(set)` gives the
