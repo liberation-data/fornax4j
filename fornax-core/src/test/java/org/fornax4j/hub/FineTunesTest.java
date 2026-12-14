@@ -239,6 +239,29 @@ class FineTunesTest {
     }
 
     /**
+     * A variant is a choice's only where it picks that file alone out of its role's: {@code fp8} is in
+     * {@code fp8_e4m3fn}'s name too, so that file has none, while {@code fp8_e4m3fn} still picks its own. A kept role's
+     * files say their variants, but planned again the role stays the base's.
+     */
+    @Test void aVariantThatPicksSeveralOfARolesFilesIsNone() throws Exception {
+        fake.add("acme/Fp8", "split/diffusion_models/tune-fp8.safetensors", java.util.Arrays.copyOf(fp8.content(), fp8.content().length + 1), true);
+        fake.add("acme/Fp8", "split/diffusion_models/tune-fp8_e4m3fn.safetensors", fp8.content(), true);
+        fake.add("acme/Fp8", "split/vae/tune-video-vae-bf16.safetensors", VIDEO_VAE, true);
+        FineTunePlan plan = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Fp8"), List.of("vae"));
+        assertEquals(FineTunePlan.Refusal.SEVERAL_VARIANTS, plan.refusal().reason());
+        var diffusion = plan.role("diffusion_model").orElseThrow().choices();
+        assertEquals(java.util.Arrays.asList(null, "fp8_e4m3fn"), diffusion.stream().map(FineTunePlan.Choice::variant).toList());
+        assertEquals("bf16", plan.role("vae").orElseThrow().choices().get(0).variant());
+        FineTunePlan again = hub(false).planFineTune(plan.ref().withVariant("fp8_e4m3fn"), List.of("vae"));
+        assertNull(again.refusal());
+        assertEquals("split/diffusion_models/tune-fp8_e4m3fn.safetensors", again.role("diffusion_model").orElseThrow().chosen());
+        assertEquals(List.of("vae"), again.keep());
+        assertEquals(base.part("vae").orElseThrow(), again.set().part("vae").orElseThrow());
+        assertEquals(FineTuneRef.parse("tiny-distilled+acme/Fp8@" + FakeHub.commit("acme/Fp8") + ":fp8_e4m3fn"), again.reference());
+        assertNothingDownloaded();
+    }
+
+    /**
      * A plan's reference is pinned to the commit it read and spells itself, and with its keep it assembles the set the
      * plan chose, file for file.
      */

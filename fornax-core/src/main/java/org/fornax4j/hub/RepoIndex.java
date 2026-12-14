@@ -58,12 +58,16 @@ public final class RepoIndex {
     /**
      * The licence a repo's model info (the Hub's {@code /api/models/<repo>} answer) says its card states: the front
      * matter's {@code license} ({@code cardData}), several joined with ", ", and for {@code other} its
-     * {@code license_name} where it has one. Null where it states none, or the answer is no object.
+     * {@code license_name} where it has one. Null where it states none, or the answer is no object. The card is anyone's:
+     * in a list only its strings are names (an object or null in it is none), and a blank {@code license_name} leaves
+     * {@code other}.
      */
     public static String license(Object modelInfo) {
         Object license = Json.get(modelInfo, "cardData", "license");
-        if (license instanceof List<?> l) license = l.isEmpty() ? null : String.join(", ", l.stream().map(String::valueOf).toList());
-        if ("other".equals(license) && Json.get(modelInfo, "cardData", "license_name") instanceof String named) license = named;
+        if (license instanceof List<?> l)
+            license = String.join(", ", l.stream().filter(n -> n instanceof String s && !s.isBlank()).map(String.class::cast).toList());
+        if ("other".equals(license) && Json.get(modelInfo, "cardData", "license_name") instanceof String named && !named.isBlank())
+            license = named;
         return license instanceof String s && !s.isBlank() ? s : null;
     }
 

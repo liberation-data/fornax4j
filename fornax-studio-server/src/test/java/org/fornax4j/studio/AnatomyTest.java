@@ -493,6 +493,11 @@ class AnatomyTest {
         fake.cardData(TUNE, "{\"license\": \"other\", \"license_name\": \"ltx-2-community-license\"}");
         var named = Json.object(call("POST", "/api/models/finetune/plan", body + "}").body());
         assertEquals("ltx-2-community-license", named.get("license"));
+        // a card's words go out as written, escaped as JSON, and only its strings are a licence
+        String odd = "qu\"ote\\ \u0001\n\u2028</script>";
+        fake.cardData(TUNE, "{\"license\": [" + org.fornax4j.Json.quote(odd) + ", {\"x\": [1]}, null, \"mit\"]}");
+        assertEquals(odd + ", mit", Json.object(call("POST", "/api/models/finetune/plan", body + "}").body()).get("license"));
+        fake.cardData(TUNE, "{\"license\": \"ltx-2-community-license\"}");
         fake.gate(TUNE);
         var gated = Json.object(call("POST", "/api/models/finetune/plan", body + ", \"token\": \"" + fake.token + "\"}").body());
         assertNull(gated.get("refusal"), gated.toString());
