@@ -73,7 +73,9 @@ class GpuGateLockIT {
                     ImageRequest.of("a fornax at dusk").withSize(256, 256).withSteps(STEPS).withSeed(7));
             try {
                 long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(10);
-                while (!gate.stats().batchParked()) {
+                // parked once the live work has come at step 1: it may park at its start too, in the linger after
+                // the transcription above
+                while (live.get() == null || !gate.stats().batchParked()) {
                     assertFalse(drawn.isDone(), "the draw ended before it parked: " + steps.get() + " steps");
                     assertTrue(System.nanoTime() < deadline, "the draw never parked: " + gate.stats());
                     Thread.sleep(10);
@@ -96,7 +98,7 @@ class GpuGateLockIT {
             List<Image> images = drawn.get(10, TimeUnit.MINUTES);
             assertEquals(1, images.size());
             assertEquals(STEPS, steps.get(), "went on to its last step once the live work was done");
-            assertEquals(parksBefore + 1, gate.stats().parks());
+            assertTrue(gate.stats().parks() > parksBefore);
         } finally {
             DiffusionModel.onProgress((step, of, seconds) -> {});
         }
