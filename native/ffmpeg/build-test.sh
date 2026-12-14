@@ -79,7 +79,7 @@ expect 1 "the build has 3 parsers, not the 4" "$(grep -v '^parser opus' <<< "$re
 # as do Windows' line ends passing. On Linux, with empty files for the libraries and a stand-in compiler whose "probe"
 # prints the report above.
 if [ "$(uname -s)" = Linux ]; then
-  mkdir -p "$d/libs" "$d/include"
+  mkdir -p "$d/libs" "$d/include" "$d/tmp"
   for f in libavutil.so.61 libswresample.so.7 libavcodec.so.63 libavformat.so.63; do : > "$d/libs/$f"; done
   cat > "$d/cc" <<'EOF'
 #!/usr/bin/env bash
@@ -91,7 +91,7 @@ EOF
   printf '%s\n' "$report" > "$d/good.txt"
   check() {   # check <exit> <text in the output> [env...]
     local want=$1 text=$2 got=0 out; shift 2
-    out=$(env CC="$d/cc" REPORT_FILE="$d/good.txt" CR= "$@" "$here/build.sh" check "$d/libs" "$d/include" 2>&1) || got=$?
+    out=$(env CC="$d/cc" REPORT_FILE="$d/good.txt" CR= TMPDIR="$d/tmp" "$@" "$here/build.sh" check "$d/libs" "$d/include" 2>&1) || got=$?
     [ "$got" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: check expected $want and '$text', got $got: $out"; exit 1; }
   }
   check 0 "ffmpeg check: passed"
@@ -104,6 +104,8 @@ EOF
   check 1 "0 files of libavcodec"
   : > "$d/libs/libavcodec.so.63"; : > "$d/libs/libavcodec.so.62"
   check 1 "2 files of libavcodec"
+  # and leaves no folder behind, passed or failed
+  [ -z "$(ls -A "$d/tmp")" ] || { echo "FAILED: check left $(ls -A "$d/tmp") in its temp folder"; exit 1; }
 fi
 
 # the flags: every platform's configure flags, then one --enable-<kind>=<name> per name in the allowlist
@@ -119,4 +121,23 @@ done
 others=$(grep -- '^--enable-' <<< "$flags" | grep -v -e '^--enable-demuxer=' -e '^--enable-decoder=' -e '^--enable-parser=' \
     -e '^--enable-shared$' -e '^--enable-avformat$' -e '^--enable-avcodec$' -e '^--enable-swresample$' || true)
 [ -z "$others" ] || { echo "FAILED: flags enable more: $others"; exit 1; }
+
+# each key build.sh reads is on one line of its own, as key=value: Gradle reads the files as Java properties (the last
+# of a key's lines; a line ending in \ joined to the next; "key = value"), so anything else would build what
+# artifact.inputs doesn't pin, or other formats than formats.properties lists
+mkdir -p "$d/props"
+cp "$here/build.sh" "$here/allowlist.properties" "$d/props/"
+odd() {   # odd <file> <text in the output> <sed script for the file>
+  cp "$here/ffmpeg.properties" "$here/allowlist.properties" "$d/props/"
+  sed -i.bak "$3" "$d/props/$1"
+  local got=0 out; out=$("$d/props/build.sh" flags 2>&1) || got=$?
+  [ "$got" = 1 ] && [[ $out == *"$2"* ]] || { echo "FAILED: flags with $1 edited by '$3': expected 1 and '$2', got $got: $out"; exit 1; }
+}
+cp "$here/ffmpeg.properties" "$d/props/"; "$d/props/build.sh" flags > /dev/null || { echo "FAILED: flags from a copy of native/ffmpeg"; exit 1; }
+odd ffmpeg.properties "configure should be on one line of its own" '/^configure=/{p;s/=.*/=--enable-gpl/;}'
+odd ffmpeg.properties "configure should be on one line of its own" 's/^configure=.*/& \\/'
+odd ffmpeg.properties "version should be on one line of its own" 's/^version=/version = /'
+odd ffmpeg.properties "source.sha256 should be on one line of its own" '/^source.sha256=/d'
+odd allowlist.properties "decoders should be on one line of its own" '/^decoders=/{p;s/=.*/=h264/;}'
+odd allowlist.properties "parsers should be on one line of its own" 's/^parsers=/parsers:/'
 echo "native/ffmpeg/build-test.sh: all pass"

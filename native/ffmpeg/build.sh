@@ -34,6 +34,18 @@ prop() { awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2) 
 pin() { prop "$1" "$HERE/ffmpeg.properties"; }
 allowed() { prop "$1" "$HERE/allowlist.properties" | tr ',' '\n' | sed '/^$/d'; }
 sha256() { if command -v sha256sum > /dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+# Each key read here is one line, key=value: Gradle (settings.gradle's artifact.inputs, the binding's formats.properties)
+# reads these files as Java properties, which keep a key's last line and join a line ending in \ to the next, while prop
+# takes every key= line as it is. Anything else, and what is built wouldn't be what is pinned and listed.
+once() {   # once <file> <key>...: fails unless each key is on one line of its own, as key=value
+    local key
+    for key in "${@:2}"; do
+        [ "$(prop "$key" "$1" | grep -cv '\\$')" = 1 ] && [ "$(grep -c "^[[:space:]]*${key}[[:space:]=:]" "$1")" = 1 ] \
+            || { echo "${1##*/}: $key should be on one line of its own, as $key=<value>" >&2; exit 1; }
+    done
+}
+once "$HERE/ffmpeg.properties" version source.repository source.tag source.commit source.url source.sha256 configure artifact.inputs
+once "$HERE/allowlist.properties" demuxers decoders parsers
 
 OS=$(uname -s | tr '[:upper:]' '[:lower:]'); ARCH=$(uname -m)
 [ "$OS" = darwin ] && OS=macos
