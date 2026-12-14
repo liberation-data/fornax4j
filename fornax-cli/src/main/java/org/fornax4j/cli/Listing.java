@@ -6,7 +6,6 @@ import org.fornax4j.hub.GgufHeader;
 import org.fornax4j.hub.ModelKinds;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
-import org.fornax4j.hub.ModelFolders;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.hub.ModelSet.Kind;
 import org.fornax4j.hub.ModelStatus;
@@ -35,9 +34,7 @@ final class Listing {
             embedding model or reranker the server runs, or an image, video or speech model's file that only its
             catalogue set runs. One whose header doesn't say is listed as unknown, not as chat. A language model
             whose model card says it is a text encoder for image models is listed as one, with the image models
-            it fits (fornax image <set> "..." --text-encoder <org/name:file>). A file in a ComfyUI model folder
-            (diffusion_models/, text_encoders/, vae/, ...) is listed as a part of a model set, which runs only
-            beside the set's other parts.""";
+            it fits (fornax image <set> "..." --text-encoder <org/name:file>).""";
 
     /**
      * A GGUF model in the cache that no catalogue alias names, and what its header says it is ({@link #what}): read
@@ -58,8 +55,7 @@ final class Listing {
      * an embedding model, a reranker or a stems.cpp model; an image, video, speech or speech-recognition model's file,
      * which only its catalogue set runs; an encoder that other models use, or an embedding model's that pools nothing;
      * a text encoder for image models, by the model card pulled beside it ({@link TextEncoders#imageSets}), naming the
-     * sets it fits, though its header is a chat model's (#758); a part of a ComfyUI model set ({@link ModelFolders#setFolder}),
-     * which fornax chat refuses (#889); else unknown, saying why, never chat.
+     * sets it fits, though its header is a chat model's (#758); else unknown, saying why, never chat.
      */
     static String what(String ref, Path gguf) {
         Map<String, Object> h = ModelKinds.beside(GgufHeader.read(gguf), gguf);
@@ -68,9 +64,6 @@ final class Listing {
         if (forImages.isPresent()) return forImages.get().isEmpty() ? "a text encoder (no matching image model here)"
                 : "a text encoder for " + String.join(", ", forImages.get().stream().map(ModelSet::id).toList())
                   + " (fornax image <set> \"...\" --text-encoder <it>)";
-        // a ComfyUI set's part, which fornax chat refuses as it does fornax pull (#889)
-        var part = ModelFolders.setFolder(ref.substring(ref.indexOf(':') + 1));
-        if (part.isPresent()) return "a part of a ComfyUI model set (" + part.get() + "/): it runs only beside the set's other parts";
         String arch = GgufHeader.architecture(h).orElse("no architecture");
         if (GgufHeader.encoderOnly(h).isPresent()) return "an encoder that other models use (" + arch + ")";
         if (GgufHeader.unpooled(h).isPresent()) return LocalModels.unpooled(arch);

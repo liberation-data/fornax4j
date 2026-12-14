@@ -275,23 +275,19 @@ class ModelsTest {
     }
 
     /**
-     * A language model's GGUF in a ComfyUI set's {@code text_encoders/} folder, in the cache: {@code fornax list} says it
-     * is a set's part, not chat, as {@code fornax chat} refuses it like {@code fornax pull} does, while
-     * {@code fornax image --text-encoder}, an engine's per-file option, takes it as a server's {@code text_encoder} does (#889).
+     * A language model's GGUF in a ComfyUI set's {@code text_encoders/} folder, already in the cache: used as it is, by
+     * {@code fornax chat} as by {@code fornax image --text-encoder} (an engine's per-file option, which takes a part from
+     * the Hub too), as a server serves it; only a download of one is refused (#889).
      */
     @Test
-    void aSetsPartInTheCacheIsListedAsOneAndTakenOnlyAsATextEncoder() throws Exception {
+    void aSetsPartInTheCacheIsUsedAsItIs() throws Exception {
         var hub = hub();
         String spec = "someone/LTX-Split:split/text_encoders/te-Q4_K_M.gguf";
         Path f = hub.cacheRoot().resolve("models--someone--LTX-Split/snapshots/abc/split/text_encoders/te-Q4_K_M.gguf");
         Files.createDirectories(f.getParent());
         Files.write(f, org.fornax4j.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
-        Map<String, String> said = new java.util.HashMap<>();
-        for (var l : Listing.otherLlms(hub.cacheRoot())) said.put(l.spec(), l.what());
-        assertEquals("a part of a ComfyUI model set (text_encoders/): it runs only beside the set's other parts", said.get(spec));
         var ps = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
-        var refused = assertThrows(IllegalArgumentException.class, () -> Models.fetch(spec, CHAT, "chat", true, hub, ps, false));
-        assertTrue(refused.getMessage().contains("is a part of a ComfyUI model set (text_encoders/)"), refused.getMessage());
+        assertTrue(Models.fetch(spec, CHAT, "chat", true, hub, ps, false).file("gguf").endsWith(Path.of("split/text_encoders/te-Q4_K_M.gguf")));
         assertTrue(Models.fetchPart(spec, CHAT, "image --text-encoder", hub, ps, false).file("gguf")
                 .endsWith(Path.of("split/text_encoders/te-Q4_K_M.gguf")));
     }

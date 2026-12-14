@@ -103,15 +103,14 @@ class FetchTest {
      * A part already in the cache, as an engine's per-file reference downloads it ({@link ModelReferences#locate}), is
      * still no model to run alone: fetch refuses it from the cache too, while the engine's reference still takes it.
      */
-    @Test void aPartInTheCacheIsRefusedToo() throws Exception {
+    /** The refusal saves a download: a part already in the cache (an engine's reference fetched it) is used as it is. */
+    @Test void aPartInTheCacheIsUsedAsItIs() throws Exception {
         fake.add("acme/Tune", "split/diffusion_models/tune-Q8_0.gguf", 1_000, true);
         String ref = "acme/Tune:split/diffusion_models/tune-Q8_0.gguf";
         assertTrue(Files.isRegularFile(hub().pull(hub().resolve(ModelRef.parse(ref), false), PullListener.NONE).get("gguf")));
         int listings = fake.listings.size();
-        for (String r : List.of("acme/Tune", "acme/Tune:Q8_0", ref)) {
-            var e = assertThrows(IllegalArgumentException.class, () -> hub().fetch(r, PullListener.NONE), r);
-            assertTrue(e.getMessage().contains("part of a ComfyUI model set"), e.getMessage());
-        }
+        for (String r : List.of("acme/Tune", "acme/Tune:Q8_0", ref))
+            assertTrue(Files.isRegularFile(hub().fetch(r, PullListener.NONE).get("gguf")), r);
         assertEquals(listings, fake.listings.size(), "from the cache, no listing");
         assertEquals("tune-Q8_0.gguf", hub().resolve(ModelRef.parse(ref), false).parts().get(0).primary().file().replaceAll(".*/", ""));
     }

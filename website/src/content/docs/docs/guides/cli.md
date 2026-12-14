@@ -127,7 +127,7 @@ or `fornax image --text-encoder`) is downloaded by the engine when it loads, but
 A file in one of ComfyUI's model folders (`diffusion_models/`, `text_encoders/`, `vae/` and the others, at any depth,
 as a fine-tune's `split/` layout has them) is one part of a model set, which runs only beside the set's other parts.
 `fornax pull` and `FornaxHub.fetch` refuse it before downloading anything, and the list of a repo's models leaves such
-files out; `fornax chat` refuses one already in the cache, and `fornax list` names it as such a part. Image and video models run as the catalogue's sets. A file in `checkpoints/` or `LLM/` is a whole model, so
+files out; one already in the cache, fetched by an engine's per-file reference, is used as it is. Image and video models run as the catalogue's sets. A file in `checkpoints/` or `LLM/` is a whole model, so
 is taken as any other.
 
 An alias is a model set from [the catalogue](/docs/guides/models/#the-catalogue); `fornax` with no arguments lists
