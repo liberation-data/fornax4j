@@ -15,4 +15,11 @@ at build time and not stored in this repository:
   (https://github.com/betweentwomidnights/stems.cpp), with its fork of ggml, Copyright (c) 2023-2026 The ggml authors
   (https://github.com/betweentwomidnights/ggml)
 
+The ffmpeg natives jars (org.fornax4j:fornax-ffmpeg-<os>-<arch>, built by native/ffmpeg/build.sh) hold shared
+libraries built from FFmpeg (https://ffmpeg.org), Copyright (c) the FFmpeg developers, licensed under the GNU Lesser
+General Public License 2.1 or later, not Apache 2.0: libavutil, libavcodec, libavformat and libswresample, built
+without FFmpeg's GPL or nonfree parts. Each jar carries the LGPL's text and its own NOTICE under META-INF/ffmpeg/, and
+its -sources jar the exact FFmpeg source it was built from. They stay separate libraries, loaded at run time, and may be
+replaced with your own build of the same major versions (-Dfornax.ffmpeg.library.path).
+
 Model weights are not part of Fornax and carry their own licenses.

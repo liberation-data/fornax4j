@@ -1,0 +1,254 @@
+#!/usr/bin/env bash
+# Builds ffmpeg's libraries for the natives jars org.fornax4j:fornax-ffmpeg-<os>-<arch> (#894): libavutil, libavcodec,
+# libavformat and libswresample as shared libraries, LGPL-only, decoding only what allowlist.properties lists.
+#
+#   native/ffmpeg/build.sh               build for this machine into build/ffmpeg/<os>-<arch>/, and check it
+#   native/ffmpeg/build.sh flags         print the configure flags every platform shares (ffmpeg.properties' configure,
+#                                        and allowlist.properties' demuxers, decoders and parsers)
+#   native/ffmpeg/build.sh check <dir> <include dir>
+#                                        check the libraries in <dir>, built with the headers in <include dir>
+#   native/ffmpeg/build.sh verify <probe report>
+#                                        check what probe.c printed against allowlist.properties (build-test.sh's way in)
+#
+# The source is ffmpeg's release tarball, ffmpeg.properties' source.url, checked against source.sha256 before anything
+# is taken from it; it is kept in build/ffmpeg/download/, and a copy goes beside the libraries for the -sources jar. The
+# build happens in build/ffmpeg/work/<os>-<arch>/, from a fresh copy of the tarball each time.
+#
+# The check fails the build when the libraries are anything but LGPL 2.1+ (their *_license(), and --enable-gpl,
+# --enable-nonfree or --enable-version3 in their *_configuration()), hold any encoder, muxer, bitstream filter or
+# protocol, or hold a demuxer, decoder or parser allowlist.properties doesn't list (or lack one it does). It reads all of
+# that from the built libraries, through probe.c compiled against them, not from configure's output. It also fails on a
+# library that needs anything beyond the system's own libraries and each other, or that can't find the others in its
+# own folder.
+#
+# Runs on Linux, macOS and, in MSYS2's MinGW-w64 UCRT64 shell, Windows. Needs a C compiler, GNU make, curl, tar with xz,
+# and on x86_64 nasm (ffmpeg's assembly). Env: JOBS (default: every core).
+set -euo pipefail
+export LC_ALL=C   # sort and comm agree on order
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
+LIBS="avutil swresample avcodec avformat"   # each needs only those before it
+
+prop() { awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2) }' "$2"; }
+pin() { prop "$1" "$HERE/ffmpeg.properties"; }
+allowed() { prop "$1" "$HERE/allowlist.properties" | tr ',' '\n' | sed '/^$/d'; }
+sha256() { if command -v sha256sum > /dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+
+OS=$(uname -s | tr '[:upper:]' '[:lower:]'); ARCH=$(uname -m)
+[ "$OS" = darwin ] && OS=macos
+case $OS in mingw*|msys*|cygwin*) OS=windows ;; esac
+[ "$ARCH" = arm64 ] && ARCH=aarch64   # macOS says arm64; the jars say aarch64, as ONNX Runtime's do
+
+flags() {
+    local kind d
+    # shellcheck disable=SC2046 # one flag a word, as ffmpeg.properties lists them
+    printf '%s\n' $(pin configure)
+    for kind in demuxer decoder parser; do
+        for d in $(allowed "${kind}s"); do echo "--enable-$kind=$d"; done
+    done
+}
+
+# The probe's compiler: MinGW's is gcc; elsewhere the system's cc.
+PROBE_CC=${CC:-$([ "$OS" = windows ] && echo gcc || echo cc)}
+# Fresh folders for check, removed on exit.
+TMPS=()
+trap 'for d in "${TMPS[@]:-}"; do [ -z "$d" ] || rm -rf "$d"; done' EXIT
+
+library_file() {   # library_file <dir> <name>: the one file of that library in <dir>, by the platform's naming
+    local f found=()
+    for f in "$1"/*; do
+        # by major version: libavcodec.so.63, libavcodec.63.dylib, avcodec-63.dll
+        [[ ${f##*/} =~ ^(lib$2\.so\.[0-9]+|lib$2\.[0-9]+\.dylib|$2-[0-9]+\.dll)$ ]] && found+=("$f")
+    done
+    [ "${#found[@]}" = 1 ] || { echo "ffmpeg check: ${#found[@]} files of lib$2 in $1, not one" >&2; return 1; }
+    echo "${found[0]}"
+}
+
+verify() {   # verify <probe report>
+    local report=$1 bad=0 lib lic conf f name names kind want got parsers decoded line codec ok
+    problem() { echo "ffmpeg check: $*" >&2; bad=1; }
+    for lib in $LIBS; do
+        lic=$(sed -n "s/^license $lib //p" "$report")
+        [ "$lic" = "LGPL version 2.1 or later" ] || problem "lib$lib's licence is '$lic', not 'LGPL version 2.1 or later'"
+        conf=$(sed -n "s/^configuration $lib //p" "$report")
+        [ -n "$conf" ] || problem "lib$lib reports no configuration"
+        for f in --enable-gpl --enable-nonfree --enable-version3; do
+            case " $conf " in *" $f "*) problem "lib$lib was configured with $f" ;; esac
+        done
+    done
+    # nothing that writes or fetches: no encoder, muxer, bitstream filter or protocol at all. The bitstream-filter
+    # graph's two ends, source and sink, are in every build since ffmpeg 9 (configure adds them whatever it is told);
+    # they filter nothing.
+    for kind in encoder muxer bsf protocol; do
+        names=$(sed -n "s/^$kind //p" "$report")
+        [ "$kind" != bsf ] || names=$(echo "$names" | grep -vx -e source -e sink || true)
+        [ -z "$names" ] || problem "the build has ${kind}s, and should have none: $(echo "$names" | tr '\n' ' ')"
+    done
+    # decoders and demuxers: exactly the allowlist. A demuxer's name can list several formats ("matroska,webm"); the
+    # first is the one configure names it by.
+    for kind in decoder demuxer; do
+        want=$(allowed "${kind}s" | sort)
+        got=$(awk -v k="$kind" '$1 == k { split($2, n, ","); print n[1] }' "$report" | sort)
+        for name in $(comm -13 <(echo "$want") <(echo "$got")); do problem "the build has the $kind $name, which allowlist.properties doesn't list"; done
+        for name in $(comm -23 <(echo "$want") <(echo "$got")); do problem "the build lacks the $kind $name, which allowlist.properties lists"; done
+    done
+    # parsers have no names in the library, only the codecs each parses: as many as the allowlist names, and each for a
+    # codec one of the allowed decoders decodes (a parser for anything else, H.264 say, fails)
+    parsers=$(grep -c '^parser' "$report" || true)
+    want=$(allowed parsers | wc -l | tr -d ' ')
+    [ "$parsers" = "$want" ] || problem "the build has $parsers parsers, not the $want allowlist.properties lists"
+    decoded=" $(awk '$1 == "decoder" { print $3 }' "$report" | tr '\n' ' ') "
+    while read -r line; do
+        ok=false
+        for codec in ${line#parser}; do case $decoded in *" $codec "*) ok=true ;; esac; done
+        $ok || problem "the build has a parser for ${line#parser }, which none of the allowed decoders decodes"
+    done < <(grep '^parser' "$report" || true)
+    return "$bad"
+}
+
+check() {   # check <dir> <include dir>
+    local dir=$1 include=$2 t lib file f need bad=0 files=() ours
+    t=$(mktemp -d); TMPS+=("$t")
+    for lib in $LIBS; do file=$(library_file "$dir" "$lib") || return 1; files+=("$file"); cp "$file" "$t/"; done
+    ours=$(for f in "${files[@]}"; do echo "${f##*/}"; done)
+
+    # what each library needs: the system's own libraries and the others, found in its own folder
+    for file in "${files[@]}"; do
+        echo "== ${file##*/}"
+        case $OS in
+            linux)
+                readelf -d "$file" | grep -E 'NEEDED|RUNPATH|RPATH|SONAME' || true
+                for need in $(readelf -d "$file" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do
+                    if grep -qxF "$need" <<< "$ours"; then
+                        readelf -d "$file" | grep -E '\((RUNPATH|RPATH)\).*\[\$ORIGIN\]' > /dev/null \
+                            || { echo "ffmpeg check: ${file##*/} needs $need but has no \$ORIGIN rpath to find it beside itself" >&2; bad=1; }
+                    elif ! [[ $need =~ ^(libc|libm|libpthread|libdl|librt|libatomic)\.so\.[0-9]+$|^ld-linux[-a-z0-9_.]*\.so\.[0-9]+$ ]]; then
+                        echo "ffmpeg check: ${file##*/} needs $need, which isn't the system's C runtime" >&2; bad=1
+                    fi
+                done
+                (cd "$t" && ldd "./${file##*/}") | grep 'not found' >&2 && { echo "ffmpeg check: ${file##*/} can't find a library it needs" >&2; bad=1; } ;;
+            macos)
+                otool -L "$file"
+                # line 1 is the file, line 2 the library's own name (its install name); then what it links
+                [ "$(otool -D "$file" | tail -1)" = "@loader_path/${file##*/}" ] \
+                    || { echo "ffmpeg check: ${file##*/}'s install name isn't @loader_path/${file##*/}" >&2; bad=1; }
+                while read -r need; do
+                    case $need in
+                        /usr/lib/*|/System/Library/*) ;;
+                        @loader_path/*) grep -qxF "${need#@loader_path/}" <<< "$ours" || { echo "ffmpeg check: ${file##*/} needs $need, which isn't one of ours" >&2; bad=1; } ;;
+                        *) echo "ffmpeg check: ${file##*/} needs $need, outside the system" >&2; bad=1 ;;
+                    esac
+                done < <(otool -L "$file" | tail -n +3 | awk '{ print $1 }')
+                otool -l "$file" | grep -A3 LC_BUILD_VERSION | grep minos || true ;;
+            windows)
+                for need in $(objdump -p "$file" | sed -n 's/^\s*DLL Name: //p'); do
+                    echo "  needs $need"
+                    grep -qixF "$need" <<< "$ours" && continue
+                    # nothing of MinGW's or MSYS2's: the runtime (libgcc, winpthread) is linked in or not used
+                    if [[ $(echo "$need" | tr '[:upper:]' '[:lower:]') =~ ^lib(gcc|stdc|winpthread|gomp) ]] || [ -e "/ucrt64/bin/$need" ]; then
+                        echo "ffmpeg check: ${file##*/} needs $need from MinGW/MSYS2" >&2; bad=1
+                    fi
+                done ;;
+        esac
+    done
+
+    # probe.c, against the headers of this build, linked to these libraries in a folder of its own, beside them
+    local exe=$t/probe; [ "$OS" = windows ] && exe=$t/probe.exe
+    local link=("$HERE/probe.c"); for f in "${files[@]}"; do link+=("$t/${f##*/}"); done
+    [ "$OS" != linux ] || link+=("-Wl,-rpath,\$ORIGIN")   # on macOS their install names, on Windows the folder, find them
+    "$PROBE_CC" -std=c11 -I"$include" -o "$exe" "${link[@]}"
+    "$exe" > "$t/report.txt"
+    grep -v '^configuration' "$t/report.txt"
+    verify "$t/report.txt" || bad=1
+    # the report goes to SOURCE.txt with the build
+    [ -z "${REPORT:-}" ] || cp "$t/report.txt" "$REPORT"
+    [ "$bad" = 0 ] || { echo "ffmpeg check: FAILED for $dir" >&2; return 1; }
+    echo "ffmpeg check: passed: LGPL 2.1+ only, and nothing but allowlist.properties' demuxers, decoders and parsers"
+}
+
+build() {
+    local platform=$OS-$ARCH version url want got tarball src work out install jobs args=() lib file f
+    case $platform in linux-x86_64|linux-aarch64|macos-aarch64|windows-x86_64) ;; *) echo "no ffmpeg build for $platform" >&2; exit 1 ;; esac
+    version=$(pin version); url=$(pin source.url); want=$(pin source.sha256)
+    tarball=$ROOT/build/ffmpeg/download/${url##*/}
+    work=$ROOT/build/ffmpeg/work/$platform
+    out=$ROOT/build/ffmpeg/$platform
+    install=$work/install
+    jobs=${JOBS:-$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 4)}
+
+    # the pinned tarball, and only it
+    mkdir -p "${tarball%/*}"
+    if [ ! -f "$tarball" ] || [ "$(sha256 "$tarball")" != "$want" ]; then
+        curl -fsSL --retry 3 -o "$tarball.part" "$url"
+        got=$(sha256 "$tarball.part")
+        [ "$got" = "$want" ] || { rm -f "$tarball.part"; echo "${url##*/} has SHA-256 $got, not the pinned $want" >&2; exit 1; }
+        mv "$tarball.part" "$tarball"
+    fi
+    rm -rf "$work"; mkdir -p "$work/build"
+    tar -xJf "$tarball" -C "$work"
+    src=$work/ffmpeg-$version
+    [ "$(cat "$src/RELEASE")" = "$version" ] || { echo "${url##*/} isn't ffmpeg $version: its RELEASE says $(cat "$src/RELEASE")" >&2; exit 1; }
+
+    args=(--prefix="$install")
+    while read -r f; do args+=("$f"); done < <(flags)   # not mapfile: macOS's bash is 3.2
+    case $OS in
+        # Each library finds the others in its own folder: the runpath $ORIGIN, escaped for each step it goes through.
+        # configure's eval writes \$$$$ORIGIN into config.mak; ffmpeg's library.mak expands it twice, to \$ORIGIN; the
+        # shell that links passes $ORIGIN. check fails the build when the libraries' runpath isn't $ORIGIN.
+        linux) args+=(--enable-pthreads '--extra-ldsoflags=-Wl,-rpath,\\\$\$\$\$ORIGIN') ;;
+        # The oldest macOS the libraries run on, as for Fornax's other natives (release.yml); install names in the folder
+        macos) export MACOSX_DEPLOYMENT_TARGET=13.3
+               args+=(--enable-pthreads --install-name-dir=@loader_path) ;;
+        # Windows' own threads, so nothing of winpthread's; a DLL's dependencies are found beside it by name
+        windows) args+=(--enable-w32threads) ;;
+    esac
+    echo "configure ${args[*]}"
+    (cd "$work/build" && "$src/configure" "${args[@]}") > "$work/configure.log" 2>&1 \
+        || { tail -40 "$work/configure.log"; tail -40 "$work/build/ffbuild/config.log" 2> /dev/null; exit 1; }
+    make -C "$work/build" -j"$jobs" > "$work/make.log" 2>&1 || { tail -60 "$work/make.log"; exit 1; }
+    make -C "$work/build" install > "$work/install.log" 2>&1 || { tail -40 "$work/install.log"; exit 1; }
+
+    rm -rf "$out"; mkdir -p "$out"
+    for lib in $LIBS; do
+        file=$(library_file "$install/$([ "$OS" = windows ] && echo bin || echo lib)" "$lib")
+        cp -L "$file" "$out/"
+        case $OS in macos) strip -x "$out/${file##*/}" ;; *) strip --strip-unneeded "$out/${file##*/}" ;; esac
+    done
+    # a build that fails its check leaves nothing for a jar
+    REPORT=$work/report.txt check "$out" "$install/include" || { rm -rf "$out"; exit 1; }
+
+    cp "$tarball" "$out/"           # the exact source, for the -sources jar
+    cp "$src/LICENSE.md" "$out/"    # ffmpeg's own summary of its licensing
+    {
+        echo "FFmpeg $version: libavutil, libavcodec, libavformat and libswresample, LGPL 2.1 or later, for $platform."
+        echo "repository: $(pin source.repository)"
+        echo "tag: $(pin source.tag)"
+        echo "commit: $(pin source.commit)"
+        echo "tarball: $url sha256 $want"
+        echo "configure: ${args[*]/#--prefix=*/--prefix=<work>/install}"
+        echo "build script: native/ffmpeg/build.sh sha256 $(sha256 "$HERE/build.sh")"
+        echo "inputs: $(pin artifact.inputs)"
+        echo "demuxers: $(allowed demuxers | tr '\n' ' ' | sed 's/ $//')"
+        echo "decoders: $(allowed decoders | tr '\n' ' ' | sed 's/ $//')"
+        echo "parsers: $(allowed parsers | tr '\n' ' ' | sed 's/ $//')"
+        echo "compiler: $(sed -n 's/^#define CC_IDENT "\(.*\)"$/\1/p' "$work/build/config.h")"
+        sed -n 's/^license /license: /p; s/^version /version: /p' "$work/report.txt"
+        if [ -n "${GITHUB_RUN_ID:-}" ]; then
+            echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ) by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID (${ImageOS:-} ${ImageVersion:-} $(uname -m))"
+        else
+            echo "built: $(date -u +%Y-%m-%dT%H:%M:%SZ) on $(uname -srm)"
+        fi
+        for lib in $LIBS; do file=$(library_file "$out" "$lib"); echo "sha256: ${file##*/} $(sha256 "$file")"; done
+    } > "$out/SOURCE.txt"
+    ls -l "$out"
+    cat "$out/SOURCE.txt"
+}
+
+case ${1:-build} in
+    build) build ;;
+    flags) flags ;;
+    check) check "${2:?usage: build.sh check <dir> <include dir>}" "${3:?usage: build.sh check <dir> <include dir>}" ;;
+    verify) verify "${2:?usage: build.sh verify <probe report>}" ;;
+    *) echo "usage: native/ffmpeg/build.sh [build | flags | check <dir> <include dir> | verify <probe report>]" >&2; exit 2 ;;
+esac

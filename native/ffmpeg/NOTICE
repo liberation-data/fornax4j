@@ -1,0 +1,24 @@
+FFmpeg's libraries in Fornax4j's fornax-ffmpeg jars
+
+This jar holds shared libraries built from FFmpeg (https://ffmpeg.org): libavutil, libavcodec, libavformat and
+libswresample. FFmpeg is copyright the FFmpeg developers. These libraries are licensed under the GNU Lesser General
+Public License, version 2.1 or later (LGPL 2.1+); its text is COPYING.LGPLv2.1, beside this file, and FFmpeg's own
+summary of its licensing is LICENSE.md. Some of FFmpeg's files are under MIT, X11 or BSD-style licences, stated in each
+file; in combination the LGPL 2.1+ applies. The libraries are not covered by Fornax4j's Apache 2.0 licence, and Fornax4j's
+code does not become LGPL by loading them: they stay separate shared libraries, loaded at run time.
+
+They were built without any of FFmpeg's GPL or nonfree parts (configure's --disable-gpl, --disable-nonfree and
+--disable-version3), with no external library, and with nothing enabled but the demuxers, decoders and parsers listed
+in formats.properties. SOURCE.txt, beside this file, names the release, its commit, the full configure line and the
+script that built them.
+
+The corresponding source: the -sources jar that goes with this jar, at the same version (classifier "sources"),
+holds the exact FFmpeg release tarball the libraries were built from, and the script and list that built them
+(build.sh, allowlist.properties, probe.c and ffmpeg.properties, from native/ffmpeg/ in
+https://github.com/liberation-data/fornax4j). FFmpeg's source is also at https://ffmpeg.org/releases/ and
+https://git.ffmpeg.org/ffmpeg.git, at the tag and commit SOURCE.txt names.
+
+Using your own build: you may replace these libraries with your own build of FFmpeg, modified or not, of the same major
+versions (the numbers in the libraries' file names). Point -Dfornax.ffmpeg.library.path at a folder holding your
+libavutil, libavcodec, libavformat and libswresample, and Fornax4j's ffmpeg binding loads them from there instead
+of this jar's.

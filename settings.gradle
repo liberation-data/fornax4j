@@ -106,3 +106,44 @@ if (!ortFromCentral) ort.getProperty('platforms').split(',')*.trim().each { plat
     dir.mkdirs()
     project(":$name").projectDir = dir
 }
+
+// ffmpeg's natives jars, org.fornax4j:fornax-ffmpeg-<os>-<arch> (#894): libavutil, libavcodec, libavformat and
+// libswresample, LGPL-only, for the binding to come. One build per platform, for every backend, so under
+// org/fornax4j/natives/<os>-<arch>/ with no backend, as ONNX Runtime's. Where they come from: native/ffmpeg/ffmpeg.properties.
+// A platform is included only when native/ffmpeg/build.sh (the ffmpeg workflow) has built it into build/ffmpeg/<platform>;
+// nothing requires them, not even a release (-Pfornax.natives.require), which doesn't publish them yet.
+def ffmpeg = new Properties()
+file('native/ffmpeg/ffmpeg.properties').withInputStream { ffmpeg.load(it) }
+gradle.ext.ffmpeg = ffmpeg
+gradle.ext.ffmpegDirs = [:]  // platform -> build/ffmpeg/<platform>
+
+// As ONNX Runtime's: published, the jars would be at artifact.version, ffmpeg's version and a build number, and what
+// goes into them is hashed (each key's line, then the files' bytes) and pinned as artifact.inputs, so a change to any
+// of it without a new artifact.version fails every build.
+def ffmpegVersion = ffmpeg.getProperty('version')
+def ffmpegArtifactVersion = ffmpeg.getProperty('artifact.version', '')
+if (!(ffmpegArtifactVersion ==~ /${java.util.regex.Pattern.quote(ffmpegVersion)}-[0-9]+/)) {
+    throw new GradleException("ffmpeg.properties: artifact.version is ffmpeg's version and a build number, such as $ffmpegVersion-1, not '$ffmpegArtifactVersion'")
+}
+def ffmpegInputs = java.security.MessageDigest.getInstance('SHA-256').with { md ->
+    ['version', 'source.repository', 'source.tag', 'source.commit', 'source.url', 'source.sha256', 'platforms', 'configure'].each { k ->
+        md.update("$k=${ffmpeg.getProperty(k, '')}\n".getBytes('UTF-8'))
+    }
+    ['allowlist.properties', 'build.sh', 'probe.c', 'COPYING.LGPLv2.1', 'NOTICE'].each { md.update(file("native/ffmpeg/$it").bytes) }
+    md.digest().encodeHex().toString()
+}
+if (ffmpegInputs != ffmpeg.getProperty('artifact.inputs')) {
+    throw new GradleException("ffmpeg's inputs in native/ffmpeg/ changed: their hash is $ffmpegInputs, not the pinned " +
+            "${ffmpeg.getProperty('artifact.inputs')}. Raise artifact.version's build number (from $ffmpegArtifactVersion) and set " +
+            "artifact.inputs=$ffmpegInputs in ffmpeg.properties (RELEASING.md)")
+}
+ffmpeg.getProperty('platforms').split(',')*.trim().each { platform ->
+    def built = file("build/ffmpeg/$platform")
+    if (!built.isDirectory()) return
+    gradle.ext.ffmpegDirs[platform] = built
+    def name = "fornax-ffmpeg-$platform"
+    include name
+    def dir = file("build/fornax-ffmpeg/$platform")  // a project needs a directory; this one has nothing in it
+    dir.mkdirs()
+    project(":$name").projectDir = dir
+}

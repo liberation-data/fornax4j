@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# build.sh's check, against probe reports made up here: it passes what an LGPL-only build of allowlist.properties
+# reports (the report below is what linux-x86_64's printed), and fails each way a build could go wrong: a GPL, nonfree
+# or LGPL 3 build, an encoder, muxer, bitstream filter or protocol, a decoder, demuxer or parser beyond the allowlist,
+# or one of the allowlist's missing. Also: build.sh flags turns the allowlist into configure's flags. Needs no ffmpeg.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
+configuration='--disable-gpl --disable-nonfree --disable-version3 --disable-autodetect --enable-shared --enable-decoder=opus'
+good() {
+  for lib in avutil avcodec avformat swresample; do
+    echo "license $lib LGPL version 2.1 or later"
+    echo "configuration $lib $configuration"
+  done
+  cat <<'EOF'
+version avutil 61.19.100
+decoder flac flac
+decoder mp3float mp3
+decoder mp3 mp3
+decoder opus opus
+decoder vorbis vorbis
+decoder pcm_alaw pcm_alaw
+decoder pcm_f32le pcm_f32le
+decoder pcm_f64le pcm_f64le
+decoder pcm_mulaw pcm_mulaw
+decoder pcm_s16be pcm_s16be
+decoder pcm_s16le pcm_s16le
+decoder pcm_s24le pcm_s24le
+decoder pcm_s32le pcm_s32le
+decoder pcm_u8 pcm_u8
+demuxer flac
+demuxer matroska,webm
+demuxer mp3
+demuxer ogg
+demuxer wav
+parser flac
+parser mp1 mp2 mp3 mp3adu
+parser opus
+parser vorbis
+bsf source
+bsf sink
+EOF
+}
+expect() {   # expect <exit> <text in the output> <report>
+  local want=$1 text=$2 got=0 out
+  printf '%s\n' "$3" > "$d/report.txt"
+  out=$("$here/build.sh" verify "$d/report.txt" 2>&1) || got=$?
+  [ "$got" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: expected $want and '$text', got $got: $out"; exit 1; }
+}
+report=$(good)
+
+expect 0 "" "$report"
+# not LGPL 2.1+: what each licence-changing flag makes *_license() say, and the flag itself in *_configuration()
+expect 1 "libavcodec's licence is 'GPL version 2 or later'" "${report/license avcodec LGPL version 2.1 or later/license avcodec GPL version 2 or later}"
+expect 1 "libavformat's licence is 'nonfree and unredistributable'" "${report/license avformat LGPL version 2.1 or later/license avformat nonfree and unredistributable}"
+expect 1 "libswresample's licence is 'LGPL version 3 or later'" "${report/license swresample LGPL version 2.1 or later/license swresample LGPL version 3 or later}"
+for flag in --enable-gpl --enable-nonfree --enable-version3; do
+  expect 1 "libavutil was configured with $flag" "${report/configuration avutil /configuration avutil $flag }"
+done
+expect 1 "libavcodec reports no configuration" "$(grep -v '^configuration avcodec' <<< "$report")"
+# nothing that writes or fetches
+expect 1 "the build has encoders, and should have none: pcm_s16le" "$report"$'\n'"encoder pcm_s16le pcm_s16le"
+expect 1 "the build has muxers, and should have none: wav" "$report"$'\n'"muxer wav"
+expect 1 "the build has protocols, and should have none: input file" "$report"$'\n'"protocol input file"
+expect 1 "the build has bsfs, and should have none: aac_adtstoasc" "$report"$'\n'"bsf aac_adtstoasc"
+# beyond the allowlist, or short of it
+expect 1 "the build has the decoder aac, which allowlist.properties doesn't list" "$report"$'\n'"decoder aac aac"
+expect 1 "the build has the decoder h264, which allowlist.properties doesn't list" "$report"$'\n'"decoder h264 h264"
+expect 1 "the build lacks the decoder pcm_alaw, which allowlist.properties lists" "$(grep -v '^decoder pcm_alaw' <<< "$report")"
+expect 1 "the build has the demuxer mov, which allowlist.properties doesn't list" "$report"$'\n'"demuxer mov,mp4,m4a,3gp,3g2,mj2"
+expect 1 "the build lacks the demuxer wav, which allowlist.properties lists" "$(grep -v '^demuxer wav' <<< "$report")"
+expect 1 "the build has 5 parsers, not the 4" "$report"$'\n'"parser h264"
+expect 1 "the build has a parser for h264, which none of the allowed decoders decodes" "${report/parser flac/parser h264}"
+expect 1 "the build has 3 parsers, not the 4" "$(grep -v '^parser opus' <<< "$report")"
+
+# the flags: every platform's configure flags, then one --enable-<kind>=<name> per name in the allowlist
+flags=$("$here/build.sh" flags)
+grep -qx -- --disable-gpl <<< "$flags" && grep -qx -- --disable-everything <<< "$flags" || { echo "FAILED: flags lack ffmpeg.properties' configure: $flags"; exit 1; }
+for kind in demuxer decoder parser; do
+  names=$(sed -n "s/^${kind}s=//p" "$here/allowlist.properties" | tr ',' ' ')
+  [ -n "$names" ] || { echo "FAILED: allowlist.properties lists no ${kind}s"; exit 1; }
+  for name in $names; do grep -qx -- "--enable-$kind=$name" <<< "$flags" || { echo "FAILED: no --enable-$kind=$name in flags"; exit 1; }; done
+  [ "$(grep -c -- "^--enable-$kind=" <<< "$flags")" = "$(wc -w <<< "$names" | tr -d ' ')" ] || { echo "FAILED: flags enable ${kind}s the allowlist doesn't list"; exit 1; }
+done
+# never an --enable- for anything but the three kinds and the libraries: no encoder, muxer, protocol or library
+others=$(grep -- '^--enable-' <<< "$flags" | grep -v -e '^--enable-demuxer=' -e '^--enable-decoder=' -e '^--enable-parser=' \
+    -e '^--enable-shared$' -e '^--enable-avformat$' -e '^--enable-avcodec$' -e '^--enable-swresample$' || true)
+[ -z "$others" ] || { echo "FAILED: flags enable more: $others"; exit 1; }
+echo "native/ffmpeg/build-test.sh: all pass"
