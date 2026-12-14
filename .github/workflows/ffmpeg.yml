@@ -109,7 +109,8 @@ jobs:
       # decoder stuck past its time limit (with the shim's test copy), and on Linux the confinement tests: the worker
       # started through fornax-av-sandbox, under Landlock and a system-call filter. Those skip where the kernel's Landlock
       # is below ABI 4, and on macOS and Windows, where there is no launcher.
-      # -Pfornax.av.require: no ffmpeg build is a failure here, not a skip. PowerShell splits an unquoted -Pa.b=c at the
+      # -Pfornax.av.require: no ffmpeg build is a failure here, not a skip; -Pfornax.av.requireTestNatives: nor is no test
+      # copy of the shim, which this job built (a release's Build and test has only the release builds, #920). PowerShell splits an unquoted -Pa.b=c at the
       # dot, so the Windows step quotes it.
       - uses: actions/setup-java@v6
         with:
@@ -117,13 +118,13 @@ jobs:
           java-version: '25'
       - name: Test fornax-av against it
         if: runner.os != 'Windows'
-        run: ./gradlew --no-daemon :fornax-av:test -Pfornax.av.require=true
+        run: ./gradlew --no-daemon :fornax-av:test -Pfornax.av.require=true -Pfornax.av.requireTestNatives=true
       - name: Test fornax-av against it (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
-          ./gradlew --no-daemon :fornax-av:test '-Pfornax.av.require=true'
+          ./gradlew --no-daemon :fornax-av:test '-Pfornax.av.require=true' '-Pfornax.av.requireTestNatives=true'
 
       # The newest glibc the Linux libraries need (2.39 at most on Ubuntu 24.04), and macOS's minimum (13.3), for the record.
       - name: What the libraries need of the system
