@@ -29,8 +29,11 @@ public final class WorkerMain {
 
     /** A call the parent made: cancelled marks it whether or not it has started here yet. */
     private static final class Running {
+        final long ref;               // the instance it was sent to
         volatile Call call;           // set as it starts
         volatile boolean cancelled;
+
+        Running(long ref) { this.ref = ref; }
     }
 
     private final SocketChannel channel;
@@ -42,7 +45,28 @@ public final class WorkerMain {
     private WorkerMain(SocketChannel channel, Path sharedDir, int threshold) {
         this.channel = channel;
         this.sharedDir = sharedDir;
-        this.out = new Frames.Writer(channel, sharedDir, threshold, "w");
+        this.out = new Frames.Writer(channel, sharedDir, threshold, Frames.WORKER_FILES);
+        serving = this;
+    }
+
+    private static volatile WorkerMain serving;
+
+    /** For tests: the writer to the parent, so that a test's service can send frames of its own making. */
+    static Frames.Writer writer() { return serving.out; }
+
+    /** For tests: the id the parent gave the call {@code c} is, or -1. */
+    static long callId(Call c) {
+        for (Map.Entry<Long, Running> e : serving.calls.entrySet()) if (e.getValue().call == c) return e.getKey();
+        return -1;
+    }
+
+    /** For tests: the ids of the calls running here. */
+    static java.util.Set<Long> callIds() { return java.util.Set.copyOf(serving.calls.keySet()); }
+
+    /** For tests: the instance the call {@code id} was sent to, or -1. */
+    static long instanceOf(long id) {
+        Running r = serving.calls.get(id);
+        return r == null ? -1 : r.ref;
     }
 
     private static volatile Path shared;
@@ -152,9 +176,9 @@ public final class WorkerMain {
                 Hosted h = new Hosted(s, lanes > 1 ? new ModelThread(name, lanes, s::close)
                         : new ModelThread(name, s::close, s::cancel, null));
                 instances.put(f.ref(), h);
-                reply(f.id(), null, null);
+                reply(f.id(), f.ref(), null, null);
             } catch (Throwable t) {
-                reply(f.id(), null, t);
+                reply(f.id(), f.ref(), null, t);
             }
         });
     }
@@ -171,23 +195,23 @@ public final class WorkerMain {
     private void call(Frames.Frame f) {
         Hosted h = instances.get(f.ref());
         if (h == null) {
-            reply(f.id(), null, new IllegalStateException("no instance " + f.ref() + " in this worker"));
+            reply(f.id(), f.ref(), null, new IllegalStateException("no instance " + f.ref() + " in this worker"));
             return;
         }
-        long id = f.id();
-        Running r = new Running();
+        long id = f.id(), ref = f.ref();
+        Running r = new Running(f.ref());
         calls.put(id, r);
         CompletableFuture<byte[]> future = h.thread().submit(c -> {
             r.call = c;
             if (r.cancelled) c.cancel();
             return h.service().call(f.name(), f.payload(), c, item -> {
-                try { out.send(Frames.EVENT, id, 0, null, item); }
+                try { out.send(Frames.EVENT, id, ref, null, item); }
                 catch (IOException e) { throw new java.io.UncheckedIOException(e); }
             });
         });
         future.whenComplete((v, e) -> {
             calls.remove(id);
-            reply(id, v, e);
+            reply(id, ref, v, e);
         });
     }
 
@@ -208,23 +232,24 @@ public final class WorkerMain {
         Thread.ofPlatform().name("fornax-worker-free").start(() -> {
             try {
                 if (h != null) h.thread().close();
-                reply(f.id(), null, null);
+                reply(f.id(), f.ref(), null, null);
             } catch (Throwable t) {
-                reply(f.id(), null, t);
+                reply(f.id(), f.ref(), null, t);
             }
         });
     }
 
-    private void reply(long id, byte[] result, Throwable failure) {
+    /** Answers the call (an open, a free) {@code id}, naming {@code ref}, the instance it was for, as its events do. */
+    private void reply(long id, long ref, byte[] result, Throwable failure) {
         if (failure instanceof CompletionException && failure.getCause() != null) failure = failure.getCause();
         try {
-            if (failure == null) out.send(Frames.RESULT, id, 0, null, result);
-            else out.error(id, failure instanceof CancellationException ? new CancellationException(failure.getMessage()) : failure);
+            if (failure == null) out.send(Frames.RESULT, id, ref, null, result);
+            else out.error(id, ref, failure instanceof CancellationException ? new CancellationException(failure.getMessage()) : failure);
         } catch (IOException e) {
             exit();  // the parent is gone
         } catch (Throwable t) {
             // the reply couldn't be written, e.g. a fault writing a shared-memory slot on a full /dev/shm: say so
-            try { out.error(id, t); }
+            try { out.error(id, ref, t); }
             catch (Throwable u) {
                 // nor that: the parent sees the worker die and fails its calls, rather than waiting for this one
                 try { channel.close(); } catch (IOException ignored) {}

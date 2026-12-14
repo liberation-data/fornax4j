@@ -130,8 +130,12 @@ Measured on a Ryzen AI Max+ 395 (Radeon 8060S, Vulkan), with the GPU shared with
   close, a ping, or an `Instance.invoke` without a `Call` goes on to its end. The thread's interrupt status is kept, and the
   worker's other calls aren't touched.
 - **Calls** go over a Unix domain socket in a private temporary directory: the call, each streamed token, the result
-  or the exception, and cancels. The worker's exceptions arrive as the same class where they can be rebuilt
-  (`IllegalStateException`, `CancellationException`, ...), with the worker's stack trace.
+  or the exception, and cancels. The worker's exceptions arrive as the same class, with the worker's stack trace, when
+  the class is one your JVM rebuilds: the JDK's common unchecked exceptions (`IllegalStateException`,
+  `CancellationException`, `UncheckedIOException` with its `IOException` cause, ...), Fornax4j's own, and those an
+  engine module lists with `Worker.rebuilds`. Any other
+  arrives as a `WorkerException`, whose `className()` names it; its class is never loaded in your JVM. An error
+  (`UnsatisfiedLinkError`, say) arrives as a `WorkerException` whose cause is the error.
 - **Large payloads** (over 64 KB: images, audio) go through shared memory: files on `/dev/shm`, each mapped once by
   both sides and reused, so a payload is copied in and out once and never pushed through the socket. Where there is
   no `/dev/shm` (macOS), the files go in the worker's private temporary directory instead.
@@ -162,8 +166,21 @@ Measured on a Ryzen AI Max+ 395 (Radeon 8060S, Vulkan), with the GPU shared with
 whether the worker's output (the engines' logs) is copied to your standard error. It is on by default. The heartbeat must be
 shorter than its timeout, or a healthy worker could be killed between two pings.
 
+Your JVM bounds what it accepts from a worker. A single payload (a result, an event, an error) may be up to
+`maxPayload` bytes, 1 GiB by default, whether it comes over the socket or through shared memory: the size is checked,
+against the frame and the shared file, before anything is mapped or copied. A call's events that wait for your
+callback may take up to `eventBacklog` bytes, 256 MiB by default (one event always fits when none waits). Past either
+limit the call fails, with an `IllegalStateException` or a `StreamOverflowException` that names the setting, and is
+cancelled in the worker; the worker's other calls and its pings never wait for a slow callback. An error's causes,
+stack frames and message are cut to a fixed size. A frame that names another instance than the one its call went to
+is dropped, and logged by the call's id. A worker that sends something that can't be read at all is ended, and its
+calls fail as in a crash. Of the worker's output, each line is kept to its first 8 KiB (the rest is dropped, and the
+line says it was cut), and the last lines a `WorkerCrashedException` shows to 64 K characters in all. Set the limits
+with `withMaxPayload` and `withEventBacklog`.
+
 The class path is your JVM's `java.class.path`. An app that loads its classes some other way (a Spring Boot fat jar,
-an IDE plugin's class loader) passes the jars the worker needs with `withClassPath`.
+an IDE plugin's class loader) passes the jars the worker needs with `withClassPath`, with the same version of
+fornax-core as its own: the two speak a protocol of their own, which may change between versions.
 
 ## With a ModelPool
 

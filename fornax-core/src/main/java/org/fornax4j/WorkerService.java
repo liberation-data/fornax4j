@@ -12,8 +12,8 @@ import java.util.function.Consumer;
  */
 public interface WorkerService extends AutoCloseable {
     /**
-     * Runs one call, in the worker. An unchecked exception goes back to the caller, as the same class where it can be
-     * rebuilt there (see {@link Worker.Instance#invoke}).
+     * Runs one call, in the worker. An unchecked exception goes back to the caller, as the same class where it is one
+     * rebuilt there ({@link Worker#rebuilds}), else as a {@link WorkerException} naming it.
      * @param call   this call: {@link Call#stopRequested()} turns true when the caller cancels it
      * @param events sends an item (a token, a chunk) to the caller while the call runs; items arrive in order, before
      *               the result

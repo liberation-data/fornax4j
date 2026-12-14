@@ -2918,4 +2918,14 @@ class ProviderEnginesTest {
         assertEquals("hub_unreachable", ApiError.download(new java.net.ConnectException("refused")).code);
         assertEquals(500, ApiError.download(new IllegalStateException("?")).status);
     }
+
+    /** An engine's file failing in an isolated model's worker is the 500 it is in process, from either place. */
+    @Test void aWorkersUncheckedIOExceptionIsAServerError() {
+        try (var w = new org.fornax4j.Worker("unreadable", org.fornax4j.Worker.Options.DEFAULT)) {
+            var svc = w.open(UnreadableService.class.getName(), null);
+            var e = assertThrows(java.io.UncheckedIOException.class, () -> svc.invoke("load", null));
+            assertEquals(500, assertInstanceOf(ApiError.class, ProviderEngines.provided(e, null)).status);
+            assertEquals(500, assertInstanceOf(ApiError.class, ProviderEngines.apiError(e)).status);
+        }
+    }
 }

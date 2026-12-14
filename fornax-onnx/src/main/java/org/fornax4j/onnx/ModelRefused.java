@@ -11,7 +11,7 @@ public final class ModelRefused extends RuntimeException {
 
     private static final long serialVersionUID = 1L;
 
-    /** Public so that a refusal in an isolation worker is rebuilt as itself in the caller's JVM. */
+    /** What a refusal in an isolation worker is rebuilt with in the caller's JVM ({@link OnnxModel} lists it). */
     public ModelRefused(String message) {
         super(message);
     }

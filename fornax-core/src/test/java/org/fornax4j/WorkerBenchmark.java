@@ -51,7 +51,7 @@ public final class WorkerBenchmark {
                     try {
                         var f = dir.resolve("probe" + k.incrementAndGet());
                         Frames.writeShared(f, big);
-                        Frames.readShared(f, big.length);
+                        Frames.readShared(f, big.length, Integer.MAX_VALUE);
                     } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
                 })) / 1e6);
             }
