@@ -38,8 +38,11 @@ struct fornax_whisper {
 
 namespace {
 // The transcription this thread is in, for the log: whisper.cpp tells a cancelled call's stop as an error ("failed to
-// encode", "failed to auto-detect language", "encoder_begin_callback returned false"), which read as a broken model
-// (fornax4j#913). Once the call is cancelled its lines go only to a verbose log: the caller has its CancellationException.
+// encode", "failed to decode", "failed to auto-detect language", "encoder_begin_callback returned false"), which read as
+// a broken model (fornax4j#913). Once the call is cancelled its lines go only to a verbose log: the caller has its
+// CancellationException. Thread-local, as whisper.cpp logs these from the thread that called whisper_full: another
+// thread's transcription, failing for real, still logs. Only whisper.cpp's own lines (each starts with its function's
+// name, whisper_...): ggml's, a GPU backend's failure among them, are still shown. native/test/whisper_cancel_log.sh.
 thread_local const fornax_whisper * t_transcribing = nullptr;
 
 // whisper.cpp's log, quiet by default: only errors, unless FORNAX_VERBOSE is set (then all but debug lines, as
@@ -47,7 +50,8 @@ thread_local const fornax_whisper * t_transcribing = nullptr;
 void quiet_logs() {
     static const bool set = [] {
         whisper_log_set([](ggml_log_level level, const char * text, void *) {
-            const bool stopping = t_transcribing != nullptr && t_transcribing->cancelled.load();
+            const bool stopping = t_transcribing != nullptr && t_transcribing->cancelled.load() && text
+                                  && strncmp(text, "whisper_", 8) == 0;
             bool shown = (level >= GGML_LOG_LEVEL_ERROR && !stopping) || (fornax_log::verbose() && level != GGML_LOG_LEVEL_DEBUG);
             if (shown) fornax_log::print(text);
         }, nullptr);
