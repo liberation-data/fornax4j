@@ -102,7 +102,7 @@ final class Anatomy {
             List<Object> choices = new ArrayList<>();
             for (FineTunePlan.Choice c : rc.choices())
                 choices.add(Json.obj("repo", c.repo(), "file", c.file(), "precision", c.precision(), "sizeBytes", c.sizeBytes(),
-                        "fits", c.fits(), "why", c.why()));
+                        "fits", c.fits(), "why", c.why(), "variant", c.variant()));
             p.put("choices", choices);
             p.put("chosen", rc.chosen());
             parts.add(p);
@@ -110,8 +110,14 @@ final class Anatomy {
         String id = plan.ref().toString();
         Object refusal = plan.refusal() == null ? null
                 : Json.obj("reason", plan.refusal().reason(), "message", plan.refusal().message());
-        return document(id, plan.title(), base.kind(), "set", base.engine(), Json.obj("set", base.id(), "repo", ModelAbout.repo(base)),
+        var out = document(id, plan.title(), base.kind(), "set", base.engine(), Json.obj("set", base.id(), "repo", ModelAbout.repo(base)),
                 loaded(plan.set(), id), pipeline, parts, refusal, true);
+        // what a pull sends back: the reference pinned to the commit read, and the roles kept; null while refused
+        out.put("reference", plan.reference() == null ? null : plan.reference().toString());
+        out.put("keep", plan.keep());
+        out.put("license", plan.license());
+        out.put("gated", plan.gated());
+        return out;
     }
 
     // ---- naming ----
@@ -228,7 +234,7 @@ final class Anatomy {
             ModelCatalog.textEncoderShape(base).map(s -> s.architecture()).ifPresent(a -> f.put("architecture", a));
         f.putAll(facts.facts());
         Long size = present ? Long.valueOf(st.size()) : st.state() == ModelStatus.State.PARTIAL && st.size() > 0 ? st.size() : null;
-        return Json.obj("id", p.role(), "role", r.category(), "label", r.label(), "about", r.about(),
+        return Json.obj("id", p.role(), "role", r.category(), "label", r.label(), "about", r.about(), "of", r.of(),
                 "file", src.file(), "repo", src.repo(), "revision", src.revision(), "from", from,
                 "onDisk", switch (st.state()) { case PRESENT -> "yes"; case PARTIAL -> "partly"; case MISSING -> "no"; },
                 "precision", facts.precision(), "sizeBytes", size, "memoryBytes", null, "facts", f);
@@ -237,7 +243,7 @@ final class Anatomy {
     /** A fine-tune's part the plan couldn't choose (several of the repo's files): no file until the person picks one. */
     private static Map<String, Object> unchosen(String role, FineTunePlan plan, Pipelines.Pipeline pipeline) {
         Pipelines.Role r = pipeline.role(role).orElse(new Pipelines.Role(Pipelines.MODEL, role, "One of the model's files"));
-        return Json.obj("id", role, "role", r.category(), "label", r.label(), "about", r.about(),
+        return Json.obj("id", role, "role", r.category(), "label", r.label(), "about", r.about(), "of", r.of(),
                 "file", null, "repo", plan.ref().repo(), "revision", plan.commit(), "from", "fine-tune", "onDisk", "no",
                 "precision", null, "sizeBytes", null, "memoryBytes", null, "facts", Json.obj());
     }

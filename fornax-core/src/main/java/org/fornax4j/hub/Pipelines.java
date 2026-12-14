@@ -21,7 +21,8 @@ import java.util.Set;
  * from one node to the next. A set is drawn by its base's pipeline ({@link ModelCatalog#base}), so a fine-tune's is its
  * base's. Every role of every catalogue set has an entry ({@link #uncovered}, which a test holds the catalogue to), so a
  * new set can't silently lack a pipeline. A model of one file outside the catalogue is drawn by its kind alone
- * ({@link #single}).
+ * ({@link #single}). A supporting file (a tokenizer, a config, weights kept beside their part's) is a role of the
+ * category {@link #DATA} or {@link #CONFIG}, naming the part it belongs to ({@link Role#of}) instead of joining an edge.
  *
  * <p>There are no positions: an app lays the diagram out from the edges, which never loop back.
  */
@@ -31,6 +32,14 @@ public final class Pipelines {
     /** The categories of parts, as an app draws them. */
     public static final String DIFFUSION = "diffusion", TEXT_ENCODER = "text-encoder", VIDEO_VAE = "video-vae",
             IMAGE_VAE = "image-vae", AUDIO_VAE = "audio-vae", UPSCALER = "upscaler", PROJECTOR = "projector", MODEL = "model";
+
+    /**
+     * The categories of supporting files, which belong to another part ({@link Role#of}) rather than take a place in the
+     * flow: {@code data}, weights kept in a file beside their part's (SAM's {@code .onnx_data}, a split GGUF's later
+     * files), and {@code config}, what a part reads to run (a tokenizer, Florence-2's preprocessor and generation
+     * settings, FLUX 3's upsampler instructions). No edge reaches them.
+     */
+    public static final String DATA = "data", CONFIG = "config";
 
     /** An input or output of a pipeline, such as the prompt or the frames. */
     public record Node(String id, String label) {
@@ -44,16 +53,25 @@ public final class Pipelines {
      * What a part in a role is.
      *
      * @param category one of {@link #DIFFUSION}, {@link #TEXT_ENCODER}, {@link #VIDEO_VAE}, {@link #IMAGE_VAE},
-     *                 {@link #AUDIO_VAE}, {@link #UPSCALER}, {@link #PROJECTOR} or {@link #MODEL}
+     *                 {@link #AUDIO_VAE}, {@link #UPSCALER}, {@link #PROJECTOR} or {@link #MODEL}; or, for a supporting
+     *                 file, {@link #DATA} or {@link #CONFIG}
      * @param label    a name for it, such as "Text encoder"
      * @param about    one plain line, at most about 60 characters, that someone new to models understands
+     * @param of       for a supporting file ({@link #DATA}, {@link #CONFIG}), the role of the part it belongs to (a
+     *                 tokenizer's model, an {@code .onnx_data} file's {@code .onnx}); null for any other part
      */
-    public record Role(String category, String label, String about) {
+    public record Role(String category, String label, String about, String of) {
         public Role {
             Objects.requireNonNull(category, "category");
             Objects.requireNonNull(label, "label");
             Objects.requireNonNull(about, "about");
         }
+
+        /** A part that takes a place in the flow, belonging to no other. */
+        public Role(String category, String label, String about) { this(category, label, about, null); }
+
+        /** Whether it is a supporting file of another part: {@link #DATA} or {@link #CONFIG}. */
+        public boolean supporting() { return DATA.equals(category) || CONFIG.equals(category); }
     }
 
     /** Data flowing from one node (an input or a part's role) to the next (a role or an output); label null for none. */
@@ -112,7 +130,9 @@ public final class Pipelines {
                 if ((absent == null || !present.contains(absent)) && !noInput.contains(e.from())) edges.add(e);
             }
             Map<String, Role> kept = new LinkedHashMap<>();
-            for (String r : present) pipeline.role(r).ifPresent(role -> kept.put(r, role));
+            // a supporting file whose part the set lacks belongs to none here (never a catalogue set's: PipelinesTest)
+            for (String r : present) pipeline.role(r).ifPresent(role -> kept.put(r, role.of() == null || present.contains(role.of())
+                    ? role : new Role(role.category(), role.label(), role.about())));
             return pipeline.narrowed(kept, edges);
         }
     }
@@ -132,9 +152,16 @@ public final class Pipelines {
 
         Builder out(String id, String label) { outputs.add(new Node(id, label)); return this; }
 
-        Builder role(String role, String category, String label, String about) {
+        Builder role(String role, String category, String label, String about) { return role(role, category, label, about, null); }
+
+        /** A supporting file ({@link #DATA} or {@link #CONFIG}) of the part in role {@code of}. */
+        Builder supporting(String role, String category, String of, String label, String about) {
+            return role(role, category, label, about, Objects.requireNonNull(of, "of"));
+        }
+
+        private Builder role(String role, String category, String label, String about, String of) {
             if (about.length() > 60) throw new IllegalStateException(role + "'s about is over 60 characters: " + about);
-            roles.put(role, new Role(category, label, about));
+            roles.put(role, new Role(category, label, about, of));
             return this;
         }
 
@@ -174,11 +201,11 @@ public final class Pipelines {
                     .in("prompt", "Prompt").in("image", "Reference image").out("picture", "Image")
                     .role("pup", MODEL, "Prompt upsampler", "Rewrites a short prompt as a detailed one")
                     .role("pup-mmproj", PROJECTOR, "Upsampler's vision projector", "Lets the prompt upsampler see reference images")
-                    .role("pup-prompts", MODEL, "Upsampler's instructions", "The instructions the prompt upsampler was trained with")
+                    .supporting("pup-prompts", CONFIG, "pup", "Upsampler's instructions", "The instructions the prompt upsampler was trained with")
                     .role("llm", TEXT_ENCODER, "Text encoder", TEXT_ENCODER_ABOUT)
                     .role("diffusion_model", DIFFUSION, "Diffusion model", "Draws the picture from noise, step by step")
                     .role("vae", IMAGE_VAE, "Image VAE", "Turns the finished latents into pixels")
-                    .edge("prompt", "pup", "short prompt").edge("pup-prompts", "pup", "instructions")
+                    .edge("prompt", "pup", "short prompt")
                     .edge("image", "pup-mmproj", "pixels").edge("pup-mmproj", "pup", "image tokens")
                     .edge("pup", "llm", "detailed prompt").edgeUnless("pup", "prompt", "llm", "text")
                     .edge("llm", "diffusion_model", "embeddings").edge("image", "diffusion_model", "reference")
@@ -239,33 +266,36 @@ public final class Pipelines {
                     .in("audio", "Recording").out("segments", "Speech segments")
                     .role("model", MODEL, "Voice activity detector", "Finds the parts of the recording that have speech")
                     .edge("audio", "model", "sound").edge("model", "segments", null).build(),
-            // Grounding DINO (one model and its tokenizer) and Florence-2 (an encoder-decoder in four files, and its settings)
+            // Grounding DINO: one model, and its tokenizer
+            new Builder(Kind.DETECTION, ONNX)
+                    .in("image", "Image").in("prompt", "Prompt").out("boxes", "Boxes")
+                    .supporting("tokenizer", CONFIG, "model", "Tokenizer", "Splits the prompt into the tokens the model reads")
+                    .role("model", MODEL, "Detector", "Finds the things the prompt names, as boxes")
+                    .edge("prompt", "model", "text").edge("image", "model", "pixels").edge("model", "boxes", null).build(),
+            // Florence-2: an encoder-decoder in four files, its tokenizer and its settings
             new Builder(Kind.DETECTION, ONNX)
                     .in("image", "Image").in("prompt", "Prompt").out("boxes", "Boxes").out("text", "Text")
-                    .role("tokenizer", MODEL, "Tokenizer", "Splits the prompt into the tokens the model reads")
-                    .role("model", MODEL, "Detector", "Finds the things the prompt names, as boxes")
-                    .role("preprocessor", MODEL, "Image settings", "How the image is resized and scaled first")
+                    .supporting("tokenizer", CONFIG, "embed", "Tokenizer", "Splits the prompt into the tokens the model reads")
+                    .supporting("preprocessor", CONFIG, "vision", "Image settings", "How the image is resized and scaled first")
                     .role("vision", MODEL, "Vision encoder", "Turns the image into features")
                     .role("embed", MODEL, "Token embeddings", "Turns the prompt's tokens into vectors")
                     .role("encoder", MODEL, "Encoder", "Reads the image's features and the prompt together")
-                    .role("generation", MODEL, "Generation settings", "How the decoder picks each next word")
+                    .supporting("generation", CONFIG, "decoder", "Generation settings", "How the decoder picks each next word")
                     .role("decoder", MODEL, "Decoder", "Writes the answer: boxes, a caption or the text read")
-                    .edge("prompt", "tokenizer", "text").edge("tokenizer", "model", "tokens").edge("image", "model", "pixels")
-                    .edge("model", "boxes", null)
-                    .edge("preprocessor", "vision", "settings").edge("image", "vision", "pixels").edge("tokenizer", "embed", "tokens")
+                    .edge("image", "vision", "pixels").edge("prompt", "embed", "text")
                     .edge("vision", "encoder", "image features").edge("embed", "encoder", "token vectors")
-                    .edge("encoder", "decoder", "encoding").edge("generation", "decoder", "settings")
+                    .edge("encoder", "decoder", "encoding")
                     .edge("decoder", "boxes", null).edge("decoder", "text", null).build(),
             // SAM 2.1: the image encoder runs once per image, the mask decoder once per box; each with its weights beside it
             new Builder(Kind.SEGMENTATION, ONNX)
                     .in("image", "Image").in("box", "Box or point").out("mask", "Mask")
                     .role("encoder", MODEL, "Image encoder", "Turns the image into features, once for each image")
-                    .role("encoder data", MODEL, "Image encoder's weights", "The image encoder's weights, kept in a file beside it")
+                    .supporting("encoder data", DATA, "encoder", "Image encoder's weights", "The image encoder's weights, kept in a file beside it")
                     .role("decoder", MODEL, "Mask decoder", "Outlines the thing the box marks, as a mask")
-                    .role("decoder data", MODEL, "Mask decoder's weights", "The mask decoder's weights, kept in a file beside it")
-                    .edge("image", "encoder", "pixels").edge("encoder data", "encoder", "weights")
+                    .supporting("decoder data", DATA, "decoder", "Mask decoder's weights", "The mask decoder's weights, kept in a file beside it")
+                    .edge("image", "encoder", "pixels")
                     .edge("encoder", "decoder", "image features").edge("box", "decoder", null)
-                    .edge("decoder data", "decoder", "weights").edge("decoder", "mask", null).build());
+                    .edge("decoder", "mask", null).build());
 
     /** The table's pipeline for a set's base: the entry of its kind and engine that has each of its roles. */
     private static Optional<Entry> entry(ModelSet set) {
@@ -305,7 +335,7 @@ public final class Pipelines {
     /**
      * A model of one file, drawn by its kind alone: its input, the model in {@code role}, its output. A kind of null (one
      * that can't be told) is drawn as input, model, output. {@code more} are further files of the same model (a split
-     * GGUF's later parts), each feeding its weights to the first.
+     * GGUF's later parts), each a {@link #DATA} file of the first.
      */
     public static Pipeline single(Kind kind, String role, List<String> more) {
         Builder b = new Builder(kind, "");
@@ -316,10 +346,7 @@ public final class Pipelines {
         b.role(role, r.category(), r.label(), r.about());
         for (int i = 0; i < io.length - 2; i += 2) b.edge(io[i], role, null);
         b.edge(role, io[io.length - 2], null);
-        for (String m : more) {
-            b.role(m, MODEL, "More of the model", "More of the model's weights, split across files");
-            b.edge(m, role, "weights");
-        }
+        for (String m : more) b.supporting(m, DATA, role, "More of the model", "More of the model's weights, split across files");
         return b.build().pipeline();
     }
 

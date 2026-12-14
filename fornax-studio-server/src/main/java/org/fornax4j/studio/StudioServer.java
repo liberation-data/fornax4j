@@ -125,9 +125,12 @@ import java.util.regex.Pattern;
  *                                  keep: a fine-tune's roles to take from its base though the repo has them (fornax pull --keep), on this computer only: 400 with a server, or for an id that is no fine-tune; a role the base hasn't is the stream's error
  * POST /api/models/finetune/plan {base, repo, revision?, variant?, keep?, token?}  what a fine-tune of a set would be, as GET anatomy has a model, before anything is downloaded ({@link Anatomy#plan},
  *                                  {@link FornaxHub#planFineTune}: the repo's file list and its files' headers, read with this computer's access, with a server too); each part adds choices
- *                                  ([{repo, file, precision, sizeBytes, fits, why}]: the repo's files that could be it, whether each fits the base's part and why not) and chosen (the file taken, or null),
- *                                  a part with several files and none chosen has file null; and refusal ({reason: SEVERAL_VARIANTS, NO_VARIANT, MISFIT or NO_PARTS, message}, or null) beside the parts,
- *                                  in a 200, nothing downloaded: pulling sends the reference (the answer's id) and keep to /api/models/pull. 400 for a missing base or repo, a repo, revision
+ *                                  ([{repo, file, precision, sizeBytes, fits, why, variant}]: the repo's files that could be it, whether each fits the base's part and why not, and the variant
+ *                                  that chooses it when sent back as variant, or null) and chosen (the file taken, or null), a part with several files and none chosen has file null;
+ *                                  and beside the parts refusal ({reason: SEVERAL_VARIANTS, NO_VARIANT, MISFIT or NO_PARTS, message}, or null), reference (the id to send to /api/models/pull,
+ *                                  pinned to the commit the plan read, set+org/name@commit[:variant]) and keep (the roles to send with it), both null while refused, license (the repo's
+ *                                  licence as its card states it, or null) and gated (whether the Hub says the repo is gated; both from the file list's answer, no request more);
+ *                                  in a 200, nothing downloaded. 400 for a missing base or repo, a repo, revision
  *                                  or variant that isn't one, a base no fine-tune can be of, or a role to keep the base hasn't; 404 (code model_not_found, field base) for a base that is no set; the Hub's
  *                                  refusals as for a lookup (403 gated or TOKEN_REFUSED, 404 no such repo or revision, 503 OFFLINE, 502 another)
  * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume (on a server, it is deleted there)
@@ -143,8 +146,9 @@ import java.util.regex.Pattern;
  *                                  (Studio's chat:org/repo/file.gguf, video:ltx-2.5-distilled), or a catalogue alias, an org/name[@revision][:file] reference in the cache, or a pulled fine-tune
  *                                  set+org/name[@revision][:variant]: {id, name, kind (video, image, chat...), form (set or single), engine, base ({set, repo} of a fine-tune's base, else null),
  *                                  loaded ({state: loaded, loading or unloaded, memoryBytes: the model's total as the listing's residentBytes has it, null unloaded; device: null, as the pool doesn't say}),
- *                                  inputs and outputs ([{id, label}]), parts ([{id (the catalogue role), role (diffusion, text-encoder, video-vae, image-vae, audio-vae, upscaler, projector or model),
- *                                  label, about (one plain line), file, repo, revision, from (base or fine-tune, for a fine-tune's; else null), onDisk (yes, partly or no), precision (a GGUF's
+ *                                  inputs and outputs ([{id, label}]), parts ([{id (the catalogue role), role (diffusion, text-encoder, video-vae, image-vae, audio-vae, upscaler, projector or model;
+ *                                  or for a supporting file, data: weights kept beside another part's, as an .onnx_data file, or config: a tokenizer, a settings file), label, about (one plain line),
+ *                                  of (a supporting file's part, by id, which no edge replaces; else null), file, repo, revision, from (base or fine-tune, for a fine-tune's; else null), onDisk (yes, partly or no), precision (a GGUF's
  *                                  file type, Q4_K_M, or a safetensors file's precision word, int8), sizeBytes (null where not on disk), memoryBytes (null: no engine reports a part's),
  *                                  facts ({architecture, parameters, layers, width, contextLength, vocabSize, quantization, tokenizer}, each where the header on disk says it)}]),
  *                                  edges ([{from, to, label}], from the pipelines table in fornax-core, {@link org.fornax4j.hub.Pipelines}; no positions)}; 400 for no id or one that is

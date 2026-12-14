@@ -195,10 +195,13 @@ class FineTunesTest {
         assertEquals("Tiny Video 1B distilled, acme/Tune (fine-tune)", plan.title());
         var diffusion = plan.role("diffusion_model").orElseThrow();
         assertNull(diffusion.chosen());
-        assertEquals(List.of(new FineTunePlan.Choice(TUNE, "split/diffusion_models/tune-Q4_K_M.gguf", (long) q4.content().length, "Q4_K_M", true, null),
-                new FineTunePlan.Choice(TUNE, "split/diffusion_models/tune-Q8_0.gguf", (long) q8.content().length, "Q8_0", true, null),
-                new FineTunePlan.Choice(TUNE, "split/diffusion_models/tune-fp8_e4m3fn.safetensors", (long) fp8.content().length, "fp8_e4m3fn", true, null)),
+        assertEquals(List.of(new FineTunePlan.Choice(TUNE, "split/diffusion_models/tune-Q4_K_M.gguf", (long) q4.content().length, "Q4_K_M", true, null, "q4_k_m"),
+                new FineTunePlan.Choice(TUNE, "split/diffusion_models/tune-Q8_0.gguf", (long) q8.content().length, "Q8_0", true, null, "q8_0"),
+                new FineTunePlan.Choice(TUNE, "split/diffusion_models/tune-fp8_e4m3fn.safetensors", (long) fp8.content().length, "fp8_e4m3fn", true, null, "fp8_e4m3fn")),
                 diffusion.choices());
+        // refused: nothing to pull
+        assertNull(plan.reference());
+        assertNull(plan.keep());
         // a role settled by its one file is chosen; one the repo hasn't is the base's, with no choices
         assertEquals("split/text_encoders/tune-encoder-fp8.safetensors", plan.role("llm").orElseThrow().chosen());
         assertEquals("split/vae/b-tune-vae.safetensors", plan.role("vae").orElseThrow().chosen());
@@ -215,6 +218,64 @@ class FineTunesTest {
         assertTrue(llm.kept());
         assertNull(llm.chosen());
         assertEquals(1, llm.choices().size());   // still listed, to choose instead of the base's
+        assertNothingDownloaded();
+    }
+
+    /** Each choice's variant, planned again, chooses it: how an app lets the person pick one. */
+    @Test void aChoicesVariantPlannedAgainChoosesIt() throws Exception {
+        FineTunePlan plan = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Tune"), List.of());
+        int checked = 0;
+        for (var rc : plan.roles())
+            for (var c : rc.choices()) {
+                FineTunePlan again = hub(false).planFineTune(plan.ref().withVariant(c.variant()), List.of());
+                assertEquals(c.file(), again.role(rc.role()).orElseThrow().chosen(), rc.role() + " " + c);
+                checked++;
+            }
+        assertEquals(6, checked);   // three of the diffusion model, the text encoder, both VAEs
+        assertEquals("fp8", plan.role("llm").orElseThrow().choices().get(0).variant());
+        // a file named by no precision word has none: the role's one file is chosen whatever the variant
+        assertNull(plan.role("vae").orElseThrow().choices().get(0).variant());
+        assertNothingDownloaded();
+    }
+
+    /**
+     * A plan's reference is pinned to the commit it read and spells itself, and with its keep it assembles the set the
+     * plan chose, file for file.
+     */
+    @Test void aPlansReferenceAndKeepAssembleWhatItChose() throws Exception {
+        FineTunePlan plan = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:Q8_0"), List.of("llm"));
+        assertNull(plan.refusal());
+        FineTuneRef ref = plan.reference();
+        assertEquals("tiny-distilled+acme/Tune@" + FakeHub.commit(TUNE) + ":q8_0", ref.toString());
+        assertEquals(ref, FineTuneRef.parse(ref.toString()));
+        assertEquals(List.of("llm"), plan.keep());
+        ModelSet pulled = hub(false).fineTune(ref, plan.keep());
+        for (var rc : plan.roles())
+            assertEquals(plan.set().part(rc.role()).orElseThrow().sources(), pulled.part(rc.role()).orElseThrow().sources(), rc.role());
+        assertNothingDownloaded();
+    }
+
+    /** The repo's licence as its card states it, and whether it is gated, come with the file list: no request more. */
+    @Test void aPlanSaysTheReposLicenceAndWhetherItIsGated() throws Exception {
+        assertNull(hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of()).license());
+        fake.cardData(TUNE, "{\"license\": \"apache-2.0\", \"tags\": [\"video\"]}");
+        int listings = fake.listings.size();
+        FineTunePlan plan = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of());
+        assertEquals("apache-2.0", plan.license());
+        assertFalse(plan.gated());
+        assertEquals(listings + 1, fake.listings.size(), "one listing, as before");
+        fake.cardData(TUNE, "{\"license\": \"other\", \"license_name\": \"acme-community\"}");
+        assertEquals("acme-community", hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of()).license());
+        fake.cardData(TUNE, "{\"license\": [\"mit\", \"apache-2.0\"]}");
+        assertEquals("mit, apache-2.0", hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of()).license());
+        fake.cardData(TUNE, "{\"tags\": [\"video\"]}");
+        assertNull(hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of()).license());
+        // a gated repo, with a token that may read it
+        fake.gate(TUNE);
+        FornaxHub withToken = FornaxHub.builder().cacheRoot(dir.resolve("hub")).home(dir.resolve("home")).endpoint(fake.endpoint())
+                .token(fake.token).modelFolders(ModelFolders.none()).reserveBytes(0).retryDelay(Duration.ofMillis(10))
+                .catalogue(List.of(base)).offline(false).build();
+        assertTrue(withToken.planFineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of()).gated());
         assertNothingDownloaded();
     }
 

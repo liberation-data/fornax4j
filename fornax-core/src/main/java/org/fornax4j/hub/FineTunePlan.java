@@ -17,9 +17,12 @@ import java.util.Optional;
  * @param roles   each of the base's roles, in its order
  * @param set     the fine-tune's set, as {@link FornaxHub#fineTune} assembles it; null when refused
  * @param refusal why it can't be assembled as asked, with nothing downloaded; null when it can
+ * @param license the repo's licence as its card states it ({@link RepoIndex#license(Object)}, from the file list's
+ *                answer); null where it states none
+ * @param gated   whether the Hub says the repo is gated (from the same answer)
  */
 public record FineTunePlan(FineTuneRef ref, ModelSet base, String commit, List<RoleChoices> roles, ModelSet set,
-                           Refusal refusal) {
+                           Refusal refusal, String license, boolean gated) {
     /**
      * Why a set can't be assembled as asked.
      *
@@ -50,8 +53,13 @@ public record FineTunePlan(FineTuneRef ref, ModelSet base, String commit, List<R
      * @param fits      whether its header fits the base's part; null where it wasn't read (a plan that stopped at a
      *                  refusal before reading it)
      * @param why       why it doesn't fit, in words; null when it does, or wasn't read
+     * @param variant   the variant that chooses it: planned again with it ({@link FineTuneRef#withVariant}), its role's
+     *                  {@link RoleChoices#chosen} is this file (unless the role is kept). Its name's precision word ({@code q8_0},
+     *                  {@code fp8_e4m3fn}); null where its name has none, or the word names another of its role's files
+     *                  too ({@code fp8} in {@code x-fp8.safetensors} is in {@code x-fp8_e4m3fn.safetensors} as well), or
+     *                  it fits none of the roles it could be
      */
-    public record Choice(String repo, String file, Long sizeBytes, String precision, Boolean fits, String why) {}
+    public record Choice(String repo, String file, Long sizeBytes, String precision, Boolean fits, String why, String variant) {}
 
     /**
      * A role's candidates in the repo, and the file chosen for it.
@@ -74,6 +82,19 @@ public record FineTunePlan(FineTuneRef ref, ModelSet base, String commit, List<R
         if (set != null) return set.title();
         return FineTunes.title(base, new ModelSet.FineTune(base.id(), ref.repo(), ref.revision(), commit, ref.variant(),
                 roles.stream().filter(RoleChoices::kept).map(RoleChoices::role).toList()));
+    }
+
+    /**
+     * The reference that pulls what this plan chose, pinned to the commit it read
+     * ({@code ltx-2.5-distilled+acme/Tune@<commit>:q8_0}), to send with {@link #keep()}; null when refused.
+     */
+    public FineTuneRef reference() {
+        return refusal != null ? null : new FineTuneRef(ref.base(), ref.repo(), commit, ref.variant());
+    }
+
+    /** The roles kept from the base, to send with {@link #reference()}; null when refused. */
+    public List<String> keep() {
+        return refusal != null ? null : roles.stream().filter(RoleChoices::kept).map(RoleChoices::role).toList();
     }
 
     /** The choices for one role. */

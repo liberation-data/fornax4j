@@ -426,6 +426,96 @@ class AnatomyTest {
         assertEquals("fine-tune", part(doc, "diffusion_model").get("from"));
     }
 
+    /**
+     * A plan's reference and keep, sent to the pull route as they are, pull exactly what the plan chose: the reference
+     * is pinned to the commit the plan read, and spells itself.
+     */
+    @Test void aPlansReferenceAndKeepPullWhatItChose() throws Exception {
+        var plan = Json.object(call("POST", "/api/models/finetune/plan",
+                "{\"base\": \"video:ltx-2.5-distilled\", \"repo\": \"acme/Tune\", \"variant\": \"Q8_0\", \"keep\": [\"llm\"]}").body());
+        assertNull(plan.get("refusal"));
+        String ref = (String) plan.get("reference");
+        assertEquals("ltx-2.5-distilled+acme/Tune@" + FakeHub.commit(TUNE) + ":q8_0", ref);
+        assertEquals(ref, FineTuneRef.parse(ref).toString());
+        assertEquals(List.of("llm"), plan.get("keep"));
+        var pull = call("POST", "/api/models/pull", Json.write(Json.obj("id", ref, "keep", plan.get("keep"))));
+        assertTrue(pull.body().contains("event: done"), pull.body());
+        var pulled = ok(ref);
+        @SuppressWarnings("unchecked") var planned = (List<Map<String, Object>>) plan.get("parts");
+        for (var p : planned) {
+            var got = part(pulled, (String) p.get("id"));
+            String chosen = (String) p.get("chosen");
+            if (chosen != null) {
+                assertEquals(List.of(TUNE, chosen, "fine-tune"), List.of(got.get("repo"), got.get("file"), got.get("from")), p.get("id").toString());
+            } else {
+                assertEquals("base", got.get("from"), p.get("id").toString());
+                assertEquals(p.get("file"), got.get("file"), p.get("id").toString());
+            }
+            assertEquals("yes", got.get("onDisk"), p.get("id").toString());
+        }
+        // from the repo, the chosen files and nothing else
+        Path snapshot = cache.resolve("models--acme--Tune/snapshots/" + FakeHub.commit(TUNE));
+        try (Stream<Path> w = Files.walk(snapshot)) {
+            assertEquals(planned.stream().map(p -> (String) p.get("chosen")).filter(java.util.Objects::nonNull).sorted().toList(),
+                    w.filter(f -> !Files.isDirectory(f)).map(f -> snapshot.relativize(f).toString().replace('\\', '/')).sorted().toList());
+        }
+    }
+
+    /** A refused plan has nothing to pull: no reference, no keep. Each choice's variant plans it chosen. */
+    @Test void aRefusedPlanHasNoReferenceAndEachChoicesVariantChoosesIt() throws Exception {
+        var plan = Json.object(call("POST", "/api/models/finetune/plan", "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Tune\"}").body());
+        assertEquals("SEVERAL_VARIANTS", ((Map<?, ?>) plan.get("refusal")).get("reason"));
+        assertTrue(plan.containsKey("reference") && plan.get("reference") == null);
+        assertTrue(plan.containsKey("keep") && plan.get("keep") == null);
+        @SuppressWarnings("unchecked") var parts = (List<Map<String, Object>>) plan.get("parts");
+        int checked = 0;
+        for (var p : parts) {
+            @SuppressWarnings("unchecked") var choices = (List<Map<String, Object>>) p.get("choices");
+            for (var c : choices) {
+                var body = Json.obj("base", "ltx-2.5-distilled", "repo", TUNE);
+                if (c.get("variant") != null) body.put("variant", c.get("variant"));
+                var again = Json.object(call("POST", "/api/models/finetune/plan", Json.write(body)).body());
+                assertEquals(c.get("file"), part(again, (String) p.get("id")).get("chosen"), p.get("id") + " " + c);
+                checked++;
+            }
+        }
+        assertEquals(4, checked);   // two of the diffusion model, the text encoder, the video VAE
+        assertEquals("q4_k_m", ((List<?>) part(plan, "diffusion_model").get("choices")).stream()
+                .map(c -> ((Map<?, ?>) c).get("variant")).findFirst().orElseThrow());
+    }
+
+    /** The repo's licence as its card states it, and whether the Hub says it is gated. */
+    @Test void aPlanSaysTheReposLicenceAndWhetherItIsGated() throws Exception {
+        String body = "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Tune\", \"variant\": \"q8_0\"";
+        var none = Json.object(call("POST", "/api/models/finetune/plan", body + "}").body());
+        assertTrue(none.containsKey("license") && none.get("license") == null, none.toString());
+        assertEquals(false, none.get("gated"));
+        fake.cardData(TUNE, "{\"license\": \"other\", \"license_name\": \"ltx-2-community-license\"}");
+        var named = Json.object(call("POST", "/api/models/finetune/plan", body + "}").body());
+        assertEquals("ltx-2-community-license", named.get("license"));
+        fake.gate(TUNE);
+        var gated = Json.object(call("POST", "/api/models/finetune/plan", body + ", \"token\": \"" + fake.token + "\"}").body());
+        assertNull(gated.get("refusal"), gated.toString());
+        assertEquals(true, gated.get("gated"));
+        assertEquals("ltx-2-community-license", gated.get("license"));
+        assertEquals(List.of(), blobs());
+    }
+
+    /** A supporting file (an .onnx_data file, a tokenizer) names the part it belongs to, and no edge reaches it. */
+    @Test void aSupportingFileNamesItsPart() throws Exception {
+        var sam = ok("sam2.1-tiny");
+        var data = part(sam, "encoder data");
+        assertEquals("data", data.get("role"));
+        assertEquals("encoder", data.get("of"));
+        assertTrue(part(sam, "encoder").containsKey("of"));
+        assertNull(part(sam, "encoder").get("of"));
+        assertTrue(((List<?>) sam.get("edges")).stream().map(e -> (Map<?, ?>) e)
+                .noneMatch(e -> e.get("from").equals("encoder data") || e.get("to").equals("encoder data")));
+        var dino = ok("grounding-dino-tiny");
+        assertEquals("config", part(dino, "tokenizer").get("role"));
+        assertEquals("model", part(dino, "tokenizer").get("of"));
+    }
+
     @Test void keepIsRefusedForAnIdThatIsNoFineTune() throws Exception {
         var r = call("POST", "/api/models/pull", "{\"id\": \"ltx-2.5-distilled\", \"keep\": [\"llm\"]}");
         assertEquals(400, r.statusCode(), r.body());

@@ -42,9 +42,35 @@ public final class RepoIndex {
         public RepoFile(String path, long size) { this(path, size, null); }
     }
 
-    /** A repo's files at a revision, without any whose name has a control character; {@code commit} is the commit the revision named when asked. */
-    public record RepoInfo(String repo, String commit, List<RepoFile> files) {
+    /**
+     * A repo's files at a revision, without any whose name has a control character; {@code commit} is the commit the
+     * revision named when asked. The same answer of the Hub's carries the card's front matter and whether the repo is
+     * gated, so these come with it, no request more: {@code license}, the licence as the card states it
+     * ({@link #license(Object)}), null where it states none; {@code gated}, whether the Hub says the repo is gated
+     * ({@link #gated(Object)}).
+     */
+    public record RepoInfo(String repo, String commit, List<RepoFile> files, String license, boolean gated) {
+        public RepoInfo(String repo, String commit, List<RepoFile> files) { this(repo, commit, files, null, false); }
+
         public Optional<RepoFile> file(String path) { return files.stream().filter(f -> f.path().equals(path)).findFirst(); }
+    }
+
+    /**
+     * The licence a repo's model info (the Hub's {@code /api/models/<repo>} answer) says its card states: the front
+     * matter's {@code license} ({@code cardData}), several joined with ", ", and for {@code other} its
+     * {@code license_name} where it has one. Null where it states none, or the answer is no object.
+     */
+    public static String license(Object modelInfo) {
+        Object license = Json.get(modelInfo, "cardData", "license");
+        if (license instanceof List<?> l) license = l.isEmpty() ? null : String.join(", ", l.stream().map(String::valueOf).toList());
+        if ("other".equals(license) && Json.get(modelInfo, "cardData", "license_name") instanceof String named) license = named;
+        return license instanceof String s && !s.isBlank() ? s : null;
+    }
+
+    /** Whether a repo's model info says it is gated: {@code "gated": "auto"} or {@code "manual"} (or {@code true}); false is not. */
+    public static boolean gated(Object modelInfo) {
+        Object gated = modelInfo instanceof Map<?, ?> m ? m.get("gated") : null;
+        return gated instanceof String || Boolean.TRUE.equals(gated);
     }
 
     static final Pattern CONTROL = Pattern.compile("[\\p{Cc}\\u2028\\u2029]");
@@ -184,7 +210,7 @@ public final class RepoIndex {
         }
         if (!(Json.get(json, "sha") instanceof String commit) || !CacheLayout.isCommit(commit))
             throw new HubException(Reason.PROTOCOL, repo, repo + ": the Hub didn't say which commit " + revision + " is");
-        return new RepoInfo(repo, commit, List.copyOf(files));
+        return new RepoInfo(repo, commit, List.copyOf(files), license(json), gated(json));
     }
 
     /**

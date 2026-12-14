@@ -120,6 +120,9 @@ final class FineTuneResolver {
                 for (String r : candidates) listed.get(r).add(f);
             }   // without the folders, it is no part, and is passed over
         }
+        // each role's files before --keep empties its own: a choice's variant is the word that picks it out of these
+        Map<String, List<RepoFile>> matched = new LinkedHashMap<>();
+        byRole.forEach((r, files) -> matched.put(r, List.copyOf(files)));
         for (String k : keep) byRole.get(k).clear();
 
         if (refusal == null && byRole.values().stream().allMatch(List::isEmpty))
@@ -169,7 +172,7 @@ final class FineTuneResolver {
                 String why = fit.get(key(r, f));
                 choices.add(new FineTunePlan.Choice(ref.repo(), f.path(), f.size() >= 0 ? f.size() : null,
                         PartFacts.named(f.path()).precision(), why == null ? null : why.isEmpty(),
-                        why == null || why.isEmpty() ? null : why));
+                        why == null || why.isEmpty() ? null : why, variant(f, matched.get(r))));
             }
             RepoFile c = chosen.get(r);
             out.add(new FineTunePlan.RoleChoices(r, choices, c == null ? null : c.path(), keep.contains(r)));
@@ -182,7 +185,18 @@ final class FineTuneResolver {
                     roles.stream().filter(keep::contains).toList());
             set = FineTunes.assemble(base, ft, sources);
         }
-        return new FineTunePlan(named, base, commit, out, set, refusal);
+        return new FineTunePlan(named, base, commit, out, set, refusal, info.license(), info.gated());
+    }
+
+    /**
+     * The variant that picks {@code f} out of its role's files, as {@link #plan} narrows them: its name's precision word,
+     * where no other of them has it too; null for none, and for a file that isn't among them (it fits none of its roles).
+     */
+    private static String variant(RepoFile f, List<RepoFile> role) {
+        if (!role.contains(f)) return null;
+        String v = Variants.of(f.path()).orElse(null);
+        if (v == null || role.stream().filter(g -> Variants.has(g.path(), v)).count() != 1) return null;
+        return v;
     }
 
     /** The key a file's fit to a role is kept under. */

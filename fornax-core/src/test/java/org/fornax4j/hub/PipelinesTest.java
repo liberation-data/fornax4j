@@ -14,7 +14,8 @@ import static org.junit.jupiter.api.Assertions.*;
 /** The pipelines table (#899): every catalogue set's every role has an entry, and the pipelines read as drawn. */
 class PipelinesTest {
     static final Set<String> CATEGORIES = Set.of(Pipelines.DIFFUSION, Pipelines.TEXT_ENCODER, Pipelines.VIDEO_VAE,
-            Pipelines.IMAGE_VAE, Pipelines.AUDIO_VAE, Pipelines.UPSCALER, Pipelines.PROJECTOR, Pipelines.MODEL);
+            Pipelines.IMAGE_VAE, Pipelines.AUDIO_VAE, Pipelines.UPSCALER, Pipelines.PROJECTOR, Pipelines.MODEL,
+            Pipelines.DATA, Pipelines.CONFIG);
 
     /** A new set, or a new role in one, fails here until the table draws it. */
     @Test void everyCatalogueSetsEveryRoleIsInTheTable() {
@@ -23,8 +24,40 @@ class PipelinesTest {
             var p = Pipelines.of(m).orElseThrow(() -> new AssertionError(m.id() + " has no pipeline"));
             assertEquals(m.parts().stream().map(Part::role).toList(), List.copyOf(p.roles().keySet()), m.id());
             check(m.id(), p);
-            for (var g : m.optional()) assertTrue(Pipelines.uncovered(m.including(List.of(g.name()))).isEmpty(), m.id() + "+" + g.name());
+            for (var g : m.optional()) {
+                ModelSet with = m.including(List.of(g.name()));
+                assertTrue(Pipelines.uncovered(with).isEmpty(), m.id() + "+" + g.name());
+                check(with.id(), Pipelines.of(with).orElseThrow());
+            }
         }
+    }
+
+    /**
+     * Tokenizers, configs and weights kept beside their part's are supporting files: each names the part it belongs to,
+     * and joins no edge.
+     */
+    @Test void supportingFilesNameThePartTheyBelongTo() {
+        var sam = Pipelines.of(ModelCatalog.require("sam2.1-tiny")).orElseThrow();
+        assertEquals(new Pipelines.Role(Pipelines.DATA, "Image encoder's weights", "The image encoder's weights, kept in a file beside it",
+                "encoder"), sam.role("encoder data").orElseThrow());
+        assertEquals("decoder", sam.role("decoder data").orElseThrow().of());
+        assertNull(sam.role("encoder").orElseThrow().of());
+        var dino = Pipelines.of(ModelCatalog.require("grounding-dino-tiny")).orElseThrow();
+        assertEquals(Pipelines.CONFIG, dino.role("tokenizer").orElseThrow().category());
+        assertEquals("model", dino.role("tokenizer").orElseThrow().of());
+        assertTrue(dino.edges().contains(new Pipelines.Edge("prompt", "model", "text")));
+        assertEquals(List.of("boxes"), dino.outputs().stream().map(Pipelines.Node::id).toList());
+        var florence = Pipelines.of(ModelCatalog.require("florence-2-base")).orElseThrow();
+        assertEquals("embed", florence.role("tokenizer").orElseThrow().of());
+        assertEquals("vision", florence.role("preprocessor").orElseThrow().of());
+        assertEquals("decoder", florence.role("generation").orElseThrow().of());
+        assertEquals(Pipelines.CONFIG, florence.role("generation").orElseThrow().category());
+        assertTrue(florence.edges().contains(new Pipelines.Edge("prompt", "embed", "text")));
+        ModelSet flux3 = ModelCatalog.all().stream().filter(m -> m.optional().stream().anyMatch(g -> g.name().equals("pup")))
+                .findFirst().orElseThrow();
+        var pup = Pipelines.of(flux3.including(List.of("pup"))).orElseThrow();
+        assertEquals(new Pipelines.Role(Pipelines.CONFIG, "Upsampler's instructions",
+                "The instructions the prompt upsampler was trained with", "pup"), pup.role("pup-prompts").orElseThrow());
     }
 
     @Test void aRoleTheTableHasntIsUncovered() {
@@ -81,10 +114,17 @@ class PipelinesTest {
         for (Kind k : Kind.values()) check(k.name(), Pipelines.single(k, "model", List.of()));
         var unknown = Pipelines.single(null, "model", List.of("model-00002-of-00002.gguf"));
         check("unknown", unknown);
-        assertTrue(unknown.edges().contains(new Pipelines.Edge("model-00002-of-00002.gguf", "model", "weights")));
+        // a split GGUF's later file is the first's data, joining no edge
+        assertEquals(new Pipelines.Role(Pipelines.DATA, "More of the model", "More of the model's weights, split across files", "model"),
+                unknown.role("model-00002-of-00002.gguf").orElseThrow());
+        assertTrue(unknown.edges().stream().noneMatch(e -> e.from().startsWith("model-0")));
     }
 
-    /** Each role's category is one of the eight, its about a line, and each edge's ends nodes of the pipeline. */
+    /**
+     * Each role's category is one of the ten, its about a line, and each edge's ends nodes of the pipeline; a supporting
+     * file (data, config) belongs to a part of the pipeline that isn't one, and joins no edge, and no other part
+     * belongs to one.
+     */
     private static void check(String what, Pipelines.Pipeline p) {
         Set<String> nodes = new HashSet<>(p.roles().keySet());
         p.inputs().forEach(n -> nodes.add(n.id()));
@@ -95,6 +135,12 @@ class PipelinesTest {
             assertTrue(r.about().length() <= 60 && !r.about().isBlank(), what + ": " + r.about());
         }
         for (var e : p.edges()) assertTrue(nodes.contains(e.from()) && nodes.contains(e.to()), what + ": " + e);
+        p.roles().forEach((id, r) -> {
+            assertEquals(r.supporting(), r.of() != null, what + ": " + id + " is " + r.category() + " of " + r.of());
+            if (r.of() == null) return;
+            assertTrue(p.roles().containsKey(r.of()) && !p.roles().get(r.of()).supporting(), what + ": " + id + " of " + r.of());
+            assertTrue(p.edges().stream().noneMatch(e -> e.from().equals(id) || e.to().equals(id)), what + ": an edge reaches " + id);
+        });
         assertFalse(p.outputs().isEmpty(), what + " has no output");
     }
 }

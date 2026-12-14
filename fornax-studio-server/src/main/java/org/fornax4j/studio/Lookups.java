@@ -208,11 +208,7 @@ final class Lookups {
         }
         Card read = card(ref);
         Map<String, Object> card = read.json();
-        Object license = Json.get(card, "cardData", "license");
-        if (license instanceof List<?> l) license = l.isEmpty() ? null : String.join(", ", l.stream().map(String::valueOf).toList());
-        if ("other".equals(license) && Json.get(card, "cardData", "license_name") instanceof String named) license = named;
         Object link = Json.get(card, "cardData", "license_link");
-        Object gated = card == null ? null : card.get("gated");
         Object architecture = Json.get(card, "gguf", "architecture");
         // clip is a vision projector, which the Hub may report for a repo with one: the model beside it is what runs
         if (architecture instanceof String a && !a.equals("clip") && !ARCHITECTURES.contains(a))
@@ -225,9 +221,9 @@ final class Lookups {
         if (encoder.isPresent()) throw new Refused(ENCODER, ref + " is " + encoder.get() + ".");
         return Json.obj("id", ref.toString(), "repo", ref.repo(), "revision", ref.revision(), "commit", info.commit(),
                 "files", files, "bytesTotal", total, "cardUrl", endpoint + "/" + ref.repo(),
-                "license", license instanceof String s && !s.isBlank() ? s : null,
+                "license", RepoIndex.license(card),
                 "licenseLink", link instanceof String s ? licenseLink(s, ref.repo(), info.commit()) : null,
-                "gated", gated instanceof String || Boolean.TRUE.equals(gated),
+                "gated", RepoIndex.gated(card),
                 "architecture", architecture instanceof String a ? a : null,
                 // by the rule the server lists it by (#707): an image or video model's file is no chat model, and one
                 // whose header doesn't say has no kind
