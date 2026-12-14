@@ -3,3 +3,10 @@ dist/
 .astro/
 art-candidates/
 shots/
+# The docs downloads, written by `npm run downloads` (scripts/docs-markdown.ts site) before each build or dev run
+/public/docs.zip
+/public/fornax4j-docs.md
+/public/llms.txt
+/public/llms-full.txt
+# The release they were taken from, for the build's check
+/.docs-release.json

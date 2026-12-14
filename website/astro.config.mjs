@@ -27,7 +27,9 @@ export default defineConfig({
                 // Each page's title, with Share beside it.
                 PageTitle: './src/components/docs/PageTitle.astro',
                 // Starlight's head, plus the site's share card as each page's og:image.
-                Head: './src/components/docs/Head.astro'
+                Head: './src/components/docs/Head.astro',
+                // Starlight's footer, plus a line to the docs as Markdown (/docs/download/).
+                Footer: './src/components/docs/Footer.astro'
             },
             customCss: [
                 '@fontsource/ubuntu/latin-400.css',
@@ -58,7 +60,7 @@ export default defineConfig({
                         'docs/guides/embeddings',
                         'docs/guides/detection',
                         'docs/guides/onnx',
-                        { slug: 'docs/guides/jitllm', badge: { text: 'Next', variant: 'default' } },
+                        { slug: 'docs/guides/jitllm' },
                         { slug: 'docs/guides/speech' },
                         { slug: 'docs/guides/speech-to-text' },
                         { slug: 'docs/guides/stem-separation' },
@@ -67,16 +69,16 @@ export default defineConfig({
                         { slug: 'docs/guides/songs' },
                         { slug: 'docs/guides/models' },
                         { slug: 'docs/guides/bring-any-model' },
-                        { slug: 'docs/guides/cli', badge: { text: 'Next', variant: 'default' } },
+                        { slug: 'docs/guides/cli' },
                         { slug: 'docs/guides/claude-code' },
                         { slug: 'docs/guides/local-model-server' },
-                        { slug: 'docs/guides/openai-server', badge: { text: 'Next', variant: 'default' } },
-                        { slug: 'docs/guides/server-plugins', badge: { text: 'Next', variant: 'default' } },
-                        { slug: 'docs/guides/fornax-api', badge: { text: 'Next', variant: 'default' } },
+                        { slug: 'docs/guides/openai-server' },
+                        { slug: 'docs/guides/server-plugins' },
+                        { slug: 'docs/guides/fornax-api' },
                         { slug: 'docs/guides/model-pool' },
-                        { slug: 'docs/guides/threading', badge: { text: 'Next', variant: 'default' } },
-                        { slug: 'docs/guides/isolation', badge: { text: 'Next', variant: 'default' } },
-                        { slug: 'docs/guides/dispatch', badge: { text: 'Next', variant: 'default' } },
+                        { slug: 'docs/guides/threading' },
+                        { slug: 'docs/guides/isolation' },
+                        { slug: 'docs/guides/dispatch' },
                         { slug: 'docs/guides/gpu-backends' }
                     ]
                 },

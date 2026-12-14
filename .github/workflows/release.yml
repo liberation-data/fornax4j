@@ -9,7 +9,8 @@
 # artifact to look through. A run by hand that isn't a dry run must be on a v* tag.
 # A release also gets, attached on GitHub, the fornax command's distribution for each platform and a SHA256SUMS of
 # them, which install.sh (fornax4j.org/install.sh) installs from; a dry run keeps them as an artifact.
-# It gets the docs as Markdown too, fornax4j-docs-<version>.zip (its format is in RELEASING.md), built by the docs job
+# It gets the docs as Markdown too, fornax4j-docs-<version>.zip (its format is in RELEASING.md) and every page in one
+# file, fornax4j-docs-<version>.md, built by the docs job
 # from the tagged tree, with its line in SHA256SUMS and its own .sha256.
 # After a release, verify-central waits for repo1.maven.org to serve it and builds samples/hello-fornax from there.
 # ONNX Runtime's natives jars (fornax-onnxruntime-<os>-<arch>) have a version of their own and are published only when
@@ -285,7 +286,7 @@ jobs:
   # The docs as Markdown, from this tree: website/scripts/docs-markdown.ts, which needs Node alone (no npm install).
   # Runs only this repository's code, and gets no secrets.
   docs:
-    name: Docs zip
+    name: Docs zip and single file
     needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -298,16 +299,19 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - name: Build fornax4j-docs-${{ env.VERSION }}.zip
+      - name: Build fornax4j-docs-${{ env.VERSION }}.zip and .md
         working-directory: website
         run: |
           set -euo pipefail
-          node scripts/docs-markdown.ts zip --version "$VERSION" --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/docs"
+          node scripts/docs-markdown.ts release --version "$VERSION" --commit "$GITHUB_SHA" --out "$RUNNER_TEMP/docs"
           unzip -l "$RUNNER_TEMP/docs/fornax4j-docs-$VERSION.zip"
+          head -n 5 "$RUNNER_TEMP/docs/fornax4j-docs-$VERSION.md"
       - uses: actions/upload-artifact@v7
         with:
           name: docs-zip-${{ env.VERSION }}
-          path: ${{ runner.temp }}/docs/fornax4j-docs-${{ env.VERSION }}.zip
+          path: |
+            ${{ runner.temp }}/docs/fornax4j-docs-${{ env.VERSION }}.zip
+            ${{ runner.temp }}/docs/fornax4j-docs-${{ env.VERSION }}.md
           if-no-files-found: error
           retention-days: 7
 
@@ -585,7 +589,8 @@ jobs:
           grep -q 'org.fornax4j:fornax-natives-linux-x86_64-vulkan:jar' "$RUNNER_TEMP/maven-deps.txt" \
             || { echo "::error::Maven took no natives jar from fornax-natives"; cat "$RUNNER_TEMP/maven-deps.txt"; exit 1; }
 
-      # The docs zip, in with the downloads below, so SHA256SUMS covers it and release-assets attaches it.
+      # The docs zip and single file, in with the downloads below, so SHA256SUMS covers them and release-assets attaches
+      # them.
       - uses: actions/download-artifact@v8
         with:
           name: docs-zip-${{ env.VERSION }}
@@ -593,7 +598,7 @@ jobs:
 
       # The fornax command as a download, for install.sh (website/public/install.sh, served as fornax4j.org/install.sh):
       # per platform, the CLI's distribution with only that platform's natives jar in lib/, and SHA256SUMS over them and
-      # the docs zip, which also gets its own .sha256. release-assets attaches them to the GitHub release.
+      # the docs zip and single file, which also get a .sha256 each. release-assets attaches them to the GitHub release.
       - name: Build the fornax-cli downloads
         run: |
           set -euo pipefail
@@ -610,9 +615,11 @@ jobs:
               unzip -Z1 "$out/$zip" | grep -q "fornax-onnxruntime-$o-[^/]*\.jar$" || { echo "::error::$zip holds no fornax-onnxruntime-$o jar"; exit 1; }
             done
           done
-          docs="fornax4j-docs-$VERSION.zip"
-          [ -f "$out/$docs" ] || { echo "::error::$docs is missing"; exit 1; }
-          (cd "$out" && sha256sum fornax-cli-*.zip "$docs" > SHA256SUMS && sha256sum "$docs" > "$docs.sha256" && cat SHA256SUMS)
+          docs=("fornax4j-docs-$VERSION.zip" "fornax4j-docs-$VERSION.md")
+          for d in "${docs[@]}"; do
+            [ -f "$out/$d" ] || { echo "::error::$d is missing"; exit 1; }
+          done
+          (cd "$out" && sha256sum fornax-cli-*.zip "${docs[@]}" > SHA256SUMS && for d in "${docs[@]}"; do sha256sum "$d" > "$d.sha256"; done && cat SHA256SUMS)
           ls -l "$out"
 
       # The Linux download, installed the way a user installs it, into a throwaway home, and run.
@@ -663,9 +670,10 @@ jobs:
           ./gradlew --no-daemon publishAndReleaseToMavenCentral -Pversion="$VERSION" "$ORT" -Pfornax.natives.require=true
 
   # After the upload to Maven Central: the fornax-cli downloads and their SHA256SUMS, which install.sh fetches, and the
-  # docs zip with its .sha256, onto the GitHub release. The only job that writes to the repository, and it runs no build.
+  # docs zip and single file with their .sha256, onto the GitHub release. The only job that writes to the repository, and
+  # it runs no build.
   release-assets:
-    name: Attach the fornax-cli downloads and the docs zip to v${{ needs.version.outputs.version }}
+    name: Attach the fornax-cli downloads and the docs to v${{ needs.version.outputs.version }}
     needs: [version, publish]
     # publish's result, not the implicit success(), which would skip this when onnxruntime was skipped, two jobs back
     if: ${{ !cancelled() && needs.publish.result == 'success' && needs.version.outputs.dry_run != 'true' }}
@@ -690,7 +698,7 @@ jobs:
           if ! gh release view "v$VERSION" > /dev/null 2>&1; then
             echo "::notice::no GitHub release v$VERSION to attach the fornax-cli downloads to"; exit 0
           fi
-          (cd cli-dist && sha256sum -c SHA256SUMS && sha256sum -c "fornax4j-docs-$VERSION.zip.sha256")
+          (cd cli-dist && sha256sum -c SHA256SUMS && sha256sum -c "fornax4j-docs-$VERSION.zip.sha256" "fornax4j-docs-$VERSION.md.sha256")
           gh release upload "v$VERSION" cli-dist/* --clobber
 
   # After a release: wait until Maven Central serves every artifact, then build the sample from Central alone, the

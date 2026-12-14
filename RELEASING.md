@@ -13,12 +13,12 @@ messages until the release that has them is on Maven Central and its advisory is
 | 2 | **Test** it: the full suites on Vulkan, HIP and Metal, and the model-free build | the raw logs are read, the skips counted against the last release's, and the libraries' hashes are of this commit. Every test task ran: a run that rebuilt the natives passes `--rerun` to its test tasks (`./gradlew :fornax-llama:test --rerun --tests ...`) or runs `cleanTest` first, and no test task in the log says UP-TO-DATE or FROM-CACHE. Until [#880](https://github.com/liberation-data/fornax4j/issues/880) a test task's inputs name the natives' folder but not the libraries in it, so after `native/build.sh` rebuilds one, Gradle can call the task up to date and show the old results, saying nothing (a stale Metal pass, #875) | |
 | 3 | **Dry run:** `gh workflow run release.yml --ref <branch> -f dry_run=true` (add `-f version=<version>` if `gradle.properties` doesn't say `<version>-SNAPSHOT`) | it passes, every job. Before tagging, every time: it runs tests without a GPU, which the suites don't, and checks `jbang-catalog.json` against the version | |
 | 4 | **Tag and publish** `v<version>` on GitHub, from that commit | the release workflow waits for approval | maintainer |
-| 5 | **Upload** to Maven Central | `verify-central` passes: the sample builds from repo1.maven.org; and `release-assets`: install.sh's downloads and the docs zip are on the release. If it published ONNX Runtime's jars, their `artifact.sha256` lines it printed are pinned in a pull request of their own, checked against the jars it uploaded and Maven Central's ([below](#onnx-runtimes-jars)): the next release fails until they are | maintainer, in `release` |
+| 5 | **Upload** to Maven Central | `verify-central` passes: the sample builds from repo1.maven.org; and `release-assets`: install.sh's downloads, the docs zip and the docs' single file are on the release; then run the Website workflow, which fails from the moment the release is published until they are, and serves them at `/docs.zip` and `/fornax4j-docs.md`. If it published ONNX Runtime's jars, their `artifact.sha256` lines it printed are pinned in a pull request of their own, checked against the jars it uploaded and Maven Central's ([below](#onnx-runtimes-jars)): the next release fails until they are | maintainer, in `release` |
 | 6 | **JBang catalog:** pull `fornax4j/jbang-catalog`, then copy the tag's `jbang-catalog.json` | its `check-drift.sh` passes, and `jbang fornax@fornax4j --version` says the version (GitHub caches the file for 5 minutes) | |
 | 7 | **Studio:** `fornax.ref` is the tag's commit, `package.json` has its version, `npm test`, and the install checks for rpm and deb | the packaging jobs pass on the pull request and, by hand, the signed Mac build on main | maintainer, to merge |
 | 8 | **Studio's release:** publish `v<version>` as a pre-release, so that it isn't the latest before its downloads are there | the .deb, .rpm, .dmg and .zip are attached | maintainer, in `release`, once per workflow |
 | 9 | **Check what was attached:** each file's hash is that of the file in the release run's own artifacts, which that run tested (step 7's are another build) | then mark it the latest | |
-| 10 | **Site and docs:** the pull request that names the version in the README, guides and samples, `fornax.version` in `.github/metal-smoke/pom.xml`, and `VERSION` in `plugins/fornax4j/scripts/fornax` (with a new `version` in its `plugin.json`), then the Website workflow | the live Studio links give the files whose hashes were checked, and the pull request's Skills plugin workflow passed | maintainer, to merge |
+| 10 | **Site and docs:** the pull request that names the version in the README, guides and samples, `fornax.version` in `.github/metal-smoke/pom.xml`, and `VERSION` in `plugins/fornax4j/scripts/fornax` (with a new `version` in its `plugin.json`), and that takes the `Next` badge (`website/astro.config.mjs`) off every page the release now has, then the Website workflow | the live Studio links give the files whose hashes were checked, and the pull request's Skills plugin workflow passed | maintainer, to merge |
 | 11 | **Main** goes to the next `-SNAPSHOT` (with step 10) | `gradle.properties` says it | |
 | 12 | **The train check:** `scripts/release-train.sh` | it says Studio, the catalog and the skills plugin are on the version (it doesn't look at the site or the docs; GitHub caches the plugin's and the catalog's files for 5 minutes). It also runs daily, and fails if one of them is behind for more than a day | |
 
@@ -108,10 +108,24 @@ list (`native/ffmpeg/build-test.sh` tests that check; CI runs it).
 ## The docs zip
 
 Each release attaches `fornax4j-docs-<version>.zip`: the docs pages of fornax4j.org (`website/src/content/docs/docs/`)
-at that tag, as plain Markdown. Its sha256 is in the release's `SHA256SUMS` and in `fornax4j-docs-<version>.zip.sha256`
-(`sha256sum`'s line, which `sha256sum -c` checks). The release workflow's `docs` job builds it with
+at that tag, as plain Markdown. Beside it is `fornax4j-docs-<version>.md`, every page in one file (the text of
+`/llms-full.txt`, with the version and commit in its head), for attaching to an assistant. Their sha256s are in the
+release's `SHA256SUMS` and in `fornax4j-docs-<version>.zip.sha256` and `fornax4j-docs-<version>.md.sha256`
+(`sha256sum`'s lines, which `sha256sum -c` checks). The release workflow's `docs` job builds both with
 `website/scripts/docs-markdown.ts`, the generator that makes the site's `/llms.txt` and `/llms-full.txt`; the Website
-workflow builds it on every pull request that touches `website/`, and fails on a page it can't flatten.
+workflow builds them on every pull request that touches `website/`, and fails on a page it can't flatten.
+
+The site serves the latest release's own two at fixed paths, `/docs.zip` and `/fornax4j-docs.md`, offered with
+`/llms.txt` at `/docs/download/`. Its build takes them from GitHub's latest release (`releases/latest`), checks each
+against the release's `SHA256SUMS` and its `.sha256`, and fails unless the zip's `index.json` names that release; for a
+release from before the single file (0.4.2 and earlier) it makes `fornax4j-docs.md` from the zip's pages, so both
+are exactly that release's docs. Its build fails if GitHub can't be reached, or the release has no docs zip yet; only
+`npm run dev`, away from CI, falls back to the working tree's pages, labelled an unreleased build. `/llms.txt` and
+`/llms-full.txt` are different: they are the site's current pages, built from main, and mark the pages the sidebar
+badges Next (`astro.config.mjs`) as the next release's, in llms.txt's line and under the page's title in
+llms-full.txt. Take a page's Next badge off when a release has it: the build warns about a Next page the latest
+release already holds. `npm test` also fails unless the docs' `org.fornax4j:fornax-*` coordinates (not ONNX Runtime's
+or ffmpeg's platform jars, which have a version of their own) name one released version, which step 10 sets.
 
 **The format is stable.** Apps pin a Fornax4j version and ingest that version's zip, so a reader written for one
 release reads the next. Any change to the format is called out in the changelog, and a change that could break a

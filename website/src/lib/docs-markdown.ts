@@ -1,13 +1,14 @@
 /**
  * The docs as plain Markdown: each page under src/content/docs/docs/ flattened (front matter to a `# Title`, Starlight
- * and site components to text, links made absolute), and what is made from them: the release's docs zip
- * (fornax4j-docs-<version>.zip, its layout documented in RELEASING.md) and the site's /llms.txt and /llms-full.txt.
- * One pipeline for all three; scripts/docs-markdown.ts runs it. A page it can't flatten (an unknown component, JSX in
+ * and site components to text, links made absolute), and what is made from them: a release's docs zip
+ * (fornax4j-docs-<version>.zip, its layout documented in RELEASING.md) and single file (.md), and the site's
+ * /llms.txt and /llms-full.txt (the site's /docs.zip and /fornax4j-docs.md are the latest release's own: docs-release.ts).
+ * One pipeline for all of them; scripts/docs-markdown.ts runs it. A page it can't flatten (an unknown component, JSX in
  * an expression, an import it can't resolve) is an error naming the page, never quietly dropped text.
  *
  * Pure functions of their inputs, Node's standard library only, so `npm test` covers them without the site's packages.
  */
-import { crc32, deflateRawSync } from 'node:zlib';
+import { crc32, deflateRawSync, inflateRawSync } from 'node:zlib';
 
 export const SITE = 'https://fornax4j.org';
 /** The zip's format, in index.json. Raised on any change that breaks a reader of the previous one (RELEASING.md). */
@@ -429,6 +430,32 @@ export const sidebarOf = (config: string): Section[] => {
     return sections;
 };
 
+/**
+ * The URL paths of the pages the sidebar badges Next, read from astro.config.mjs's text as sidebarOf reads it: an item
+ * `{ slug: 'docs/...', badge: { text: 'Next', ... } }` or `badge: 'Next'` (or `link: '/docs/...'`), its keys in any order.
+ */
+export const nextPagesOf = (config: string): Set<string> => {
+    const start = config.indexOf('sidebar:');
+    if (start < 0) {
+        throw new FlattenError('astro.config.mjs has no sidebar');
+    }
+    const urls = new Set<string>();
+    // `badge: { text: 'Next', ... }`, or Starlight's shorthand, `badge: 'Next'`.
+    for (const m of config.slice(start).matchAll(/\{([^{}]*)badge:\s*(?:\{([^{}]*)\}|'([^']*)')([^{}]*)\}/g)) {
+        if (!(m[3] === 'Next' || (m[2] !== undefined && /\btext:\s*'Next'/.test(m[2])))) {
+            continue;
+        }
+        const item = m[1] + m[4];
+        const target = /slug:\s*'(docs\/[^']*)'/.exec(item)?.[1] ?? /link:\s*'(\/docs\/[^']*)'/.exec(item)?.[1];
+        if (!target) {
+            throw new FlattenError(`a Next badge on a sidebar item with no docs slug or link: {${item.trim()}}`);
+        }
+        const url = target.startsWith('/') ? target : `/${target}`;
+        urls.add(url.endsWith('/') ? url : `${url}/`);
+    }
+    return urls;
+};
+
 /** The pages grouped by the sidebar's sections, in its order; a page it doesn't list goes under "More". */
 export const grouped = (pages: Page[], sidebar: Section[]): { label: string; pages: Page[] }[] => {
     const byPath = new Map(pages.map((p) => [new URL(p.url).pathname, p]));
@@ -456,15 +483,43 @@ export interface About {
     summary: string;
     version?: string;
     commit?: string;
+    /**
+     * Built from the working tree, not taken from a release: `npm run dev` when GitHub can't be reached. The first line
+     * says so, and version is UNRELEASED.
+     */
+    unreleased?: boolean;
 }
+
+/** The version an unreleased build's zip names in its index.json, in place of a release's. */
+export const UNRELEASED = 'unreleased';
+
+/** The first line of the index and of the one file; an unreleased build says it is one. */
+const titleOf = (about: About): string =>
+    `# Fornax4j documentation${about.unreleased ? ' (unreleased build: not a release\'s docs)' : ''}`;
+
+/**
+ * The pages the sidebar badges Next: what the next release brings, which the latest release (`latest`, when known)
+ * doesn't have. llms.txt and llms-full.txt, which are the site's current pages, mark them (nextPagesOf).
+ */
+export interface NextPages {
+    /** Their URL paths: /docs/guides/cli/. */
+    urls: Set<string>;
+    latest?: string;
+}
+
+/** The line under a Next page's title in llms-full.txt. */
+export const nextLineOf = (latest?: string): string =>
+    `Next: this page describes what's coming in the next release; it isn't in the latest release${latest ? `, ${latest}` : ''}.`;
+
+const isNext = (p: Page, next?: NextPages): boolean => !!next?.urls.has(new URL(p.url).pathname);
 
 /**
  * The index of every page, in the llms.txt convention: a title, a summary as a quote, then a section per sidebar group
  * with a line per page. For the zip (index.md), each line links the page's file and names its URL; for the site
  * (llms.txt), it links the URL.
  */
-export const indexOf = (pages: Page[], sidebar: Section[], about: About, linkTo: 'files' | 'urls'): string => {
-    const out = ['# Fornax4j documentation', '', `> ${about.summary}`, ''];
+export const indexOf = (pages: Page[], sidebar: Section[], about: About, linkTo: 'files' | 'urls', next?: NextPages): string => {
+    const out = [titleOf(about), '', `> ${about.summary}`, ''];
     if (about.version) {
         out.push(`Fornax4j ${about.version}${about.commit ? `, commit ${about.commit}` : ''}. Each page is in Markdown, at`
             + ' the path given, and on the web at the URL beside it.', '');
@@ -476,7 +531,8 @@ export const indexOf = (pages: Page[], sidebar: Section[], about: About, linkTo:
     for (const g of grouped(pages, sidebar)) {
         out.push(`## ${g.label}`, '');
         for (const p of g.pages) {
-            const line = linkTo === 'files' ? `- [${labelOf(p.title)}](${p.path}) (${p.url})` : `- [${labelOf(p.title)}](${p.url})`;
+            const link = linkTo === 'files' ? `- [${labelOf(p.title)}](${p.path}) (${p.url})` : `- [${labelOf(p.title)}](${p.url})`;
+            const line = isNext(p, next) ? `${link} (next release)` : link;
             out.push(p.description ? `${line}: ${p.description}` : line);
         }
         out.push('');
@@ -484,11 +540,21 @@ export const indexOf = (pages: Page[], sidebar: Section[], about: About, linkTo:
     return out.join('\n');
 };
 
-/** llms-full.txt: the index's head, then every page in sidebar order, each under its URL. */
-export const fullTextOf = (pages: Page[], sidebar: Section[], about: About): string => {
-    const out = ['# Fornax4j documentation', '', `> ${about.summary}`, '', `Every page of ${SITE}/docs/, as Markdown.`, ''];
+/**
+ * Every page in one file, in sidebar order, each under its URL: llms-full.txt (the site's current pages, the Next ones
+ * marked under their title), and with a version (and its commit) fornax4j-docs-<version>.md on a release, which names
+ * it in its head.
+ */
+export const fullTextOf = (pages: Page[], sidebar: Section[], about: About, next?: NextPages): string => {
+    const of = about.version ? `, Fornax4j ${about.version}${about.commit ? ` (commit ${about.commit})` : ''}` : '';
+    const out = [titleOf(about), '', `> ${about.summary}`, '', `Every page of ${SITE}/docs/${of}, as Markdown.`, ''];
     for (const p of grouped(pages, sidebar).flatMap((g) => g.pages)) {
-        out.push('---', '', `Source: ${p.url}`, '', p.markdown.trimEnd(), '');
+        let md = p.markdown.trimEnd();
+        if (isNext(p, next)) {
+            const [title, ...body] = md.split('\n');
+            md = [title, '', nextLineOf(next!.latest), ...body].join('\n');
+        }
+        out.push('---', '', `Source: ${p.url}`, '', md, '');
     }
     return out.join('\n');
 };
@@ -505,6 +571,17 @@ export const manifestOf = (pages: Page[], sidebar: Section[], version: string, c
 // ---------------------------------------------------------------------------------------------------------------------
 // The zip
 
+/** A relative path of plain segments, or an error: nothing a reader's unzip could write outside its folder. */
+const entryPath = (name: string): string => {
+    if (!name || name.split('/').some((s) => s === '' || s === '.' || s === '..') || /[\\:\u0000]/.test(name)) {
+        throw new FlattenError(`not a path for a zip entry: ${JSON.stringify(name)}`);
+    }
+    return name;
+};
+
+/** The most unzip() inflates from one zip, all entries together: a docs zip holds a few MB. */
+export const MAX_UNZIPPED = 100_000_000;
+
 /**
  * A zip of the given files, deflated, in the order given. Every entry is dated 1980-01-01, so the same files make
  * the same bytes, and the same sha256.
@@ -515,10 +592,7 @@ export const zip = (files: { name: string; data: Buffer }[]): Buffer => {
     const centrals: Buffer[] = [];
     let offset = 0;
     for (const f of files) {
-        // A relative path of plain segments: nothing a reader's unzip could write outside its folder.
-        if (!f.name || f.name.split('/').some((s) => s === '' || s === '.' || s === '..') || /[\\:\u0000]/.test(f.name)) {
-            throw new FlattenError(`not a path for a zip entry: ${JSON.stringify(f.name)}`);
-        }
+        entryPath(f.name);
         const name = Buffer.from(f.name, 'utf8');
         const deflated = deflateRawSync(f.data, { level: 9 });
         const crc = crc32(f.data);
@@ -562,6 +636,58 @@ export const zip = (files: { name: string; data: Buffer }[]): Buffer => {
     return Buffer.concat([...locals, ...centrals, end]);
 };
 
+/**
+ * A zip's entries, in order, read back through its central directory: what zip() writes (stored or deflated entries,
+ * no zip64, each named a relative path inside the zip). Anything else is an error, never a partial read, and so is an
+ * entry that inflates past its recorded length or entries past `limit` bytes in all.
+ */
+export const unzip = (z: Buffer, limit = MAX_UNZIPPED): { name: string; data: Buffer }[] => {
+    const end = z.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    if (end < 0 || end + 22 > z.length) {
+        throw new FlattenError('not a zip: no end of central directory');
+    }
+    const count = z.readUInt16LE(end + 10);
+    let at = z.readUInt32LE(end + 16);
+    const out: { name: string; data: Buffer }[] = [];
+    let total = 0;
+    for (let i = 0; i < count; i++) {
+        if (at + 46 > end || z.readUInt32LE(at) !== 0x02014b50) {
+            throw new FlattenError(`not a zip: entry ${i} has no central directory record`);
+        }
+        const method = z.readUInt16LE(at + 10);
+        const size = z.readUInt32LE(at + 20);
+        const length = z.readUInt32LE(at + 24);
+        const nameLength = z.readUInt16LE(at + 28);
+        const local = z.readUInt32LE(at + 42);
+        const name = entryPath(z.subarray(at + 46, at + 46 + nameLength).toString('utf8'));
+        total += length;
+        if (total > limit) {
+            throw new FlattenError(`not a docs zip: more than ${limit} bytes unzipped`);
+        }
+        if (local + 30 > z.length || z.readUInt32LE(local) !== 0x04034b50) {
+            throw new FlattenError(`not a zip: ${name} has no local header`);
+        }
+        const start = local + 30 + z.readUInt16LE(local + 26) + z.readUInt16LE(local + 28);
+        const raw = z.subarray(start, start + size);
+        if (method !== 0 && method !== 8) {
+            throw new FlattenError(`${name}: compression method ${method}, not stored or deflated`);
+        }
+        let data: Buffer;
+        try {
+            // Never more than the record says: a zip bomb stops there.
+            data = method === 8 ? inflateRawSync(raw, { maxOutputLength: Math.max(length, 1) }) : Buffer.from(raw);
+        } catch (e) {
+            throw new FlattenError(`${name}: it doesn't inflate to the zip's recorded ${length} bytes (${(e as Error).message})`);
+        }
+        if (data.length !== length || crc32(data) !== z.readUInt32LE(at + 16)) {
+            throw new FlattenError(`${name}: its length or CRC doesn't match the zip's record`);
+        }
+        out.push({ name, data });
+        at += 46 + nameLength + z.readUInt16LE(at + 30) + z.readUInt16LE(at + 32);
+    }
+    return out;
+};
+
 /** The docs zip's files: index.md, index.json, then each page at its path. */
 export const docsZip = (pages: Page[], sidebar: Section[], about: About & { version: string; commit: string }): Buffer =>
     zip([
@@ -569,3 +695,66 @@ export const docsZip = (pages: Page[], sidebar: Section[], about: About & { vers
         { name: 'index.json', data: Buffer.from(manifestOf(pages, sidebar, about.version, about.commit)) },
         ...grouped(pages, sidebar).flatMap((g) => g.pages).map((p) => ({ name: p.path, data: Buffer.from(p.markdown) })),
     ]);
+
+/**
+ * A release's one file, made from its docs zip, for a release that attached no fornax4j-docs-<version>.md (0.4.2 and
+ * earlier): its pages in index.json's order, under the summary its index.md quotes, flattened as fullTextOf flattens
+ * them, so it holds exactly that release's docs.
+ */
+export const fullTextOfZip = (z: Buffer): string => {
+    const entries = new Map(unzip(z).map((e) => [e.name, e.data.toString('utf8')]));
+    const manifest = entries.get('index.json');
+    const index = entries.get('index.md');
+    if (!manifest || !index) {
+        throw new FlattenError('a docs zip without its index.json and index.md');
+    }
+    const { version, commit, pages } = JSON.parse(manifest) as { version: string; commit: string; pages: { path: string; title: string; url: string }[] };
+    const summary = /^> (.*)$/m.exec(index)?.[1];
+    if (!summary || typeof version !== 'string' || !Array.isArray(pages)) {
+        throw new FlattenError('a docs zip whose index.json or index.md is not as RELEASING.md describes');
+    }
+    const held: Page[] = pages.map((p) => {
+        const markdown = entries.get(p.path);
+        if (markdown === undefined) {
+            throw new FlattenError(`the docs zip's index.json lists ${p.path}, which it doesn't hold`);
+        }
+        return { path: p.path, title: p.title, description: '', url: p.url, markdown };
+    });
+    const order = [{ label: '', urls: held.map((p) => new URL(p.url).pathname) }];
+    return fullTextOf(held, order, { summary, version, commit });
+};
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The version the docs name
+
+const VERSION = /^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$/;
+
+/** Whether a string is a release's version (0.4.2, 0.5.0-rc.1): what a release tag carries, without its v. */
+export const isVersion = (v: string): boolean => VERSION.test(v);
+
+/**
+ * The Fornax4j release the docs pages document: the version in every `org.fornax4j:fornax-<module>:<version>` they
+ * name, which release step 10 (RELEASING.md) sets right after a release, as it does in the README and the samples.
+ * ONNX Runtime's and ffmpeg's platform jars (fornax-onnxruntime-<os>-<arch>, fornax-ffmpeg-<os>-<arch>) are left out:
+ * they have a version of their own (RELEASING.md).
+ * Docs naming no version, two versions, or a -SNAPSHOT are an error naming the pages: `npm test` runs it over the real
+ * docs, so a half-done step 10 fails. The site's /docs.zip and /fornax4j-docs.md don't use it: they are the latest
+ * release's own, labelled by that release (docs-release.ts).
+ */
+export const releasedVersionOf = (sources: { file: string; text: string }[]): string => {
+    const found = new Map<string, Set<string>>();
+    for (const { file, text } of sources) {
+        for (const m of text.matchAll(/\borg\.fornax4j:fornax-(?!(?:onnxruntime|ffmpeg)-)[a-z0-9_-]+:([0-9][0-9A-Za-z.-]*[0-9A-Za-z])/g)) {
+            found.set(m[1], (found.get(m[1]) ?? new Set()).add(file));
+        }
+    }
+    const where = [...found].map(([v, files]) => `${v} (${[...files].join(', ')})`).join('; ');
+    if (found.size !== 1) {
+        throw new FlattenError(found.size ? `the docs name more than one Fornax4j version: ${where}` : 'the docs name no Fornax4j version (org.fornax4j:fornax-<module>:<version>)');
+    }
+    const [version] = found.keys();
+    if (!isVersion(version) || /SNAPSHOT/i.test(version)) {
+        throw new FlattenError(`the docs name ${version}, not a release's version: ${where}`);
+    }
+    return version;
+};

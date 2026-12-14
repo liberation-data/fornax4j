@@ -7,11 +7,11 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { inflateRawSync } from 'node:zlib';
 import { COMPONENTS } from './docs-components.ts';
 import {
-    FORMAT, FlattenError, absolute, docsZip, flatten, fullTextOf, indexOf, manifestOf, parseFrontMatter, sidebarOf, urlPathOf,
-    zip, zipPathOf, type FlattenContext, type Page,
+    FORMAT, FlattenError, UNRELEASED, absolute, docsZip, flatten, fullTextOf, fullTextOfZip, indexOf, isVersion, manifestOf,
+    nextLineOf, nextPagesOf, parseFrontMatter, releasedVersionOf, sidebarOf, unzip as unzipEntries, urlPathOf, zip,
+    zipPathOf, type FlattenContext, type Page,
 } from './docs-markdown.ts';
 
 const URL_ = 'https://fornax4j.org/docs/guides/cli/';
@@ -250,6 +250,67 @@ test('the sidebar gives the sections and their order; a page it doesn\'t list go
     assert.ok(full.indexOf('Source: https://fornax4j.org/docs/\n\n# Introduction') < full.indexOf('Source: https://fornax4j.org/docs/guides/cli/'));
 });
 
+test('the one-file docs name their version and commit when they have one; llms-full.txt names neither', () => {
+    const full = fullTextOf(pages, sidebar, { summary: 'Java and models.' });
+    assert.match(full, /^# Fornax4j documentation\n\n> Java and models\.\n\nEvery page of https:\/\/fornax4j\.org\/docs\/, as Markdown\.\n/);
+    const versioned = fullTextOf(pages, sidebar, { summary: 'Java and models.', version: '0.3.9', commit: 'c'.repeat(40) });
+    assert.match(versioned, /\n\nEvery page of https:\/\/fornax4j\.org\/docs\/, Fornax4j 0\.3\.9 \(commit c{40}\), as Markdown\.\n/);
+    assert.equal(versioned.slice(versioned.indexOf('---')), full.slice(full.indexOf('---')));
+});
+
+test('the sidebar\'s Next badges give the next release\'s pages, by slug or link, the badge\'s keys in any order', () => {
+    const next = nextPagesOf(`sidebar: [
+        { label: 'Guides', items: [
+            { slug: 'docs/guides/cli', badge: { text: 'Next', variant: 'default' } },
+            { badge: { variant: 'note', text: 'Next' }, label: 'Server', link: '/docs/guides/server' },
+            { slug: 'docs/guides/beta', badge: { text: 'Beta', variant: 'caution' } },
+            { slug: 'docs/guides/plain' },
+            'docs/guides/bare',
+            { slug: 'docs/guides/short', badge: 'Next' },
+            { slug: 'docs/guides/new', badge: 'New' },
+        ] },
+    ]`);
+    assert.deepEqual([...next], ['/docs/guides/cli/', '/docs/guides/server/', '/docs/guides/short/']);
+    assert.throws(() => nextPagesOf("sidebar: [{ label: 'Out', badge: { text: 'Next' } }]"), /Next badge on a sidebar item with no docs slug/);
+});
+
+test('llms.txt and llms-full.txt mark the next release\'s pages, naming the latest release when known', () => {
+    const next = { urls: new Set(['/docs/guides/cli/']), latest: '0.4.2' };
+    const llms = indexOf(pages, sidebar, { summary: 'Java and models.' }, 'urls', next);
+    assert.match(llms, /^- \[The fornax command\]\(https:\/\/fornax4j\.org\/docs\/guides\/cli\/\) \(next release\)$/m);
+    assert.match(llms, /^- \[Introduction\]\(https:\/\/fornax4j\.org\/docs\/\): What it is\.$/m);
+    const withDescription = indexOf(pages, sidebar, { summary: 's' }, 'urls', { urls: new Set(['/docs/']) });
+    assert.match(withDescription, /^- \[Introduction\]\(https:\/\/fornax4j\.org\/docs\/\) \(next release\): What it is\.$/m);
+
+    const full = fullTextOf(pages, sidebar, { summary: 'Java and models.' }, next);
+    assert.ok(full.includes('Source: https://fornax4j.org/docs/guides/cli/\n\n# The fornax command\n\n'
+        + 'Next: this page describes what\'s coming in the next release; it isn\'t in the latest release, 0.4.2.\n\nRun it.\n'));
+    assert.equal(full.split('Next: ').length, 2, 'only the Next page is marked');
+    assert.equal(nextLineOf(), 'Next: this page describes what\'s coming in the next release; it isn\'t in the latest release.');
+    // Unmarked without Next pages, as a release's own files are.
+    assert.equal(fullTextOf(pages, sidebar, { summary: 'Java and models.' }, { urls: new Set() }), fullTextOf(pages, sidebar, { summary: 'Java and models.' }));
+});
+
+test('a release\'s one file made from its zip is the one file built with it, from the zip alone', () => {
+    const about = { summary: 'Java and models.', version: '0.4.2', commit: 'c'.repeat(40) };
+    const z = docsZip(pages, sidebar, about);
+    assert.equal(fullTextOfZip(z), fullTextOf(pages, sidebar, about));
+    assert.match(fullTextOfZip(z), /Every page of https:\/\/fornax4j\.org\/docs\/, Fornax4j 0\.4\.2 \(commit c{40}\), as Markdown\./);
+    assert.throws(() => fullTextOfZip(zip([{ name: 'index.md', data: Buffer.from('# x\n\n> s\n') }])), /without its index\.json and index\.md/);
+    const lying = zip([
+        { name: 'index.md', data: Buffer.from('# x\n\n> s\n') },
+        { name: 'index.json', data: Buffer.from(JSON.stringify({ version: '0.4.2', commit: 'c', pages: [{ path: 'docs/gone.md', title: 'G', url: 'https://fornax4j.org/docs/gone/' }] })) },
+    ]);
+    assert.throws(() => fullTextOfZip(lying), /lists docs\/gone\.md, which it doesn't hold/);
+});
+
+test('an unreleased build says so in its first line', () => {
+    const about = { summary: 's', version: UNRELEASED, commit: 'c'.repeat(40), unreleased: true };
+    assert.match(fullTextOf(pages, sidebar, about), /^# Fornax4j documentation \(unreleased build: not a release's docs\)\n/);
+    assert.match(indexOf(pages, sidebar, about, 'files'), /^# Fornax4j documentation \(unreleased build: not a release's docs\)\n/);
+    assert.match(fullTextOf(pages, sidebar, { summary: 's' }), /^# Fornax4j documentation\n/);
+});
+
 test('a title\'s brackets and backslashes are escaped in the index lines, not in index.json', () => {
     const odd: Page[] = [{ ...pages[0], title: 'Models [beta] \\ more' }];
     const label = 'Models \\[beta\\] \\\\ more';
@@ -271,24 +332,8 @@ test('index.json: the format, version, commit and every page with its path, titl
     });
 });
 
-/** A zip's entries, read back from its central directory. */
-const unzip = (z: Buffer): Map<string, string> => {
-    const end = z.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
-    const count = z.readUInt16LE(end + 10);
-    let at = z.readUInt32LE(end + 16);
-    const out = new Map<string, string>();
-    for (let i = 0; i < count; i++) {
-        assert.equal(z.readUInt32LE(at), 0x02014b50);
-        const size = z.readUInt32LE(at + 20);
-        const nameLength = z.readUInt16LE(at + 28);
-        const local = z.readUInt32LE(at + 42);
-        const name = z.subarray(at + 46, at + 46 + nameLength).toString();
-        const data = local + 30 + z.readUInt16LE(local + 26) + z.readUInt16LE(local + 28);
-        out.set(name, inflateRawSync(z.subarray(data, data + size)).toString());
-        at += 46 + nameLength + z.readUInt16LE(at + 30) + z.readUInt16LE(at + 32);
-    }
-    return out;
-};
+/** A zip's entries as text, by name, read back with the lib's own reader. */
+const unzip = (z: Buffer): Map<string, string> => new Map(unzipEntries(z).map((e) => [e.name, e.data.toString()]));
 
 test('the zip holds index.md, index.json and each page at its path, and the same pages make the same bytes', () => {
     const about = { summary: 'Java and models.', version: '0.3.9', commit: 'c'.repeat(40) };
@@ -306,6 +351,68 @@ test('a zip entry\'s name can only be a relative path inside the zip', () => {
         assert.throws(() => zip([{ name, data }]), FlattenError, name);
     }
     assert.deepEqual([...unzip(zip([{ name: 'docs/guides/cli.md', data }])).keys()], ['docs/guides/cli.md']);
+});
+
+/** A zip's bytes with every copy of one entry name (its local and central records' own) swapped for another as long. */
+const renamed = (z: Buffer, from: string, to: string): Buffer =>
+    Buffer.from(z.toString('latin1').split(from).join(to), 'latin1');
+
+test('unzip refuses an entry named outside the zip, as zip() does', () => {
+    const z = zip([{ name: 'aa/x.md', data: Buffer.from('x') }, { name: 'b.md', data: Buffer.from('y') }]);
+    for (const name of ['../x.md', '/aa/x.m', 'aa\\x.md']) {
+        assert.throws(() => unzipEntries(renamed(z, 'aa/x.md', name)), (e: Error) => e instanceof FlattenError && /not a path for a zip entry/.test(e.message), name);
+    }
+});
+
+test('unzip refuses a zip that inflates beyond its records, or past the limit in all', () => {
+    const big = zip([{ name: 'a.md', data: Buffer.alloc(1_000_000) }, { name: 'b.md', data: Buffer.alloc(1_000_000) }]);
+    assert.equal(unzipEntries(big).length, 2);
+    assert.throws(() => unzipEntries(big, 1_500_000), (e: Error) => e instanceof FlattenError && /more than 1500000 bytes unzipped/.test(e.message));
+    // The central record says 10 bytes; the data inflates to a million.
+    const bomb = Buffer.from(big);
+    const central = bomb.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    bomb.writeUInt32LE(10, central + 24);
+    assert.throws(() => unzipEntries(bomb), FlattenError);
+});
+
+test('a zip that isn\'t one, or is damaged, is an error rather than a partial read', () => {
+    const z = zip([{ name: 'a.md', data: Buffer.from('hello hello hello') }]);
+    assert.throws(() => unzipEntries(Buffer.from('not a zip')), FlattenError);
+    const damaged = Buffer.from(z);
+    damaged[40] ^= 0xff; // inside the deflated data
+    assert.throws(() => unzipEntries(damaged));
+});
+
+test('the docs\' version is the one their org.fornax4j coordinates name, and only one', () => {
+    const doc = (file: string, text: string) => ({ file, text });
+    assert.equal(releasedVersionOf([
+        doc('a.md', 'implementation(platform("org.fornax4j:fornax-bom:0.4.2"))'),
+        doc('b.md', 'jbang org.fornax4j:fornax-cli:0.4.2`. And org.fornax4j:fornax-llama:0.4.2.'),
+        doc('c.md', 'No coordinates here; <version>9.9.9</version> is not one either.'),
+    ]), '0.4.2');
+    assert.throws(() => releasedVersionOf([doc('a.md', 'org.fornax4j:fornax-bom:0.4.2'), doc('b.md', 'org.fornax4j:fornax-cli:0.4.1')]),
+        /more than one Fornax4j version: 0\.4\.2 \(a\.md\); 0\.4\.1 \(b\.md\)/);
+    assert.throws(() => releasedVersionOf([doc('a.md', 'no version')]), /name no Fornax4j version/);
+    assert.throws(() => releasedVersionOf([doc('a.md', 'org.fornax4j:fornax-bom:0.4.3-SNAPSHOT')]), /not a release's version/);
+    assert.ok(isVersion('0.5.0-rc.1') && !isVersion('v0.4.2') && !isVersion('0.4'));
+});
+
+test('the docs\' version: a pre-release counts, a code block\'s other numbers don\'t, and every module is read', () => {
+    const doc = (file: string, text: string) => ({ file, text });
+    assert.equal(releasedVersionOf([
+        doc('a.md', '```kotlin\nimplementation(platform("org.fornax4j:fornax-bom:0.5.0-rc1"))\njvmTarget = "21.0.1"\n```'),
+        doc('b.md', 'org.fornax4j:fornax-cli:0.5.0-rc1, as `java -version` 25.0.1 says.'),
+    ]), '0.5.0-rc1');
+    // A platform's natives jar (x86_64) is a module too: its version counts like any other's.
+    assert.throws(() => releasedVersionOf([
+        doc('a.md', 'org.fornax4j:fornax-bom:0.4.2'), doc('b.md', 'org.fornax4j:fornax-natives-linux-x86_64-vulkan:0.4.1'),
+    ]), /more than one Fornax4j version: 0\.4\.2 \(a\.md\); 0\.4\.1 \(b\.md\)/);
+    // ONNX Runtime's and ffmpeg's platform jars have a version of their own (RELEASING.md), not the release's.
+    assert.equal(releasedVersionOf([
+        doc('a.md', 'org.fornax4j:fornax-bom:0.4.2 and org.fornax4j:fornax-onnxruntime:0.4.2'),
+        doc('b.md', 'org.fornax4j:fornax-onnxruntime-linux-aarch64:1.29.0-1, org.fornax4j:fornax-onnxruntime-linux-x86_64:1.29.0-1'),
+        doc('c.md', 'org.fornax4j:fornax-ffmpeg-macos-aarch64:9.1-1'),
+    ]), '0.4.2');
 });
 
 // The real docs: every page flattens, and nothing of MDX is left outside code.
@@ -336,5 +443,18 @@ test('every real docs page flattens, with no component, import, expression or co
             assert.doesNotMatch(prose, /\{[^}\n]*\}/, `${rel}: an expression left`);
         }
         assert.match(md, /^# \S/, `${rel}: no title`);
+    }
+});
+
+test('the real docs name one released version', () => {
+    const all = files(docsDir).map((file) => ({ file, text: readFileSync(file, 'utf8') }));
+    assert.match(releasedVersionOf(all), /^[0-9]+\.[0-9]+\.[0-9]+$/);
+});
+
+test('every page the real sidebar badges Next is a docs page', () => {
+    const next = nextPagesOf(readFileSync(join(website, 'astro.config.mjs'), 'utf8'));
+    const urls = new Set(files(docsDir).map((file) => urlPathOf(relative(docsDir, file))));
+    for (const url of next) {
+        assert.ok(urls.has(url), `${url} is badged Next but is no docs page`);
     }
 });
