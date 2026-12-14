@@ -8,3 +8,5 @@ shots/
 /public/fornax4j-docs.md
 /public/llms.txt
 /public/llms-full.txt
+# The release they were taken from, for the build's check
+/.docs-release.json

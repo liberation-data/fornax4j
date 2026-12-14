@@ -39,10 +39,14 @@ npm test          # src/lib's tests (node:test)
   release shows up; `npm test` runs `src/lib/github.test.ts` (node:test) against each answer GitHub can give.
 - `scripts/docs-markdown.ts` turns the docs into plain Markdown (`src/lib/docs-markdown.ts`; the site's own components
   in `src/lib/docs-components.ts`): `npm run build` (and `npm run dev`) first writes the downloads into `public/`
-  (git ignores them): `/docs.zip` and `/fornax4j-docs.md` for the release the docs name, `/llms.txt` and
-  `/llms-full.txt`. `src/pages/docs/download.astro` offers them with their sizes, linked from the docs' footer
+  (git ignores them). `/docs.zip` and `/fornax4j-docs.md` are the latest release's docs, taken from its GitHub
+  release and checked against its sha256s (`src/lib/docs-release.ts`; for 0.4.2 and earlier the `.md` is made from the
+  release's zip); `/llms.txt` and `/llms-full.txt` are the site's current pages, the ones the sidebar badges Next
+  marked as the next release's. Without GitHub, `npm run build` fails; `npm run dev` (not on CI) falls back to the
+  working tree's pages, labelled an unreleased build on the download page and in the file's first line.
+  `src/pages/docs/download.astro` offers them with their sizes, linked from the docs' footer
   (`src/components/docs/Footer.astro`), the docs' landing page and the landing page's footer, and the build fails
-  unless `dist/` has them all (`src/lib/downloads.ts`). Each release attaches `fornax4j-docs-<version>.zip` and
+  unless `dist/` has them all, the zip for the latest release (`src/lib/downloads.ts`). Each release attaches `fornax4j-docs-<version>.zip` and
   `.md` from it (format in [RELEASING.md](../RELEASING.md)). A page it
   can't flatten fails the build: a new component in `src/components/docs/` needs a renderer there too, and JSX goes in
   a component, not in a page's `{...}`.

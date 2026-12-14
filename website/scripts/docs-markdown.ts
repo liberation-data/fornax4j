@@ -4,11 +4,15 @@
  *   node scripts/docs-markdown.ts release --version <version> [--commit <sha>] --out <dir>
  *       writes a release's <dir>/fornax4j-docs-<version>.zip (its layout is in RELEASING.md) and
  *       <dir>/fornax4j-docs-<version>.md (every page in one file); the commit defaults to git's HEAD
- *   node scripts/docs-markdown.ts site <dir>
- *       writes the site's downloads into <dir>: docs.zip and fornax4j-docs.md for the release the docs name (the
- *       version in their org.fornax4j coordinates), llms.txt and llms-full.txt; `npm run build` runs it into public/
+ *   node scripts/docs-markdown.ts site <dir> [--unreleased-ok]
+ *       writes the site's downloads into <dir>: docs.zip and fornax4j-docs.md, the latest release's own, from its
+ *       GitHub release (src/lib/docs-release.ts), and llms.txt and llms-full.txt, the site's current pages with the
+ *       next release's (the sidebar's Next badge) marked; `npm run build` runs it into public/. Without GitHub it
+ *       fails, unless --unreleased-ok (`npm run dev`) and not on CI: then docs.zip and fornax4j-docs.md are built from
+ *       the working tree, labelled an unreleased build. It records the release in website/.docs-release.json
  *   node scripts/docs-markdown.ts check <dist>
- *       fails, naming each, unless the built site has every download, for that version, and the page offering them
+ *       fails, naming each, unless the built site has every download, the zip and the one file for the latest release
+ *       (as recorded), and the page offering them
  *
  * Each fails, naming every page it can't flatten, rather than leave a page out. Node's standard library only.
  */
@@ -18,10 +22,11 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMPONENTS } from '../src/lib/docs-components.ts';
 import {
-    FlattenError, SITE, docsZip, flatten, fullTextOf, indexOf, isVersion, parseFrontMatter, releasedVersionOf, sidebarOf,
-    urlPathOf, zipPathOf, type Page,
+    FlattenError, SITE, UNRELEASED, docsZip, flatten, fullTextOf, indexOf, isVersion, nextPagesOf, parseFrontMatter,
+    sidebarOf, unzip, urlPathOf, zipPathOf, type Page,
 } from '../src/lib/docs-markdown.ts';
-import { DOWNLOADS, checkSite } from '../src/lib/downloads.ts';
+import { docsRelease, isCi, siteDocs } from '../src/lib/docs-release.ts';
+import { DOWNLOADS, RECORD, checkSite, latestOf, type DocsRecord } from '../src/lib/downloads.ts';
 
 const website = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const docsDir = join(website, 'src/content/docs/docs');
@@ -68,10 +73,6 @@ if (!summary) {
     throw new Error('astro.config.mjs has no description');
 }
 
-/** The release the docs pages name (releasedVersionOf), which the site's downloads are for. */
-const docsVersion = (): string =>
-    releasedVersionOf(files(docsDir).map((file) => ({ file: relative(website, file), text: readFileSync(file, 'utf8') })));
-
 const headCommit = (): string => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: website, encoding: 'utf8' }).trim();
 
 const [command, ...args] = process.argv.slice(2);
@@ -107,31 +108,67 @@ if (command === 'release') {
     writeFileSync(mdFile, fullTextOf(pages, sidebar, about));
     console.log(`${zipFile}, ${mdFile}: ${pages.length} pages`);
 } else if (command === 'site') {
-    const out = args[0];
+    const out = args.find((a) => !a.startsWith('--'));
     if (!out) {
         throw new Error(usage);
     }
-    const version = docsVersion();
-    const about = { summary, version, commit: checkCommit(headCommit()) };
     const pages = loadPages();
+    let docs;
+    try {
+        docs = await siteDocs({
+            release: docsRelease,
+            fromTree: () => {
+                const about = { summary, version: UNRELEASED, commit: checkCommit(headCommit()), unreleased: true };
+                return { zip: docsZip(pages, sidebar, about), markdown: Buffer.from(fullTextOf(pages, sidebar, about)) };
+            },
+            allowUnreleased: args.includes('--unreleased-ok'),
+            ci: isCi(process.env),
+            warn: (message) => console.warn(`\n*** ${message}\n`),
+        });
+    } catch (e) {
+        console.error((e as Error).message);
+        process.exit(1);
+    }
+    const next = { urls: nextPagesOf(config), latest: docs.unreleased ? undefined : docs.version };
+    if (!docs.unreleased) {
+        // A page badged Next that the latest release already has: the badge is likely stale (llms*.txt say it isn't in it).
+        const manifest = unzip(docs.zip).find((e) => e.name === 'index.json')!;
+        const released = new Set((JSON.parse(manifest.data.toString('utf8')).pages as { url: string }[]).map((p) => new URL(p.url).pathname));
+        const stale = [...next.urls].filter((u) => released.has(u));
+        if (stale.length) {
+            console.warn(`The sidebar badges ${stale.length} page${stale.length > 1 ? 's' : ''} Next that Fornax4j ${docs.version}'s docs `
+                + `already hold, and llms.txt and llms-full.txt mark them as not in it: ${stale.join(', ')}. If the release has them, `
+                + 'take the badge off in astro.config.mjs.');
+        }
+    }
     mkdirSync(out, { recursive: true });
-    writeFileSync(join(out, DOWNLOADS.zip), docsZip(pages, sidebar, about));
-    writeFileSync(join(out, DOWNLOADS.single), fullTextOf(pages, sidebar, about));
-    writeFileSync(join(out, DOWNLOADS.index), indexOf(pages, sidebar, { summary }, 'urls'));
-    writeFileSync(join(out, DOWNLOADS.full), fullTextOf(pages, sidebar, { summary }));
-    console.log(`${Object.values(DOWNLOADS).map((f) => join(out, f)).join(', ')}: Fornax4j ${version}, ${pages.length} pages`);
+    writeFileSync(join(out, DOWNLOADS.zip), docs.zip);
+    writeFileSync(join(out, DOWNLOADS.single), docs.markdown);
+    writeFileSync(join(out, DOWNLOADS.index), indexOf(pages, sidebar, { summary }, 'urls', next));
+    writeFileSync(join(out, DOWNLOADS.full), fullTextOf(pages, sidebar, { summary }, next));
+    const record: DocsRecord = { version: docs.version, unreleased: docs.unreleased, url: docs.url };
+    writeFileSync(join(website, RECORD), `${JSON.stringify(record, null, 2)}\n`);
+    console.log(`${Object.values(DOWNLOADS).map((f) => join(out, f)).join(', ')}: ${DOWNLOADS.zip} and ${DOWNLOADS.single} `
+        + `${docs.unreleased ? 'an UNRELEASED BUILD of the working tree' : `Fornax4j ${docs.version}'s, from ${docs.url}`}; `
+        + `${DOWNLOADS.index} and ${DOWNLOADS.full} this tree's ${pages.length} pages, ${next.urls.size} marked Next`);
 } else if (command === 'check') {
     const dist = args[0];
     if (!dist) {
         throw new Error(usage);
     }
-    const version = docsVersion();
+    let version: string;
+    try {
+        version = latestOf(existsSync(join(website, RECORD)) ? readFileSync(join(website, RECORD), 'utf8') : undefined);
+    } catch (e) {
+        console.error(`The site's docs downloads aren't right: ${(e as Error).message}`);
+        process.exit(1);
+    }
     const problems = checkSite((path) => (existsSync(join(dist, path)) ? readFileSync(join(dist, path)) : undefined), version);
     if (problems.length) {
         console.error(`The site's docs downloads aren't right:\n  ${problems.join('\n  ')}`);
         process.exit(1);
     }
-    console.log(`${dist}: the docs downloads for Fornax4j ${version} are there`);
+    console.log(`${dist}: the docs downloads are there, /${DOWNLOADS.zip} and /${DOWNLOADS.single} for Fornax4j ${version}, the latest release`);
 } else {
     throw new Error(usage);
 }

@@ -15,7 +15,8 @@ const github = (path: string): Promise<Response> => {
     return fetch(`https://api.github.com/${path}`, { headers, signal: AbortSignal.timeout(10_000) });
 };
 
-const githubJson = async (path: string): Promise<any> => {
+/** GitHub's API's JSON answer for `path`; an error unless it answers 2xx. */
+export const githubJson = async (path: string): Promise<any> => {
     const response = await github(path);
     if (!response.ok) {
         throw new Error(`GitHub answered ${response.status} for ${path}`);
@@ -38,7 +39,8 @@ export interface StudioRelease {
     linux: Download[];
 }
 
-interface Asset {
+/** A release's attached file, as GitHub's API lists it. */
+export interface Asset {
     name: string;
     size: number;
     browser_download_url: string;

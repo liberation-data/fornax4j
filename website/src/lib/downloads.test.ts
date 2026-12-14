@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { docsZip, fullTextOf, zip, type Page } from './docs-markdown.ts';
-import { DOWNLOADS, DOWNLOAD_PAGE, checkSite, formatSize, summarizeZip } from './downloads.ts';
+import { DOWNLOADS, DOWNLOAD_PAGE, checkSite, formatSize, latestOf, releasePageOf, summarizeZip } from './downloads.ts';
 
 test('sizes read as people read them: bytes, whole KB, then MB to one place', () => {
     assert.equal(formatSize(0), '0 bytes');
@@ -50,7 +50,7 @@ const site = (over: Record<string, Buffer | undefined> = {}) => {
     return (path: string) => files[path];
 };
 
-test('a built site with every download, for the docs\' version, passes the check', () => {
+test('a built site with every download, for the latest release, passes the check', () => {
     assert.equal(DOWNLOAD_PAGE, '/docs/download/');
     assert.deepEqual(checkSite(site(), '0.4.2'), []);
 });
@@ -63,11 +63,21 @@ test('the build fails when /docs.zip, the one file or another download is missin
         ['llms.txt is missing', 'docs/download/index.html is missing']);
 });
 
-test('the build fails when the downloads are for another version, or the page doesn\'t link one', () => {
+test('the build fails when the downloads aren\'t the latest release\'s, or the page doesn\'t link one', () => {
     assert.deepEqual(checkSite(site(), '0.4.3'), ['docs.zip is for 0.4.2, not 0.4.3', 'fornax4j-docs.md doesn\'t say it is for Fornax4j 0.4.3']);
     assert.deepEqual(checkSite(site({ [DOWNLOADS.single]: Buffer.from(fullTextOf(pages, sidebar, { summary: 's' })) }), '0.4.2'),
         ['fornax4j-docs.md doesn\'t say it is for Fornax4j 0.4.2']);
     assert.deepEqual(checkSite(site({ [DOWNLOADS.zip]: Buffer.from('not a zip') }), '0.4.2'), ['docs.zip: not a zip: no end of central directory']);
     assert.deepEqual(checkSite(site({ 'docs/download/index.html': Buffer.from(`<a href="/${DOWNLOADS.zip}">`) }), '0.4.2'),
         ['docs/download/index.html doesn\'t link /fornax4j-docs.md', 'docs/download/index.html doesn\'t link /llms.txt']);
+});
+
+test('the check holds the site to the release `site` took the docs from, and never passes an unreleased build', () => {
+    assert.equal(latestOf(JSON.stringify({ version: '0.4.2', unreleased: false, url: 'https://r' })), '0.4.2');
+    assert.throws(() => latestOf(undefined), /no \.docs-release\.json: run `npm run downloads`/);
+    assert.throws(() => latestOf(JSON.stringify({ version: 'unreleased', unreleased: true })), /an unreleased build of the working tree/);
+    // A newer release than the zip served: the check names both.
+    assert.deepEqual(checkSite(site(), latestOf(JSON.stringify({ version: '0.4.3', unreleased: false }))),
+        ['docs.zip is for 0.4.2, not 0.4.3', 'fornax4j-docs.md doesn\'t say it is for Fornax4j 0.4.3']);
+    assert.equal(releasePageOf('0.4.2'), 'https://github.com/liberation-data/fornax4j/releases/tag/v0.4.2');
 });

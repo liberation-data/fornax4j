@@ -1,24 +1,55 @@
 /**
  * The docs as downloads on fornax4j.org: what `npm run build` serves beside the pages (scripts/docs-markdown.ts
  * `site` writes them into public/, and `check` looks for them in dist/), the sizes the download page shows, and the
- * check that fails the build when one is missing. Node's standard library only, so `npm test` covers it.
+ * check that fails the build when one is missing or isn't the latest release's. Node's standard library only, so
+ * `npm test` covers it.
  */
-import { unzip } from './docs-markdown.ts';
+import { UNRELEASED, unzip } from './docs-markdown.ts';
 
 /** The site's downloads, at fixed paths: a tool looks for /docs.zip, then /llms-full.txt, then /llms.txt. */
 export const DOWNLOADS = {
-    /** Every page in one Markdown file, under a name a person knows when they attach it. */
+    /** The latest release's docs in one Markdown file, as its GitHub release attaches it (or made from its zip). */
     single: 'fornax4j-docs.md',
-    /** The latest release's docs zip, as each GitHub release attaches it (RELEASING.md). */
+    /** The latest release's docs zip, as its GitHub release attaches it (RELEASING.md). */
     zip: 'docs.zip',
-    /** The llms.txt index: the pages, a line each, linking their URLs. */
+    /** The llms.txt index: the site's current pages, a line each, linking their URLs, the next release's marked. */
     index: 'llms.txt',
-    /** llms-full.txt: the single file's pages, under the llms.txt convention's name. */
+    /** llms-full.txt: the site's current pages in one file, the next release's marked under their title. */
     full: 'llms-full.txt',
 } as const;
 
 /** The download page, which offers them (src/pages/docs/download.astro). */
 export const DOWNLOAD_PAGE = '/docs/download/';
+
+/** Where `site` records the release it took /docs.zip and /fornax4j-docs.md from, for `check`: in website/, git ignores it. */
+export const RECORD = '.docs-release.json';
+
+/** What RECORD holds. */
+export interface DocsRecord {
+    version: string;
+    /** Built from the working tree (`npm run dev` without GitHub), not a release's docs. */
+    unreleased: boolean;
+    url?: string;
+}
+
+/**
+ * The latest release `check` holds the built site's downloads to: the one `site` took them from, as RECORD says. No
+ * record, or an unreleased build, is an error: the site is published only with a release's docs.
+ */
+export const latestOf = (record: string | undefined): string => {
+    if (record === undefined) {
+        throw new Error(`no ${RECORD}: run \`npm run downloads\` (npm run build does) before the check`);
+    }
+    const { version, unreleased } = JSON.parse(record) as DocsRecord;
+    if (unreleased || version === UNRELEASED) {
+        throw new Error('the docs downloads are an unreleased build of the working tree (npm run dev without GitHub), '
+            + 'not the latest release\'s: run `npm run build`, which takes them from GitHub');
+    }
+    return version;
+};
+
+/** A release's page on GitHub. */
+export const releasePageOf = (version: string): string => `https://github.com/liberation-data/fornax4j/releases/tag/v${version}`;
 
 /**
  * A size the way the page shows it, in decimal units as GitHub and file managers do: bytes under 1 KB, whole KB under
@@ -66,8 +97,8 @@ export const summarizeZip = (z: Buffer): ZipSummary => {
 
 /**
  * What's wrong with a built site's downloads, by file: an empty list when /docs.zip, the single file, llms.txt,
- * llms-full.txt and the download page are all there, the zip and the single file are for `version`, and the page links
- * each download. `read` gives a file under dist/, or undefined when there's none.
+ * llms-full.txt and the download page are all there, the zip (its index.json) and the single file are for `version`,
+ * the latest release, and the page links each download. `read` gives a file under dist/, or undefined when there's none.
  */
 export const checkSite = (read: (path: string) => Buffer | undefined, version: string): string[] => {
     const problems: string[] = [];

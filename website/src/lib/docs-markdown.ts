@@ -1,9 +1,9 @@
 /**
  * The docs as plain Markdown: each page under src/content/docs/docs/ flattened (front matter to a `# Title`, Starlight
- * and site components to text, links made absolute), and what is made from them: the release's docs zip
+ * and site components to text, links made absolute), and what is made from them: a release's docs zip
  * (fornax4j-docs-<version>.zip, its layout documented in RELEASING.md) and single file (.md), and the site's
- * /docs.zip, /fornax4j-docs.md, /llms.txt and /llms-full.txt. One pipeline for all of them; scripts/docs-markdown.ts
- * runs it. A page it can't flatten (an unknown component, JSX in
+ * /llms.txt and /llms-full.txt (the site's /docs.zip and /fornax4j-docs.md are the latest release's own: docs-release.ts).
+ * One pipeline for all of them; scripts/docs-markdown.ts runs it. A page it can't flatten (an unknown component, JSX in
  * an expression, an import it can't resolve) is an error naming the page, never quietly dropped text.
  *
  * Pure functions of their inputs, Node's standard library only, so `npm test` covers them without the site's packages.
@@ -430,6 +430,31 @@ export const sidebarOf = (config: string): Section[] => {
     return sections;
 };
 
+/**
+ * The URL paths of the pages the sidebar badges Next, read from astro.config.mjs's text as sidebarOf reads it: an item
+ * `{ slug: 'docs/...', badge: { text: 'Next', ... } }` (or `link: '/docs/...'`), its keys in any order.
+ */
+export const nextPagesOf = (config: string): Set<string> => {
+    const start = config.indexOf('sidebar:');
+    if (start < 0) {
+        throw new FlattenError('astro.config.mjs has no sidebar');
+    }
+    const urls = new Set<string>();
+    for (const m of config.slice(start).matchAll(/\{([^{}]*)badge:\s*\{([^{}]*)\}([^{}]*)\}/g)) {
+        if (!/\btext:\s*'Next'/.test(m[2])) {
+            continue;
+        }
+        const item = m[1] + m[3];
+        const target = /slug:\s*'(docs\/[^']*)'/.exec(item)?.[1] ?? /link:\s*'(\/docs\/[^']*)'/.exec(item)?.[1];
+        if (!target) {
+            throw new FlattenError(`a Next badge on a sidebar item with no docs slug or link: {${item.trim()}}`);
+        }
+        const url = target.startsWith('/') ? target : `/${target}`;
+        urls.add(url.endsWith('/') ? url : `${url}/`);
+    }
+    return urls;
+};
+
 /** The pages grouped by the sidebar's sections, in its order; a page it doesn't list goes under "More". */
 export const grouped = (pages: Page[], sidebar: Section[]): { label: string; pages: Page[] }[] => {
     const byPath = new Map(pages.map((p) => [new URL(p.url).pathname, p]));
@@ -457,15 +482,43 @@ export interface About {
     summary: string;
     version?: string;
     commit?: string;
+    /**
+     * Built from the working tree, not taken from a release: `npm run dev` when GitHub can't be reached. The first line
+     * says so, and version is UNRELEASED.
+     */
+    unreleased?: boolean;
 }
+
+/** The version an unreleased build's zip names in its index.json, in place of a release's. */
+export const UNRELEASED = 'unreleased';
+
+/** The first line of the index and of the one file; an unreleased build says it is one. */
+const titleOf = (about: About): string =>
+    `# Fornax4j documentation${about.unreleased ? ' (unreleased build: not a release\'s docs)' : ''}`;
+
+/**
+ * The pages the sidebar badges Next: what the next release brings, which the latest release (`latest`, when known)
+ * doesn't have. llms.txt and llms-full.txt, which are the site's current pages, mark them (nextPagesOf).
+ */
+export interface NextPages {
+    /** Their URL paths: /docs/guides/cli/. */
+    urls: Set<string>;
+    latest?: string;
+}
+
+/** The line under a Next page's title in llms-full.txt. */
+export const nextLineOf = (latest?: string): string =>
+    `Next: this page describes what's coming in the next release; it isn't in the latest release${latest ? `, ${latest}` : ''}.`;
+
+const isNext = (p: Page, next?: NextPages): boolean => !!next?.urls.has(new URL(p.url).pathname);
 
 /**
  * The index of every page, in the llms.txt convention: a title, a summary as a quote, then a section per sidebar group
  * with a line per page. For the zip (index.md), each line links the page's file and names its URL; for the site
  * (llms.txt), it links the URL.
  */
-export const indexOf = (pages: Page[], sidebar: Section[], about: About, linkTo: 'files' | 'urls'): string => {
-    const out = ['# Fornax4j documentation', '', `> ${about.summary}`, ''];
+export const indexOf = (pages: Page[], sidebar: Section[], about: About, linkTo: 'files' | 'urls', next?: NextPages): string => {
+    const out = [titleOf(about), '', `> ${about.summary}`, ''];
     if (about.version) {
         out.push(`Fornax4j ${about.version}${about.commit ? `, commit ${about.commit}` : ''}. Each page is in Markdown, at`
             + ' the path given, and on the web at the URL beside it.', '');
@@ -477,7 +530,8 @@ export const indexOf = (pages: Page[], sidebar: Section[], about: About, linkTo:
     for (const g of grouped(pages, sidebar)) {
         out.push(`## ${g.label}`, '');
         for (const p of g.pages) {
-            const line = linkTo === 'files' ? `- [${labelOf(p.title)}](${p.path}) (${p.url})` : `- [${labelOf(p.title)}](${p.url})`;
+            const link = linkTo === 'files' ? `- [${labelOf(p.title)}](${p.path}) (${p.url})` : `- [${labelOf(p.title)}](${p.url})`;
+            const line = isNext(p, next) ? `${link} (next release)` : link;
             out.push(p.description ? `${line}: ${p.description}` : line);
         }
         out.push('');
@@ -486,14 +540,20 @@ export const indexOf = (pages: Page[], sidebar: Section[], about: About, linkTo:
 };
 
 /**
- * Every page in one file, in sidebar order, each under its URL: llms-full.txt, and with a version (and its commit)
- * fornax4j-docs.md on the site and fornax4j-docs-<version>.md on a release, which name it in their head.
+ * Every page in one file, in sidebar order, each under its URL: llms-full.txt (the site's current pages, the Next ones
+ * marked under their title), and with a version (and its commit) fornax4j-docs-<version>.md on a release, which names
+ * it in its head.
  */
-export const fullTextOf = (pages: Page[], sidebar: Section[], about: About): string => {
+export const fullTextOf = (pages: Page[], sidebar: Section[], about: About, next?: NextPages): string => {
     const of = about.version ? `, Fornax4j ${about.version}${about.commit ? ` (commit ${about.commit})` : ''}` : '';
-    const out = ['# Fornax4j documentation', '', `> ${about.summary}`, '', `Every page of ${SITE}/docs/${of}, as Markdown.`, ''];
+    const out = [titleOf(about), '', `> ${about.summary}`, '', `Every page of ${SITE}/docs/${of}, as Markdown.`, ''];
     for (const p of grouped(pages, sidebar).flatMap((g) => g.pages)) {
-        out.push('---', '', `Source: ${p.url}`, '', p.markdown.trimEnd(), '');
+        let md = p.markdown.trimEnd();
+        if (isNext(p, next)) {
+            const [title, ...body] = md.split('\n');
+            md = [title, '', nextLineOf(next!.latest), ...body].join('\n');
+        }
+        out.push('---', '', `Source: ${p.url}`, '', md, '');
     }
     return out.join('\n');
 };
@@ -615,6 +675,34 @@ export const docsZip = (pages: Page[], sidebar: Section[], about: About & { vers
         ...grouped(pages, sidebar).flatMap((g) => g.pages).map((p) => ({ name: p.path, data: Buffer.from(p.markdown) })),
     ]);
 
+/**
+ * A release's one file, made from its docs zip, for a release that attached no fornax4j-docs-<version>.md (0.4.2 and
+ * earlier): its pages in index.json's order, under the summary its index.md quotes, flattened as fullTextOf flattens
+ * them, so it holds exactly that release's docs.
+ */
+export const fullTextOfZip = (z: Buffer): string => {
+    const entries = new Map(unzip(z).map((e) => [e.name, e.data.toString('utf8')]));
+    const manifest = entries.get('index.json');
+    const index = entries.get('index.md');
+    if (!manifest || !index) {
+        throw new FlattenError('a docs zip without its index.json and index.md');
+    }
+    const { version, commit, pages } = JSON.parse(manifest) as { version: string; commit: string; pages: { path: string; title: string; url: string }[] };
+    const summary = /^> (.*)$/m.exec(index)?.[1];
+    if (!summary || typeof version !== 'string' || !Array.isArray(pages)) {
+        throw new FlattenError('a docs zip whose index.json or index.md is not as RELEASING.md describes');
+    }
+    const held: Page[] = pages.map((p) => {
+        const markdown = entries.get(p.path);
+        if (markdown === undefined) {
+            throw new FlattenError(`the docs zip's index.json lists ${p.path}, which it doesn't hold`);
+        }
+        return { path: p.path, title: p.title, description: '', url: p.url, markdown };
+    });
+    const order = [{ label: '', urls: held.map((p) => new URL(p.url).pathname) }];
+    return fullTextOf(held, order, { summary, version, commit });
+};
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The version the docs name
 
@@ -628,8 +716,9 @@ export const isVersion = (v: string): boolean => VERSION.test(v);
  * name, which release step 10 (RELEASING.md) sets right after a release, as it does in the README and the samples.
  * ONNX Runtime's and ffmpeg's platform jars (fornax-onnxruntime-<os>-<arch>, fornax-ffmpeg-<os>-<arch>) are left out:
  * they have a version of their own (RELEASING.md).
- * The site, its /docs.zip and /fornax4j-docs.md are for that version. Docs naming no version, two versions, or a
- * -SNAPSHOT are an error naming the pages, so a half-done step 10 fails the build rather than label the docs wrongly.
+ * Docs naming no version, two versions, or a -SNAPSHOT are an error naming the pages: `npm test` runs it over the real
+ * docs, so a half-done step 10 fails. The site's /docs.zip and /fornax4j-docs.md don't use it: they are the latest
+ * release's own, labelled by that release (docs-release.ts).
  */
 export const releasedVersionOf = (sources: { file: string; text: string }[]): string => {
     const found = new Map<string, Set<string>>();

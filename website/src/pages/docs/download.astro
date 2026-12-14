@@ -1,13 +1,17 @@
 ---
 /**
  * /docs/download/: the docs as files, for attaching to an assistant or giving to a tool. The files are the ones
- * `npm run downloads` writes into public/ before Astro builds (scripts/docs-markdown.ts site), so the sizes here are
- * those of the files served beside this page. A Starlight page, not a docs page: it isn't in the Markdown it offers.
+ * `npm run downloads` writes into public/ before Astro builds (scripts/docs-markdown.ts site): /docs.zip and
+ * /fornax4j-docs.md are the latest release's, taken from its GitHub release, and the version and sizes here are those
+ * of the files served beside this page. /llms.txt and /llms-full.txt are the site's current pages. In `npm run dev`
+ * without GitHub, the zip is an unreleased build of the working tree, and the page says so. A Starlight page, not a
+ * docs page: it isn't in the Markdown it offers.
  */
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
-import { DOWNLOADS, formatSize, summarizeZip } from '../../lib/downloads.ts';
+import { UNRELEASED } from '../../lib/docs-markdown.ts';
+import { DOWNLOADS, formatSize, releasePageOf, summarizeZip } from '../../lib/downloads.ts';
 
 const publicDir = join(process.cwd(), 'public');
 const sizeOf = (file: string): string => {
@@ -18,6 +22,7 @@ const sizeOf = (file: string): string => {
     }
 };
 const zip = summarizeZip(readFileSync(join(publicDir, DOWNLOADS.zip)));
+const unreleased = zip.version === UNRELEASED;
 const releases = 'https://github.com/liberation-data/fornax4j/releases';
 // The page's sections, for Starlight's "On this page" (a Markdown page gets them from its headings).
 const headings = [
@@ -35,10 +40,18 @@ const headings = [
         next: false,
     }}
 >
-    <p>
-        These are the docs for Fornax4j {zip.version}: the {zip.pages} pages of this site as plain Markdown, in the
-        sidebar's order, with every link pointing to this site.
-    </p>
+    {unreleased ? (
+        <p class="unreleased">
+            <strong>Unreleased build.</strong> GitHub couldn't be reached when this dev server started, so these files are
+            this working tree's {zip.pages} pages, not a release's docs. The published site serves the latest release's.
+        </p>
+    ) : (
+        <p>
+            These are the docs of the latest release, <a href={releasePageOf(zip.version)}>Fornax4j {zip.version}</a>: its
+            {' '}{zip.pages} pages as plain Markdown, in the sidebar's order, with every link pointing to this site. Pages
+            about what's coming in the next release aren't in them.
+        </p>
+    )}
 
     <ul class="downloads">
         <li>
@@ -52,7 +65,8 @@ const headings = [
         </li>
         <li>
             <a href={`/${DOWNLOADS.index}`}>The index</a> <span class="size"><code>{DOWNLOADS.index}</code>, {sizeOf(DOWNLOADS.index)}</span>
-            <br />A line for each page, linking it on this site. For a tool that fetches only the pages it needs.
+            <br />A line for each page as this site shows it now, linking it here, with the pages about the next release
+            marked. For a tool that fetches only the pages it needs.
         </li>
     </ul>
 
@@ -68,12 +82,14 @@ const headings = [
     <p>
         Each <a href={releases}>Fornax4j release on GitHub</a> has its own docs attached, so you can match the version
         you use: <code>fornax4j-docs-&lt;version&gt;.zip</code>, and in newer releases <code>fornax4j-docs-&lt;version&gt;.md</code> too.
-        The one file is also at <a href={`/${DOWNLOADS.full}`}><code>/{DOWNLOADS.full}</code></a>, where tools that follow the
-        llms.txt convention look for it.
+        For what this site shows now, the next release's pages included and marked as such, every page is in one file at
+        <a href={`/${DOWNLOADS.full}`}><code>/{DOWNLOADS.full}</code></a>, where tools that follow the llms.txt
+        convention look for it.
     </p>
 </StarlightPage>
 
 <style>
     .downloads { padding-inline-start: 1.25rem; }
     .downloads li + li { margin-top: 1rem; }
+    .unreleased { border-inline-start: 4px solid var(--sl-color-orange); padding-inline-start: 0.75rem; }
 </style>
