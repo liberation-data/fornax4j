@@ -170,15 +170,21 @@ public final class Sd {
         try { logSink.log(level, text.reinterpret(Long.MAX_VALUE).getString(0)); } catch (Throwable t) { failed(t); }
     }
 
-    /** A context's progress event: a completed sampling step goes to the sink as (step, steps, its seconds). */
+    /**
+     * A context's progress event: a completed sampling step goes to the sink as (step, steps, its seconds). Every event
+     * but a load's is also a yield point ({@link Call#checkpoint()}): sd.cpp sends them between graphs (a sampling
+     * step's once its prediction is read back to the host, a tile's once the tile is, a stage's between stages), from
+     * the generating thread, holding no ggml or backend lock, so a batch run may park here while live work has the GPU.
+     * A load's comes from a monitor while the loader's threads still run, so it isn't.
+     */
     static void onProgress(MemorySegment event, MemorySegment data) {
         try {
             MemorySegment e = event.reinterpret(GENERATION_PROGRESS.byteSize());
             MemorySegment stage = e.get(ADDRESS, GENERATION_PROGRESS.byteOffset(MemoryLayout.PathElement.groupElement("stage")));
             long completed = e.get(JAVA_LONG, GENERATION_PROGRESS.byteOffset(MemoryLayout.PathElement.groupElement("completed")));
             MemorySegment sampling = e.get(ADDRESS, GENERATION_PROGRESS.byteOffset(MemoryLayout.PathElement.groupElement("stage_data")));
-            if (completed > 0 && !sampling.equals(MemorySegment.NULL) && !stage.equals(MemorySegment.NULL)
-                    && "sampling".equals(stage.reinterpret(Long.MAX_VALUE).getString(0))) {
+            String stageName = stage.equals(MemorySegment.NULL) ? "" : stage.reinterpret(Long.MAX_VALUE).getString(0);
+            if (completed > 0 && !sampling.equals(MemorySegment.NULL) && "sampling".equals(stageName)) {
                 long total = e.get(JAVA_LONG, GENERATION_PROGRESS.byteOffset(MemoryLayout.PathElement.groupElement("total")));
                 float seconds = sampling.reinterpret(SAMPLING_PROGRESS.byteSize())
                         .get(JAVA_FLOAT, SAMPLING_PROGRESS.byteOffset(MemoryLayout.PathElement.groupElement("step_seconds")));
@@ -187,8 +193,9 @@ public final class Sd {
                 ProgressSink own = STEPS.get();
                 if (own != null) own.progress(step, steps, seconds);
             }
-            // sd.cpp ignores a cancel that comes before its run begins executing, so a stopped call asks again here.
             Call call = CALL.get();
+            if (call != null && !"loading".equals(stageName)) call.checkpoint();
+            // sd.cpp ignores a cancel that comes before its run begins executing, so a stopped call asks again here.
             if (call != null && call.stopRequested()) call.cancel();
         } catch (Throwable t) { failed(t); }
     }

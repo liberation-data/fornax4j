@@ -19,6 +19,17 @@ class CallTimingTest {
     }
 
     @Test
+    void theWaitForTheGpuIsNotTheModelsOwnTime() {
+        var t = new CallTiming(Duration.ofMillis(100), Duration.ofMillis(200), Duration.ofSeconds(1), Duration.ofMillis(300));
+        assertEquals(Duration.ofMillis(400), t.ran());
+        assertEquals(Duration.ZERO, new CallTiming(Duration.ZERO, Duration.ZERO, Duration.ofMillis(5)).gpuWaited());
+        assertThrows(IllegalArgumentException.class,
+                () -> new CallTiming(Duration.ZERO, Duration.ZERO, Duration.ofMillis(5), Duration.ofMillis(6)));
+        assertThrows(IllegalArgumentException.class,
+                () -> new CallTiming(Duration.ZERO, Duration.ZERO, Duration.ofMillis(5), Duration.ofMillis(-1)));
+    }
+
+    @Test
     void partsThatDontFitTheWholeAreRefused() {
         assertThrows(IllegalArgumentException.class, () -> new CallTiming(Duration.ofSeconds(1), Duration.ofSeconds(1), Duration.ofSeconds(1)));
         assertThrows(IllegalArgumentException.class, () -> new CallTiming(Duration.ofMillis(-1), Duration.ZERO, Duration.ZERO));

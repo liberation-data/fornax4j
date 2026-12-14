@@ -77,6 +77,7 @@ public final class ModelThread implements AutoCloseable {
     private Thread closer;                                        // guarded by state: the thread doing the first close
     private volatile Executor streamExecutor = VIRTUAL;
     private volatile int streamBuffer = DEFAULT_BUFFER;
+    private volatile GpuGate.Turn turn;                           // the GPU turn of the call using the model, if any
 
     /** For an engine whose calls stop through a callback that polls {@link Call#stopRequested()}. */
     public ModelThread(String name, Runnable destroy) { this(name, destroy, null, null); }
@@ -201,6 +202,19 @@ public final class ModelThread implements AutoCloseable {
         return subscriber -> submit(body, subscriber);
     }
 
+    /**
+     * Binds the GPU turn of the call now using this model (null unbinds it): its calls' {@link Call#checkpoint()}s park
+     * on it, and a cancel wakes it. For a model the pool lends one call at a time ({@link GpuWork}); a model with several
+     * lanes has no single call to bind it for.
+     */
+    public void bindTurn(GpuGate.Turn turn) { this.turn = turn; }
+
+    /** {@link Call#checkpoint()}: parks on the bound turn, if any, until it may go on or the call is stopped. */
+    void checkpoint(Call call) {
+        GpuGate.Turn t = turn;
+        if (t != null && !call.stopRequested()) t.yieldPoint(call::stopRequested);
+    }
+
     /** Stops the calls in progress, if any (from any thread). Queued calls still run. */
     public void cancel() {
         synchronized (state) {
@@ -220,6 +234,8 @@ public final class ModelThread implements AutoCloseable {
      */
     private void stop(Call call) {
         call.markStopped();
+        GpuGate.Turn t = turn;
+        if (t != null) t.wake();   // parked at a checkpoint: it sees the stop now
         if (!current.contains(call)) return;
         if (nativeCancel != null) nativeCancel.run();
         if (cancelOne != null) cancelOne.accept(call);

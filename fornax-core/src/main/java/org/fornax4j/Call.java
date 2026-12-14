@@ -33,6 +33,14 @@ public final class Call {
         owner.cancel(this);
     }
 
+    /**
+     * A yield point, for an engine's upcall between two GPU graphs (a step done): a batch call parks here while more
+     * urgent GPU work runs ({@link GpuGate}), if its model has a turn bound ({@link ModelThread#bindTurn}); returns at
+     * once otherwise, and as soon as this call is cancelled. Keeps nothing from the engine: its memory stays as it is.
+     * Never throws.
+     */
+    public void checkpoint() { owner.checkpoint(this); }
+
     /** The first exception a callback threw, or null. */
     public synchronized Throwable failure() { return failure; }
 

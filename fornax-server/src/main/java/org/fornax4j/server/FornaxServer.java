@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.fornax4j.Audio;
 import org.fornax4j.Budget;
+import org.fornax4j.GpuGate;
 import org.fornax4j.LocalModels;
 import org.fornax4j.LocalRuntime;
 import org.fornax4j.ModelPool;
@@ -584,12 +585,13 @@ public final class FornaxServer implements AutoCloseable {
         // detection: whether a detection can run here, which takes ONNX Runtime's library (POST /v1/detections)
         // budget: the model pool's, and where it came from (set, worked out from the machine, or the default)
         // plugins: each one's name, version and the URL of its own listener (null for none)
+        // gpu: each device's GPU gate (GpuGate): what runs now, and how often and how long batch work parked for live work
         if (path.equals("/health"))
             return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading),
                     "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout),
                     "devices", deviceList(engines), "video", engines.makesVideo(), "detection", engines.detects(),
                     "budget", budget.json(),
-                    "plugins", plugins.list())) : null;
+                    "plugins", plugins.list(), "gpu", gpuGates())) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
         if (path.startsWith("/v1/models/")) {
             String rest = path.substring("/v1/models/".length());
@@ -1283,11 +1285,28 @@ public final class FornaxServer implements AutoCloseable {
     /**
      * Where a call's time went, as fornax-api's {@code CallTiming} has it, in milliseconds: {@code waited_ms} for the
      * model (its slots in use, or another call loading it), {@code loaded_ms} loading it for this call, and
-     * {@code elapsed_ms} the whole call; null where the engine measured none.
+     * {@code elapsed_ms} the whole call; null where the engine measured none. A detection never waits for the GPU
+     * ({@code CallTiming.gpuWaited}): only batch work does.
      */
     static Map<String, Object> timings(CallTiming t) {
         if (t == null) return null;
         return Json.obj("waited_ms", millis(t.waited()), "loaded_ms", millis(t.loaded()), "elapsed_ms", millis(t.elapsed()));
+    }
+
+    /**
+     * {@code /health}'s {@code gpu}: each device's GPU gate ({@link GpuGate}) by its key, with what runs on it now
+     * ({@code state}: idle, live, interactive, batch or batch parked), the calls running and waiting, the turns of each
+     * class, and batch work's parks: how many, their time in all and the longest, and the steps a long park let run.
+     */
+    static Map<String, Object> gpuGates() {
+        Map<String, Object> out = new java.util.TreeMap<>();
+        GpuGate.allStats().forEach((device, g) -> out.put(device, Json.obj("state", g.state(),
+                "live_running", g.liveRunning(), "interactive_running", g.interactiveRunning(),
+                "batch_running", g.batchRunning(), "batch_parked", g.batchParked(), "batch_waiting", g.batchWaiting(),
+                "live_turns", g.liveTurns(), "interactive_turns", g.interactiveTurns(), "batch_turns", g.batchTurns(),
+                "parks", g.parks(), "parked_ms", millis(g.parked()), "longest_park_ms", millis(g.longestPark()),
+                "max_park_steps", g.maxParkSteps())));
+        return out;
     }
 
     private static double millis(Duration d) { return d.toNanos() / 1e6; }

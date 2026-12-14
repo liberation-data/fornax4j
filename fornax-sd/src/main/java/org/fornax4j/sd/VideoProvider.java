@@ -1,6 +1,8 @@
 package org.fornax4j.sd;
 
 import org.fornax4j.FailableModel;
+import org.fornax4j.GpuGate;
+import org.fornax4j.GpuWork;
 import org.fornax4j.InProcessProvider;
 import org.fornax4j.LocalModels.Found;
 import org.fornax4j.api.Capability;
@@ -64,7 +66,7 @@ public final class VideoProvider extends InProcessProvider {
      * that the provider's wiring runs without the native library. A {@link FailableModel}, as its model is: one whose
      * computation failed part-way isn't lent again, but closed, and the next call loads the set again.
      */
-    interface Engine extends FailableModel {
+    interface Engine extends FailableModel, GpuWork {
         /** The clip, on the model's own thread, telling {@code onStep} each step; cancelling the future stops the run. */
         CompletableFuture<DiffusionModel.Video> film(DiffusionModel.VideoRequest request, Sd.ProgressSink onStep);
 
@@ -74,12 +76,17 @@ public final class VideoProvider extends InProcessProvider {
         /** A test's stand-in that never fails needn't say so. */
         @Override default boolean failed() { return false; }
 
+        /** A test's stand-in has no steps to park at. */
+        @Override default void bindTurn(GpuGate.Turn turn) {}
+
         @Override void close();
     }
 
     /** What the pool holds: the engine, and the set's files, for the upscaler two-stage refines with. */
-    private record Loaded(Engine engine, Found found) implements FailableModel {
+    private record Loaded(Engine engine, Found found) implements FailableModel, GpuWork {
         @Override public boolean failed() { return engine.failed(); }
+
+        @Override public void bindTurn(GpuGate.Turn turn) { engine.bindTurn(turn); }
 
         @Override public String failure() { return engine.failure(); }
 
@@ -109,6 +116,8 @@ public final class VideoProvider extends InProcessProvider {
             }
 
             @Override public void cancel() { model.cancel(); }
+
+            @Override public void bindTurn(GpuGate.Turn turn) { model.bindTurn(turn); }
 
             @Override public boolean failed() { return model.failed(); }
 

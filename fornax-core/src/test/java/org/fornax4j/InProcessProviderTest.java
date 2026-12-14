@@ -1403,6 +1403,57 @@ class InProcessProviderTest {
         } finally { p.close(); }
     }
 
+    /** What {@link Engine#bindings} records for an unbinding (a list can't hold null). */
+    static final GpuGate.Turn NO_TURN = new GpuGate("none", Duration.ZERO, Duration.ZERO).enter(GpuGate.Priority.LIVE, "none");
+
+    /**
+     * Each call runs with a turn of the GPU's gate, bound to its model while it runs and unbound after: a chat's is
+     * interactive, and the gate counts it as running meanwhile (#914).
+     */
+    @Test
+    void aCallRunsWithItsGpuTurnBoundToTheModel() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            long before = GpuGate.of("0").stats().interactiveTurns();
+            GpuGate.Stats[] during = new GpuGate.Stats[1];
+            GpuGate.Turn[] bound = new GpuGate.Turn[1];
+            CallTiming[] timing = new CallTiming[1];
+            Engine e = p.call(path, Capability.CHAT, LoadListener.also(LoadListener.NONE, t -> timing[0] = t), (Engine m) -> {
+                during[0] = GpuGate.of("0").stats();
+                bound[0] = m.turn;
+                return m;
+            });
+            assertEquals(GpuGate.Priority.INTERACTIVE, bound[0].priority());
+            assertEquals(1, during[0].interactiveRunning());
+            assertEquals(before + 1, GpuGate.of("0").stats().interactiveTurns());
+            assertEquals(0, GpuGate.of("0").stats().interactiveRunning(), "given back");
+            assertEquals(List.of(bound[0], NO_TURN), e.bindings, "bound for the call, unbound after");
+            assertEquals(Duration.ZERO, timing[0].gpuWaited(), "interactive work never waits for the GPU");
+        }
+    }
+
+    /** A live transcription's reads are live turns, though their use is a transcription's (#914). */
+    @Test
+    void aLiveTranscriptionsReadsAreLiveTurns() throws Exception {
+        String id = whisperFile().toString();
+        try (var p = new Hears(shared, hub())) {
+            var vad = new ListeningTest.FakeVad();
+            List<GpuGate.Priority> classes = new CopyOnWriteArrayList<>();
+            List<Integer> liveRunning = new CopyOnWriteArrayList<>();
+            p.onRead = e -> {
+                classes.add(e.turn.priority());
+                liveRunning.add(GpuGate.of("0").stats().liveRunning());
+            };
+            try (var s = ((Hears.Handle) p.open(id)).listen(ListenOptions.of(16000), ev -> {}, vad)) {
+                s.feed(oneTurn());
+                s.finish().get(20, TimeUnit.SECONDS);
+            }
+            assertFalse(classes.isEmpty());
+            assertTrue(classes.stream().allMatch(c -> c == GpuGate.Priority.LIVE), classes.toString());
+            assertTrue(liveRunning.stream().allMatch(n -> n >= 1), liveRunning.toString());
+        }
+    }
+
     /** An engine that transcribes and listens: each read hears "heard", or waits to be stopped if told to. */
     static final class Hears extends InProcessProvider {
         final List<Engine> loaded = new CopyOnWriteArrayList<>();
@@ -1422,8 +1473,12 @@ class InProcessProviderTest {
 
         @Override protected void stop(AutoCloseable model) { ((Engine) model).stopped = true; }
 
+        /** Told of each read, with its model, if set. */
+        volatile Consumer<Engine> onRead;
+
         WindowDecoder.Decoded read(Engine e, float[] pcm) {
             reading.countDown();
+            if (onRead != null) onRead.accept(e);
             while (blockUntilStopped && !e.stopped) LockSupport.parkNanos(1_000_000);
             if (e.stopped) throw new java.util.concurrent.CancellationException("stopped");
             return new WindowDecoder.Decoded(List.of(new org.fornax4j.api.Transcription.Word("heard", 0,
@@ -1445,8 +1500,16 @@ class InProcessProviderTest {
         }
     }
 
-    static final class Engine implements AutoCloseable {
+    static final class Engine implements AutoCloseable, GpuWork {
         volatile boolean stopped, closed;
+        /** The GPU turn bound to it now, and each bound, in order: null for an unbinding. */
+        volatile GpuGate.Turn turn;
+        final List<GpuGate.Turn> bindings = new CopyOnWriteArrayList<>();
+
+        @Override public void bindTurn(GpuGate.Turn t) {
+            turn = t;
+            bindings.add(t == null ? NO_TURN : t);
+        }
         /** Run when it is closed (unloaded), if set. */
         volatile Runnable onClose;
 
