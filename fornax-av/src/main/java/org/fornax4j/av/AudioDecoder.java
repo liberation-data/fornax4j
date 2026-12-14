@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -166,8 +167,26 @@ public final class AudioDecoder implements AutoCloseable {
 
     /** The worker, starting it with fornax-av's service in it if it isn't running. */
     private synchronized Worker.Instance instance() {
-        if (instance == null) instance = worker().open(AvService.class.getName(), serviceConfig);
+        if (instance == null) {
+            try {
+                instance = worker().open(AvService.class.getName(), serviceConfig);
+            } catch (WorkerCrashedException e) {
+                throw launcherRefused(e).orElseThrow(() -> e);
+            }
+        }
         return instance;
+    }
+
+    /**
+     * Why {@link SandboxLauncher#PROGRAM} wouldn't run the worker, when that is what {@code e} is: it exited with one of
+     * its own codes (1 to 6), having said why in its one line ("fornax-av-sandbox: ..."), before any JVM ran. Then that
+     * line is the decoder's refusal (an IllegalStateException), as Landlock missing is, rather than a crash.
+     */
+    static Optional<IllegalStateException> launcherRefused(WorkerCrashedException e) {
+        List<String> out = e.lastOutput();
+        if (e.exitCode() < 1 || e.exitCode() > 6 || out.size() != 1 || !out.get(0).startsWith(SandboxLauncher.PROGRAM + ": "))
+            return Optional.empty();
+        return Optional.of(new IllegalStateException(out.get(0)));
     }
 
     /** The worker's starts once the service is in it: a stream's worker is gone when this changes. */
@@ -262,6 +281,8 @@ public final class AudioDecoder implements AutoCloseable {
         try {
             return i.invoke(method, args, null, events);
         } catch (WorkerCrashedException e) {
+            var refused = launcherRefused(e);   // a new worker, after a crash, that the launcher wouldn't start
+            if (refused.isPresent()) throw refused.get();
             if (killed.get() || e.exitCode() == AvService.STUCK)
                 throw new AvException(AvException.Reason.TIMED_OUT, "decoding took longer than its time limit of " + (limit == null ? "?" : limit.toMillis())
                         + " ms and didn't stop, so its worker was ended: the next decode starts a new one");

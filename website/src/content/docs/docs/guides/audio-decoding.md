@@ -213,10 +213,12 @@ with `EPERM`), and refuses to decode if it isn't.
    worker ends any other way, a crash or a kill included.
 
 **The kernel it needs: Landlock ABI 4, Linux 6.7 or later**, with Landlock on (it is in most distributions' default
-`lsm=` list), and seccomp filters (in every distribution's kernel), on x86_64 or aarch64. Where there is less, the
-decoder refuses to decode, saying what the kernel has. To decode there anyway, open it with
-`Confinement.DEFAULT.withWhenUnconfined(Confinement.Unconfined.WARN)`: it logs a warning and decodes in a worker that
-neither Landlock nor the filter confines (still a separate process, with the limits above).
+`lsm=` list), and seccomp filters (`CONFIG_SECCOMP_FILTER`, in every distribution's kernel), on x86_64 or aarch64.
+Where there is less, the decoder refuses to decode, saying what the kernel has. Where Landlock is missing or older, you
+can decode anyway: open it with `Confinement.DEFAULT.withWhenUnconfined(Confinement.Unconfined.WARN)`, and it logs a
+warning and decodes in a worker that neither Landlock nor the filter confines (still a separate process, with the
+limits above). A kernel with Landlock ABI 4 but no seccomp filters it refuses whatever the `Confinement`, with
+`fornax-av-sandbox`'s line saying so.
 
 **macOS and Windows: not yet.** The worker isn't confined there yet, so `fornax-av` refuses to decode on them,
 whatever the `Confinement`. Confining it there (macOS's App Sandbox, Windows' AppContainer) is a later release's work.

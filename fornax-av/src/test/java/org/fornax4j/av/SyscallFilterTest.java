@@ -71,6 +71,26 @@ class SyscallFilterTest {
         assertEquals("ok", ask(probe, "socketpair", Sandbox.SOCK_STREAM));
     }
 
+    /**
+     * socketpair is allowed for AF_UNIX, SOCK_STREAM (with SOCK_NONBLOCK, SOCK_CLOEXEC or both) and protocol 0 alone:
+     * every other family, type, flag bit and protocol fails with EPERM, the filter's (the kernel's own answers to these
+     * are EOPNOTSUPP, ESOCKTNOSUPPORT, EINVAL or EPROTONOSUPPORT).
+     */
+    @Test void socketpairOnlyForUnixStreamPairs() {
+        int unix = Sandbox.AF_UNIX, stream = Sandbox.SOCK_STREAM, nonblock = 0x800, cloexec = 0x80000;
+        for (int type : new int[] {stream, stream | nonblock, stream | cloexec, stream | nonblock | cloexec})
+            assertEquals("ok", ask(probe, "socketpair", unix + " " + type + " 0"), "type " + type);
+        // AF_UNSPEC, AF_INET, AF_INET6, AF_NETLINK, AF_PACKET, AF_TIPC, AF_BLUETOOTH, AF_ALG, AF_VSOCK; and AF_UNIX with a high bit
+        for (int family : new int[] {0, Sandbox.AF_INET, Sandbox.AF_INET6, Sandbox.AF_NETLINK, 17, 30, 31, 38, 40, unix | 0x100, unix | 0x10000})
+            eperm(ask(probe, "socketpair", family + " " + stream + " 0"));
+        // SOCK_DGRAM, SOCK_RAW, SOCK_RDM, SOCK_SEQPACKET, SOCK_PACKET, with and without the allowed flags; and a stream
+        // with any other flag bit
+        for (int type : new int[] {2, 3, 4, 5, 10, 2 | cloexec, 5 | nonblock | cloexec, 3 | nonblock, 0, stream | 0x100, stream | 0x10000, stream | 0x8000_0000})
+            eperm(ask(probe, "socketpair", unix + " " + type + " 0"));
+        for (int protocol : new int[] {1, 6, 17, -1, 0x1_0000})
+            eperm(ask(probe, "socketpair", unix + " " + stream + " " + protocol));
+    }
+
     @Test void signalsNoOtherProcess() {
         eperm(ask(probe, "kill", PARENT + " 0"));   // this process: its parent
         eperm(ask(probe, "kill", "1 0"));
@@ -126,6 +146,22 @@ class SyscallFilterTest {
             for (ServerSocketChannel s : servers) s.close();
             for (String name : List.of("bus", "docker.sock")) java.nio.file.Files.deleteIfExists(dir.resolve(name));
             java.nio.file.Files.delete(dir);
+        }
+    }
+
+    /**
+     * Where the kernel won't take a seccomp filter (the launcher's test copy fails as it would there), the launcher
+     * refuses to run the worker, and its line saying why is the decoder's refusal: not a crash.
+     */
+    @Test void withoutSeccompTheLauncherSaysWhyAndTheDecoderRefuses() {
+        Path natives = Natives.assumeTestNatives();
+        try (AudioDecoder d = AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Dfornax.ffmpeg.library.path=" + natives))) {
+            d.launcher().testOptions = List.of("--test-filter", "fail");
+            IllegalStateException e = assertThrows(IllegalStateException.class, () -> d.decode(Natives.fixture("tone-s16.wav"), Decode.DEFAULT));
+            assertEquals("fornax-av-sandbox: this kernel doesn't allow a seccomp filter (Invalid argument; needs CONFIG_SECCOMP_FILTER, as Linux "
+                    + "distributions build it); the worker can't be confined, so fornax-av won't decode", e.getMessage());
+            // and again, for a decode after it: each start is refused the same way
+            assertEquals(e.getMessage(), assertThrows(IllegalStateException.class, () -> d.decode(Natives.fixture("tone-s16.wav"), Decode.DEFAULT)).getMessage());
         }
     }
 

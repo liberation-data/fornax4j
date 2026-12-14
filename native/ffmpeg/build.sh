@@ -161,7 +161,8 @@ check() {   # check <dir> <include dir>
                         echo "ffmpeg check: ${file##*/} needs $need, which isn't the system's C runtime" >&2; bad=1
                     fi
                 done
-                (cd "$t" && ldd "./${file##*/}") | grep 'not found' >&2 && { echo "ffmpeg check: ${file##*/} can't find a library it needs" >&2; bad=1; } ;;
+                # the file where it is, beside the others, as at run time ($ORIGIN): nothing from LD_LIBRARY_PATH
+                env -u LD_LIBRARY_PATH ldd "$file" | grep 'not found' >&2 && { echo "ffmpeg check: ${file##*/} can't find a library it needs" >&2; bad=1; } ;;
             macos)
                 otool -L "$file"
                 # line 1 is the file, line 2 the library's own name (its install name); then what it links

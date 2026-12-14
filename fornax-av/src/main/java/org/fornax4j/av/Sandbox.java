@@ -115,10 +115,13 @@ final class Sandbox {
     }
 
     /** socketpair(AF_UNIX, type, 0): 0 if it made them (closed again), else its errno. */
-    static int socketpair(int type) {
+    static int socketpair(int type) { return socketpair(AF_UNIX, type, 0); }
+
+    /** socketpair(family, type, protocol): 0 if it made them (closed again), else its errno. */
+    static int socketpair(int family, int type, int protocol) {
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment fds = arena.allocate(JAVA_INT, 2);
-            int r = libc("socketpair", FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS), AF_UNIX, type, 0, fds);
+            int r = libc("socketpair", FunctionDescriptor.of(JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT, ADDRESS), family, type, protocol, fds);
             if (r < 0) return -r;
             for (int i = 0; i < 2; i++) libc("close", FunctionDescriptor.of(JAVA_INT, JAVA_INT), fds.getAtIndex(JAVA_INT, i));
             return 0;

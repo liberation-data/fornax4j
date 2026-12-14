@@ -18,7 +18,9 @@ package org.fornax4j.av;
  * from ABI 6 no abstract Unix socket and no signal outside it, from ABI 9 no Unix socket by path, and from ABI 10 no
  * UDP. Where there is less than ABI 4,
  * {@link #whenUnconfined()} decides: {@link Unconfined#REFUSE} (the default) refuses to decode, {@link Unconfined#WARN}
- * logs a warning and decodes in a worker without Landlock. RLIMIT_AS and RLIMIT_DATA are set at what the worker uses
+ * logs a warning and decodes in a worker without Landlock. A kernel with ABI 4 but no seccomp filters (one built without
+ * CONFIG_SECCOMP_FILTER) is refused either way: the launcher won't run the worker, and its line saying why is the
+ * refusal (an IllegalStateException). RLIMIT_AS and RLIMIT_DATA are set at what the worker uses
  * once started plus {@link #nativeMemory()}; ffmpeg's largest single allocation is {@link #maxAllocation()}; the worker's
  * heap is small ({@code -Xmx256m}, unless the worker options give an {@code -Xmx} of their own).
  */

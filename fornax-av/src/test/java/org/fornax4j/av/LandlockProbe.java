@@ -51,7 +51,11 @@ public final class LandlockProbe implements WorkerService {
                     String[] a = arg.split(" ");
                     errno(Sandbox.socket(Integer.parseInt(a[0]), Integer.parseInt(a[1])));
                 }
-                case "socketpair" -> errno(Sandbox.socketpair(Integer.parseInt(arg)));
+                case "socketpair" -> {   // "type" (a Unix pair), or "family type protocol"
+                    String[] a = arg.split(" ");
+                    errno(a.length == 1 ? Sandbox.socketpair(Integer.parseInt(a[0]))
+                            : Sandbox.socketpair(Integer.parseInt(a[0]), Integer.parseInt(a[1]), Integer.parseInt(a[2])));
+                }
                 case "unix" -> { try (var c = java.nio.channels.SocketChannel.open(java.net.UnixDomainSocketAddress.of(arg))) { c.isConnected(); } }
                 case "kill" -> {   // "pid signal"
                     String[] a = arg.split(" ");

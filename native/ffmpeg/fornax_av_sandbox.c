@@ -51,6 +51,7 @@
 //   --test-filter off       set no system-call filter (to show what is open without it)
 //   --test-filter log       set it, and have the kernel log each call it denies to the audit log (journalctl
 //                           _TRANSPORT=audit, type SECCOMP): to find what a JVM tries that the filter denies
+//   --test-filter fail      fail as setting it does on a kernel without seccomp filters (EINVAL): exit 5
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -252,8 +253,11 @@ static uint8_t offset_to(struct filter * f, int from, int label) {
 /** The low 32 bits of argument i (the kernel reads a pid, a command or a request as 32 bits, whatever the rest holds). */
 #define ARG_LOW(i) ((uint32_t) (offsetof(struct seccomp_data, args) + 8 * (i)))
 
-/** Sets the filter described at the top: no_new_privs must be set already. Inherited across execve, and by every thread. */
-static void filter_syscalls(int log) {
+/**
+ * Sets the filter described at the top: no_new_privs must be set already. Inherited across execve, and by every thread.
+ * mode: 1 set it, 2 set it logging what it denies, 3 fail as a kernel without seccomp filters does (the test copy's).
+ */
+static void filter_syscalls(int mode) {
     struct filter f = { .n = 0 };
     uint32_t self = (uint32_t) getpid();   // the program's pid after execve, as before: the target the signal calls may name
 
@@ -323,9 +327,15 @@ static void filter_syscalls(int log) {
         f.code[i].jf = offset_to(&f, i, f.jf[i]);
     }
     struct sock_fprog prog = { (unsigned short) f.n, f.code };
-    if (log ? syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_LOG, &prog) != 0
-            : prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog, 0, 0) != 0)
-        die(5, "could not set its system-call filter (seccomp): %s", strerror(errno));
+    int failed = mode == 3 ? (errno = EINVAL, 1)
+            : mode == 2 ? syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_LOG, &prog) != 0
+            : prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &prog, 0, 0) != 0;
+    if (!failed) return;
+    // EINVAL: a kernel built without seccomp filters (or a filter it won't take, which the build's tests would show)
+    if (errno == EINVAL)
+        die(5, "this kernel doesn't allow a seccomp filter (%s; needs CONFIG_SECCOMP_FILTER, as Linux distributions build it); "
+               "the worker can't be confined, so fornax-av won't decode", strerror(errno));
+    die(5, "could not set its system-call filter (seccomp): %s; the worker can't be confined, so fornax-av won't decode", strerror(errno));
 }
 
 int main(int argc, char ** argv) {
@@ -340,7 +350,7 @@ int main(int argc, char ** argv) {
         const char * opt = argv[i], * path = argv[i + 1];
 #ifdef FORNAX_AV_TEST
         if (strcmp(opt, "--test-landlock-abi") == 0) { abi_cap = atoi(path); continue; }
-        if (strcmp(opt, "--test-filter") == 0) { filtered = strcmp(path, "off") == 0 ? 0 : strcmp(path, "log") == 0 ? 2 : 1; continue; }
+        if (strcmp(opt, "--test-filter") == 0) { filtered = strcmp(path, "off") == 0 ? 0 : strcmp(path, "log") == 0 ? 2 : strcmp(path, "fail") == 0 ? 3 : 1; continue; }
 #endif
         int is_read = strcmp(opt, "--read") == 0, is_exec = strcmp(opt, "--exec") == 0;
         int is_connect = strcmp(opt, "--connect") == 0, is_write = strcmp(opt, "--write") == 0;
@@ -390,7 +400,7 @@ int main(int argc, char ** argv) {
     if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) die(1, "could not set no_new_privs: %s", strerror(errno));
     if (syscall(SYS_landlock_restrict_self, ruleset, 0) != 0) die(1, "could not confine itself with Landlock: %s", strerror(errno));
     close(ruleset);
-    if (filtered) filter_syscalls(filtered == 2);
+    if (filtered) filter_syscalls(filtered);
     // nothing open but the standard three goes on to the program (Java's process launch closes the rest already)
     syscall(SYS_close_range, 3U, ~0U, 0U);
     execv(program[0], program);

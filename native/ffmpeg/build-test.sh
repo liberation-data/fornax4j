@@ -3,8 +3,9 @@
 # reports (the report below is what linux-x86_64's printed), and fails each way a build could go wrong: a GPL, nonfree
 # or LGPL 3 build, an encoder, muxer, bitstream filter or protocol, a decoder, demuxer or parser beyond the allowlist,
 # or one of the allowlist's missing. And that check fails closed (on Linux): probe.c not compiling, the probe failing
-# or printing nothing, a library missing from the folder or there twice, or needing one neither beside it (through
-# $ORIGIN) nor the system's C runtime. Also: build.sh flags turns the allowlist into configure's flags. Needs no ffmpeg.
+# or printing nothing, a library missing from the folder or there twice, needing one neither beside it (through
+# $ORIGIN) nor the system's C runtime, or (the shim too) needing one the dynamic loader can't find. Also: build.sh
+# flags turns the allowlist into configure's flags. Needs no ffmpeg.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
@@ -121,6 +122,15 @@ EOF
   cc -shared -fPIC -o "$d/libfoo.so.1" -Wl,-soname,libfoo.so.1 "$d/a.c"
   lib libavcodec.so.63 "$d/b.c" -L"$d/libs" -l:libavutil.so.61 -L"$d" -l:libfoo.so.1 -Wl,-rpath,'$ORIGIN'
   check 1 "libavcodec.so.63 needs libfoo.so.1, which isn't the system's C runtime"
+  # each file is looked at where it is, the shim beside the libraries too: one needing a library the loader can't find
+  # (named as the C runtime's, so only that finds it) fails, as one finding ffmpeg's beside it through $ORIGIN passes
+  lib libavcodec.so.63 "$d/b.c" -L"$d/libs" -l:libavutil.so.61 -Wl,-rpath,'$ORIGIN'
+  lib libfornax_av.so "$d/b.c" -L"$d/libs" -l:libavutil.so.61 -Wl,-rpath,'$ORIGIN'
+  check 0 "ffmpeg check: passed"
+  cc -shared -fPIC -o "$d/librt.so.99" -Wl,-soname,librt.so.99 "$d/a.c"
+  lib libfornax_av.so "$d/b.c" -L"$d/libs" -l:libavutil.so.61 -L"$d" -l:librt.so.99 -Wl,-rpath,'$ORIGIN'
+  check 1 "libfornax_av.so can't find a library it needs"
+  rm "$d/libs/libfornax_av.so"
   # and leaves no folder behind, passed or failed
   [ -z "$(ls -A "$d/tmp")" ] || { echo "FAILED: check left $(ls -A "$d/tmp") in its temp folder"; exit 1; }
 fi
