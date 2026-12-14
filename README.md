@@ -758,4 +758,7 @@ error says what to install) unless `FORNAX_ALLOW_CPU=true` is set in the server'
 
 ## License
 
-Apache 2.0. The engines Fornax builds against are MIT-licensed; see [NOTICE](NOTICE).
+Apache 2.0. The engines Fornax builds against are MIT-licensed; see [NOTICE](NOTICE). The ffmpeg natives jars
+(`fornax-ffmpeg-<os>-<arch>`, not published yet) are FFmpeg's libraries under the LGPL 2.1 or later, built without its
+GPL or nonfree parts, with the LGPL's text and the exact source they were built from beside them
+([native/ffmpeg/NOTICE](native/ffmpeg/NOTICE)).

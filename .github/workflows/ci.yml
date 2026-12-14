@@ -68,6 +68,13 @@ jobs:
           shellcheck -S warning scripts/onnxruntime-central.sh scripts/onnxruntime-central-test.sh
           scripts/onnxruntime-central-test.sh
 
+      # The check that fails an ffmpeg build holding anything but the LGPL-only allowlist (#894), against made-up probe
+      # reports, and the configure flags the allowlist makes. Needs no ffmpeg build; the ffmpeg workflow runs the real one.
+      - name: Test the ffmpeg build's check
+        run: |
+          shellcheck -S warning native/ffmpeg/build.sh native/ffmpeg/build-test.sh
+          native/ffmpeg/build-test.sh
+
       # The probe that check, the release's publish and verify-central (and plugin.yml) ask whether a version is on
       # Maven Central, against a local server that throttles: Retry-After honoured, a backoff without it, one host only,
       # and the limits on waiting. Then verify-central's wait, which polls one file at a time and backs off.

@@ -137,7 +137,7 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
         if (gpu) systemProperty 'fornax.gpu', gpu
     }
 
-    if (name != 'fornax-core' && name != 'fornax-api' && !name.startsWith('fornax-natives-') && !name.startsWith('fornax-onnxruntime-')) dependencies { api project(':fornax-core') }
+    if (name != 'fornax-core' && name != 'fornax-api' && !name.startsWith('fornax-natives-') && !name.startsWith('fornax-onnxruntime-') && !name.startsWith('fornax-ffmpeg-')) dependencies { api project(':fornax-core') }
 
     tasks.withType(Jar).configureEach {
         manifest { attributes 'Implementation-Title': project.name, 'Implementation-Version': project.version }
@@ -280,6 +280,67 @@ configure(subprojects.findAll { it.name.startsWith('fornax-onnxruntime-') }) { p
             }
             from({ zipTree(configurations.microsoftOrt.singleFile) }) { include 'ThirdPartyNotices.txt'; into notes }
             from(source) { into notes }
+        }
+    }
+}
+
+// ffmpeg's natives jars (settings.gradle, #894): libavutil, libavcodec, libavformat and libswresample, as
+// native/ffmpeg/build.sh left them in build/ffmpeg/<platform>/, under org/fornax4j/natives/<os>-<arch>/; under
+// META-INF/ffmpeg/ the LGPL's text, the NOTICE, ffmpeg's LICENSE.md, SOURCE.txt (where they came from and how they were
+// built) and formats.properties (allowlist.properties: what they decode). The -sources jar is the LGPL's corresponding
+// source: ffmpeg's release tarball they were built from, and native/ffmpeg/'s script and lists. Not published yet: the
+// binding that loads them comes first (RELEASING.md).
+configure(subprojects.findAll { it.name.startsWith('fornax-ffmpeg-') }) { p ->
+    def platform = p.name - 'fornax-ffmpeg-'
+    def ff = gradle.ffmpeg
+    def dir = gradle.ffmpegDirs[platform]
+    def notes = 'META-INF/ffmpeg'
+    def libraries = ['avutil', 'swresample', 'avcodec', 'avformat']
+    // each library by its major version, as the others name it: libavcodec.so.63, libavcodec.63.dylib, avcodec-63.dll
+    def libraryOf = { String name ->
+        platform.startsWith('macos-') ? ~/lib${name}\.[0-9]+\.dylib/ : platform.startsWith('windows-') ? ~/${name}-[0-9]+\.dll/ : ~/lib${name}\.so\.[0-9]+/
+    }
+    def isLibrary = { String file -> libraries.any { file ==~ libraryOf(it) } }
+    def tarball = ff.getProperty('source.url').tokenize('/').last()
+    version = ff.getProperty('artifact.version')
+    java { withSourcesJar() }
+    tasks.named('jar', Jar) {
+        manifest { attributes 'Automatic-Module-Name': "org.fornax4j.ffmpeg.${platform.replace('-', '_')}" }
+        from(dir) { include { isLibrary(it.name) }; into "org/fornax4j/natives/$platform" }
+        from(dir) { include 'SOURCE.txt', 'LICENSE.md', 'WINPTHREADS-COPYING'; into notes }   // the last on Windows only
+        from(rootProject.file('native/ffmpeg')) { include 'COPYING.LGPLv2.1', 'NOTICE'; into notes }
+        from(rootProject.file('native/ffmpeg/allowlist.properties')) { rename { 'formats.properties' }; into notes }
+        doFirst {
+            libraries.each { name ->
+                def found = dir.list().findAll { it ==~ libraryOf(name) }
+                if (found.size() != 1) throw new GradleException("$platform: ${found.size()} files of lib$name in $dir, not one: $found")
+            }
+            ['SOURCE.txt', 'LICENSE.md'].each { if (!new File(dir, it).isFile()) throw new GradleException("$platform: no $it in $dir") }
+            if (platform.startsWith('windows-') && !new File(dir, 'WINPTHREADS-COPYING').isFile()) throw new GradleException("$platform: no WINPTHREADS-COPYING in $dir: winpthread is linked into its DLLs")
+            def source = new File(dir, 'SOURCE.txt').readLines()
+            // the jar would be published at artifact.version, so its libraries must be built from the inputs pinned for it
+            ["commit: ${ff.getProperty('source.commit')}", "inputs: ${ff.getProperty('artifact.inputs')}"].each { line ->
+                if (!source.contains(line.toString())) throw new GradleException("$platform: $dir wasn't built from what ffmpeg.properties pins (its SOURCE.txt has no '$line'): run native/ffmpeg/build.sh again")
+            }
+            // and they are the libraries build.sh's check passed: SOURCE.txt, written after it, has each one's sha256
+            dir.list().findAll { isLibrary(it) }.each { name ->
+                def sha = java.security.MessageDigest.getInstance('SHA-256').digest(new File(dir, name).bytes).encodeHex().toString()
+                if (!source.contains("sha256: $name $sha".toString())) throw new GradleException("$platform: $name in $dir isn't the library build.sh checked (its sha256 $sha isn't in SOURCE.txt): run native/ffmpeg/build.sh again")
+            }
+        }
+    }
+    tasks.named('sourcesJar', Jar) {
+        // where build.sh looks for it first: the jar, unpacked, rebuilds the libraries with no download
+        from(dir) { include tarball; into 'build/ffmpeg/download' }
+        from(rootProject.file('native/ffmpeg')) {
+            include 'build.sh', 'probe.c', 'allowlist.properties', 'ffmpeg.properties', 'COPYING.LGPLv2.1', 'NOTICE'
+            into 'native/ffmpeg'
+        }
+        doFirst {
+            def file = new File(dir, tarball)
+            if (!file.isFile()) throw new GradleException("$platform: no $tarball in $dir, the source its libraries were built from")
+            def sha = java.security.MessageDigest.getInstance('SHA-256').digest(file.bytes).encodeHex().toString()
+            if (sha != ff.getProperty('source.sha256')) throw new GradleException("$file has sha256 $sha, not the pinned ${ff.getProperty('source.sha256')}")
         }
     }
 }

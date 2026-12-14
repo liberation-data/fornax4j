@@ -1,0 +1,138 @@
+# ffmpeg's libraries for the natives jars org.fornax4j:fornax-ffmpeg-<os>-<arch> (#894): libavutil, libavcodec,
+# libavformat and libswresample, LGPL-only, decoding only what native/ffmpeg/allowlist.properties lists. Each platform
+# runs native/ffmpeg/build.sh, which fetches ffmpeg's release tarball (checked against the SHA-256 that
+# native/ffmpeg/ffmpeg.properties pins), builds it, and fails when the built libraries hold anything else (its check,
+# through probe.c). Then the jars, and their -sources jars (the tarball and the script: the LGPL's corresponding source),
+# are built from what the platforms left, and kept as an artifact.
+#
+# It runs when its inputs change, and by hand. Not part of a release yet: the jars aren't published until the binding
+# that loads them is (RELEASING.md). Uses no secrets.
+name: ffmpeg
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - native/ffmpeg/**
+      - .github/workflows/ffmpeg.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ffmpeg-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 24.04 rather than newer keeps the glibc the libraries need at 2.39, as for the engines' natives.
+          - { platform: linux-x86_64, runner: ubuntu-24.04, shell: bash }
+          - { platform: linux-aarch64, runner: ubuntu-24.04-arm, shell: bash }
+          - { platform: macos-aarch64, runner: macos-15, shell: bash }
+          # In MSYS2's MinGW-w64 UCRT64 shell, as windows.yml builds the engines: build.sh runs there unchanged, with
+          # MinGW's gcc, and each library is NAME-<major>.dll
+          - { platform: windows-x86_64, runner: windows-latest, shell: 'msys2 {0}' }
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+      # Git for Windows would turn LF into CRLF on checkout, which bash can't run: keep every file as committed.
+      - name: Keep line endings as committed
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # nasm for ffmpeg's x86 assembly; Apple silicon's is built in
+      - name: Install build tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq nasm > /dev/null
+
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            make
+            diffutils
+            curl
+            tar
+            xz
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-nasm
+
+      - name: Build and check
+        run: native/ffmpeg/build.sh
+
+      # The newest glibc the Linux libraries need (2.39 at most on Ubuntu 24.04), and macOS's minimum (13.3), for the record.
+      - name: What the libraries need of the system
+        env:
+          DIR: build/ffmpeg/${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            Linux) echo "Newest glibc needed: $(objdump -T "$DIR"/*.so.* | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)" ;;
+            macOS) otool -l "$DIR"/*.dylib | grep -A3 LC_BUILD_VERSION | grep minos | sort -u ;;
+            Windows) for dll in "$DIR"/*.dll; do echo "$(basename "$dll"): $(objdump -p "$dll" | sed -n 's/^\s*DLL Name: //p' | sort -u | tr '\n' ' ')"; done ;;
+          esac
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ffmpeg-${{ matrix.platform }}
+          path: build/ffmpeg/${{ matrix.platform }}
+          if-no-files-found: error
+          retention-days: 7
+
+  jars:
+    name: Natives jars and their sources
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v6
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ffmpeg-*
+          path: build/ffmpeg-artifacts
+      - name: Into build/ffmpeg/<platform>
+        run: |
+          for d in build/ffmpeg-artifacts/ffmpeg-*; do
+            p=${d##*/ffmpeg-}; mkdir -p "build/ffmpeg/$p"; cp "$d"/* "build/ffmpeg/$p/"
+          done
+          ls -lR build/ffmpeg
+      # settings.gradle includes a platform's project only when its build is there: every one must be
+      - name: Build the jars
+        run: |
+          set -euo pipefail
+          tasks=()
+          for p in $(sed -n 's/^platforms=//p' native/ffmpeg/ffmpeg.properties | tr ',' ' '); do
+            [ -d "build/ffmpeg/$p" ] || { echo "::error::no ffmpeg build for $p"; exit 1; }
+            tasks+=(":fornax-ffmpeg-$p:jar" ":fornax-ffmpeg-$p:sourcesJar")
+          done
+          ./gradlew --no-daemon "${tasks[@]}"
+      - name: What the jars hold
+        run: for j in build/fornax-ffmpeg/*/build/libs/*.jar; do echo "== $j ($(stat -c %s "$j") bytes)"; unzip -l "$j"; done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fornax-ffmpeg-jars
+          path: build/fornax-ffmpeg/*/build/libs/*.jar
+          if-no-files-found: error
+          retention-days: 7

@@ -86,6 +86,25 @@ packs the jars, or to how the onnxruntime workflow builds them, changes no input
 hand. A `-SNAPSHOT` build keeps the jars at its own version, so a local `publishToMavenLocal` never makes one at
 `artifact.version`.
 
+## ffmpeg's jars
+
+`org.fornax4j:fornax-ffmpeg-<os>-<arch>` (for `linux-x86_64`, `linux-aarch64`, `macos-aarch64` and `windows-x86_64`)
+hold FFmpeg's libavutil, libavcodec, libavformat and libswresample, LGPL-only, decoding only what
+`native/ffmpeg/allowlist.properties` lists ([#894](https://github.com/liberation-data/fornax4j/issues/894)). The ffmpeg
+workflow builds them with `native/ffmpeg/build.sh` on each platform, and their `-sources` jars, which hold the FFmpeg
+tarball they were built from (the LGPL's corresponding source). **A release doesn't publish them yet:** nothing loads
+them until the binding does, and it comes with the release steps that publish them, at `artifact.version` and once, as
+ONNX Runtime's are. settings.gradle includes a platform's project only when `build/ffmpeg/<platform>/` is there, and a
+release never puts it there.
+
+**Changing ffmpeg** (its version, tarball or commit, `platforms`, `configure`, the allowlist, `build.sh`, `probe.c`,
+`COPYING.LGPLv2.1` or `NOTICE` in `native/ffmpeg/`): every build fails until `artifact.inputs` in `ffmpeg.properties`
+is the hash of the new inputs, and its message gives the hash. In the same pull request, raise `artifact.version` (a new
+ffmpeg version starts again at `-1`; anything else raises the build number) and set `artifact.inputs`. A new release
+tarball needs its `source.sha256`, the commit its tag names, and its signature checked against FFmpeg's release key.
+`native/ffmpeg/build.sh` then fails any build whose libraries are not LGPL 2.1+ or hold anything the allowlist doesn't
+list (`native/ffmpeg/build-test.sh` tests that check; CI runs it).
+
 ## The docs zip
 
 Each release attaches `fornax4j-docs-<version>.zip`: the docs pages of fornax4j.org (`website/src/content/docs/docs/`)
