@@ -13,6 +13,8 @@ import java.util.function.Consumer;
  * the call it runs, through {@link WorkerMain}'s hooks for tests.
  */
 public final class BoundsService implements WorkerService {
+    private static final java.util.concurrent.CountDownLatch SENT = new java.util.concurrent.CountDownLatch(1);
+
     public BoundsService(byte[] config) {}
 
     @Override public byte[] call(String method, byte[] args, Call call, Consumer<byte[]> events) {
@@ -44,19 +46,50 @@ public final class BoundsService implements WorkerService {
                     }
                     send(head(Frames.EVENT, WorkerMain.callId(call), 1).string(name).integer(stated));
                 }
-                case "error" -> WorkerMain.writer().send(Frames.ERROR, WorkerMain.callId(call), 0, null, in.bytes());
+                case "error" -> {
+                    long id = WorkerMain.callId(call);
+                    WorkerMain.writer().send(Frames.ERROR, id, WorkerMain.instanceOf(id), null, in.bytes());
+                }
                 case "plant" -> throw new Planted("a class the parent doesn't rebuild");
+                case "shout" -> {   // lines of output, then one with no newline, and the worker ends
+                    int lines = in.integer(), size = in.integer(), last = in.integer();
+                    byte[] line = new byte[size + 1];
+                    java.util.Arrays.fill(line, (byte) 'x');
+                    line[size] = '\n';
+                    for (int i = 0; i < lines; i++) System.out.write(line, 0, line.length);
+                    System.out.write("after\n".getBytes(java.nio.charset.StandardCharsets.UTF_8), 0, 6);
+                    byte[] rest = new byte[last];
+                    java.util.Arrays.fill(rest, (byte) 'y');
+                    System.out.write(rest, 0, rest.length);
+                    System.out.flush();
+                    Runtime.getRuntime().halt(3);
+                }
+                case "hold" -> {   // answers once another call has sent its frame
+                    if (!SENT.await(30, java.util.concurrent.TimeUnit.SECONDS)) throw new IllegalStateException("never sent");
+                    return new Wire.Out().string("held").toBytes();
+                }
+                case "answerOther" -> {   // a result for another instance's call in flight, as this instance's
+                    long own = WorkerMain.callId(call), other = -1;
+                    for (long deadline = System.nanoTime() + 30_000_000_000L; other < 0 && System.nanoTime() < deadline; Thread.sleep(10))
+                        for (long id : WorkerMain.callIds()) if (id != own) other = id;
+                    WorkerMain.writer().send(Frames.RESULT, other, WorkerMain.instanceOf(own), null, new Wire.Out().string("stray").toBytes());
+                    SENT.countDown();
+                    return new Wire.Out().string(Long.toString(other)).toBytes();
+                }
                 default -> throw new UnsupportedOperationException(method);
             }
         } catch (IOException e) {
             throw new UncheckedIOException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
         }
         return new Wire.Out().string("done").toBytes();
     }
 
     /** A frame's head, up to its payload's kind: 1 a slot, 2 a file of its own. */
     private static Wire.Out head(byte type, long id, int kind) {
-        return new Wire.Out().integer(type).longValue(id).longValue(0).string("").integer(kind);
+        return new Wire.Out().integer(type).longValue(id).longValue(WorkerMain.instanceOf(id)).string("").integer(kind);
     }
 
     private static void send(Wire.Out head) throws IOException {

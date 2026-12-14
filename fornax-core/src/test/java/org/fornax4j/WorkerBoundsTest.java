@@ -194,10 +194,82 @@ class WorkerBoundsTest {
         assertEquals("x", e.getMessage());
     }
 
+    /**
+     * An error at the top (a native library that wouldn't load) arrives as a WorkerException caused by it, rebuilt: as
+     * the callers that look for a {@link LinkageError} cause expect.
+     */
+    @Test
+    void anErrorAtTheTopArrivesAsTheCauseOfAWorkerException() {
+        RuntimeException e = Frames.decodeError(Frames.encodeError(new UnsatisfiedLinkError("no libfoo")));
+        var w = assertInstanceOf(WorkerException.class, e);
+        assertEquals(UnsatisfiedLinkError.class.getName(), w.className());
+        assertEquals(UnsatisfiedLinkError.class.getName() + ": no libfoo", w.getMessage());
+        assertInstanceOf(UnsatisfiedLinkError.class, e.getCause());
+        assertEquals("no libfoo", e.getCause().getMessage());
+        assertEquals(WorkerBoundsTest.class.getName(), e.getStackTrace()[0].getClassName(), "with the worker's stack");
+    }
+
     static final class Listed extends IllegalStateException {
         private static final long serialVersionUID = 1L;
 
         Listed(String message) { super(message); }
+    }
+
+    /**
+     * One output line with no newline is read as far as {@link Worker#MAX_LINE} and the rest dropped, and the lines after
+     * it are read on: what this JVM keeps of it, and the crash's message, stay small.
+     */
+    @Test
+    void aHugeOutputLineIsCutAndTheLinesAfterItAreRead() {
+        var svc = worker(FAST.withEchoOutput(false)).open(SERVICE, null);
+        int huge = 32 << 20;
+        var e = assertThrows(WorkerCrashedException.class, () -> svc.invoke("shout", new Wire.Out().integer(0).integer(0).integer(huge).toBytes()));
+        List<String> out = e.lastOutput();
+        assertEquals("after", out.get(out.size() - 2), "the pump went on after the cut line");
+        String last = out.getLast();
+        assertEquals("y".repeat(Worker.MAX_LINE) + Frames.CUT, last, "the line with no newline is cut");
+        assertTrue(e.getMessage().length() < 4 * Worker.MAX_LINE, "the crash's message is small: " + e.getMessage().length());
+    }
+
+    /** Many long lines: each is cut, and the tail kept of them is bounded in bytes too. */
+    @Test
+    void manyLongOutputLinesKeepTheTailBounded() {
+        var svc = worker(FAST.withEchoOutput(false)).open(SERVICE, null);
+        var e = assertThrows(WorkerCrashedException.class,
+                () -> svc.invoke("shout", new Wire.Out().integer(200).integer(100 << 10).integer(0).toBytes()));
+        List<String> out = e.lastOutput();
+        assertEquals("after", out.getLast());
+        assertTrue(out.stream().allMatch(l -> l.length() <= Worker.MAX_LINE + Frames.CUT.length()), "each line is cut");
+        assertTrue(out.stream().mapToLong(String::length).sum() <= Worker.TAIL_CHARS, "the tail is bounded in bytes");
+        assertTrue(e.getMessage().length() < Worker.TAIL_CHARS + 1024, "and so is the crash's message: " + e.getMessage().length());
+    }
+
+    /**
+     * A frame for a call the worker's instance wasn't sent (another instance's) is dropped, and logged by the call's id
+     * alone: the other call gets its own answer.
+     */
+    @Test
+    void aFrameForAnotherInstancesCallIsDropped() throws Exception {
+        var logged = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        var log = java.util.logging.Logger.getLogger(Worker.class.getName());
+        var handler = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord r) { logged.add(r.getMessage()); }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        log.addHandler(handler);
+        try {
+            Worker w = worker(FAST);
+            var holder = w.open(SERVICE, null);
+            var answerer = w.open(SERVICE, null);
+            var held = CompletableFuture.supplyAsync(() -> done(holder.invoke("hold", null)));
+            long other = Long.parseLong(done(answerer.invoke("answerOther", null)));
+            assertEquals("held", held.get(30, TimeUnit.SECONDS), "the other call gets its own answer");
+            assertTrue(logged.stream().anyMatch(m -> m.contains("call " + other)), "logged: " + logged);
+            assertTrue(logged.stream().noneMatch(m -> m.contains("stray")), "never what it sent: " + logged);
+        } finally {
+            log.removeHandler(handler);
+        }
     }
 
     @Test

@@ -56,7 +56,10 @@ final class Frames {
     /** Payloads this JVM has sent through shared memory: for tests. */
     static final AtomicLong SHARED_PAYLOADS = new AtomicLong();
 
-    /** @param id the call (or open) it belongs to. @param ref the instance, for OPEN, CALL and FREE. */
+    /**
+     * @param id the call (or open) it belongs to. @param ref the instance: for OPEN, CALL and FREE, and for the events
+     * and answer of each (0 for a ping's), which the parent drops when it isn't the instance the call went to.
+     */
     record Frame(byte type, long id, long ref, String name, byte[] payload) {}
 
     /** A frame as read from the socket: its payload inline, or where in shared memory it is (a slot, or a file). */
@@ -193,7 +196,7 @@ final class Frames {
             }
         }
 
-        void error(long id, Throwable t) throws IOException { send(ERROR, id, 0, null, encodeError(t)); }
+        void error(long id, long ref, Throwable t) throws IOException { send(ERROR, id, ref, null, encodeError(t)); }
 
         /** A free slot that fits, marked busy: an existing one, a new one, or a bigger one in place of a small free one. */
         private Mapped claim(int length) throws IOException {
@@ -519,8 +522,9 @@ final class Frames {
     }
 
     /**
-     * The worker's exception rebuilt in this JVM: the same class when it is one of {@link #REBUILT} (an unchecked one, at
-     * the top), else a {@link WorkerException} naming it. It carries the worker's stack trace, and its causes. What the
+     * The worker's exception rebuilt in this JVM: the same class when it is one of {@link #REBUILT}, else a
+     * {@link WorkerException} naming it; a listed one at the top that isn't unchecked (an error) is the cause of a
+     * WorkerException naming it. It carries the worker's stack trace, and its causes. What the
      * worker sent is bounded here: {@link #MAX_CAUSES} causes, {@link #MAX_STACK} frames each, messages of
      * {@link #MAX_MESSAGE} bytes and names of {@link #MAX_NAME}; past those, or where it can't be read, it is cut short.
      */
@@ -542,7 +546,7 @@ final class Frames {
                     int line = in.getInt();
                     if (j < st.length) st[j] = new StackTraceElement(c == null ? "?" : c, m == null ? "?" : m, f, line);
                 }
-                Throwable t = rebuild(cls == null ? "?" : cls, msg, i == 0);
+                Throwable t = rebuild(cls == null ? "?" : cls, msg);
                 t.setStackTrace(st);
                 chain.add(t);
             }
@@ -555,7 +559,11 @@ final class Frames {
         if (chain.isEmpty())
             return new RuntimeException(cut ? "the worker reported an error that could not be read" : "the worker reported an error with no detail");
         Throwable top = chain.getFirst();
-        return top instanceof RuntimeException r ? r : new WorkerException(top.getClass().getName(), top.getMessage());
+        if (top instanceof RuntimeException r) return r;
+        WorkerException w = new WorkerException(top.getClass().getName(), top.getMessage());   // an error, say a library that didn't load
+        w.initCause(top);
+        w.setStackTrace(top.getStackTrace());
+        return w;
     }
 
     /** A string as {@link Wire.Out#string} writes it, cut to its first {@code max} bytes: the rest is skipped, not decoded. */
@@ -568,12 +576,11 @@ final class Frames {
         return n > max ? s + CUT : s;
     }
 
-    private static Throwable rebuild(String cls, String msg, boolean top) {
+    private static Throwable rebuild(String cls, String msg) {
         Function<String, ? extends Throwable> make = REBUILT.get(cls);
         if (make != null) {
             try {
-                Throwable t = make.apply(msg);
-                if (!top || t instanceof RuntimeException) return t;
+                return make.apply(msg);
             } catch (RuntimeException ignored) {
                 // it can't be made from this message: named instead
             }

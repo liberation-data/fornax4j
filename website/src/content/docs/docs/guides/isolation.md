@@ -133,7 +133,8 @@ Measured on a Ryzen AI Max+ 395 (Radeon 8060S, Vulkan), with the GPU shared with
   or the exception, and cancels. The worker's exceptions arrive as the same class, with the worker's stack trace, when
   the class is one your JVM rebuilds: the JDK's common unchecked exceptions (`IllegalStateException`,
   `CancellationException`, ...), Fornax4j's own, and those an engine module lists with `Worker.rebuilds`. Any other
-  arrives as a `WorkerException`, whose `className()` names it; its class is never loaded in your JVM.
+  arrives as a `WorkerException`, whose `className()` names it; its class is never loaded in your JVM. An error
+  (`UnsatisfiedLinkError`, say) arrives as a `WorkerException` whose cause is the error.
 - **Large payloads** (over 64 KB: images, audio) go through shared memory: files on `/dev/shm`, each mapped once by
   both sides and reused, so a payload is copied in and out once and never pushed through the socket. Where there is
   no `/dev/shm` (macOS), the files go in the worker's private temporary directory instead.
@@ -170,8 +171,11 @@ against the frame and the shared file, before anything is mapped or copied. A ca
 callback may take up to `eventBacklog` bytes, 256 MiB by default (one event always fits when none waits). Past either
 limit the call fails, with an `IllegalStateException` or a `StreamOverflowException` that names the setting, and is
 cancelled in the worker; the worker's other calls and its pings never wait for a slow callback. An error's causes,
-stack frames and message are cut to a fixed size. A worker that sends something that can't be read at all is ended,
-and its calls fail as in a crash. Set the limits with `withMaxPayload` and `withEventBacklog`.
+stack frames and message are cut to a fixed size. A frame that names another instance than the one its call went to
+is dropped, and logged by the call's id. A worker that sends something that can't be read at all is ended, and its
+calls fail as in a crash. Of the worker's output, each line is kept to its first 8 KiB (the rest is dropped, and the
+line says it was cut), and the last lines a `WorkerCrashedException` shows to 64 K characters in all. Set the limits
+with `withMaxPayload` and `withEventBacklog`.
 
 The class path is your JVM's `java.class.path`. An app that loads its classes some other way (a Spring Boot fat jar,
 an IDE plugin's class loader) passes the jars the worker needs with `withClassPath`.

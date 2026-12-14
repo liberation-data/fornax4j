@@ -1,8 +1,7 @@
 package org.fornax4j;
 
-import java.io.BufferedReader;
 import java.io.IOException;
-import java.io.InputStreamReader;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.UncheckedIOException;
 import java.net.StandardProtocolFamily;
@@ -63,7 +62,8 @@ import java.util.stream.Stream;
  *   before anything is mapped or copied; a call's events waiting for its caller up to {@link Options#eventBacklog}; an
  *   error's causes, stack and message cut to a fixed size; and an exception rebuilt as its own class only for those
  *   listed ({@link #rebuilds}), any other arriving as a {@link WorkerException}. A call past the first two fails alone;
- *   a worker that sends what can't be read at all is ended, as a crash.</li>
+ *   a frame that names another instance than its call's is dropped; a worker that sends what can't be read at all is
+ *   ended, as a crash. Each line of its output is kept to its first 8 KiB.</li>
  *   <li><b>Health.</b> A ping every {@link Options#heartbeat}; a worker that answers nothing for
  *   {@link Options#heartbeatTimeout} is killed, and counts as crashed. {@link #ping()} measures a round trip.</li>
  *   <li><b>Restart.</b> After a crash the next call starts a new worker, waiting first for a backoff that doubles with
@@ -196,6 +196,42 @@ public final class Worker implements AutoCloseable {
     }
 
     private static final int TAIL_LINES = 40;
+    /** The most characters kept of a line of the worker's output: the rest of a longer one is dropped, and it says so. */
+    static final int MAX_LINE = 8 << 10;
+    /** The most characters kept of the worker's last lines of output, all told (each cut to {@link #MAX_LINE} bytes). */
+    static final int TAIL_CHARS = 64 << 10;
+
+    /**
+     * Reads lines from {@code in} until it ends, handing each to {@code each} without its line break: as a readLine
+     * would, but keeping no more than {@code max} bytes of a line, the rest of a longer one dropped as it comes and the
+     * line marked {@link Frames#CUT}. What follows a line's end is read as the next line, however long the last was.
+     */
+    static void readLines(InputStream in, int max, Consumer<String> each) throws IOException {
+        byte[] buf = new byte[8192], line = new byte[max];
+        int len = 0;
+        boolean cut = false;
+        for (int n; (n = in.read(buf)) >= 0; ) {
+            for (int i = 0; i < n; i++) {
+                byte b = buf[i];
+                if (b == '\n') {
+                    each.accept(line(line, len, cut));
+                    len = 0;
+                    cut = false;
+                } else if (len < max) {
+                    line[len++] = b;
+                } else {
+                    cut = true;
+                }
+            }
+        }
+        if (len > 0 || cut) each.accept(line(line, len, cut));
+    }
+
+    private static String line(byte[] bytes, int len, boolean cut) {
+        if (!cut && len > 0 && bytes[len - 1] == '\r') len--;
+        String s = new String(bytes, 0, len, StandardCharsets.UTF_8);
+        return cut ? s + Frames.CUT : s;
+    }
     private static final ScheduledExecutorService HEARTBEATS = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "fornax-worker-heartbeat");
         t.setDaemon(true);
@@ -310,7 +346,7 @@ public final class Worker implements AutoCloseable {
     public Duration ping() {
         Incarnation inc = running();
         long id = ids.incrementAndGet();
-        Pending p = inc.register(id);
+        Pending p = inc.register(id, 0);
         long start = System.nanoTime();
         try {
             inc.send(Frames.PING, id, 0, null, null);
@@ -531,6 +567,7 @@ public final class Worker implements AutoCloseable {
         final Frames.Writer writer;
         final Map<Long, Pending> pending = new ConcurrentHashMap<>();
         final ArrayDeque<String> tail = new ArrayDeque<>();     // guarded by itself
+        private long tailChars;                                 // the characters in tail; guarded by it
         final CountDownLatch gone = new CountDownLatch(1);
         final Thread pump;
         final LinkedBlockingDeque<Outgoing> outbox = new LinkedBlockingDeque<>();
@@ -667,15 +704,15 @@ public final class Worker implements AutoCloseable {
         }
 
         private void pumpOutput() {
-            try (BufferedReader r = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = r.readLine()) != null) {
+            try (InputStream in = process.getInputStream()) {
+                readLines(in, MAX_LINE, line -> {
                     synchronized (tail) {
                         tail.addLast(line);
-                        if (tail.size() > TAIL_LINES) tail.removeFirst();
+                        tailChars += line.length();
+                        while (tail.size() > TAIL_LINES || tailChars > TAIL_CHARS) tailChars -= tail.removeFirst().length();
                     }
                     if (options.echoOutput) System.err.println(line);
-                }
+                });
             } catch (IOException ignored) {
                 // the process is gone
             }
@@ -697,17 +734,24 @@ public final class Worker implements AutoCloseable {
                     Frames.Head h = reader.readHead();
                     answered = true;
                     silence.heard();   // as soon as it says anything: a big answer's copy here is this JVM's time
+                    Pending p = pending.get(h.id());   // none for a call that is over: what comes after it is dropped
+                    if (p != null && p.ref != h.ref()) {   // not for the instance the call went to: dropped
+                        if (!p.strayed) {
+                            p.strayed = true;
+                            System.getLogger(Worker.class.getName()).log(System.Logger.Level.WARNING, "worker " + name
+                                    + " sent a frame for call " + h.id() + " that names another instance than the call's; it was dropped");
+                        }
+                        p = null;
+                    }
                     byte[] payload;
-                    try { payload = reader.payload(h); }
+                    try { payload = reader.payload(h); }   // read even when dropped: its slot is freed, its file deleted
                     catch (Frames.TooLarge e) {   // read whole, and not copied: the channel goes on
-                        Pending p = pending.get(h.id());
                         if (p != null) p.refuse(this, h.id(), new IllegalStateException("worker " + name + " sent " + e.getMessage()
                                 + " (Worker.Options.maxPayload), so the call was cancelled"));
                         continue;
                     }
                     Frames.Frame f = new Frames.Frame(h.type(), h.id(), h.ref(), h.name(), payload);
                     silence.heard();
-                    Pending p = pending.get(f.id());
                     if (p != null) p.offer(f, this);
                 }
             } catch (Frames.Malformed e) {   // nothing after it can be read: it is ended, as a crash
@@ -807,8 +851,9 @@ public final class Worker implements AutoCloseable {
             }
         }
 
-        Pending register(long id) {
-            Pending p = new Pending();
+        /** @param ref the instance the call (an open, a free) is for, which its frames must name; 0 for a ping. */
+        Pending register(long id, long ref) {
+            Pending p = new Pending(ref);
             pending.put(id, p);
             if (dead) p.queue.add(death);  // it died just now: the reader has already failed the others
             return p;
@@ -896,6 +941,10 @@ public final class Worker implements AutoCloseable {
     /** The frames (or the crash) for one call, which its caller waits for. */
     private final class Pending {
         final LinkedBlockingQueue<Object> queue = new LinkedBlockingQueue<>();
+        /** The instance it was sent to (0 for a ping): a frame for it that names another is dropped. */
+        final long ref;
+        /** A frame naming another instance came for it, and was logged: the rest are dropped unsaid. Reader's thread. */
+        boolean strayed;
         /** The bytes of the events in {@link #queue}, each with {@link #FRAME_COST}. */
         final AtomicLong backlog = new AtomicLong();
         /** Answered, or failed by the reader: nothing more is queued for it. Set and read on the reader's thread. */
@@ -936,6 +985,8 @@ public final class Worker implements AutoCloseable {
             queue.add(why);
             try { inc.send(Frames.CANCEL, id, 0, null, null); } catch (RuntimeException ignored) { /* it died: the call has failed anyway */ }
         }
+
+        Pending(long ref) { this.ref = ref; }
 
         private static long cost(Frames.Frame f) { return (long) f.payload().length + FRAME_COST; }
 
@@ -1071,7 +1122,7 @@ public final class Worker implements AutoCloseable {
                     } finally { lock.unlock(); }
                     endIfIdle();   // its load may have been all that kept a retired one, and this call may be long in the next
                 }
-                Pending p = inc.register(callId);
+                Pending p = inc.register(callId, id);
                 if (call != null) byCall.put(call, callId);
                 try {
                     boolean queued = false;
@@ -1151,7 +1202,7 @@ public final class Worker implements AutoCloseable {
                         busyIn = inc;   // from here it won't be ended under the load, nor sent a new call
                     } finally { lock.unlock(); }
                     long callId = ids.incrementAndGet();
-                    Pending p = inc.register(callId);
+                    Pending p = inc.register(callId, id);
                     try {
                         inc.send(Frames.OPEN, callId, id, serviceClass, config);
                         p.await(null, null, inc);
@@ -1188,7 +1239,7 @@ public final class Worker implements AutoCloseable {
                     busyIn = inc;   // from here it won't be ended under the free
                 } finally { lock.unlock(); }
                 long callId = ids.incrementAndGet();
-                Pending p = inc.register(callId);
+                Pending p = inc.register(callId, id);
                 boolean kept = false;
                 try {
                     inc.send(Frames.FREE, callId, id, null, null);
