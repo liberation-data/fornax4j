@@ -476,6 +476,11 @@ class AnatomyTest {
         assertTrue(pull.body().contains("event: done"), pull.body());
         var pulled = ok(ref);
         @SuppressWarnings("unchecked") var planned = (List<Map<String, Object>>) plan.get("parts");
+        @SuppressWarnings("unchecked") var anatomyParts = (List<Map<String, Object>>) pulled.get("parts");
+        // the plan's parts are the pulled anatomy's: the same ids, in the same order, drawn the same way
+        assertEquals(planned.stream().map(p -> List.of(p.get("id"), p.get("role"), p.get("label"), p.get("about"))).toList(),
+                anatomyParts.stream().map(p -> List.of(p.get("id"), p.get("role"), p.get("label"), p.get("about"))).toList());
+        assertEquals(List.of(plan.get("base"), plan.get("edges")), List.of(pulled.get("base"), pulled.get("edges")));
         for (var p : planned) {
             var got = part(pulled, (String) p.get("id"));
             String chosen = (String) p.get("chosen");
