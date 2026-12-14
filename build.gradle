@@ -620,9 +620,13 @@ project(':fornax-av') {
         systemProperty 'java.io.tmpdir', tmp.absolutePath
         systemProperty 'fornax.av.testNatives', testNatives.absolutePath
         systemProperty 'fornax.av.bundled', (findProject(":fornax-ffmpeg-$host") != null || gradle.ffmpegFromCentral).toString()
-        // -Pfornax.av.require=true: a missing ffmpeg build fails the tests instead of skipping them (the ffmpeg workflow)
-        def require = providers.gradleProperty('fornax.av.require').orNull
-        if (require) systemProperty 'fornax.av.require', require
+        // -Pfornax.av.require=true: a missing ffmpeg build fails the tests instead of skipping them (the ffmpeg workflow
+        // and the release); -Pfornax.av.requireTestNatives=true: so does a missing test copy of the shim, which only the
+        // machine that built ffmpeg has (the ffmpeg workflow's build job, #920)
+        ['fornax.av.require', 'fornax.av.requireTestNatives'].each { name ->
+            def require = providers.gradleProperty(name).orNull
+            if (require) systemProperty name, require
+        }
         inputs.files(fileTree(testNatives)).withPathSensitivity(PathSensitivity.RELATIVE)
     }
     // Published, fornax-av takes the host's ffmpeg jar through org.fornax4j:fornax-ffmpeg, whose profiles Maven
