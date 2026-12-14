@@ -24,11 +24,11 @@ public final class AvException extends RuntimeException {
         /** The decoder crashed its worker process on this input. Only this input fails: the next decode starts a new worker. */
         DECODER_CRASHED,
         /**
-         * A {@link PushDecoder#feed} refused, and only the feed: the decoder's worker already holds as much unread stream
-         * input, across its streams, as {@link Confinement#streamInputBudget()} allows. Unlike every other reason this
-         * doesn't fail the stream: nothing of the chunk was taken (its position is where it was), and the stream goes
-         * on. Pull from (or finish, or close) a stream, so its decoder reads what it holds, then feed the chunk again;
-         * a chunk larger than the whole budget is refused every time, so feed it in smaller ones.
+         * A {@link PushDecoder#feed} refused, and only the feed: the decoder's streams already hold, in unread input and
+         * unpulled PCM, as much as {@link AudioDecoder#streamBudget()} allows (unread input alone, half of it). Unlike
+         * every other reason this doesn't fail the stream: nothing of the chunk was taken (its position is where it
+         * was), and the stream goes on. Pull from (or finish, or close) a stream, then feed the chunk again; a chunk
+         * larger than half the budget is refused every time, so feed it in smaller ones.
          */
         BACKLOGGED
     }

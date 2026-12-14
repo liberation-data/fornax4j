@@ -13,8 +13,12 @@ import org.fornax4j.Wire;
  *
  * <p>After a failure (a limit, a corrupt chunk, the worker's crash) every further call throws the same
  * {@link AvException}. The one exception that isn't a failure is {@link AvException.Reason#BACKLOGGED}: a feed refused
- * because the decoder's worker holds as much unread stream input, across its streams, as its
- * {@link AudioDecoder#streamInputBudget() budget} allows. Only that feed is refused; the stream goes on.
+ * because the decoder's streams already hold, in unread input and unpulled PCM, what its
+ * {@link AudioDecoder#streamBudget() stream budget} allows. Only that feed is refused; the stream goes on.
+ *
+ * <p>That budget is shared by the decoder's streams. While it is full, a stream's decoding pauses until a pull makes
+ * room: pull from every stream you feed, since a stream left unpulled holds its share and can pause the others.
+ * {@link #finish} never waits on the budget (it takes the rest as it is decoded), nor does {@link #close}.
  */
 public final class PushDecoder implements AutoCloseable {
     private final AudioDecoder decoder;
@@ -37,10 +41,10 @@ public final class PushDecoder implements AutoCloseable {
     /**
      * Hands the worker the chunk's remaining bytes (the buffer is read to its limit).
      *
-     * @throws AvException {@link AvException.Reason#BACKLOGGED} when the worker's streams already hold their budget of
-     *                     unread input: nothing of the chunk was taken (its position is where it was) and the stream goes
-     *                     on, so pull from (or finish, or close) a stream and feed it again. Any other reason fails the
-     *                     stream.
+     * @throws AvException {@link AvException.Reason#BACKLOGGED} when the worker's streams already hold their budget, in
+     *                     unread input and unpulled PCM: nothing of the chunk was taken (its position is where it was) and
+     *                     the stream goes on, so pull from (or finish, or close) a stream and feed it again. A chunk larger
+     *                     than half the budget is refused every time. Any other reason fails the stream.
      */
     public void feed(ByteBuffer chunk) {
         live();
@@ -49,8 +53,8 @@ public final class PushDecoder implements AutoCloseable {
             close();
             throw fail(new AvException(AvException.Reason.TOO_LARGE, "the stream is over its limit of " + options.maxInputBytes() + " bytes"));
         }
-        long budget = decoder.streamInputBudget();   // the worker holds to it whatever is checked here
-        if (n > budget) throw new AvException(AvException.Reason.BACKLOGGED, AvService.tooBigForBudget(n, budget));
+        long budget = decoder.streamBudget();   // the worker holds to it whatever is checked here
+        if (n > AvService.inputShare(budget)) throw new AvException(AvException.Reason.BACKLOGGED, AvService.tooBigForBudget(n, budget));
         byte[] b = new byte[n];
         chunk.get(chunk.position(), b);   // the position moves once the worker has taken it
         AudioDecoder.Result r = AudioDecoder.Result.read(call("stream.feed", new Wire.Out().longValue(id).bytes(b).toBytes(), null));
@@ -66,7 +70,8 @@ public final class PushDecoder implements AutoCloseable {
 
     /**
      * The PCM decoded since the last pull: empty when nothing new is (at {@link Decode#sampleRate()}, or 0 Hz until
-     * the stream's own rate is known).
+     * the stream's own rate is known). It gives the PCM's share of the {@link AudioDecoder#streamBudget() stream budget}
+     * back, so paused decoders, this stream's or others', go on.
      */
     public Audio pull() {
         live();

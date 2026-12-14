@@ -47,8 +47,9 @@ import org.fornax4j.WorkerCrashedException;
  *   starts no process;</li>
  *   <li>reads the input only through a callback, the bytes this process hands it: files are read here and passed as
  *   bytes, and the ffmpeg build has no protocols (no file or network access) anyway;</li>
- *   <li>holds at most {@link #streamInputBudget()} bytes of stream input unread, across its streams (an eighth of its heap
- *   unless the {@link Confinement} says otherwise): a feed past it is refused, the stream living on
+ *   <li>holds at most {@link #streamBudget()} bytes for its streams, across all of them: input fed and not yet read,
+ *   and PCM decoded and not yet pulled (an eighth of its heap unless the {@link Confinement} says otherwise). A stream's
+ *   decoding pauses until a pull makes room; a feed past it is refused, the stream living on
  *   ({@link AvException.Reason#BACKLOGGED});</li>
  *   <li>stops a decode at its {@link Decode#timeLimit()} through ffmpeg's interrupt callback, and is killed when a
  *   decoder doesn't stop within two seconds of it ({@link AvException.Reason#TIMED_OUT}). The deadline kills the
@@ -98,14 +99,16 @@ public final class AudioDecoder implements AutoCloseable {
     public static Formats formats() { return Formats.build(); }
 
     /**
-     * The most bytes of stream input this decoder's worker holds unread, across all its streams: its
-     * {@link Confinement#streamInputBudget()}, or an eighth of the worker's heap (its {@code -Xmx}, 256 MiB unless the
-     * options give one) when that is 0. The worker refuses a feed past it ({@link AvException.Reason#BACKLOGGED}). An
-     * eighth, not more: a feed is copied into the worker's heap twice before it can be checked, and a feed as large as
-     * the budget may come while the streams hold the budget's worth, beside their PCM waiting for a pull.
+     * The most bytes this decoder's worker holds for its streams, across all of them: input fed and not yet read by its
+     * decoder, and PCM decoded and not yet pulled. It is the {@link Confinement#streamBudget()}, or an eighth of the
+     * worker's heap (its {@code -Xmx}, 256 MiB unless the options give one) when that is 0. Unread input alone may take
+     * half of it, so the rest is always room for decoded PCM. While the budget is full a stream's decoding pauses, until
+     * a pull (of any stream) makes room, and the worker refuses a feed that doesn't fit
+     * ({@link AvException.Reason#BACKLOGGED}). An eighth, not more: a feed is copied into the worker's heap twice before
+     * it can be checked, beside what the streams hold.
      */
-    public long streamInputBudget() {
-        return confinement.streamInputBudget() > 0 ? confinement.streamInputBudget() : heapBytes(options.jvmArgs()) / 8;
+    public long streamBudget() {
+        return confinement.streamBudget() > 0 ? confinement.streamBudget() : heapBytes(options.jvmArgs()) / 8;
     }
 
     /** The heap the worker's JVM is given: the last -Xmx or -XX:MaxHeapSize of {@code args}, as the JVM reads them. */
@@ -276,7 +279,7 @@ public final class AudioDecoder implements AutoCloseable {
         } else {
             unconfined = Sandbox.unconfined(confinement.whenUnconfined() == Confinement.Unconfined.WARN, found);   // throws for REFUSE
         }
-        serviceConfig = new Wire.Out().bytes(confinement.encode()).integer(abi).string(unconfined).longValue(streamInputBudget()).toBytes();
+        serviceConfig = new Wire.Out().bytes(confinement.encode()).integer(abi).string(unconfined).longValue(streamBudget()).toBytes();
         worker = new Worker("fornax-av", o, launcher);
         return worker;
     }
@@ -321,11 +324,15 @@ public final class AudioDecoder implements AutoCloseable {
     /** For tests: how many streams the worker holds. */
     int streamsInWorker() { return new Wire.In(call("streams", new byte[0], null, e -> {})).integer(); }
 
-    /** For tests: the stream input the worker holds unread, across its streams, in bytes. */
-    long unreadInWorker() {
+    /** For tests: what the worker's streams hold against its budget, across all of them. */
+    record Held(int streams, long unread, long pcm, int paused, long budget) {
+        long total() { return unread + pcm; }
+    }
+
+    /** For tests: what the worker's streams hold now. */
+    Held heldInWorker() {
         Wire.In in = new Wire.In(call("streams", new byte[0], null, e -> {}));
-        in.integer();
-        return in.longValue();
+        return new Held(in.integer(), in.longValue(), in.longValue(), in.integer(), in.longValue());
     }
 
     /**

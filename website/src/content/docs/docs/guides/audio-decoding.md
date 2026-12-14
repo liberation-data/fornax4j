@@ -138,17 +138,27 @@ the time waiting for the next chunk. One difference: a stream can't seek, and an
 frame or so longer or shorter at its ends than the same file decoded whole. After a failure, every call on the stream
 throws the same `AvException`.
 
-**Unread input has a budget.** A stream's decoder reads its chunks as it decodes, and stops to wait when 16 MiB of
-PCM is waiting for your next `pull`; what you feed meanwhile waits in the worker. All the streams of one decoder share
-a budget for that unread input: an eighth of the worker's heap (32 MiB with the default `-Xmx256m`), or what
-`Confinement.withStreamInputBudget` sets; `decoder.streamInputBudget()` gives it in bytes. Raise it only with the heap:
-a feed is copied into the worker's heap twice before it is checked, beside what the streams hold. A chunk counts until its
-decoder has read all of it. A `feed` that would take the total past the budget is refused with
-`AvException.Reason.BACKLOGGED`, and only the feed: nothing of the chunk is taken (the buffer's position stays where it
-was), and the stream goes on, unlike after any other `AvException`. Pull from a stream (or finish or close one) so its
-decoder reads what it holds, then feed the chunk again. A chunk larger than the whole budget is refused every time:
-feed it in smaller ones. A stream gives its share back as its decoder reads, and all of it when it finishes, fails or
-is closed. The worker keeps to the budget itself, whatever your process checks.
+**What streams hold has a budget.** A stream's decoder reads its chunks as it decodes, and the PCM it decodes waits in
+the worker for your next `pull`. All the streams of one decoder share one budget for both: the input fed and not yet
+read, and the PCM decoded and not yet pulled. It is an eighth of the worker's heap (32 MiB with the default
+`-Xmx256m`), or what `Confinement.withStreamBudget` sets; `decoder.streamBudget()` gives it in bytes. Raise it only
+with the heap: a feed is copied into the worker's heap twice before it is checked, beside what the streams hold.
+
+- **Decoding pauses until you pull.** When a stream's next block of PCM doesn't fit, its decoder stops and waits.
+  A `pull` hands the PCM over and gives its share back, and paused decoders, that stream's or any other's, go on.
+  The wait isn't decoding time, so it never counts toward the time limit. Pull from every stream you feed: one you
+  leave unpulled keeps its share, and can pause the others.
+- **A feed that doesn't fit is refused** with `AvException.Reason.BACKLOGGED`, and only the feed: nothing of the
+  chunk is taken (the buffer's position stays where it was), and the stream goes on, unlike after any other
+  `AvException`. Pull from a stream (or finish or close one), then feed the chunk again. Unread input alone may take
+  half the budget, so the other half is always room for PCM: a chunk larger than half the budget is refused every
+  time, so feed it in smaller ones.
+- **Finish and close don't wait on the budget.** `finish` takes the rest of its stream as it is decoded (one block
+  may go past the budget meanwhile), and `close` stops a stream at once, paused or not.
+
+A chunk counts until its decoder has read all of it, and PCM until it is pulled. A stream gives its share back as it
+goes, and all of it when it finishes, fails or is closed. The worker keeps to the budget itself, whatever your process
+checks.
 
 ## The formats
 
@@ -179,8 +189,8 @@ heartbeat, and a new process after a crash. `fornax-av` adds:
   sets its own `RLIMIT_AS` and `RLIMIT_DATA` at what it uses once started plus 1 GiB.
 - **No crash report** (`-XX:+SuppressFatalErrorMessage`): a JVM's report holds memory near the crash.
 - **A deadline** on every call, as above.
-- **A budget for unread stream input**, across all its streams: an eighth of its heap unless you set one
-  ([Live streams](#live-streams)).
+- **A stream budget**, across all its streams, for unread input and unpulled PCM: an eighth of its heap unless you
+  set one ([Live streams](#live-streams)).
 
 - **No processes.** Nothing in the worker starts a program, and it is started with a guard that makes sure of it:
   `ProcessBuilder` and `Runtime.exec` fail there (an invalid `jdk.lang.Process.launchMechanism`), and the worker
@@ -251,7 +261,7 @@ import org.fornax4j.av.Confinement;
 
 var decoder = AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx512m"),
         Confinement.DEFAULT.withNativeMemory(2L << 30)          // 2 GiB beyond what the worker starts with
-                .withStreamInputBudget(64L << 20)                 // unread stream input, across streams (default: an eighth of the heap)
+                .withStreamBudget(64L << 20)                 // unread input + unpulled PCM, across streams (default: an eighth of the heap)
                 .withWhenUnconfined(Confinement.Unconfined.WARN)); // decode on a kernel without Landlock, warning
 ```
 

@@ -55,7 +55,7 @@ class AudioDecoding {
         // --8<-- [start:options]
         var decoder = AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx512m"),
                 Confinement.DEFAULT.withNativeMemory(2L << 30)          // 2 GiB beyond what the worker starts with
-                        .withStreamInputBudget(64L << 20)                 // unread stream input, across streams (default: an eighth of the heap)
+                        .withStreamBudget(64L << 20)                 // unread input + unpulled PCM, across streams (default: an eighth of the heap)
                         .withWhenUnconfined(Confinement.Unconfined.WARN)); // decode on a kernel without Landlock, warning
         // --8<-- [end:options]
         decoder.close();

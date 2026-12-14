@@ -21,26 +21,24 @@ import org.fornax4j.WorkerService;
  * <p>Made once per worker process: it loads ffmpeg and the shim, then sets its limits and checks its confinement
  * ({@link Sandbox}), before any input arrives. Methods: {@code decode} and {@code probe} (one input, given whole), and {@code stream.open},
  * {@code stream.feed}, {@code stream.pull}, {@code stream.finish} and {@code stream.close}. Decoded PCM goes back as
- * events of interleaved little-endian floats, never held whole here: the worker's heap is small. For the same reason the
- * stream input it holds unread, across all its streams, has a budget (an eighth of its heap by default): a feed past it is
- * refused, here and not only by the caller, and the stream lives on.
+ * events of interleaved little-endian floats, never held whole here: the worker's heap is small. For the same reason
+ * everything its streams hold has one budget (an eighth of its heap by default), kept here and not only by the caller:
+ * the input fed and not yet read and the PCM decoded and not yet pulled, across all its streams ({@code Budget}). A
+ * decoder pauses while its next block doesn't fit, until a pull makes room; a feed that doesn't fit is refused, and
+ * the stream lives on.
  */
 public final class AvService implements WorkerService {
     /** The exit code of a worker that ended itself because a decode didn't stop at its time limit. */
     static final int STUCK = 86;
     /** How long past its time limit a decode may run before its worker is ended. */
     static final long GRACE_NANOS = TimeUnit.SECONDS.toNanos(2);
-    /** PCM a stream holds for its next pull before its decoding waits: 16 MiB. */
-    private static final long BACKLOG = 16L << 20;
     /** PCM per event: about 1 MiB. */
     private static final int EVENT_FLOATS = 256 << 10;
 
     private final Shim shim;
     private final Map<Long, Session> sessions = new ConcurrentHashMap<>();
-    /** The most bytes of stream input held unread, across all streams. */
-    private final long budget;
-    /** Stream input held unread now, across all streams: chunks fed and not yet read whole by their decoders. */
-    private final AtomicLong unread = new AtomicLong();
+    /** What the streams hold, across all of them. */
+    private final Budget budget;
     /** Streams' ids, from a random start: a stream from an earlier worker never names one in this (a crash, then a restart). */
     private final AtomicLong ids = new AtomicLong(java.util.concurrent.ThreadLocalRandom.current().nextLong());
 
@@ -51,8 +49,9 @@ public final class AvService implements WorkerService {
         Confinement confinement = Confinement.decode(in.bytes());
         int abi = in.integer();
         String unconfined = in.string();
-        budget = in.longValue();
-        if (budget < 1) throw new IllegalArgumentException("fornax-av's worker needs a stream input budget of at least 1 byte, not " + budget);
+        long bytes = in.longValue();
+        if (bytes < 1) throw new IllegalArgumentException("fornax-av's worker needs a stream budget of at least 1 byte, not " + bytes);
+        budget = new Budget(bytes);
         shim = Shim.load();
         Sandbox.apply(shim, confinement, abi, unconfined);
         Guard.start();
@@ -69,7 +68,7 @@ public final class AvService implements WorkerService {
             case "stream.finish" -> { Session s = session(in); yield s == null ? gone() : s.finish(events); }
             case "stream.close" -> { Session s = sessions.remove(in.longValue()); if (s != null) s.close(); yield ok(0); }
             case "confinement" -> new Wire.Out().string(Sandbox.applied()).toBytes();
-            case "streams" -> new Wire.Out().integer(sessions.size()).longValue(unread.get()).toBytes();   // for tests
+            case "streams" -> budget.held(sessions.size());   // for tests
             default -> throw new IllegalArgumentException("fornax-av's worker has no method " + method);
         };
     }
@@ -128,16 +127,19 @@ public final class AvService implements WorkerService {
     /** The stream, or null when this worker hasn't got it: it was in one that has ended. */
     private Session session(Wire.In in) { return sessions.get(in.longValue()); }
 
-    /** Why a chunk larger than the whole budget is refused: it would be every time. */
+    /** The most unread input the streams may hold: half the budget (rounded up), so that the rest is always room for PCM. */
+    static long inputShare(long budget) { return budget - budget / 2; }
+
+    /** Why a chunk larger than the budget's share for unread input is refused: it would be every time. */
     static String tooBigForBudget(long chunk, long budget) {
-        return "this chunk of " + chunk + " bytes is larger than the decoder's whole budget for unread stream input (" + budget
-                + " bytes), so it is refused every time: feed it in smaller chunks (the stream goes on)";
+        return "this chunk of " + chunk + " bytes is larger than the most unread input the decoder's streams may hold (" + inputShare(budget)
+                + " bytes, half its stream budget of " + budget + "), so it is refused every time: feed it in smaller chunks (the stream goes on)";
     }
 
-    /** Why a feed is refused when the worker's streams hold their budget's worth of unread input. */
+    /** Why a feed is refused when the worker's streams hold their budget's worth. */
     static String backlogged(long budget) {
-        return "the decoder's streams hold too much unread input (its budget is " + budget + " bytes): pull from, finish or close a stream"
-                + " so its decoder reads what it holds, then feed this chunk again (the stream goes on)";
+        return "the decoder's streams hold too much unread input and unpulled audio (its stream budget is " + budget + " bytes): pull from,"
+                + " finish or close a stream, then feed this chunk again (the stream goes on)";
     }
 
     private static byte[] gone() {
@@ -145,18 +147,84 @@ public final class AvService implements WorkerService {
                 "the worker this stream was decoding in has ended (a crash, or a decode past its time limit): the decoder's next stream starts a new one"));
     }
 
-    /** Takes {@code n} bytes of the budget for unread stream input, if they fit. */
-    private boolean reserve(long n) {
-        while (true) {
-            long now = unread.get();
-            if (now + n > budget) return false;
-            if (unread.compareAndSet(now, now + n)) return true;
+    /**
+     * What the streams hold, across all of them, against one budget: input fed and not yet read whole by its decoder
+     * ({@link #unread}), and PCM decoded and not yet pulled ({@link #pcm}). Together they stay within {@link #bytes};
+     * unread input alone within half of it ({@link #inputShare}), so that once everything decoded has been pulled there
+     * is always room for a decoder's next block, and no stream's decoding waits on input that nothing will read.
+     *
+     * <p>A feed that doesn't fit is refused. A decoder whose next block doesn't fit pauses in {@link #takePcm}, on this
+     * monitor, until it does: a pull ({@link #releasePcm}) or a read of input ({@link #releaseInput}) wakes it, and so
+     * does {@link #wake} (its stream cancelled, closed, finishing, or the worker's service closing). Two exceptions, so
+     * a decoder never waits on room that nothing will free: a block is let in when no PCM is held at all (a budget too
+     * small for one block, under half of it, would stop every stream), and a stream being finished may hold one block
+     * past the budget while its finish takes it (the finish is the one call running, and waits for its stream's end).
+     *
+     * <p>The lock order is a stream's, then its input's, then this: nothing here takes another lock.
+     */
+    private static final class Budget {
+        final long bytes;
+        private long unread, pcm;   // guarded by this
+        private int paused;         // decoders waiting for room, guarded by this
+
+        Budget(long bytes) { this.bytes = bytes; }
+
+        /** Takes {@code n} bytes for input fed, if they fit. */
+        synchronized boolean takeInput(long n) {
+            if (unread + n > inputShare(bytes) || unread + pcm + n > bytes) return false;
+            unread += n;
+            return true;
+        }
+
+        synchronized void releaseInput(long n) {
+            if (n == 0) return;
+            unread -= n;
+            notifyAll();
+        }
+
+        /**
+         * Takes {@code n} bytes for a block of PCM, pausing until they fit, or {@code past} says the stream may hold the
+         * block anyway (it is being finished): false, and nothing taken, when decoding was cancelled meanwhile.
+         */
+        synchronized boolean takePcm(long n, Decoding d, java.util.function.BooleanSupplier past) {
+            if (!fits(n) && !past.getAsBoolean() && !d.cancelled) {
+                paused++;
+                d.waiting(true);   // this wait for a pull isn't decoding time
+                try {
+                    while (!fits(n) && !past.getAsBoolean() && !d.cancelled) wait(100);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                } finally {
+                    d.waiting(false);
+                    paused--;
+                }
+            }
+            if (d.cancelled) return false;
+            pcm += n;
+            return true;
+        }
+
+        private boolean fits(long n) { return unread + pcm + n <= bytes || pcm == 0; }
+
+        synchronized void releasePcm(long n) {
+            if (n == 0) return;
+            pcm -= n;
+            notifyAll();
+        }
+
+        /** Wakes paused decoders to look again: their stream cancelled or finishing. */
+        synchronized void wake() { notifyAll(); }
+
+        /** For tests: the streams, unread input, unpulled PCM, paused decoders and the budget. */
+        synchronized byte[] held(int streams) {
+            return new Wire.Out().integer(streams).longValue(unread).longValue(pcm).integer(paused).longValue(bytes).toBytes();
         }
     }
 
     /**
      * A stream's input, fed chunk by chunk: reads wait for the next one, and that wait isn't decoding time. Each chunk
-     * holds its bytes of the budget for unread input until it has been read whole, or the stream is done with
+     * holds its bytes of the budget, as unread input, until it has been read whole, or the stream is done with
      * ({@link #discard}).
      */
     private final class Chunks implements Decoding.Source {
@@ -168,7 +236,7 @@ public final class AvService implements WorkerService {
         /** Queues {@code b} for the decoder: false, and nothing queued, when it doesn't fit the budget. */
         synchronized boolean add(byte[] b) {
             if (b.length == 0 || discarded) return true;   // a stream whose decoding has ended reads no more
-            if (!reserve(b.length)) return false;
+            if (!budget.takeInput(b.length)) return false;
             chunks.add(b);
             held += b.length;
             notifyAll();
@@ -182,7 +250,7 @@ public final class AvService implements WorkerService {
             ended = discarded = true;
             chunks.clear();
             at = 0;
-            unread.addAndGet(-held);
+            budget.releaseInput(held);
             held = 0;
             notifyAll();
         }
@@ -209,7 +277,7 @@ public final class AvService implements WorkerService {
                 chunks.removeFirst();
                 at = 0;
                 held -= c.length;
-                unread.addAndGet(-c.length);
+                budget.releaseInput(c.length);
             }
             return n;
         }
@@ -220,7 +288,6 @@ public final class AvService implements WorkerService {
         final Decoding.Limits limits;
         final Chunks input = new Chunks();
         final ArrayDeque<float[]> output = new ArrayDeque<>();   // guarded by this
-        long backlog;                                            // floats in output, guarded by this
         long fed;
         AudioInfo info;
         boolean infoSent;
@@ -229,6 +296,12 @@ public final class AvService implements WorkerService {
         boolean ended;
         Decoding decoding;
         Thread thread;
+        /** Bytes of the budget the PCM in {@link #output} holds: written under this, read by a paused decoder without it. */
+        volatile long pcm;
+        /** The caller waits in {@link #finish} for the stream's end, taking each block as it comes. */
+        volatile boolean finishing;
+        /** Forgotten: what it held has gone back to the budget, and a block decoded from now on is dropped. */
+        boolean forgotten;   // guarded by this
 
         Session(Decoding.Limits limits) { this.limits = limits; }
 
@@ -239,7 +312,10 @@ public final class AvService implements WorkerService {
         private void decode() {
             Decoding.Failure f = null;
             try (Decoding d = new Decoding(shim, limits, input)) {
-                synchronized (this) { decoding = d; }
+                synchronized (this) {
+                    decoding = d;
+                    if (forgotten) d.cancelled = true;   // closed before its decoding began: it never pauses for room
+                }
                 Guard.watch(d);
                 try {
                     AudioInfo i = d.open();
@@ -260,25 +336,31 @@ public final class AvService implements WorkerService {
             }
         }
 
-        private synchronized void offer(Decoding d, AudioInfo i, float[] block) {
-            if (info == null) { info = i; outRate = d.outRate; outChannels = d.outChannels; }
-            output.add(block);
-            backlog += block.length;
-            notifyAll();
-            if (backlog * Float.BYTES <= BACKLOG) return;
-            d.waiting(true);   // the caller isn't pulling: decoding waits for room, and that isn't decoding time
-            try {
-                while (backlog * Float.BYTES > BACKLOG && !d.cancelled) wait(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            } finally {
-                d.waiting(false);
+        /**
+         * Queues a block for the next pull once the budget has room for it: until then decoding pauses, holding no lock of
+         * the stream's, so its feeds, pulls, finish and close go on meanwhile ({@link Budget#takePcm}). While its caller
+         * waits in finish, a stream with nothing queued may take its next block past the budget: finish takes it at once.
+         */
+        private void offer(Decoding d, AudioInfo i, float[] block) {
+            synchronized (this) {
+                if (info == null) { info = i; outRate = d.outRate; outChannels = d.outChannels; }
+            }
+            long n = (long) block.length * Float.BYTES;
+            if (!budget.takePcm(n, d, () -> finishing && pcm == 0)) return;   // cancelled: nothing more is wanted
+            synchronized (this) {
+                if (forgotten) {   // forgotten while it paused: what it took goes straight back
+                    budget.releasePcm(n);
+                    return;
+                }
+                output.add(block);
+                pcm += n;
+                notifyAll();
             }
         }
 
         /**
-         * Queues a chunk. Past the stream's own input limit the stream fails; past the worker's budget for unread input
-         * only this feed is refused (BACKLOGGED, nothing of it taken), and the stream goes on.
+         * Queues a chunk. Past the stream's own input limit the stream fails; past the worker's stream budget (or its
+         * share for unread input) only this feed is refused (BACKLOGGED, nothing of it taken), and the stream goes on.
          */
         synchronized byte[] feed(byte[] chunk) {
             if (failure != null) return told();
@@ -286,8 +368,9 @@ public final class AvService implements WorkerService {
                 failure = new Decoding.Failure(AvException.Reason.TOO_LARGE, "the stream is over its limit of " + limits.maxInputBytes() + " bytes");
                 return told();
             }
-            if (chunk.length > budget) return failed(new Decoding.Failure(AvException.Reason.BACKLOGGED, tooBigForBudget(chunk.length, budget)));
-            if (!input.add(chunk)) return failed(new Decoding.Failure(AvException.Reason.BACKLOGGED, backlogged(budget)));
+            if (chunk.length > inputShare(budget.bytes))
+                return failed(new Decoding.Failure(AvException.Reason.BACKLOGGED, tooBigForBudget(chunk.length, budget.bytes)));
+            if (!input.add(chunk)) return failed(new Decoding.Failure(AvException.Reason.BACKLOGGED, backlogged(budget.bytes)));
             fed += chunk.length;
             return ok(0);
         }
@@ -307,16 +390,27 @@ public final class AvService implements WorkerService {
             return failed(failure);
         }
 
-        /** Stops decoding, and drops the stream with what it holds: its input goes back to the budget at once. */
+        /**
+         * Stops decoding, and drops the stream with what it holds: its input and its PCM go back to the budget at once,
+         * once (it may be forgotten more than once: a failure told, then a close).
+         */
         synchronized void forget() {
             cancel();
             input.discard();
+            if (!forgotten) {
+                forgotten = true;
+                output.clear();
+                budget.releasePcm(pcm);
+                pcm = 0;
+            }
             sessions.values().remove(this);
         }
 
         /** The input's end: everything left, as events, once decoding is done. */
         byte[] finish(Consumer<byte[]> events) {
             input.end();
+            finishing = true;
+            budget.wake();   // a paused decoder may go on now: this call takes its blocks as they come
             while (true) {
                 drain(events);
                 synchronized (this) {
@@ -339,7 +433,9 @@ public final class AvService implements WorkerService {
                     if (info != null && !infoSent) { events.accept(infoEvent(info, outRate, outChannels)); infoSent = true; }
                     block = output.poll();
                     if (block == null) break;
-                    backlog -= block.length;
+                    long n = (long) block.length * Float.BYTES;
+                    pcm -= n;
+                    budget.releasePcm(n);   // wakes paused decoders: this one's, and any other stream's
                     notifyAll();
                 }
                 out.add(block);
@@ -351,6 +447,7 @@ public final class AvService implements WorkerService {
             if (decoding != null) decoding.cancelled = true;
             input.end();
             notifyAll();
+            budget.wake();   // its decoder, if paused for room, sees it is cancelled
         }
 
         void close() { forget(); }

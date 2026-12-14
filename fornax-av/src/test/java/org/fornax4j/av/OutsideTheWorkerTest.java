@@ -48,14 +48,14 @@ class OutsideTheWorkerTest {
         assertEquals(c.nativeMemory(), back.nativeMemory());
     }
 
-    @Test void theStreamInputBudgetIsAnEighthOfTheWorkersHeapUnlessGiven() {
-        assertEquals(32L << 20, AudioDecoder.open().streamInputBudget(), "an eighth of the default -Xmx256m");
-        assertEquals(128L << 20, AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx1G")).streamInputBudget());
-        assertEquals(8L << 20, AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx1g", "-XX:MaxHeapSize=64m")).streamInputBudget(), "the last one, as the JVM reads them");
-        assertEquals(1000, AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx8000")).streamInputBudget(), "bytes");
-        assertEquals(5000, AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx1g"), Confinement.DEFAULT.withStreamInputBudget(5000)).streamInputBudget(),
+    @Test void theStreamBudgetIsAnEighthOfTheWorkersHeapUnlessGiven() {
+        assertEquals(32L << 20, AudioDecoder.open().streamBudget(), "an eighth of the default -Xmx256m");
+        assertEquals(128L << 20, AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx1G")).streamBudget());
+        assertEquals(8L << 20, AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx1g", "-XX:MaxHeapSize=64m")).streamBudget(), "the last one, as the JVM reads them");
+        assertEquals(1000, AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx8000")).streamBudget(), "bytes");
+        assertEquals(5000, AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx1g"), Confinement.DEFAULT.withStreamBudget(5000)).streamBudget(),
                 "the Confinement's, when it gives one");
-        assertEquals(0, Confinement.DEFAULT.streamInputBudget(), "0: an eighth of the heap");
-        assertThrows(IllegalArgumentException.class, () -> Confinement.DEFAULT.withStreamInputBudget(-1));
+        assertEquals(0, Confinement.DEFAULT.streamBudget(), "0: an eighth of the heap");
+        assertThrows(IllegalArgumentException.class, () -> Confinement.DEFAULT.withStreamBudget(-1));
     }
 }
