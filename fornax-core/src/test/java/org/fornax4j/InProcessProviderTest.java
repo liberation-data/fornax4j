@@ -1553,6 +1553,29 @@ class InProcessProviderTest {
         }
     }
 
+    /**
+     * A batch call that waited in the GPU's queue says how long in its timing ({@link CallTiming#gpuWaited}), apart from
+     * the model's own time ({@link CallTiming#ran}) (#914).
+     */
+    @Test
+    void aBatchCallThatWaitedForTheGpuSaysSoInItsTiming() throws Exception {
+        String a = stemsGguf("a-htdemucs.gguf"), b = stemsGguf("b-htdemucs.gguf");
+        try (var p = new Separates(shared, hub())) {
+            var release = new CountDownLatch(1);
+            var first = p.separate(a, release);
+            while (!GpuGate.of("0").stats().batchRunning()) Thread.sleep(5);
+            CallTiming[] timing = new CallTiming[1];
+            var second = p.separate(b, new CountDownLatch(0), LoadListener.also(LoadListener.NONE, t -> timing[0] = t));
+            awaitBatchWaiting(1);
+            Thread.sleep(200);
+            release.countDown();
+            assertEquals(a, first.get(10, TimeUnit.SECONDS));
+            assertEquals(b, second.get(10, TimeUnit.SECONDS));
+            assertTrue(timing[0].gpuWaited().toMillis() >= 200, "its wait for the batch turn: " + timing[0]);
+            assertTrue(timing[0].ran().compareTo(timing[0].gpuWaited()) < 0, "not the model's own time: " + timing[0]);
+        }
+    }
+
     /** An engine that separates stems, batch work: each call runs once its latch opens, and says its model. */
     static final class Separates extends InProcessProvider {
         final List<String> ran = new CopyOnWriteArrayList<>();
@@ -1565,8 +1588,10 @@ class InProcessProviderTest {
 
         @Override protected void stop(AutoCloseable model) { ((Engine) model).stopped = true; }
 
-        CompletableFuture<String> separate(String id, CountDownLatch go) {
-            return callAsync(id, Capability.STEMS, (Engine e, CompletableFuture<String> out) -> {
+        CompletableFuture<String> separate(String id, CountDownLatch go) { return separate(id, go, LoadListener.NONE); }
+
+        CompletableFuture<String> separate(String id, CountDownLatch go, LoadListener loads) {
+            return callAsync(id, Capability.STEMS, loads, (Engine e, CompletableFuture<String> out) -> {
                 // timed: a test that fails before it opens doesn't hold the process's batch turn for the rest
                 try { go.await(10, TimeUnit.SECONDS); }
                 catch (InterruptedException x) { throw new IllegalStateException(x); }
