@@ -201,6 +201,36 @@ takes: a native load can't be cancelled safely. A process about to exit can use 
 at most that long and gives back the models still loading or in use then; it unloads them once they end, and the
 process's end frees them if they never do. Fornax4j Server stops this way.
 
+## Sharing the GPU
+
+The pool decides what is loaded; it doesn't decide who computes. When an image is drawing and a live transcription
+decodes on the same GPU, both run at once, and the decode can take many times as long as it does alone. So the
+in-process engines (`Fornax.open()`, Fornax4j Server, Studio) take a turn of a `GpuGate`, one per device for the whole
+process, for each engine call, once its model is leased: memory first, then the GPU. A call waiting for its model or for
+room holds no turn, and nor does a model on the CPU (a CPU build, `fornax.backend=cpu`, a transcription or stem model
+loaded to run on the CPU, or a detection, which ONNX Runtime runs on the CPU): it doesn't share the GPU. A chat or
+speech model with no GPU layers still takes one, as llama.cpp runs its prompt's batches on the GPU. Each call has a
+class, from what it does:
+
+| Class | Calls |
+|---|---|
+| live | a live transcription's decodes (`listen`), speech |
+| interactive | chat, embeddings, reranking, a whole file's transcription, everything else |
+| batch | images, edits, video, songs, stems |
+
+Only batch work ever waits. A live or interactive call starts at once, so it is never slower than it would be without
+the gate. A batch call parks at its next step while a higher class runs, and goes on 300 ms after the last one is done
+(`-Dfornax.gpu.lingerMs`), so the gap between one decode and the next is no room for another step. It keeps its memory
+meanwhile. One batch call runs on a device at a time; the others wait their turn, in the order they came, before they
+start. So that a long chat or an hour of dictation can't freeze a render, a batch call parked for 60 s
+(`-Dfornax.gpu.maxParkMs`, 0 for never) runs one step, and then parks again; but never while live work runs.
+
+A step is the unit: stable-diffusion.cpp's engine yields between steps, tiles and stages, so images, edits, video and
+the upscale in a two-stage clip park; songs and stems don't park in mid-run yet, and only wait for their turn and for
+higher work before they start. A step already running finishes first: a decode that comes mid-step shares the GPU until
+the step ends, and runs alone after it. `CallTiming.gpuWaited()` is how long a call waited for the GPU, and the
+server's [`/health`](/docs/guides/openai-server/) says each gate's state and parks (`gpu`).
+
 ## Isolated models
 
 A loader can return an isolated model (`() -> LlamaModel.isolated(path)`), which runs in a worker process of its own.

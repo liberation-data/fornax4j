@@ -176,6 +176,19 @@ class FornaxServerTest {
         }
     }
 
+    /** /health says each device's GPU gate: what runs on it now, its turns and its batch work's parks (#914). */
+    @Test void healthSaysTheGpuGate() throws Exception {
+        try (var t = org.fornax4j.GpuGate.of("0").enter(org.fornax4j.GpuGate.Priority.LIVE, "a test's")) {
+            var r = json(getPath("/health"));
+            assertEquals("live", get(r, "gpu", "0", "state"));
+            assertTrue(((Number) get(r, "gpu", "0", "live_running")).intValue() >= 1, r.toString());
+            assertTrue(((Number) get(r, "gpu", "0", "live_turns")).longValue() >= 1, r.toString());
+            for (String k : List.of("interactive_running", "batch_running", "batch_parked", "batch_waiting",
+                    "interactive_turns", "batch_turns", "parks", "parked_ms", "longest_park_ms", "max_park_steps"))
+                assertTrue(((Map<?, ?>) get(r, "gpu", "0")).containsKey(k), k + " in " + r);
+        }
+    }
+
     /** A client that sent it again by itself would fail the model's replacement too, and that is the last one. */
     @Test void aFailedModelsAnswerAsksNoClientToSendItAgain() throws Exception {
         engines.failure = new org.fornax4j.ModelFailedException("a computation failed in /home/someone/models/m.gguf");

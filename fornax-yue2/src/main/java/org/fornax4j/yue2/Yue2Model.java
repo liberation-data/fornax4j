@@ -3,6 +3,7 @@ package org.fornax4j.yue2;
 import org.fornax4j.Audio;
 import org.fornax4j.ContextFullException;
 import org.fornax4j.FailableModel;
+import org.fornax4j.GpuWork;
 import org.fornax4j.Json;
 import org.fornax4j.SingleModelEngine;
 import org.fornax4j.hub.ModelReferences;
@@ -22,7 +23,7 @@ import java.util.concurrent.CompletableFuture;
  * YuE2 weights are CC BY-NC 4.0 (no commercial use). Calls run one at a time, from any thread; see
  * {@link #generateAsync} for virtual threads.
  */
-public final class Yue2Model implements FailableModel {
+public final class Yue2Model implements FailableModel, GpuWork {
     /** abcScore is the ABC-notation score YuE2 writes before rendering audio, when present. */
     public record Result(Audio audio, String resolvedRequestJson, String abcScore) {}
 
@@ -221,6 +222,9 @@ public final class Yue2Model implements FailableModel {
     @Override public String failure() { return engine.failure(); }
 
     @Override public boolean keepsMemory() { return engine.keepsMemory(); }
+
+    /** False for a CPU build: its runs take no turn of the GPU's gate ({@link SingleModelEngine#onGpu}). */
+    @Override public boolean onGpu() { return engine.onGpu(); }
 
     /**
      * Frees the model. Idempotent, and safe while a call is in flight on another thread: it cancels that call, fails

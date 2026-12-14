@@ -545,6 +545,18 @@ public abstract class InProcessProvider implements LocalProvider {
 
     private <M extends AutoCloseable, R> R call(String id, Capability use, UnaryOperator<Found> as, LoadListener loads,
             Function<? super M, ? extends R> work) {
+        return call(id, use, as, loads, work, GpuGate.priority(use), () -> false);
+    }
+
+    /**
+     * The call itself, its work run with a turn of the GPU's gate ({@link GpuGate}) of class {@code priority}: taken
+     * once the model is leased (memory first: a call waiting for its model or for room holds no turn, so it holds up no
+     * batch work for nothing), and bound to the model meanwhile ({@link GpuWork}), where the engine's yield points find
+     * it. A batch call waiting for the device's batch turn, or parked at its start, gives up when {@code cancelled} says
+     * so, or this provider closes. A model on the CPU ({@link GpuWork#onGpu}) takes no turn.
+     */
+    private <M extends AutoCloseable, R> R call(String id, Capability use, UnaryOperator<Found> as, LoadListener loads,
+            Function<? super M, ? extends R> work, GpuGate.Priority priority, java.util.function.BooleanSupplier cancelled) {
         checkOpen();
         ModelPool.Lease<AutoCloseable> leased;
         long[] took = {0};
@@ -583,13 +595,24 @@ public abstract class InProcessProvider implements LocalProvider {
             running.add(stop);
             try {
                 checkOpen();   // closed while it loaded: close() stopped only what was running then
-                R r = work.apply(model);
+                R r;
+                Duration gpuWaited;
+                GpuWork bound = model instanceof GpuWork w ? w : null;
+                // a model on the CPU takes no turn (null: none to close): it doesn't contend for the GPU
+                try (GpuGate.Turn turn = bound != null && !bound.onGpu() ? null : GpuGate.of(DEVICE).enter(priority,
+                        LocalModels.key(use, id), () -> closed || runtime.closed() || cancelled.getAsBoolean())) {
+                    if (bound != null && turn != null) bound.bindTurn(turn);
+                    try { r = work.apply(model); }
+                    finally { if (bound != null && turn != null) bound.bindTurn(null); }
+                    gpuWaited = turn == null ? Duration.ZERO : turn.waited();
+                }
                 checkOpen();   // stopped by close(): what it gave back is cut short
                 long done = System.nanoTime();
                 // from the lease, not the call's start: a download first is neither the model's time nor its load. The
                 // load is timed inside the lease, so the wait is never negative
                 long waited = Math.max(0, leasedAt - leasing - took[0]);
-                loads.timed(new CallTiming(Duration.ofNanos(waited), Duration.ofNanos(took[0]), Duration.ofNanos(done - leasing)));
+                loads.timed(new CallTiming(Duration.ofNanos(waited), Duration.ofNanos(took[0]),
+                        Duration.ofNanos(done - leasing), gpuWaited));
                 return r;
             } catch (RuntimeException e) {
                 if (closed) throw closed(e);
@@ -649,7 +672,7 @@ public abstract class InProcessProvider implements LocalProvider {
                 CallTiming[] timing = {null};
                 LoadListener timed = LoadListener.also(loads, t -> timing[0] = t);
                 try {
-                    R r = this.<M, R>call(id, use, as, timed, m -> work.apply(m, out));
+                    R r = this.<M, R>call(id, use, as, timed, m -> work.apply(m, out), GpuGate.priority(use), out::isDone);
                     out.complete(stamp.apply(r, timing[0]));
                 }
                 catch (Throwable t) { out.completeExceptionally(t); }
@@ -761,6 +784,12 @@ public abstract class InProcessProvider implements LocalProvider {
      */
     protected static long listeningFrames(int sampleRate) { return Listening.heldFrames(sampleRate); }
 
+    /**
+     * The device whose {@link GpuGate} calls enter: the one device engines open on today. Once models are placed on
+     * devices of their own, the key comes from the model's.
+     */
+    static final String DEVICE = "0";
+
     /** Numbers the live transcriptions' threads. */
     private static final java.util.concurrent.atomic.AtomicInteger LISTENINGS = new java.util.concurrent.atomic.AtomicInteger();
 
@@ -809,8 +838,10 @@ public abstract class InProcessProvider implements LocalProvider {
                     current = cancel;
                 }
                 try {
-                    return InProcessProvider.this.<M, WindowDecoder.Decoded>call(id, use,
-                            m -> stopping(m, cancel, x -> decoder.apply(x).decode(pcm16k, prompt, language)));
+                    // live: each decode of a live transcription runs before batch work (GpuGate)
+                    return InProcessProvider.this.<M, WindowDecoder.Decoded>call(id, use, UnaryOperator.identity(),
+                            LoadListener.NONE, m -> stopping(m, cancel, x -> decoder.apply(x).decode(pcm16k, prompt, language)),
+                            GpuGate.Priority.LIVE, cancel::isDone);
                 } finally {
                     synchronized (this) { current = null; }
                 }

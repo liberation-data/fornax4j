@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.BiFunction;
 import org.fornax4j.FailableModel;
+import org.fornax4j.GpuWork;
 import org.fornax4j.InProcessProvider;
 import org.fornax4j.LocalModels.Found;
 import org.fornax4j.ModelFailedException;
@@ -221,7 +222,7 @@ public final class OnnxProvider extends InProcessProvider implements ObjectDetec
      * words in it for the log, which a caller is told only as fornax-api's fixed message, in-process and by a server
      * (a 503), as every engine's failed model is.
      */
-    static final class Loaded implements FailableModel {
+    static final class Loaded implements FailableModel, GpuWork {
         private final String title;
         private final AutoCloseable model;
         private final BiFunction<Rgb, DetectRequest, Detections> run;
@@ -247,6 +248,9 @@ public final class OnnxProvider extends InProcessProvider implements ObjectDetec
         @Override public boolean failed() { return failure != null; }
 
         @Override public String failure() { return failure; }
+
+        /** ONNX Runtime runs it on the CPU ({@link OrtSession}): its detections take no turn of the GPU's gate. */
+        @Override public boolean onGpu() { return false; }
 
         @Override public void close() {
             try { model.close(); }

@@ -154,7 +154,8 @@ holds the chat models that list `tools`, and its Word times option is offered fo
 `word_times`.
 
 `GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true,
-"idle_minutes": 15, "devices": [...], "video": true, "detection": true, "budget": {...}, "plugins": [...]}`: `load` is
+"idle_minutes": 15, "devices": [...], "video": true, "detection": true, "budget": {...}, "plugins": [...],
+"gpu": {...}}`: `load` is
 how models load ([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, `downloads`
 whether a client may [download a model](#downloading-a-model), `context_sizes` that a load or pin takes a
 [context size](#context-size) and the estimate route answers, `idle_minutes` how long a model stays loaded unused
@@ -166,6 +167,11 @@ it runs [detections](#detections) (ONNX Runtime's library was found and loaded).
 read) and `reason`, the figures it came from, as the server's first lines say it too:
 `{"bytes": 69515984896, "source": "machine", "reason": "the GPU's share of it (VRAM and GTT), 64.7 GB, within this
 machine's 121.5 GB less the 16 GB floor"}`.
+`gpu` is each device's [GPU gate](/docs/guides/model-pool/#sharing-the-gpu), by its key (`"0"`): `state`, what runs on
+it now (`idle`, `live`, `interactive`, `batch` or `batch parked`), `live_running`, `interactive_running`,
+`batch_running`, `batch_parked` and `batch_waiting`, the turns of each class so far (`live_turns`, `interactive_turns`,
+`batch_turns`), and batch work's parks: `parks`, `parked_ms` in all, `longest_park_ms`, and `max_park_steps`, the steps
+a long park let run.
 `plugins` lists the [plugins](/docs/guides/server-plugins/) it runs, each `{"name", "version", "url"}` (`url` where
 its own listener serves, `null` for none; `version` `null` where it doesn't say), `[]` for none.
 `devices` names the devices models run on, as `fornax info` does, each as

@@ -1403,6 +1403,204 @@ class InProcessProviderTest {
         } finally { p.close(); }
     }
 
+    /** What {@link Engine#bindings} records for an unbinding (a list can't hold null). */
+    static final GpuGate.Turn NO_TURN = new GpuGate("none", Duration.ZERO, Duration.ZERO).enter(GpuGate.Priority.LIVE, "none");
+
+    /**
+     * Each call runs with a turn of the GPU's gate, bound to its model while it runs and unbound after: a chat's is
+     * interactive, and the gate counts it as running meanwhile (#914).
+     */
+    @Test
+    void aCallRunsWithItsGpuTurnBoundToTheModel() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            long before = GpuGate.of("0").stats().interactiveTurns();
+            GpuGate.Stats[] during = new GpuGate.Stats[1];
+            GpuGate.Turn[] bound = new GpuGate.Turn[1];
+            CallTiming[] timing = new CallTiming[1];
+            Engine e = p.call(path, Capability.CHAT, LoadListener.also(LoadListener.NONE, t -> timing[0] = t), (Engine m) -> {
+                during[0] = GpuGate.of("0").stats();
+                bound[0] = m.turn;
+                return m;
+            });
+            assertEquals(GpuGate.Priority.INTERACTIVE, bound[0].priority());
+            assertEquals(1, during[0].interactiveRunning());
+            assertEquals(before + 1, GpuGate.of("0").stats().interactiveTurns());
+            assertEquals(0, GpuGate.of("0").stats().interactiveRunning(), "given back");
+            assertEquals(List.of(bound[0], NO_TURN), e.bindings, "bound for the call, unbound after");
+            assertEquals(Duration.ZERO, timing[0].gpuWaited(), "interactive work never waits for the GPU");
+        }
+    }
+
+    /**
+     * A model on the CPU (a CPU build) takes no turn: it doesn't contend for the GPU, so batch work there mustn't park
+     * for it, nor it wait for batch work (#914).
+     */
+    @Test
+    void aModelOnTheCpuTakesNoGpuTurn() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            Engine e = p.call(path, Capability.CHAT, (Engine m) -> m);
+            e.onGpu = false;
+            e.bindings.clear();
+            long before = GpuGate.of("0").stats().interactiveTurns();
+            int[] running = {-1};
+            CallTiming[] timing = new CallTiming[1];
+            p.call(path, Capability.CHAT, LoadListener.also(LoadListener.NONE, t -> timing[0] = t), (Engine m) -> {
+                running[0] = GpuGate.of("0").stats().interactiveRunning();
+                return m;
+            });
+            assertEquals(0, running[0], "no turn while it ran");
+            assertEquals(before, GpuGate.of("0").stats().interactiveTurns());
+            assertEquals(List.of(), e.bindings, "nothing bound");
+            assertEquals(Duration.ZERO, timing[0].gpuWaited());
+        }
+    }
+
+    /** A live transcription's reads are live turns, though their use is a transcription's (#914). */
+    @Test
+    void aLiveTranscriptionsReadsAreLiveTurns() throws Exception {
+        String id = whisperFile().toString();
+        try (var p = new Hears(shared, hub())) {
+            var vad = new ListeningTest.FakeVad();
+            List<GpuGate.Priority> classes = new CopyOnWriteArrayList<>();
+            List<Integer> liveRunning = new CopyOnWriteArrayList<>();
+            p.onRead = e -> {
+                classes.add(e.turn.priority());
+                liveRunning.add(GpuGate.of("0").stats().liveRunning());
+            };
+            try (var s = ((Hears.Handle) p.open(id)).listen(ListenOptions.of(16000), ev -> {}, vad)) {
+                s.feed(oneTurn());
+                s.finish().get(20, TimeUnit.SECONDS);
+            }
+            assertFalse(classes.isEmpty());
+            assertTrue(classes.stream().allMatch(c -> c == GpuGate.Priority.LIVE), classes.toString());
+            assertTrue(liveRunning.stream().allMatch(n -> n >= 1), liveRunning.toString());
+        }
+    }
+
+    /** A stems.cpp GGUF, by its header: a stem separation model, whose calls are batch work. */
+    String stemsGguf(String name) throws Exception {
+        return Files.write(dir.resolve(name), GgufHeaderTest.gguf("stems.model", "htdemucs")).toString();
+    }
+
+    /** Waits until the process's gate has this many batch calls waiting for the batch turn. */
+    static void awaitBatchWaiting(int n) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (GpuGate.of("0").stats().batchWaiting() != n) {
+            assertTrue(System.nanoTime() < deadline, "never " + n + " waiting: " + GpuGate.of("0").stats());
+            Thread.sleep(5);
+        }
+    }
+
+    /** Whether the pool lends the model of this stems call to a call now. */
+    static boolean inUse(InProcessProvider p, String id) {
+        String key = LocalModels.key(Capability.STEMS, id);
+        return p.pool().entries().stream().anyMatch(e -> e.key().equals(key) && e.inUse());
+    }
+
+    /**
+     * A batch call waiting in the GPU's queue behind another gives up when its future is cancelled: it leaves the queue
+     * and gives its model back, and the next batch call runs once the first is done (#914).
+     */
+    @Test
+    void aBatchCallCancelledWhileItWaitsForTheGpuGivesUp() throws Exception {
+        String a = stemsGguf("a-htdemucs.gguf"), b = stemsGguf("b-htdemucs.gguf");
+        try (var p = new Separates(shared, hub())) {
+            var release = new CountDownLatch(1);
+            var first = p.separate(a, release);
+            while (!GpuGate.of("0").stats().batchRunning()) Thread.sleep(5);
+            var waiting = p.separate(b, new CountDownLatch(0));
+            awaitBatchWaiting(1);
+            assertTrue(waiting.cancel(true));
+            awaitBatchWaiting(0);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (inUse(p, b)) {
+                assertTrue(System.nanoTime() < deadline, "its model never given back");
+                Thread.sleep(5);
+            }
+            release.countDown();
+            assertEquals(a, first.get(10, TimeUnit.SECONDS));
+            assertEquals(b, p.separate(b, new CountDownLatch(0)).get(10, TimeUnit.SECONDS), "the next batch call runs");
+            assertEquals(1, p.ran.stream().filter(b::equals).count(), "the cancelled one never ran");
+        }
+    }
+
+    /**
+     * A batch call waiting in the GPU's queue gives up when its provider closes, as one under way is cut off: it says
+     * the Fornax is closed, leaves the queue and gives its model back, and another provider's next batch call runs (#914).
+     */
+    @Test
+    void aBatchCallWaitingForTheGpuGivesUpWhenItsProviderCloses() throws Exception {
+        String a = stemsGguf("a-htdemucs.gguf"), b = stemsGguf("b-htdemucs.gguf");
+        try (var p = new Separates(shared, hub())) {
+            var other = new Separates(shared, hub());
+            var release = new CountDownLatch(1);
+            var first = p.separate(a, release);
+            while (!GpuGate.of("0").stats().batchRunning()) Thread.sleep(5);
+            var waiting = other.separate(b, new CountDownLatch(0));
+            awaitBatchWaiting(1);
+            other.close();
+            var e = assertThrows(ExecutionException.class, () -> waiting.get(10, TimeUnit.SECONDS));
+            assertEquals("this Fornax is closed", e.getCause().getMessage());
+            assertEquals(0, GpuGate.of("0").stats().batchWaiting(), "it left the queue");
+            assertFalse(inUse(p, b), "its model given back");
+            release.countDown();
+            assertEquals(a, first.get(10, TimeUnit.SECONDS));
+            assertEquals(b, p.separate(b, new CountDownLatch(0)).get(10, TimeUnit.SECONDS), "the next batch call runs");
+            assertEquals(List.of(a, b), p.ran);
+            assertEquals(List.of(), other.ran, "the closed one's call never ran");
+        }
+    }
+
+    /**
+     * A batch call that waited in the GPU's queue says how long in its timing ({@link CallTiming#gpuWaited}), apart from
+     * the model's own time ({@link CallTiming#ran}) (#914).
+     */
+    @Test
+    void aBatchCallThatWaitedForTheGpuSaysSoInItsTiming() throws Exception {
+        String a = stemsGguf("a-htdemucs.gguf"), b = stemsGguf("b-htdemucs.gguf");
+        try (var p = new Separates(shared, hub())) {
+            var release = new CountDownLatch(1);
+            var first = p.separate(a, release);
+            while (!GpuGate.of("0").stats().batchRunning()) Thread.sleep(5);
+            CallTiming[] timing = new CallTiming[1];
+            var second = p.separate(b, new CountDownLatch(0), LoadListener.also(LoadListener.NONE, t -> timing[0] = t));
+            awaitBatchWaiting(1);
+            Thread.sleep(200);
+            release.countDown();
+            assertEquals(a, first.get(10, TimeUnit.SECONDS));
+            assertEquals(b, second.get(10, TimeUnit.SECONDS));
+            assertTrue(timing[0].gpuWaited().toMillis() >= 200, "its wait for the batch turn: " + timing[0]);
+            assertTrue(timing[0].ran().compareTo(timing[0].gpuWaited()) < 0, "not the model's own time: " + timing[0]);
+        }
+    }
+
+    /** An engine that separates stems, batch work: each call runs once its latch opens, and says its model. */
+    static final class Separates extends InProcessProvider {
+        final List<String> ran = new CopyOnWriteArrayList<>();
+
+        Separates(Shared shared, FornaxHub hub) { super(Echo.withRuntime(shared, hub), EnumSet.of(Capability.STEMS)); }
+
+        @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits) {}; }
+
+        @Override protected AutoCloseable load(Found found) { return new Engine(); }
+
+        @Override protected void stop(AutoCloseable model) { ((Engine) model).stopped = true; }
+
+        CompletableFuture<String> separate(String id, CountDownLatch go) { return separate(id, go, LoadListener.NONE); }
+
+        CompletableFuture<String> separate(String id, CountDownLatch go, LoadListener loads) {
+            return callAsync(id, Capability.STEMS, loads, (Engine e, CompletableFuture<String> out) -> {
+                // timed: a test that fails before it opens doesn't hold the process's batch turn for the rest
+                try { go.await(10, TimeUnit.SECONDS); }
+                catch (InterruptedException x) { throw new IllegalStateException(x); }
+                ran.add(id);
+                return id;
+            });
+        }
+    }
+
     /** An engine that transcribes and listens: each read hears "heard", or waits to be stopped if told to. */
     static final class Hears extends InProcessProvider {
         final List<Engine> loaded = new CopyOnWriteArrayList<>();
@@ -1422,8 +1620,12 @@ class InProcessProviderTest {
 
         @Override protected void stop(AutoCloseable model) { ((Engine) model).stopped = true; }
 
+        /** Told of each read, with its model, if set. */
+        volatile Consumer<Engine> onRead;
+
         WindowDecoder.Decoded read(Engine e, float[] pcm) {
             reading.countDown();
+            if (onRead != null) onRead.accept(e);
             while (blockUntilStopped && !e.stopped) LockSupport.parkNanos(1_000_000);
             if (e.stopped) throw new java.util.concurrent.CancellationException("stopped");
             return new WindowDecoder.Decoded(List.of(new org.fornax4j.api.Transcription.Word("heard", 0,
@@ -1445,8 +1647,20 @@ class InProcessProviderTest {
         }
     }
 
-    static final class Engine implements AutoCloseable {
+    static final class Engine implements AutoCloseable, GpuWork {
         volatile boolean stopped, closed;
+        /** The GPU turn bound to it now, and each bound, in order: null for an unbinding. */
+        volatile GpuGate.Turn turn;
+        final List<GpuGate.Turn> bindings = new CopyOnWriteArrayList<>();
+
+        @Override public void bindTurn(GpuGate.Turn t) {
+            turn = t;
+            bindings.add(t == null ? NO_TURN : t);
+        }
+        /** What {@link #onGpu} says: false stands in for a model on the CPU. */
+        volatile boolean onGpu = true;
+
+        @Override public boolean onGpu() { return onGpu; }
         /** Run when it is closed (unloaded), if set. */
         volatile Runnable onClose;
 

@@ -3,6 +3,7 @@ package org.fornax4j.tts;
 import org.fornax4j.Audio;
 import org.fornax4j.Call;
 import org.fornax4j.FailableModel;
+import org.fornax4j.GpuWork;
 import org.fornax4j.HfCache;
 import org.fornax4j.ModelFailedException;
 import org.fornax4j.ModelThread;
@@ -48,7 +49,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * {@link CompletableFuture}, so a virtual thread awaiting it doesn't pin its carrier. {@link #cancel()} and
  * {@link #close()} are safe from any thread.
  */
-public final class TtsModel implements FailableModel {
+public final class TtsModel implements FailableModel, GpuWork {
     private static final NativeLibrary LIB = NativeLibrary.load("fornax_tts");
     private static final MethodHandle LAST_ERROR = LIB.function("fornax_tts_last_error", FunctionDescriptor.of(ADDRESS));
     private static final MethodHandle CREATE = LIB.function("fornax_tts_create",
@@ -309,6 +310,13 @@ public final class TtsModel implements FailableModel {
 
     /** Whether its close kept its memory (17 from fornax_tts_destroy). */
     @Override public boolean keepsMemory() { return kept; }
+
+    /**
+     * False for a CPU build ({@link NativeLibrary#gpuBuild}): its speech then takes no turn of the GPU's gate. A GPU
+     * build's model takes one even with no layer offloaded, as llama.cpp still runs a prompt's batches on the GPU (its op
+     * offload).
+     */
+    @Override public boolean onGpu() { return LIB.gpuBuild(); }
 
     private Audio speakOn(Call call, String text, String voice, Options o, Consumer<Audio> onChunk) {
         try (Arena a = Arena.ofConfined()) {

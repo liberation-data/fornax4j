@@ -4,6 +4,8 @@ import org.fornax4j.NativeLibrary;
 import org.fornax4j.Audio;
 import org.fornax4j.Call;
 import org.fornax4j.FailableModel;
+import org.fornax4j.GpuGate;
+import org.fornax4j.GpuWork;
 import org.fornax4j.GreyLevels;
 import org.fornax4j.ModelThread;
 import org.fornax4j.api.internal.Requests;
@@ -44,7 +46,7 @@ import static java.lang.foreign.ValueLayout.*;
  * {@link org.fornax4j.ModelFailedException}, and so does every later one, at once: close the model and
  * load it again, or restart when its message says to ({@link #failed()}, as every engine's models do).
  */
-public final class DiffusionModel implements FailableModel {
+public final class DiffusionModel implements FailableModel, GpuWork {
 
     /**
      * Context-level options: model paths and runtime flags (keys from docs/guides/c_api.md). A path option (a key
@@ -366,6 +368,15 @@ public final class DiffusionModel implements FailableModel {
      * its future instead.
      */
     public void cancel() { thread.cancel(); }
+
+    /**
+     * Binds the GPU turn of the call using this model (null unbinds it): its runs park on it between steps while more
+     * urgent GPU work runs ({@link GpuGate}). {@code InProcessProvider} binds it; a model used directly has none.
+     */
+    @Override public void bindTurn(GpuGate.Turn turn) { thread.bindTurn(turn); }
+
+    /** False for a CPU build of stable-diffusion.cpp: its runs take no turn of the GPU's gate. */
+    @Override public boolean onGpu() { return Sd.onGpu(); }
 
     /** {@link #generate}, on this model's thread. Cancelling the future stops the run. */
     public CompletableFuture<List<BufferedImage>> generateAsync(Request r) { return thread.submit(c -> generateOn(c, r)); }

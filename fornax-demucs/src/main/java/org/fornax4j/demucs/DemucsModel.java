@@ -2,6 +2,7 @@ package org.fornax4j.demucs;
 
 import org.fornax4j.Audio;
 import org.fornax4j.FailableModel;
+import org.fornax4j.GpuWork;
 import org.fornax4j.HfCache;
 import org.fornax4j.Json;
 import org.fornax4j.SingleModelEngine;
@@ -36,7 +37,7 @@ import java.util.concurrent.CompletableFuture;
  * {@link CompletableFuture}, so a virtual thread awaiting it doesn't pin its carrier. {@link #cancel()} and
  * {@link #close()} are safe from any thread.
  */
-public final class DemucsModel implements FailableModel {
+public final class DemucsModel implements FailableModel, GpuWork {
     /**
      * Stem separation weights on Hugging Face that Fornax knows by name: stems.cpp's conversions of Meta's demucs
      * checkpoints (MIT, code and weights). Fetch one with the command that {@link #path()} prints when it's missing:
@@ -101,6 +102,7 @@ public final class DemucsModel implements FailableModel {
     private final String name, backend;
     private final List<String> sources;
     private final int sampleRate, channels;
+    private final boolean gpu;
 
     private static final ModelReferences.Engine ENGINE = new ModelReferences.Engine("DemucsModel", "stem-separation models",
             Set.of(), Set.of("gguf"), "a stems.cpp GGUF");
@@ -114,6 +116,7 @@ public final class DemucsModel implements FailableModel {
      */
     public DemucsModel(String modelPath, boolean gpu, int cpuThreads) {
         modelPath = ModelReferences.path(modelPath, ENGINE);
+        this.gpu = gpu;
         String config = "{\"model\": " + Json.quote(modelPath) + (gpu ? "" : ", \"device\": \"cpu\"") + ", \"cpu_threads\": "
                 + cpuThreads + "}";
         engine = SingleModelEngine.open("fornax_demucs", "fornax_demucs", config, "demucs");
@@ -193,6 +196,12 @@ public final class DemucsModel implements FailableModel {
     @Override public String failure() { return engine.failure(); }
 
     @Override public boolean keepsMemory() { return engine.keepsMemory(); }
+
+    /**
+     * False when it runs on the CPU ({@code gpu} false, or a CPU build: {@link SingleModelEngine#onGpu}): its runs then
+     * take no turn of the GPU's gate.
+     */
+    @Override public boolean onGpu() { return gpu && engine.onGpu(); }
 
     /**
      * fornax_demucs_run's request, once the audio is known to have samples. Any negative overlap is the model's own, as

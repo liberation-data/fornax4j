@@ -3,6 +3,7 @@ package org.fornax4j.acestep;
 import org.fornax4j.Audio;
 import org.fornax4j.ContextFullException;
 import org.fornax4j.FailableModel;
+import org.fornax4j.GpuWork;
 import org.fornax4j.Json;
 import org.fornax4j.SingleModelEngine;
 import org.fornax4j.hub.ModelReferences;
@@ -23,7 +24,7 @@ import java.util.concurrent.CompletableFuture;
  * Request is acestep.cpp's JSON (caption, lyrics, bpm, duration, keyscale, seed, ...); output is 48 kHz stereo.
  * Calls run one at a time, from any thread; see {@link #generateAsync} for virtual threads.
  */
-public final class AceStepModel implements FailableModel {
+public final class AceStepModel implements FailableModel, GpuWork {
     /** resolvedRequestJson is the request after the LM filled in metadata, lyrics and seeds. */
     public record Result(Audio audio, String resolvedRequestJson) {}
 
@@ -252,6 +253,9 @@ public final class AceStepModel implements FailableModel {
     @Override public String failure() { return engine.failure(); }
 
     @Override public boolean keepsMemory() { return engine.keepsMemory(); }
+
+    /** False for a CPU build: its runs take no turn of the GPU's gate ({@link SingleModelEngine#onGpu}). */
+    @Override public boolean onGpu() { return engine.onGpu(); }
 
     /**
      * Frees the model. Idempotent, and safe while a call is in flight on another thread: it cancels that call, fails
