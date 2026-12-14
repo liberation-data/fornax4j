@@ -626,13 +626,15 @@ export const isVersion = (v: string): boolean => VERSION.test(v);
 /**
  * The Fornax4j release the docs pages document: the version in every `org.fornax4j:fornax-<module>:<version>` they
  * name, which release step 10 (RELEASING.md) sets right after a release, as it does in the README and the samples.
+ * ONNX Runtime's and ffmpeg's platform jars (fornax-onnxruntime-<os>-<arch>, fornax-ffmpeg-<os>-<arch>) are left out:
+ * they have a version of their own (RELEASING.md).
  * The site, its /docs.zip and /fornax4j-docs.md are for that version. Docs naming no version, two versions, or a
  * -SNAPSHOT are an error naming the pages, so a half-done step 10 fails the build rather than label the docs wrongly.
  */
 export const releasedVersionOf = (sources: { file: string; text: string }[]): string => {
     const found = new Map<string, Set<string>>();
     for (const { file, text } of sources) {
-        for (const m of text.matchAll(/\borg\.fornax4j:fornax-[a-z0-9-]+:([0-9][0-9A-Za-z.-]*[0-9A-Za-z])/g)) {
+        for (const m of text.matchAll(/\borg\.fornax4j:fornax-(?!(?:onnxruntime|ffmpeg)-)[a-z0-9_-]+:([0-9][0-9A-Za-z.-]*[0-9A-Za-z])/g)) {
             found.set(m[1], (found.get(m[1]) ?? new Set()).add(file));
         }
     }

@@ -117,8 +117,9 @@ workflow builds them on every pull request that touches `website/`, and fails on
 
 The site serves the same two for the release its docs name, at fixed paths: `/docs.zip` and `/fornax4j-docs.md`,
 offered with `/llms.txt` at `/docs/download/`. That release is the version in the docs' `org.fornax4j:fornax-*`
-coordinates, which step 10 sets: the site's build fails if they name more than one version, or a `-SNAPSHOT`. Built
-from main, they hold the pages as the site shows them, and their manifest names main's commit.
+coordinates (not ONNX Runtime's or ffmpeg's platform jars, which have a version of their own), which step 10 sets:
+the site's build fails if they name more than one version, or a `-SNAPSHOT`. Built from main, they hold the pages as
+the site shows them, and their manifest names main's commit.
 
 **The format is stable.** Apps pin a Fornax4j version and ingest that version's zip, so a reader written for one
 release reads the next. Any change to the format is called out in the changelog, and a change that could break a
