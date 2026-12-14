@@ -27,7 +27,9 @@ export default defineConfig({
                 // Each page's title, with Share beside it.
                 PageTitle: './src/components/docs/PageTitle.astro',
                 // Starlight's head, plus the site's share card as each page's og:image.
-                Head: './src/components/docs/Head.astro'
+                Head: './src/components/docs/Head.astro',
+                // Starlight's footer, plus a line to the docs as Markdown (/docs/download/).
+                Footer: './src/components/docs/Footer.astro'
             },
             customCss: [
                 '@fontsource/ubuntu/latin-400.css',

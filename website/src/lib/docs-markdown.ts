@@ -1,13 +1,14 @@
 /**
  * The docs as plain Markdown: each page under src/content/docs/docs/ flattened (front matter to a `# Title`, Starlight
  * and site components to text, links made absolute), and what is made from them: the release's docs zip
- * (fornax4j-docs-<version>.zip, its layout documented in RELEASING.md) and the site's /llms.txt and /llms-full.txt.
- * One pipeline for all three; scripts/docs-markdown.ts runs it. A page it can't flatten (an unknown component, JSX in
+ * (fornax4j-docs-<version>.zip, its layout documented in RELEASING.md) and single file (.md), and the site's
+ * /docs.zip, /fornax4j-docs.md, /llms.txt and /llms-full.txt. One pipeline for all of them; scripts/docs-markdown.ts
+ * runs it. A page it can't flatten (an unknown component, JSX in
  * an expression, an import it can't resolve) is an error naming the page, never quietly dropped text.
  *
  * Pure functions of their inputs, Node's standard library only, so `npm test` covers them without the site's packages.
  */
-import { crc32, deflateRawSync } from 'node:zlib';
+import { crc32, deflateRawSync, inflateRawSync } from 'node:zlib';
 
 export const SITE = 'https://fornax4j.org';
 /** The zip's format, in index.json. Raised on any change that breaks a reader of the previous one (RELEASING.md). */
@@ -484,9 +485,13 @@ export const indexOf = (pages: Page[], sidebar: Section[], about: About, linkTo:
     return out.join('\n');
 };
 
-/** llms-full.txt: the index's head, then every page in sidebar order, each under its URL. */
+/**
+ * Every page in one file, in sidebar order, each under its URL: llms-full.txt, and with a version (and its commit)
+ * fornax4j-docs.md on the site and fornax4j-docs-<version>.md on a release, which name it in their head.
+ */
 export const fullTextOf = (pages: Page[], sidebar: Section[], about: About): string => {
-    const out = ['# Fornax4j documentation', '', `> ${about.summary}`, '', `Every page of ${SITE}/docs/, as Markdown.`, ''];
+    const of = about.version ? `, Fornax4j ${about.version}${about.commit ? ` (commit ${about.commit})` : ''}` : '';
+    const out = ['# Fornax4j documentation', '', `> ${about.summary}`, '', `Every page of ${SITE}/docs/${of}, as Markdown.`, ''];
     for (const p of grouped(pages, sidebar).flatMap((g) => g.pages)) {
         out.push('---', '', `Source: ${p.url}`, '', p.markdown.trimEnd(), '');
     }
@@ -562,6 +567,46 @@ export const zip = (files: { name: string; data: Buffer }[]): Buffer => {
     return Buffer.concat([...locals, ...centrals, end]);
 };
 
+/**
+ * A zip's entries, in order, read back through its central directory: what zip() writes (stored or deflated entries,
+ * no zip64). Anything else is an error, never a partial read.
+ */
+export const unzip = (z: Buffer): { name: string; data: Buffer }[] => {
+    const end = z.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    if (end < 0 || end + 22 > z.length) {
+        throw new FlattenError('not a zip: no end of central directory');
+    }
+    const count = z.readUInt16LE(end + 10);
+    let at = z.readUInt32LE(end + 16);
+    const out: { name: string; data: Buffer }[] = [];
+    for (let i = 0; i < count; i++) {
+        if (at + 46 > end || z.readUInt32LE(at) !== 0x02014b50) {
+            throw new FlattenError(`not a zip: entry ${i} has no central directory record`);
+        }
+        const method = z.readUInt16LE(at + 10);
+        const size = z.readUInt32LE(at + 20);
+        const length = z.readUInt32LE(at + 24);
+        const nameLength = z.readUInt16LE(at + 28);
+        const local = z.readUInt32LE(at + 42);
+        const name = z.subarray(at + 46, at + 46 + nameLength).toString('utf8');
+        if (local + 30 > z.length || z.readUInt32LE(local) !== 0x04034b50) {
+            throw new FlattenError(`not a zip: ${name} has no local header`);
+        }
+        const start = local + 30 + z.readUInt16LE(local + 26) + z.readUInt16LE(local + 28);
+        const raw = z.subarray(start, start + size);
+        if (method !== 0 && method !== 8) {
+            throw new FlattenError(`${name}: compression method ${method}, not stored or deflated`);
+        }
+        const data = method === 8 ? inflateRawSync(raw) : Buffer.from(raw);
+        if (data.length !== length || crc32(data) !== z.readUInt32LE(at + 16)) {
+            throw new FlattenError(`${name}: its length or CRC doesn't match the zip's record`);
+        }
+        out.push({ name, data });
+        at += 46 + nameLength + z.readUInt16LE(at + 30) + z.readUInt16LE(at + 32);
+    }
+    return out;
+};
+
 /** The docs zip's files: index.md, index.json, then each page at its path. */
 export const docsZip = (pages: Page[], sidebar: Section[], about: About & { version: string; commit: string }): Buffer =>
     zip([
@@ -569,3 +614,35 @@ export const docsZip = (pages: Page[], sidebar: Section[], about: About & { vers
         { name: 'index.json', data: Buffer.from(manifestOf(pages, sidebar, about.version, about.commit)) },
         ...grouped(pages, sidebar).flatMap((g) => g.pages).map((p) => ({ name: p.path, data: Buffer.from(p.markdown) })),
     ]);
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The version the docs name
+
+const VERSION = /^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$/;
+
+/** Whether a string is a release's version (0.4.2, 0.5.0-rc.1): what a release tag carries, without its v. */
+export const isVersion = (v: string): boolean => VERSION.test(v);
+
+/**
+ * The Fornax4j release the docs pages document: the version in every `org.fornax4j:fornax-<module>:<version>` they
+ * name, which release step 10 (RELEASING.md) sets right after a release, as it does in the README and the samples.
+ * The site, its /docs.zip and /fornax4j-docs.md are for that version. Docs naming no version, two versions, or a
+ * -SNAPSHOT are an error naming the pages, so a half-done step 10 fails the build rather than label the docs wrongly.
+ */
+export const releasedVersionOf = (sources: { file: string; text: string }[]): string => {
+    const found = new Map<string, Set<string>>();
+    for (const { file, text } of sources) {
+        for (const m of text.matchAll(/\borg\.fornax4j:fornax-[a-z0-9-]+:([0-9][0-9A-Za-z.-]*[0-9A-Za-z])/g)) {
+            found.set(m[1], (found.get(m[1]) ?? new Set()).add(file));
+        }
+    }
+    const where = [...found].map(([v, files]) => `${v} (${[...files].join(', ')})`).join('; ');
+    if (found.size !== 1) {
+        throw new FlattenError(found.size ? `the docs name more than one Fornax4j version: ${where}` : 'the docs name no Fornax4j version (org.fornax4j:fornax-<module>:<version>)');
+    }
+    const [version] = found.keys();
+    if (!isVersion(version) || /SNAPSHOT/i.test(version)) {
+        throw new FlattenError(`the docs name ${version}, not a release's version: ${where}`);
+    }
+    return version;
+};

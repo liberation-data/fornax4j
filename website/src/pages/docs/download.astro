@@ -1,0 +1,79 @@
+---
+/**
+ * /docs/download/: the docs as files, for attaching to an assistant or giving to a tool. The files are the ones
+ * `npm run downloads` writes into public/ before Astro builds (scripts/docs-markdown.ts site), so the sizes here are
+ * those of the files served beside this page. A Starlight page, not a docs page: it isn't in the Markdown it offers.
+ */
+import { readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
+import { DOWNLOADS, formatSize, summarizeZip } from '../../lib/downloads.ts';
+
+const publicDir = join(process.cwd(), 'public');
+const sizeOf = (file: string): string => {
+    try {
+        return formatSize(statSync(join(publicDir, file)).size);
+    } catch {
+        throw new Error(`public/${file} is missing: run \`npm run downloads\` first (npm run build and npm run dev do)`);
+    }
+};
+const zip = summarizeZip(readFileSync(join(publicDir, DOWNLOADS.zip)));
+const releases = 'https://github.com/liberation-data/fornax4j/releases';
+// The page's sections, for Starlight's "On this page" (a Markdown page gets them from its headings).
+const headings = [
+    { depth: 2, slug: 'too-big', text: 'If the one file is too big' },
+    { depth: 2, slug: 'other-versions', text: 'For another version' },
+];
+---
+<StarlightPage
+    headings={headings}
+    frontmatter={{
+        title: 'Download the docs',
+        description: 'Every page of the Fornax4j docs as Markdown, to attach to an assistant or give to a tool.',
+        editUrl: false,
+        prev: false,
+        next: false,
+    }}
+>
+    <p>
+        These are the docs for Fornax4j {zip.version}: the {zip.pages} pages of this site as plain Markdown, in the
+        sidebar's order, with every link pointing to this site.
+    </p>
+
+    <ul class="downloads">
+        <li>
+            <a href={`/${DOWNLOADS.single}`} download>One Markdown file</a> <span class="size">{DOWNLOADS.single}, {sizeOf(DOWNLOADS.single)}</span>
+            <br />Every page in one file. Attach it to an assistant, then ask it about Fornax4j.
+        </li>
+        <li>
+            <a href={`/${DOWNLOADS.zip}`} download>A zip of the pages</a> <span class="size">{DOWNLOADS.zip}, {sizeOf(DOWNLOADS.zip)}</span>
+            <br />A Markdown file for each page, with index.md and index.json listing them by section. For when you want
+            only some pages, or a tool reads a folder.
+        </li>
+        <li>
+            <a href={`/${DOWNLOADS.index}`}>The index</a> <span class="size">{DOWNLOADS.index}, {sizeOf(DOWNLOADS.index)}</span>
+            <br />A line for each page, linking it on this site. For a tool that fetches only the pages it needs.
+        </li>
+    </ul>
+
+    <h2 id={headings[0].slug}>{headings[0].text}</h2>
+    <p>
+        Some assistants take smaller attachments than {sizeOf(DOWNLOADS.single)}. If yours won't take the one file,
+        unzip <a href={`/${DOWNLOADS.zip}`}>{DOWNLOADS.zip}</a> and attach the pages you need instead. Each page is its own
+        file, the largest is {formatSize(zip.largestPage)}, and the folders follow this site's addresses. Attach index.md
+        too, so the assistant knows what else there is.
+    </p>
+
+    <h2 id={headings[1].slug}>{headings[1].text}</h2>
+    <p>
+        Each <a href={releases}>Fornax4j release on GitHub</a> has its own docs attached, so you can match the version
+        you use: fornax4j-docs-&lt;version&gt;.zip, and in newer releases fornax4j-docs-&lt;version&gt;.md too.
+        The one file is also at <a href={`/${DOWNLOADS.full}`}>/{DOWNLOADS.full}</a>, where tools that follow the
+        llms.txt convention look for it.
+    </p>
+</StarlightPage>
+
+<style>
+    .downloads { padding-inline-start: 1.25rem; }
+    .downloads li + li { margin-top: 1rem; }
+</style>

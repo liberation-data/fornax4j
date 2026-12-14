@@ -1,0 +1,21 @@
+---
+/**
+ * Starlight's footer (astro.config.mjs overrides Footer with this), with a line to the docs as Markdown under it on
+ * every docs page but the download page itself: someone who wants the docs in their assistant finds them from any page.
+ */
+import Default from '@astrojs/starlight/components/Footer.astro';
+import { DOWNLOAD_PAGE } from '../../lib/downloads.ts';
+
+const here = Astro.url.pathname.replace(/\/?$/, '/') === DOWNLOAD_PAGE;
+---
+<Default />
+{!here && (
+    <p class="docs-download"><a href={DOWNLOAD_PAGE}>Download the docs</a> as Markdown, to attach to an assistant.</p>
+)}
+
+<style>
+    .docs-download { margin-top: 1.5rem; font-size: var(--sl-text-sm); color: var(--sl-color-gray-3); }
+    /* Outside the page's Markdown, so its links take Starlight's link colour here. */
+    .docs-download a { color: var(--sl-color-text-accent); }
+    .docs-download a:hover { color: var(--sl-color-white); }
+</style>

@@ -3,8 +3,9 @@
     "private": true,
     "type": "module",
     "scripts": {
-        "dev": "astro dev",
-        "build": "astro build && node scripts/docs-markdown.ts llms dist",
+        "downloads": "node scripts/docs-markdown.ts site public",
+        "dev": "npm run downloads && astro dev",
+        "build": "npm run downloads && astro build && node scripts/docs-markdown.ts check dist",
         "preview": "astro preview",
         "test": "node --test src/lib/*.test.ts"
     },
