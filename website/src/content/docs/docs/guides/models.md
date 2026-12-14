@@ -325,8 +325,8 @@ A community fine-tune of a catalogue model, such as a community LTX-2.5 fine-tun
 in a Hugging Face repo of its own, often in ComfyUI's layout (`split/diffusion_models/`, `split/text_encoders/`,
 `split/vae/`, `split/latent_upscale_models/`, or Comfy-Org's `split_files/`) and in several precisions of each: GGUF
 quants and fp8 or int8 safetensors. Fornax4j runs one as a set of its own, named by one string wherever a catalogue
-alias goes (`FornaxHub.fetch`, `fornax pull`, a command's model, `fornax server -m`, and a request's `model` once
-it is pulled):
+alias goes (`FornaxHub.fetch`, `fornax pull`, a command's model, `fornax server -m`, a server's
+`POST /v1/models/{id}/download`, and a request's `model` once it is pulled):
 
 ```text
 <set>+<org/name>[@revision][:variant]       ltx-2.5-distilled+some/fine-tune:q8_0

@@ -140,9 +140,12 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         /**
          * Whether {@code path} can name a file in a repo, as a source's {@link #file} must: relative, and without
          * {@code ..}, as it names a file under a snapshot's folder. A Hub's list is checked by it before any request for
-         * a path in it ({@link FineTuneResolver}).
+         * a path in it ({@link FineTuneResolver}). Relative on Windows too, where a repo's {@code C:/x} or {@code \x},
+         * legal names in git, would resolve outside the snapshot: no backslash, and no drive.
          */
-        static boolean isRepoPath(String path) { return !path.startsWith("/") && !path.contains(".."); }
+        static boolean isRepoPath(String path) {
+            return !path.startsWith("/") && !path.contains("..") && !path.contains("\\") && !path.matches("(?s)[A-Za-z]:.*");
+        }
 
         public Source(String repo, String file) { this(repo, file, "main"); }
 

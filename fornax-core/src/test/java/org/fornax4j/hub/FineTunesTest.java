@@ -227,14 +227,23 @@ class FineTunesTest {
         assertNothingDownloaded();
     }
 
-    @Test void aListedPathWithDotDotIsNeverAskedFor() throws Exception {
+    @Test void aListedPathWithDotDotOrADriveIsNeverAskedFor() throws Exception {
         byte[] tuned = gguf(Map.of(), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
         fake.add("acme/Dots", "split/diffusion_models/tune-Q8_0.gguf", tuned, true);
         FakeHub.File evil = fake.add("acme/Dots", "split/diffusion_models/../diffusion_models/evil-Q8_0.gguf",
                 java.util.Arrays.copyOf(tuned, tuned.length + 1), true);   // its own etag, so its requests are its own
+        // names git allows that Windows reads as a drive's or its root's: outside the snapshot there too
+        FakeHub.File drive = fake.add("acme/Dots", "C:/diffusion_models/drive-Q8_0.gguf",
+                java.util.Arrays.copyOf(tuned, tuned.length + 2), true);
+        FakeHub.File root = fake.add("acme/Dots", "\\x/diffusion_models/root-Q8_0.gguf",
+                java.util.Arrays.copyOf(tuned, tuned.length + 3), true);
         ModelSet set = hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Dots:q8_0"), List.of());
         assertEquals("split/diffusion_models/tune-Q8_0.gguf", set.part("diffusion_model").orElseThrow().primary().file());
         assertEquals(0, fake.gets(evil));
+        assertEquals(0, fake.gets(drive));
+        assertEquals(0, fake.gets(root));
+        assertThrows(IllegalArgumentException.class, () -> new Source("acme/Dots", "C:/x.gguf"));
+        assertThrows(IllegalArgumentException.class, () -> new Source("acme/Dots", "a\\b.gguf"));
     }
 
     @Test void aServerThatIgnoresRangeStillGivesTheHeaderAndNoDownload() throws Exception {
@@ -335,6 +344,20 @@ class FineTunesTest {
         assertTrue(offline.named("tiny-distilled+acme/Tune:q8_0").isEmpty());
         assertTrue(offline.savedSets().isEmpty());
         assertFalse(Files.exists(files.get("diffusion_model")));
+    }
+
+    @Test void aServersDownloadTakesAFineTuneNotYetPulledByItsReference() throws Exception {
+        // what POST /v1/models/{id}/download asks: the set fornax pull would pull, assembled and checked, nothing downloaded
+        var models = new org.fornax4j.LocalModels(hub(false), new org.fornax4j.ModelPool(1L << 30, null), List.of(), true,
+                Map.of(), Map.of(), PullListener.NONE, s -> {}, org.fornax4j.LocalModels.Wording.IN_PROCESS);
+        ModelSet set = models.downloadable("tiny-distilled+acme/Tune:Q8_0");
+        assertEquals("tiny-distilled+acme/Tune:q8_0", set.id());
+        assertEquals(q8.path(), set.part("diffusion_model").orElseThrow().primary().file());
+        assertNothingDownloaded();
+        // several variants and none named: refused, listing them, as fornax pull refuses
+        var e = assertThrows(IllegalArgumentException.class, () -> models.downloadable("tiny-distilled+acme/Tune"));
+        assertTrue(e.getMessage().contains("q4_k_m"), e.getMessage());
+        assertThrows(org.fornax4j.UnknownModelException.class, () -> models.downloadable("tiny-distilled+acme/Missing:q8_0"));
     }
 
     @Test void evictingTheBaseKeepsWhatAFineTuneOnDiskUses() throws Exception {
