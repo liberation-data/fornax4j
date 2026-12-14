@@ -294,8 +294,12 @@ public final class RepoIndex {
         }
     }
 
-    /** A stream that ends after {@code max} bytes, as a server that ignores {@code Range} sends the whole file. */
-    private static final class Capped extends java.io.FilterInputStream {
+    /**
+     * A stream that ends after {@code max} bytes, as a server that ignores {@code Range} sends the whole file; and a file
+     * on disk whose header is read ({@link PartHeader#read(java.nio.file.Path)}), so a hostile one can't make the reader
+     * keep more than that.
+     */
+    static final class Capped extends java.io.FilterInputStream {
         private long left;
 
         Capped(InputStream in, long max) { super(in); left = max; }
