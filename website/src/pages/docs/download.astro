@@ -42,16 +42,16 @@ const headings = [
 
     <ul class="downloads">
         <li>
-            <a href={`/${DOWNLOADS.single}`} download>One Markdown file</a> <span class="size">{DOWNLOADS.single}, {sizeOf(DOWNLOADS.single)}</span>
+            <a href={`/${DOWNLOADS.single}`} download>One Markdown file</a> <span class="size"><code>{DOWNLOADS.single}</code>, {sizeOf(DOWNLOADS.single)}</span>
             <br />Every page in one file. Attach it to an assistant, then ask it about Fornax4j.
         </li>
         <li>
-            <a href={`/${DOWNLOADS.zip}`} download>A zip of the pages</a> <span class="size">{DOWNLOADS.zip}, {sizeOf(DOWNLOADS.zip)}</span>
-            <br />A Markdown file for each page, with index.md and index.json listing them by section. For when you want
+            <a href={`/${DOWNLOADS.zip}`} download>A zip of the pages</a> <span class="size"><code>{DOWNLOADS.zip}</code>, {sizeOf(DOWNLOADS.zip)}</span>
+            <br />A Markdown file for each page, with <code>index.md</code> and <code>index.json</code> listing them by section. For when you want
             only some pages, or a tool reads a folder.
         </li>
         <li>
-            <a href={`/${DOWNLOADS.index}`}>The index</a> <span class="size">{DOWNLOADS.index}, {sizeOf(DOWNLOADS.index)}</span>
+            <a href={`/${DOWNLOADS.index}`}>The index</a> <span class="size"><code>{DOWNLOADS.index}</code>, {sizeOf(DOWNLOADS.index)}</span>
             <br />A line for each page, linking it on this site. For a tool that fetches only the pages it needs.
         </li>
     </ul>
@@ -59,16 +59,16 @@ const headings = [
     <h2 id={headings[0].slug}>{headings[0].text}</h2>
     <p>
         Some assistants take smaller attachments than {sizeOf(DOWNLOADS.single)}. If yours won't take the one file,
-        unzip <a href={`/${DOWNLOADS.zip}`}>{DOWNLOADS.zip}</a> and attach the pages you need instead. Each page is its own
-        file, the largest is {formatSize(zip.largestPage)}, and the folders follow this site's addresses. Attach index.md
+        unzip <a href={`/${DOWNLOADS.zip}`}><code>{DOWNLOADS.zip}</code></a> and attach the pages you need instead. Each page is its own
+        file, the largest is {formatSize(zip.largestPage)}, and the folders follow this site's addresses. Attach <code>index.md</code>
         too, so the assistant knows what else there is.
     </p>
 
     <h2 id={headings[1].slug}>{headings[1].text}</h2>
     <p>
         Each <a href={releases}>Fornax4j release on GitHub</a> has its own docs attached, so you can match the version
-        you use: fornax4j-docs-&lt;version&gt;.zip, and in newer releases fornax4j-docs-&lt;version&gt;.md too.
-        The one file is also at <a href={`/${DOWNLOADS.full}`}>/{DOWNLOADS.full}</a>, where tools that follow the
+        you use: <code>fornax4j-docs-&lt;version&gt;.zip</code>, and in newer releases <code>fornax4j-docs-&lt;version&gt;.md</code> too.
+        The one file is also at <a href={`/${DOWNLOADS.full}`}><code>/{DOWNLOADS.full}</code></a>, where tools that follow the
         llms.txt convention look for it.
     </p>
 </StarlightPage>
