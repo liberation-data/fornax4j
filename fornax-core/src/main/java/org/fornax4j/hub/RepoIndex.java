@@ -231,11 +231,19 @@ public final class RepoIndex {
     }
 
     /**
-     * The most of a file {@link #safetensorsHeader} and {@link #ggufHeader} read: 64 MiB, as
-     * {@code TextEncoders.MAX_SAFETENSORS_HEADER} caps a safetensors header on disk. A 22B diffusion model's header is a
-     * few MB, its GGUF's tensor table less; a header longer than this isn't read, rather than read cut short.
+     * The most of a file {@link #safetensorsHeader} and {@link #ggufHeader} read: 64 MiB, the
+     * {@link TextEncoders#MAX_SAFETENSORS_HEADER} a safetensors header's own length is held to, so {@link #maxRead}'s 8
+     * bytes over it are exactly its length and that header. A 22B diffusion model's header is a few MB, its GGUF's
+     * tensor table less; a header longer than this isn't read, rather than read cut short.
      */
-    static final long MAX_TABLE_BYTES = 64L << 20;
+    static final long MAX_TABLE_BYTES = TextEncoders.MAX_SAFETENSORS_HEADER;
+
+    /**
+     * The most bytes a header read takes from the start of a file: a GGUF's {@link #MAX_TABLE_BYTES}, and a safetensors
+     * file's 8-byte length before its header too. One cap for a read from the Hub and from disk
+     * ({@link PartHeader#read(java.nio.file.Path)}), so a file in the cache isn't read further than its repo's copy.
+     */
+    static long maxRead(boolean gguf) { return gguf ? MAX_TABLE_BYTES : MAX_TABLE_BYTES + 8; }
 
     /**
      * A safetensors file's header in the repo, as JSON (each tensor's {@code dtype}, {@code shape} and
@@ -248,7 +256,7 @@ public final class RepoIndex {
      *                     IllegalArgumentException for an unusable endpoint or redirect
      */
     public Optional<Map<String, Object>> safetensorsHeader(String repo, String commit, String path) throws IOException {
-        return head(repo, commit, path, MAX_TABLE_BYTES + 8, HEADER_TIMEOUT, PartHeader::safetensors);
+        return head(repo, commit, path, maxRead(false), HEADER_TIMEOUT, PartHeader::safetensors);
     }
 
     /**
@@ -261,7 +269,7 @@ public final class RepoIndex {
      *                     IllegalArgumentException for an unusable endpoint or redirect
      */
     public Optional<GgufHeader.Table> ggufHeader(String repo, String commit, String path) throws IOException {
-        return head(repo, commit, path, MAX_TABLE_BYTES, HEADER_TIMEOUT, GgufHeader::table);
+        return head(repo, commit, path, maxRead(true), HEADER_TIMEOUT, GgufHeader::table);
     }
 
     /** What reads the start of a file from its body, which it leaves open. */
@@ -294,8 +302,12 @@ public final class RepoIndex {
         }
     }
 
-    /** A stream that ends after {@code max} bytes, as a server that ignores {@code Range} sends the whole file. */
-    private static final class Capped extends java.io.FilterInputStream {
+    /**
+     * A stream that ends after {@code max} bytes, as a server that ignores {@code Range} sends the whole file; and a file
+     * on disk whose header is read ({@link PartHeader#read(java.nio.file.Path)}), so a hostile one can't make the reader
+     * keep more than that.
+     */
+    static final class Capped extends java.io.FilterInputStream {
         private long left;
 
         Capped(InputStream in, long max) { super(in); left = max; }
