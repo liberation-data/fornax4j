@@ -41,6 +41,20 @@ interface ModelDownloads {
     void pull(String name, String token, Sse sse);
 
     /**
+     * {@link #pull(String, String, Sse)}, with {@code keep}: the roles of a fine-tune of a catalogue set
+     * ({@code <set>+<org/name>[@revision][:variant]}) to take from its base though the repo has a part for them, as
+     * {@code fornax pull --keep} takes them. This side takes none unless it says so.
+     *
+     * @throws IllegalArgumentException for roles to keep where this side takes none (a 400)
+     */
+    default void pull(String name, java.util.List<String> keep, String token, Sse sse) {
+        if (keep != null && !keep.isEmpty())
+            throw new IllegalArgumentException("keep is for a fine-tune pulled to this computer; a Fornax4j Server's download "
+                    + "takes the repo's part for every role it has");
+        pull(name, token, sse);
+    }
+
+    /**
      * The downloads under way that aren't a catalogue set's (Hugging Face references), by id: the page watches them
      * again when it opens, as it does a set listed as downloading.
      */

@@ -186,6 +186,51 @@ class FineTunesTest {
         assertTrue(none.getMessage().startsWith("No part of acme/Tune is q3_k_s"), none.getMessage());
     }
 
+    @Test void aPlanListsEachRolesFilesWithWhetherTheyFitAndRefusesSeveralVariantsAsData() throws Exception {
+        FineTunePlan plan = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Tune"), List.of());
+        assertEquals(FineTunePlan.Refusal.SEVERAL_VARIANTS, plan.refusal().reason());
+        assertTrue(plan.refusal().message().contains("Nothing was downloaded"), plan.refusal().message());
+        assertNull(plan.set());
+        assertEquals("tiny-distilled+acme/Tune", plan.ref().toString());
+        assertEquals("Tiny Video 1B distilled, acme/Tune (fine-tune)", plan.title());
+        var diffusion = plan.role("diffusion_model").orElseThrow();
+        assertNull(diffusion.chosen());
+        assertEquals(List.of(new FineTunePlan.Choice(TUNE, "split/diffusion_models/tune-Q4_K_M.gguf", (long) q4.content().length, "Q4_K_M", true, null),
+                new FineTunePlan.Choice(TUNE, "split/diffusion_models/tune-Q8_0.gguf", (long) q8.content().length, "Q8_0", true, null),
+                new FineTunePlan.Choice(TUNE, "split/diffusion_models/tune-fp8_e4m3fn.safetensors", (long) fp8.content().length, "fp8_e4m3fn", true, null)),
+                diffusion.choices());
+        // a role settled by its one file is chosen; one the repo hasn't is the base's, with no choices
+        assertEquals("split/text_encoders/tune-encoder-fp8.safetensors", plan.role("llm").orElseThrow().chosen());
+        assertEquals("split/vae/b-tune-vae.safetensors", plan.role("vae").orElseThrow().chosen());
+        assertEquals(List.of(), plan.role("upscaler").orElseThrow().choices());
+        assertNull(plan.role("upscaler").orElseThrow().chosen());
+        assertNothingDownloaded();
+
+        // with a variant: the set, as fineTune assembles it, and the role kept is the base's
+        FineTunePlan q8Plan = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of("llm"));
+        assertNull(q8Plan.refusal());
+        assertEquals(hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of("llm")), q8Plan.set());
+        assertEquals("split/diffusion_models/tune-Q8_0.gguf", q8Plan.role("diffusion_model").orElseThrow().chosen());
+        var llm = q8Plan.role("llm").orElseThrow();
+        assertTrue(llm.kept());
+        assertNull(llm.chosen());
+        assertEquals(1, llm.choices().size());   // still listed, to choose instead of the base's
+        assertNothingDownloaded();
+    }
+
+    @Test void aPlanOfAMisfitSaysWhichAndWhy() throws Exception {
+        FineTunePlan plan = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Bad:q8_0"), List.of());
+        assertEquals(FineTunePlan.Refusal.MISFIT, plan.refusal().reason());
+        assertTrue(plan.refusal().message().startsWith("acme/Bad split_files/diffusion_models/bad-Q8_0.gguf doesn't fit"), plan.refusal().message());
+        var c = plan.role("diffusion_model").orElseThrow().choices().get(0);
+        assertEquals(false, c.fits());
+        assertEquals("blocks.0.w.weight is [8, 5] in it, and [8, 4] in the base", c.why());
+        assertEquals(true, plan.role("vae").orElseThrow().choices().get(0).fits());
+        assertNothingDownloaded();
+        // a role the base hasn't is the caller's mistake, not a refusal
+        assertThrows(IllegalArgumentException.class, () -> hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Bad"), List.of("clip")));
+    }
+
     @Test void aKeptRoleIsTheBasesAndAFlatRepoIsMatchedByHeaders() throws Exception {
         ModelSet kept = hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q4_k_m"), List.of("llm", "audio_vae"));
         assertEquals(base.part("llm").orElseThrow(), kept.part("llm").orElseThrow());

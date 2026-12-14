@@ -111,6 +111,18 @@ public final class FakeHub implements AutoCloseable {
 
     int gets(File f) { AtomicInteger n = gets.get(f.etag()); return n == null ? 0 : n.get(); }
 
+    /**
+     * Whether every request for a file's bytes was a header's: a Range with an end (a download asks for all of a file,
+     * or from where it stopped to the end). For the other modules' tests that nothing was downloaded.
+     */
+    public boolean onlyHeadersRead() {
+        int all = gets.values().stream().mapToInt(AtomicInteger::get).sum();
+        return ranges.stream().allMatch(r -> r.matches("[0-9a-f]+ bytes=0-\\d+")) && all == ranges.size();
+    }
+
+    /** How many requests for a file's bytes, headers' included, the CDN has had. */
+    public int contentRequests() { return gets.values().stream().mapToInt(AtomicInteger::get).sum(); }
+
     /** Requests for a repo's file list (/api/models/<repo>/revision/<rev>), as "repo@rev". */
     final List<String> listings = new CopyOnWriteArrayList<>();
 

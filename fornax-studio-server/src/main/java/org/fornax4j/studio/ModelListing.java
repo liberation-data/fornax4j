@@ -22,9 +22,10 @@ interface ModelListing {
      * language; on this computer's side {@link Catalog#traits}, on a server's what it lists),
      * {@code takesContext} (whether a load or pin may choose its context size), {@code contextLength} (the context it is
      * loaded or loading with, else what a load without a size would give; null where unknown) and
-     * {@code maxContextLength} (the window it was trained for; null where unknown); on a
-     * server's side also {@code residentBytes}, what it holds of the server's memory while loading or loaded, KV cache
-     * included (0 when it holds nothing, and from a server that doesn't say), and {@code download}: null,
+     * {@code maxContextLength} (the window it was trained for; null where unknown), {@code residentBytes}, what it
+     * holds of memory while loading or loaded (on this computer's side the pool's estimate of it, its variants with
+     * another text encoder included; on a server's what the server says, KV cache included; 0 when it holds nothing,
+     * and from a server that doesn't say); on a server's side also {@code download}: null,
      * {@code {state: downloading, progress}} or {@code {state: failed, code,
      * message, failure}}, failure in a download's error event's shape), with this computer's {@code budgetBytes},
      * {@code loadedBytes}, {@code gpu} and {@code stubs};

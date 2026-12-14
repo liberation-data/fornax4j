@@ -64,6 +64,21 @@ final class FineTuneResolver {
      * @throws HubException as the Hub refuses the repo, a revision or a file, and offline
      */
     ModelSet resolve(FineTuneRef ref, ModelSet base, Collection<String> keep) throws IOException {
+        FineTunePlan plan = plan(ref, base, keep, false);
+        if (plan.refusal() != null) throw new IllegalArgumentException(plan.refusal().message());
+        return plan.set();
+    }
+
+    /**
+     * What {@link #resolve} would assemble, or why it can't, as a {@link FineTunePlan}: each role's candidate files, the
+     * one chosen, and a refusal (several variants, none of the variant, a misfit, no part at all) returned rather than
+     * thrown. Nothing is downloaded. {@code checkAll}: every candidate's header is read and held to the base's, so each
+     * says whether it fits; else only those the plan needs (the chosen ones, and those whose folder several roles share).
+     *
+     * @throws IllegalArgumentException for a base no fine-tune can be of, or a role to keep the base hasn't
+     * @throws HubException as the Hub refuses the repo, a revision or a file, and offline
+     */
+    FineTunePlan plan(FineTuneRef ref, ModelSet base, Collection<String> keep, boolean checkAll) throws IOException {
         if (!FineTunes.KINDS.contains(base.kind()) || base.parts().size() < 2)
             throw new IllegalArgumentException(base.id() + " is " + base.kind().aNoun() + " of " + base.parts().size()
                     + " part" + (base.parts().size() == 1 ? "" : "s") + "; a fine-tune is run as a set of a multi-part image or video "
@@ -73,6 +88,7 @@ final class FineTuneResolver {
         for (String k : keep)
             if (!roles.contains(k)) throw new IllegalArgumentException(base.id() + " has no part " + k + " to keep; its parts are "
                     + String.join(", ", roles));
+        FineTuneRef named = ref.withBase(base.id());
         String revision = ref.revision() == null ? "main" : ref.revision();
         RepoInfo info = index.info(ref.repo(), revision);
         String commit = info.commit();
@@ -81,26 +97,43 @@ final class FineTuneResolver {
                 .filter(f -> !ModelFolders.folderOf(f.path()).map(d -> d.equals("loras")).orElse(false)).toList();
         boolean foldered = weights.stream().anyMatch(f -> ModelFolders.folderOf(f.path()).isPresent());
 
-        Map<String, List<RepoFile>> byRole = new LinkedHashMap<>();
-        for (String r : roles) byRole.put(r, new ArrayList<>());
+        Map<String, List<RepoFile>> byRole = new LinkedHashMap<>(), listed = new LinkedHashMap<>();
+        for (String r : roles) { byRole.put(r, new ArrayList<>()); listed.put(r, new ArrayList<>()); }
+        // each file's fit to a role's base part, once read: "" where it fits, else why not
+        Map<String, String> fit = new HashMap<>();
+        FineTunePlan.Refusal refusal = null;
         for (RepoFile f : weights) {
             List<String> candidates = roles(f, base, foldered);
             if (candidates.isEmpty()) continue;
-            if (candidates.size() == 1) { byRole.get(candidates.get(0)).add(f); continue; }
-            Optional<String> role = classify(ref.repo(), commit, f, base, candidates, foldered, keep);
-            role.ifPresent(r -> byRole.get(r).add(f));
+            if (candidates.size() == 1) { byRole.get(candidates.get(0)).add(f); listed.get(candidates.get(0)).add(f); continue; }
+            Optional<String> role = classify(ref.repo(), commit, f, base, candidates, fit);
+            if (role.isPresent()) {
+                byRole.get(role.get()).add(f);
+                listed.get(role.get()).add(f);
+            } else if (foldered && !keep.containsAll(candidates)) {
+                // in the folders, a file that fits none of its roles is refused, unless every one of them is kept: then
+                // no file of the folder is taken, so a misfit there is passed over as --keep says
+                if (refusal == null) refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT, ref.repo() + " " + f.path()
+                        + " fits none of " + base.id() + "'s " + String.join(", ", candidates) + ": against its "
+                        + candidates.get(0) + ", " + fit.get(key(candidates.get(0), f)) + ". --keep " + String.join(",", candidates)
+                        + " takes the base's instead. Nothing was downloaded.");
+                for (String r : candidates) listed.get(r).add(f);
+            }   // without the folders, it is no part, and is passed over
         }
         for (String k : keep) byRole.get(k).clear();
 
-        if (byRole.values().stream().allMatch(List::isEmpty))
-            throw new IllegalArgumentException(ref.repo() + " has no part of " + base.id() + (keep.isEmpty() ? "" : " but those kept")
+        if (refusal == null && byRole.values().stream().allMatch(List::isEmpty))
+            refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.NO_PARTS, ref.repo() + " has no part of " + base.id()
+                    + (keep.isEmpty() ? "" : " but those kept")
                     + ": none of its files is in a ComfyUI folder of " + base.id() + "'s parts ("
                     + String.join(", ", roles.stream().filter(r -> !ModelFolders.folders(r).isEmpty())
                     .map(r -> r + ": " + String.join("/, ", ModelFolders.folders(r)) + "/").toList())
                     + "), or fits one of them");
 
-        if (ref.variant() != null && byRole.values().stream().flatMap(List::stream).noneMatch(f -> Variants.has(f.path(), ref.variant())))
-            throw new IllegalArgumentException("No part of " + ref.repo() + " is " + ref.variant() + ". " + listing(ref, base, byRole));
+        if (refusal == null && ref.variant() != null
+                && byRole.values().stream().flatMap(List::stream).noneMatch(f -> Variants.has(f.path(), ref.variant())))
+            refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.NO_VARIANT, "No part of " + ref.repo() + " is "
+                    + ref.variant() + ". " + listing(ref, base, byRole));
         Map<String, RepoFile> chosen = new LinkedHashMap<>();
         boolean ambiguous = false;
         for (var e : byRole.entrySet()) {
@@ -112,23 +145,48 @@ final class FineTuneResolver {
             if (picked.size() == 1) chosen.put(e.getKey(), picked.get(0));
             else ambiguous = true;
         }
-        if (ambiguous)
-            throw new IllegalArgumentException(ref.repo() + " has several " + (ref.variant() == null ? "variants" : ref.variant()
-                    + " files") + " of a part; name one, as " + ref.withBase(base.id()).withVariant("<variant>") + ". "
-                    + listing(ref, base, byRole) + " Nothing was downloaded.");
+        if (refusal == null && ambiguous)
+            refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.SEVERAL_VARIANTS, ref.repo() + " has several "
+                    + (ref.variant() == null ? "variants" : ref.variant() + " files") + " of a part; name one, as "
+                    + named.withVariant("<variant>") + ". " + listing(ref, base, byRole) + " Nothing was downloaded.");
 
-        for (var e : chosen.entrySet()) {   // nothing is downloaded until every part is checked
-            Part own = base.part(e.getKey()).orElseThrow();
-            Optional<String> why = check(ref.repo(), commit, e.getValue(), own);
-            if (why.isPresent()) throw misfit(ref, base, e.getKey(), e.getValue(), why.get());
+        if (refusal == null)
+            for (var e : chosen.entrySet()) {   // nothing is downloaded until every part is checked
+                String why = check(ref.repo(), commit, e.getValue(), base.part(e.getKey()).orElseThrow(), fit);
+                if (!why.isEmpty()) {
+                    refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT, misfit(ref, base, e.getKey(), e.getValue(), why));
+                    break;
+                }
+            }
+        if (checkAll)
+            for (var e : listed.entrySet())
+                for (RepoFile f : e.getValue()) check(ref.repo(), commit, f, base.part(e.getKey()).orElseThrow(), fit);
+
+        List<FineTunePlan.RoleChoices> out = new ArrayList<>();
+        for (String r : roles) {
+            List<FineTunePlan.Choice> choices = new ArrayList<>();
+            for (RepoFile f : listed.get(r)) {
+                String why = fit.get(key(r, f));
+                choices.add(new FineTunePlan.Choice(ref.repo(), f.path(), f.size() >= 0 ? f.size() : null,
+                        PartFacts.named(f.path()).precision(), why == null ? null : why.isEmpty(),
+                        why == null || why.isEmpty() ? null : why));
+            }
+            RepoFile c = chosen.get(r);
+            out.add(new FineTunePlan.RoleChoices(r, choices, c == null ? null : c.path(), keep.contains(r)));
         }
-
-        Map<String, Source> sources = new LinkedHashMap<>();
-        chosen.forEach((role, f) -> sources.put(role, new Source(ref.repo(), f.path(), commit, f.sha256())));
-        FineTune ft = new FineTune(base.id(), ref.repo(), ref.revision(), commit, ref.variant(),
-                roles.stream().filter(keep::contains).toList());
-        return FineTunes.assemble(base, ft, sources);
+        ModelSet set = null;
+        if (refusal == null) {
+            Map<String, Source> sources = new LinkedHashMap<>();
+            chosen.forEach((role, f) -> sources.put(role, new Source(ref.repo(), f.path(), commit, f.sha256())));
+            FineTune ft = new FineTune(base.id(), ref.repo(), ref.revision(), commit, ref.variant(),
+                    roles.stream().filter(keep::contains).toList());
+            set = FineTunes.assemble(base, ft, sources);
+        }
+        return new FineTunePlan(named, base, commit, out, set, refusal);
     }
+
+    /** The key a file's fit to a role is kept under. */
+    private static String key(String role, RepoFile f) { return role + "\n" + f.path(); }
 
     /**
      * The roles a file may be in: in the folders, those of the base's parts whose ComfyUI folders the file is in; without
@@ -142,22 +200,25 @@ final class FineTuneResolver {
     }
 
     /**
-     * The role of a file several roles could have, by its header: the first whose base part it fits. In the folders, one
-     * that fits none is refused, naming the difference from the first, unless every one of those roles is kept: then no
-     * file of the folder is taken, so a misfit there is passed over as {@code --keep} says. Without them, it is no part.
+     * The role of a file several roles could have, by its header: the first whose base part it fits; empty for one that
+     * fits none, each role's reason kept in {@code fit} ({@link #check}).
      */
     private Optional<String> classify(String repo, String commit, RepoFile f, ModelSet base, List<String> roles,
-                                      boolean foldered, Collection<String> keep) throws IOException {
-        String first = null;
-        for (String r : roles) {
-            Optional<String> why = check(repo, commit, f, base.part(r).orElseThrow());
-            if (why.isEmpty()) return Optional.of(r);
-            if (first == null) first = why.get();
-        }
-        if (!foldered || keep.containsAll(roles)) return Optional.empty();
-        throw new IllegalArgumentException(repo + " " + f.path() + " fits none of " + base.id() + "'s " + String.join(", ", roles)
-                + ": against its " + roles.get(0) + ", " + first + ". --keep " + String.join(",", roles)
-                + " takes the base's instead. Nothing was downloaded.");
+                                      Map<String, String> fit) throws IOException {
+        for (String r : roles) if (check(repo, commit, f, base.part(r).orElseThrow(), fit).isEmpty()) return Optional.of(r);
+        return Optional.empty();
+    }
+
+    /**
+     * Why the repo's file can't stand in for the base's part, by their headers; "" when it can. Kept in {@code fit} by
+     * role and path, so a file is read and held to a role once.
+     */
+    private String check(String repo, String commit, RepoFile f, Part own, Map<String, String> fit) throws IOException {
+        String k = key(own.role(), f), known = fit.get(k);
+        if (known != null) return known;
+        String why = check(repo, commit, f, own).orElse("");
+        fit.put(k, why);
+        return why;
     }
 
     /** Why the repo's file can't stand in for the base's part, by their headers; empty when it can. */
@@ -187,9 +248,9 @@ final class FineTuneResolver {
         return h;
     }
 
-    private static IllegalArgumentException misfit(FineTuneRef ref, ModelSet base, String role, RepoFile f, String why) {
-        return new IllegalArgumentException(ref.repo() + " " + f.path() + " doesn't fit in place of " + base.id() + "'s "
-                + role + ": " + why + ". --keep " + role + " takes the base's instead. Nothing was downloaded.");
+    private static String misfit(FineTuneRef ref, ModelSet base, String role, RepoFile f, String why) {
+        return ref.repo() + " " + f.path() + " doesn't fit in place of " + base.id() + "'s "
+                + role + ": " + why + ". --keep " + role + " takes the base's instead. Nothing was downloaded.";
     }
 
     /**

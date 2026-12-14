@@ -112,7 +112,18 @@ public final class GgufHeader {
      * order (the fastest-varying first, the reverse of PyTorch's and safetensors'): what a fine-tune's part is checked
      * against its base's by ({@link FineTunes}), without its data.
      */
-    public record Table(Map<String, Object> metadata, Map<String, long[]> shapes) {}
+    public record Table(Map<String, Object> metadata, Map<String, long[]> shapes, Map<String, Long> arrayLengths) {
+        /**
+         * @param arrayLengths each array's length by key, as the metadata skips arrays (the tokenizer's tokens, whose
+         *                     count is the vocabulary's size); empty where they weren't counted
+         */
+        public Table {
+            arrayLengths = arrayLengths == null ? Map.of() : Map.copyOf(arrayLengths);
+        }
+
+        /** A table whose arrays weren't counted. */
+        public Table(Map<String, Object> metadata, Map<String, long[]> shapes) { this(metadata, shapes, Map.of()); }
+    }
 
     /** The most dimensions ggml gives a tensor (GGML_MAX_DIMS); more is a corrupt or hostile header. */
     private static final long MAX_DIMS = 4;
@@ -127,7 +138,8 @@ public final class GgufHeader {
             var r = new Reader(in);
             if (!r.isGguf()) return Optional.empty();
             Map<String, Object> metadata = new LinkedHashMap<>();
-            long count = r.metadata(metadata, new HashSet<>(), key -> false);
+            Map<String, Long> lengths = new LinkedHashMap<>();
+            long count = r.metadata(metadata, new HashSet<>(), lengths, key -> false);
             Map<String, long[]> shapes = new LinkedHashMap<>();
             for (long t = 0; t < count; t++) {
                 long name = r.length();
@@ -141,7 +153,7 @@ public final class GgufHeader {
                 r.length();   // the offset
                 if (shapes.put(n, ne) != null) return Optional.empty();   // two tensors of one name: ggml refuses the file too
             }
-            return Optional.of(new Table(metadata, shapes));
+            return Optional.of(new Table(metadata, shapes, lengths));
         } catch (IOException | IllegalArgumentException | ArithmeticException e) {
             return Optional.empty();
         }
@@ -412,6 +424,11 @@ public final class GgufHeader {
          * of the first key that stop takes; gives the tensor count.
          */
         long metadata(Map<String, Object> out, Set<String> arrays, Predicate<String> stop) throws IOException {
+            return metadata(out, arrays, null, stop);
+        }
+
+        /** {@link #metadata(Map, Set, Predicate)}, with each array's length by key into lengths (null: not counted). */
+        long metadata(Map<String, Object> out, Set<String> arrays, Map<String, Long> lengths, Predicate<String> stop) throws IOException {
             u32();                              // version
             long tensors = length(), keys = length();
             if (tensors > MAX_TENSORS) throw new IOException(tensors + " tensors");
@@ -420,7 +437,8 @@ public final class GgufHeader {
                 if (stop.test(key)) break;
                 int type = (int) u32();
                 if (type == ARRAY) arrays.add(key);
-                Object v = type == ARRAY && key.equals(TAGS) ? strings() : value(type);
+                Object v = type == ARRAY && key.equals(TAGS) ? strings()
+                        : type == ARRAY && lengths != null ? counted(key, lengths) : value(type);
                 if (v != null) out.put(key, v);
             }
             return tensors;
@@ -464,6 +482,15 @@ public final class GgufHeader {
         }
 
         private void skipArray() throws IOException { skipRest((int) u32(), length()); }
+
+        /** Passes over an array, keeping its length under its key in lengths; null, as the array isn't kept. */
+        private Object counted(String key, Map<String, Long> lengths) throws IOException {
+            int type = (int) u32();
+            long n = length();
+            skipRest(type, n);
+            lengths.put(key, n);
+            return null;
+        }
 
         /** Passes over n elements of an array of the given type. */
         private void skipRest(int type, long n) throws IOException {

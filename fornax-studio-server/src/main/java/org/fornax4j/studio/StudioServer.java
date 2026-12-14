@@ -113,13 +113,23 @@ import java.util.regex.Pattern;
  *                                  400 for a path, or one of another shape than the model's own; 404 (code model_not_found) for one not in the cache; with a server, the server's to check
  * POST /api/song                   generates a song, with ACE-Step or YuE2 (status, done | error); with a server, there
  * POST /api/video                  generates a video clip with sound, with LTX-2.5 (status, progress, done | error); with a server, a 409 (Studio doesn't make video there yet)
+ *                                  Reserved on the generation streams, not sent yet: a stage event {node, elapsedMs}, naming the anatomy's node (a part's id) whose stage
+ *                                  has ended, with the time it took (#899); a page ignores events it doesn't know until then
  * POST /api/inspect                asks a vision model about an image, free text or to a JSON schema (status, token, done | error)
  * POST /api/transcribe             speech to text from a WAV, with Whisper or Qwen3-ASR (status, progress, done | error); with a server, there (status, done | error)
  * GET  /api/outputs/{file}         an image, song or video made, from the studio's home
  * GET  /api/catalogue              Fornax's model sets: what of each is on disk (with a server, on its disk), capabilities (as the catalogue declares them), licence, gated, downloading; and following, the references being downloaded
  * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, or (reason TOKEN_REFUSED) a token the Hub refused for a repo that isn't gated, 503 (reason OFFLINE) under HF_HUB_OFFLINE for one not on disk, 502 for another answer from the Hub
  * POST /api/models/lookup  {name, token?}   a Hugging Face reference's (or, for an embedding model a server knows by a short name, bge-m3, its pinned reference's: the id the answer gives) files, size, licence (as its card states it, or null), gated, architecture, kind and poolingType (from the start of its GGUF: what the listing will say it is, and its pooling type; null when not read) and cardUnreadable (why the card couldn't be read, too large included, or null) ({@link Lookups#lookup}); 403 gated (or TOKEN_REFUSED, as for a plan), 404 no such repo or revision, 503 (reason OFFLINE) under HF_HUB_OFFLINE, the Hub not asked, 422 (reason NOT_GGUF, ARCHITECTURE or ENCODER) one Studio wouldn't run, 400 not a reference or a tag that matches several models
- * POST /api/models/pull  {id, token?}   downloads it (id: a set's, or a Hugging Face reference, org/name[@revision][:TAG]) (start, progress, done | cancelled | error), or watches its download
+ * POST /api/models/pull  {id, keep?, token?}   downloads it (id: a set's, a Hugging Face reference, org/name[@revision][:TAG], or a fine-tune of a set, set+org/name[@revision][:variant]) (start, progress, done | cancelled | error), or watches its download;
+ *                                  keep: a fine-tune's roles to take from its base though the repo has them (fornax pull --keep), on this computer only: 400 with a server, or for an id that is no fine-tune
+ * POST /api/models/finetune/plan {base, repo, revision?, variant?, keep?, token?}  what a fine-tune of a set would be, as GET anatomy has a model, before anything is downloaded ({@link Anatomy#plan},
+ *                                  {@link FornaxHub#planFineTune}: the repo's file list and its files' headers, read with this computer's access, with a server too); each part adds choices
+ *                                  ([{repo, file, precision, sizeBytes, fits, why}]: the repo's files that could be it, whether each fits the base's part and why not) and chosen (the file taken, or null),
+ *                                  a part with several files and none chosen has file null; and refusal ({reason: SEVERAL_VARIANTS, NO_VARIANT, MISFIT or NO_PARTS, message}, or null) beside the parts,
+ *                                  in a 200, nothing downloaded: pulling sends the reference (the answer's id) and keep to /api/models/pull. 400 for a missing base or repo, a repo or revision
+ *                                  that isn't one, a base no fine-tune can be of, or a role to keep the base hasn't; 404 (code model_not_found, field base) for a base that is no set; the Hub's
+ *                                  refusals as for a lookup (403 gated or TOKEN_REFUSED, 404 no such repo or revision, 503 OFFLINE, 502 another)
  * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume (on a server, it is deleted there)
  * GET  /api/models/files    this computer's cache ({@link CachedFiles}): {onServer, files: [{repo, file, size, state (ready or unreadable), reason}], partials: [{repo, file, etag, bytesSoFar, size, downloading, resume (the id a pull resumes it with)}]}; with a server, onServer true and nothing listed
  * POST /api/models/files/delete {repo, file} | {repo, etag}  deletes a cached file, or discards an interrupted download: {bytesFreed, removed}; 409 (code DOWNLOADING) while a download holds it, (IN_USE) for a loaded model's file, 404 when nothing was there, 400 with a server or for a bad repo or path
@@ -129,6 +139,16 @@ import java.util.regex.Pattern;
  * GET  /api/settings/memory       the model budget: {budgetBytes (in force), source (property, environment, settings, machine or default), savedGb, automatic (the machine's budget: bytes, source, reason)} ({@link MemorySetting})
  * POST /api/settings/memory/budget {budgetGb}  saves the budget Settings chose for the next start (null clears it): the status as GET has it; 400 for one that isn't a number of GB above 0; 500, saving nothing, where settings.json is there but can't be read
  * GET  /api/models/about?id=   a model's description, notes and usage, Studio's own with a server too: {key (what follows the kind in the id, lower-cased: chat: and vision: of one model share it), description ({text, repo, url}: its Hugging Face card's summary, read from the Hub at the first ask or when its download completes, never under HF_HUB_OFFLINE, and kept in the home; null for a card with no prose, or none read), descriptionProblem (why none was read, or null), notes ("" for none), usage ({uses, lastUsed, tokensPerSecond, firstTokenSeconds}, the speeds null for a model never timed; null when unused)} ({@link ModelAbout}); 400 with no id
+ * GET  /api/models/anatomy?id=   a model's parts and how data flows through them, from this computer's disk alone, never the Hub ({@link Anatomy}, #899): id as /api/models/about takes it
+ *                                  (Studio's chat:org/repo/file.gguf, video:ltx-2.5-distilled), or a catalogue alias, an org/name[@revision][:file] reference in the cache, or a pulled fine-tune
+ *                                  set+org/name[@revision][:variant]: {id, name, kind (video, image, chat...), form (set or single), engine, base ({set, repo} of a fine-tune's base, else null),
+ *                                  loaded ({state: loaded, loading or unloaded, memoryBytes: the model's total as the listing's residentBytes has it, null unloaded; device: null, as the pool doesn't say}),
+ *                                  inputs and outputs ([{id, label}]), parts ([{id (the catalogue role), role (diffusion, text-encoder, video-vae, image-vae, audio-vae, upscaler, projector or model),
+ *                                  label, about (one plain line), file, repo, revision, from (base or fine-tune, for a fine-tune's; else null), onDisk (yes, partly or no), precision (a GGUF's
+ *                                  file type, Q4_K_M, or a safetensors file's precision word, int8), sizeBytes (null where not on disk), memoryBytes (null: no engine reports a part's),
+ *                                  facts ({architecture, parameters, layers, width, contextLength, vocabSize, quantization, tokenizer}, each where the header on disk says it)}]),
+ *                                  edges ([{from, to, label}], from the pipelines table in fornax-core, {@link org.fornax4j.hub.Pipelines}; no positions)}; 400 for no id or one that is
+ *                                  no reference, 404 (code model_not_found, field id) for one that names nothing here, a fine-tune not pulled included
  * POST /api/models/notes {id, notes}  saves the person's notes on the model in the home's settings.json ("" or null removes them): the answer as GET about has it; 400 for no id, notes that aren't a string, or notes over 10,000 characters; 500, saving nothing, where settings.json is there but can't be read
  * POST /api/placement/check {url, key?}  asks the server being saved in Settings for {url}/v1/models only: status, reachable, ok, models, message, warning ({@link Placement#check}); 409 (code server_provided) when provided
  * </pre>
@@ -205,6 +225,8 @@ public final class StudioServer {
     private final CachedFiles files;
     /** What the Hub says of a model named by reference, before it is got (fornax-studio#87); a test sets one offline. */
     Lookups lookups;
+    /** A model's anatomy, and a fine-tune's plan in its shape ({@link Anatomy}, #899). */
+    private final Anatomy anatomy;
     /** Getting models with a server: to its disk ({@link #downloads}). */
     private final ServerDownloads serverDownloads;
     /** The server's models, listed and run with a server ({@link #models}). */
@@ -272,6 +294,7 @@ public final class StudioServer {
         this.serverDownloads = new ServerDownloads(placement, pulls.sets());
         this.serverModels = new ServerModels(placement, studio, serverDownloads);
         this.lookups = new Lookups(pulls.endpoint());
+        this.anatomy = new Anatomy(pulls::hub, () -> models().status());
         this.files = new CachedFiles(studio.catalog(), pulls::hub, pulls.sets(), studio::filesInUse);
         // the app's token alone until main's: a test's server never sends the Hub's own (HF_TOKEN, hf's token file)
         this.about = new ModelAbout(null, pulls.endpoint(), () -> pulls.tokenOr(null), Clock.systemUTC(), System.err);
@@ -346,6 +369,7 @@ public final class StudioServer {
             }
         });
         route("/api/models/pull", "POST", Feature.PULL, this::pull);
+        route("/api/models/finetune/plan", "POST", Feature.PULL, this::fineTunePlan);
         route("/api/hub", "GET", ex -> json(ex, 200, Json.obj("tokenSet", pulls.hasToken())));
         route("/api/hub/token", "POST", Feature.HUB_TOKEN, ex -> {
             pulls.token(token(body(ex)));
@@ -366,6 +390,7 @@ public final class StudioServer {
             json(ex, 200, memory.status(System.err));
         });
         route("/api/models/about", "GET", ex -> json(ex, 200, about.about(query(ex, "id"))));
+        route("/api/models/anatomy", "GET", ex -> json(ex, 200, anatomy.of(query(ex, "id"))));
         route("/api/models/notes", "POST", ex -> {
             var b = body(ex);
             if (b.get("notes") != null && !(b.get("notes") instanceof String))
@@ -1932,12 +1957,63 @@ public final class StudioServer {
     private void pull(HttpExchange ex) throws IOException {
         var b = body(ex);
         String id = Json.str(b, "id", null), token = token(b);
+        List<String> keep = strings(b, "keep");
         ModelDownloads downloads = downloads();
         downloads.id(id);   // an unknown id, or a token that isn't one, is a 400, before the stream begins
+        if (!keep.isEmpty() && org.fornax4j.hub.FineTuneRef.tryParse(id).isEmpty())
+            throw new IllegalArgumentException("keep is for a fine-tune of a set (<set>+<org/name>[:variant]), not " + id.strip());
+        if (!keep.isEmpty() && placement.onServer())
+            throw new IllegalArgumentException("keep is for a fine-tune pulled to this computer; a Fornax4j Server's download "
+                    + "takes the repo's part for every role it has");
         try (var sse = new Sse(ex)) {
-            try { downloads.pull(id, token, sse); }
+            try { downloads.pull(id, keep, token, sse); }
             catch (RuntimeException e) { sse.send("error", Json.obj("id", id, "message", message(e), "reason", "IO")); }
         }
+    }
+
+    /**
+     * A fine-tune's plan ({@code {base, repo, revision?, variant?, keep?, token?}}): the anatomy of the set it would be,
+     * each part with the repo's files that could be it ({@link Anatomy#plan}); a refusal beside the parts, in a 200.
+     * Reads the Hub's file list and the files' headers with this computer's access, as a pull's planning does, with or
+     * without a server; never downloads weights.
+     */
+    private void fineTunePlan(HttpExchange ex) throws IOException {
+        var b = body(ex);
+        String base = string(b, "base", true), repo = string(b, "repo", true), revision = string(b, "revision", false),
+                variant = string(b, "variant", false), token = token(b);
+        List<String> keep = strings(b, "keep");
+        var ref = new org.fornax4j.hub.FineTuneRef(base.strip(), repo.strip(), revision, variant);   // a bad repo or revision: 400
+        FornaxHub hub = pulls.hub(token);
+        if (hub.fineTuneBaseOf(ref).isEmpty()) throw new NotFound("no model set named " + base.strip(), "base");
+        String id = ref.toString();
+        try { json(ex, 200, anatomy.plan(hub.planFineTune(ref, keep))); }
+        catch (HubException e) {   // as for a lookup: a gated repo's 403 carries where its terms are accepted
+            Lookups.TokenRefused refused = lookups.tokenRefused(e, pulls.tokenSent(token));
+            if (refused != null) { json(ex, 403, tokenRefused(id, refused)); return; }
+            json(ex, switch (e.reason()) {
+                case ACCESS_DENIED -> 403;
+                case NOT_FOUND -> 404;
+                case OFFLINE -> 503;
+                default -> 502;
+            }, hubFailure(id, e));
+        }
+    }
+
+    /** A string field of a body: required or not; anything but a string (or a blank required one) is a 400. */
+    private static String string(Map<String, Object> body, String key, boolean required) {
+        Object v = body.get(key);
+        if (v != null && !(v instanceof String)) throw new IllegalArgumentException(key + " is a string");
+        if (required && (v == null || ((String) v).isBlank())) throw new IllegalArgumentException(key + " is required");
+        return (String) v;
+    }
+
+    /** A list-of-strings field of a body, empty where it is absent or null; anything else is a 400. */
+    private static List<String> strings(Map<String, Object> body, String key) {
+        Object v = body.get(key);
+        if (v == null) return List.of();
+        if (!(v instanceof List<?> l) || !l.stream().allMatch(o -> o instanceof String))
+            throw new IllegalArgumentException(key + " is a list of strings");
+        return l.stream().map(o -> ((String) o).strip()).toList();
     }
 
     /** The Hub's refusal as the page reads it: its reason and words, under {@code error} as every route's are. */

@@ -1,5 +1,6 @@
 package org.fornax4j.studio;
 
+import org.fornax4j.hub.FineTuneRef;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.HubException;
 import org.fornax4j.hub.ModelCatalog;
@@ -20,6 +21,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -142,7 +144,24 @@ final class Pulls implements ModelDownloads {
         if (s != null && !offered(s))
             throw new IllegalArgumentException(s.id() + " isn't downloaded to this computer: Studio runs "
                     + s.kind().noun() + "s on a Fornax4j Server, so get it there");
-        return s != null ? s.id() : reference(name).toString();
+        if (s != null) return s.id();
+        Optional<FineTuneRef> tune = fineTune(name, sets);
+        return tune.isPresent() ? tune.get().toString() : reference(name).toString();
+    }
+
+    /**
+     * A fine-tune of one of {@code sets} as {@code name} spells it ({@code <set>+<org/name>[@revision][:variant]}),
+     * its base by its id, so an alias and the id name one download; empty for a name that isn't one.
+     *
+     * @throws IllegalArgumentException for one whose base is none of the sets
+     */
+    static Optional<FineTuneRef> fineTune(String name, List<ModelSet> sets) {
+        Optional<FineTuneRef> ref = FineTuneRef.tryParse(name);
+        if (ref.isEmpty()) return ref;
+        ModelSet base = sets.stream().filter(m -> m.isNamed(ref.get().base().strip())).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("no model set named " + ref.get().base()
+                        + ", so no fine-tune of it can be got"));
+        return Optional.of(ref.get().withBase(base.id()));
     }
 
     /**
@@ -163,10 +182,22 @@ final class Pulls implements ModelDownloads {
     }
 
     /** What getting {@code name} downloads: its catalogue set, or the files its reference names, as the Hub lists them. */
-    private ModelSet toGet(String name, FornaxHub hub) throws IOException {
+    private ModelSet toGet(String name, FornaxHub hub) throws IOException { return toGet(name, List.of(), hub); }
+
+    /**
+     * {@link #toGet(String, FornaxHub)}, a fine-tune with the roles {@code keep} names from its base: the set
+     * {@link FornaxHub#fineTune} assembles from its repo's file list and headers, nothing downloaded.
+     */
+    private ModelSet toGet(String name, List<String> keep, FornaxHub hub) throws IOException {
         ModelSet s = named(name);
-        return s != null ? s : hub.resolve(reference(name));
+        if (s != null) return s;
+        Optional<FineTuneRef> tune = fineTune(name, sets);
+        if (tune.isPresent()) return hub.fineTune(tune.get(), keep);
+        return hub.resolve(reference(name));
     }
+
+    /** The hub a request's token (else the app's) is sent with: what a fine-tune's plan reads the Hub with. */
+    FornaxHub hub(String requestedToken) { return hubs.apply(tokenFor(requestedToken)); }
 
     /** The hub with its own token: what the files view lists and deletes with ({@link CachedFiles}). */
     FornaxHub hub() { return hubs.apply(null); }
@@ -249,14 +280,21 @@ final class Pulls implements ModelDownloads {
      * ({@code reason}: a {@link HubException.Reason}, such as {@code DISK_SPACE} or {@code ACCESS_DENIED} with the
      * {@code termsUrl} to accept). Returns when the download ends; a page that leaves stops watching, not downloading.
      */
-    @Override public void pull(String name, String token, Sse sse) {
+    @Override public void pull(String name, String token, Sse sse) { pull(name, List.of(), token, sse); }
+
+    /**
+     * {@link #pull(String, String, Sse)}, a fine-tune with the roles {@code keep} names taken from its base
+     * ({@link FornaxHub#fineTune}); a second request for a download under way watches it, whatever it keeps.
+     */
+    @Override public void pull(String name, List<String> keep, String token, Sse sse) {
         String id = id(name);
+        List<String> kept = keep == null ? List.of() : List.copyOf(keep);   // a keep without a fine-tune is the route's 400
         FornaxHub hub = hubs.apply(tokenFor(token));
         Pull pull = active.get(id);
         // a reference is resolved against the Hub before the lock, so a slow Hub holds up no other download
         ModelSet resolved = pull != null ? pull.set : null;
         if (resolved == null) {
-            try { resolved = toGet(name, hub); }
+            try { resolved = toGet(name, kept, hub); }
             catch (IOException | IllegalArgumentException e) {   // the Hub's refusal, or a tag that matches several files
                 sse.send("error", failure(id, e));
                 return;

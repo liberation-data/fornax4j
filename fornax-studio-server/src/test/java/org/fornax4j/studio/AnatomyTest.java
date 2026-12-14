@@ -1,0 +1,368 @@
+package org.fornax4j.studio;
+
+import org.fornax4j.hub.FakeHub;
+import org.fornax4j.hub.FineTuneRef;
+import org.fornax4j.hub.FornaxHub;
+import org.fornax4j.hub.GgufHeaderTest;
+import org.fornax4j.hub.ModelCatalog;
+import org.fornax4j.hub.ModelFolders;
+import org.fornax4j.hub.ModelSet;
+import org.fornax4j.hub.PullListener;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+
+import static org.fornax4j.hub.WeightFiles.gguf;
+import static org.fornax4j.hub.WeightFiles.safetensors;
+import static org.fornax4j.hub.WeightFiles.shape;
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * {@code GET /api/models/anatomy} and {@code POST /api/models/finetune/plan} (#899) over HTTP: LTX-2.5 on disk as small
+ * files with real headers, a fine-tune of it on a fake Hub on localhost, a chat GGUF in the cache. No network, no GPU,
+ * no real weights; the engines are stubs.
+ */
+class AnatomyTest {
+    static final String LTX = "Lightricks/LTX-2.5", TUNE = "acme/Tune", BAD = "acme/Bad", CHAT = "acme/Chat-GGUF";
+
+    @TempDir Path dir;
+    FakeHub fake;
+    Studio studio;
+    StudioServer server;
+    Path cache;
+    final HttpClient client = HttpClient.newHttpClient();
+
+    static final byte[] DIFFUSION = safetensors(
+            "model.diffusion_model.blocks.0.w.weight", "BF16", shape(8, 4),
+            "model.diffusion_model.blocks.0.w.bias", "BF16", shape(8));
+    static final byte[] ENCODER = safetensors(
+            "model.embed_tokens.weight", "I8", shape(32, 16),
+            "model.layers.0.mlp.weight", "I8", shape(16, 16),
+            "model.layers.1.mlp.weight", "I8", shape(16, 16));
+    static final byte[] VIDEO_VAE = safetensors("decoder.conv.weight", "BF16", shape(4, 4, 3, 3, 3), "decoder.conv.bias", "BF16", shape(4));
+    static final byte[] AUDIO_VAE = safetensors("audio.conv.weight", "BF16", shape(2, 2, 3));
+    static final byte[] UPSCALER = safetensors("up.weight", "BF16", shape(4, 4));
+
+    @BeforeEach void start() throws Exception {
+        cache = dir.resolve("hub");
+        ModelSet ltx = ModelCatalog.require("ltx-2.5-distilled");
+        Map<String, byte[]> headers = Map.of("diffusion_model", DIFFUSION, "llm", ENCODER, "vae", VIDEO_VAE,
+                "audio_vae", AUDIO_VAE, "upscaler", UPSCALER);
+        for (var p : ltx.parts()) ModelFiles.put(cache, LTX, p.primary().file(), headers.get(p.role()));
+        ModelFiles.put(cache, CHAT, "chat-Q4_K_M.gguf", GgufHeaderTest.gguf(List.of("token_embd.weight", "output.weight"),
+                "general.architecture", "qwen3", "general.name", "Acme Chat", "qwen3.block_count", 28L,
+                "qwen3.embedding_length", 1024L, "qwen3.context_length", 40960L, "general.file_type", 15L,
+                "tokenizer.ggml.model", "gpt2", "tokenizer.ggml.tokens", new String[] {"a", "b", "c"}));
+
+        fake = new FakeHub();
+        byte[] tuned = gguf(Map.of("general.architecture", "ltxv", "general.file_type", 7), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
+        fake.add(TUNE, "split/diffusion_models/tune-Q4_K_M.gguf", java.util.Arrays.copyOf(tuned, tuned.length + 2), true);
+        fake.add(TUNE, "split/diffusion_models/tune-Q8_0.gguf", tuned, true);
+        fake.add(TUNE, "split/text_encoders/tune-encoder-fp8.safetensors", safetensors(
+                "model.embed_tokens.weight", "F8_E4M3", shape(32, 16),
+                "model.layers.0.mlp.weight", "F8_E4M3", shape(16, 16),
+                "model.layers.1.mlp.weight", "F8_E4M3", shape(16, 16)), true);
+        fake.add(TUNE, "split/vae/tune-video-vae.safetensors", VIDEO_VAE, true);
+        fake.add(BAD, "split/diffusion_models/bad-Q8_0.gguf", gguf(Map.of(), "blocks.0.w.weight", shape(8, 5), "blocks.0.w.bias", shape(8)), true);
+
+        URI endpoint = fake.endpoint();
+        Path home = dir.resolve("home");
+        Pulls pulls = new Pulls(ModelCatalog.all(), token -> FornaxHub.builder().cacheRoot(cache).home(home)
+                .modelFolders(ModelFolders.none()).endpoint(endpoint).token(token).offline(false).reserveBytes(0)
+                .retryDelay(Duration.ofMillis(10)).catalogue(ModelCatalog.all()).build(), endpoint);
+        studio = new Studio(new Catalog(cache), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
+        server = new StudioServer(studio, 0, null, pulls, null, Placement.here());
+        server.start();
+    }
+
+    @AfterEach void stop() {
+        server.stop();
+        studio.close();
+        fake.close();
+    }
+
+    private HttpResponse<String> call(String method, String path, String body) throws Exception {
+        var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path)).timeout(Duration.ofSeconds(20));
+        b = body == null ? b.method(method, HttpRequest.BodyPublishers.noBody()) : b.method(method, HttpRequest.BodyPublishers.ofString(body));
+        return client.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> anatomy(String id) throws Exception {
+        return call("GET", "/api/models/anatomy?id=" + URLEncoder.encode(id, StandardCharsets.UTF_8), null);
+    }
+
+    private Map<String, Object> ok(String id) throws Exception {
+        var r = anatomy(id);
+        assertEquals(200, r.statusCode(), r.body());
+        return Json.object(r.body());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> part(Map<String, Object> doc, String id) {
+        return ((List<Map<String, Object>>) doc.get("parts")).stream().filter(p -> p.get("id").equals(id)).findFirst().orElseThrow();
+    }
+
+    @Test void anLtxSetsPartsPipelineAndHeaders() throws Exception {
+        var doc = ok("ltx-2.5-distilled");
+        assertEquals("ltx-2.5-distilled", doc.get("id"));
+        assertEquals("LTX-2.5 22B (recommended)", doc.get("name"));
+        assertEquals("video", doc.get("kind"));
+        assertEquals("set", doc.get("form"));
+        assertEquals("stable-diffusion.cpp", doc.get("engine"));
+        assertNull(doc.get("base"));
+        assertFalse(doc.containsKey("refusal"));
+        assertEquals(List.of(Map.of("id", "prompt", "label", "Prompt")), doc.get("inputs"));
+        assertEquals(List.of(Map.of("id", "frames", "label", "Frames"), Map.of("id", "soundtrack", "label", "Soundtrack")), doc.get("outputs"));
+        assertTrue(((List<?>) doc.get("edges")).contains(Json.obj("from", "prompt", "to", "llm", "label", "text")));
+        assertEquals(List.of("diffusion_model", "llm", "vae", "audio_vae", "upscaler"),
+                ((List<?>) doc.get("parts")).stream().map(p -> ((Map<?, ?>) p).get("id")).toList());
+        var llm = part(doc, "llm");
+        assertEquals("text-encoder", llm.get("role"));
+        assertEquals("Text encoder", llm.get("label"));
+        assertEquals("Turns your prompt into what the diffusion model reads", llm.get("about"));
+        assertEquals("text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors", llm.get("file"));
+        assertEquals(LTX, llm.get("repo"));
+        assertEquals(ModelCatalog.require("ltx-2.5-distilled").part("llm").orElseThrow().primary().revision(), llm.get("revision"));
+        assertNull(llm.get("from"));
+        assertEquals("yes", llm.get("onDisk"));
+        assertEquals("int8", llm.get("precision"));
+        assertEquals((long) ENCODER.length, ((Number) llm.get("sizeBytes")).longValue());
+        assertNull(llm.get("memoryBytes"));
+        assertEquals(Map.of("parameters", 1024L, "layers", 2L, "width", 16L), llm.get("facts"));
+        assertEquals("video-vae", part(doc, "vae").get("role"));
+        assertEquals("audio-vae", part(doc, "audio_vae").get("role"));
+        assertEquals("upscaler", part(doc, "upscaler").get("role"));
+        assertEquals("diffusion", part(doc, "diffusion_model").get("role"));
+        assertEquals(Map.of("state", "unloaded"), withoutNulls(doc.get("loaded")));
+    }
+
+    /** Studio's own ids, which carry the kind, as it sends them to /api/models/about, name the same model. */
+    @Test void studiosPrefixedIdsNameTheSameModel() throws Exception {
+        var byStudio = ok("video:ltx-2.5-distilled");
+        assertEquals("video:ltx-2.5-distilled", byStudio.get("id"));
+        var plain = ok("ltx-2.5-distilled");
+        assertEquals(plain.get("parts"), byStudio.get("parts"));
+        assertEquals(plain.get("edges"), byStudio.get("edges"));
+        // a chat model in the cache, by the id Studio lists it by
+        var chat = ok("chat:" + CHAT + "/chat-Q4_K_M.gguf");
+        assertEquals("single", chat.get("form"));
+        assertEquals(part(ok(CHAT + ":Q4_K_M"), "gguf"), part(chat, "gguf"));
+    }
+
+    @Test void aLoadedModelSaysSoWithItsMemory() throws Exception {
+        assertEquals(200, call("POST", "/api/models/load", "{\"id\": \"video:ltx-2.5-distilled\"}").statusCode());
+        // the listing gives what the pool holds of it (a stub's is what the pool sized it at), as a server's gives its own
+        @SuppressWarnings("unchecked") var models = (List<Map<String, Object>>) Json.object(call("GET", "/api/models", null).body()).get("models");
+        var entry = models.stream().filter(m -> m.get("id").equals("video:ltx-2.5-distilled")).findFirst().orElseThrow();
+        assertEquals(true, entry.get("loaded"));
+        for (String id : List.of("video:ltx-2.5-distilled", "ltx-2.5-distilled")) {
+            @SuppressWarnings("unchecked") var loaded = (Map<String, Object>) ok(id).get("loaded");
+            assertEquals("loaded", loaded.get("state"), id);
+            assertEquals(((Number) entry.get("residentBytes")).longValue(), ((Number) loaded.get("memoryBytes")).longValue(), id);
+            assertTrue(loaded.containsKey("device"));
+        }
+        @SuppressWarnings("unchecked") var other = (Map<String, Object>) ok("ltx-2.5-dev").get("loaded");
+        assertEquals("unloaded", other.get("state"));
+    }
+
+    /** A model listed twice (chat and vision, as a server lists one that sees) holds its memory once. */
+    @Test void aModelsMemoryIsWhatItsEntriesHoldCountedOnce() {
+        FornaxHub hub = FornaxHub.builder().cacheRoot(cache).home(dir.resolve("home")).modelFolders(ModelFolders.none())
+                .offline(true).catalogue(ModelCatalog.all()).build();
+        var a = new Anatomy(() -> hub, () -> Json.obj("models", List.of(
+                Json.obj("id", "vision:qwen3-vl-4b", "loaded", true, "loading", false, "residentBytes", 5_000L),
+                Json.obj("id", "chat:qwen3-vl-4b", "loaded", true, "loading", false, "residentBytes", 5_000L),
+                Json.obj("id", "chat:other", "loaded", true, "loading", false, "residentBytes", 9_999L))));
+        assertEquals(Json.obj("state", "loaded", "memoryBytes", 5_000L, "device", null), a.of("qwen3-vl-4b").get("loaded"));
+        var loading = new Anatomy(() -> hub, () -> Json.obj("models", List.of(
+                Json.obj("id", "vision:qwen3-vl-4b", "loaded", false, "loading", true, "residentBytes", 1_000L))));
+        assertEquals(Json.obj("state", "loading", "memoryBytes", 1_000L, "device", null), loading.of("vision:qwen3-vl-4b").get("loaded"));
+    }
+
+    @Test void aPartNotOnDiskHasItsNamesPrecisionAlone() throws Exception {
+        var dev = ok("ltx-2.5-dev");   // its transformer isn't here; the other parts are distilled's
+        var d = part(dev, "diffusion_model");
+        assertEquals("no", d.get("onDisk"));
+        assertEquals("int8", d.get("precision"));
+        assertNull(d.get("sizeBytes"));
+        assertEquals(Map.of(), d.get("facts"));
+        assertEquals("yes", part(dev, "vae").get("onDisk"));
+    }
+
+    @Test void aSingleGgufByReferenceHasItsHeadersFacts() throws Exception {
+        var doc = ok(CHAT + ":Q4_K_M");
+        assertEquals("single", doc.get("form"));
+        assertEquals("chat", doc.get("kind"));
+        assertEquals("llama.cpp", doc.get("engine"));
+        assertEquals("Acme Chat", doc.get("name"));
+        assertEquals(List.of(Map.of("id", "prompt", "label", "Prompt")), doc.get("inputs"));
+        assertEquals(List.of(Map.of("id", "text", "label", "Reply")), doc.get("outputs"));
+        var g = part(doc, "gguf");
+        assertEquals("model", g.get("role"));
+        assertEquals("chat-Q4_K_M.gguf", g.get("file"));
+        assertEquals("Q4_K_M", g.get("precision"));
+        assertEquals(Map.of("architecture", "qwen3", "parameters", 2L, "layers", 28L, "width", 1024L, "contextLength", 40960L,
+                "vocabSize", 3L, "quantization", "Q4_K_M", "tokenizer", "gpt2"), g.get("facts"));
+        assertEquals(List.of(Json.obj("from", "prompt", "to", "gguf", "label", null), Json.obj("from", "gguf", "to", "text", "label", null)),
+                doc.get("edges"));
+    }
+
+    @Test void aPulledFineTunesPartsSayWhereEachCameFrom() throws Exception {
+        String ref = "ltx-2.5-distilled+" + TUNE + ":q8_0";
+        assertEquals(404, anatomy(ref).statusCode());   // not pulled: a GET never asks the Hub
+        FornaxHub hub = FornaxHub.builder().cacheRoot(cache).home(dir.resolve("home")).modelFolders(ModelFolders.none())
+                .endpoint(fake.endpoint()).token((String) null).reserveBytes(0).retryDelay(Duration.ofMillis(10))
+                .catalogue(ModelCatalog.all()).build();
+        hub.pull(hub.fineTune(FineTuneRef.parse(ref), List.of()), PullListener.NONE);
+        for (String id : List.of(ref, "video:" + ref)) {
+            var doc = ok(id);
+            assertEquals(id, doc.get("id"));
+            assertEquals("LTX-2.5 22B distilled, acme/Tune Q8_0 (fine-tune)", doc.get("name"));
+            assertEquals(Map.of("set", "ltx-2.5-distilled", "repo", LTX), doc.get("base"));
+            assertEquals("set", doc.get("form"));
+            var d = part(doc, "diffusion_model");
+            assertEquals("fine-tune", d.get("from"));
+            assertEquals(TUNE, d.get("repo"));
+            assertEquals("split/diffusion_models/tune-Q8_0.gguf", d.get("file"));
+            assertEquals(FakeHub.commit(TUNE), d.get("revision"));
+            assertEquals("Q8_0", d.get("precision"));
+            assertEquals(Map.of("architecture", "ltxv", "parameters", 40L, "quantization", "Q8_0"), d.get("facts"));
+            assertEquals("fine-tune", part(doc, "llm").get("from"));
+            assertEquals("fp8", part(doc, "llm").get("precision"));
+            assertEquals("base", part(doc, "upscaler").get("from"));
+            assertEquals("base", part(doc, "audio_vae").get("from"));   // the repo's VAE folder has the video VAE alone
+            assertEquals(LTX, part(doc, "upscaler").get("repo"));
+        }
+    }
+
+    @Test void anUnknownIdIs404AndOneThatIsNoReferenceIs400() throws Exception {
+        for (String id : List.of("nonesuch", "video:nonesuch", "acme/Nothing:Q4_K_M", "chat:acme/Nothing/x.gguf",
+                "nonesuch+acme/Tune:q8_0", "video:ltx-2.5-distilled+acme/Other:q8_0")) {
+            var r = anatomy(id);
+            assertEquals(404, r.statusCode(), id + ": " + r.body());
+            var body = Json.object(r.body());
+            assertEquals("model_not_found", body.get("code"), id);
+            assertEquals("id", body.get("field"), id);
+            assertNotNull(body.get("error"), id);
+        }
+        for (String id : List.of("a/b/c:d", "../..:x", "ltx-2.5-distilled+not a repo")) {
+            var r = anatomy(id);
+            assertEquals(400, r.statusCode(), id + ": " + r.body());
+            assertNotNull(Json.object(r.body()).get("error"), id);
+        }
+        assertEquals(400, call("GET", "/api/models/anatomy", null).statusCode());
+    }
+
+    @Test void aPlanListsTheRepoFilesForEachPartAndRefusesSeveralVariantsWithNothingDownloaded() throws Exception {
+        var r = call("POST", "/api/models/finetune/plan", "{\"base\": \"video:ltx-2.5-distilled\", \"repo\": \"acme/Tune\"}");
+        assertEquals(200, r.statusCode(), r.body());
+        var doc = Json.object(r.body());
+        assertEquals("ltx-2.5-distilled+acme/Tune", doc.get("id"));
+        assertEquals(Map.of("set", "ltx-2.5-distilled", "repo", LTX), doc.get("base"));
+        @SuppressWarnings("unchecked") var refusal = (Map<String, Object>) doc.get("refusal");
+        assertEquals("SEVERAL_VARIANTS", refusal.get("reason"));
+        assertTrue(((String) refusal.get("message")).contains("Nothing was downloaded"));
+        var d = part(doc, "diffusion_model");
+        assertNull(d.get("chosen"));
+        assertNull(d.get("file"));
+        assertEquals("fine-tune", d.get("from"));
+        @SuppressWarnings("unchecked") var choices = (List<Map<String, Object>>) d.get("choices");
+        assertEquals(List.of("Q4_K_M", "Q8_0"), choices.stream().map(c -> c.get("precision")).toList());
+        for (var c : choices) {
+            assertEquals(true, c.get("fits"), c.toString());
+            assertNull(c.get("why"));
+            assertEquals(TUNE, c.get("repo"));
+            assertTrue(((Number) c.get("sizeBytes")).longValue() > 0);
+        }
+        var llm = part(doc, "llm");
+        assertEquals("split/text_encoders/tune-encoder-fp8.safetensors", llm.get("chosen"));
+        assertEquals(llm.get("chosen"), llm.get("file"));
+        assertEquals("no", llm.get("onDisk"));
+        assertNotNull(llm.get("sizeBytes"));   // from the Hub's list the plan read
+        var up = part(doc, "upscaler");
+        assertEquals("base", up.get("from"));
+        assertEquals(List.of(), up.get("choices"));
+        assertNull(up.get("chosen"));
+        assertEquals("yes", up.get("onDisk"));
+        assertTrue(fake.onlyHeadersRead(), "every request for a file's bytes was a header's");
+        assertTrue(fake.contentRequests() > 0);
+        assertEquals(List.of(), blobs());
+    }
+
+    @Test void aPlanWithAVariantChoosesEachPartAndKeepTakesTheBases() throws Exception {
+        var doc = Json.object(call("POST", "/api/models/finetune/plan",
+                "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Tune\", \"variant\": \"Q8_0\", \"keep\": [\"llm\"]}").body());
+        assertNull(doc.get("refusal"));
+        assertEquals("ltx-2.5-distilled+acme/Tune:q8_0", doc.get("id"));
+        assertEquals("LTX-2.5 22B distilled, acme/Tune Q8_0 (fine-tune)", doc.get("name"));
+        var d = part(doc, "diffusion_model");
+        assertEquals("split/diffusion_models/tune-Q8_0.gguf", d.get("chosen"));
+        assertEquals("fine-tune", d.get("from"));
+        var llm = part(doc, "llm");
+        assertEquals("base", llm.get("from"));
+        assertNull(llm.get("chosen"));
+        assertEquals(1, ((List<?>) llm.get("choices")).size());
+        assertEquals("text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors", llm.get("file"));
+        assertEquals(Map.of("state", "unloaded"), withoutNulls(doc.get("loaded")));
+        assertTrue(fake.onlyHeadersRead());
+        assertEquals(List.of(), blobs());
+    }
+
+    @Test void aPlanOfAMisfitRefusesItWithWhyAndRequestErrorsAreTheRoutesShape() throws Exception {
+        var doc = Json.object(call("POST", "/api/models/finetune/plan", "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Bad\"}").body());
+        @SuppressWarnings("unchecked") var refusal = (Map<String, Object>) doc.get("refusal");
+        assertEquals("MISFIT", refusal.get("reason"));
+        @SuppressWarnings("unchecked") var c = ((List<Map<String, Object>>) part(doc, "diffusion_model").get("choices")).get(0);
+        assertEquals(false, c.get("fits"));
+        assertEquals("blocks.0.w.weight is [8, 5] in it, and [8, 4] in the base", c.get("why"));
+        assertTrue(fake.onlyHeadersRead());
+
+        var unknown = call("POST", "/api/models/finetune/plan", "{\"base\": \"nonesuch\", \"repo\": \"acme/Tune\"}");
+        assertEquals(404, unknown.statusCode());
+        assertEquals("base", Json.object(unknown.body()).get("field"));
+        for (String body : List.of("{\"base\": \"ltx-2.5-distilled\"}", "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"../x\"}",
+                "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Tune\", \"keep\": [\"clip\"]}",
+                "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Tune\", \"keep\": \"llm\"}",
+                "{\"base\": \"qwen3-4b\", \"repo\": \"acme/Tune\"}")) {
+            var r = call("POST", "/api/models/finetune/plan", body);
+            assertEquals(400, r.statusCode(), body + ": " + r.body());
+            assertNotNull(Json.object(r.body()).get("error"));
+        }
+        var noRepo = call("POST", "/api/models/finetune/plan", "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Missing\"}");
+        assertEquals(404, noRepo.statusCode(), noRepo.body());
+        assertEquals(List.of(), blobs());
+    }
+
+    @Test void keepIsRefusedForAnIdThatIsNoFineTune() throws Exception {
+        var r = call("POST", "/api/models/pull", "{\"id\": \"ltx-2.5-distilled\", \"keep\": [\"llm\"]}");
+        assertEquals(400, r.statusCode(), r.body());
+    }
+
+    /** The blobs in the cache: none, where nothing was downloaded (the test's files are plain files in snapshots). */
+    private List<Path> blobs() throws Exception {
+        try (Stream<Path> w = Files.walk(cache)) {
+            return w.filter(p -> p.getParent() != null && p.getParent().getFileName().toString().equals("blobs")).toList();
+        }
+    }
+
+    private static Map<?, ?> withoutNulls(Object m) {
+        var out = new java.util.LinkedHashMap<>((Map<?, ?>) m);
+        out.values().removeIf(java.util.Objects::isNull);
+        return out;
+    }
+}

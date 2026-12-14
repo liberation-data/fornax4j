@@ -254,11 +254,35 @@ public final class FornaxHub {
      * @throws HubException as the Hub refuses the repo, its revision or a file, and offline
      */
     public ModelSet fineTune(FineTuneRef ref, Collection<String> keep) throws IOException {
-        ModelSet base = FineTunes.base(ref, catalogue).orElseThrow(() -> new IllegalArgumentException(ref.base()
+        return new FineTuneResolver(this, index).resolve(ref, fineTuneBase(ref), keep);
+    }
+
+    /**
+     * What {@link #fineTune} would assemble, or why it can't, without downloading anything: for each of the base's roles,
+     * the repo's files that could be its part, each with its size, precision and whether its header fits the base's
+     * part (every one is read, with a {@code Range} request), and the one chosen; then the set, or the refusal
+     * {@link #fineTune} would throw (several variants and none named, a misfit, no part), as data. For an app that lets
+     * the person pick a fine-tune's parts before pulling it (#890).
+     *
+     * @throws IllegalArgumentException for a base that isn't a multi-part image or video set of this hub's catalogue, or
+     *         a role to keep the base hasn't
+     * @throws HubException as the Hub refuses the repo, its revision or a file, and offline
+     */
+    public FineTunePlan planFineTune(FineTuneRef ref, Collection<String> keep) throws IOException {
+        return new FineTuneResolver(this, index).plan(ref, fineTuneBase(ref), keep, true);
+    }
+
+    /**
+     * The catalogue set a fine-tune reference's base names; empty for a name that is none of this hub's sets. Whether a
+     * fine-tune can be of it is {@link #fineTune}'s to say.
+     */
+    public Optional<ModelSet> fineTuneBaseOf(FineTuneRef ref) { return FineTunes.base(ref, catalogue); }
+
+    private ModelSet fineTuneBase(FineTuneRef ref) {
+        return FineTunes.base(ref, catalogue).orElseThrow(() -> new IllegalArgumentException(ref.base()
                 + " isn't a set in the catalogue, so no fine-tune of it can be run: name the base by its id, such as "
                 + String.join(", ", catalogue.stream().filter(m -> FineTunes.KINDS.contains(m.kind()) && m.parts().size() > 1)
                 .map(ModelSet::id).toList())));
-        return new FineTuneResolver(this, index).resolve(ref, base, keep);
     }
 
     /** The fine-tunes pulls have kept, by reference, from the disk alone; each in its base's place in a listing. */
@@ -312,6 +336,20 @@ public final class FornaxHub {
         if (wholeModel) ModelFolders.refuseSetParts(ref.repo(), files);   // before any download: a set's part can't run alone (#889)
         // a named revision is pinned to the commit it names now, so main's copy of the same file in the cache isn't taken for it
         return refSet(ref, ref.revision() == null ? revision : info.commit(), files, Map.of());
+    }
+
+    /**
+     * The set a reference names, from the disk alone, never the Hub: as {@link #resolve} has it when the cache holds the
+     * files its tag picks (for the default revision or a commit). Empty when the cache doesn't, or the tag picks several.
+     */
+    public Optional<ModelSet> onDisk(ModelRef ref) {
+        try {
+            var cached = cachedFiles(ref);
+            if (cached.isEmpty()) return Optional.empty();
+            return Optional.of(refSet(ref, ref.revision() == null ? "main" : ref.revision(), List.copyOf(cached.keySet()), cached));
+        } catch (HubException | java.io.UncheckedIOException e) {
+            return Optional.empty();
+        }
     }
 
     /**
