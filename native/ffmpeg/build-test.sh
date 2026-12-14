@@ -109,8 +109,9 @@ EOF
   rm -f "$d/libs"/*
   echo 'int f(void) { return 1; }' > "$d/a.c"; echo 'int f(void); int g(void) { return f(); }' > "$d/b.c"
   lib() {   # lib <file> [cc args...]: a shared library of that name in $d/libs, needing what the args link
+    # --no-as-needed: Ubuntu's gcc links --as-needed by default and would drop a library no symbol is taken from
     local f=$1; shift
-    cc -shared -fPIC -o "$d/libs/$f" -Wl,-soname,"$f" "$@"
+    cc -shared -fPIC -o "$d/libs/$f" -Wl,-soname,"$f" -Wl,--no-as-needed "$@"
   }
   lib libavutil.so.61 "$d/a.c"
   for f in libswresample.so.7 libavformat.so.63 libavcodec.so.63; do lib "$f" "$d/b.c" -L"$d/libs" -l:libavutil.so.61 -Wl,-rpath,'$ORIGIN'; done
