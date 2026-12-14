@@ -248,6 +248,16 @@ class OnnxProviderTest {
     }
 
     /**
+     * A detection runs on the CPU, through ONNX Runtime, so its model says so ({@link org.fornax4j.GpuWork#onGpu}) and its
+     * calls take no turn of the GPU's gate: batch work on the GPU doesn't park for them (#914).
+     */
+    @Test
+    void aDetectionModelIsOnTheCpu() {
+        var loaded = new OnnxProvider.Loaded("Florence-2 base", () -> {}, (i, r) -> null);
+        assertFalse(loaded.onGpu());
+    }
+
+    /**
      * A request is refused as a server refuses it, and an image that doesn't decode too, before the model is found or
      * loaded: a model that isn't there would fail otherwise. A good request gets as far as loading the stand-in, which
      * nothing here can load; a closed provider refuses the call.

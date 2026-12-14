@@ -375,6 +375,9 @@ public final class DiffusionModel implements FailableModel, GpuWork {
      */
     @Override public void bindTurn(GpuGate.Turn turn) { thread.bindTurn(turn); }
 
+    /** False for a CPU build of stable-diffusion.cpp: its runs take no turn of the GPU's gate. */
+    @Override public boolean onGpu() { return Sd.onGpu(); }
+
     /** {@link #generate}, on this model's thread. Cancelling the future stops the run. */
     public CompletableFuture<List<BufferedImage>> generateAsync(Request r) { return thread.submit(c -> generateOn(c, r)); }
 

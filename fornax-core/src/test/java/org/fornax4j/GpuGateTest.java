@@ -223,6 +223,51 @@ class GpuGateTest {
         try (var next = g.enter(Priority.BATCH, "c")) { assertTrue(g.stats().batchRunning()); }
     }
 
+    /**
+     * A stop check that throws while a batch call waits for the batch turn counts as a stop, as it does parked at its
+     * start: the call gives up as a cancel and leaves the queue, so the next call isn't held behind it.
+     */
+    @Test
+    void aStopCheckThatThrowsInTheQueueGivesUp() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        var first = closed(g.enter(Priority.BATCH, "a"));
+        var failing = new AtomicBoolean();
+        var waiting = CompletableFuture.supplyAsync(() -> g.enter(Priority.BATCH, "b", () -> {
+            if (failing.get()) throw new IllegalStateException("the check failed");
+            return false;
+        }));
+        while (g.stats().batchWaiting() == 0) Thread.sleep(5);
+        failing.set(true);
+        var e = assertThrows(ExecutionException.class, () -> waiting.get(5, TimeUnit.SECONDS));
+        assertInstanceOf(CancellationException.class, e.getCause());
+        assertEquals(0, g.stats().batchWaiting());
+        first.close();
+        try (var next = g.enter(Priority.BATCH, "c")) { assertTrue(g.stats().batchRunning()); }
+    }
+
+    /**
+     * A batch call interrupted while it waits for the batch turn gives up as a cancel, keeps its interrupt, and leaves
+     * the queue, so the next call isn't held behind it.
+     */
+    @Test
+    void anInterruptedBatchCallWaitingItsTurnGivesUp() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        var first = closed(g.enter(Priority.BATCH, "a"));
+        var outcome = new CompletableFuture<Throwable>();
+        var interrupted = new AtomicBoolean();
+        Thread waiter = Thread.ofPlatform().start(() -> {
+            try { g.enter(Priority.BATCH, "b").close(); outcome.complete(null); }
+            catch (Throwable t) { interrupted.set(Thread.currentThread().isInterrupted()); outcome.complete(t); }
+        });
+        while (g.stats().batchWaiting() == 0) Thread.sleep(5);
+        waiter.interrupt();
+        assertInstanceOf(CancellationException.class, outcome.get(5, TimeUnit.SECONDS));
+        assertTrue(interrupted.get(), "the interrupt kept");
+        assertEquals(0, g.stats().batchWaiting());
+        first.close();
+        try (var next = g.enter(Priority.BATCH, "c")) { assertTrue(g.stats().batchRunning()); }
+    }
+
     /** A batch call doesn't start while higher work runs: its start is a yield point too. */
     @Test
     void aBatchCallStartsParkedWhileHigherWorkRuns() throws Exception {
@@ -234,6 +279,47 @@ class GpuGateTest {
         live.close();
         var batch = closed(started.get(5, TimeUnit.SECONDS));
         assertTrue(batch.waited().toMillis() >= 300, batch.waited().toString());
+    }
+
+    /**
+     * A batch call stopped while parked at its start gives up as a cancel and gives its turn back, as one stopped while
+     * it waits for the batch turn does: its engine hasn't started, so a stop of the model (a provider's close) can't
+     * reach it, and it would otherwise run whole once the live work is done.
+     */
+    @Test
+    void aBatchCallStoppedWhileParkedAtItsStartGivesUp() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        var live = closed(g.enter(Priority.LIVE, "a decode"));
+        var stop = new AtomicBoolean();
+        var started = CompletableFuture.supplyAsync(() -> g.enter(Priority.BATCH, "an image", stop::get));
+        awaitParked(g);
+        stop.set(true);
+        var e = assertThrows(ExecutionException.class, () -> started.get(5, TimeUnit.SECONDS));
+        assertInstanceOf(CancellationException.class, e.getCause());
+        assertFalse(g.stats().batchRunning(), "its turn given back");
+        live.close();
+    }
+
+    /**
+     * A batch call interrupted while parked at its start gives up as one interrupted in the queue does, keeps its
+     * interrupt, and gives its turn back, rather than run whole beside the live work.
+     */
+    @Test
+    void anInterruptedBatchCallParkedAtItsStartGivesUp() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        var live = closed(g.enter(Priority.LIVE, "a decode"));
+        var outcome = new CompletableFuture<Throwable>();
+        var interrupted = new AtomicBoolean();
+        Thread waiter = Thread.ofPlatform().start(() -> {
+            try { g.enter(Priority.BATCH, "an image").close(); outcome.complete(null); }
+            catch (Throwable t) { interrupted.set(Thread.currentThread().isInterrupted()); outcome.complete(t); }
+        });
+        awaitParked(g);
+        waiter.interrupt();
+        assertInstanceOf(CancellationException.class, outcome.get(5, TimeUnit.SECONDS));
+        assertTrue(interrupted.get(), "the interrupt kept");
+        assertFalse(g.stats().batchRunning(), "its turn given back");
+        live.close();
     }
 
     /**
@@ -394,5 +480,20 @@ class GpuGateTest {
         assertThrows(TimeoutException.class, () -> drawn.get(300, TimeUnit.MILLISECONDS), "still parked for the first");
         firstLive.close();
         assertEquals("drawn", drawn.get(10, TimeUnit.SECONDS));
+    }
+
+    /**
+     * A linger or maxPark that isn't a number of milliseconds, 0 or more, falls back to the default, with a warning,
+     * rather than making {@link GpuGate#of}, and with it every engine call, throw.
+     */
+    @Test
+    void aBadLingerOrMaxParkFallsBackToTheDefault() {
+        Duration d = GpuGate.DEFAULT_LINGER;
+        assertEquals(d, GpuGate.millis("fornax.gpu.lingerMs", null, d));
+        assertEquals(d, GpuGate.millis("fornax.gpu.lingerMs", " ", d));
+        assertEquals(d, GpuGate.millis("fornax.gpu.lingerMs", "-1", d));
+        assertEquals(d, GpuGate.millis("fornax.gpu.lingerMs", "300ms", d));
+        assertEquals(Duration.ZERO, GpuGate.millis("fornax.gpu.maxParkMs", "0", d));
+        assertEquals(Duration.ofMillis(250), GpuGate.millis("fornax.gpu.lingerMs", " 250 ", d));
     }
 }

@@ -54,10 +54,24 @@ public final class NativeLibrary {
 
     private final String name;
     private final SymbolLookup lookup;
+    private final Path path;
+    private volatile Boolean gpuBuild;   // read from the file on first ask
 
-    private NativeLibrary(String name, SymbolLookup lookup) {
+    private NativeLibrary(String name, SymbolLookup lookup, Path path) {
         this.name = name;
         this.lookup = lookup;
+        this.path = path;
+    }
+
+    /**
+     * Whether this library is built for a GPU: it links a GPU runtime (Vulkan, HIP, CUDA or Metal), as its file says
+     * ({@link #gpuRuntime}). False for a CPU build ({@code fornax.backend=cpu}), whose engine computes on the CPU, so its
+     * calls take no turn of a {@link GpuGate}. Read from the file once, on the first ask.
+     */
+    public boolean gpuBuild() {
+        Boolean g = gpuBuild;
+        if (g == null) gpuBuild = g = GpuCheck.linksTo(path) != GpuCheck.Gpu.NONE;
+        return g;
     }
 
     /**
@@ -156,7 +170,7 @@ public final class NativeLibrary {
             GpuCheck.explainLoadFailure(path, e);
             throw e;
         }
-        return new NativeLibrary(name, lookup);
+        return new NativeLibrary(name, lookup, path);
     }
 
     /** Engine settings passed as environment variables, set once, before any engine reads them. */

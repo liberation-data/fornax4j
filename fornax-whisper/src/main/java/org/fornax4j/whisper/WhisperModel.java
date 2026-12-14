@@ -2,6 +2,7 @@ package org.fornax4j.whisper;
 
 import org.fornax4j.Audio;
 import org.fornax4j.FailableModel;
+import org.fornax4j.GpuWork;
 import org.fornax4j.HfCache;
 import org.fornax4j.ModelFailedException;
 import org.fornax4j.NativeLibrary;
@@ -45,7 +46,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * (every {@link Weights} entry has one), otherwise from whisper's timestamp tokens, which are rougher.
  * Weights stay loaded until {@link #close()}. Not thread-safe: use one instance per thread.
  */
-public final class WhisperModel implements FailableModel {
+public final class WhisperModel implements FailableModel, GpuWork {
     /** whisper's input rate. */
     public static final int SAMPLE_RATE = 16000;
     /**
@@ -302,6 +303,7 @@ public final class WhisperModel implements FailableModel {
     private final MemorySegment handle;
     private final boolean multilingual;
     private final String type;
+    private final boolean gpu;
     private Listener listener;
     private float[] pcm;
     private Vad vad;
@@ -323,6 +325,7 @@ public final class WhisperModel implements FailableModel {
      */
     public WhisperModel(String modelPath, Alignment alignment, boolean gpu) {
         modelPath = ModelReferences.path(modelPath, ENGINE);
+        this.gpu = gpu;
         try (Arena a = Arena.ofConfined()) {
             handle = (MemorySegment) CREATE.invokeExact(NativeLibrary.cString(a, modelPath), gpu ? 1 : 0, 0, 1, alignment.preset);
             if (handle.equals(MemorySegment.NULL)) throw new IllegalStateException("fornax_whisper_create: " + error());
@@ -486,6 +489,12 @@ public final class WhisperModel implements FailableModel {
 
     /** Whether its close kept its memory (-104 from fornax_whisper_destroy). */
     @Override public boolean keepsMemory() { return kept; }
+
+    /**
+     * False when it runs on the CPU ({@code gpu} false, or a CPU build): its decodes then take no turn of the GPU's gate,
+     * so a draw on the GPU doesn't park for them.
+     */
+    @Override public boolean onGpu() { return gpu && LIB.gpuBuild(); }
 
     /** Frees the model, failed or not. One whose free fails part-way (a lost device) keeps what it holds, and has failed. */
     @Override public void close() {

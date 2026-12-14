@@ -29,7 +29,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * {@link #runAsync} for virtual threads. {@link #cancel} stops the run in progress; {@link #close} cancels it, waits,
  * then frees the model.
  */
-public final class SingleModelEngine implements FailableModel {
+public final class SingleModelEngine implements FailableModel, GpuWork {
     /** fornax_engine.h's FORNAX_ENGINE_CANCELLED, FORNAX_ENGINE_INVALID and FORNAX_ENGINE_DEAD. */
     static final int CANCELLED = 1000, INVALID = 1001, DEAD = 1002;
 
@@ -73,11 +73,11 @@ public final class SingleModelEngine implements FailableModel {
     }
 
     /** An engine library's functions, bound once per library and prefix. */
-    private record Bindings(String prefix, MethodHandle lastError, MethodHandle open, MethodHandle info, MethodHandle run,
-                            MethodHandle cancel, MethodHandle free, MethodHandle close) {
+    private record Bindings(NativeLibrary library, String prefix, MethodHandle lastError, MethodHandle open,
+                            MethodHandle info, MethodHandle run, MethodHandle cancel, MethodHandle free, MethodHandle close) {
         static Bindings of(String library, String prefix) {
             NativeLibrary lib = NativeLibrary.load(library);
-            return new Bindings(prefix,
+            return new Bindings(lib, prefix,
                     lib.function(prefix + "_last_error", FunctionDescriptor.of(ADDRESS)),
                     lib.function(prefix + "_open", FunctionDescriptor.of(ADDRESS, ADDRESS)),
                     lib.function(prefix + "_info", FunctionDescriptor.of(ADDRESS, ADDRESS)),
@@ -194,6 +194,12 @@ public final class SingleModelEngine implements FailableModel {
 
     /** Whether its close kept its memory (FORNAX_ENGINE_DEAD from close): a close that freed it, failed or not, didn't. */
     @Override public boolean keepsMemory() { return kept; }
+
+    /**
+     * False for a CPU build of its library ({@link NativeLibrary#gpuBuild}): its runs then take no turn of the GPU's gate
+     * ({@link GpuGate}). An engine's model that a caller put on the CPU says so itself, as {@code DemucsModel} does.
+     */
+    @Override public boolean onGpu() { return fn.library().gpuBuild(); }
 
     /** Stops the run in progress, from any thread. A run that hasn't started isn't affected: cancel its future instead. */
     public void cancel() { thread.cancel(); }

@@ -76,9 +76,6 @@ public final class VideoProvider extends InProcessProvider {
         /** A test's stand-in that never fails needn't say so. */
         @Override default boolean failed() { return false; }
 
-        /** A test's stand-in has no steps to park at. */
-        @Override default void bindTurn(GpuGate.Turn turn) {}
-
         @Override void close();
     }
 
@@ -87,6 +84,8 @@ public final class VideoProvider extends InProcessProvider {
         @Override public boolean failed() { return engine.failed(); }
 
         @Override public void bindTurn(GpuGate.Turn turn) { engine.bindTurn(turn); }
+
+        @Override public boolean onGpu() { return engine.onGpu(); }
 
         @Override public String failure() { return engine.failure(); }
 
@@ -118,6 +117,8 @@ public final class VideoProvider extends InProcessProvider {
             @Override public void cancel() { model.cancel(); }
 
             @Override public void bindTurn(GpuGate.Turn turn) { model.bindTurn(turn); }
+
+            @Override public boolean onGpu() { return model.onGpu(); }
 
             @Override public boolean failed() { return model.failed(); }
 

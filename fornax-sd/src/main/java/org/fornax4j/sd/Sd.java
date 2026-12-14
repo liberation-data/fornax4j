@@ -19,6 +19,9 @@ public final class Sd {
 
     private static MethodHandle fn(String name, FunctionDescriptor fd) { return LIB.function(name, fd); }
 
+    /** Whether the engine computes on a GPU: false for a CPU build ({@link NativeLibrary#gpuBuild}). */
+    static boolean onGpu() { return LIB.gpuBuild(); }
+
     // status/diagnostics
     static final MethodHandle get_last_error = fn("sd_get_last_error", FunctionDescriptor.of(ADDRESS));
     // options

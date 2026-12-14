@@ -552,8 +552,8 @@ public abstract class InProcessProvider implements LocalProvider {
      * The call itself, its work run with a turn of the GPU's gate ({@link GpuGate}) of class {@code priority}: taken
      * once the model is leased (memory first: a call waiting for its model or for room holds no turn, so it holds up no
      * batch work for nothing), and bound to the model meanwhile ({@link GpuWork}), where the engine's yield points find
-     * it. A batch call waiting for the device's batch turn gives up when {@code cancelled} says so, or this provider
-     * closes.
+     * it. A batch call waiting for the device's batch turn, or parked at its start, gives up when {@code cancelled} says
+     * so, or this provider closes. A model on the CPU ({@link GpuWork#onGpu}) takes no turn.
      */
     private <M extends AutoCloseable, R> R call(String id, Capability use, UnaryOperator<Found> as, LoadListener loads,
             Function<? super M, ? extends R> work, GpuGate.Priority priority, java.util.function.BooleanSupplier cancelled) {
@@ -597,13 +597,14 @@ public abstract class InProcessProvider implements LocalProvider {
                 checkOpen();   // closed while it loaded: close() stopped only what was running then
                 R r;
                 Duration gpuWaited;
-                try (GpuGate.Turn turn = GpuGate.of(DEVICE).enter(priority, LocalModels.key(use, id),
-                        () -> closed || runtime.closed() || cancelled.getAsBoolean())) {
-                    GpuWork bound = model instanceof GpuWork w ? w : null;
-                    if (bound != null) bound.bindTurn(turn);
+                GpuWork bound = model instanceof GpuWork w ? w : null;
+                // a model on the CPU takes no turn (null: none to close): it doesn't contend for the GPU
+                try (GpuGate.Turn turn = bound != null && !bound.onGpu() ? null : GpuGate.of(DEVICE).enter(priority,
+                        LocalModels.key(use, id), () -> closed || runtime.closed() || cancelled.getAsBoolean())) {
+                    if (bound != null && turn != null) bound.bindTurn(turn);
                     try { r = work.apply(model); }
-                    finally { if (bound != null) bound.bindTurn(null); }
-                    gpuWaited = turn.waited();
+                    finally { if (bound != null && turn != null) bound.bindTurn(null); }
+                    gpuWaited = turn == null ? Duration.ZERO : turn.waited();
                 }
                 checkOpen();   // stopped by close(): what it gave back is cut short
                 long done = System.nanoTime();

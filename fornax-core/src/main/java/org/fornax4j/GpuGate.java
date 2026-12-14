@@ -15,7 +15,7 @@ import java.util.function.BooleanSupplier;
  * Who computes on a GPU when models of different kinds share it: live work (a live transcription's decodes, speech)
  * before interactive work (chat, embeddings, a whole file's transcription) before batch work (images, video, songs,
  * stems). One gate per device, for the whole process ({@link #of}); {@link InProcessProvider} enters it for every
- * engine call, once the model is leased.
+ * engine call, once the model is leased, unless the model is on the CPU ({@link GpuWork#onGpu}).
  *
  * <h2>The rules</h2>
  * <ul>
@@ -34,7 +34,8 @@ import java.util.function.BooleanSupplier;
  * A batch call that enters a gate on a thread that holds a turn of it already (a provider's work calling another model)
  * shares that turn rather than wait for itself.
  *
- * <p>The linger and maxPark of the process's gates are {@code -Dfornax.gpu.lingerMs} and {@code -Dfornax.gpu.maxParkMs}.
+ * <p>The linger and maxPark of the process's gates are {@code -Dfornax.gpu.lingerMs} and {@code -Dfornax.gpu.maxParkMs};
+ * a value that isn't a number of milliseconds, 0 or more, is logged and the default used.
  */
 public final class GpuGate {
     /** The classes, most urgent first. */
@@ -57,8 +58,25 @@ public final class GpuGate {
      */
     public static GpuGate of(String device) {
         return GATES.computeIfAbsent(Objects.requireNonNull(device, "device"), d -> new GpuGate(d,
-                Duration.ofMillis(Long.getLong("fornax.gpu.lingerMs", DEFAULT_LINGER.toMillis())),
-                Duration.ofMillis(Long.getLong("fornax.gpu.maxParkMs", DEFAULT_MAX_PARK.toMillis()))));
+                millis("fornax.gpu.lingerMs", System.getProperty("fornax.gpu.lingerMs"), DEFAULT_LINGER),
+                millis("fornax.gpu.maxParkMs", System.getProperty("fornax.gpu.maxParkMs"), DEFAULT_MAX_PARK)));
+    }
+
+    /**
+     * A property's value in milliseconds: {@code fallback} when it isn't set, and, with a warning in the log, when it
+     * isn't a whole number of them, zero or more, so that a typo costs the setting rather than every engine call.
+     */
+    static Duration millis(String property, String value, Duration fallback) {
+        if (value == null || value.isBlank()) return fallback;
+        try {
+            long ms = Long.parseLong(value.strip());
+            if (ms >= 0) return Duration.ofMillis(ms);
+        } catch (NumberFormatException e) {
+            // warned below
+        }
+        System.getLogger(GpuGate.class.getName()).log(System.Logger.Level.WARNING, "-D" + property + "=" + value
+                + " isn't a number of milliseconds, 0 or more: using " + fallback.toMillis());
+        return fallback;
     }
 
     /** The stats of each of the process's gates, by device, for a server's report. */
@@ -117,8 +135,9 @@ public final class GpuGate {
      * point.
      *
      * @param what what the call is, for the log
-     * @param stop polled while a batch call waits: true gives up
-     * @throws CancellationException if {@code stop} said so while it waited for the batch turn
+     * @param stop polled while a batch call waits: true, or throwing, gives up
+     * @throws CancellationException if {@code stop} said so (or threw), or the thread was interrupted (the interrupt kept), while it
+     *                               waited for the batch turn or parked at its start
      */
     public Turn enter(Priority priority, String what, BooleanSupplier stop) {
         Objects.requireNonNull(priority, "priority");
@@ -133,34 +152,20 @@ public final class GpuGate {
         }
         Turn t = new Turn(priority, what);
         t.previous = outer;
-        synchronized (this) {
-            switch (priority) {
-                case LIVE -> { live++; liveTurns++; }
-                case INTERACTIVE -> { interactive++; interactiveTurns++; }
-                case BATCH -> {
-                    long start = System.nanoTime();
-                    boolean waited = false;
-                    batchQueue.add(t);
-                    try {
-                        while (batch != null || batchQueue.peek() != t) {
-                            waited = true;
-                            if (stop.getAsBoolean()) throw new CancellationException("cancelled while waiting for the GPU");
-                            if (!waitNanos(POLL_NANOS)) throw new CancellationException("interrupted while waiting for the GPU");
-                        }
-                    } catch (RuntimeException | Error e) {
-                        batchQueue.remove(t);
-                        notifyAll();
-                        throw e;
-                    }
-                    batchQueue.poll();
-                    batch = t;
-                    batchTurns++;
-                    if (waited) t.waited += System.nanoTime() - start;
-                }
-            }
+        if (priority == Priority.BATCH) {
+            // both waits at its start, for the batch turn and then parked while higher work runs, end one of two ways:
+            // it goes on, or it gives up (stopped, its stop check throwing, or interrupted), its place in the queue or its
+            // turn given back (close), rather than run whole, as its engine hasn't started for a stop of the model to reach
+            boolean go = false;
+            try { go = t.queue(stop) && t.park(stop) && !safely(stop); }
+            finally { if (!go) t.close(); }
+            if (!go) throw new CancellationException((Thread.currentThread().isInterrupted() ? "interrupted" : "cancelled")
+                    + " while waiting for the GPU");
+        } else synchronized (this) {
+            if (priority == Priority.LIVE) { live++; liveTurns++; }
+            else { interactive++; interactiveTurns++; }
         }
         held.set(t);
-        if (priority == Priority.BATCH) t.yieldPoint(stop);
         return t;
     }
 
@@ -248,10 +253,36 @@ public final class GpuGate {
          * so; anything else returns at once. Never throws: it is called from engines' upcalls.
          */
         public void yieldPoint(BooleanSupplier stop) {
-            if (outer != null) { outer.yieldPoint(stop); return; }
-            if (priority != Priority.BATCH) return;
+            if (outer != null) outer.yieldPoint(stop);
+            else park(stop);
+        }
+
+        /**
+         * Waits for the device's batch turn, in arrival order, and takes it; false if stopped (its check throwing too) or
+         * interrupted (the interrupt kept) first, still in the queue for {@link #close} to take it out.
+         */
+        private boolean queue(BooleanSupplier stop) {
             synchronized (GpuGate.this) {
-                if (closed || batch != this || !higherPending(System.nanoTime())) return;
+                long start = System.nanoTime();
+                boolean wasWaiting = false;
+                batchQueue.add(this);
+                while (batch != null || batchQueue.peek() != this) {
+                    wasWaiting = true;
+                    if (safely(stop) || !waitNanos(POLL_NANOS)) return false;
+                }
+                batchQueue.poll();
+                batch = this;
+                batchTurns++;
+                if (wasWaiting) waited += System.nanoTime() - start;
+                return true;
+            }
+        }
+
+        /** {@link #yieldPoint}; false if an interrupt ended the park (the interrupt kept). */
+        private boolean park(BooleanSupplier stop) {
+            if (priority != Priority.BATCH) return true;
+            synchronized (GpuGate.this) {
+                if (closed || batch != this || !higherPending(System.nanoTime())) return true;
                 long start = System.nanoTime();
                 boolean forLive = live > 0;
                 parks++;
@@ -268,8 +299,9 @@ public final class GpuGate {
                         forLive |= live > 0;
                         long wait = live > 0 || interactive > 0 ? POLL_NANOS : higherDoneAt + lingerNanos - now;
                         if (maxParkNanos > 0) wait = Math.min(wait, Math.max(1, start + maxParkNanos - now));
-                        if (!waitNanos(Math.min(wait, POLL_NANOS))) break;
+                        if (!waitNanos(Math.min(wait, POLL_NANOS))) return false;
                     }
+                    return true;
                 } finally {
                     long took = System.nanoTime() - start;
                     batchParked = false;
@@ -289,7 +321,7 @@ public final class GpuGate {
             synchronized (GpuGate.this) { GpuGate.this.notifyAll(); }
         }
 
-        /** Gives the turn back. Idempotent; a nested turn's close does nothing. */
+        /** Gives the turn back, or its place in the batch queue. Idempotent; a nested turn's close does nothing. */
         @Override public void close() {
             if (outer != null) return;
             synchronized (GpuGate.this) {
@@ -298,7 +330,10 @@ public final class GpuGate {
                 switch (priority) {
                     case LIVE -> { live--; higherDoneAt = System.nanoTime(); }
                     case INTERACTIVE -> { interactive--; higherDoneAt = System.nanoTime(); }
-                    case BATCH -> { if (batch == this) batch = null; }
+                    case BATCH -> {
+                        if (batch == this) batch = null;
+                        else batchQueue.remove(this);   // gave up waiting for it
+                    }
                 }
                 GpuGate.this.notifyAll();
             }

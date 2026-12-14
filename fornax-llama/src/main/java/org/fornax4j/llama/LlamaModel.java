@@ -3,6 +3,7 @@ package org.fornax4j.llama;
 import org.fornax4j.Audio;
 import org.fornax4j.Call;
 import org.fornax4j.FailableModel;
+import org.fornax4j.GpuWork;
 import org.fornax4j.HfCache;
 import org.fornax4j.Isolation;
 import org.fornax4j.ModelFailedException;
@@ -82,7 +83,7 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * {@link WorkerCrashedException} instead of killing this JVM, and the next call restarts the worker and reloads the
  * weights. See the isolation guide for the costs.
  */
-public final class LlamaModel implements FailableModel {
+public final class LlamaModel implements FailableModel, GpuWork {
     /**
      * The engine's functions, bound on first use: an isolated model's JVM never loads the engine library, so a
      * library that crashes as it loads (or a GPU check that fails) stays in the worker.
@@ -169,6 +170,24 @@ public final class LlamaModel implements FailableModel {
 
     /** Whether its close kept its memory (17 from fornax_llama_destroy). An isolated model's worker is ended instead. */
     @Override public boolean keepsMemory() { return kept; }
+
+    /**
+     * False for a CPU build of the library ({@link NativeLibrary#gpuBuild}): its calls then take no turn of the GPU's
+     * gate. A GPU build's model takes one even with no layer offloaded, as llama.cpp still runs a prompt's batches on the
+     * GPU (its op offload). An isolated model's library is the worker's: its file is read here, without loading it in
+     * this JVM.
+     */
+    @Override public boolean onGpu() { return remote != null ? WorkerBuild.GPU : N.LIB.gpuBuild(); }
+
+    /** Whether the library a worker loads is a GPU build, read from its file once; a file not found counts as one. */
+    private static final class WorkerBuild {
+        static final boolean GPU = gpu();
+
+        private static boolean gpu() {
+            try { return NativeLibrary.gpuRuntime(NativeLibrary.find("fornax_llama")).isPresent(); }
+            catch (RuntimeException | UnsatisfiedLinkError e) { return true; }
+        }
+    }
 
     /** A failed call's exception, on the model's thread, where the handle is open: the breaker says whether the model failed. */
     private IllegalStateException callFailed(String what, int rc) {
