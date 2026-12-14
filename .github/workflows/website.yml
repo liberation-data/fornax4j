@@ -1,8 +1,8 @@
-# Builds the website (website/) and publishes it to GitHub Pages at fornax4j.org, with the docs as Markdown: /docs.zip and
-# /fornax4j-docs.md, the latest release's own (taken from its GitHub release, checked against its sha256s; the build
-# fails if it can't take them), and /llms-full.txt and /llms.txt, the site's current pages with the next release's
-# marked, offered at /docs/download/. A pull request that touches the site builds it, and a release's docs zip and
-# single file, without publishing it.
+# Builds the website (website/) and publishes it to GitHub Pages at fornax4j.org, with the docs as Markdown:
+# /docs.zip and /fornax4j-docs.md, the latest release's own (taken from its GitHub release, checked against its
+# sha256s; the build fails if it can't take them), and /llms-full.txt and /llms.txt, the site's current pages with the
+# next release's marked, offered at /docs/download/. A pull request that touches the site builds it, and a release's
+# docs zip and single file, without publishing it.
 name: Website
 
 on:
@@ -12,7 +12,8 @@ on:
     pull_request:
         paths: ['website/**', '.github/workflows/website.yml']
     # Daily, so a new Fornax Studio or Fornax4j release (and its docs) shows on the site without a push here
-    # (src/lib/github.ts and src/lib/docs-release.ts read them at build time). GitHub runs a schedule only from the default branch's copy of this file.
+    # (src/lib/github.ts and src/lib/docs-release.ts read them at build time). GitHub runs a schedule only from the
+    # default branch's copy of this file.
     schedule:
         - cron: '23 3 * * *'
     workflow_dispatch:
@@ -49,8 +50,9 @@ jobs:
                   node scripts/docs-markdown.ts release --version "$version" --out "$RUNNER_TEMP/docs"
                   unzip -l "$RUNNER_TEMP/docs/fornax4j-docs-$version.zip"
                   ls -l "$RUNNER_TEMP/docs/fornax4j-docs-$version.md"
-            # Writes the docs downloads into public/ first, and fails unless dist/ has them all, /docs.zip for the latest
-            # release (scripts/docs-markdown.ts). CI=true here, so it never falls back to the working tree's pages.
+            # Writes the docs downloads into public/ first, and fails unless dist/ has them all, /docs.zip for the
+            # latest release (scripts/docs-markdown.ts). CI=true here, so it never falls back to the working tree's
+            # pages.
             - run: npm run build
               working-directory: website
               env:

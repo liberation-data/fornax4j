@@ -15,11 +15,20 @@ const github = (path: string): Promise<Response> => {
     return fetch(`https://api.github.com/${path}`, { headers, signal: AbortSignal.timeout(10_000) });
 };
 
-/** GitHub's API's JSON answer for `path`; an error unless it answers 2xx. */
+/**
+ * GitHub's API's JSON answer for `path`; an error unless it answers 2xx, which says so when it is the rate limit (60
+ * requests an hour without GITHUB_TOKEN) and when it resets.
+ */
 export const githubJson = async (path: string): Promise<any> => {
     const response = await github(path);
     if (!response.ok) {
-        throw new Error(`GitHub answered ${response.status} for ${path}`);
+        const reset = Number(response.headers.get('x-ratelimit-reset'));
+        const limited = (response.status === 403 || response.status === 429)
+            && response.headers.get('x-ratelimit-remaining') === '0';
+        throw new Error(`GitHub answered ${response.status} for ${path}${limited
+            ? `: its API's rate limit is used up${reset > 0 ? ` until ${new Date(reset * 1000).toISOString()}` : ''}`
+                + `${process.env.GITHUB_TOKEN ? '' : '; set GITHUB_TOKEN (any GitHub token) for a higher limit'}`
+            : ''}`);
     }
     return response.json();
 };

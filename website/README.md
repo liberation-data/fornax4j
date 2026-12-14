@@ -46,9 +46,9 @@ npm test          # src/lib's tests (node:test)
   working tree's pages, labelled an unreleased build on the download page and in the file's first line.
   `src/pages/docs/download.astro` offers them with their sizes, linked from the docs' footer
   (`src/components/docs/Footer.astro`), the docs' landing page and the landing page's footer, and the build fails
-  unless `dist/` has them all, the zip for the latest release (`src/lib/downloads.ts`). Each release attaches `fornax4j-docs-<version>.zip` and
-  `.md` from it (format in [RELEASING.md](../RELEASING.md)). A page it
-  can't flatten fails the build: a new component in `src/components/docs/` needs a renderer there too, and JSX goes in
+  unless `dist/` has them all, the zip for the latest release (`src/lib/downloads.ts`). Each release attaches
+  `fornax4j-docs-<version>.zip` and `.md` from it (format in [RELEASING.md](../RELEASING.md)). A page it can't flatten
+  fails the build: a new component in `src/components/docs/` needs a renderer there too, and JSX goes in
   a component, not in a page's `{...}`.
 - `scripts/video.sh` makes the explainer's web copy, HLS segments, poster, end frame and captions in `public/video/`
   from the video build's mp4; the page reads its length from the playlist, and serves the poster as AVIF, WebP and
