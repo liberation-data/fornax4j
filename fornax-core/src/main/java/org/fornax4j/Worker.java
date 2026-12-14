@@ -48,7 +48,8 @@ import java.util.stream.Stream;
  * <ul>
  *   <li><b>Process.</b> {@code java} from this JVM's {@code java.home}, with the same class path, every {@code -Dfornax.*}
  *   property, and {@code --enable-native-access=ALL-UNNAMED}: it finds the same natives this JVM would. It starts on first
- *   use.</li>
+ *   use. A {@link Launcher} may start it instead (a sandbox that confines itself, then runs that same command in its
+ *   own place).</li>
  *   <li><b>Environment.</b> Only what a worker needs: the system's own variables, and the GPU drivers', the engines' and
  *   Fornax's settings. Not the rest of this JVM's, where an app keeps its tokens, keys and passwords. Pass a service what
  *   else it needs with {@link Options#withEnvironment}.</li>
@@ -150,8 +151,30 @@ public final class Worker implements AutoCloseable {
         return t;
     });
 
+    /**
+     * A program that starts the worker's JVM in its own place: a sandbox that confines itself, then runs the JVM. The
+     * worker's command becomes {@link #prefix} followed by the {@code java} command it would run otherwise. The program
+     * must run that command with {@code execve} (the same process: the worker's pid, pipes and environment), and change
+     * nothing it is given: it is started as the JVM would be, with the trimmed environment ({@link WorkerEnvironment})
+     * and {@link Options#environment}, and its standard input, output and error are the worker's. So everything a worker
+     * is promised still holds: it is killed, watched and reaped by that pid, and given only that environment.
+     */
+    @FunctionalInterface
+    public interface Launcher {
+        /**
+         * The program and its arguments, put before the {@code java} command, for a worker about to start. Called on each
+         * start, after its folders are made and before the process starts; a throw fails that start (the folders are
+         * removed). It may refuse the folders it is given.
+         * @param socket          the Unix domain socket the worker connects to (its folder is private to this user)
+         * @param sharedDirectory the folder the worker and this JVM pass big payloads through: made for this start,
+         *                        private to this user (mode 0700 on POSIX), and deleted when the worker ends
+         */
+        List<String> prefix(Path socket, Path sharedDirectory);
+    }
+
     private final String name;
     private final Options options;
+    private final Launcher launcher;   // null: java itself
     private final ReentrantLock lock = new ReentrantLock();
     private final java.util.concurrent.locks.Condition changed = lock.newCondition();
     private final AtomicLong ids = new AtomicLong();
@@ -178,9 +201,16 @@ public final class Worker implements AutoCloseable {
     public Worker() { this("worker", Options.DEFAULT); }
 
     /** @param name for the worker's threads and messages (an engine passes its model file's name) */
-    public Worker(String name, Options options) {
+    public Worker(String name, Options options) { this(name, options, null); }
+
+    /**
+     * A worker whose JVM {@code launcher} starts (a sandbox, say): see {@link Launcher}.
+     * @param name for the worker's threads and messages
+     */
+    public Worker(String name, Options options, Launcher launcher) {
         this.name = Objects.requireNonNull(name);
         this.options = Objects.requireNonNull(options);
+        this.launcher = launcher;
     }
 
     /**
@@ -503,6 +533,7 @@ public final class Worker implements AutoCloseable {
 
         private List<String> command(Path sock, Path shared) {
             List<String> cmd = new ArrayList<>();
+            if (launcher != null) cmd.addAll(launcher.prefix(sock, shared));
             cmd.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
             cmd.add("--enable-native-access=ALL-UNNAMED");
             // A crash report, not a core file. This is for the JVM's own crash handler only; WorkerMain sees to the rest.
@@ -704,9 +735,10 @@ public final class Worker implements AutoCloseable {
                 changed.signalAll();
             } finally { lock.unlock(); }
             for (Pending p : pending.values()) p.queue.add(why);
-            gone.countDown();
+            // its folders go before it counts as gone: once close() returns, its shared memory is deleted
             deleteQuietly(dir);
             if (sharedDir != dir) deleteQuietly(sharedDir);
+            gone.countDown();
         }
 
         /** Whether it has gone, within 30 s; an interrupt doesn't cut the wait short. */

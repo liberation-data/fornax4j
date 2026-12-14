@@ -30,6 +30,9 @@ import org.fornax4j.WorkerCrashedException;
  * fornax-core's {@link Audio}, with ffmpeg's LGPL libraries, in a worker process of its own: never in this one. There is
  * no in-process mode. A crash, a hang or an exploit in a decoder ends that process, not the application.
  *
+ * <p><b>Linux only, for now.</b> On macOS and Windows the worker isn't confined yet, so a decoder refuses there: its
+ * first call throws an IllegalStateException saying so, whatever its {@link Confinement}.
+ *
  * <p>Each decoder keeps one worker, started on first use and reused: after the first call a decode costs the IPC and
  * the decoding. Calls on one decoder run one at a time; open several decoders to decode in parallel. The worker:
  * <ul>
@@ -38,8 +41,9 @@ import org.fornax4j.WorkerCrashedException;
  *   the next one goes to a new worker;</li>
  *   <li>has a small heap ({@code -Xmx256m}, unless the options give an {@code -Xmx}), no crash report (it could hold
  *   bytes of the input), and ffmpeg's allocation cap and the OS's memory limits;</li>
- *   <li>confines itself before its first input: on Linux with Landlock (no files but what it runs from, no writes but
- *   its own IPC folder, no network); on macOS and Windows with what each allows ({@link Confinement});</li>
+ *   <li>is confined by Landlock from its first instruction, as {@code fornax-av-sandbox} starts its JVM (no files but
+ *   what it runs from, no writes but its own shared-memory folder, nothing run, no network: {@link Confinement}), and
+ *   starts no process;</li>
  *   <li>reads the input only through a callback, the bytes this process hands it: files are read here and passed as
  *   bytes, and the ffmpeg build has no protocols (no file or network access) anyway;</li>
  *   <li>stops a decode at its {@link Decode#timeLimit()} through ffmpeg's interrupt callback, and is killed when a
@@ -49,6 +53,11 @@ import org.fornax4j.WorkerCrashedException;
  * jar, or your own build ({@code -Dfornax.ffmpeg.library.path}, see the guide).
  */
 public final class AudioDecoder implements AutoCloseable {
+    /**
+     * The worker starts no process: given as a launch mechanism no JDK has, this makes ProcessBuilder.start and
+     * Runtime.exec fail there with an Error, whatever calls them. The worker checks it is set ({@link Sandbox}).
+     */
+    static final String NO_PROCESSES = "jdk.lang.Process.launchMechanism=FORNAX_AV_WORKER_STARTS_NO_PROCESSES";
     /** How long past its time limit a call may run before its worker is killed, from here. */
     static final Duration KILL_AFTER = Duration.ofMillis(2_500);
     private static final ScheduledExecutorService KILLER = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -57,13 +66,17 @@ public final class AudioDecoder implements AutoCloseable {
         return t;
     });
 
-    private final Worker worker;
+    private final Worker.Options options;
     private final Confinement confinement;
+    private Worker worker;              // guarded by this: made on first use, when how it is confined is worked out
+    private SandboxLauncher launcher;   // guarded by this: on Linux, what starts it confined
+    private byte[] serviceConfig;       // guarded by this
+    private boolean closed;             // guarded by this
     private Worker.Instance instance;   // guarded by this
 
     private AudioDecoder(Worker.Options options, Confinement confinement) {
         this.confinement = Objects.requireNonNull(confinement);
-        this.worker = new Worker("fornax-av", hardened(Objects.requireNonNull(options)));
+        this.options = hardened(Objects.requireNonNull(options));
     }
 
     /** A decoder with Fornax's default worker options and {@link Confinement#DEFAULT}. Its worker starts on first use. */
@@ -84,11 +97,13 @@ public final class AudioDecoder implements AutoCloseable {
      * two arenas, so that the address-space limit isn't spent on arenas.
      */
     static Worker.Options hardened(Worker.Options o) {
+        // (and the guard below: the worker starts no process, ProcessBuilder and Runtime.exec fail in it)
         List<String> args = new ArrayList<>();
         if (o.jvmArgs().stream().noneMatch(a -> a.startsWith("-Xmx") || a.startsWith("-XX:MaxHeapSize"))) args.add("-Xmx256m");
         if (o.jvmArgs().stream().noneMatch(a -> a.matches("-XX:\\+Use\\w*GC"))) args.add("-XX:+UseSerialGC");
         args.addAll(o.jvmArgs());
         args.add("-XX:+SuppressFatalErrorMessage");
+        args.add("-D" + NO_PROCESSES);
         Map<String, String> env = new HashMap<>(o.environment());
         env.putIfAbsent("MALLOC_ARENA_MAX", "2");
         return o.withJvmArgs(args.toArray(String[]::new)).withEnvironment(env);
@@ -151,18 +166,78 @@ public final class AudioDecoder implements AutoCloseable {
 
     /** The worker, starting it with fornax-av's service in it if it isn't running. */
     private synchronized Worker.Instance instance() {
-        if (instance == null) instance = worker.open(AvService.class.getName(), confinement.encode());
+        if (instance == null) instance = worker().open(AvService.class.getName(), serviceConfig);
         return instance;
     }
 
     /** The worker's starts once the service is in it: a stream's worker is gone when this changes. */
     int instanceStarts() {
         instance();
-        return worker.starts();
+        return worker().starts();
     }
 
-    /** For tests: the worker, to open a probe service in it beside the decoder's. */
-    Worker worker() { return worker; }
+    /**
+     * The worker, made on first use, once it is known how it will be confined. On Linux it is started through
+     * {@link SandboxLauncher} where the kernel's Landlock has ABI 4 or later; where it hasn't, it isn't started at all
+     * ({@link Confinement.Unconfined#REFUSE}), or is started without it, warning ({@link Confinement.Unconfined#WARN}).
+     * Also for tests: to open a probe service in it beside the decoder's.
+     */
+    synchronized Worker worker() {
+        if (worker != null) return worker;
+        if (closed) throw new IllegalStateException("worker fornax-av is closed");
+        String refused = refusal(System.getProperty("os.name"));
+        if (refused != null) throw new IllegalStateException(refused);
+        // the folder the worker loads ffmpeg from, worked out here and given to it: what the rules let it read
+        Path folder = FfmpegNatives.folder(ownFolder(options));
+        Worker.Options o = options.withJvmArgs(with(options.jvmArgs(), "-Dfornax.ffmpeg.library.path=" + folder.toAbsolutePath(), "-XX:-UsePerfData"));
+        Path program = SandboxLauncher.program(folder);
+        SandboxLauncher.Abi found = confinement.pretendNoLandlock() ? new SandboxLauncher.Abi(-1, null) : SandboxLauncher.abi(program);
+        int abi = -1;
+        String unconfined = "";
+        if (found.abi() >= 4) {
+            abi = found.abi();
+            launcher = SandboxLauncher.of(folder, program, abi, o.classPath() != null ? o.classPath() : System.getProperty("java.class.path"));
+        } else {
+            unconfined = Sandbox.unconfined(confinement.whenUnconfined() == Confinement.Unconfined.WARN, found);   // throws for REFUSE
+        }
+        serviceConfig = new Wire.Out().bytes(confinement.encode()).integer(abi).string(unconfined).toBytes();
+        worker = new Worker("fornax-av", o, launcher);
+        return worker;
+    }
+
+    /** Where the guide says why fornax-av decodes on Linux only, for now. */
+    static final String WHERE_IT_DECODES = "https://fornax4j.org/docs/guides/audio-decoding/#the-worker-and-how-it-is-confined";
+
+    /**
+     * Why fornax-av won't decode on the OS named {@code osName}, or null on Linux. On macOS and Windows its worker isn't
+     * confined yet (that comes in a later release), so it refuses there, whatever the {@link Confinement}.
+     */
+    static String refusal(String osName) {
+        String os = osName.toLowerCase(Locale.ROOT);
+        if (os.contains("linux")) return null;
+        return "fornax-av decodes only on Linux for now: on " + (os.contains("mac") ? "macOS" : os.contains("win") ? "Windows" : osName)
+                + " its worker isn't confined yet, so it refuses (see " + WHERE_IT_DECODES + ")";
+    }
+
+    /** For tests: what started the worker's JVM confined (Linux), or null. */
+    synchronized SandboxLauncher launcher() {
+        worker();
+        return launcher;
+    }
+
+    /** The last -Dfornax.ffmpeg.library.path the worker's options give, or this JVM's, or null. */
+    private static String ownFolder(Worker.Options o) {
+        String own = System.getProperty(FfmpegNatives.PROPERTY);
+        String key = "-D" + FfmpegNatives.PROPERTY + "=";
+        for (String a : o.jvmArgs()) if (a.startsWith(key)) own = a.substring(key.length());
+        return own;
+    }
+
+    private static String[] with(List<String> args, String... more) {
+        List<String> all = new ArrayList<>(args);
+        all.addAll(List.of(more));
+        return all.toArray(String[]::new);
+    }
 
     /** For tests: what the worker did to confine itself. */
     String confinementApplied() { return new Wire.In(call("confinement", new byte[0], null, e -> {})).string(); }
@@ -177,7 +252,7 @@ public final class AudioDecoder implements AutoCloseable {
         AtomicBoolean killed = new AtomicBoolean();
         ScheduledFuture<?> kill = null;
         if (limit != null) {
-            long pid = worker.pid();
+            long pid = worker().pid();
             long ms = saturatedMillis(limit) > Long.MAX_VALUE - KILL_AFTER.toMillis() ? -1 : saturatedMillis(limit) + KILL_AFTER.toMillis();
             if (ms > 0) kill = KILLER.schedule(() -> {
                 killed.set(true);
@@ -203,7 +278,14 @@ public final class AudioDecoder implements AutoCloseable {
     }
 
     /** Stops the worker. Idempotent. */
-    @Override public void close() { worker.close(); }
+    @Override public void close() {
+        Worker w;
+        synchronized (this) {
+            closed = true;
+            w = worker;
+        }
+        if (w != null) w.close();
+    }
 
     // ---- what goes in and comes back ----
 
@@ -300,8 +382,8 @@ public final class AudioDecoder implements AutoCloseable {
     }
 
     @Override public String toString() {
-        return "AudioDecoder[" + confinement + ", worker " + (worker.isRunning() ? "pid " + worker.pid() : "not running") + "]";
+        Worker w;
+        synchronized (this) { w = worker; }
+        return "AudioDecoder[" + confinement + ", worker " + (w != null && w.isRunning() ? "pid " + w.pid() : "not running") + "]";
     }
-
-    static boolean windows() { return System.getProperty("os.name").toLowerCase(Locale.ROOT).startsWith("windows"); }
 }

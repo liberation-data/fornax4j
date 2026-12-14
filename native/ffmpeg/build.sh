@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Builds ffmpeg's libraries for the natives jars org.fornax4j:fornax-ffmpeg-<os>-<arch> (#894): libavutil, libavcodec,
 # libavformat and libswresample as shared libraries, LGPL-only, decoding only what allowlist.properties lists; and
-# beside them fornax-av's shim, libfornax_av (fornax_av.c, Apache-2.0), linked to them dynamically.
+# beside them fornax-av's shim, libfornax_av (fornax_av.c, Apache-2.0), linked to them dynamically; and on Linux
+# fornax-av-sandbox (fornax_av_sandbox.c, Apache-2.0), the program that starts fornax-av's worker JVM confined by Landlock.
 #
 #   native/ffmpeg/build.sh               build for this machine into build/ffmpeg/<os>-<arch>/, and check it
-#   native/ffmpeg/build.sh shim          build the shim again against the ffmpeg build already there (its work folder),
-#                                        check it, and write SOURCE.txt again
+#   native/ffmpeg/build.sh shim          build the shim (and on Linux fornax-av-sandbox) again against the ffmpeg build
+#                                        already there (its work folder), check them, and write SOURCE.txt again
 #   native/ffmpeg/build.sh flags         print the configure flags every platform shares (ffmpeg.properties' configure,
 #                                        and allowlist.properties' demuxers, decoders and parsers)
 #   native/ffmpeg/build.sh check <dir> <include dir>
@@ -28,7 +29,8 @@
 # (an input starting FORNAX-AV-CRASH crashes it, one starting FORNAX-AV-HANG hangs it), into
 # build/ffmpeg/<os>-<arch>-test/ beside copies of the libraries, for fornax-av's tests only: never in a jar.
 # shim_test.c, linked to each, decodes a WAV it makes and checks the versions the shim was built for are the ones it
-# loads.
+# loads. On Linux fornax-av-sandbox goes into both folders, and is checked: it says the kernel's Landlock ABI, refuses
+# what it should, and where the kernel has Landlock ABI 4, a program it starts can't run another.
 #
 # Runs on Linux, macOS and, in MSYS2's MinGW-w64 UCRT64 shell, Windows. Needs a C compiler, GNU make, curl, tar with xz,
 # and on x86_64 nasm (ffmpeg's assembly). Env: JOBS (default: every core).
@@ -78,7 +80,8 @@ trap 'for d in "${TMPS[@]:-}"; do [ -z "$d" ] || rm -rf "$d"; done' EXIT
 
 # the shim's file, as System.mapLibraryName names it
 case $OS in macos) SHIM=libfornax_av.dylib ;; windows) SHIM=fornax_av.dll ;; *) SHIM=libfornax_av.so ;; esac
-SHIM_SOURCES="fornax_av.c fornax_av.h shim_test.c"
+SHIM_SOURCES="fornax_av.c fornax_av.h shim_test.c fornax_av_sandbox.c"
+SANDBOX=fornax-av-sandbox   # Linux only
 
 library_file() {   # library_file <dir> <name>: the one file of that library in <dir>, by the platform's naming
     local f found=()
@@ -142,6 +145,7 @@ check() {   # check <dir> <include dir>
     ours=$(for f in "${files[@]}"; do echo "${f##*/}"; done)
     local needs=("${files[@]}")
     [ ! -f "$dir/$SHIM" ] || needs+=("$dir/$SHIM")   # the shim, where it has been built: the same rules
+    [ ! -f "$dir/$SANDBOX" ] || needs+=("$dir/$SANDBOX")   # and the launcher (Linux): the C runtime alone
 
     # what each library needs: the system's own libraries and the others, found in its own folder
     for file in "${needs[@]}"; do
@@ -223,6 +227,10 @@ shim() {
     rm -rf "$test"; mkdir -p "$test"
     for lib in $LIBS; do cp "$(library_file "$out" "$lib")" "$test/"; done
     build_one "$test" -DFORNAX_AV_TEST || return 1
+    if [ "$OS" = linux ]; then
+        sandbox "$out" || return 1
+        cp "$out/$SANDBOX" "$test/"
+    fi
     # shim_test.c, beside each copy (macOS finds them by @loader_path, Windows in the program's folder)
     for dir in "$out" "$test"; do
         t=$(mktemp -d) || return 1; TMPS+=("$t")
@@ -237,6 +245,39 @@ shim() {
     done
 }
 
+# sandbox <out dir>: fornax-av-sandbox (Linux), a position-independent program needing the C runtime alone; then checked
+sandbox() {
+    local out=$1 t abi interp sh_ true_
+    "$PROBE_CC" -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -Wl,-z,noexecstack -Wl,-z,relro -Wl,-z,now \
+        -o "$out/$SANDBOX" "$HERE/fornax_av_sandbox.c" || { echo "ffmpeg: $SANDBOX didn't compile" >&2; return 1; }
+    strip --strip-unneeded "$out/$SANDBOX"
+    abi=$("$out/$SANDBOX" --abi) || { echo "ffmpeg: $SANDBOX --abi failed" >&2; return 1; }
+    [[ $abi =~ ^-?[0-9]+$ ]] || { echo "ffmpeg: $SANDBOX --abi printed '$abi', not a number" >&2; return 1; }
+    t=$(mktemp -d) || return 1; TMPS+=("$t"); chmod 700 "$t"
+    sandbox_expect() {   # sandbox_expect <exit> <text> <args...>
+        local want=$1 text=$2 got=0 said
+        shift 2
+        said=$("$out/$SANDBOX" "$@" 2>&1) || got=$?
+        [ "$got" = "$want" ] && [[ $said == *"$text"* ]] || { echo "ffmpeg: $SANDBOX $*: expected exit $want and '$text', got $got: $said" >&2; return 1; }
+    }
+    sandbox_expect 2 "no --write folder" --exec /bin/true -- /bin/true || return 1
+    sandbox_expect 2 "isn't one of the --exec files" --write "$t" --exec /bin/true -- /bin/false || return 1
+    sandbox_expect 2 "give a full path" --read relative --write "$t" -- /bin/true || return 1
+    if [ "$abi" -ge 4 ]; then
+        mkdir -m 755 "$t/open"
+        sandbox_expect 4 "has mode 0755, not 0700" --write "$t/open" --exec /bin/true -- /bin/true || return 1
+        # a program it starts runs; one that program tries to start doesn't: nothing but the --exec files runs
+        sh_=$(readlink -f /bin/sh); true_=$(readlink -f "$(type -P true)")
+        interp=$(readelf -l "$sh_" | sed -n 's/.*interpreter: \(.*\)]/\1/p')
+        local libs=(--read /usr --read /lib --read /lib64 --read /etc/ld.so.cache)
+        sandbox_expect 0 "" "${libs[@]}" --write "$t" --exec "$true_" --exec "$interp" -- "$true_" || return 1
+        sandbox_expect 126 "" "${libs[@]}" --write "$t" --exec "$sh_" --exec "$interp" -- "$sh_" -c "exec $true_" || return 1
+        echo "$SANDBOX check: passed: Landlock ABI $abi here; it refuses a folder that isn't private, and a confined program can't run another"
+    else
+        echo "$SANDBOX check: passed its usage checks; this kernel's Landlock is ABI $abi, below 4, so confinement wasn't tried here"
+    fi
+}
+
 # source_txt <out dir> <work dir> <platform>: SOURCE.txt, from what build left in the work folder
 source_txt() {
     local out=$1 work=$2 platform=$3 version url want lib file f
@@ -245,6 +286,7 @@ source_txt() {
     {
         echo "FFmpeg $version: libavutil, libavcodec, libavformat and libswresample, LGPL 2.1 or later, for $platform."
         echo "And $SHIM, fornax-av's shim (Apache-2.0), linked to them dynamically."
+        [ "$OS" != linux ] || echo "And $SANDBOX, fornax-av's launcher (Apache-2.0), which starts its worker JVM confined by Landlock."
         echo "repository: $(pin source.repository)"
         echo "tag: $(pin source.tag)"
         echo "commit: $(pin source.commit)"
@@ -266,6 +308,7 @@ source_txt() {
         fi
         for lib in $LIBS; do file=$(library_file "$out" "$lib"); echo "sha256: ${file##*/} $(sha256 "$file")"; done
         echo "sha256: $SHIM $(sha256 "$out/$SHIM")"
+        [ ! -f "$out/$SANDBOX" ] || echo "sha256: $SANDBOX $(sha256 "$out/$SANDBOX")"
     } > "$out/SOURCE.txt"
 }
 

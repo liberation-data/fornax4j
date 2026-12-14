@@ -2,7 +2,8 @@
 # libavformat and libswresample, LGPL-only, decoding only what native/ffmpeg/allowlist.properties lists, and fornax-av's
 # shim libfornax_av beside them. Each platform runs native/ffmpeg/build.sh, which fetches ffmpeg's release tarball
 # (checked against the SHA-256 that native/ffmpeg/ffmpeg.properties pins), builds it, fails when the built libraries
-# hold anything else (its check, through probe.c), builds the shim against them and checks it (shim_test.c); then
+# hold anything else (its check, through probe.c), builds the shim against them and checks it (shim_test.c), and on
+# Linux fornax-av-sandbox, the launcher that starts fornax-av's worker confined, and checks it; then
 # fornax-av's tests run against that build there, crash, time-limit and (where the kernel allows) Landlock tests
 # included. Then the jars, and their -sources jars (the tarball, the script and the shim's source: the LGPL's
 # corresponding source), are built from what the platforms left, and kept as an artifact.

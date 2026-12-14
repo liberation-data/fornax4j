@@ -22,7 +22,7 @@ extern "C" {
 #define FORNAX_AV_API __attribute__((visibility("default")))
 #endif
 
-#define FORNAX_AV_ABI 1
+#define FORNAX_AV_ABI 2
 
 // Error codes, which fornax-av maps to AvException's reasons.
 #define FORNAX_AV_E_UNSUPPORTED (-1)   // no allowed demuxer reads it, or its codec isn't allowed: UNSUPPORTED_FORMAT
@@ -62,33 +62,6 @@ FORNAX_AV_API int fornax_av_check_versions(void);
  * failure (fornax_av_last_error()).
  */
 FORNAX_AV_API int fornax_av_limit_memory(uint64_t max_alloc, uint64_t extra_bytes);
-
-/**
- * Linux: the Landlock ABI the kernel offers (1 and up), 0 when Landlock is off, or -1 where there is none (another OS,
- * or a kernel built without it).
- */
-FORNAX_AV_API int fornax_av_landlock_abi(void);
-
-/**
- * Linux: confines this whole process (every thread, with LANDLOCK_RESTRICT_SELF_TSYNC) with Landlock, for good: no
- * file system access but reading under the read paths, and reading and writing files under the rw paths (the worker's
- * own shared-memory folder); running no program at all (no path has the execute right; mapping libraries isn't
- * running them); no TCP or UDP bind or connect; no abstract Unix sockets or signals outside it; no_new_privs. Every
- * right the kernel's ABI knows is handled. Returns 0 when every thread is confined; 1 when the kernel can't confine
- * every thread (no TSYNC) and allow_this_thread_only was nonzero, so only the calling thread (and threads it starts
- * from now on) is; -1 on a failure or when Landlock can't do it (ABI below 4, or no TSYNC without
- * allow_this_thread_only), with fornax_av_last_error(). Elsewhere: -1.
- */
-FORNAX_AV_API int fornax_av_landlock(const char * const * read, int n_read, const char * const * rw, int n_rw,
-                                     int allow_this_thread_only);
-
-/**
- * Windows: puts this process in a job object of its own that it can't leave: no child processes, at most
- * memory_bytes of committed memory (0: no cap), no access to other processes' windows or the clipboard; then lowers
- * its own token to low integrity, so it can't write where the user's medium-integrity processes write. 0 on success,
- * -1 on a failure (fornax_av_last_error()). Elsewhere: 1, nothing done.
- */
-FORNAX_AV_API int fornax_av_windows_confine(uint64_t memory_bytes);
 
 /**
  * Opens an input through read (and seek, or NULL), allowing only the demuxers and decoders named (comma-separated,

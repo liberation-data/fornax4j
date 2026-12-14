@@ -19,11 +19,11 @@ import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * On Linux, from inside a confined worker (LandlockProbe, opened beside the decoder): it reads what it runs from, and
- * nothing else; writes nothing but its own shared-memory folder; runs no program; binds, connects and sends on no
- * socket; and takes no more memory than it is allowed. Skipped
- * where the kernel's Landlock can't confine every thread of a process at once. And the refusal where there is no
- * Landlock, pretended.
+ * On Linux, from inside a worker that fornax-av-sandbox started confined (LandlockProbe, opened beside the decoder): it
+ * reads what it runs from, and nothing else; writes nothing but its own shared-memory folder; runs no program, neither
+ * through Java (its guard) nor as native code would (Landlock), and nothing it wrote in its shared-memory folder; binds,
+ * connects and sends on no socket; and takes no more memory than it is allowed. Skipped where the kernel's Landlock
+ * hasn't ABI 4.
  */
 @EnabledOnOs(OS.LINUX)
 class LandlockTest {
@@ -32,7 +32,7 @@ class LandlockTest {
 
     @BeforeAll static void open() {
         Natives.assumeBundled();
-        assumeTrue(Confined.full(), "this kernel's Landlock can't confine every thread of a process (or has no ABI 4): the worker can't be confined here");
+        assumeTrue(Confined.full(), "this kernel's Landlock hasn't ABI 4: the worker can't be confined here");
         decoder = AudioDecoder.open();
         decoder.decode(Natives.fixture("tone-s16.wav"), Decode.DEFAULT);   // confined before its first input
         probe = decoder.worker().open(LandlockProbe.class.getName(), new byte[0]);
@@ -46,12 +46,19 @@ class LandlockTest {
         return new String(probe.invoke(method, String.valueOf(arg).getBytes(StandardCharsets.UTF_8)), StandardCharsets.UTF_8);
     }
 
+    /** The guard's Error, or (once the guard has failed ProcessImpl's start-up) that class not starting. */
+    static boolean guarded(String answer) {
+        return answer.contains("FORNAX_AV_WORKER_STARTS_NO_PROCESSES") || answer.contains("Could not initialize class java.lang.ProcessImpl");
+    }
+
     static void denied(String answer) {
         assertTrue(answer.startsWith("denied: "), answer);
     }
 
-    @Test void confinesEveryThread() {
-        assertTrue(decoder.confinementApplied().matches("Landlock ABI [0-9]+, every thread"), decoder.confinementApplied());
+    @Test void confinesEveryThreadFromTheStart() {
+        assertTrue(decoder.confinementApplied().matches("Landlock ABI [0-9]+, every thread, from the JVM's start \\(fornax-av-sandbox\\)"),
+                decoder.confinementApplied());
+        assertEquals("null", ask("check", ""), "the worker's own check finds nothing it can do and mustn't");
     }
 
     @Test void readsWhatItRunsFromAndNothingElse(@TempDir Path dir) throws Exception {
@@ -74,7 +81,22 @@ class LandlockTest {
     }
 
     @Test void runsNothing() {
-        denied(ask("exec", ""));
+        // through Java: the worker's guard stops ProcessBuilder before Landlock is asked
+        String java = ask("exec", "");
+        denied(java);
+        assertTrue(guarded(java), java);
+        denied(ask("exec", "/bin/sh"));
+        // as native code would, past the guard: Landlock denies running anything but java and its loader
+        for (String program : new String[] {"/bin/sh", "/usr/bin/env", Path.of(System.getProperty("java.home"), "lib", "jspawnhelper").toString()})
+            assertTrue(ask("spawn", program).contains("EACCES"), program + ": " + ask("spawn", program));
+    }
+
+    @Test void runsNothingFromItsSharedFolder() {
+        String planted = ask("plant", "");
+        assertTrue(planted.startsWith(ask("shared", "")), "written in its shared-memory folder, which it may write: " + planted);
+        String spawned = ask("spawn", planted);
+        assertTrue(spawned.contains("EACCES"), "but not run from there: " + spawned);
+        denied(ask("exec", planted));
     }
 
     @Test void itsNativeMemoryIsCapped() {

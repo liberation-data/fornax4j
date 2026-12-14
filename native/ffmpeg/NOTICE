@@ -10,6 +10,8 @@ code does not become LGPL by loading them: they stay separate shared libraries, 
 Beside them is libfornax_av (fornax_av.dll on Windows), fornax-av's shim: Fornax4j's own code (native/ffmpeg/fornax_av.c),
 under the Apache License 2.0, whose text is LICENSE-libfornax_av beside this file. It is a separate shared library too,
 linked to FFmpeg's dynamically, never statically.
+On Linux, fornax-av-sandbox is beside them too: Fornax4j's own program (native/ffmpeg/fornax_av_sandbox.c), under the
+same Apache License 2.0, which starts fornax-av's worker confined. It uses none of FFmpeg's code.
 
 They were built without any of FFmpeg's GPL or nonfree parts (configure's --disable-gpl, --disable-nonfree and
 --disable-version3), with no external library, and with nothing enabled but the demuxers, decoders and parsers listed
@@ -18,7 +20,8 @@ script that built them.
 
 The corresponding source: the -sources jar that goes with this jar, at the same version (classifier "sources"),
 holds the exact FFmpeg release tarball the libraries were built from, and the script and list that built them
-(build.sh, allowlist.properties, probe.c and ffmpeg.properties, and the shim's fornax_av.c, fornax_av.h and shim_test.c,
+(build.sh, allowlist.properties, probe.c and ffmpeg.properties, the shim's fornax_av.c, fornax_av.h and shim_test.c, and the
+launcher's fornax_av_sandbox.c,
 from native/ffmpeg/ in
 https://github.com/liberation-data/fornax4j). Unpacked, "bash native/ffmpeg/build.sh" in it rebuilds the libraries
 from that tarball (build/ffmpeg/download/), with no download, into build/ffmpeg/<os>-<arch>/. FFmpeg's source is also

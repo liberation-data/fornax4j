@@ -38,12 +38,14 @@ class WorkerFailureTest {
             byte[] wav = Natives.fixture("tone-s16.wav");
             assertEquals(8000, d.decode(wav, Decode.DEFAULT).sampleRate());
             int starts = d.worker().starts();
+            java.nio.file.Path shared = d.launcher() != null ? d.launcher().lastShared() : null;
             AvException e = assertThrows(AvException.class, () -> d.decode(input("FORNAX-AV-CRASH"), Decode.DEFAULT));
             assertEquals(AvException.Reason.DECODER_CRASHED, e.reason(), e.getMessage());
             assertFalse(e.getMessage().contains("private"), "no bytes of the input: " + e.getMessage());
             assertNull(e.getCause(), "nor the worker's crash, whose output could hold them");
             assertEquals(8000, d.decode(wav, Decode.DEFAULT).sampleRate());
             assertEquals(starts + 1, d.worker().starts(), "in a new worker");
+            if (shared != null) assertFalse(java.nio.file.Files.exists(shared), "the crashed worker's shared-memory folder is deleted: " + shared);
         }
     }
 

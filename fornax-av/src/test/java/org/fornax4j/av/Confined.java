@@ -3,9 +3,9 @@ package org.fornax4j.av;
 import org.fornax4j.Worker;
 
 /**
- * A decoder for the tests: confined as by default where the machine allows (Landlock with every thread at once, on
- * Linux), else as {@link Confinement.Unconfined#WARN} allows, so that the decoding tests run on any machine; the
- * Landlock tests then skip ({@link #full}).
+ * A decoder for the tests: confined as by default where the machine allows (Landlock ABI 4, through
+ * fornax-av-sandbox), else as {@link Confinement.Unconfined#WARN} allows, so that the decoding tests run on any Linux
+ * machine; the Landlock tests then skip ({@link #full}).
  */
 final class Confined {
     private static Boolean full;

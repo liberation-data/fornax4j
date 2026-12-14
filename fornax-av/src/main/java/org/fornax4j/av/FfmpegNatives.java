@@ -31,8 +31,10 @@ final class FfmpegNatives {
     private FfmpegNatives() {}
 
     /** The folder holding the libraries and the shim. */
-    static Path folder() {
-        String own = System.getProperty(PROPERTY);
+    static Path folder() { return folder(System.getProperty(PROPERTY)); }
+
+    /** The folder holding the libraries and the shim, for {@code -Dfornax.ffmpeg.library.path=own} (null: none given). */
+    static Path folder(String own) {
         if (own != null && !own.isBlank()) {
             Path p = Path.of(own);
             if (!p.isAbsolute()) throw new UnsatisfiedLinkError("-D" + PROPERTY + " is a relative path, " + own + ": give its full path, such as " + p.toAbsolutePath());

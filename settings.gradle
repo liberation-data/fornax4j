@@ -132,7 +132,7 @@ def ffmpegInputs = java.security.MessageDigest.getInstance('SHA-256').with { md 
     ['version', 'source.repository', 'source.tag', 'source.commit', 'source.url', 'source.sha256', 'platforms', 'configure'].each { k ->
         md.update("$k=${ffmpeg.getProperty(k, '')}\n".getBytes('UTF-8'))
     }
-    ['allowlist.properties', 'build.sh', 'probe.c', 'COPYING.LGPLv2.1', 'NOTICE', 'fornax_av.c', 'fornax_av.h', 'shim_test.c'].each { md.update(file("native/ffmpeg/$it").bytes) }
+    ['allowlist.properties', 'build.sh', 'probe.c', 'COPYING.LGPLv2.1', 'NOTICE', 'fornax_av.c', 'fornax_av.h', 'shim_test.c', 'fornax_av_sandbox.c'].each { md.update(file("native/ffmpeg/$it").bytes) }
     md.digest().encodeHex().toString()
 }
 if (ffmpegInputs != ffmpeg.getProperty('artifact.inputs')) {

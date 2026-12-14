@@ -18,8 +18,8 @@ import org.fornax4j.WorkerService;
  * fornax-av's side of its worker process: what {@link AudioDecoder} opens there. Not for direct use: it refuses to be
  * made anywhere but in a Fornax worker, so nothing decodes in an application's own process.
  *
- * <p>Made once per worker process: it loads ffmpeg and the shim, then confines the process ({@link Sandbox}), before
- * any input arrives. Methods: {@code decode} and {@code probe} (one input, given whole), and {@code stream.open},
+ * <p>Made once per worker process: it loads ffmpeg and the shim, then sets its limits and checks its confinement
+ * ({@link Sandbox}), before any input arrives. Methods: {@code decode} and {@code probe} (one input, given whole), and {@code stream.open},
  * {@code stream.feed}, {@code stream.pull}, {@code stream.finish} and {@code stream.close}. Decoded PCM goes back as
  * events of interleaved little-endian floats, never held whole here: the worker's heap is small.
  */
@@ -40,9 +40,12 @@ public final class AvService implements WorkerService {
     public AvService(byte[] config) {
         if (WorkerMain.sharedDirectory().isEmpty())
             throw new IllegalStateException("fornax-av decodes only in its worker process: use org.fornax4j.av.AudioDecoder");
-        Confinement confinement = Confinement.decode(config);
+        Wire.In in = new Wire.In(config);
+        Confinement confinement = Confinement.decode(in.bytes());
+        int abi = in.integer();
+        String unconfined = in.string();
         shim = Shim.load();
-        Sandbox.apply(shim, confinement);
+        Sandbox.apply(shim, confinement, abi, unconfined);
         Guard.start();
     }
 

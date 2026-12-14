@@ -9,8 +9,12 @@ rate and channels you ask for), ready for [speech to text](/docs/guides/speech-t
 LGPL-only and with nothing in them but what it needs.
 
 A decoder parses whatever bytes it is given, and an upload is bytes anyone can choose. So `fornax-av` never decodes in
-your process: every decode runs in a [worker process](/docs/guides/isolation/) of its own, which confines itself
-before it reads its first input. There is no in-process mode, and no setting that turns one on.
+your process: every decode runs in a [worker process](/docs/guides/isolation/) of its own, confined by the kernel
+from its first instruction. There is no in-process mode, and no setting that turns one on.
+
+**`fornax-av` decodes only on Linux for now.** On macOS and Windows its worker isn't confined yet, so it refuses: a
+decoder's first call throws an `IllegalStateException` saying so, whatever its `Confinement`. Confinement for both
+comes in a later release ([below](#the-worker-and-how-it-is-confined)).
 
 ## Set up
 
@@ -156,23 +160,49 @@ heartbeat, and a new process after a crash. `fornax-av` adds:
 - **No crash report** (`-XX:+SuppressFatalErrorMessage`): a JVM's report holds memory near the crash.
 - **A deadline** on every call, as above.
 
-Then it confines itself, after its JVM and libraries have loaded and before it reads its first input:
+- **No processes.** Nothing in the worker starts a program, and it is started with a guard that makes sure of it:
+  `ProcessBuilder` and `Runtime.exec` fail there (an invalid `jdk.lang.Process.launchMechanism`), and the worker
+  checks the guard is set before it decodes.
 
-- **Linux: Landlock**, on every thread of the worker at once. It reads its JDK, its class path and the FFmpeg
-  libraries, and nothing else: not your files, not `/etc`, not `/proc` beyond its own. It writes nothing but its own
-  shared-memory folder (what it answers through). It runs no program. It can't bind, connect or send on a TCP socket,
-  or (on kernels with Landlock ABI 10) a UDP one, nor reach an abstract Unix socket or signal a process outside it. That
-  needs Landlock ABI 4 (Linux 6.7) and a kernel that confines every thread of a process at once
-  (`LANDLOCK_RESTRICT_SELF_TSYNC`); a JVM always has many threads, and a rule set on one of them alone leaves the
-  others' rights within reach of code running in it. Where the kernel can't, the decoder refuses to decode, saying why.
-  To decode there anyway, open it with `Confinement.DEFAULT.withWhenUnconfined(Confinement.Unconfined.WARN)`: it logs
-  a warning and decodes with what the kernel offers (Landlock on the decoding threads alone, or none).
-- **macOS: no sandbox.** macOS's sandbox can't be entered by a JVM that wasn't started with its entitlements, and
-  macOS doesn't enforce `RLIMIT_AS` or `RLIMIT_DATA` on mapped memory. The worker is still a separate process with a
-  small heap, FFmpeg's allocation cap and the deadline.
-- **Windows: a job object.** The worker puts itself in one: no child processes, no more committed memory than its heap
-  plus 1 GiB and some for the JVM, and no reach into other processes' windows or the clipboard. It doesn't lower
-  itself to low integrity: it couldn't write the shared-memory files it answers through then.
+**Linux: Landlock, from the first instruction.** A JVM can't confine itself with Landlock: by the time it could, it
+has dozens of threads, and confining them all at once needs a kernel few have. So the worker's JVM is started through
+`fornax-av-sandbox`, a small single-threaded program (Apache 2.0) that ships beside FFmpeg's libraries in the Linux
+jars. It sets `no_new_privs`, confines itself with Landlock, then runs `java` in its own place. Both carry across
+`execve`, so every thread the worker's JVM ever has is confined from its first instruction. The rules, worked out by
+your process before each start and handed to it on its command line:
+
+- **Read**: the JDK (and what links in it lead to outside it, such as a distribution's time-zone data), the worker's
+  class path, the FFmpeg folder, the system libraries those link to (libc and the like, found as the dynamic loader
+  finds them), the loader's cache, glibc's locale data, and the worker's own `/proc/self/status` (for its memory
+  limits). Nothing else: not your files, not `/etc`, not the rest of `/proc` or `/sys`. The JVM does without what it
+  would read there; in a container it sees the host's CPU count, as cgroup files are out of reach (its heap is set
+  anyway).
+- **Write**: its shared-memory folder alone (below).
+- **Run**: `java` and its dynamic loader, which the kernel opens to start it. Nothing else: not a shell, not a JDK
+  helper, not a file it wrote.
+- **Network**: no TCP bind or connect; on kernels with Landlock ABI 10, no UDP either. No abstract Unix sockets or
+  signals to processes outside it (ABI 6). It connects only to its own socket, in a folder private to your process.
+
+Inside, before its first input, the worker checks that it is confined (it can't list `/` or bind a TCP socket), and
+refuses to decode if it isn't.
+
+**The shared-memory folder.** Big payloads go between your process and the worker through files in a folder under
+`/dev/shm`, made for each worker. Three things hold for it, each enforced and tested:
+
+1. **Private to the worker.** It is made with mode `0700`, owned by you; your process checks that before it starts
+   the worker, and `fornax-av-sandbox` checks again (not a link, your user's, `0700`) and refuses to start otherwise.
+2. **Nothing runs from it.** Landlock lets the worker write files there, but not run them: running is allowed on
+   `java` and its loader alone. Where `/dev/shm` is mounted `noexec`, that holds too.
+3. **Deleted after use.** Your process deletes it when the decoder closes (before `close()` returns) and when the
+   worker ends any other way, a crash or a kill included.
+
+**The kernel it needs: Landlock ABI 4, Linux 6.7 or later**, with Landlock on (it is in most distributions' default
+`lsm=` list). Where there is less, the decoder refuses to decode, saying what the kernel has. To decode there anyway,
+open it with `Confinement.DEFAULT.withWhenUnconfined(Confinement.Unconfined.WARN)`: it logs a warning and decodes in a
+worker that Landlock doesn't confine (still a separate process, with the limits above).
+
+**macOS and Windows: not yet.** The worker isn't confined there yet, so `fornax-av` refuses to decode on them,
+whatever the `Confinement`. Confining it there (macOS's App Sandbox, Windows' AppContainer) is a later release's work.
 
 <!-- snippet: AudioDecoding#options -->
 ```java
@@ -196,8 +226,9 @@ links them dynamically and gives Java a stable ABI, so Java never reads FFmpeg's
 
 The LGPL lets you swap in your own build of FFmpeg, modified or not, of the same major versions (the numbers in the
 libraries' file names: libavutil 61, libswresample 7, libavcodec 63 and libavformat 63). Put your four libraries and a
-`libfornax_av` in one folder (the jar's, or one `native/ffmpeg/build.sh` builds against your FFmpeg's headers), and
-point the worker at it:
+`libfornax_av` in one folder (the jar's, or one `native/ffmpeg/build.sh` builds against your FFmpeg's headers), with
+`fornax-av-sandbox` beside them on Linux (the jar's, or `build.sh`'s: the worker is started through the one in that
+folder), and point the worker at it:
 
 ```
 -Dfornax.ffmpeg.library.path=/opt/my-ffmpeg

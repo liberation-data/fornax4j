@@ -327,7 +327,9 @@ configure(subprojects.findAll { it.name.startsWith('fornax-ffmpeg-') }) { p ->
         platform.startsWith('macos-') ? ~/lib${name}\.[0-9]+\.dylib/ : platform.startsWith('windows-') ? ~/${name}-[0-9]+\.dll/ : ~/lib${name}\.so\.[0-9]+/
     }
     def shim = platform.startsWith('macos-') ? 'libfornax_av.dylib' : platform.startsWith('windows-') ? 'fornax_av.dll' : 'libfornax_av.so'
-    def isLibrary = { String file -> file == shim || libraries.any { file ==~ libraryOf(it) } }
+    // and on Linux fornax-av-sandbox, the program that starts fornax-av's worker JVM confined (fornax_av_sandbox.c)
+    def sandbox = platform.startsWith('linux-') ? 'fornax-av-sandbox' : null
+    def isLibrary = { String file -> file == shim || file == sandbox || libraries.any { file ==~ libraryOf(it) } }
     // ffmpeg.sha256: '<sha256> <size> <name>' for each, as NativesArchive's natives.sha256 lists libraries
     def list = layout.buildDirectory.file('ffmpeg/ffmpeg.sha256')
     def listLibraries = tasks.register('ffmpegList') {
@@ -357,6 +359,7 @@ configure(subprojects.findAll { it.name.startsWith('fornax-ffmpeg-') }) { p ->
                 if (found.size() != 1) throw new GradleException("$platform: ${found.size()} files of lib$name in $dir, not one: $found")
             }
             if (!new File(dir, shim).isFile()) throw new GradleException("$platform: no $shim in $dir: run native/ffmpeg/build.sh again")
+            if (sandbox && !new File(dir, sandbox).isFile()) throw new GradleException("$platform: no $sandbox in $dir: run native/ffmpeg/build.sh again")
             ['SOURCE.txt', 'LICENSE.md'].each { if (!new File(dir, it).isFile()) throw new GradleException("$platform: no $it in $dir") }
             if (platform.startsWith('windows-') && !new File(dir, 'WINPTHREADS-COPYING').isFile()) throw new GradleException("$platform: no WINPTHREADS-COPYING in $dir: winpthread is linked into its DLLs")
             def source = new File(dir, 'SOURCE.txt').readLines()
@@ -376,7 +379,7 @@ configure(subprojects.findAll { it.name.startsWith('fornax-ffmpeg-') }) { p ->
         from(dir) { include tarball; into 'build/ffmpeg/download' }
         from(rootProject.file('native/ffmpeg')) {
             include 'build.sh', 'probe.c', 'allowlist.properties', 'ffmpeg.properties', 'COPYING.LGPLv2.1', 'NOTICE',
-                    'fornax_av.c', 'fornax_av.h', 'shim_test.c'
+                    'fornax_av.c', 'fornax_av.h', 'shim_test.c', 'fornax_av_sandbox.c'
             into 'native/ffmpeg'
         }
         doFirst {

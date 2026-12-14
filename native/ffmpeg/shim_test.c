@@ -84,7 +84,6 @@ int main(int argc, char ** argv) {
     in.at = 0; in.size = 0;
     if (fornax_av_open(read_cb, NULL, never, &in, "wav", "pcm_s16le", &err) || err != FORNAX_AV_E_CORRUPT)
         return fail("refusing an empty input");
-    printf("shim check: passed (%s): ABI %d, %ld frames decoded; Landlock ABI here %d\n", which, FORNAX_AV_ABI, frames,
-           fornax_av_landlock_abi());
+    printf("shim check: passed (%s): ABI %d, %ld frames decoded\n", which, FORNAX_AV_ABI, frames);
     return 0;
 }
