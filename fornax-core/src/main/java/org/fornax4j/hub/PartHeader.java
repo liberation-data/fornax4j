@@ -115,9 +115,13 @@ final class PartHeader {
         return p.endsWith(".gguf") || p.endsWith(".safetensors");
     }
 
-    /** The header of a file on disk; empty for one that is neither format, or damaged. */
+    /**
+     * The header of a file on disk; empty for one that is neither format, or damaged, or whose header is over
+     * {@link RepoIndex#MAX_TABLE_BYTES}: read through the same cap as a header from the Hub, as a file in the cache is
+     * whatever its repo put there.
+     */
     static Optional<PartHeader> read(Path file) {
-        try (InputStream in = Files.newInputStream(file)) {
+        try (InputStream in = new RepoIndex.Capped(Files.newInputStream(file), RepoIndex.MAX_TABLE_BYTES + 8)) {
             return isGguf(file.getFileName().toString()) ? GgufHeader.table(in).map(PartHeader::of)
                     : safetensors(in).map(PartHeader::of);
         } catch (IOException | RuntimeException e) {

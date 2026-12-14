@@ -246,6 +246,35 @@ class FineTunesTest {
         assertThrows(IllegalArgumentException.class, () -> new Source("acme/Dots", "a\\b.gguf"));
     }
 
+    /**
+     * A header on disk over the cap isn't read, as one from the Hub isn't: a file in the cache is whatever its repo put
+     * there, and a header of many MB would otherwise be kept whole. One just over 64 MiB, whose JSON is well formed.
+     */
+    @Test void aHeaderOnDiskOverTheCapIsntRead() throws Exception {
+        String json = "{\"a.weight\":{\"dtype\":\"F16\",\"shape\":[2,2],\"data_offsets\":[0,8]}";
+        int len = (int) RepoIndex.MAX_TABLE_BYTES + 1024;
+        byte[] header = new byte[len];
+        java.util.Arrays.fill(header, (byte) ' ');
+        byte[] start = json.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        System.arraycopy(start, 0, header, 0, start.length);
+        header[len - 1] = '}';
+        Path file = dir.resolve("big.safetensors");
+        try (var out = Files.newOutputStream(file)) {
+            out.write(java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).putLong(len).array());
+            out.write(header);
+            out.write(new byte[8]);
+        }
+        assertTrue(PartHeader.read(file).isEmpty());
+        Path small = dir.resolve("small.safetensors");   // the same header within the cap is read
+        byte[] fits = (json + "}").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        try (var out = Files.newOutputStream(small)) {
+            out.write(java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).putLong(fits.length).array());
+            out.write(fits);
+            out.write(new byte[8]);
+        }
+        assertTrue(PartHeader.read(small).isPresent());
+    }
+
     @Test void aServerThatIgnoresRangeStillGivesTheHeaderAndNoDownload() throws Exception {
         fake.ignoreRange = true;   // it sends the whole file: the read stops at the header, and the rest is dropped
         ModelSet set = hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of());
