@@ -51,6 +51,7 @@ public final class BoundsService implements WorkerService {
                     WorkerMain.writer().send(Frames.ERROR, id, WorkerMain.instanceOf(id), null, in.bytes());
                 }
                 case "plant" -> throw new Planted("a class the parent doesn't rebuild");
+                case "unreadable" -> throw new UncheckedIOException(new java.io.FileNotFoundException("x"));
                 case "shout" -> {   // lines of output, then one with no newline, and the worker ends
                     int lines = in.integer(), size = in.integer(), last = in.integer();
                     byte[] line = new byte[size + 1];

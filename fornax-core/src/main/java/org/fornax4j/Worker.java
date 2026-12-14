@@ -88,7 +88,9 @@ public final class Worker implements AutoCloseable {
     /**
      * How a worker is launched and watched, and how much this JVM accepts from it.
      * @param jvmArgs               more JVM options for the worker ({@code -Xmx2g}, ...), after Fornax's own
-     * @param classPath             the worker's class path: this JVM's {@code java.class.path} by default
+     * @param classPath             the worker's class path: this JVM's {@code java.class.path} by default. Its fornax-core
+     *                              must be this JVM's version: a worker of another version may not be understood, and
+     *                              its answers may be dropped
      * @param heartbeat             how often to ping the worker: longer than 0, and shorter than heartbeatTimeout
      * @param heartbeatTimeout      how long the worker may stay silent before it is killed, not counting its start
      *                              (startTimeout has that). Pings don't wait for this JVM's copies of the calls it
@@ -202,25 +204,28 @@ public final class Worker implements AutoCloseable {
     static final int TAIL_CHARS = 64 << 10;
 
     /**
-     * Reads lines from {@code in} until it ends, handing each to {@code each} without its line break: as a readLine
-     * would, but keeping no more than {@code max} bytes of a line, the rest of a longer one dropped as it comes and the
+     * Reads lines from {@code in} until it ends, handing each to {@code each} without its line break ({@code \n},
+     * {@code \r} or both): as a readLine would, but keeping no more than {@code max} bytes of a line, the rest of a longer one dropped as it comes and the
      * line marked {@link Frames#CUT}. What follows a line's end is read as the next line, however long the last was.
      */
     static void readLines(InputStream in, int max, Consumer<String> each) throws IOException {
         byte[] buf = new byte[8192], line = new byte[max];
         int len = 0;
-        boolean cut = false;
+        boolean cut = false, afterCr = false;   // afterCr: a \n next ends no line, the \r before it did
         for (int n; (n = in.read(buf)) >= 0; ) {
             for (int i = 0; i < n; i++) {
                 byte b = buf[i];
-                if (b == '\n') {
+                if (b == '\n' && afterCr) {
+                    afterCr = false;
+                } else if (b == '\n' || b == '\r') {
                     each.accept(line(line, len, cut));
                     len = 0;
                     cut = false;
-                } else if (len < max) {
-                    line[len++] = b;
+                    afterCr = b == '\r';
                 } else {
-                    cut = true;
+                    afterCr = false;
+                    if (len < max) line[len++] = b;
+                    else cut = true;
                 }
             }
         }
@@ -228,7 +233,6 @@ public final class Worker implements AutoCloseable {
     }
 
     private static String line(byte[] bytes, int len, boolean cut) {
-        if (!cut && len > 0 && bytes[len - 1] == '\r') len--;
         String s = new String(bytes, 0, len, StandardCharsets.UTF_8);
         return cut ? s + Frames.CUT : s;
     }

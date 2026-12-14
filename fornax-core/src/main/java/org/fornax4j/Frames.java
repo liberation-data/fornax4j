@@ -2,6 +2,7 @@ package org.fornax4j;
 
 import java.io.EOFException;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.invoke.VarHandle;
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
@@ -457,11 +459,11 @@ final class Frames {
     static final String CUT = " ... (cut: it was longer)";
 
     /**
-     * The exceptions a worker's is rebuilt as, by class name, each from its message: the JDK's common unchecked ones,
-     * Fornax's own, the checked ones and errors that come as causes, and those an engine module adds
-     * ({@link Worker#rebuilds}). No other class is looked up, loaded or made here.
+     * The exceptions a worker's is rebuilt as, by class name, each from its message and its cause, rebuilt first: the
+     * JDK's common unchecked ones, Fornax's own, the checked ones and errors that come as causes, and those an engine
+     * module adds ({@link Worker#rebuilds}). No other class is looked up, loaded or made here.
      */
-    private static final Map<String, Function<String, ? extends Throwable>> REBUILT = new ConcurrentHashMap<>();
+    private static final Map<String, BiFunction<String, Throwable, ? extends Throwable>> REBUILT = new ConcurrentHashMap<>();
 
     static {
         // the JDK's common unchecked exceptions
@@ -485,6 +487,8 @@ final class Frames {
         rebuilds(java.util.concurrent.CancellationException.class, java.util.concurrent.CancellationException::new);
         rebuilds(java.util.concurrent.RejectedExecutionException.class, java.util.concurrent.RejectedExecutionException::new);
         rebuilds(java.time.DateTimeException.class, java.time.DateTimeException::new);
+        rebuildsWithCause(UncheckedIOException.class, (msg, cause) -> new UncheckedIOException(msg,
+                cause instanceof IOException io ? io : cause == null ? new IOException(msg) : new IOException(cause.getMessage(), cause)));
         // Fornax's own
         rebuilds(ModelFailedException.class, ModelFailedException::new);
         rebuilds(org.fornax4j.api.ModelFailedException.class, org.fornax4j.api.ModelFailedException::new);
@@ -518,6 +522,14 @@ final class Frames {
 
     /** Has a worker's exception of {@code type} rebuilt here as one, by {@code make}, from its message. */
     static <T extends Throwable> void rebuilds(Class<T> type, Function<String, ? extends T> make) {
+        REBUILT.put(type.getName(), (msg, cause) -> make.apply(msg));
+    }
+
+    /**
+     * Has a worker's exception of {@code type}, one made only with its cause, rebuilt here by {@code make}, from its
+     * message and its cause (null where it came with none).
+     */
+    static <T extends Throwable> void rebuildsWithCause(Class<T> type, BiFunction<String, Throwable, ? extends T> make) {
         REBUILT.put(type.getName(), make);
     }
 
@@ -530,7 +542,8 @@ final class Frames {
      */
     static RuntimeException decodeError(byte[] payload) {
         ByteBuffer in = ByteBuffer.wrap(payload);
-        List<Throwable> chain = new ArrayList<>();
+        List<String[]> named = new ArrayList<>();   // each cause's class and message, from the top
+        List<StackTraceElement[]> stacks = new ArrayList<>();
         boolean cut = false;
         try {
             int depth = in.getInt();
@@ -546,19 +559,23 @@ final class Frames {
                     int line = in.getInt();
                     if (j < st.length) st[j] = new StackTraceElement(c == null ? "?" : c, m == null ? "?" : m, f, line);
                 }
-                Throwable t = rebuild(cls == null ? "?" : cls, msg);
-                t.setStackTrace(st);
-                chain.add(t);
+                named.add(new String[] {cls == null ? "?" : cls, msg});
+                stacks.add(st);
             }
         } catch (RuntimeException unreadable) {   // short, or a count that doesn't fit: what was read is kept
             cut = true;
         }
-        for (int i = 0; i + 1 < chain.size(); i++) {
-            try { chain.get(i).initCause(chain.get(i + 1)); } catch (IllegalStateException alreadySet) { /* keep its own */ }
-        }
-        if (chain.isEmpty())
+        if (named.isEmpty())
             return new RuntimeException(cut ? "the worker reported an error that could not be read" : "the worker reported an error with no detail");
-        Throwable top = chain.getFirst();
+        Throwable top = null;   // rebuilt from the deepest cause up, each made with the one below it
+        for (int i = named.size() - 1; i >= 0; i--) {
+            Throwable t = rebuild(named.get(i)[0], named.get(i)[1], top);
+            if (top != null && t.getCause() == null) {
+                try { t.initCause(top); } catch (IllegalStateException alreadySet) { /* keep its own */ }
+            }
+            t.setStackTrace(stacks.get(i));
+            top = t;
+        }
         if (top instanceof RuntimeException r) return r;
         WorkerException w = new WorkerException(top.getClass().getName(), top.getMessage());   // an error, say a library that didn't load
         w.initCause(top);
@@ -576,11 +593,11 @@ final class Frames {
         return n > max ? s + CUT : s;
     }
 
-    private static Throwable rebuild(String cls, String msg) {
-        Function<String, ? extends Throwable> make = REBUILT.get(cls);
+    private static Throwable rebuild(String cls, String msg, Throwable cause) {
+        BiFunction<String, Throwable, ? extends Throwable> make = REBUILT.get(cls);
         if (make != null) {
             try {
-                return make.apply(msg);
+                return make.apply(msg, cause);
             } catch (RuntimeException ignored) {
                 // it can't be made from this message: named instead
             }

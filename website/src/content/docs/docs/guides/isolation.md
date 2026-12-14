@@ -132,7 +132,8 @@ Measured on a Ryzen AI Max+ 395 (Radeon 8060S, Vulkan), with the GPU shared with
 - **Calls** go over a Unix domain socket in a private temporary directory: the call, each streamed token, the result
   or the exception, and cancels. The worker's exceptions arrive as the same class, with the worker's stack trace, when
   the class is one your JVM rebuilds: the JDK's common unchecked exceptions (`IllegalStateException`,
-  `CancellationException`, ...), Fornax4j's own, and those an engine module lists with `Worker.rebuilds`. Any other
+  `CancellationException`, `UncheckedIOException` with its `IOException` cause, ...), Fornax4j's own, and those an
+  engine module lists with `Worker.rebuilds`. Any other
   arrives as a `WorkerException`, whose `className()` names it; its class is never loaded in your JVM. An error
   (`UnsatisfiedLinkError`, say) arrives as a `WorkerException` whose cause is the error.
 - **Large payloads** (over 64 KB: images, audio) go through shared memory: files on `/dev/shm`, each mapped once by
@@ -178,7 +179,8 @@ line says it was cut), and the last lines a `WorkerCrashedException` shows to 64
 with `withMaxPayload` and `withEventBacklog`.
 
 The class path is your JVM's `java.class.path`. An app that loads its classes some other way (a Spring Boot fat jar,
-an IDE plugin's class loader) passes the jars the worker needs with `withClassPath`.
+an IDE plugin's class loader) passes the jars the worker needs with `withClassPath`, with the same version of
+fornax-core as its own: the two speak a protocol of their own, which may change between versions.
 
 ## With a ModelPool
 

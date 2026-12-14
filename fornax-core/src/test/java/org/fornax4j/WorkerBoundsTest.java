@@ -183,6 +183,36 @@ class WorkerBoundsTest {
         assertNull(System.getProperty("worker.bounds.test.planted"), "its static initialiser never ran in this JVM");
     }
 
+    /**
+     * An UncheckedIOException, which can't be made from its message alone, arrives as itself, its IOException cause
+     * rebuilt: as the callers that catch it by type expect.
+     */
+    @Test
+    void anUncheckedIOExceptionArrivesAsItselfWithItsCause() {
+        var svc = worker(FAST).open(SERVICE, null);
+        var e = assertThrows(java.io.UncheckedIOException.class, () -> svc.invoke("unreadable", null));
+        assertEquals("java.io.FileNotFoundException: x", e.getMessage());
+        assertInstanceOf(java.io.FileNotFoundException.class, e.getCause());
+        assertEquals("x", e.getCause().getMessage());
+        assertEquals(BoundsService.class.getName(), e.getStackTrace()[0].getClassName(), "with the worker's stack");
+    }
+
+    /** One whose cause isn't an IOException, or that has none, still arrives as itself, with an IOException cause. */
+    @Test
+    void anUncheckedIOExceptionWithAnotherCauseStillArrivesAsItself() {
+        var wire = new Wire.Out().integer(2);
+        for (String cls : new String[] {java.io.UncheckedIOException.class.getName(), "com.example.Unlisted"})
+            wire.string(cls).string("m").integer(0);
+        var e = assertInstanceOf(java.io.UncheckedIOException.class, Frames.decodeError(wire.toBytes()));
+        var io = assertInstanceOf(java.io.IOException.class, e.getCause());
+        assertEquals("com.example.Unlisted", assertInstanceOf(WorkerException.class, io.getCause()).className());
+
+        var alone = new Wire.Out().integer(1).string(java.io.UncheckedIOException.class.getName()).string("m").integer(0);
+        e = assertInstanceOf(java.io.UncheckedIOException.class, Frames.decodeError(alone.toBytes()));
+        assertEquals("m", e.getMessage());
+        assertInstanceOf(java.io.IOException.class, e.getCause());
+    }
+
     /** One an engine module lists ({@link Worker#rebuilds}) arrives as itself. */
     @Test
     void aListedExceptionArrivesAsItself() {
@@ -229,6 +259,36 @@ class WorkerBoundsTest {
         String last = out.getLast();
         assertEquals("y".repeat(Worker.MAX_LINE) + Frames.CUT, last, "the line with no newline is cut");
         assertTrue(e.getMessage().length() < 4 * Worker.MAX_LINE, "the crash's message is small: " + e.getMessage().length());
+    }
+
+    /**
+     * Lines end as {@link java.io.BufferedReader#readLine} ends them, at a {@code \n}, a {@code \r} or both, however the
+     * reads split them; the last needs no line break, and bytes that aren't UTF-8 are replaced, not refused.
+     */
+    @Test
+    void outputLinesEndAsReadLineEndsThem() throws Exception {
+        assertEquals(List.of("a", "b", "", "c", "d"), lines("a\rb\r\n\nc\nd", 64, false));
+        assertEquals(List.of("a", "b", "", "c", "d"), lines("a\rb\r\n\nc\nd", 64, true));   // a byte at a time
+        assertEquals(List.of("", "", ""), lines("\r\r\r", 64, true));
+        assertEquals(List.of("x"), lines("x\r", 64, false));
+        assertEquals(List.of("abcd" + Frames.CUT, "e"), lines("abcdefgh\r\ne", 4, true));
+        var bad = new java.util.ArrayList<String>();
+        Worker.readLines(new java.io.ByteArrayInputStream(new byte[] {'a', (byte) 0xff, '\n'}), 64, bad::add);
+        assertEquals(List.of("a\ufffd"), bad);
+    }
+
+    private static List<String> lines(String text, int max, boolean byteAtATime) throws Exception {
+        java.io.InputStream in = new java.io.ByteArrayInputStream(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        if (byteAtATime) {
+            java.io.InputStream all = in;
+            in = new java.io.InputStream() {
+                @Override public int read() throws java.io.IOException { return all.read(); }
+                @Override public int read(byte[] b, int off, int len) throws java.io.IOException { return all.read(b, off, Math.min(len, 1)); }
+            };
+        }
+        List<String> out = new ArrayList<>();
+        Worker.readLines(in, max, out::add);
+        return out;
     }
 
     /** Many long lines: each is cut, and the tail kept of them is bounded in bytes too. */
