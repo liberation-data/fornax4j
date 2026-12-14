@@ -56,7 +56,11 @@ jobs:
       # nasm for ffmpeg's x86 assembly; Apple silicon's is built in
       - name: Install build tools (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq nasm > /dev/null
+        # The runner's own Microsoft apt source answers 403 at times, and apt-get update then fails the job; nothing
+        # here comes from it, so it goes first (#910).
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get update -qq && sudo apt-get install -y -qq nasm > /dev/null
 
       - uses: msys2/setup-msys2@v2
         if: runner.os == 'Windows'
