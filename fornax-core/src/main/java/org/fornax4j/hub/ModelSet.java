@@ -127,7 +127,7 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
             if (revision == null || revision.isBlank()) revision = "main";
             if (!repo.matches("(?!\\.{1,2}/)[\\w.-]+/(?!\\.{1,2}$)[\\w.-]+"))   // it names folders, so no . or ..
                 throw new IllegalArgumentException("not an org/name repo: " + repo);
-            if (file.startsWith("/") || file.contains("..")) throw new IllegalArgumentException("not a path in a repo: " + file);
+            if (!isRepoPath(file)) throw new IllegalArgumentException("not a path in a repo: " + file);
             if (revision.startsWith("/") || revision.contains("..") || revision.contains("\\"))   // it names refs/<revision>
                 throw new IllegalArgumentException("not a revision: " + revision);
             if (sha256 != null && !CacheLayout.isSha256(sha256)) throw new IllegalArgumentException("not a sha256: " + sha256);
@@ -136,6 +136,13 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         }
 
         public Source(String repo, String file, String revision) { this(repo, file, revision, null); }
+
+        /**
+         * Whether {@code path} can name a file in a repo, as a source's {@link #file} must: relative, and without
+         * {@code ..}, as it names a file under a snapshot's folder. A Hub's list is checked by it before any request for
+         * a path in it ({@link FineTuneResolver}).
+         */
+        static boolean isRepoPath(String path) { return !path.startsWith("/") && !path.contains(".."); }
 
         public Source(String repo, String file) { this(repo, file, "main"); }
 

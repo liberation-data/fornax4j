@@ -204,7 +204,90 @@ class FineTunesTest {
         assertTrue(hub.savedSets().isEmpty());
     }
 
+    @Test void aKeptRoleTakesNoFileSoAMisfitInItsFolderIsPassedOver() throws Exception {
+        // a VAE folder whose one file is neither VAE: refused, naming --keep, which then takes the base's both
+        fake.add("acme/Odd", "split/diffusion_models/odd-Q8_0.gguf",
+                gguf(Map.of(), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8)), true);
+        fake.add("acme/Odd", "split/vae/odd-vae.safetensors", UPSCALER, true);
+        var e = assertThrows(IllegalArgumentException.class, () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Odd"), List.of()));
+        assertTrue(e.getMessage().contains("--keep vae,audio_vae takes the base's instead"), e.getMessage());
+        ModelSet kept = hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Odd"), List.of("vae", "audio_vae"));
+        assertEquals("split/diffusion_models/odd-Q8_0.gguf", kept.part("diffusion_model").orElseThrow().primary().file());
+        assertEquals(base.part("vae").orElseThrow(), kept.part("vae").orElseThrow());
+        assertEquals(base.part("audio_vae").orElseThrow(), kept.part("audio_vae").orElseThrow());
+        assertNothingDownloaded();
+    }
+
+    @Test void aListedPathWithDotDotIsNeverAskedFor() throws Exception {
+        byte[] tuned = gguf(Map.of(), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
+        fake.add("acme/Dots", "split/diffusion_models/tune-Q8_0.gguf", tuned, true);
+        FakeHub.File evil = fake.add("acme/Dots", "split/diffusion_models/../diffusion_models/evil-Q8_0.gguf",
+                java.util.Arrays.copyOf(tuned, tuned.length + 1), true);   // its own etag, so its requests are its own
+        ModelSet set = hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Dots:q8_0"), List.of());
+        assertEquals("split/diffusion_models/tune-Q8_0.gguf", set.part("diffusion_model").orElseThrow().primary().file());
+        assertEquals(0, fake.gets(evil));
+    }
+
+    @Test void aServerThatIgnoresRangeStillGivesTheHeaderAndNoDownload() throws Exception {
+        fake.ignoreRange = true;   // it sends the whole file: the read stops at the header, and the rest is dropped
+        ModelSet set = hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of());
+        assertEquals(q8.path(), set.part("diffusion_model").orElseThrow().primary().file());
+        assertNothingDownloaded();
+    }
+
+    // ---- untrusted headers ----
+
+    @Test void aShapeOfDimensionsThatArentCountsFitsNoBase() throws Exception {
+        PartHeader gguf = PartHeader.of(GgufHeader.table(new java.io.ByteArrayInputStream(
+                gguf(Map.of(), "w.weight", shape(32)))).orElseThrow());
+        // the same count of values, from dimensions that aren't counts: negative, fractional, too big for a long
+        PartHeader negative = PartHeader.safetensors(new java.io.ByteArrayInputStream(safetensors("w.weight", "BF16", shape(-4, -8))))
+                .map(PartHeader::of).orElseThrow();
+        assertTrue(negative.mismatch(gguf, false).orElseThrow().contains("w.weight is [-1, -1] in it"));
+        PartHeader fractional = PartHeader.of(Map.<String, Object>of("w.weight", Map.of("dtype", "BF16", "shape", List.of(4.0, 8.0))));
+        assertTrue(fractional.mismatch(gguf, false).isPresent());
+        PartHeader huge = PartHeader.of(Map.<String, Object>of("w.weight", Map.of("dtype", "BF16", "shape", List.of(1e30, 2L))));
+        assertTrue(huge.mismatch(gguf, false).isPresent());
+        // the same tensors, of counts, fit
+        PartHeader fits = PartHeader.of(Map.<String, Object>of("w.weight", Map.of("dtype", "BF16", "shape", List.of(4L, 8L))));
+        assertTrue(fits.mismatch(gguf, false).isEmpty());
+    }
+
+    @Test void aGgufTableOfTwoTensorsOfOneNameOrTooManyDimensionsIsNoHeader() {
+        assertTrue(GgufHeader.table(new java.io.ByteArrayInputStream(gguf(Map.of(), "w", shape(4), "w", shape(8)))).isEmpty());
+        assertTrue(GgufHeader.table(new java.io.ByteArrayInputStream(gguf(Map.of(), "w", shape(1, 1, 1, 1, 4)))).isEmpty());
+        byte[] cut = gguf(Map.of(), "w", shape(4), "v", shape(8));
+        assertTrue(GgufHeader.table(new java.io.ByteArrayInputStream(java.util.Arrays.copyOf(cut, 60))).isEmpty());
+        assertEquals(2, GgufHeader.table(new java.io.ByteArrayInputStream(cut)).orElseThrow().shapes().size());
+    }
+
     // ---- pinning and the manifest ----
+
+    @Test void aDamagedOrHandEditedManifestIsPassedOverAndTheOthersAreStillFound() throws Exception {
+        String commit = "0123456789abcdef0123456789abcdef01234567";
+        ModelSet tuned = FineTunes.assemble(base, new FineTune(base.id(), TUNE, null, commit, "q8_0", List.of()),
+                Map.of("diffusion_model", new Source(TUNE, "split/diffusion_models/t-Q8_0.gguf", commit)));
+        FineTunes kept = new FineTunes(dir.resolve("sets"));
+        kept.save(tuned, Map.of());
+        Path good = kept.manifest(tuned.fineTune().reference());
+        String json = Files.readString(good);
+        // each names another reference (a revision), so none is the good one's file
+        Files.writeString(kept.dir().resolve("garbage.json"), "{\"base\": [[[");
+        Files.writeString(kept.dir().resolve("dots.json"), json.replace("\"revision\": null", "\"revision\": \"v1\"")
+                .replace("split/diffusion_models/t-Q8_0.gguf", "../../../etc/passwd"));
+        Files.writeString(kept.dir().resolve("absolute.json"), json.replace("\"revision\": null", "\"revision\": \"v2\"")
+                .replace("split/diffusion_models/t-Q8_0.gguf", "/etc/passwd"));
+        Files.writeString(kept.dir().resolve("control.json"), json.replace("\"revision\": null", "\"revision\": \"v3\"")
+                .replace("split/diffusion_models/t-Q8_0.gguf", "split/\\u001b[2Jt.gguf"));
+        Files.writeString(kept.dir().resolve("commit.json"), json.replace("\"revision\": null", "\"revision\": \"v4\"")
+                .replace("\"commit\": \"" + commit, "\"commit\": \"../" + commit));
+        Files.writeString(kept.dir().resolve("sha.json"), json.replace("\"revision\": null", "\"revision\": \"v5\"")
+                .replace("\"sha256\": null", "\"sha256\": \"../x\""));
+        Files.writeString(kept.dir().resolve("revision.json"), json.replace("\"revision\": null", "\"revision\": \"v\\u0007\""));
+        assertEquals(List.of(tuned), kept.saved(List.of(base)));
+        assertEquals(tuned, kept.saved(tuned.id(), List.of(base)).orElseThrow());
+    }
+
 
     @Test void aPullPinsTheSetAndKeepsItSoItsReferenceNamesItOffline() throws Exception {
         FornaxHub hub = hub(false);

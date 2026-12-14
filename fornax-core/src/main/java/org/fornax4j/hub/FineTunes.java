@@ -74,7 +74,7 @@ public final class FineTunes {
         try (Stream<Path> l = Files.list(dir)) {
             for (Path p : l.filter(f -> f.getFileName().toString().endsWith(".json")).sorted().toList())
                 read(p, catalogue).ifPresent(out::add);
-        } catch (IOException e) {
+        } catch (IOException | java.io.UncheckedIOException e) {   // the stream throws the latter as it lists
             return List.of();   // a folder that can't be listed has no set to offer
         }
         out.sort(java.util.Comparator.comparing(ModelSet::id));
@@ -151,8 +151,9 @@ public final class FineTunes {
             Map<String, Source> sources = new LinkedHashMap<>();
             for (Part p : base.parts()) {
                 if (!(parts.get(p.role()) instanceof Map<?, ?> s) || !(s.get("repo") instanceof String r)
-                        || !(s.get("path") instanceof String path) || !(s.get("revision") instanceof String rev))
-                    return Optional.empty();
+                        || !(s.get("path") instanceof String path) || !(s.get("revision") instanceof String rev)
+                        || RepoIndex.CONTROL.matcher(path).find() || RepoIndex.CONTROL.matcher(rev).find())
+                    return Optional.empty();   // a path the Hub's list would have passed over (RepoInfo) names no part
                 sources.put(p.role(), new Source(r, path, rev, s.get("sha256") instanceof String sha ? sha : null));
             }
             return Optional.of(assemble(base, ft, sources));

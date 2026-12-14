@@ -30,7 +30,9 @@ public record FineTuneRef(String base, String repo, String revision, String vari
         Objects.requireNonNull(repo, "repo");
         if (revision != null && revision.isBlank()) revision = null;
         variant = variant == null || variant.isBlank() ? null : variant.toLowerCase(Locale.ROOT);
-        // a repo's name names folders and a revision a ref, as ModelSet.Source checks them
+        // a repo's name names folders and a revision a ref, as ModelSet.Source checks them; a revision is printed, so
+        // no control character (a hand-edited manifest's, FineTunes)
+        if (revision != null && RepoIndex.CONTROL.matcher(revision).find()) throw new IllegalArgumentException("not a revision: " + revision);
         new ModelSet.Source(repo, "x", revision == null ? "main" : revision);
     }
 

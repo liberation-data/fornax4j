@@ -193,7 +193,7 @@ final class Pull {
             m = hub.fineTune(ref, keep);
         } catch (HubException e) {
             var kept = hub.named(ref.toString());
-            if (e.reason() != HubException.Reason.OFFLINE || kept.isEmpty() || !kept.get().fineTune().kept().equals(keep)) throw e;
+            if (e.reason() != HubException.Reason.OFFLINE || kept.isEmpty() || !java.util.Set.copyOf(kept.get().fineTune().kept()).equals(java.util.Set.copyOf(keep))) throw e;   // --keep in any order
             m = kept.get();
         }
         out.println(m.id() + ": " + m.title() + " (" + m.engine() + ")");

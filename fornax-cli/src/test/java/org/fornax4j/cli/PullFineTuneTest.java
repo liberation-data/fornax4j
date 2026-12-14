@@ -39,6 +39,7 @@ class PullFineTuneTest {
     FakeHub fake;
     String home;
     ByteArrayOutputStream out, err;
+    boolean offline;
 
     @BeforeEach
     void start() throws Exception {
@@ -72,7 +73,7 @@ class PullFineTuneTest {
     FornaxHub hub() {
         return FornaxHub.builder().cacheRoot(root.resolve("hub")).home(root.resolve("home")).endpoint(fake.endpoint())
                 .token((String) null).modelFolders(new ModelFolders(List.of(root.resolve("models")))).reserveBytes(0)
-                .retryDelay(Duration.ofMillis(10)).build();
+                .retryDelay(Duration.ofMillis(10)).offline(offline).build();
     }
 
     int run(String... argv) {
@@ -121,6 +122,16 @@ class PullFineTuneTest {
         assertTrue(ModelCatalog.byName(REF).isEmpty());
         assertTrue(Files.exists(root.resolve("models").resolve(ModelCatalog.require("z-image-turbo").part("vae").orElseThrow().primary().file())),
                 "a model folder's files are never touched");
+    }
+
+    @Test void offlineAKeptFineTuneIsPulledAsItWasKeptWhateverTheOrderOfKeep() {
+        assertEquals(0, run("pull", REF, "--keep", "llm,vae"), err());
+        offline = true;
+        assertEquals(0, run("pull", REF, "--keep", "vae,llm"), err());
+        assertTrue(out().startsWith(REF + ": "), out());
+        // another --keep is another set, which offline can't be assembled
+        assertEquals(1, run("pull", REF, "--keep", "llm"));
+        assertTrue(err().contains("HF_HUB_OFFLINE"), err());
     }
 
     @Test void aMisusedOptionIsSaidBeforeAnyRequest() {

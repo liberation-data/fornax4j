@@ -93,7 +93,9 @@ final class PartHeader {
             if (!(e.getValue() instanceof Map<?, ?> t) || "U8".equals(t.get("dtype"))) continue;   // U8: configuration, not weights
             if (!(t.get("shape") instanceof List<?> dims)) continue;
             long[] shape = new long[dims.size()];
-            for (int i = 0; i < shape.length; i++) shape[i] = dims.get(i) instanceof Number n ? n.longValue() : -1;
+            // a dimension that isn't a whole count (negative, fractional, too big for a long, not a number) is -1, which
+            // fits no base's: the element count of a shape with two of them could otherwise equal the base's
+            for (int i = 0; i < shape.length; i++) shape[i] = dims.get(i) instanceof Long n && n >= 0 ? n : -1;
             String module = key.endsWith(".weight") ? key.substring(0, key.length() - ".weight".length()) : null;
             tensors.put(name(key), new Tensor(shape, module != null && quantized.contains(module)));
         }
@@ -184,6 +186,7 @@ final class PartHeader {
      * at most and ComfyUI-GGUF folds a video VAE's five-dimensional convolutions into fewer.
      */
     private static boolean same(Tensor base, Tensor theirs, boolean formatsDiffer) {
+        if (Arrays.stream(theirs.shape()).anyMatch(d -> d < 0)) return false;   // a dimension the header didn't give as a count
         if (Arrays.equals(base.shape(), theirs.shape())) return true;
         int n = base.shape().length;
         if (n > 0 && n == theirs.shape().length && (base.quantized() || theirs.quantized())

@@ -139,7 +139,7 @@ public final class GgufHeader {
                 for (int d = 0; d < ne.length; d++) ne[d] = r.length();
                 r.u32();      // the type
                 r.length();   // the offset
-                shapes.put(n, ne);
+                if (shapes.put(n, ne) != null) return Optional.empty();   // two tensors of one name: ggml refuses the file too
             }
             return Optional.of(new Table(metadata, shapes));
         } catch (IOException | IllegalArgumentException | ArithmeticException e) {

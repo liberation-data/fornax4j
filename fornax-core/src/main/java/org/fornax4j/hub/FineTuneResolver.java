@@ -28,7 +28,7 @@ import java.util.regex.Pattern;
  *
  * <ol>
  *   <li>The repo's file list at the revision, which pins the commit: its GGUF and safetensors files, but a LoRA's and a
- *       sharded checkpoint's, which no part is.</li>
+ *       sharded checkpoint's, which no part is, and a path no part can have ({@code ..}, absolute), never asked for.</li>
  *   <li>Each file's roles: those of the base's parts whose folders it is in. A file in one role's folders only is that
  *       role's; one in several's (or any, in a repo without the folders) is read, and is the first role whose base part it
  *       fits. In the folders, a file that fits none is refused, naming the tensor that differs; without them, it is no
@@ -76,7 +76,7 @@ final class FineTuneResolver {
         String revision = ref.revision() == null ? "main" : ref.revision();
         RepoInfo info = index.info(ref.repo(), revision);
         String commit = info.commit();
-        List<RepoFile> weights = info.files().stream().filter(f -> PartHeader.isWeights(f.path()))
+        List<RepoFile> weights = info.files().stream().filter(f -> PartHeader.isWeights(f.path()) && Source.isRepoPath(f.path()))
                 .filter(f -> !SHARD.matcher(GgufFiles.name(f.path())).matches())
                 .filter(f -> !ModelFolders.folderOf(f.path()).map(d -> d.equals("loras")).orElse(false)).toList();
         boolean foldered = weights.stream().anyMatch(f -> ModelFolders.folderOf(f.path()).isPresent());
@@ -87,7 +87,7 @@ final class FineTuneResolver {
             List<String> candidates = roles(f, base, foldered);
             if (candidates.isEmpty()) continue;
             if (candidates.size() == 1) { byRole.get(candidates.get(0)).add(f); continue; }
-            Optional<String> role = classify(ref.repo(), commit, f, base, candidates, foldered);
+            Optional<String> role = classify(ref.repo(), commit, f, base, candidates, foldered, keep);
             role.ifPresent(r -> byRole.get(r).add(f));
         }
         for (String k : keep) byRole.get(k).clear();
@@ -143,17 +143,18 @@ final class FineTuneResolver {
 
     /**
      * The role of a file several roles could have, by its header: the first whose base part it fits. In the folders, one
-     * that fits none is refused, naming the difference from the first; without them, it is no part.
+     * that fits none is refused, naming the difference from the first, unless every one of those roles is kept: then no
+     * file of the folder is taken, so a misfit there is passed over as {@code --keep} says. Without them, it is no part.
      */
     private Optional<String> classify(String repo, String commit, RepoFile f, ModelSet base, List<String> roles,
-                                      boolean foldered) throws IOException {
+                                      boolean foldered, Collection<String> keep) throws IOException {
         String first = null;
         for (String r : roles) {
             Optional<String> why = check(repo, commit, f, base.part(r).orElseThrow());
             if (why.isEmpty()) return Optional.of(r);
             if (first == null) first = why.get();
         }
-        if (!foldered) return Optional.empty();
+        if (!foldered || keep.containsAll(roles)) return Optional.empty();
         throw new IllegalArgumentException(repo + " " + f.path() + " fits none of " + base.id() + "'s " + String.join(", ", roles)
                 + ": against its " + roles.get(0) + ", " + first + ". --keep " + String.join(",", roles)
                 + " takes the base's instead. Nothing was downloaded.");
