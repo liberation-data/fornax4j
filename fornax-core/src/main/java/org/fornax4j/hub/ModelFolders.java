@@ -66,9 +66,12 @@ public final class ModelFolders {
      * a file in no such folder, and in {@code checkpoints/} or {@code LLM/}, whose files are whole models (an all-in-one
      * checkpoint, a language model).
      */
-    public static Optional<String> setFolder(String path) {
+    public static Optional<String> setFolder(String path) { return nearest(path, PART_FOLDERS); }
+
+    /** The folder of {@code folders} nearest to the file that a path in a repo goes through, at any depth. */
+    private static Optional<String> nearest(String path, List<String> folders) {
         String[] steps = path.split("/");
-        for (int i = steps.length - 2; i >= 0; i--) if (PART_FOLDERS.contains(steps[i])) return Optional.of(steps[i]);
+        for (int i = steps.length - 2; i >= 0; i--) if (folders.contains(steps[i])) return Optional.of(steps[i]);
         return Optional.empty();
     }
 
@@ -125,11 +128,7 @@ public final class ModelFolders {
      * The ComfyUI folder a path in a repo is in, at any depth ({@code vae} of {@code split/vae/x.safetensors} and of
      * {@code split_files/vae/x.safetensors}), the nearest to the file where several are; empty for a file in none.
      */
-    static Optional<String> folderOf(String path) {
-        String[] seg = path.split("/");
-        for (int i = seg.length - 2; i >= 0; i--) if (ALL_FOLDERS.contains(seg[i])) return Optional.of(seg[i]);
-        return Optional.empty();
-    }
+    static Optional<String> folderOf(String path) { return nearest(path, ALL_FOLDERS); }
 
     /** The first file in these folders that is one of the part's sources, by the search order above. */
     public Optional<Path> find(Part part) {
