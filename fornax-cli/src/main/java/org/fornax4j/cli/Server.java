@@ -255,7 +255,7 @@ final class Server {
                 .pullListener(new PullLine(err, terminal)).log(s -> err.println("[fornax] " + Fmt.name(s)));
         for (String origin : a.all("cors")) b.corsOrigin(origin);
         for (String spec : a.all("model")) {
-            var set = ModelCatalog.byName(spec);
+            var set = Models.known(spec);   // a fine-tune not yet pulled: its base, of its kind
             if (set.isPresent() && !ModelCatalog.hasServerEndpoint(set.get().kind()))
                 throw new Main.Failure(set.get().id() + " is " + set.get().kind().aNoun() + "; fornax server serves chat, "
                         + "vision-language, embedding, reranker, image, speech, speech-to-text, stem-separation, song and video models, "
@@ -294,7 +294,7 @@ final class Server {
         });
         try {
             for (String spec : a.all("model")) {
-                var set = ModelCatalog.byName(spec);   // downloaded first, with its notes; anything else as the server loads it
+                var set = Models.known(spec);   // downloaded first, with its notes; anything else as the server loads it
                 if (set.isPresent())
                     Models.fetch(spec, set.get().kind(), "server", set.get().kind() != Kind.IMAGE, hub, err, terminal,
                             progress == null ? org.fornax4j.hub.PullListener.NONE : progress.download(set.get()));

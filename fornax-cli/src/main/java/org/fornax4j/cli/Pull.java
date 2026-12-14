@@ -2,6 +2,7 @@ package org.fornax4j.cli;
 
 import org.fornax4j.LocalModels;
 import org.fornax4j.api.Capability;
+import org.fornax4j.hub.FineTuneRef;
 import org.fornax4j.hub.GgufFiles;
 import org.fornax4j.hub.GgufHeader;
 import org.fornax4j.cli.Args.UsageException;
@@ -37,10 +38,12 @@ import java.util.Optional;
  * into the Hugging Face cache. A repo's files become an ad hoc {@link ModelSet}, one part per file.
  */
 final class Pull {
-    static final java.util.Set<String> OPTIONS = java.util.Set.of("revision", "kind", "with");
+    static final java.util.Set<String> OPTIONS = java.util.Set.of("revision", "kind", "with", "from", "variant", "keep");
 
     static final String USAGE = """
             usage: fornax pull <alias> [--with GROUP] | <org/name>[@REV][:TAG] [file|glob...] [--revision REV] [--kind KIND]
+                   fornax pull <set>+<org/name>[@REV][:VARIANT] [--keep ROLE,...]
+                   fornax pull <set> --from <org/name> [--variant VARIANT] [--revision REV] [--keep ROLE,...]
 
               fornax pull qwen3-4b                                  an alias: every file it needs
               fornax pull flux3-klein --with pup                    and an optional part too (FLUX 3 Image Klein's
@@ -49,6 +52,10 @@ final class Pull {
               fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M
               fornax pull Qwen/Qwen3-0.6B-GGUF Qwen3-0.6B-Q8_0.gguf README.md
               fornax pull some/repo '*.json'                        globs match paths in the repo
+              fornax pull ltx-2.5-distilled+some/fine-tune:q8_0     a fine-tune of a set: its parts from the repo,
+                                                                    the rest from the set
+              fornax pull ltx-2.5-distilled --from some/fine-tune --variant q8_0 --keep llm
+                                                                    the same, keeping the set's own text encoder
 
             Files go to the Hugging Face cache (HF_HUB_CACHE, HF_HOME/hub or ~/.cache/huggingface/hub), the one
             `hf download` uses, so each sees the other's files. Files already there (or in FORNAX_MODEL_DIRS) are
@@ -57,7 +64,16 @@ final class Pull {
 
             What a repo's model is for is told from its files: the catalogue set that uses the file, else the
             GGUF's header, else the repo's config. It is never needed, but --kind KIND (one of %s)
-            overrides it for this pull's Try it line, for a repo that is told wrongly.""".formatted(kindNames());
+            overrides it for this pull's Try it line, for a repo that is told wrongly.
+
+            A fine-tune of a multi-part image or video set (LTX-2.5, FLUX, Qwen-Image, ...) is pulled as a set of its
+            own: each of the set's parts the repo has (in ComfyUI's folders, split/diffusion_models/, text_encoders/,
+            vae/, latent_upscale_models/, at any depth, or told by their headers), the set's own for the rest and for
+            each role --keep names. Where the repo has a part in several precisions, VARIANT picks one (q8_0, q4_k_m,
+            fp8, int8, bf16...); without it, the pull lists them and downloads nothing. Each part's header is checked
+            against the set's before anything is downloaded, and one of another shape is refused by name. The pull
+            pins the repo's commit and each file's sha256 and keeps the set, so the reference names it in every
+            command, and in fornax server -m, from then on, offline too; fornax list shows it, fornax rm removes it.""".formatted(kindNames());
 
     private final FornaxHub hub;
     private final RepoIndex index;
@@ -77,6 +93,10 @@ final class Pull {
     int run(Args a) throws IOException {
         String target = a.positional(0);
         if (target == null) throw new UsageException("which model? Give an alias or a Hugging Face repo");
+        Optional<FineTuneRef> fineTune = fineTune(a, target);
+        if (fineTune.isPresent()) return pullFineTune(a, fineTune.get());
+        for (String o : List.of("from", "variant", "keep"))
+            if (a.options().containsKey(o)) throw new UsageException("--" + o + " is for a fine-tune of a set: fornax pull <set> --from <org/name>");
         String revision = a.option("revision", "main");
         Kind kind = kind(a.option("kind", null));
         var alias = ModelCatalog.byName(target);
@@ -127,6 +147,68 @@ final class Pull {
             String hint = tryIt(repo, file, gguf, kind);
             if (hint != null) out.println(hint);
         }
+        return 0;
+    }
+
+    /**
+     * The fine-tune the arguments name, if they name one: {@code <set>+<org/name>[@REV][:VARIANT]}, or a set with
+     * {@code --from <org/name>}, {@code --variant} and {@code --revision} (the one string's parts, given apart).
+     *
+     * @throws UsageException for {@code --from} after a name that isn't a catalogue set, or a part given twice
+     */
+    static Optional<FineTuneRef> fineTune(Args a, String target) {
+        String from = a.option("from", null), variant = a.option("variant", null), revision = a.option("revision", null);
+        if (from != null) {
+            if (FineTuneRef.looksLike(target)) throw new UsageException("give the repo once: " + target + " names it, so drop --from");
+            var base = ModelCatalog.byName(target).filter(m -> m.fineTune() == null).orElseThrow(() -> new UsageException(
+                    "--from names a fine-tune of a set, and " + target + " isn't one: give a set's alias, such as ltx-2.5-distilled"));
+            ModelRef repo = ModelRef.tryParse(from).filter(r -> r.tag() == null)
+                    .orElseThrow(() -> new UsageException("--from takes a repo, org/name[@REV]: " + from));
+            if (repo.revision() != null && revision != null) throw new UsageException("give the revision once: " + from + " or --revision");
+            try { return Optional.of(new FineTuneRef(base.id(), repo.repo(), repo.revision() != null ? repo.revision() : revision, variant)); }
+            catch (IllegalArgumentException e) { throw new UsageException(e.getMessage()); }
+        }
+        Optional<FineTuneRef> ref = FineTuneRef.tryParse(target);
+        if (ref.isEmpty()) return ref;
+        if (variant != null && ref.get().variant() != null) throw new UsageException("give the variant once: " + target + " or --variant");
+        if (revision != null && ref.get().revision() != null) throw new UsageException("give the revision once: " + target + " or --revision");
+        FineTuneRef r = ref.get();
+        return Optional.of(new FineTuneRef(r.base(), r.repo(), r.revision() != null ? r.revision() : revision,
+                r.variant() != null ? r.variant() : variant));
+    }
+
+    /**
+     * A fine-tune's pull: the set assembled from its repo and checked ({@link FornaxHub#fineTune}, nothing downloaded
+     * until every part fits), each role and where it comes from, then the download, which keeps the set pinned. Offline,
+     * a fine-tune kept before is pulled as it was kept (its files are all there, or the pull says which aren't).
+     */
+    private int pullFineTune(Args a, FineTuneRef ref) throws IOException {
+        if (!a.rest(1).isEmpty()) throw new UsageException(ref + " is a fine-tune of a set; it names its own files");
+        if (a.options().containsKey("kind")) throw new UsageException(ref + " is a fine-tune of a set, of its kind");
+        if (a.options().containsKey("with")) throw new UsageException("--with names an optional part of a set, not of a fine-tune");
+        List<String> keep = a.option("keep", null) == null ? List.of() : java.util.Arrays.stream(a.option("keep", null).split(","))
+                .map(String::strip).filter(k -> !k.isEmpty()).toList();
+        ModelSet m;
+        try {
+            m = hub.fineTune(ref, keep);
+        } catch (HubException e) {
+            var kept = hub.named(ref.toString());
+            if (e.reason() != HubException.Reason.OFFLINE || kept.isEmpty() || !kept.get().fineTune().kept().equals(keep)) throw e;
+            m = kept.get();
+        }
+        out.println(m.id() + ": " + m.title() + " (" + m.engine() + ")");
+        ModelSet base = ModelCatalog.base(m);
+        int w = m.parts().stream().mapToInt(p -> p.role().length()).max().orElse(0);
+        for (Part p : m.parts()) {
+            boolean own = base.part(p.role()).map(bp -> bp.equals(p)).orElse(false);
+            out.printf("  %-" + w + "s  %s%n", p.role(), own ? "from " + base.id() + (m.fineTune().kept().contains(p.role()) ? " (kept)" : "")
+                    : "from " + p.primary().repo() + " " + Fmt.name(p.primary().file()));
+        }
+        notes(m, out);
+        pull(m);
+        out.println(m.fineTune().repo() + " @ " + m.fineTune().commit().substring(0, 12) + ", kept in " + hub.setsFolder());
+        String hint = tryIt(m);
+        if (hint != null) out.println(hint);
         return 0;
     }
 
@@ -184,10 +266,13 @@ final class Pull {
         return hub.pull(set, new PullLine(err, interactive));
     }
 
-    /** What to know before pulling a set: its license, where it limits use, and whether its repo is gated. */
+    /**
+     * What to know before pulling a set: its license, where it limits use, and whether its repo is gated (a fine-tune's
+     * base's, for the parts it takes from it).
+     */
     static void notes(ModelSet m, PrintStream out) {
         if (m.license() != null) out.println("  License: " + m.license());
-        if (m.gated()) out.println("  Gated: accept the terms on huggingface.co/" + m.parts().get(0).primary().repo()
+        if (m.gated()) out.println("  Gated: accept the terms on huggingface.co/" + ModelCatalog.base(m).parts().get(0).primary().repo()
                 + " and set HF_TOKEN (or run `hf auth login`) first.");
     }
 

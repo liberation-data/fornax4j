@@ -1,0 +1,218 @@
+package org.fornax4j.hub;
+
+import org.fornax4j.hub.ModelSet.FineTune;
+import org.fornax4j.hub.ModelSet.Part;
+import org.fornax4j.hub.ModelSet.Source;
+import org.fornax4j.hub.RepoIndex.RepoFile;
+import org.fornax4j.hub.RepoIndex.RepoInfo;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * Matches a fine-tune's repo to its base set's parts and checks each part, all from the Hub's file list and the files'
+ * headers, before anything is downloaded ({@link FornaxHub#fineTune}). No model's name is known to it: a part's role says
+ * which of ComfyUI's folders it is in ({@link ModelFolders#folders}), at any depth ({@code split/vae/},
+ * {@code split_files/vae/}), and its header which of two roles that share a folder it is (a video and an audio VAE in
+ * {@code vae/}). A repo without ComfyUI's folders has each file matched to a role by its header alone.
+ *
+ * <ol>
+ *   <li>The repo's file list at the revision, which pins the commit: its GGUF and safetensors files, but a LoRA's and a
+ *       sharded checkpoint's, which no part is.</li>
+ *   <li>Each file's roles: those of the base's parts whose folders it is in. A file in one role's folders only is that
+ *       role's; one in several's (or any, in a repo without the folders) is read, and is the first role whose base part it
+ *       fits. In the folders, a file that fits none is refused, naming the tensor that differs; without them, it is no
+ *       part and is passed over.</li>
+ *   <li>Each role with several files is narrowed to the variant's; with no variant, or none of them the variant's, the
+ *       refusal lists them all, with sizes, and for each role whether it comes from the repo or the base.</li>
+ *   <li>Each part chosen is checked against the base's: its header, by a {@code Range} request, against the base's,
+ *       read from disk when the base has it there, else from the Hub the same way.</li>
+ * </ol>
+ * A role the repo has no file for, and one kept ({@code --keep}), is the base's part.
+ */
+final class FineTuneResolver {
+    /** A sharded file's name ({@code -00001-of-00003}): no part is several files. */
+    private static final Pattern SHARD = Pattern.compile(".*-\\d{5}-of-\\d{5}\\.[A-Za-z]+");
+
+    private final FornaxHub hub;
+    private final RepoIndex index;
+    /** Headers read for this resolution, by repo, commit and path: a base's VAE is read once for two files. */
+    private final Map<String, Optional<PartHeader>> headers = new HashMap<>();
+
+    FineTuneResolver(FornaxHub hub, RepoIndex index) {
+        this.hub = hub;
+        this.index = index;
+    }
+
+    /**
+     * The fine-tune {@code ref} names, of {@code base}, with the roles {@code keep} names taken from the base. Nothing is
+     * downloaded: the Hub is asked for the repo's file list and for headers.
+     *
+     * @throws IllegalArgumentException for a base no fine-tune can be of, a role to keep the base hasn't, a repo with no
+     *         part of the base's, a role with several files the variant doesn't settle (naming them), or a part that
+     *         doesn't fit its base's (naming it and the first tensor that differs)
+     * @throws HubException as the Hub refuses the repo, a revision or a file, and offline
+     */
+    ModelSet resolve(FineTuneRef ref, ModelSet base, Collection<String> keep) throws IOException {
+        if (!FineTunes.KINDS.contains(base.kind()) || base.parts().size() < 2)
+            throw new IllegalArgumentException(base.id() + " is " + base.kind().aNoun() + " of " + base.parts().size()
+                    + " part" + (base.parts().size() == 1 ? "" : "s") + "; a fine-tune is run as a set of a multi-part image or video "
+                    + "model's (" + String.join(", ", hub.catalogue().stream().filter(m -> FineTunes.KINDS.contains(m.kind())
+                    && m.parts().size() > 1).map(ModelSet::id).toList()) + ")");
+        List<String> roles = base.parts().stream().map(Part::role).toList();
+        for (String k : keep)
+            if (!roles.contains(k)) throw new IllegalArgumentException(base.id() + " has no part " + k + " to keep; its parts are "
+                    + String.join(", ", roles));
+        String revision = ref.revision() == null ? "main" : ref.revision();
+        RepoInfo info = index.info(ref.repo(), revision);
+        String commit = info.commit();
+        List<RepoFile> weights = info.files().stream().filter(f -> PartHeader.isWeights(f.path()))
+                .filter(f -> !SHARD.matcher(GgufFiles.name(f.path())).matches())
+                .filter(f -> !ModelFolders.folderOf(f.path()).map(d -> d.equals("loras")).orElse(false)).toList();
+        boolean foldered = weights.stream().anyMatch(f -> ModelFolders.folderOf(f.path()).isPresent());
+
+        Map<String, List<RepoFile>> byRole = new LinkedHashMap<>();
+        for (String r : roles) byRole.put(r, new ArrayList<>());
+        for (RepoFile f : weights) {
+            List<String> candidates = roles(f, base, foldered);
+            if (candidates.isEmpty()) continue;
+            if (candidates.size() == 1) { byRole.get(candidates.get(0)).add(f); continue; }
+            Optional<String> role = classify(ref.repo(), commit, f, base, candidates, foldered);
+            role.ifPresent(r -> byRole.get(r).add(f));
+        }
+        for (String k : keep) byRole.get(k).clear();
+
+        if (byRole.values().stream().allMatch(List::isEmpty))
+            throw new IllegalArgumentException(ref.repo() + " has no part of " + base.id() + (keep.isEmpty() ? "" : " but those kept")
+                    + ": none of its files is in a ComfyUI folder of " + base.id() + "'s parts ("
+                    + String.join(", ", roles.stream().filter(r -> !ModelFolders.folders(r).isEmpty())
+                    .map(r -> r + ": " + String.join("/, ", ModelFolders.folders(r)) + "/").toList())
+                    + "), or fits one of them");
+
+        if (ref.variant() != null && byRole.values().stream().flatMap(List::stream).noneMatch(f -> Variants.has(f.path(), ref.variant())))
+            throw new IllegalArgumentException("No part of " + ref.repo() + " is " + ref.variant() + ". " + listing(ref, base, byRole));
+        Map<String, RepoFile> chosen = new LinkedHashMap<>();
+        boolean ambiguous = false;
+        for (var e : byRole.entrySet()) {
+            List<RepoFile> files = e.getValue();
+            if (files.isEmpty()) continue;
+            List<RepoFile> picked = ref.variant() == null ? files
+                    : files.stream().filter(f -> Variants.has(f.path(), ref.variant())).toList();
+            if (picked.isEmpty() && files.size() == 1) picked = files;   // the one precision the repo has of it
+            if (picked.size() == 1) chosen.put(e.getKey(), picked.get(0));
+            else ambiguous = true;
+        }
+        if (ambiguous)
+            throw new IllegalArgumentException(ref.repo() + " has several " + (ref.variant() == null ? "variants" : ref.variant()
+                    + " files") + " of a part; name one, as " + ref.withBase(base.id()).withVariant("<variant>") + ". "
+                    + listing(ref, base, byRole) + " Nothing was downloaded.");
+
+        for (var e : chosen.entrySet()) {   // nothing is downloaded until every part is checked
+            Part own = base.part(e.getKey()).orElseThrow();
+            Optional<String> why = check(ref.repo(), commit, e.getValue(), own);
+            if (why.isPresent()) throw misfit(ref, base, e.getKey(), e.getValue(), why.get());
+        }
+
+        Map<String, Source> sources = new LinkedHashMap<>();
+        chosen.forEach((role, f) -> sources.put(role, new Source(ref.repo(), f.path(), commit, f.sha256())));
+        FineTune ft = new FineTune(base.id(), ref.repo(), ref.revision(), commit, ref.variant(),
+                roles.stream().filter(keep::contains).toList());
+        return FineTunes.assemble(base, ft, sources);
+    }
+
+    /**
+     * The roles a file may be in: in the folders, those of the base's parts whose ComfyUI folders the file is in; without
+     * them, every part that has a ComfyUI folder at all (a tokenizer's or a config's has none).
+     */
+    private static List<String> roles(RepoFile f, ModelSet base, boolean foldered) {
+        Optional<String> folder = ModelFolders.folderOf(f.path());
+        if (foldered && folder.isEmpty()) return List.of();
+        return base.parts().stream().map(Part::role).filter(r -> foldered
+                ? ModelFolders.folders(r).contains(folder.get()) : !ModelFolders.folders(r).isEmpty()).toList();
+    }
+
+    /**
+     * The role of a file several roles could have, by its header: the first whose base part it fits. In the folders, one
+     * that fits none is refused, naming the difference from the first; without them, it is no part.
+     */
+    private Optional<String> classify(String repo, String commit, RepoFile f, ModelSet base, List<String> roles,
+                                      boolean foldered) throws IOException {
+        String first = null;
+        for (String r : roles) {
+            Optional<String> why = check(repo, commit, f, base.part(r).orElseThrow());
+            if (why.isEmpty()) return Optional.of(r);
+            if (first == null) first = why.get();
+        }
+        if (!foldered) return Optional.empty();
+        throw new IllegalArgumentException(repo + " " + f.path() + " fits none of " + base.id() + "'s " + String.join(", ", roles)
+                + ": against its " + roles.get(0) + ", " + first + ". --keep " + String.join(",", roles)
+                + " takes the base's instead. Nothing was downloaded.");
+    }
+
+    /** Why the repo's file can't stand in for the base's part, by their headers; empty when it can. */
+    private Optional<String> check(String repo, String commit, RepoFile f, Part own) throws IOException {
+        Optional<PartHeader> theirs = header(repo, commit, f.path());
+        if (theirs.isEmpty()) return Optional.of("its header can't be read as a GGUF's or a safetensors file's");
+        Optional<PartHeader> base = baseHeader(own);
+        if (base.isEmpty()) return Optional.of("the base's " + own.role() + "'s header can't be read to hold it to");
+        return theirs.get().mismatch(base.get(), ModelFolders.folders(own.role()).contains("text_encoders"));
+    }
+
+    /** The base part's header: from its file where the base has it on disk, else from the Hub. */
+    private Optional<PartHeader> baseHeader(Part own) throws IOException {
+        Optional<Path> onDisk = hub.find(own);
+        if (onDisk.isPresent()) return PartHeader.read(onDisk.get());
+        Source s = own.primary();
+        return header(s.repo(), s.revision(), s.file());
+    }
+
+    private Optional<PartHeader> header(String repo, String revision, String path) throws IOException {
+        String key = repo + "@" + revision + "/" + path;
+        Optional<PartHeader> h = headers.get(key);
+        if (h == null) {
+            h = PartHeader.read(index, repo, revision, path);
+            headers.put(key, h);
+        }
+        return h;
+    }
+
+    private static IllegalArgumentException misfit(FineTuneRef ref, ModelSet base, String role, RepoFile f, String why) {
+        return new IllegalArgumentException(ref.repo() + " " + f.path() + " doesn't fit in place of " + base.id() + "'s "
+                + role + ": " + why + ". --keep " + role + " takes the base's instead. Nothing was downloaded.");
+    }
+
+    /**
+     * Each role, and where its part would come from: the repo's files for it, each with its variant and size, or the
+     * base. What a refusal shows, so the variant to name can be picked from it.
+     */
+    private static String listing(FineTuneRef ref, ModelSet base, Map<String, List<RepoFile>> byRole) {
+        Set<String> variants = new LinkedHashSet<>();
+        StringBuilder b = new StringBuilder();
+        int w = byRole.keySet().stream().mapToInt(String::length).max().orElse(0);
+        for (var e : byRole.entrySet()) {
+            b.append("\n  ").append(String.format("%-" + w + "s", e.getKey())).append("  ");
+            if (e.getValue().isEmpty()) {
+                b.append("from ").append(base.id()).append(" (the base): ").append(base.part(e.getKey()).orElseThrow().primary().fileName());
+                continue;
+            }
+            b.append("from ").append(ref.repo()).append(':');
+            for (RepoFile f : e.getValue()) {
+                String v = Variants.of(f.path()).orElse(null);
+                if (v != null) variants.add(v);
+                b.append("\n  ").append(" ".repeat(w)).append("    ").append(v == null ? "(no variant in its name)" : v)
+                        .append("  ").append(FornaxHub.bytes(Math.max(0, f.size()))).append("  ").append(RepoIndex.CONTROL.matcher(f.path()).replaceAll("?"));
+            }
+        }
+        return "Its parts:" + b + (variants.isEmpty() ? "" : "\n  Variants: " + String.join(", ", variants));
+    }
+}

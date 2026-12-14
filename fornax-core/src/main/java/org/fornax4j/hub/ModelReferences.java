@@ -64,8 +64,8 @@ public final class ModelReferences {
     public static Optional<Map<String, Path>> locate(String s, Engine engine, FornaxHub hub) {
         check(s, engine, hub);
         if (!hub.isReference(s)) return Optional.empty();
-        var alias = hub.alias(s);
         try {
+            var alias = FineTuneRef.looksLike(s) ? hub.set(s) : hub.alias(s);
             // fetch, checked first; a ComfyUI set's part too, as an engine's per-file argument takes one (#889)
             ModelSet set = alias.isPresent() ? alias.get() : hub.resolve(ModelRef.parse(s), false);
             if (set.parts().stream().noneMatch(p -> engine.roles().contains(p.role())))
@@ -91,7 +91,8 @@ public final class ModelReferences {
         Objects.requireNonNull(s, "model");
         if (ModelRef.urlHint(s).isPresent()) ModelRef.parse(s);   // throws, naming the reference to use instead
         if (!hub.isReference(s)) return;
-        var alias = hub.alias(s);   // refused before fetching: an image model's files are gigabytes
+        // refused before fetching: an image model's files are gigabytes; a fine-tune not yet pulled is of its base's kind
+        var alias = hub.alias(s).or(() -> FineTuneRef.tryParse(s).flatMap(r -> FineTunes.base(r, hub.catalogue())));
         if (alias.isPresent() && !engine.kinds().contains(alias.get().kind()))
             throw new IllegalArgumentException(s + " is " + aKind(alias.get()) + "; " + engine.name() + " loads " + engine.loads());
     }
@@ -113,8 +114,8 @@ public final class ModelReferences {
     }
 
     /**
-     * For an engine that loads several files from one name: the files of the catalogue set with that name, by role,
-     * downloaded if they aren't in the cache yet.
+     * For an engine that loads several files from one name: the files of the catalogue set with that name, or of the
+     * fine-tune of one that reference names ({@link FornaxHub#set}), by role, downloaded if they aren't in the cache yet.
      *
      * @param runs the native engine the set must be for ({@link ModelSet#engine()}, such as {@code "acestep.cpp"}), or
      *             null for any of the engine's kinds
@@ -129,7 +130,9 @@ public final class ModelReferences {
     /** {@link #set(String, Engine, String)} with the given hub. */
     public static Map<String, Path> set(String name, Engine engine, String runs, FornaxHub hub) {
         Objects.requireNonNull(name, "model");
-        var found = hub.alias(name);
+        Optional<ModelSet> found;
+        try { found = hub.set(name); }   // a fine-tune not yet pulled is assembled from its repo, checked, before the pull
+        catch (IOException e) { throw new UncheckedIOException(name + ": " + e.getMessage(), e); }
         if (found.isEmpty())
             throw new IllegalArgumentException(name + " isn't a model set Fornax knows; " + engine.name() + " loads "
                     + engine.loads() + " by name (" + String.join(", ", hub.catalogue().stream().filter(m -> fits(m, engine, runs))

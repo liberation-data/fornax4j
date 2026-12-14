@@ -38,9 +38,13 @@ import java.util.Set;
  *                are not among {@link #parts}, so whatever loads, requires, sizes or offers the set as it is (the
  *                server, Fornax Studio, a pull without them) leaves them out without having to know of them; what
  *                should see them asks for them ({@link #allParts}, {@link #including}, {@link #group}).
+ * @param fineTune what a community fine-tune of a catalogue set was assembled from ({@link FineTunes}): its base set,
+ *                its repo and commit, its variant and the roles kept from the base; null for any other set. A fine-tune
+ *                behaves as its base wherever the catalogue keys behaviour on a set ({@link ModelCatalog#base}).
  */
 public record ModelSet(String id, Kind kind, String title, String engine, List<Part> parts, String license,
-                       boolean gated, List<String> aliases, Set<Capability> capabilities, List<OptionalGroup> optional) {
+                       boolean gated, List<String> aliases, Set<Capability> capabilities, List<OptionalGroup> optional,
+                       FineTune fineTune) {
 
     /**
      * What a model makes. {@link #noun()} names a kind in words, the same way wherever Fornax names one (the CLI, the
@@ -199,6 +203,29 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         }
     }
 
+    /**
+     * What a fine-tune set ({@link FineTunes}) was assembled from, as its manifest records it.
+     *
+     * @param base    the catalogue set's id it is a fine-tune of, such as {@code "ltx-2.5-distilled"}
+     * @param repo    the Hugging Face repo its own parts come from
+     * @param revision the revision its reference names ({@code @v2}), null for the default branch
+     * @param commit  the commit that revision named when the set was assembled: every part of the repo is at it
+     * @param variant the precision its reference picks ({@code q8_0}, {@code fp8}), in lower case; null for none
+     * @param kept    the roles whose part is the base's though the repo has one ({@code --keep})
+     */
+    public record FineTune(String base, String repo, String revision, String commit, String variant, List<String> kept) {
+        public FineTune {
+            Objects.requireNonNull(base, "base");
+            Objects.requireNonNull(repo, "repo");
+            Objects.requireNonNull(commit, "commit");
+            if (!CacheLayout.isCommit(commit)) throw new IllegalArgumentException("not a commit: " + commit);
+            kept = List.copyOf(kept);
+        }
+
+        /** The reference that names the set: {@code <base>+<owner>/<repo>[@revision][:variant]}. */
+        public FineTuneRef reference() { return new FineTuneRef(base, repo, revision, variant); }
+    }
+
     public ModelSet {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(title, "title");
@@ -215,6 +242,12 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
             throw new IllegalArgumentException(id + " has two parts in the same role");
         if (optional.stream().map(OptionalGroup::name).distinct().count() != optional.size())
             throw new IllegalArgumentException(id + " has two optional groups of the same name");
+    }
+
+    /** A set that is no fine-tune ({@link #fineTune}), as every set was before there were any. */
+    public ModelSet(String id, Kind kind, String title, String engine, List<Part> parts, String license, boolean gated,
+                    List<String> aliases, Set<Capability> capabilities, List<OptionalGroup> optional) {
+        this(id, kind, title, engine, parts, license, gated, aliases, capabilities, optional, null);
     }
 
     /** A set with no {@link #optional} groups, as before there were any. */
@@ -255,17 +288,17 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         };
     }
 
-    public ModelSet withLicense(String license) { return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities, optional); }
+    public ModelSet withLicense(String license) { return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities, optional, fineTune); }
 
-    public ModelSet withGated(boolean gated) { return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities, optional); }
+    public ModelSet withGated(boolean gated) { return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities, optional, fineTune); }
 
-    public ModelSet withAliases(String... aliases) { return new ModelSet(id, kind, title, engine, parts, license, gated, List.of(aliases), capabilities, optional); }
+    public ModelSet withAliases(String... aliases) { return new ModelSet(id, kind, title, engine, parts, license, gated, List.of(aliases), capabilities, optional, fineTune); }
 
     /** This set with one more {@link #optional} group. */
     public ModelSet withOptional(OptionalGroup group) {
         List<OptionalGroup> groups = new ArrayList<>(optional);
         groups.add(group);
-        return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities, groups);
+        return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, capabilities, groups, fineTune);
     }
 
     /** The optional group of this name. */
@@ -303,7 +336,7 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         }
         if (!wanted.isEmpty()) throw new IllegalArgumentException(id + " has no optional " + String.join(", ", wanted)
                 + (optional.isEmpty() ? "; it has no optional parts" : "; it has " + groupNames()));
-        return new ModelSet(id, kind, title, engine, all, license, gated, aliases, capabilities, rest);
+        return new ModelSet(id, kind, title, engine, all, license, gated, aliases, capabilities, rest, fineTune);
     }
 
     /**
@@ -333,7 +366,7 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
     public ModelSet withCapabilities(Capability... capabilities) {
         Set<Capability> declared = EnumSet.noneOf(Capability.class);
         Collections.addAll(declared, capabilities);
-        return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, declared, optional);
+        return new ModelSet(id, kind, title, engine, parts, license, gated, aliases, declared, optional, fineTune);
     }
 
     /** The part in {@code role}. */
@@ -351,7 +384,7 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         List<Part> rest = new ArrayList<>(parts);
         rest.removeIf(p -> p.role().equals(role));
         return new ModelSet(id + idSuffix, kind, title + titleSuffix, engine, rest, license, gated, List.of(), capabilities,
-                optional);
+                optional, fineTune);
     }
 
     /** Whether {@code name} is this set's id or one of its aliases, ignoring case. */

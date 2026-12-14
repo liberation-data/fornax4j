@@ -1,0 +1,211 @@
+package org.fornax4j.hub;
+
+import org.fornax4j.Json;
+import org.fornax4j.hub.ModelSet.FineTune;
+import org.fornax4j.hub.ModelSet.Part;
+import org.fornax4j.hub.ModelSet.Source;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.stream.Stream;
+
+/**
+ * Community fine-tunes of catalogue sets, run as sets of their own (#890): a fine-tune of LTX-2.5, Wan, FLUX or another
+ * multi-part image or video set ships some of its parts in a Hugging Face repo, often in several precisions and in
+ * ComfyUI's layout, and takes the rest from the base set. {@link FineTuneRef} names one
+ * ({@code ltx-2.5-distilled+owner/repo:q8_0}); {@link FornaxHub#fineTune} matches the repo's files to the base's parts and
+ * checks each against the base's header before anything is downloaded; a pull pins the set (the repo's commit, each
+ * part's sha256) and keeps it here, as a small JSON manifest in {@code sets/} under Fornax4j's own folder
+ * ({@link FornaxHome}), so that its reference names it from then on, offline too, and it is listed, removed and evicted
+ * as any set is.
+ *
+ * <p>A fine-tune behaves as its base wherever the catalogue keys behaviour on a set (steps, guidance, capabilities,
+ * the video recipe: {@link ModelCatalog#base}). Its parts are the base's model's, of the same shapes, so what was
+ * measured and tuned for the base holds for it.
+ */
+public final class FineTunes {
+    /** The kinds of set a fine-tune can be of: the multi-part image and video sets stable-diffusion.cpp runs. */
+    static final java.util.Set<ModelSet.Kind> KINDS = java.util.EnumSet.of(ModelSet.Kind.IMAGE, ModelSet.Kind.VIDEO);
+
+    private final Path dir;
+
+    /** The fine-tunes kept in {@code dir}, a {@code sets/} folder. */
+    public FineTunes(Path dir) { this.dir = dir; }
+
+    /** The fine-tunes in the usual place: {@link FornaxHome#sets()}, as its settings name it now. */
+    public static FineTunes standard() { return new FineTunes(FornaxHome.sets()); }
+
+    /** The folder the manifests are kept in. */
+    public Path dir() { return dir; }
+
+    // ---- saved sets ----
+
+    /**
+     * The fine-tune {@code name} names, if a pull has kept it: from its manifest alone, never the Hub. Empty for a name
+     * that isn't a fine-tune reference, one whose base isn't in {@code catalogue}, or one not kept here.
+     */
+    public Optional<ModelSet> saved(String name, Collection<ModelSet> catalogue) {
+        Optional<FineTuneRef> ref = FineTuneRef.tryParse(name);
+        if (ref.isEmpty()) return Optional.empty();
+        Optional<ModelSet> base = base(ref.get(), catalogue);
+        if (base.isEmpty()) return Optional.empty();
+        return read(manifest(ref.get().withBase(base.get().id())), catalogue)
+                .filter(m -> m.id().equals(ref.get().withBase(base.get().id()).toString()));
+    }
+
+    /** Every fine-tune kept here whose base is in {@code catalogue}, by reference; a manifest that can't be read is passed over. */
+    public List<ModelSet> saved(Collection<ModelSet> catalogue) {
+        if (!Files.isDirectory(dir)) return List.of();
+        List<ModelSet> out = new ArrayList<>();
+        try (Stream<Path> l = Files.list(dir)) {
+            for (Path p : l.filter(f -> f.getFileName().toString().endsWith(".json")).sorted().toList())
+                read(p, catalogue).ifPresent(out::add);
+        } catch (IOException e) {
+            return List.of();   // a folder that can't be listed has no set to offer
+        }
+        out.sort(java.util.Comparator.comparing(ModelSet::id));
+        return List.copyOf(out);
+    }
+
+    /**
+     * Keeps a fine-tune, pinned: its manifest records its reference, base, repo and commit, variant and kept roles, and
+     * each part's repo, path, revision and sha256 ({@code sha256s} by role, for a part whose source names none; null
+     * where it isn't known). Written whole and then moved into place, so a reader never sees half of one. A manifest of
+     * the same reference is replaced: the last pull of it is the set.
+     */
+    void save(ModelSet set, Map<String, String> sha256s) throws IOException {
+        FineTune ft = set.fineTune();
+        if (ft == null) throw new IllegalArgumentException(set.id() + " isn't a fine-tune");
+        StringBuilder b = new StringBuilder("{\n");
+        b.append("  \"reference\": ").append(Json.quote(set.id())).append(",\n");
+        b.append("  \"base\": ").append(Json.quote(ft.base())).append(",\n");
+        b.append("  \"repo\": ").append(Json.quote(ft.repo())).append(",\n");
+        b.append("  \"revision\": ").append(ft.revision() == null ? "null" : Json.quote(ft.revision())).append(",\n");
+        b.append("  \"commit\": ").append(Json.quote(ft.commit())).append(",\n");
+        b.append("  \"variant\": ").append(ft.variant() == null ? "null" : Json.quote(ft.variant())).append(",\n");
+        b.append("  \"kept\": [").append(String.join(", ", ft.kept().stream().map(Json::quote).toList())).append("],\n");
+        b.append("  \"parts\": {");
+        for (int i = 0; i < set.parts().size(); i++) {
+            Part p = set.parts().get(i);
+            Source s = p.primary();
+            String sha = s.sha256() != null ? s.sha256() : sha256s.get(p.role());
+            if (sha != null && (!CacheLayout.isSha256(sha) || !CacheLayout.isCommit(s.revision()))) sha = null;
+            b.append(i == 0 ? "\n" : ",\n").append("    ").append(Json.quote(p.role())).append(": {\"repo\": ")
+                    .append(Json.quote(s.repo())).append(", \"path\": ").append(Json.quote(s.file()))
+                    .append(", \"revision\": ").append(Json.quote(s.revision())).append(", \"sha256\": ")
+                    .append(sha == null ? "null" : Json.quote(sha)).append('}');
+        }
+        b.append("\n  }\n}\n");
+        Files.createDirectories(dir);
+        Path target = manifest(ft.reference()), tmp = target.resolveSibling(target.getFileName() + ".tmp");
+        Files.writeString(tmp, b, StandardCharsets.UTF_8);
+        Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+    }
+
+    /** Deletes a fine-tune's manifest, once its files are gone ({@link FornaxHub#evict}); whether there was one. */
+    boolean forget(ModelSet set) throws IOException {
+        return set.fineTune() != null && Files.deleteIfExists(manifest(set.fineTune().reference()));
+    }
+
+    /**
+     * The manifest of a reference, its base written as the base's id: a file name of the reference's own characters
+     * where they are safe in one, and a hash of the whole, so that two references never share a file.
+     */
+    Path manifest(FineTuneRef ref) {
+        String id = ref.toString();
+        String safe = id.replace("/", "--").replaceAll("[^A-Za-z0-9._+@-]", "_");
+        if (safe.length() > 120) safe = safe.substring(0, 120);
+        try {
+            byte[] h = MessageDigest.getInstance("SHA-256").digest(id.getBytes(StandardCharsets.UTF_8));
+            return dir.resolve(safe + "." + HexFormat.of().formatHex(h, 0, 4) + ".json");
+        } catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
+
+    /** The set a manifest keeps, or empty for one that is missing, damaged, or of a base no longer in the catalogue. */
+    private static Optional<ModelSet> read(Path manifest, Collection<ModelSet> catalogue) {
+        try {
+            Object json = Json.parse(Files.readString(manifest, StandardCharsets.UTF_8));
+            if (!(Json.get(json, "base") instanceof String baseId) || !(Json.get(json, "repo") instanceof String repo)
+                    || !(Json.get(json, "commit") instanceof String commit) || !(Json.get(json, "parts") instanceof Map<?, ?> parts))
+                return Optional.empty();
+            ModelSet base = catalogue.stream().filter(m -> m.id().equals(baseId)).findFirst().orElse(null);
+            if (base == null) return Optional.empty();
+            List<String> kept = new ArrayList<>();
+            if (Json.get(json, "kept") instanceof List<?> k) for (Object o : k) if (o instanceof String s) kept.add(s);
+            FineTune ft = new FineTune(baseId, repo, Json.get(json, "revision") instanceof String r ? r : null, commit,
+                    Json.get(json, "variant") instanceof String v ? v : null, kept);
+            Map<String, Source> sources = new LinkedHashMap<>();
+            for (Part p : base.parts()) {
+                if (!(parts.get(p.role()) instanceof Map<?, ?> s) || !(s.get("repo") instanceof String r)
+                        || !(s.get("path") instanceof String path) || !(s.get("revision") instanceof String rev))
+                    return Optional.empty();
+                sources.put(p.role(), new Source(r, path, rev, s.get("sha256") instanceof String sha ? sha : null));
+            }
+            return Optional.of(assemble(base, ft, sources));
+        } catch (NoSuchFileException e) {
+            return Optional.empty();
+        } catch (IOException | RuntimeException e) {   // damaged, or naming what no set can be: not a set to offer
+            return Optional.empty();
+        }
+    }
+
+    // ---- the set ----
+
+    /** The catalogue set a reference's base names, by id or alias, if it is one a fine-tune can be of. */
+    static Optional<ModelSet> base(FineTuneRef ref, Collection<ModelSet> catalogue) {
+        return catalogue.stream().filter(m -> m.isNamed(ref.base().strip())).findFirst();
+    }
+
+    /**
+     * The fine-tune as a set: its id the reference (its base by id), its kind, engine and capabilities the base's, a
+     * title that names the base, the repo and the variant, and the base's license with a note that the fine-tune's own
+     * applies to its parts. A role whose source is the base's own part's file is the base's part, every source of it.
+     */
+    static ModelSet assemble(ModelSet base, FineTune ft, Map<String, Source> sources) {
+        List<Part> parts = new ArrayList<>();
+        boolean gated = false;
+        for (Part p : base.parts()) {
+            Source s = sources.get(p.role());
+            Source b = p.primary();
+            boolean basePart = s == null || s.repo().equals(b.repo()) && s.file().equals(b.file()) && s.revision().equals(b.revision());
+            parts.add(basePart ? p : new Part(p.role(), List.of(s)));
+            gated |= basePart && base.gated();
+        }
+        return new ModelSet(ft.reference().toString(), base.kind(), title(base, ft), base.engine(), parts, license(base, ft),
+                gated, List.of(), base.capabilities(), List.of(), ft);
+    }
+
+    /**
+     * A fine-tune's title: its base's, without the note in parentheses, then the repo, the revision it names and the
+     * variant, and that it is a fine-tune: "LTX-2.5 22B distilled, owner/repo Q8_0 (fine-tune)". The base's last word of
+     * its id ({@code distilled}, {@code dev}, {@code turbo}) is added where its title lacks it, so the fine-tunes of two
+     * sets of one model are told apart.
+     */
+    static String title(ModelSet base, FineTune ft) {
+        String name = base.title().replaceFirst("\\s*\\([^)]*\\)$", "");
+        String word = base.id().substring(base.id().lastIndexOf('-') + 1);
+        if (word.matches("[a-z]+") && !name.toLowerCase(Locale.ROOT).contains(word)) name += " " + word;
+        return name + ", " + ft.repo() + (ft.revision() == null ? "" : "@" + ft.revision())
+                + (ft.variant() == null ? "" : " " + ft.variant().toUpperCase(Locale.ROOT)) + " (fine-tune)";
+    }
+
+    /** The base's license, where it has one, and the fine-tune's own, which its repo's card states. */
+    static String license(ModelSet base, FineTune ft) {
+        return (base.license() == null ? "" : base.license() + "; ") + "the fine-tune's own license, on " + ft.repo()
+                + "'s model card, applies to its parts too";
+    }
+}

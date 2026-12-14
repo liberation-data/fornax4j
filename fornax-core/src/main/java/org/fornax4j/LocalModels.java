@@ -923,7 +923,7 @@ public final class LocalModels {
                 out.putIfAbsent(id, new Here(id, use, traits(id, use, ModelCatalog.byName(id).orElse(null), template),
                         e.loaded()));
         }
-        for (ModelSet m : ModelCatalog.all()) {
+        for (ModelSet m : ModelCatalog.withSaved()) {   // a fine-tune a pull kept, by its reference, beside its base
             if (out.containsKey(m.id())) continue;
             Capability use = use(m.id(), Optional.empty());
             if (uses.contains(use) && fits(m.kind(), use) && hub.status(m).available())

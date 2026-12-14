@@ -4,7 +4,6 @@ import org.fornax4j.cli.Args.UsageException;
 import org.fornax4j.hub.Eviction;
 import org.fornax4j.hub.EvictionPlan;
 import org.fornax4j.hub.FornaxHub;
-import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelRef;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.hub.ModelSet.Part;
@@ -28,7 +27,7 @@ final class Remove {
     static final Set<String> FLAGS = Set.of("dry-run", "yes");
 
     static final String USAGE = """
-            usage: fornax rm <alias | org/name[:file]> [--dry-run] [--yes]
+            usage: fornax rm <alias | fine-tune | org/name[:file]> [--dry-run] [--yes]
 
               --dry-run   list each file it would delete and each model it would break; delete nothing
               --yes       don't ask before removing files another downloaded model needs
@@ -37,7 +36,9 @@ final class Remove {
             parts' too (fornax pull <alias> --with ...: FLUX 3 Image Klein's prompt upsampler). A model pulled by
             reference goes the same way: org/name[:TAG] removes the files that reference names
             (unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M, or a file by its path), and org/name alone every file of that
-            repo in the cache. A file another downloaded model also uses is kept (ACE-Step's VAE, say) while that model
+            repo in the cache. A fine-tune pulled as <set>+<org/name>[:VARIANT] goes by that reference, its files
+            and its saved set too; the base's files it uses stay while the base has files of its own there. A file
+            another downloaded model also uses is kept (ACE-Step's VAE, say) while that model
             has files of its own there. A model all of whose files this one shares (ace-step-turbo, removing ace-step)
             would lose them: rm names it and asks first, or without a terminal refuses unless given --yes. Files in
             FORNAX_MODEL_DIRS are never touched.""";
@@ -81,7 +82,7 @@ final class Remove {
      * files once it is gone), else what the cache has of the reference; a failure naming what rm takes.
      */
     static ModelSet model(String name, FornaxHub hub) throws IOException {
-        var alias = ModelCatalog.byName(name);
+        var alias = hub.named(name);   // a catalogue set, or a fine-tune a pull kept
         if (alias.isPresent()) return alias.get().includingAll();
         var ref = ModelRef.tryParse(name).orElseThrow(() -> new Main.Failure("No alias " + name + "; fornax rm takes "
                 + Models.aliases() + ", or a model pulled by reference, as org/name[:file]."));
@@ -95,6 +96,7 @@ final class Remove {
      * {@code set+group}) the group of its set with the pull that brings it back.
      */
     static String name(ModelSet set) {
+        if (set.fineTune() != null) return set.id();   // a fine-tune's + is its reference's, not an optional group's
         int plus = set.id().indexOf('+');
         if (plus < 0) return set.id();
         String base = set.id().substring(0, plus), group = set.id().substring(plus + 1);

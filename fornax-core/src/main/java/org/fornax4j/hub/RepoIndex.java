@@ -30,8 +30,17 @@ import java.util.regex.Pattern;
  * ({@link #ggufMetadata}), for what a model is before it is downloaded. Only those: {@link FornaxHub} downloads the files.
  */
 public final class RepoIndex {
-    /** A file in a repo, with its size (-1 when the Hub didn't say). */
-    public record RepoFile(String path, long size) {}
+    /**
+     * A file in a repo, with its size (-1 when the Hub didn't say) and, for an LFS file (weights), the sha256 the Hub's
+     * list gives it (null for a git file, or where the list doesn't say): what a set pins it by ({@link FineTunes}).
+     */
+    public record RepoFile(String path, long size, String sha256) {
+        public RepoFile {
+            if (sha256 != null && !CacheLayout.isSha256(sha256)) sha256 = null;
+        }
+
+        public RepoFile(String path, long size) { this(path, size, null); }
+    }
 
     /** A repo's files at a revision, without any whose name has a control character; {@code commit} is the commit the revision named when asked. */
     public record RepoInfo(String repo, String commit, List<RepoFile> files) {
@@ -170,7 +179,7 @@ public final class RepoIndex {
                 if (!(o instanceof Map<?, ?> s) || !(s.get("rfilename") instanceof String path) || CONTROL.matcher(path).find()) continue;
                 long size = s.get("size") instanceof Number n ? n.longValue() : -1;
                 if (Json.get(s, "lfs", "size") instanceof Number n) size = n.longValue();
-                files.add(new RepoFile(path, size));
+                files.add(new RepoFile(path, size, Json.get(s, "lfs", "sha256") instanceof String sha ? sha : null));
             }
         }
         if (!(Json.get(json, "sha") instanceof String commit) || !CacheLayout.isCommit(commit))
@@ -217,25 +226,99 @@ public final class RepoIndex {
      */
     Optional<Map<String, Object>> ggufMetadata(String repo, String commit, String path, Predicate<String> stop, Duration timeout)
             throws IOException {
+        byte[] head = head(repo, commit, path, MAX_HEADER_BYTES, timeout, in -> in.readNBytes(MAX_HEADER_BYTES));
+        return GgufHeader.readUntil(new ByteArrayInputStream(head), stop);
+    }
+
+    /**
+     * The most of a file {@link #safetensorsHeader} and {@link #ggufHeader} read: 64 MiB, as
+     * {@code TextEncoders.MAX_SAFETENSORS_HEADER} caps a safetensors header on disk. A 22B diffusion model's header is a
+     * few MB, its GGUF's tensor table less; a header longer than this isn't read, rather than read cut short.
+     */
+    static final long MAX_TABLE_BYTES = 64L << 20;
+
+    /**
+     * A safetensors file's header in the repo, as JSON (each tensor's {@code dtype}, {@code shape} and
+     * {@code data_offsets}, and {@code __metadata__}), without downloading the file: its 8-byte little-endian length,
+     * then that many bytes, from a {@code Range} request with the rules {@link #ggufMetadata} has (the token to the Hub
+     * alone, never to the CDN; {@link #HEADER_TIMEOUT} for the answer and for the bytes). Empty for a file whose first
+     * bytes aren't a safetensors header, or whose header is over {@link #MAX_TABLE_BYTES}.
+     *
+     * @throws IOException as {@link #ggufMetadata} throws it (a {@link HubException} for a refusal), and an
+     *                     IllegalArgumentException for an unusable endpoint or redirect
+     */
+    public Optional<Map<String, Object>> safetensorsHeader(String repo, String commit, String path) throws IOException {
+        return head(repo, commit, path, MAX_TABLE_BYTES + 8, HEADER_TIMEOUT, PartHeader::safetensors);
+    }
+
+    /**
+     * A GGUF's metadata and tensor table in the repo ({@link GgufHeader#table}), without downloading the file, as
+     * {@link #safetensorsHeader} reads a safetensors header: its tensors' shapes are past the 256 KiB
+     * {@link #ggufMetadata} reads, after a language model's tokenizer. Empty for a file that isn't a GGUF, or whose
+     * header is over {@link #MAX_TABLE_BYTES}.
+     *
+     * @throws IOException as {@link #ggufMetadata} throws it (a {@link HubException} for a refusal), and an
+     *                     IllegalArgumentException for an unusable endpoint or redirect
+     */
+    public Optional<GgufHeader.Table> ggufHeader(String repo, String commit, String path) throws IOException {
+        return head(repo, commit, path, MAX_TABLE_BYTES, HEADER_TIMEOUT, GgufHeader::table);
+    }
+
+    /** What reads the start of a file from its body, which it leaves open. */
+    private interface HeadReader<T> { T read(InputStream in) throws IOException; }
+
+    /**
+     * {@code read} over the first {@code max} bytes of {@code path} at {@code commit}, from a {@code Range} request to the
+     * Hub's {@code /<repo>/resolve/<commit>/<path>}, waiting {@code timeout} for the answer and then for the bytes: the
+     * client's request timeout ends at the answer's headers, so the bytes have their own, and the body is closed when it
+     * passes, which wakes the read. The rest of the file is never read: closing the body drops it.
+     */
+    private <T> T head(String repo, String commit, String path, long max, Duration timeout, HeadReader<T> read)
+            throws IOException {
         if (offline) throw new HubException(Reason.OFFLINE, repo, repo + ": reading " + path + "'s header needs the Hub, and HF_HUB_OFFLINE is set.");
         HubToken.Found token = this.token.get();   // once: each hop, and a refusal's message, have the same one
         HttpResponse<InputStream> r = get(URI.create(this.endpoint.get() + "/" + repo + "/resolve/" + encode(commit) + "/"
-                + HubHttp.encodePath(path)), repo, "bytes=0-" + (MAX_HEADER_BYTES - 1), timeout, token);
-        byte[] head;
+                + HubHttp.encodePath(path)), repo, "bytes=0-" + (max - 1), timeout, token);
         var late = new AtomicBoolean();
-        try (InputStream in = r.body()) {   // closing it read to the cap drops the rest, from a server that sent it all
+        try (InputStream in = r.body()) {   // closing it before its end drops the rest, from a server that sent it all
             if (r.statusCode() != 200 && r.statusCode() != 206) throw failure(r.statusCode(), repo, commit, token);
             var deadline = CompletableFuture.runAsync(() -> {
                 late.set(true);
                 try { r.body().close(); } catch (IOException e) { /* closed is all it is for */ }
             }, CompletableFuture.delayedExecutor(timeout.toNanos(), TimeUnit.NANOSECONDS));
-            try { head = in.readNBytes(MAX_HEADER_BYTES); }
+            try { return read.read(new Capped(in, max)); }
             finally { deadline.cancel(false); }
         } catch (IOException e) {
             if (late.get()) throw new HttpTimeoutException(repo + ": " + path + "'s header didn't arrive within " + timeout);
             throw e;
         }
-        return GgufHeader.readUntil(new ByteArrayInputStream(head), stop);
+    }
+
+    /** A stream that ends after {@code max} bytes, as a server that ignores {@code Range} sends the whole file. */
+    private static final class Capped extends java.io.FilterInputStream {
+        private long left;
+
+        Capped(InputStream in, long max) { super(in); left = max; }
+
+        @Override public int read() throws IOException {
+            if (left <= 0) return -1;
+            int b = super.read();
+            if (b >= 0) left--;
+            return b;
+        }
+
+        @Override public int read(byte[] b, int off, int len) throws IOException {
+            if (left <= 0) return -1;
+            int n = super.read(b, off, (int) Math.min(len, left));
+            if (n > 0) left -= n;
+            return n;
+        }
+
+        @Override public long skip(long n) throws IOException {
+            long k = super.skip(Math.min(n, left));
+            left -= k;
+            return k;
+        }
     }
 
     /**

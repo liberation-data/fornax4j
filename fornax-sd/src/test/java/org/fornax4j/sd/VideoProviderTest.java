@@ -22,6 +22,7 @@ import org.fornax4j.api.spi.LocalProvider;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFolders;
+import org.fornax4j.hub.ModelSet;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -506,5 +507,19 @@ class VideoProviderTest {
         VideoGeneration.check("Dev", false, false, false, 2.5);
         VideoGeneration.check("Distilled", true, true, true, 1);
         assertThrows(IllegalArgumentException.class, () -> VideoGeneration.check("Distilled", true, true, false, 0));
+    }
+
+    /** A fine-tune of a set (#890) has its base's recipe: the distilled set's two stages, the dev set's one pass. */
+    @Test
+    void aFineTuneHasItsBasesRecipe() {
+        for (String base : List.of(DISTILLED, DEV)) {
+            ModelSet b = ModelCatalog.require(base);
+            String commit = "0123456789abcdef0123456789abcdef01234567";
+            var parts = new ArrayList<>(b.parts());
+            parts.set(0, new ModelSet.Part("diffusion_model", List.of(new ModelSet.Source("acme/Tune", "split/diffusion_models/t-Q8_0.gguf", commit))));
+            ModelSet tuned = new ModelSet(base + "+acme/Tune:q8_0", b.kind(), "tuned", b.engine(), parts, null, false, List.of(),
+                    b.capabilities(), List.of(), new ModelSet.FineTune(base, "acme/Tune", null, commit, "q8_0", List.of()));
+            assertEquals(VideoGeneration.defaults(b), VideoGeneration.defaults(tuned), base);
+        }
     }
 }

@@ -2,6 +2,7 @@ package org.fornax4j.sd;
 
 import org.fornax4j.LocalModels.Found;
 import org.fornax4j.api.VideoRequest;
+import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelSet;
 
 import java.awt.image.BufferedImage;
@@ -51,9 +52,12 @@ public final class VideoGeneration {
     public record Defaults(int width, int height, int frames, int fps, int steps, double cfg, double strength,
                            boolean twoStage, boolean cfgFixed) {}
 
-    /** The distilled set's: two-stage, 8 steps at a guidance of 1 alone; any other's (dev's): one pass, 20 steps at 3. */
+    /**
+     * The distilled set's: two-stage, 8 steps at a guidance of 1 alone; any other's (dev's): one pass, 20 steps at 3. A
+     * fine-tune's are its base's ({@link ModelCatalog#base}): its parts are the base's model's.
+     */
     public static Defaults defaults(ModelSet set) {
-        boolean distilled = set.id().equals(DISTILLED);
+        boolean distilled = ModelCatalog.base(set).id().equals(DISTILLED);
         return new Defaults(VideoRequest.WIDTH, VideoRequest.HEIGHT, VideoRequest.FRAMES, VideoRequest.FPS,
                 distilled ? 8 : 20, distilled ? 1.0 : 3.0, 0.7, distilled, distilled);
     }

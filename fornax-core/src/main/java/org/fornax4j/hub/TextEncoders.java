@@ -1,12 +1,7 @@
 package org.fornax4j.hub;
 
-import org.fornax4j.Json;
-
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -183,20 +178,18 @@ public final class TextEncoders {
     }
 
     private static Optional<Shape> safetensors(Path file) {
-        Map<String, Object> header;
         try (InputStream in = Files.newInputStream(file)) {
-            byte[] len = in.readNBytes(8);
-            if (len.length < 8) return Optional.empty();
-            long n = ByteBuffer.wrap(len).order(ByteOrder.LITTLE_ENDIAN).getLong();
-            if (n < 2 || n > MAX_SAFETENSORS_HEADER) return Optional.empty();
-            byte[] json = in.readNBytes((int) n);
-            if (json.length < n || json[0] != '{') return Optional.empty();
-            if (!(Json.parse(new String(json, StandardCharsets.UTF_8)) instanceof Map<?, ?> m)) return Optional.empty();
-            @SuppressWarnings("unchecked") Map<String, Object> typed = (Map<String, Object>) m;
-            header = typed;
+            return PartHeader.safetensors(in).flatMap(TextEncoders::safetensorsShape);
         } catch (IOException | RuntimeException e) {
             return Optional.empty();
         }
+    }
+
+    /**
+     * The shape a safetensors header (its JSON, {@link PartHeader#safetensors}) gives its text encoder: the embedding
+     * table's width and the count of the language model's {@code layers.N} blocks; empty for a header without them.
+     */
+    static Optional<Shape> safetensorsShape(Map<String, Object> header) {
         int width = 0;
         String prefix = null;
         for (var e : header.entrySet()) {
