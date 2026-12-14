@@ -199,6 +199,25 @@ class AnatomyTest {
         assertEquals(Json.obj("state", "loading", "memoryBytes", 1_000L, "device", null), loading.of("vision:qwen3-vl-4b").get("loaded"));
     }
 
+    /**
+     * A set is never another's by its first file, which sets share (ACE-Step turbo and XL turbo, their text encoder); a
+     * model of one file found by reference is the entry whose first file is its, as Studio lists a GGUF in the cache.
+     */
+    @Test void aSetIsNotLoadedByAnotherSetThatSharesItsFirstFile() {
+        FornaxHub hub = FornaxHub.builder().cacheRoot(cache).home(dir.resolve("home")).modelFolders(ModelFolders.none())
+                .offline(true).catalogue(ModelCatalog.all()).build();
+        var turbo = ModelCatalog.require("ace-step-turbo").parts().get(0).primary();
+        assertEquals(turbo, ModelCatalog.require("ace-step-xl-turbo").parts().get(0).primary());
+        var a = new Anatomy(() -> hub, () -> Json.obj("models", List.of(
+                Json.obj("id", "song:ace-step-turbo", "loaded", true, "loading", false, "residentBytes", 7_000L,
+                        "parts", List.of(Json.obj("role", "text_encoder", "repo", turbo.repo(), "file", turbo.file()))),
+                Json.obj("id", "chat:" + CHAT + "/chat-Q4_K_M.gguf", "loaded", true, "loading", false, "residentBytes", 3_000L,
+                        "parts", List.of(Json.obj("role", "gguf", "repo", CHAT, "file", "chat-Q4_K_M.gguf"))))));
+        assertEquals("unloaded", ((Map<?, ?>) a.of("ace-step-xl-turbo").get("loaded")).get("state"));
+        assertEquals(7_000L, ((Map<?, ?>) a.of("ace-step-turbo").get("loaded")).get("memoryBytes"));
+        assertEquals(3_000L, ((Map<?, ?>) a.of(CHAT + ":Q4_K_M").get("loaded")).get("memoryBytes"));
+    }
+
     @Test void aPartNotOnDiskHasItsNamesPrecisionAlone() throws Exception {
         var dev = ok("ltx-2.5-dev");   // its transformer isn't here; the other parts are distilled's
         var d = part(dev, "diffusion_model");
@@ -225,6 +244,21 @@ class AnatomyTest {
                 "vocabSize", 3L, "quantization", "Q4_K_M", "tokenizer", "gpt2"), g.get("facts"));
         assertEquals(List.of(Json.obj("from", "prompt", "to", "gguf", "label", null), Json.obj("from", "gguf", "to", "text", "label", null)),
                 doc.get("edges"));
+    }
+
+    /** A split GGUF's header counts only its own file's tensors: the model's parameters are every file's, given once. */
+    @Test void aSplitGgufsParametersAreTheWholeModelsOnItsFirstFile() throws Exception {
+        String split = "acme/Split-GGUF";
+        ModelFiles.put(cache, split, "split-Q4_K_M-00001-of-00002.gguf", GgufHeaderTest.gguf(List.of("token_embd.weight", "blk.0.w"),
+                "general.architecture", "qwen3", "split.count", 2, "general.file_type", 15L));
+        ModelFiles.put(cache, split, "split-Q4_K_M-00002-of-00002.gguf", GgufHeaderTest.gguf(List.of("blk.1.w", "blk.2.w", "output.weight"),
+                "split.count", 2));
+        var doc = ok(split + ":Q4_K_M");
+        @SuppressWarnings("unchecked") var parts = (List<Map<String, Object>>) doc.get("parts");
+        assertEquals(2, parts.size());
+        assertEquals(5L, ((Map<?, ?>) parts.get(0).get("facts")).get("parameters"));
+        assertEquals("data", parts.get(1).get("role"));
+        assertFalse(((Map<?, ?>) parts.get(1).get("facts")).containsKey("parameters"));
     }
 
     @Test void aPulledFineTunesPartsSayWhereEachCameFrom() throws Exception {

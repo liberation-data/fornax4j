@@ -124,6 +124,7 @@ class PartFactsTest {
     @Test void fileTypesAreLlamaCppsNames() {
         assertEquals("Q8_0", PartFacts.fileType(7L).orElseThrow());
         assertEquals("BF16", PartFacts.fileType(32).orElseThrow());
+        assertEquals("F8_E4M3", PartFacts.fileType(42L).orElseThrow());   // the newest of the pinned llama.cpp's
         assertEquals("Q4_K_M", PartFacts.fileType(15L | 1024).orElseThrow());   // guessed
         assertTrue(PartFacts.fileType(5L).isEmpty());
         assertTrue(PartFacts.fileType("15").isEmpty());

@@ -150,7 +150,7 @@ import java.util.regex.Pattern;
  *                                  or for a supporting file, data: weights kept beside another part's, as an .onnx_data file, or config: a tokenizer, a settings file), label, about (one plain line),
  *                                  of (a supporting file's part, by id, which no edge replaces; else null), file, repo, revision, from (base or fine-tune, for a fine-tune's; else null), onDisk (yes, partly or no), precision (a GGUF's
  *                                  file type, Q4_K_M, or a safetensors file's precision word, int8), sizeBytes (null where not on disk), memoryBytes (null: no engine reports a part's),
- *                                  facts ({architecture, parameters, layers, width, contextLength, vocabSize, quantization, tokenizer}, each where the header on disk says it)}]),
+ *                                  facts ({architecture, parameters, layers, width, contextLength, vocabSize, quantization, tokenizer}, each where the header on disk says it; a split GGUF's parameters are the whole model's, on its first file)}]),
  *                                  edges ([{from, to, label}], from the pipelines table in fornax-core, {@link org.fornax4j.hub.Pipelines}; no positions)}; 400 for no id or one that is
  *                                  no reference, 404 (code model_not_found, field id) for one that names nothing here, a fine-tune not pulled included
  * POST /api/models/notes {id, notes}  saves the person's notes on the model in the home's settings.json ("" or null removes them): the answer as GET about has it; 400 for no id, notes that aren't a string, or notes over 10,000 characters; 500, saving nothing, where settings.json is there but can't be read

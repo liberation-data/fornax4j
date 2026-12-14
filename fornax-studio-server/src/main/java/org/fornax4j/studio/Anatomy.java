@@ -66,9 +66,10 @@ final class Anatomy {
         List<Object> parts = new ArrayList<>();
         for (ModelStatus.PartStatus st : status.parts())
             parts.add(part(set, base(set, h), st.part(), st, pipeline, null, h));
+        if (n.byReference() && parts.size() > 1) splitParameters(parts);
         String name = n.byReference() ? referenceName(set, status) : set.title();
         return document(id.strip(), name, set.kind(), n.byReference() || set.parts().size() == 1 ? "single" : "set",
-                n.byReference() ? engine(set) : set.engine(), baseOf(set, h), loaded(set, id.strip()), pipeline, parts, null, false);
+                n.byReference() ? engine(set) : set.engine(), baseOf(set, h), loaded(set, id.strip(), n.byReference()), pipeline, parts, null, false);
     }
 
     /**
@@ -111,7 +112,7 @@ final class Anatomy {
         Object refusal = plan.refusal() == null ? null
                 : Json.obj("reason", plan.refusal().reason(), "message", plan.refusal().message());
         var out = document(id, plan.title(), base.kind(), "set", base.engine(), Json.obj("set", base.id(), "repo", ModelAbout.repo(base)),
-                loaded(plan.set(), id), pipeline, parts, refusal, true);
+                loaded(plan.set(), id, false), pipeline, parts, refusal, true);
         // what a pull sends back: the reference pinned to the commit read, and the roles kept; null while refused
         out.put("reference", plan.reference() == null ? null : plan.reference().toString());
         out.put("keep", plan.keep());
@@ -240,6 +241,29 @@ final class Anatomy {
                 "precision", facts.precision(), "sizeBytes", size, "memoryBytes", null, "facts", f);
     }
 
+    /**
+     * A split GGUF's parameters: each file's header counts only its own tensors, so the first part (the model) is given
+     * the whole model's, every file's added, and its later files ({@code data}) none, so nothing is counted twice. None
+     * on the first either where a file isn't on disk, or its header doesn't say.
+     */
+    @SuppressWarnings("unchecked")
+    private static void splitParameters(List<Object> parts) {
+        Long total = 0L;
+        for (Object p : parts) {
+            Object n = ((Map<String, Object>) ((Map<String, Object>) p).get("facts")).get("parameters");
+            try {
+                total = total != null && n instanceof Long l ? Long.valueOf(Math.addExact(total, l)) : null;
+            } catch (ArithmeticException tooMany) {
+                total = null;
+            }
+        }
+        for (int i = 0; i < parts.size(); i++) {
+            var facts = (Map<String, Object>) ((Map<String, Object>) parts.get(i)).get("facts");
+            if (i == 0 && total != null) facts.replace("parameters", total);
+            else facts.remove("parameters");
+        }
+    }
+
     /** A fine-tune's part the plan couldn't choose (several of the repo's files): no file until the person picks one. */
     private static Map<String, Object> unchosen(String role, FineTunePlan plan, Pipelines.Pipeline pipeline) {
         Pipelines.Role r = pipeline.role(role).orElse(new Pipelines.Role(Pipelines.MODEL, role, "One of the model's files"));
@@ -278,15 +302,16 @@ final class Anatomy {
      * Whether the model is loaded, from the listing ({@link ModelListing#status}): {@code state} ({@code loaded},
      * {@code loading} or {@code unloaded}), {@code memoryBytes} (what it holds, the most any of its entries does, as
      * a model that chats and sees is listed twice) and {@code device} (null: the pool doesn't say which). Its entries are
-     * those of this id, of an id naming the same set, or whose first file is the set's.
+     * those of this id, of an id naming the same set, or, for a model of one file found by reference, whose first file is
+     * its (as Studio lists a GGUF in the cache): never a set's by its first file, which a fine-tune keeping it shares.
      */
     @SuppressWarnings("unchecked")
-    private Map<String, Object> loaded(ModelSet set, String id) {
+    private Map<String, Object> loaded(ModelSet set, String id, boolean byReference) {
         boolean loaded = false, loading = false;
         long bytes = 0;
         Object models = listing.get().get("models");
         for (Object o : models instanceof List<?> l ? l : List.of()) {
-            if (!(o instanceof Map<?, ?> m) || !(m.get("id") instanceof String eid) || !matches((Map<String, Object>) m, eid, set, id)) continue;
+            if (!(o instanceof Map<?, ?> m) || !(m.get("id") instanceof String eid) || !matches((Map<String, Object>) m, eid, set, id, byReference)) continue;
             boolean l = Boolean.TRUE.equals(m.get("loaded")), g = Boolean.TRUE.equals(m.get("loading"));
             loaded |= l;
             loading |= g;
@@ -296,11 +321,11 @@ final class Anatomy {
         return Json.obj("state", state, "memoryBytes", loaded || loading ? bytes : null, "device", null);
     }
 
-    private static boolean matches(Map<String, Object> entry, String eid, ModelSet set, String id) {
+    private static boolean matches(Map<String, Object> entry, String eid, ModelSet set, String id, boolean byReference) {
         if (eid.equalsIgnoreCase(id)) return true;
         if (set == null) return false;
         if (set.isNamed(eid) || set.isNamed(ModelAbout.afterKind(eid))) return true;
-        if (!(entry.get("parts") instanceof List<?> parts) || parts.isEmpty() || !(parts.get(0) instanceof Map<?, ?> first)) return false;
+        if (!byReference || !(entry.get("parts") instanceof List<?> parts) || parts.isEmpty() || !(parts.get(0) instanceof Map<?, ?> first)) return false;
         Source mine = set.parts().get(0).primary();
         return mine.repo().equals(first.get("repo")) && mine.file().equals(first.get("file"));
     }

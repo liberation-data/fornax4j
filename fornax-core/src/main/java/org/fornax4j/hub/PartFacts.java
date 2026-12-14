@@ -45,7 +45,8 @@ public record PartFacts(String precision, Map<String, Object> facts) {
             Map.entry(23L, "IQ3_XXS"), Map.entry(24L, "IQ1_S"), Map.entry(25L, "IQ4_NL"), Map.entry(26L, "IQ3_S"),
             Map.entry(27L, "IQ3_M"), Map.entry(28L, "IQ2_S"), Map.entry(29L, "IQ2_M"), Map.entry(30L, "IQ4_XS"),
             Map.entry(31L, "IQ1_M"), Map.entry(32L, "BF16"), Map.entry(36L, "TQ1_0"), Map.entry(37L, "TQ2_0"),
-            Map.entry(38L, "MXFP4"));
+            Map.entry(38L, "MXFP4"), Map.entry(39L, "NVFP4"), Map.entry(40L, "Q1_0"), Map.entry(41L, "Q2_0"),
+            Map.entry(42L, "F8_E4M3"));
 
     /** llama.cpp's flag on a file type it guessed from the tensors, not one the file was quantized to. */
     private static final long GUESSED = 1024;
