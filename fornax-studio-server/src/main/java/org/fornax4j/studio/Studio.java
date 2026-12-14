@@ -402,6 +402,10 @@ final class Studio implements AutoCloseable, ModelListing {
             if (e.inUse()) variantInUse.add(of);
         }
         Set<String> loadingNow = loading.stream().map(LocalModels::variantOf).collect(Collectors.toSet());   // as loaded
+        // what each model holds of the pool's memory while loading or loaded, its variants with another text encoder in it
+        Map<String, Long> resident = new java.util.HashMap<>();
+        for (var e : entries.values())
+            if (e.loaded() || e.loading()) resident.merge(LocalModels.variantOf(e.key()), e.sizeBytes(), Long::sum);
         for (var v : variants.values())
             if (!v.id().contains(LocalModels.VARIANT) && entries.containsKey(v.id()) && entries.get(v.id()).loaded()) all.add(v);
         for (Catalog.Model m : all) {
@@ -414,7 +418,7 @@ final class Studio implements AutoCloseable, ModelListing {
                     "available", m.available(), "sizeBytes", m.sizeBytes(), "parts", parts, "defaults", m.defaults(),
                     "loaded", loaded, "inUse", e != null && e.inUse() && e.loaded() || variantInUse.contains(m.id()), "loading", loadingNow.contains(m.id()),
                     "lastUsed", e == null ? null : e.lastUsed().toString(), "loadSeconds", loadSeconds.get(m.id()),
-                    "stub", stubbed(m.kind()), "license", m.license(),
+                    "stub", stubbed(m.kind()), "license", m.license(), "residentBytes", resident.getOrDefault(m.id(), 0L),
                     // a chat model whose card says it is a text encoder for image models: which presets take it (#758)
                     "textEncoderFor", catalog.textEncoderFor(m),
                     "capabilities", Catalog.wire(Catalog.traits(m, templates)), "takesContext", takesContext(m),

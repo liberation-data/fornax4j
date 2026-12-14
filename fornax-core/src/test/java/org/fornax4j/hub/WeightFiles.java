@@ -1,9 +1,14 @@
 package org.fornax4j.hub;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.Map;
 
@@ -68,6 +73,27 @@ public final class WeightFiles {
         }
         out.writeBytes(new byte[64]);   // a little data, so the file is more than its header
         return out.toByteArray();
+    }
+
+    /**
+     * A GGUF of one tensor at {@code file}, whose header (metadata, then its table) is {@code size} bytes, padded by a u8
+     * array. Sparse: the padding is a hole, which a header reader passes over, so a header of tens of MiB costs no disk.
+     */
+    public static Path paddedGguf(Path file, long size) throws IOException {
+        var head = le(64);
+        head.put("GGUF".getBytes(StandardCharsets.US_ASCII)).putInt(3).putLong(1).putLong(1)
+                .putLong(3).put("pad".getBytes(StandardCharsets.US_ASCII)).putInt(9).putInt(0);
+        var tail = le(64);
+        tail.putLong(1).put((byte) 'w').putInt(1).putLong(4).putInt(0).putLong(0);
+        long pad = size - (head.position() + 8) - tail.position();
+        head.putLong(pad).flip();
+        tail.flip();
+        try (var ch = FileChannel.open(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+            ch.write(head);
+            ch.write(tail, ch.position() + pad);
+        }
+        if (Files.size(file) != size) throw new AssertionError(file + " is " + Files.size(file) + " bytes, not " + size);
+        return file;
     }
 
     /** A shape. */

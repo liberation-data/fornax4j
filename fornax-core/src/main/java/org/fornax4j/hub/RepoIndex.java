@@ -42,9 +42,39 @@ public final class RepoIndex {
         public RepoFile(String path, long size) { this(path, size, null); }
     }
 
-    /** A repo's files at a revision, without any whose name has a control character; {@code commit} is the commit the revision named when asked. */
-    public record RepoInfo(String repo, String commit, List<RepoFile> files) {
+    /**
+     * A repo's files at a revision, without any whose name has a control character; {@code commit} is the commit the
+     * revision named when asked. The same answer of the Hub's carries the card's front matter and whether the repo is
+     * gated, so these come with it, no request more: {@code license}, the licence as the card states it
+     * ({@link #license(Object)}), null where it states none; {@code gated}, whether the Hub says the repo is gated
+     * ({@link #gated(Object)}).
+     */
+    public record RepoInfo(String repo, String commit, List<RepoFile> files, String license, boolean gated) {
+        public RepoInfo(String repo, String commit, List<RepoFile> files) { this(repo, commit, files, null, false); }
+
         public Optional<RepoFile> file(String path) { return files.stream().filter(f -> f.path().equals(path)).findFirst(); }
+    }
+
+    /**
+     * The licence a repo's model info (the Hub's {@code /api/models/<repo>} answer) says its card states: the front
+     * matter's {@code license} ({@code cardData}), several joined with ", ", and for {@code other} its
+     * {@code license_name} where it has one. Null where it states none, or the answer is no object. The card is anyone's:
+     * in a list only its strings are names (an object or null in it is none), and a blank {@code license_name} leaves
+     * {@code other}.
+     */
+    public static String license(Object modelInfo) {
+        Object license = Json.get(modelInfo, "cardData", "license");
+        if (license instanceof List<?> l)
+            license = String.join(", ", l.stream().filter(n -> n instanceof String s && !s.isBlank()).map(String.class::cast).toList());
+        if ("other".equals(license) && Json.get(modelInfo, "cardData", "license_name") instanceof String named && !named.isBlank())
+            license = named;
+        return license instanceof String s && !s.isBlank() ? s : null;
+    }
+
+    /** Whether a repo's model info says it is gated: {@code "gated": "auto"} or {@code "manual"} (or {@code true}); false is not. */
+    public static boolean gated(Object modelInfo) {
+        Object gated = modelInfo instanceof Map<?, ?> m ? m.get("gated") : null;
+        return gated instanceof String || Boolean.TRUE.equals(gated);
     }
 
     static final Pattern CONTROL = Pattern.compile("[\\p{Cc}\\u2028\\u2029]");
@@ -184,7 +214,7 @@ public final class RepoIndex {
         }
         if (!(Json.get(json, "sha") instanceof String commit) || !CacheLayout.isCommit(commit))
             throw new HubException(Reason.PROTOCOL, repo, repo + ": the Hub didn't say which commit " + revision + " is");
-        return new RepoInfo(repo, commit, List.copyOf(files));
+        return new RepoInfo(repo, commit, List.copyOf(files), license(json), gated(json));
     }
 
     /**
@@ -241,7 +271,8 @@ public final class RepoIndex {
     /**
      * The most bytes a header read takes from the start of a file: a GGUF's {@link #MAX_TABLE_BYTES}, and a safetensors
      * file's 8-byte length before its header too. One cap for a read from the Hub and from disk
-     * ({@link PartHeader#read(java.nio.file.Path)}), so a file in the cache isn't read further than its repo's copy.
+     * ({@link PartHeader#read(java.nio.file.Path)}, {@link PartFacts#of}), so a file in the cache isn't read further
+     * than its repo's copy.
      */
     static long maxRead(boolean gguf) { return gguf ? MAX_TABLE_BYTES : MAX_TABLE_BYTES + 8; }
 
@@ -304,8 +335,8 @@ public final class RepoIndex {
 
     /**
      * A stream that ends after {@code max} bytes, as a server that ignores {@code Range} sends the whole file; and a file
-     * on disk whose header is read ({@link PartHeader#read(java.nio.file.Path)}), so a hostile one can't make the reader
-     * keep more than that.
+     * on disk whose header is read ({@link PartHeader#read(java.nio.file.Path)}, {@link PartFacts#of}), so a hostile one
+     * can't make the reader keep more than that.
      */
     static final class Capped extends java.io.FilterInputStream {
         private long left;

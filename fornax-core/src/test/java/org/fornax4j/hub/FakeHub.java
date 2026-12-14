@@ -39,6 +39,8 @@ public final class FakeHub implements AutoCloseable {
     private final Map<String, File> byEtag = new ConcurrentHashMap<>();
     private final Map<String, String> renamed = new ConcurrentHashMap<>();
     private final Set<String> gated = ConcurrentHashMap.newKeySet();
+    /** Each repo's card's front matter, as the Hub's API gives it ({@code cardData}): JSON, by repo. */
+    private final Map<String, String> cardData = new ConcurrentHashMap<>();
     private final Set<String> corrupt = ConcurrentHashMap.newKeySet();
     public final String token = "hf_test_token";
 
@@ -102,6 +104,9 @@ public final class FakeHub implements AutoCloseable {
 
     public void gate(String repo) { gated.add(repo); }
 
+    /** The front matter of the repo's card, as JSON, which its file list's answer gives as {@code cardData}. */
+    public void cardData(String repo, String json) { cardData.put(repo, json); }
+
     void rename(String from, String to) { renamed.put(from, to); }
 
     public void corrupt(File f) { corrupt.add(f.etag()); }
@@ -110,6 +115,24 @@ public final class FakeHub implements AutoCloseable {
     public static String commit(String repo) { return hex("SHA-1", ("commit of " + repo).getBytes(StandardCharsets.UTF_8)); }
 
     int gets(File f) { AtomicInteger n = gets.get(f.etag()); return n == null ? 0 : n.get(); }
+
+    /**
+     * Whether every request for a file's bytes was a header's: a Range with an end (a download asks for all of a file,
+     * or from where it stopped to the end). For the other modules' tests that nothing was downloaded.
+     */
+    public boolean onlyHeadersRead() {
+        int all = gets.values().stream().mapToInt(AtomicInteger::get).sum();
+        return ranges.stream().allMatch(r -> r.matches("[0-9a-f]+ bytes=0-\\d+")) && all == ranges.size();
+    }
+
+    /** Every request the Hub and its CDN have had, of any kind: none, where nothing may ask the Hub. */
+    private final AtomicInteger requests = new AtomicInteger();
+
+    /** How many requests the Hub and its CDN have had, of any kind (a listing, a HEAD, a file's bytes). */
+    public int requests() { return requests.get(); }
+
+    /** How many requests for a file's bytes, headers' included, the CDN has had. */
+    public int contentRequests() { return gets.values().stream().mapToInt(AtomicInteger::get).sum(); }
 
     /** Requests for a repo's file list (/api/models/<repo>/revision/<rev>), as "repo@rev". */
     final List<String> listings = new CopyOnWriteArrayList<>();
@@ -124,7 +147,9 @@ public final class FakeHub implements AutoCloseable {
         if (mine.isEmpty()) { send(x, 404, "Repository not found"); return; }
         if (gated.contains(repo) && !("Bearer " + token).equals(x.getRequestHeaders().getFirst("Authorization"))) { send(x, 401, "gated"); return; }
         if (!rev.equals("main") && !rev.equals(commit(repo))) { send(x, 404, "Revision not found"); return; }
-        StringBuilder b = new StringBuilder("{\"sha\":\"" + commit(repo) + "\",\"siblings\":[");
+        // as the Hub's model info: whether it is gated ("manual", or false), and its card's front matter where it has one
+        StringBuilder b = new StringBuilder("{\"sha\":\"" + commit(repo) + "\",\"gated\":" + (gated.contains(repo) ? "\"manual\"" : "false")
+                + (cardData.containsKey(repo) ? ",\"cardData\":" + cardData.get(repo) : "") + ",\"siblings\":[");
         for (int i = 0; i < mine.size(); i++)
             b.append(i == 0 ? "" : ",").append("{\"rfilename\":").append(org.fornax4j.Json.quote(mine.get(i).path())).append(",\"size\":").append(mine.get(i).content().length)
                     // an LFS file's sha256, as the Hub's list gives it with blobs=true
@@ -136,6 +161,7 @@ public final class FakeHub implements AutoCloseable {
     // /<org>/<name>/resolve/<rev>/<path>
     private void hub(HttpExchange x) throws IOException {
         try (x) {
+            requests.incrementAndGet();
             if (x.getRequestURI().getPath().startsWith("/api/models/")) { list(x); return; }
             String[] seg = x.getRequestURI().getPath().split("/", 6);
             if (seg.length < 6 || !seg[3].equals("resolve")) { send(x, 404, null); return; }
@@ -180,6 +206,7 @@ public final class FakeHub implements AutoCloseable {
 
     private void cdn(HttpExchange x) throws IOException {
         try (x) {
+            requests.incrementAndGet();
             String auth = x.getRequestHeaders().getFirst("Authorization");
             if (auth != null) cdnAuth.add(auth);
             String etag = x.getRequestURI().getPath().replaceFirst("^/(cdn|raw)/", "");

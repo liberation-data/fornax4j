@@ -98,8 +98,8 @@ final class ServerDownloads implements ModelDownloads {
 
     /**
      * A catalogue set's id, for its id or alias, a model the server knows by name ({@link #knownByName}), or a
-     * Hugging Face reference as written ({@code org/name[@revision][:TAG]}),
-     * which the server resolves itself; never a path or a URL, nor a set the server doesn't serve ({@link #offered}),
+     * Hugging Face reference as written ({@code org/name[@revision][:TAG]}), or a fine-tune of a catalogue set
+     * ({@code <set>+<org/name>[@revision][:variant]}, its base by its id), which the server resolves itself; never a path or a URL, nor a set the server doesn't serve ({@link #offered}),
      * which its download route would refuse and nothing there would use.
      */
     @Override public String id(String name) {
@@ -111,6 +111,16 @@ final class ServerDownloads implements ModelDownloads {
         if (s != null) return s.id();
         String known = knownByName(name);
         if (known != null) return known;
+        // a fine-tune of a catalogue set, which the server's download route assembles from its repo itself (#890)
+        var tune = Pulls.fineTune(name, sets);
+        if (tune.isPresent()) {
+            // as for its base: a fine-tune of a set the server doesn't serve (LTX-2.5's) would sit unused there
+            ModelSet base = set(tune.get().base());
+            if (!offered(base))
+                throw new IllegalArgumentException(tune.get() + " can't be downloaded to the server: a server runs no "
+                        + base.kind().noun() + "s");
+            return tune.get().toString();
+        }
         return Pulls.reference(name).toString();
     }
 

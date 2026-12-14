@@ -134,6 +134,29 @@ class RepoIndexTest {
         assertEquals(List.of("a b é.gguf"), index().info("odd/Name", "main").files().stream().map(RepoIndex.RepoFile::path).toList());
     }
 
+    /**
+     * A card's licence is anyone's words: in a list, only its strings are the licence (an object or a null in it is no
+     * licence's name), and {@code other} with a blank {@code license_name} is still {@code other}; any other shape is none.
+     */
+    @Test void aCardsOddLicenceIsReadAsWhatItStates() {
+        assertEquals("mit, apache-2.0", RepoIndex.license(org.fornax4j.Json.parse(
+                "{\"cardData\": {\"license\": [\"mit\", {\"a\": 1}, null, 3, [\"x\"], \" \", \"apache-2.0\"]}}")));
+        assertNull(RepoIndex.license(org.fornax4j.Json.parse("{\"cardData\": {\"license\": [{\"a\": 1}, null]}}")));
+        assertEquals("other", RepoIndex.license(org.fornax4j.Json.parse("{\"cardData\": {\"license\": \"other\", \"license_name\": \"  \"}}")));
+        assertEquals("other", RepoIndex.license(org.fornax4j.Json.parse("{\"cardData\": {\"license\": \"other\", \"license_name\": {\"x\": 1}}}")));
+        for (String odd : List.of("{\"cardData\": {\"license\": {\"name\": \"mit\"}}}", "{\"cardData\": {\"license\": 7}}",
+                "{\"cardData\": \"license: mit\"}", "{\"cardData\": null}", "[1]", "\"mit\""))
+            assertNull(RepoIndex.license(org.fornax4j.Json.parse(odd)), odd);
+        assertNull(RepoIndex.license(null));
+        // its words as written: the JSON it goes out in escapes them
+        assertEquals("a\u0001\n\u2028b", RepoIndex.license(org.fornax4j.Json.parse("{\"cardData\": {\"license\": \"a\\u0001\\n\\u2028b\"}}")));
+        assertFalse(RepoIndex.gated(org.fornax4j.Json.parse("{\"gated\": false}")));
+        assertFalse(RepoIndex.gated(org.fornax4j.Json.parse("{\"gated\": null}")));
+        assertFalse(RepoIndex.gated(org.fornax4j.Json.parse("[\"gated\"]")));
+        assertTrue(RepoIndex.gated(org.fornax4j.Json.parse("{\"gated\": \"manual\"}")));
+        assertTrue(RepoIndex.gated(org.fornax4j.Json.parse("{\"gated\": true}")));
+    }
+
     @Test void aRenamedRepoIsFollowedWithTheToken() throws IOException {
         assertEquals("m.gguf", index().info("old/Name", "main").files().get(0).path());
         assertEquals(List.of("/api/models/old/Name/revision/main Bearer hf_secret", "/api/models/new/Name/revision/main Bearer hf_secret"), hubAuth);

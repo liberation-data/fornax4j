@@ -65,9 +65,16 @@ final class ModelAbout {
      * A model's key: what follows the kind in its id (after its first {@code :}), lower-cased, as the Models list groups
      * them, so {@code chat:qwen3-vl-4b} and {@code vision:qwen3-vl-4b} are one model.
      */
-    static String key(String id) {
+    static String key(String id) { return afterKind(id).toLowerCase(Locale.ROOT); }
+
+    /**
+     * What follows the kind in a model id (after its first {@code :}), stripped, its case kept: {@code org/repo/f.gguf}
+     * of {@code chat:org/repo/f.gguf}, {@code ltx-2.5-distilled} of {@code video:ltx-2.5-distilled}. The one reading of
+     * Studio's ids that {@link #key}, {@link #repo(String)} and {@link Anatomy} share.
+     */
+    static String afterKind(String id) {
         String s = id.strip();
-        return s.substring(s.indexOf(':') + 1).toLowerCase(Locale.ROOT);
+        return s.substring(s.indexOf(':') + 1);
     }
 
     /**
@@ -77,7 +84,7 @@ final class ModelAbout {
      * ({@code chat:org/repo-GGUF:TAG}, {@code chat:org/repo}), {@code org/repo}.
      */
     static String repo(String id) {
-        String s = id.strip(), rest = s.substring(s.indexOf(':') + 1);
+        String s = id.strip(), rest = afterKind(s);
         Optional<ModelSet> set = ModelCatalog.byName(s).or(() -> ModelCatalog.byName(rest));
         if (set.isPresent()) return repo(set.get());
         String[] path = rest.split("/");
