@@ -22,6 +22,20 @@ class ModelFoldersTest {
         return p;
     }
 
+    /** The ComfyUI folder a repo's file is in, at any depth: the folder, never the file's own name (#889). */
+    @Test void setFolderIsTheFoldersOfASetsParts() {
+        assertEquals(Optional.of("vae"), ModelFolders.setFolder("split/vae/x.safetensors"));
+        assertEquals(Optional.of("diffusion_models"), ModelFolders.setFolder("split_files/diffusion_models/x.gguf"));
+        assertEquals(Optional.of("text_encoders"), ModelFolders.setFolder("text_encoders/x.gguf"));
+        assertEquals(Optional.empty(), ModelFolders.setFolder("vae"));   // a file named so
+        assertEquals(Optional.empty(), ModelFolders.setFolder("Q8_0/m-Q8_0.gguf"));
+        assertEquals(Optional.empty(), ModelFolders.setFolder("LLM/qwen-Q4_K_M.gguf"));   // whole models
+        assertEquals(Optional.empty(), ModelFolders.setFolder("checkpoints/sd15.safetensors"));
+        ModelFolders.refuseSetParts("o/m", List.of("m.gguf", "Q8_0/m.gguf"));
+        var e = assertThrows(IllegalArgumentException.class, () -> ModelFolders.refuseSetParts("o/m", List.of("m.gguf", "split/vae/v.safetensors")));
+        assertTrue(e.getMessage().startsWith("o/m split/vae/v.safetensors is a part of a ComfyUI model set (vae/)"), e.getMessage());
+    }
+
     @Test void findsAFileAtItsRepoPath() throws Exception {
         Path p = file("diffusion_models/ltx-2.5-22b-distilled-transformer-comfy-int8-convrot.safetensors");
         var folders = new ModelFolders(List.of(dir));

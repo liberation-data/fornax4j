@@ -54,7 +54,8 @@ public final class ModelReferences {
 
     /**
      * The files s names, by role as {@link FornaxHub#fetch} gives them, downloaded if they aren't in the cache yet; or
-     * empty when s is a path, to use as given.
+     * empty when s is a path, to use as given. Unlike {@link FornaxHub#fetch}, a part of a ComfyUI model set
+     * ({@link ModelFolders#setFolder}) is taken: an engine that loads several files takes a reference for each.
      *
      * @throws IllegalArgumentException for a Hugging Face URL (naming the reference to use instead), an alias of a
      *         kind the engine doesn't load, or a reference to a file it can't load; all before anything is downloaded
@@ -65,7 +66,8 @@ public final class ModelReferences {
         if (!hub.isReference(s)) return Optional.empty();
         var alias = hub.alias(s);
         try {
-            ModelSet set = alias.isPresent() ? alias.get() : hub.resolve(ModelRef.parse(s));   // fetch, checked first
+            // fetch, checked first; a ComfyUI set's part too, as an engine's per-file argument takes one (#889)
+            ModelSet set = alias.isPresent() ? alias.get() : hub.resolve(ModelRef.parse(s), false);
             if (set.parts().stream().noneMatch(p -> engine.roles().contains(p.role())))
                 throw new IllegalArgumentException(s + " isn't " + engine.needs() + " (it names "
                         + set.parts().stream().map(p -> p.primary().file()).toList() + ")");

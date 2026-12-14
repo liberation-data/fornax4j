@@ -11,6 +11,7 @@ import org.fornax4j.hub.RepoIndex.RepoInfo;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.HubException;
 import org.fornax4j.hub.ModelCatalog;
+import org.fornax4j.hub.ModelFolders;
 import org.fornax4j.hub.ModelKinds;
 import org.fornax4j.hub.ModelRef;
 import org.fornax4j.hub.ModelSet;
@@ -112,6 +113,8 @@ final class Pull {
             files = choose(info);
             if (files.isEmpty()) return 0;
         }
+        try { ModelFolders.refuseSetParts(repo, files.stream().map(RepoFile::path).toList()); }   // before any download (#889)
+        catch (IllegalArgumentException e) { throw new Main.Failure(e.getMessage()); }
         Map<String, Path> pulled = pull(adHoc(target, repo, revision, files, kind));
         out.println(repo + " @ " + Fmt.name(info.commit().substring(0, Math.min(12, info.commit().length()))) + " in " + hub.cacheRoot());
         var models = GgufFiles.models(files.stream().map(RepoFile::path).toList());
@@ -380,9 +383,19 @@ final class Pull {
         return chosen.stream().map(x -> info.file(x).orElseThrow()).toList();
     }
 
-    /** No files named: list the repo's GGUF models and, on a terminal, ask which to fetch. */
+    /**
+     * No files named: list the repo's GGUF models and, on a terminal, ask which to fetch. A ComfyUI set's parts
+     * ({@link ModelFolders#setFolder}) aren't offered, and a repo with nothing else is refused (#889).
+     */
     private List<RepoFile> choose(RepoInfo info) throws IOException {
-        Map<String, List<String>> models = GgufFiles.models(info.files().stream().map(RepoFile::path).toList());
+        Map<String, List<String>> all = GgufFiles.models(info.files().stream().map(RepoFile::path).toList());
+        // a ComfyUI set's parts are no models to offer: each runs only beside the others (#889)
+        Map<String, List<String>> models = new java.util.LinkedHashMap<>(all);
+        models.keySet().removeIf(k -> ModelFolders.setFolder(k).isPresent());
+        if (models.isEmpty() && !all.isEmpty()) {
+            try { ModelFolders.refuseSetParts(info.repo(), all.keySet()); }
+            catch (IllegalArgumentException e) { throw new Main.Failure(e.getMessage()); }
+        }
         if (models.isEmpty()) {
             out.println(info.repo() + " has no GGUF files. Name the files to download. It has:");
             info.files().stream().limit(60).forEach(f -> out.printf("  %-60s %10s%n", Fmt.name(f.path()), Fmt.bytes(f.size())));

@@ -86,6 +86,39 @@ class FetchTest {
         assertEquals(1, fake.listings.size());   // part 1 alone in the cache wasn't taken as the model
     }
 
+    /** A part of a ComfyUI model set can't run alone: fetch refuses it before any HEAD or download (#889). */
+    @Test void aPartOfAComfyUiSetIsRefusedBeforeAnyDownload() {
+        fake.add("acme/Tune", "split/diffusion_models/tune-Q8_0.gguf", 1_000, true);
+        fake.add("acme/Tune", "split/vae/tune-vae.safetensors", 1_000, true);
+        for (String ref : List.of("acme/Tune", "acme/Tune:Q8_0", "acme/Tune:split/vae/tune-vae.safetensors")) {
+            var e = assertThrows(IllegalArgumentException.class, () -> hub().fetch(ref, PullListener.NONE), ref);
+            assertTrue(e.getMessage().contains("part of a ComfyUI model set") && e.getMessage().contains("Nothing was downloaded"), e.getMessage());
+        }
+        assertEquals(0, fake.heads.get());
+        assertTrue(fake.gets.isEmpty());
+        assertFalse(Files.exists(cache.resolve("models--acme--Tune")));
+    }
+
+    /** The refusal saves a download: a part already in the cache (an engine's reference fetched it) is used as it is. */
+    @Test void aPartInTheCacheIsUsedAsItIs() throws Exception {
+        fake.add("acme/Tune", "split/diffusion_models/tune-Q8_0.gguf", 1_000, true);
+        String ref = "acme/Tune:split/diffusion_models/tune-Q8_0.gguf";
+        assertTrue(Files.isRegularFile(hub().pull(hub().resolve(ModelRef.parse(ref), false), PullListener.NONE).get("gguf")));
+        int listings = fake.listings.size();
+        for (String r : List.of("acme/Tune", "acme/Tune:Q8_0", ref))
+            assertTrue(Files.isRegularFile(hub().fetch(r, PullListener.NONE).get("gguf")), r);
+        assertEquals(listings, fake.listings.size(), "from the cache, no listing");
+        assertEquals("tune-Q8_0.gguf", hub().resolve(ModelRef.parse(ref), false).parts().get(0).primary().file().replaceAll(".*/", ""));
+    }
+
+    /** A file in ComfyUI's checkpoints/ or LLM/ is a whole model, not one part of a set: fetched as any other. */
+    @Test void aWholeModelInAComfyUiFolderIsFetched() throws Exception {
+        fake.add("acme/Comfy-LLM", "LLM/qwen-Q4_K_M.gguf", 1_000, true);
+        fake.add("acme/Comfy-Ckpt", "checkpoints/sd15-Q8_0.gguf", 1_000, true);
+        assertTrue(Files.isRegularFile(hub().fetch("acme/Comfy-LLM:Q4_K_M", PullListener.NONE).get("gguf")));
+        assertTrue(Files.isRegularFile(hub().fetch("acme/Comfy-Ckpt", PullListener.NONE).get("gguf")));
+    }
+
     @Test void anAmbiguousTagNamesTheChoices() {
         fake.add(REPO, "m-UD-Q4_K_M.gguf", 1_000, true);
         var e = assertThrows(IllegalArgumentException.class, () -> hub().fetch(REPO + ":Q4_K_M", PullListener.NONE));

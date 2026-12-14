@@ -208,6 +208,23 @@ class LocalModelsTest {
     }
 
     /**
+     * A download asked for by reference that names a part of a ComfyUI model set is refused before any file is
+     * requested (#889): the Hub is asked for the repo's file list only.
+     */
+    @Test void aReferenceToASetsPartIsRefusedBeforeItIsDownloaded() throws Exception {
+        String ref = "someone/tune-GGUF:split/diffusion_models/tune-Q8_0.gguf";
+        var asked = new AtomicInteger();
+        var api = hubServing("split/diffusion_models/tune-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "ltxv"), asked);
+        try {
+            var m = models(hubAt(api), new ModelPool(1L << 30, null), true);
+            assertTrue(badRequest(() -> m.find(ref, Capability.CHAT, true)).contains("part of a ComfyUI model set"));
+            assertEquals(1, asked.get(), "the file list, no file");
+        } finally {
+            api.stop(0);
+        }
+    }
+
+    /**
      * A test's own Hub, on loopback, for one repo of one GGUF ({@code file}, of these bytes) at one commit, answering
      * for the file itself as huggingface.co does for a small one; {@code asked} counts its requests. Started.
      */

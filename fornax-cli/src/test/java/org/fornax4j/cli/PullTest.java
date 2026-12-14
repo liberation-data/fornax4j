@@ -580,4 +580,111 @@ class PullTest {
         assertTrue(s.startsWith("[fornax] downloading " + REPO + "@de?[2Jv"), s);
         assertFalse(s.contains("\u001b"), s);
     }
+
+    /**
+     * A fake Hub serving one repo whose files are {@code files} (path to bytes), each straight from the resolve
+     * route with its sha256 as the etag, as an LFS file's HEAD gives it after the CDN redirect. Records every request.
+     */
+    private HttpServer repoHub(String repo, java.util.Map<String, byte[]> files, List<String> seen) throws IOException {
+        var hub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        String siblings = String.join(",", files.entrySet().stream().map(e -> "{\"rfilename\":" + org.fornax4j.Json.quote(e.getKey())
+                + ",\"size\":" + e.getValue().length + ",\"lfs\":{\"sha256\":\"" + sha256(e.getValue()) + "\",\"size\":"
+                + e.getValue().length + "}}").toList());
+        hub.createContext("/api/models/", ex -> {
+            seen.add("API " + ex.getRequestURI().getPath());
+            send(ex, 200, ("{\"id\":\"" + repo + "\",\"sha\":\"" + COMMIT + "\",\"siblings\":[" + siblings + "]}").getBytes(StandardCharsets.UTF_8));
+        });
+        hub.createContext("/", ex -> {
+            String path = ex.getRequestURI().getPath();
+            seen.add(ex.getRequestMethod() + " " + path);
+            String prefix = "/" + repo + "/resolve/";
+            byte[] body = null;
+            if (path.startsWith(prefix)) {
+                String rest = path.substring(prefix.length());
+                body = files.get(rest.substring(rest.indexOf('/') + 1));
+            }
+            if (body == null) { ex.getResponseHeaders().set("X-Error-Code", "EntryNotFound"); send(ex, 404, new byte[0]); return; }
+            ex.getResponseHeaders().set("X-Repo-Commit", COMMIT);
+            ex.getResponseHeaders().set("ETag", "\"" + sha256(body) + "\"");
+            send(ex, 200, body);
+        });
+        hub.start();
+        return hub;
+    }
+
+    private int pullFrom(HttpServer hub, String... argv) throws IOException {
+        out = new ByteArrayOutputStream();
+        var ps = new PrintStream(out, true, StandardCharsets.UTF_8);
+        URI at = URI.create("http://127.0.0.1:" + hub.getAddress().getPort());
+        var h = FornaxHub.builder().cacheRoot(root.resolve("hub")).endpoint(at).modelFolders(ModelFolders.none())
+                .reserveBytes(0).retryDelay(Duration.ofMillis(10)).build();
+        return new Pull(h, new RepoIndex(at, null), ps, ps, new BufferedReader(new StringReader("")), false)
+                .run(Args.parse(List.of(argv), Pull.OPTIONS, Set.of()));
+    }
+
+    /** A community fine-tune in ComfyUI's split/ layout (#889): its files are parts of a set, several variants of each. */
+    static java.util.Map<String, byte[]> comfySplit() {
+        var m = new java.util.LinkedHashMap<String, byte[]>();
+        m.put("README.md", "# Tune\n".getBytes(StandardCharsets.UTF_8));
+        m.put("split/diffusion_models/tune-Q4_K_M.gguf", GgufHeaderTest.gguf("general.architecture", "ltxv"));
+        m.put("split/diffusion_models/tune-Q8_0.gguf", GgufHeaderTest.gguf("general.architecture", "ltxv", "x", "y"));
+        m.put("split/diffusion_models/tune-fp8.safetensors", new byte[40]);
+        m.put("split/text_encoders/gemma-int8.safetensors", new byte[30]);
+        m.put("split/vae/tune-video-vae.safetensors", new byte[20]);
+        return m;
+    }
+
+    @Test
+    void aPartOfAComfyUiSetIsRefusedBeforeAnyDownload() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        HttpServer hub = repoHub("acme/Tune", comfySplit(), seen);
+        try {
+            for (String[] argv : List.of(new String[] {"acme/Tune"}, new String[] {"acme/Tune:Q8_0"}, new String[] {"acme/Tune", "split/diffusion_models/tune-Q8_0.gguf"},
+                    new String[] {"acme/Tune", "split/vae/*"})) {
+                seen.clear();
+                var e = assertThrows(Main.Failure.class, () -> pullFrom(hub, argv), String.join(" ", argv));
+                assertTrue(e.getMessage().contains("part of a ComfyUI model set"), e.getMessage());
+                assertTrue(e.getMessage().contains("Nothing was downloaded"), e.getMessage());
+                assertEquals(List.of("API /api/models/acme/Tune/revision/main"), seen, "the file list only");
+            }
+            assertFalse(Files.exists(root.resolve("hub/models--acme--Tune")), "nothing in the cache");
+        } finally {
+            hub.stop(0);
+        }
+    }
+
+    /** A repo with a whole model beside a set's parts (#889): the chooser offers the model, never a part. */
+    @Test
+    void theChooserLeavesOutASetsPartsAndOffersTheRest() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        var files = comfySplit();
+        files.put("LLM/prompter-Q4_K_M.gguf", GgufHeaderTest.gguf("general.architecture", "llama"));
+        HttpServer hub = repoHub("acme/Tune", files, seen);
+        try {
+            assertEquals(0, pullFrom(hub, "acme/Tune"));
+            String s = out.toString(StandardCharsets.UTF_8);
+            assertTrue(s.contains("acme/Tune has 1 GGUF model:") && s.contains("LLM/prompter-Q4_K_M.gguf"), s);
+            assertFalse(s.contains("diffusion_models"), s);
+            assertEquals(List.of("API /api/models/acme/Tune/revision/main"), seen, "nothing downloaded");
+        } finally {
+            hub.stop(0);
+        }
+    }
+
+    @Test
+    void aFileInAFolderIsLinkedIntoTheSnapshot() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        byte[] gguf = java.util.Arrays.copyOf(GgufHeaderTest.gguf("general.architecture", "llama", "tokenizer.ggml.model", "llama"), 4096);
+        HttpServer hub = repoHub("acme/Nested", java.util.Map.of("Q8_0/nested-Q8_0.gguf", gguf), seen);
+        try {
+            assertEquals(0, pullFrom(hub, "acme/Nested:Q8_0"));
+            Path snap = root.resolve("hub/models--acme--Nested/snapshots/" + COMMIT + "/Q8_0/nested-Q8_0.gguf");
+            assertTrue(Files.isSymbolicLink(snap), "linked, as huggingface_hub links it");
+            assertEquals(Path.of("../../../blobs/" + sha256(gguf)), Files.readSymbolicLink(snap));
+            assertArrayEquals(gguf, Files.readAllBytes(snap));
+            assertEquals(List.of("Q8_0/nested-Q8_0.gguf"), List.copyOf(HfCache.files(root.resolve("hub"), "acme/Nested").keySet()));
+        } finally {
+            hub.stop(0);
+        }
+    }
 }

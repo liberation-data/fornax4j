@@ -57,23 +57,34 @@ final class Models {
      */
     static Fetched fetch(String spec, Kind kind, String command, boolean oneFile, FornaxHub hub, PrintStream err,
                          boolean terminal) throws IOException {
-        return fetch(spec, java.util.EnumSet.of(kind), command, oneFile, hub, err, terminal, PullListener.NONE);
+        return fetch(spec, java.util.EnumSet.of(kind), command, oneFile, hub, err, terminal, PullListener.NONE, true);
     }
 
     /** {@link #fetch(String, Kind, String, boolean, FornaxHub, PrintStream, boolean)}, a download told to {@code also} too. */
     static Fetched fetch(String spec, Kind kind, String command, boolean oneFile, FornaxHub hub, PrintStream err,
                          boolean terminal, PullListener also) throws IOException {
-        return fetch(spec, java.util.EnumSet.of(kind), command, oneFile, hub, err, terminal, also);
+        return fetch(spec, java.util.EnumSet.of(kind), command, oneFile, hub, err, terminal, also, true);
     }
 
     /** {@link #fetch(String, Kind, String, boolean, FornaxHub, PrintStream, boolean)} for a command that runs several kinds. */
     static Fetched fetch(String spec, java.util.Set<Kind> kinds, String command, boolean oneFile, FornaxHub hub, PrintStream err,
                          boolean terminal) throws IOException {
-        return fetch(spec, kinds, command, oneFile, hub, err, terminal, PullListener.NONE);
+        return fetch(spec, kinds, command, oneFile, hub, err, terminal, PullListener.NONE, true);
+    }
+
+    /**
+     * {@link #fetch(String, java.util.Set, String, boolean, FornaxHub, PrintStream, boolean)} of one file for an
+     * engine's per-file option ({@code image --text-encoder}), which takes a reference to one part of a ComfyUI model
+     * set, as {@link FornaxHub#resolve(ModelRef, boolean)} does for an engine's own reference, where a whole model's is
+     * refused (#889).
+     */
+    static Fetched fetchPart(String spec, java.util.Set<Kind> kinds, String command, FornaxHub hub, PrintStream err,
+                             boolean terminal) throws IOException {
+        return fetch(spec, kinds, command, true, hub, err, terminal, PullListener.NONE, false);
     }
 
     private static Fetched fetch(String spec, java.util.Set<Kind> kinds, String command, boolean oneFile, FornaxHub hub,
-                                 PrintStream err, boolean terminal, PullListener also) throws IOException {
+                                 PrintStream err, boolean terminal, PullListener also, boolean wholeModel) throws IOException {
         String role = kinds.equals(java.util.EnumSet.of(Kind.TRANSCRIPTION)) ? "model" : "gguf";
         if (oneFile && isFile(spec)) return new Fetched(spec, null, Map.of(role, Path.of(spec)));
         checkKind(spec, kinds, command, oneFile);
@@ -86,7 +97,7 @@ final class Models {
         if (ref.isPresent() && oneFile) {
             ModelSet m;
             try {
-                m = hub.resolve(ref.get());   // from the cache when it's there, else the repo's file list
+                m = hub.resolve(ref.get(), wholeModel);   // from the cache when it's there, else the repo's file list
             } catch (IOException noHub) {   // the Hub couldn't answer (offline, unreachable, refused): several models in the cache is the user's to settle
                 if (ref.get().revision() == null) {
                     try { ref.get().pick(HfCache.files(hub.cacheRoot(), ref.get().repo()).keySet()); }   // throws "name one" for several
