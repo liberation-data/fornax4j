@@ -192,8 +192,8 @@ final class Image {
      */
     static Map<String, Path> withEncoder(Models.Fetched m, String spec, FornaxHub hub, PrintStream err) throws IOException {
         Path own = m.file("llm");
-        Path encoder = Models.fetch(spec, EnumSet.of(Kind.CHAT, Kind.VISION), "image --text-encoder", true, hub, err,
-                Main.terminal()).file("gguf");
+        Path encoder = Models.fetchPart(spec, EnumSet.of(Kind.CHAT, Kind.VISION), "image --text-encoder", hub, err,
+                Main.terminal()).file("gguf");   // a ComfyUI set's text_encoders/ file too, as a server's text_encoder takes it (#889)
         var why = TextEncoders.refusal(m.set().id(), own, encoder);
         if (why.isPresent()) throw new Main.Failure(why.get());
         err.println("[fornax] text encoder: " + encoder.getFileName() + ", in place of " + own.getFileName());

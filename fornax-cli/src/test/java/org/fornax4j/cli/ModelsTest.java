@@ -275,6 +275,28 @@ class ModelsTest {
     }
 
     /**
+     * A language model's GGUF in a ComfyUI set's {@code text_encoders/} folder, in the cache: {@code fornax list} says it
+     * is a set's part, not chat, as {@code fornax chat} refuses it like {@code fornax pull} does, while
+     * {@code fornax image --text-encoder}, an engine's per-file option, takes it as a server's {@code text_encoder} does (#889).
+     */
+    @Test
+    void aSetsPartInTheCacheIsListedAsOneAndTakenOnlyAsATextEncoder() throws Exception {
+        var hub = hub();
+        String spec = "someone/LTX-Split:split/text_encoders/te-Q4_K_M.gguf";
+        Path f = hub.cacheRoot().resolve("models--someone--LTX-Split/snapshots/abc/split/text_encoders/te-Q4_K_M.gguf");
+        Files.createDirectories(f.getParent());
+        Files.write(f, org.fornax4j.hub.GgufHeaderTest.gguf("general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2"));
+        Map<String, String> said = new java.util.HashMap<>();
+        for (var l : Listing.otherLlms(hub.cacheRoot())) said.put(l.spec(), l.what());
+        assertEquals("a part of a ComfyUI model set (text_encoders/): it runs only beside the set's other parts", said.get(spec));
+        var ps = new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8);
+        var refused = assertThrows(IllegalArgumentException.class, () -> Models.fetch(spec, CHAT, "chat", true, hub, ps, false));
+        assertTrue(refused.getMessage().contains("is a part of a ComfyUI model set (text_encoders/)"), refused.getMessage());
+        assertTrue(Models.fetchPart(spec, CHAT, "image --text-encoder", hub, ps, false).file("gguf")
+                .endsWith(Path.of("split/text_encoders/te-Q4_K_M.gguf")));
+    }
+
+    /**
      * A GGUF pulled by repo before #707 and sitting in the cache is listed by what its header says now, and refused for
      * chat saying what it is, before anything loads: an LTX model's weights, a Flux model's, a TTS model's and one whose
      * header doesn't say are no chat models, as the chat and embedding models beside them still are.

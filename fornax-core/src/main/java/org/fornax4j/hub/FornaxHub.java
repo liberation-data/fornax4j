@@ -215,9 +215,10 @@ public final class FornaxHub {
 
     /**
      * {@link #resolve(ModelRef)}, refusing a ComfyUI set's part only when {@code wholeModel}: an engine that loads each
-     * part from its own reference ({@link ModelReferences#locate}: DiffusionModel's {@code vae_path}) asks for one.
+     * part from its own reference ({@link ModelReferences#locate}: DiffusionModel's {@code vae_path}, or
+     * {@code fornax image --text-encoder}) asks for one.
      */
-    ModelSet resolve(ModelRef ref, boolean wholeModel) throws IOException {
+    public ModelSet resolve(ModelRef ref, boolean wholeModel) throws IOException {
         var cached = cachedFiles(ref);
         if (!cached.isEmpty() && wholeModel) ModelFolders.refuseSetParts(ref.repo(), cached.keySet());   // one an engine's reference fetched (#889)
         if (!cached.isEmpty())
