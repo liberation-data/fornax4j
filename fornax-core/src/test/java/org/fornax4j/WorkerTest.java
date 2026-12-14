@@ -886,6 +886,9 @@ class WorkerTest {
         assertEquals(first, ((WorkerCrashedException) e.getCause()).pid());
         assertNotEquals(first, pid(svc), "the next call started a new worker");
         assertEquals(2, w.starts());
+        w.close();
+        w.kill();   // closed: nothing to kill
+        assertFalse(w.isRunning());
     }
 
     @Test

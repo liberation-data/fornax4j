@@ -22,7 +22,7 @@ import org.fornax4j.WorkerService;
  * ({@link Sandbox}), before any input arrives. Methods: {@code decode} and {@code probe} (one input, given whole), and {@code stream.open},
  * {@code stream.feed}, {@code stream.pull}, {@code stream.finish} and {@code stream.close}. Decoded PCM goes back as
  * events of interleaved little-endian floats, never held whole here: the worker's heap is small. For the same reason the
- * stream input it holds unread, across all its streams, has a budget (half its heap by default): a feed past it is
+ * stream input it holds unread, across all its streams, has a budget (an eighth of its heap by default): a feed past it is
  * refused, here and not only by the caller, and the stream lives on.
  */
 public final class AvService implements WorkerService {

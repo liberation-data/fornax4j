@@ -47,7 +47,7 @@ import org.fornax4j.WorkerCrashedException;
  *   starts no process;</li>
  *   <li>reads the input only through a callback, the bytes this process hands it: files are read here and passed as
  *   bytes, and the ffmpeg build has no protocols (no file or network access) anyway;</li>
- *   <li>holds at most {@link #streamInputBudget()} bytes of stream input unread, across its streams (half its heap
+ *   <li>holds at most {@link #streamInputBudget()} bytes of stream input unread, across its streams (an eighth of its heap
  *   unless the {@link Confinement} says otherwise): a feed past it is refused, the stream living on
  *   ({@link AvException.Reason#BACKLOGGED});</li>
  *   <li>stops a decode at its {@link Decode#timeLimit()} through ffmpeg's interrupt callback, and is killed when a
@@ -99,11 +99,13 @@ public final class AudioDecoder implements AutoCloseable {
 
     /**
      * The most bytes of stream input this decoder's worker holds unread, across all its streams: its
-     * {@link Confinement#streamInputBudget()}, or half the worker's heap (its {@code -Xmx}, 256 MiB unless the options
-     * give one) when that is 0. The worker refuses a feed past it ({@link AvException.Reason#BACKLOGGED}).
+     * {@link Confinement#streamInputBudget()}, or an eighth of the worker's heap (its {@code -Xmx}, 256 MiB unless the
+     * options give one) when that is 0. The worker refuses a feed past it ({@link AvException.Reason#BACKLOGGED}). An
+     * eighth, not more: a feed is copied into the worker's heap twice before it can be checked, and a feed as large as
+     * the budget may come while the streams hold the budget's worth, beside their PCM waiting for a pull.
      */
     public long streamInputBudget() {
-        return confinement.streamInputBudget() > 0 ? confinement.streamInputBudget() : heapBytes(options.jvmArgs()) / 2;
+        return confinement.streamInputBudget() > 0 ? confinement.streamInputBudget() : heapBytes(options.jvmArgs()) / 8;
     }
 
     /** The heap the worker's JVM is given: the last -Xmx or -XX:MaxHeapSize of {@code args}, as the JVM reads them. */

@@ -48,14 +48,14 @@ class OutsideTheWorkerTest {
         assertEquals(c.nativeMemory(), back.nativeMemory());
     }
 
-    @Test void theStreamInputBudgetIsHalfTheWorkersHeapUnlessGiven() {
-        assertEquals(128L << 20, AudioDecoder.open().streamInputBudget(), "half the default -Xmx256m");
-        assertEquals(512L << 20, AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx1G")).streamInputBudget());
-        assertEquals(32L << 20, AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx1g", "-XX:MaxHeapSize=64m")).streamInputBudget(), "the last one, as the JVM reads them");
-        assertEquals(1000, AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx2000")).streamInputBudget(), "bytes");
+    @Test void theStreamInputBudgetIsAnEighthOfTheWorkersHeapUnlessGiven() {
+        assertEquals(32L << 20, AudioDecoder.open().streamInputBudget(), "an eighth of the default -Xmx256m");
+        assertEquals(128L << 20, AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx1G")).streamInputBudget());
+        assertEquals(8L << 20, AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx1g", "-XX:MaxHeapSize=64m")).streamInputBudget(), "the last one, as the JVM reads them");
+        assertEquals(1000, AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx8000")).streamInputBudget(), "bytes");
         assertEquals(5000, AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx1g"), Confinement.DEFAULT.withStreamInputBudget(5000)).streamInputBudget(),
                 "the Confinement's, when it gives one");
-        assertEquals(0, Confinement.DEFAULT.streamInputBudget(), "0: half the heap");
+        assertEquals(0, Confinement.DEFAULT.streamInputBudget(), "0: an eighth of the heap");
         assertThrows(IllegalArgumentException.class, () -> Confinement.DEFAULT.withStreamInputBudget(-1));
     }
 }

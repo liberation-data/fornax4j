@@ -293,7 +293,8 @@ public final class Worker implements AutoCloseable {
      * Kills the running worker process, if there is one, as a crash would end it: the calls in flight in it fail with a
      * {@link WorkerCrashedException}, and the next call starts a new process (after the backoff). Through the process
      * itself, never by its pid: a process that has already ended, whose pid may since be another's, is never signalled.
-     * For a caller's own deadline on its calls.
+     * For a caller's own deadline on its calls. Safe from any thread, beside calls and {@link #close}; it does nothing
+     * when no worker process runs (none started yet, or the worker closed); one being started is killed once it has.
      */
     public void kill() {
         Incarnation inc;

@@ -366,6 +366,33 @@ class AudioDecoderTest {
         }
     }
 
+    /**
+     * The worker copies a feed in before it can check it against the budget: a refused chunk as large as the default
+     * budget allows, fed while the streams hold the budget's worth, is refused (BACKLOGGED), not the worker's heap run
+     * out (which would end the worker, and every stream in it).
+     */
+    @Test void aLargeFeedRefusedAtTheDefaultBudgetLeavesTheWorkerStanding() throws Exception {
+        Decode up = Decode.DEFAULT.withSampleRate(192_000).withChannels(Channels.STEREO).withMaxInputBytes(1L << 30);
+        try (AudioDecoder d = Confined.decoder(Worker.Options.DEFAULT.withJvmArgs("-Xmx96m"))) {   // the default budget, of a small heap
+            long budget = d.streamInputBudget();
+            PushDecoder s = d.stream(up);
+            int starts = d.worker().starts();
+            s.feed(ByteBuffer.wrap(wavHeader(60_000)));
+            for (int k = 0; k < 32; k++) s.feed(ByteBuffer.wrap(pcm(8 << 10)));
+            settledUnread(d);   // its decoder waits for a pull: what is fed now stays unread
+            byte[] mib = pcm(1 << 20);
+            try {
+                while (true) s.feed(ByteBuffer.wrap(mib));
+            } catch (AvException full) {
+                assertEquals(AvException.Reason.BACKLOGGED, full.reason(), full.getMessage());
+            }
+            AvException e = assertThrows(AvException.class, () -> s.feed(ByteBuffer.wrap(new byte[(int) budget])));
+            assertEquals(AvException.Reason.BACKLOGGED, e.reason(), e.getMessage());
+            assertEquals(starts, d.worker().starts(), "the worker stood");
+            assertTrue(s.pull().left().length > 0, "and the stream goes on");
+        }
+    }
+
     @Test void resamples() {
         Audio a = decoder.decode(Natives.fixture("tone-s16.wav"), Decode.DEFAULT.withSampleRate(16000));
         assertEquals(16000, a.sampleRate());

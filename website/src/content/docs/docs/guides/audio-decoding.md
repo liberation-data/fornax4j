@@ -140,8 +140,9 @@ throws the same `AvException`.
 
 **Unread input has a budget.** A stream's decoder reads its chunks as it decodes, and stops to wait when 16 MiB of
 PCM is waiting for your next `pull`; what you feed meanwhile waits in the worker. All the streams of one decoder share
-a budget for that unread input: half the worker's heap (128 MiB with the default `-Xmx256m`), or what
-`Confinement.withStreamInputBudget` sets; `decoder.streamInputBudget()` gives it in bytes. A chunk counts until its
+a budget for that unread input: an eighth of the worker's heap (32 MiB with the default `-Xmx256m`), or what
+`Confinement.withStreamInputBudget` sets; `decoder.streamInputBudget()` gives it in bytes. Raise it only with the heap:
+a feed is copied into the worker's heap twice before it is checked, beside what the streams hold. A chunk counts until its
 decoder has read all of it. A `feed` that would take the total past the budget is refused with
 `AvException.Reason.BACKLOGGED`, and only the feed: nothing of the chunk is taken (the buffer's position stays where it
 was), and the stream goes on, unlike after any other `AvException`. Pull from a stream (or finish or close one) so its
@@ -178,7 +179,7 @@ heartbeat, and a new process after a crash. `fornax-av` adds:
   sets its own `RLIMIT_AS` and `RLIMIT_DATA` at what it uses once started plus 1 GiB.
 - **No crash report** (`-XX:+SuppressFatalErrorMessage`): a JVM's report holds memory near the crash.
 - **A deadline** on every call, as above.
-- **A budget for unread stream input**, across all its streams: half its heap unless you set one
+- **A budget for unread stream input**, across all its streams: an eighth of its heap unless you set one
   ([Live streams](#live-streams)).
 
 - **No processes.** Nothing in the worker starts a program, and it is started with a guard that makes sure of it:
@@ -250,7 +251,7 @@ import org.fornax4j.av.Confinement;
 
 var decoder = AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx512m"),
         Confinement.DEFAULT.withNativeMemory(2L << 30)          // 2 GiB beyond what the worker starts with
-                .withStreamInputBudget(64L << 20)                 // unread stream input, across streams (default: half the heap)
+                .withStreamInputBudget(64L << 20)                 // unread stream input, across streams (default: an eighth of the heap)
                 .withWhenUnconfined(Confinement.Unconfined.WARN)); // decode on a kernel without Landlock, warning
 ```
 

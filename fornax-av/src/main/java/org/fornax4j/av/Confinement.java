@@ -36,20 +36,20 @@ public final class Confinement {
 
     /**
      * Refuse where Landlock can't confine; 1 GiB of native memory; 256 MiB at most in one allocation; unread stream input
-     * up to half the worker's heap.
+     * up to an eighth of the worker's heap.
      */
     public static final Confinement DEFAULT = new Confinement(Unconfined.REFUSE, 1L << 30, 256L << 20, 0, false);
 
     private final Unconfined whenUnconfined;
     private final long nativeMemory, maxAllocation;
-    private final long streamInputBudget;      // 0: half the worker's heap
+    private final long streamInputBudget;      // 0: an eighth of the worker's heap
     private final boolean pretendNoLandlock;   // for fornax-av's tests: act as though the kernel had no Landlock
 
     private Confinement(Unconfined whenUnconfined, long nativeMemory, long maxAllocation, long streamInputBudget, boolean pretendNoLandlock) {
         this.whenUnconfined = java.util.Objects.requireNonNull(whenUnconfined);
         if (nativeMemory < 64L << 20) throw new IllegalArgumentException("nativeMemory must be at least 64 MiB");
         if (maxAllocation < 1L << 20) throw new IllegalArgumentException("maxAllocation must be at least 1 MiB");
-        if (streamInputBudget < 0) throw new IllegalArgumentException("streamInputBudget must be at least 1 byte, or 0 for half the worker's heap");
+        if (streamInputBudget < 0) throw new IllegalArgumentException("streamInputBudget must be at least 1 byte, or 0 for an eighth of the worker's heap");
         this.nativeMemory = nativeMemory;
         this.maxAllocation = maxAllocation;
         this.streamInputBudget = streamInputBudget;
@@ -71,7 +71,7 @@ public final class Confinement {
      * The most bytes of stream input the worker holds unread, across all its streams: chunks fed to a
      * {@link PushDecoder} that its decoder hasn't read yet (a chunk counts until it has been read whole). A feed that
      * would take it past this is refused ({@link AvException.Reason#BACKLOGGED}) and the stream lives on. 0, the
-     * default, is half the worker's heap: its {@code -Xmx} ({@link AudioDecoder#streamInputBudget()} gives the bytes).
+     * default, is an eighth of the worker's heap: its {@code -Xmx} ({@link AudioDecoder#streamInputBudget()} gives the bytes).
      */
     public long streamInputBudget() { return streamInputBudget; }
 
@@ -80,7 +80,7 @@ public final class Confinement {
     public Confinement withWhenUnconfined(Unconfined u) { return new Confinement(u, nativeMemory, maxAllocation, streamInputBudget, pretendNoLandlock); }
     public Confinement withNativeMemory(long bytes) { return new Confinement(whenUnconfined, bytes, maxAllocation, streamInputBudget, pretendNoLandlock); }
     public Confinement withMaxAllocation(long bytes) { return new Confinement(whenUnconfined, nativeMemory, bytes, streamInputBudget, pretendNoLandlock); }
-    /** See {@link #streamInputBudget()}: at least 1 byte, or 0 for half the worker's heap. */
+    /** See {@link #streamInputBudget()}: at least 1 byte, or 0 for an eighth of the worker's heap. */
     public Confinement withStreamInputBudget(long bytes) { return new Confinement(whenUnconfined, nativeMemory, maxAllocation, bytes, pretendNoLandlock); }
 
     /** For tests: as though the kernel had no Landlock. */
@@ -100,6 +100,6 @@ public final class Confinement {
 
     @Override public String toString() {
         return "Confinement[whenUnconfined=" + whenUnconfined + ", nativeMemory=" + nativeMemory + ", maxAllocation=" + maxAllocation
-                + ", streamInputBudget=" + (streamInputBudget == 0 ? "half the heap" : streamInputBudget) + "]";
+                + ", streamInputBudget=" + (streamInputBudget == 0 ? "an eighth of the heap" : streamInputBudget) + "]";
     }
 }
