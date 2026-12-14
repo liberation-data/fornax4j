@@ -89,6 +89,8 @@ public final class FornaxHub {
     private final boolean offline;
     private final List<ModelSet> catalogue;
     private final RepoIndex index;
+    /** The fine-tunes pulls have kept ({@link FineTunes}), in {@code sets/} of the builder's {@link Builder#home}. */
+    private final FineTunes fineTunes;
     /** The repos and commits whose model card this hub has asked the Hub for, found or not: each is asked for once. */
     private final Set<String> cardsAsked = ConcurrentHashMap.newKeySet();
 
@@ -105,6 +107,7 @@ public final class FornaxHub {
         this.offline = b.offline != null ? b.offline : envFlag("HF_HUB_OFFLINE");
         this.catalogue = b.catalogue != null ? List.copyOf(b.catalogue) : ModelCatalog.all();
         this.index = new RepoIndex(endpoint, token, offline, client);   // one client: the builder's, if given
+        this.fineTunes = new FineTunes(b.home != null ? b.home.resolve("sets") : FornaxHome.sets());
     }
 
     /**
@@ -152,12 +155,14 @@ public final class FornaxHub {
         }
         if (!missing.isEmpty()) throw new IllegalStateException(set.id() + " is missing " + String.join(", ", missing)
                 + " in " + cache.root() + (folders.dirs().isEmpty() ? "" : " and " + folders.dirs())
-                + ". Pull it with FornaxHub.pull, or `fornax pull " + pullArgs(set.id()) + "`." + where);
+                + ". Pull it with FornaxHub.pull, or `fornax pull " + (set.fineTune() != null ? set.fineTune().pullArgs() : pullArgs(set.id()))
+                + "`." + where);
         return out;
     }
 
     /** What {@code fornax pull} takes for a set's id: an optional group's set ({@link ModelSet#group}) by its set and name. */
     static String pullArgs(String id) {
+        if (FineTuneRef.looksLike(id)) return id;   // a fine-tune is pulled by its reference
         int plus = id.indexOf('+');
         return plus < 0 ? id : id.substring(0, plus) + " --with " + id.substring(plus + 1);
     }
@@ -182,13 +187,15 @@ public final class FornaxHub {
     public boolean isReference(String s) {
         if (s == null || s.isBlank()) return false;
         try { if (Files.exists(Path.of(s))) return false; } catch (java.nio.file.InvalidPathException notAPath) { /* "a:b" on Windows */ }
-        return alias(s).isPresent() || ModelRef.looksLikeReference(s);
+        return alias(s).isPresent() || FineTuneRef.looksLike(s) || ModelRef.looksLikeReference(s);
     }
 
     /**
      * A model by name, its files downloaded into the cache if they aren't already there, by role. The name is a
      * catalogue alias ({@code qwen3-4b}, {@code qwen3-vl-4b}: every file the set needs, such as a {@code "gguf"}
-     * and its {@code "mmproj"}) or a {@link ModelRef} ({@code owner/repo[@revision][:tag]}: the file the tag picks,
+     * and its {@code "mmproj"}), a fine-tune of a catalogue set ({@link FineTuneRef},
+     * {@code ltx-2.5-distilled+owner/repo:q8_0}: as {@link #set} finds it, kept once pulled), or a {@link ModelRef}
+     * ({@code owner/repo[@revision][:tag]}: the file the tag picks,
      * as {@code "gguf"}, or {@code "model"} for a file that isn't a GGUF, with any further parts of a split GGUF
      * under their paths). A model already in the cache needs no network, so this works under {@code HF_HUB_OFFLINE}
      * once it has been downloaded.
@@ -200,8 +207,84 @@ public final class FornaxHub {
      */
     public Map<String, Path> fetch(String ref, PullListener listener) throws IOException {
         Objects.requireNonNull(ref, "ref");
-        Optional<ModelSet> alias = alias(ref);
-        return pull(alias.isPresent() ? alias.get() : resolve(ModelRef.parse(ref)), listener);
+        Optional<ModelSet> set = FineTuneRef.looksLike(ref) ? set(ref) : alias(ref);
+        // a run, not a pull: a fine-tune's set that can't be saved is logged, and its files are still the ones to run
+        return pull(set.isPresent() ? set.get() : resolve(ModelRef.parse(ref)), listener, new Cancel(), false);
+    }
+
+    // ---- fine-tunes ----
+
+    /**
+     * The set a name names, from the disk alone: a catalogue alias, or a fine-tune a pull has kept ({@link FineTunes}).
+     * What a command or a server takes a model's name as; a fine-tune not yet pulled is {@link #set}'s to find.
+     */
+    public Optional<ModelSet> named(String name) {
+        Objects.requireNonNull(name, "name");
+        return alias(name);
+    }
+
+    /**
+     * The set a name names: {@link #named}'s, else, for a fine-tune not yet pulled, the one {@link #fineTune} assembles
+     * from its repo, with every part the repo has (no {@code --keep}). Nothing is downloaded; a fine-tune all of whose
+     * files are on disk already is kept as a pull would keep it, where Fornax4j's folder can be written (else that is
+     * logged, and the set is still the one found). Empty for a name that is neither.
+     *
+     * @throws IllegalArgumentException and {@link HubException} as {@link #fineTune} throws them
+     */
+    public Optional<ModelSet> set(String name) throws IOException {
+        Optional<ModelSet> named = named(name);
+        if (named.isPresent()) return named;
+        Optional<FineTuneRef> ref = FineTuneRef.tryParse(name);
+        if (ref.isEmpty()) return Optional.empty();
+        ModelSet set = fineTune(ref.get(), List.of());
+        if (status(set).available()) fineTunes.keep(set, sha256s(plan(set)));
+        return Optional.of(set);
+    }
+
+    /**
+     * A fine-tune of a catalogue set assembled from its repo, pinned to the commit its revision names now, without
+     * downloading anything ({@link FineTuneResolver}): each of the base's parts the repo has, in ComfyUI's folders or by
+     * header, picked by the reference's variant where it has several, and checked against the base's part by their
+     * headers; the base's part for each role the repo lacks and each role in {@code keep}. A pull of it downloads what is
+     * missing and keeps it ({@link FineTunes}), so that its reference names it from then on, offline too.
+     *
+     * @throws IllegalArgumentException for a base that isn't a multi-part image or video set of this hub's catalogue,
+     *         and as {@link FineTuneResolver#resolve} refuses: a role to keep the base hasn't, a repo with no part of the
+     *         base's, several files of a part the variant doesn't settle (listing them), a part that doesn't fit
+     * @throws HubException as the Hub refuses the repo, its revision or a file, and offline
+     */
+    public ModelSet fineTune(FineTuneRef ref, Collection<String> keep) throws IOException {
+        ModelSet base = FineTunes.base(ref, catalogue).orElseThrow(() -> new IllegalArgumentException(ref.base()
+                + " isn't a set in the catalogue, so no fine-tune of it can be run: name the base by its id, such as "
+                + String.join(", ", catalogue.stream().filter(m -> FineTunes.KINDS.contains(m.kind()) && m.parts().size() > 1)
+                .map(ModelSet::id).toList())));
+        return new FineTuneResolver(this, index).resolve(ref, base, keep);
+    }
+
+    /** The fine-tunes pulls have kept, by reference, from the disk alone; each in its base's place in a listing. */
+    public List<ModelSet> savedSets() { return fineTunes.saved(catalogue); }
+
+    /** The folder the fine-tunes are kept in: {@code sets/} in Fornax4j's own folder ({@link Builder#home}). */
+    public Path setsFolder() { return fineTunes.dir(); }
+
+    /**
+     * Each part's sha256, by role, as a pull plans it: the source's own, the Hub's hash for a file to download, or the
+     * blob a file in the cache links to; none where it isn't known (a file in a model folder, a copy).
+     */
+    private Map<String, String> sha256s(PullPlan plan) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (PullPlan.Item i : plan.items()) {
+            Source s = i.part().primary();
+            String sha = s.sha256() != null ? s.sha256() : i.etag();
+            if (sha == null && i.present() != null) {
+                try {
+                    Path blob = cache.blobOf(s.repo(), i.present());
+                    if (blob != null) sha = blob.getFileName().toString();
+                } catch (IOException | RuntimeException e) { /* not the cache's link: unknown */ }
+            }
+            if (sha != null && CacheLayout.isSha256(sha)) out.put(i.part().role(), sha);
+        }
+        return out;
     }
 
     /**
@@ -292,8 +375,11 @@ public final class FornaxHub {
     /** The sets this hub knows by name. */
     List<ModelSet> catalogue() { return catalogue; }
 
-    /** The set in this hub's catalogue with this id or alias. */
-    Optional<ModelSet> alias(String name) { return catalogue.stream().filter(m -> m.isNamed(name.strip())).findFirst(); }
+    /** The set in this hub's catalogue with this id or alias, else the fine-tune of that reference a pull has kept. */
+    Optional<ModelSet> alias(String name) {
+        Optional<ModelSet> own = catalogue.stream().filter(m -> m.isNamed(name.strip())).findFirst();
+        return own.isPresent() ? own : fineTunes.saved(name, catalogue);
+    }
 
     /**
      * One part per file: the first as "gguf" (or "model"), a split GGUF's others by path. Its kind is
@@ -392,14 +478,16 @@ public final class FornaxHub {
     /**
      * Downloads the set's missing parts into the Hugging Face cache and returns every part's file, by role. Parts
      * already in the cache or a model folder are used as they are. Blocks until done; interrupting the thread
-     * cancels it (with a {@link CancellationException}), and the partial file stays for the next pull to resume.
+     * cancels it (with a {@link CancellationException}), and the partial file stays for the next pull to resume. A
+     * fine-tune's set is then kept, pinned ({@link FineTunes}), so that its reference names it from then on.
      *
-     * @throws HubException for a gated repo without access, a missing file, a hash mismatch or too little disk
+     * @throws HubException for a gated repo without access, a missing file, a hash mismatch or too little disk, and
+     *         {@link HubException.Reason#CACHE_NOT_WRITABLE} for a fine-tune whose set can't be saved in Fornax4j's folder
      * @throws IOException  when the connection fails and keeps failing after retries
      * @throws IllegalArgumentException when a part is missing and the Hub's address is unusable ({@link Builder#endpoint})
      */
     public Map<String, Path> pull(ModelSet set, PullListener listener) throws IOException {
-        return pull(set, listener, new Cancel());
+        return pull(set, listener, new Cancel(), true);
     }
 
     /** {@link #pull} on a new virtual thread, with a {@link PullTask} to follow or cancel it. */
@@ -408,13 +496,17 @@ public final class FornaxHub {
         CompletableFuture<Map<String, Path>> result = new CompletableFuture<>();
         PullTask task = new PullTask(set, result, cancel);
         Thread.ofVirtual().name("fornax-pull-" + set.id()).start(() -> {
-            try { result.complete(pull(set, listener, cancel)); }
+            try { result.complete(pull(set, listener, cancel, true)); }
             catch (Throwable t) { result.completeExceptionally(t); }
         });
         return task;
     }
 
-    private Map<String, Path> pull(ModelSet set, PullListener listener, Cancel cancel) throws IOException {
+    /**
+     * {@link #pull}; a fine-tune's set is then kept ({@link FineTunes}): as a pull must keep it, failing if it can't
+     * ({@code mustKeep}), else as a run keeps it, logging that it couldn't.
+     */
+    private Map<String, Path> pull(ModelSet set, PullListener listener, Cancel cancel, boolean mustKeep) throws IOException {
         PullPlan plan = plan(set, listener, cancel);
         checkDisk(plan);
         Progress progress = new Progress(set, listener, plan);
@@ -434,6 +526,8 @@ public final class FornaxHub {
             if (GgufFiles.isGguf(s.file()) && !inCatalogue(s.repo())) cards.putIfAbsent(s.repo(), item.commit());
         }
         cards.forEach((repo, commit) -> card(repo, commit, cancel));
+        if (set.fineTune() != null && mustKeep) fineTunes.save(set, sha256s(plan));   // pinned: its reference names these files from now on
+        else if (set.fineTune() != null) fineTunes.keep(set, sha256s(plan));
         return out;
     }
 
@@ -844,8 +938,23 @@ public final class FornaxHub {
 
     // ---- evict ----
 
-    /** {@link #evict(ModelSet, Collection)}, keeping files that other sets in the catalogue on disk use. */
-    public Eviction evict(ModelSet set) throws IOException { return evict(set, catalogue); }
+    /**
+     * {@link #evict(ModelSet, Collection)}, keeping files that other sets in the catalogue on disk use, and the
+     * fine-tunes kept here ({@link #savedSets}). A fine-tune's manifest goes with its files, so its reference no longer
+     * names a set.
+     */
+    public Eviction evict(ModelSet set) throws IOException {
+        Eviction e = evict(set, others());
+        if (set.fineTune() != null) fineTunes.forget(set);
+        return e;
+    }
+
+    /** The sets an eviction keeps shared files for: the catalogue's, and the fine-tunes kept here. */
+    private List<ModelSet> others() {
+        List<ModelSet> all = new ArrayList<>(catalogue);
+        all.addAll(savedSets());
+        return all;
+    }
 
     /**
      * Removes the set's files from the Hugging Face cache. For each part, only the source it resolves to there (the
@@ -912,8 +1021,8 @@ public final class FornaxHub {
         return new Eviction(set, freed, removed, d.kept());
     }
 
-    /** {@link #planEviction(ModelSet, Collection)} against the sets in the catalogue. */
-    public EvictionPlan planEviction(ModelSet set) throws IOException { return planEviction(set, catalogue); }
+    /** {@link #planEviction(ModelSet, Collection)} against the sets in the catalogue and the fine-tunes kept here. */
+    public EvictionPlan planEviction(ModelSet set) throws IOException { return planEviction(set, others()); }
 
     /**
      * What {@link #evict(ModelSet, Collection) evict(set, others)} would delete, and which sets in {@code others} that
@@ -1182,8 +1291,15 @@ public final class FornaxHub {
         private Boolean offline;
         private Duration retryDelay = Duration.ofSeconds(1);
         private Collection<ModelSet> catalogue;
+        private Path home;
 
         private Builder() {}
+
+        /**
+         * Fornax4j's own folder, whose {@code sets/} keeps the fine-tunes pulls assemble ({@link FineTunes}); default
+         * {@link FornaxHome#root()}.
+         */
+        public Builder home(Path home) { this.home = home; return this; }
 
         /** The Hugging Face cache to read and pull into (default {@link HfCache#root()}). */
         public Builder cacheRoot(Path root) { this.cacheRoot = root; return this; }

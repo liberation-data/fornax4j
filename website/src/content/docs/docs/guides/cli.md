@@ -172,6 +172,26 @@ Some aliases have optional parts, which `fornax pull <alias>` leaves out: `flux3
 ([The prompt upsampler](/docs/guides/images/#the-prompt-upsampler)), is pulled only with `--with pup`. The model works
 without them, and `fornax list` shows each under its model, downloaded or not.
 
+A community fine-tune of a multi-part image or video set, such as a community LTX-2.5 fine-tune, is pulled as a set of
+its own: the parts its repo has, the base set's for the rest.
+
+```sh
+fornax pull ltx-2.5-distilled+some/fine-tune                    # lists each part's variants, with sizes; downloads nothing
+fornax pull ltx-2.5-distilled+some/fine-tune:q8_0               # its parts at Q8_0, the rest from ltx-2.5-distilled
+fornax pull ltx-2.5-distilled --from some/fine-tune --variant q8_0 --keep llm   # the same, keeping the base's text encoder
+fornax server -m ltx-2.5-distilled+some/fine-tune:q8_0 --budget-gb 64           # then run it by the same name
+```
+
+The repo's files are matched to the set's parts by ComfyUI's folders (`split/diffusion_models/`, `text_encoders/`,
+`vae/`, `latent_upscale_models/`, at any depth), or by their headers where it has none; the variant (`q8_0`,
+`q4_k_m`, `fp8`, `int8`, `bf16`, ...) picks a part the repo has in several precisions. Each part's header is checked
+against the base's before anything is downloaded, and one of another shape is refused by name: the file, the part and
+the first tensor that differs. `--keep ROLE,...` takes the base's part for those roles (`fornax pull` prints each
+role and where it comes from). The pull pins the repo's commit and each file's sha256 and keeps the set, so the
+reference names it from then on, offline too: `fornax list` shows it under its kind, `fornax image` or
+`fornax server -m` runs it with the base's defaults, and `fornax rm <reference>` removes it.
+[Fine-tunes of a set](/docs/guides/models/#fine-tunes-of-a-set) has the details.
+
 A gated repo (`ltx-2.5-distilled`, for one) needs its terms accepted on its huggingface.co page and a token in
 `HF_TOKEN` (or from `hf auth login`). Without them, the pull stops with a message that names the repo and what to do.
 With `HF_HUB_OFFLINE=1`, `fornax pull` touches no network: an alias stops at the first file not already on disk, and

@@ -1,6 +1,7 @@
 package org.fornax4j;
 
 import org.fornax4j.api.Capability;
+import org.fornax4j.hub.FineTuneRef;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.GgufFiles;
 import org.fornax4j.hub.GgufHeader;
@@ -818,11 +819,13 @@ public final class LocalModels {
 
     /**
      * The set a download of {@code name} fetches, by {@code fornax pull}'s rules: a catalogue alias (its every file),
-     * a model known by name (its reference, at the commit and sha256 it pins, if any), or an
-     * {@code org/name[@revision][:TAG]} reference, which the Hub resolves to its file (so this may ask the Hub). Never a
-     * path or a URL: a download fetches from the Hub into the cache, nowhere else.
+     * a model known by name (its reference, at the commit and sha256 it pins, if any), a fine-tune of a catalogue set
+     * ({@code ltx-2.5-distilled+owner/repo:q8_0}, assembled and checked from its repo if not yet pulled:
+     * {@link FornaxHub#set}), or an {@code org/name[@revision][:TAG]} reference, which the Hub resolves to its file (so
+     * this may ask the Hub). Never a path or a URL: a download fetches from the Hub into the cache, nowhere else.
      *
-     * @throws IllegalArgumentException for a path or a URL
+     * @throws IllegalArgumentException for a path or a URL, and as {@link FornaxHub#fineTune} refuses a fine-tune (a
+     *                                  base no fine-tune can be of, several variants and none named, a misfit)
      * @throws UnknownModelException    for a name that is none of these, as {@link #find} refuses it, or a reference
      *                                  whose repo, revision or file isn't on the Hub
      * @throws IOException              as the Hub fails ({@link HubException} for a gated repo, offline, ...)
@@ -836,6 +839,13 @@ public final class LocalModels {
         if (pinned.isPresent()) return byNameSet(n, n, pinned.get());
         if (ModelReferences.isPath(n))
             throw new IllegalArgumentException(n + " is a path: only a catalogue alias or an org/name:TAG reference is downloaded");
+        if (FineTuneRef.looksLike(n)) {   // as fornax pull takes one: its + isn't an org/name reference's
+            try { return hub.set(n).orElseThrow(); }
+            catch (HubException e) {
+                if (e.reason() == HubException.Reason.NOT_FOUND) throw new UnknownModelException(n + ": " + e.getMessage(), e);
+                throw e;
+            }
+        }
         var ref = ModelRef.tryParse(n);   // a URL is refused here, with the reference to use instead
         if (ref.isEmpty()) {
             if (n.contains("://")) ModelRef.parse(n);   // throws, saying why (a Hub URL names the reference to use)
@@ -923,7 +933,7 @@ public final class LocalModels {
                 out.putIfAbsent(id, new Here(id, use, traits(id, use, ModelCatalog.byName(id).orElse(null), template),
                         e.loaded()));
         }
-        for (ModelSet m : ModelCatalog.all()) {
+        for (ModelSet m : ModelCatalog.withSaved()) {   // a fine-tune a pull kept, by its reference, beside its base
             if (out.containsKey(m.id())) continue;
             Capability use = use(m.id(), Optional.empty());
             if (uses.contains(use) && fits(m.kind(), use) && hub.status(m).available())

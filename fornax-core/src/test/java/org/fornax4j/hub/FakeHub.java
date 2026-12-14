@@ -106,7 +106,8 @@ public final class FakeHub implements AutoCloseable {
 
     public void corrupt(File f) { corrupt.add(f.etag()); }
 
-    static String commit(String repo) { return hex("SHA-1", ("commit of " + repo).getBytes(StandardCharsets.UTF_8)); }
+    /** The commit the Hub names for every revision of {@code repo}. */
+    public static String commit(String repo) { return hex("SHA-1", ("commit of " + repo).getBytes(StandardCharsets.UTF_8)); }
 
     int gets(File f) { AtomicInteger n = gets.get(f.etag()); return n == null ? 0 : n.get(); }
 
@@ -125,7 +126,10 @@ public final class FakeHub implements AutoCloseable {
         if (!rev.equals("main") && !rev.equals(commit(repo))) { send(x, 404, "Revision not found"); return; }
         StringBuilder b = new StringBuilder("{\"sha\":\"" + commit(repo) + "\",\"siblings\":[");
         for (int i = 0; i < mine.size(); i++)
-            b.append(i == 0 ? "" : ",").append("{\"rfilename\":\"").append(mine.get(i).path()).append("\",\"size\":").append(mine.get(i).content().length).append('}');
+            b.append(i == 0 ? "" : ",").append("{\"rfilename\":").append(org.fornax4j.Json.quote(mine.get(i).path())).append(",\"size\":").append(mine.get(i).content().length)
+                    // an LFS file's sha256, as the Hub's list gives it with blobs=true
+                    .append(mine.get(i).lfs() ? ",\"lfs\":{\"sha256\":\"" + mine.get(i).etag() + "\",\"size\":" + mine.get(i).content().length + "}" : "")
+                    .append('}');
         send(x, 200, b.append("]}").toString());
     }
 

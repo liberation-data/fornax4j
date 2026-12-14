@@ -287,6 +287,8 @@ class LocalRuntimeTest {
         try (var r = new LocalRuntime(settings(List.of()))) {
             assertEquals(ModelCatalog.require("qwen3-reranker-0.6b"), r.models().downloadable("Qwen3-Reranker-0.6B"));
             assertEquals("qwen3-reranker-0.6b", r.downloadId("QWEN3-RERANKER-0.6B"));
+            // a fine-tune's download goes by its set's id: its base by id, its variant in lower case (#890)
+            assertEquals("z-image-turbo+acme/NoSuchTune:q8_0", r.downloadId("image:z-image-turbo+acme/NoSuchTune:Q8_0"));
             assertEquals(Capability.RERANK, r.models().use("Qwen3-Reranker-0.6B"), "known by name, in any case");
             var absent = assertThrows(UnknownModelException.class,
                     () -> r.models().find("Qwen3-Reranker-0.6B", Capability.RERANK, false));

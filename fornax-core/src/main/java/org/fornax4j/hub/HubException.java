@@ -26,7 +26,8 @@ public final class HubException extends IOException {
         DISK_SPACE,
         /**
          * The cache's folder can't be written (read-only, or not its owner's), and a file is missing; nothing was
-         * downloaded. A pull of files all in the cache needs no write.
+         * downloaded. A pull of files all in the cache needs no write. Or a pull of a fine-tune couldn't save its set in
+         * Fornax4j's own folder ({@link FineTunes}): its files are downloaded, but its reference doesn't name it.
          */
         CACHE_NOT_WRITABLE,
         /** {@code HF_HUB_OFFLINE} is set and a file is missing. */

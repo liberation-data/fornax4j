@@ -2,6 +2,7 @@ package org.fornax4j.cli;
 
 import org.fornax4j.HfCache;
 import org.fornax4j.LocalModels;
+import org.fornax4j.hub.FineTuneRef;
 import org.fornax4j.hub.GgufHeader;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.PullListener;
@@ -23,7 +24,8 @@ import java.util.stream.Collectors;
 
 /**
  * Turns a {@code <model>} argument into the files to load, downloading them first when they aren't in the cache yet
- * ({@link #fetch}): a catalogue alias ({@code qwen3-4b}, {@code flux2-klein}, ...) of a kind the command runs, or, for a
+ * ({@link #fetch}): a catalogue alias ({@code qwen3-4b}, {@code flux2-klein}, ...) of a kind the command runs, or a
+ * fine-tune of one ({@code ltx-2.5-distilled+owner/repo:q8_0}, {@link FineTuneRef}), or, for a
  * command that loads one file (chat, see, speak, transcribe, test), also a path or an {@code org/name[@REV][:TAG]}
  * reference.
  */
@@ -88,7 +90,7 @@ final class Models {
         String role = kinds.equals(java.util.EnumSet.of(Kind.TRANSCRIPTION)) ? "model" : "gguf";
         if (oneFile && isFile(spec)) return new Fetched(spec, null, Map.of(role, Path.of(spec)));
         checkKind(spec, kinds, command, oneFile);
-        var alias = ModelCatalog.byName(spec);
+        var alias = hub.set(spec);   // a catalogue alias, or a fine-tune of one, assembled and checked first if not yet pulled
         if (alias.isPresent()) {
             ModelSet m = alias.get();
             return new Fetched(spec, m, pulled(m, m.id() + ": " + m.title() + " (" + m.engine() + ")", hub, err, terminal, also));
@@ -130,10 +132,21 @@ final class Models {
      */
     static void checkKind(String spec, java.util.Set<Kind> kinds, String command, boolean oneFile) {
         if (oneFile && isFile(spec)) return;
-        var alias = ModelCatalog.byName(spec);
+        var alias = known(spec);
         if (alias.isPresent() && !kinds.contains(alias.get().kind()))
             throw new Main.Failure(alias.get().id() + " is " + alias.get().kind().aNoun() + "; " + command + " takes "
                     + kinds(kinds));
+    }
+
+    /**
+     * The set a name names, from the name and the disk alone, for what is checked before anything is fetched: a
+     * catalogue alias or a fine-tune a pull has kept ({@link ModelCatalog#byName}), else, for a fine-tune not yet pulled
+     * ({@code ltx-2.5-distilled+owner/repo:q8_0}), its base, whose kind, defaults and recipe it has
+     * ({@link ModelCatalog#base}); empty for anything else.
+     */
+    static java.util.Optional<ModelSet> known(String spec) {
+        return ModelCatalog.byName(spec).or(() -> FineTuneRef.tryParse(spec).flatMap(r -> ModelCatalog.byName(r.base()))
+                .filter(m -> m.fineTune() == null));
     }
 
     /**

@@ -29,7 +29,8 @@ final class Listing {
 
             Shows the catalogue's models (the aliases fornax pull takes), whether each is downloaded, partly
             downloaded or not yet, with sizes on disk, and under a model its optional parts (fornax pull <alias>
-            --with <part>), each downloaded or not; then any other GGUF models in the Hugging Face cache, each
+            --with <part>), each downloaded or not; after each kind's, the fine-tunes pulled as
+            <set>+<org/name>[:VARIANT], by that reference; then any other GGUF models in the Hugging Face cache, each
             with what its header says it is: a language model fornax chat runs by its org/name:file, an
             embedding model or reranker the server runs, or an image, video or speech model's file that only its
             catalogue set runs. One whose header doesn't say is listed as unknown, not as chat. A language model
@@ -82,10 +83,14 @@ final class Listing {
     }
 
     /** Cached GGUF models outside the catalogue, skipping repos whose GGUFs belong to an image, song or speech engine. */
-    static List<LlmEntry> otherLlms(Path cacheRoot) {
+    static List<LlmEntry> otherLlms(Path cacheRoot) { return otherLlms(cacheRoot, List.of()); }
+
+    /** {@link #otherLlms(Path)}, the files of these fine-tunes ({@link FornaxHub#savedSets}) among the catalogue's. */
+    static List<LlmEntry> otherLlms(Path cacheRoot, List<ModelSet> saved) {
         List<LlmEntry> out = new ArrayList<>();
         for (HfCache.GgufModel m : HfCache.ggufModels(cacheRoot)) {   // complete ones: a split model with every part
-            if (isEngineRepo(m.repo()) || inCatalogue(m.repo(), m.file())) continue;
+            if (isEngineRepo(m.repo()) || inCatalogue(m.repo(), m.file())
+                    || saved.stream().anyMatch(s -> s.parts().stream().anyMatch(p -> p.uses(m.repo(), m.file())))) continue;
             long size = m.parts().values().stream().mapToLong(Listing::size).sum();
             out.add(new LlmEntry(m.repo(), m.file(), size, m.parts().size(), what(m.reference(), m.gguf())));
         }
@@ -106,18 +111,22 @@ final class Listing {
     static int run(FornaxHub hub, PrintStream out) {
         out.println("Cache: " + hub.cacheRoot() + (hub.modelFolders().dirs().isEmpty() ? "" : ", then " + hub.modelFolders().dirs()));
         List<String> missing = new ArrayList<>();
+        List<ModelSet> saved = hub.savedSets();
         for (Kind kind : Kind.values()) {
-            List<ModelSet> sets = ModelCatalog.of(kind);
+            List<ModelSet> sets = new ArrayList<>(ModelCatalog.of(kind));
+            saved.stream().filter(m -> m.kind() == kind).forEach(sets::add);   // a pulled fine-tune, by its reference
             List<String> lines = new ArrayList<>();
             int w = sets.stream().mapToInt(m -> m.id().length()).max().orElse(0);
             for (ModelSet m : sets) {
                 ModelStatus s = hub.status(m);
                 List<String> groups = m.optional().stream().map(g -> group(hub, m, g)).toList();
-                if (s.state() == State.MISSING && groups.stream().allMatch(g -> g.endsWith(NOT_PULLED))) { missing.add(m.id()); continue; }
+                // a fine-tune gone from disk keeps its line: its pull again is its reference and its --keep
+                if (s.state() == State.MISSING && m.fineTune() == null && groups.stream().allMatch(g -> g.endsWith(NOT_PULLED))) { missing.add(m.id()); continue; }
+                String pull = "fornax pull " + (m.fineTune() != null ? m.fineTune().pullArgs() : m.id());   // a fine-tune as kept
                 String state = switch (s.state()) {
                     case PRESENT -> "";
-                    case PARTIAL -> "  partly downloaded (fornax pull " + m.id() + " finishes it)";
-                    case MISSING -> "  not downloaded (fornax pull " + m.id() + ")";
+                    case PARTIAL -> "  partly downloaded (" + pull + " finishes it)";
+                    case MISSING -> "  not downloaded (" + pull + ")";
                 };
                 lines.add(String.format("  %-" + w + "s  %9s  %s%s", m.id(), Fmt.bytes(s.bytesOnDisk()), m.title(), state));
                 for (String g : groups) lines.add("  " + " ".repeat(w) + "  " + g);
@@ -127,7 +136,7 @@ final class Listing {
             out.println(heading(kind) + ":");
             lines.forEach(out::println);
         }
-        List<LlmEntry> others = otherLlms(hub.cacheRoot());
+        List<LlmEntry> others = otherLlms(hub.cacheRoot(), saved);
         if (!others.isEmpty()) {
             out.println();
             out.println("Other GGUF models in the cache (fornax chat <org/name:file> runs a chat one):");

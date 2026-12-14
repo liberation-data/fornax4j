@@ -108,6 +108,46 @@ public final class GgufHeader {
     }
 
     /**
+     * A GGUF's scalar and string metadata, as {@link #read} gives it, and each tensor's dimensions by name, in ggml's
+     * order (the fastest-varying first, the reverse of PyTorch's and safetensors'): what a fine-tune's part is checked
+     * against its base's by ({@link FineTunes}), without its data.
+     */
+    public record Table(Map<String, Object> metadata, Map<String, long[]> shapes) {}
+
+    /** The most dimensions ggml gives a tensor (GGML_MAX_DIMS); more is a corrupt or hostile header. */
+    private static final long MAX_DIMS = 4;
+
+    /**
+     * The header at the start of {@code in} (left open) as a {@link Table}: metadata then the tensors' table, read
+     * through to its end, for a header over the network as from a file. Empty when {@code in} isn't a GGUF, or ends (or
+     * is damaged) before the table does.
+     */
+    public static Optional<Table> table(InputStream in) {
+        try {
+            var r = new Reader(in);
+            if (!r.isGguf()) return Optional.empty();
+            Map<String, Object> metadata = new LinkedHashMap<>();
+            long count = r.metadata(metadata, new HashSet<>(), key -> false);
+            Map<String, long[]> shapes = new LinkedHashMap<>();
+            for (long t = 0; t < count; t++) {
+                long name = r.length();
+                if (name >= MAX_NAME) return Optional.empty();
+                String n = r.string(name);
+                long dims = r.u32();
+                if (dims > MAX_DIMS) return Optional.empty();
+                long[] ne = new long[(int) dims];
+                for (int d = 0; d < ne.length; d++) ne[d] = r.length();
+                r.u32();      // the type
+                r.length();   // the offset
+                if (shapes.put(n, ne) != null) return Optional.empty();   // two tensors of one name: ggml refuses the file too
+            }
+            return Optional.of(new Table(metadata, shapes));
+        } catch (IOException | IllegalArgumentException | ArithmeticException e) {
+            return Optional.empty();
+        }
+    }
+
+    /**
      * The file's whole header, its tensors' table included.
      * @throws IOException if it isn't a GGUF, or its header is cut short or damaged
      */

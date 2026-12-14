@@ -108,7 +108,7 @@ final class Image {
         String prompt = String.join(" ", a.rest(1)).strip();
         if (prompt.isEmpty()) throw new UsageException("what should it draw? Give a prompt");
         BufferedImage ref = a.option("ref", null) == null ? null : read(Path.of(a.option("ref", null)));
-        var set = ModelCatalog.byName(spec);   // its defaults, and a missing --ref, before anything is downloaded
+        var set = Models.known(spec);   // its defaults, and a missing --ref, before anything is downloaded
         if (set.isPresent() && set.get().kind() == Kind.IMAGE && needsRef(set.get()) && ref == null)
             throw new UsageException(set.get().id() + " edits an image: give it with --ref FILE");
         if (set.isPresent() && set.get().kind() == Kind.IMAGE && !ModelCatalog.takesRefImages(set.get()) && ref != null)

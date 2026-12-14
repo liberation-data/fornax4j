@@ -319,6 +319,67 @@ checked against it, and the file already in the cache from another commit of the
 again.
 The catalogue's models are all pinned so, so a download is the same file every time.
 
+## Fine-tunes of a set
+
+A community fine-tune of a catalogue model, such as a community LTX-2.5 fine-tune, usually ships the parts it changed
+in a Hugging Face repo of its own, often in ComfyUI's layout (`split/diffusion_models/`, `split/text_encoders/`,
+`split/vae/`, `split/latent_upscale_models/`, or Comfy-Org's `split_files/`) and in several precisions of each: GGUF
+quants and fp8 or int8 safetensors. Fornax4j runs one as a set of its own, named by one string wherever a catalogue
+alias goes (`FornaxHub.fetch`, `fornax pull`, a command's model, `fornax server -m`, a server's
+`POST /v1/models/{id}/download`, and a request's `model` once it is pulled):
+
+```text
+<set>+<org/name>[@revision][:variant]       ltx-2.5-distilled+some/fine-tune:q8_0
+```
+
+<!-- snippet: Models#fineTune -->
+```java
+// a community LTX-2.5 fine-tune: its parts from its repo, at Q8_0; the rest from ltx-2.5-distilled
+Map<String, Path> files = hub.fetch("ltx-2.5-distilled+some/fine-tune:q8_0", PullListener.logging());
+
+// or assembled and checked first, keeping the base's own text encoder, then pulled
+ModelSet tuned = hub.fineTune(FineTuneRef.parse("ltx-2.5-distilled+some/fine-tune:q8_0"), List.of("llm"));
+hub.pull(tuned, PullListener.logging());
+```
+
+The set is put together from the repo's file list and the files' headers, before anything is downloaded:
+
+- **Each part by its folder.** A part's role says which of ComfyUI's folders it is in (a VAE in `vae/`, a diffusion
+  model in `diffusion_models/`, `unet/` or `checkpoints/`), at any depth. Two parts that share a folder, as LTX-2.5's
+  video and audio VAEs do, are told apart by their headers. A repo without those folders has each file matched to a
+  part by its header alone. No model's name is known to the matching, so it works for any multi-part image or video
+  set: LTX-2.5, FLUX, Qwen-Image, Z-Image.
+- **The variant picks a precision.** Where the repo has a part in several precisions, the variant (`q8_0`, `q4_k_m`,
+  `fp8`, `int8`, `bf16`) picks the file with that word in its name, ignoring case. Without one, or with one that
+  leaves two files, the pull fails and lists every part with its variants and sizes, and whether it would come from
+  the repo or the base. A part the repo has in one precision only is taken as it is.
+- **The rest is the base's.** A part the repo hasn't got comes from the base set. Every part the repo has replaces the
+  base's, its text encoder too; `fornax pull ... --keep llm` (or `fineTune(ref, List.of("llm"))`) keeps the base's.
+- **Each part is checked.** Its header is read with an HTTP `Range` request (the token goes to the Hub, never to the
+  CDN it redirects to) and held to the base's part, read from disk when the base is there: the same tensors, of the
+  same shapes, whatever their precision or format (a GGUF's names without ComfyUI's `model.diffusion_model.` prefix,
+  its dimensions in ggml's order, and ComfyUI's quantization scales are allowed for). A text encoder is held to the
+  base's by its width and layers, as [another text encoder](/docs/guides/images/#another-text-encoder) is. A part of
+  another shape fails the whole set, naming the file, the part and the first tensor that differs; nothing is
+  downloaded until every part fits.
+
+A pull pins the set: the revision (default `main`) resolves to its commit, and each part to its sha256. It is kept as
+a small JSON manifest in `sets/` under Fornax4j's own folder, `FORNAX_HOME` (default `$XDG_DATA_HOME/fornax`, else
+`~/.local/share/fornax`, the folder the installer uses). From then on its reference names it offline too:
+`ModelCatalog.byName` and `hub.named` find it, `fornax list`, a server's `GET /v1/models` and `ModelCatalog.withSaved()`
+list it beside the catalogue's sets, titled after its base, repo and variant ("LTX-2.5 22B distilled, some/fine-tune
+Q8_0 (fine-tune)"), and `fornax rm` or `hub.evict` removes its files and its manifest, keeping the base's files while the
+base has files of its own on disk. A pull of the same reference again resolves the revision again, and replaces it,
+with the roles that pull keeps: give `--keep` again to keep them (`fornax list` shows the pull to repeat).
+A pull that can't save the set there (a read-only `FORNAX_HOME`) fails, saying so; running a fine-tune whose files are
+on disk never needs to write there: a manifest already as it is isn't written again, and one that can't be written is
+only logged.
+
+A fine-tune behaves as its base wherever Fornax4j keys behaviour on a set: its steps, guidance and reference images,
+its video recipe (the distilled set's two stages), its capabilities and kind. `ModelCatalog.base(set)` gives the
+catalogue set it is a fine-tune of. Its license is the base's, and the fine-tune's own, which its repo's model card
+states, applies to its parts too.
+
 ## Trusting a model file
 
 A model file is read by native code in your process, so trust it as you would a native library: a file from a source
@@ -345,3 +406,4 @@ own (`HF_HUB_CACHE`).
 | `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`, `HF_TOKEN_PATH` | the access token for gated repos |
 | `HF_ENDPOINT` | the Hub to download from (default `https://huggingface.co`), for a mirror |
 | `HF_HUB_OFFLINE` | when set to `1`, a pull that needs the network fails at once with reason `OFFLINE` |
+| `-Dfornax.home`, `FORNAX_HOME` | Fornax4j's own folder, whose `sets/` keeps the [fine-tunes](#fine-tunes-of-a-set) pulls assemble: `$XDG_DATA_HOME/fornax`, else `~/.local/share/fornax`, as the installer has it. `FornaxHub.builder().home(path)` overrides them |

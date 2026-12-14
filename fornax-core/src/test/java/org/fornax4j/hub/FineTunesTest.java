@@ -1,0 +1,529 @@
+package org.fornax4j.hub;
+
+import org.fornax4j.Json;
+import org.fornax4j.api.Capability;
+import org.fornax4j.hub.ModelSet.FineTune;
+import org.fornax4j.hub.ModelSet.Kind;
+import org.fornax4j.hub.ModelSet.Part;
+import org.fornax4j.hub.ModelSet.Source;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Stream;
+
+import static org.fornax4j.hub.WeightFiles.gguf;
+import static org.fornax4j.hub.WeightFiles.safetensors;
+import static org.fornax4j.hub.WeightFiles.shape;
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Fine-tunes of a catalogue set run as sets of their own (#890), against a fake Hub on localhost: the reference, the
+ * matching of a repo's files to the base's parts (ComfyUI's {@code split/} folders, or headers in a flat repo), the
+ * variants, the header check that refuses a misfit before anything is downloaded, and the pinned manifest a pull keeps
+ * and reads back offline. No network, no GPU, no real weights: the files are a few bytes past their headers.
+ */
+class FineTunesTest {
+    static final String BASE_REPO = "base/Video", TUNE = "acme/Tune", BAD = "acme/Bad", FLAT = "acme/Flat";
+
+    @TempDir Path dir;
+    FakeHub fake;
+    /** The base set: five parts, as LTX-2.5 has, from one repo at main. */
+    ModelSet base;
+    FakeHub.File q4, q8, fp8, badQ8;
+
+    static final byte[] DIFFUSION = safetensors(
+            "model.diffusion_model.blocks.0.w.weight", "BF16", shape(8, 4),
+            "model.diffusion_model.blocks.0.w.bias", "BF16", shape(8));
+    static final byte[] ENCODER = safetensors(
+            "model.embed_tokens.weight", "BF16", shape(32, 16),
+            "model.layers.0.mlp.weight", "BF16", shape(16, 16),
+            "model.layers.1.mlp.weight", "BF16", shape(16, 16));
+    static final byte[] VIDEO_VAE = safetensors("decoder.conv.weight", "BF16", shape(4, 4, 3, 3, 3), "decoder.conv.bias", "BF16", shape(4));
+    static final byte[] AUDIO_VAE = safetensors("audio.conv.weight", "BF16", shape(2, 2, 3));
+    static final byte[] UPSCALER = safetensors("up.weight", "BF16", shape(4, 4));
+
+    @BeforeEach
+    void start() throws Exception {
+        fake = new FakeHub();
+        fake.add(BASE_REPO, "diffusion_models/video-bf16.safetensors", DIFFUSION, true);
+        fake.add(BASE_REPO, "text_encoders/encoder-bf16.safetensors", ENCODER, true);
+        fake.add(BASE_REPO, "vae/video-vae.safetensors", VIDEO_VAE, true);
+        fake.add(BASE_REPO, "vae/audio-vae.safetensors", AUDIO_VAE, true);
+        fake.add(BASE_REPO, "latent_upscale_models/upscaler.safetensors", UPSCALER, true);
+        base = ModelSet.of("tiny-distilled", Kind.VIDEO, "Tiny Video 1B (recommended)", "stable-diffusion.cpp",
+                Part.of("diffusion_model", BASE_REPO, "diffusion_models/video-bf16.safetensors"),
+                Part.of("llm", BASE_REPO, "text_encoders/encoder-bf16.safetensors"),
+                Part.of("vae", BASE_REPO, "vae/video-vae.safetensors"),
+                Part.of("audio_vae", BASE_REPO, "vae/audio-vae.safetensors"),
+                Part.of("upscaler", BASE_REPO, "latent_upscale_models/upscaler.safetensors"))
+                .withCapabilities(Capability.VIDEO);
+
+        // a community fine-tune in ComfyUI's split/ layout: its diffusion model in three precisions (ComfyUI-GGUF's
+        // names, without the prefix; and fp8 with ComfyUI's scales), its text encoder and both VAEs in one folder; no upscaler
+        byte[] tuned = gguf(Map.of("general.architecture", "ltxv"), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
+        q4 = fake.add(TUNE, "split/diffusion_models/tune-Q4_K_M.gguf", tuned, true);
+        q8 = fake.add(TUNE, "split/diffusion_models/tune-Q8_0.gguf", java.util.Arrays.copyOf(tuned, tuned.length + 1), true);
+        fp8 = fake.add(TUNE, "split/diffusion_models/tune-fp8_e4m3fn.safetensors", safetensors(
+                "model.diffusion_model.blocks.0.w.weight", "F8_E4M3", shape(8, 4),
+                "model.diffusion_model.blocks.0.w.weight_scale", "F32", shape(1),
+                "model.diffusion_model.blocks.0.w.comfy_quant", "U8", shape(24),
+                "model.diffusion_model.blocks.0.w.bias", "BF16", shape(8)), true);
+        fake.add(TUNE, "split/text_encoders/tune-encoder-fp8.safetensors", safetensors(
+                "model.embed_tokens.weight", "F8_E4M3", shape(32, 16),
+                "model.layers.0.mlp.weight", "F8_E4M3", shape(16, 16),
+                "model.layers.1.mlp.weight", "F8_E4M3", shape(16, 16)), true);
+        // the audio VAE first by name: which is which is told by the headers
+        fake.add(TUNE, "split/vae/a-tune-vae.safetensors", AUDIO_VAE, true);
+        fake.add(TUNE, "split/vae/b-tune-vae.safetensors", VIDEO_VAE, true);
+        fake.add(TUNE, "README.md", "# Tune\n".getBytes(), false);
+
+        // one whose diffusion model is of another width
+        badQ8 = fake.add(BAD, "split_files/diffusion_models/bad-Q8_0.gguf",
+                gguf(Map.of(), "blocks.0.w.weight", shape(8, 5), "blocks.0.w.bias", shape(8)), true);
+        fake.add(BAD, "split_files/vae/bad-vae.safetensors", VIDEO_VAE, true);
+
+        // a flat repo: no ComfyUI folders, so each file's header says what it is; a LoRA beside them is no part
+        fake.add(FLAT, "flat-Q8_0.gguf", tuned, true);
+        fake.add(FLAT, "flat-video-vae.safetensors", VIDEO_VAE, true);
+        fake.add(FLAT, "flat-style-lora.safetensors", safetensors("lora_unet_blocks_0.lora_down.weight", "BF16", shape(2, 4)), true);
+    }
+
+    @AfterEach
+    void stop() { fake.close(); }
+
+    FornaxHub hub(boolean offline) {
+        return FornaxHub.builder().cacheRoot(dir.resolve("hub")).home(dir.resolve("home")).endpoint(fake.endpoint())
+                .token((String) null).modelFolders(ModelFolders.none()).reserveBytes(0).retryDelay(Duration.ofMillis(10))
+                .catalogue(List.of(base)).offline(offline).build();
+    }
+
+    // ---- the reference ----
+
+    @Test void aReferenceNamesTheBaseTheRepoTheRevisionAndTheVariant() {
+        var r = FineTuneRef.parse("ltx-2.5-distilled+acme/Tune@v2:Q8_0");
+        assertEquals(new FineTuneRef("ltx-2.5-distilled", "acme/Tune", "v2", "q8_0"), r);
+        assertEquals("ltx-2.5-distilled+acme/Tune@v2:q8_0", r.toString());
+        assertEquals(new FineTuneRef("ltx-2.5-distilled", "acme/Tune", null, null), FineTuneRef.parse("ltx-2.5-distilled+acme/Tune"));
+        // a Studio alias is a base too, and the id is written once it is known
+        var alias = FineTuneRef.parse("video:ltx-2.5-distilled+acme/Tune:fp8");
+        assertEquals("video:ltx-2.5-distilled", alias.base());
+        assertEquals("ltx-2.5-distilled+acme/Tune:fp8", alias.withBase("ltx-2.5-distilled").toString());
+        // an optional group's set, an org/name reference and a repo of .. are no fine-tunes
+        assertFalse(FineTuneRef.looksLike("flux3-klein+pup"));
+        assertFalse(FineTuneRef.looksLike("acme/Tune:q8_0"));
+        assertFalse(FineTuneRef.looksLike("ltx-2.5-distilled+acme/.."));
+        assertThrows(IllegalArgumentException.class, () -> FineTuneRef.parse("ltx-2.5-distilled"));
+    }
+
+    @Test void aVariantIsAWordOfTheFileName() {
+        assertTrue(Variants.has("split/diffusion_models/Tune-Q8_0.gguf", "q8_0"));
+        assertTrue(Variants.has("x/tune_fp8_e4m3fn.safetensors", "fp8"));
+        assertTrue(Variants.has("x/tune-int8.safetensors", "INT8"));
+        assertFalse(Variants.has("x/tune-bf16.safetensors", "f16"));
+        assertFalse(Variants.has("x/tune-uint8.safetensors", "int8"));
+        assertEquals("q4_k_m", Variants.of("a/tune-Q4_K_M.gguf").orElseThrow());
+        assertEquals("fp8_e4m3fn", Variants.of("a/tune_fp8_e4m3fn.safetensors").orElseThrow());
+        assertTrue(Variants.of("a/tune-vae.safetensors").isEmpty());
+        // names as repos write them: an underscore before a quant, mixed case, a word after a precision
+        assertEquals("q4_k_m", Variants.of("split/diffusion_models/LTX-2.5_Distilled_Q4_K_M.gguf").orElseThrow());
+        assertEquals("fp8_e4m3fn", Variants.of("ltx-2.5-22b-distilled-fp8_e4m3fn.safetensors").orElseThrow());
+        assertEquals("int8", Variants.of("Tune-INT8-convrot.safetensors").orElseThrow());
+        assertEquals("bf16", Variants.of("Tune_BF16.safetensors").orElseThrow());
+        assertTrue(Variants.has("Tune-INT8-convrot.safetensors", "int8-convrot"));
+        assertTrue(Variants.has("Tune-INT8-convrot.safetensors", "int8"));
+        assertFalse(Variants.has("Tune_BF16.safetensors", "fp16"));
+        assertTrue(Variants.of("qwen-image-2512.safetensors").isEmpty());
+    }
+
+    // ---- matching ----
+
+    @Test void aSplitLayoutsPartsMatchTheirRolesAndTheVariantPicksOne() throws Exception {
+        FornaxHub hub = hub(false);
+        ModelSet set = hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:Q8_0"), List.of());
+        String commit = FakeHub.commit(TUNE);
+        assertEquals("tiny-distilled+acme/Tune:q8_0", set.id());
+        assertEquals("Tiny Video 1B distilled, acme/Tune Q8_0 (fine-tune)", set.title());
+        assertEquals(new Source(TUNE, "split/diffusion_models/tune-Q8_0.gguf", commit, q8.etag()), set.part("diffusion_model").orElseThrow().primary());
+        assertEquals("split/text_encoders/tune-encoder-fp8.safetensors", set.part("llm").orElseThrow().primary().file());
+        // two VAEs in one folder, told apart by their headers, not their names
+        assertEquals("split/vae/b-tune-vae.safetensors", set.part("vae").orElseThrow().primary().file());
+        assertEquals("split/vae/a-tune-vae.safetensors", set.part("audio_vae").orElseThrow().primary().file());
+        // what the repo lacks is the base's
+        assertEquals(base.part("upscaler").orElseThrow(), set.part("upscaler").orElseThrow());
+        // the base's kind, engine, capabilities; its license note
+        assertEquals(Kind.VIDEO, set.kind());
+        assertEquals(Set.of(Capability.VIDEO), set.capabilities());
+        assertTrue(set.license().contains("acme/Tune's model card"), set.license());
+        assertEquals(new FineTune("tiny-distilled", TUNE, null, commit, "q8_0", List.of()), set.fineTune());
+        assertNothingDownloaded();
+
+        // the fp8 one, with ComfyUI's scales and config, is the same model
+        assertEquals(fp8.path(), hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:fp8"), List.of())
+                .part("diffusion_model").orElseThrow().primary().file());
+    }
+
+    @Test void severalVariantsAndNoneNamedAreListedAndNothingIsDownloaded() throws Exception {
+        var e = assertThrows(IllegalArgumentException.class, () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune"), List.of()));
+        String m = e.getMessage();
+        assertTrue(m.contains("name one, as tiny-distilled+acme/Tune:<variant>"), m);
+        for (String v : List.of("q4_k_m", "q8_0", "fp8_e4m3fn")) assertTrue(m.contains(v), m);
+        assertTrue(m.contains(FornaxHub.bytes(q4.content().length)), m);   // with sizes
+        assertTrue(m.matches("(?s).*upscaler +from tiny-distilled \\(the base\\).*"), m);
+        assertTrue(m.matches("(?s).*llm +from acme/Tune:.*"), m);
+        assertTrue(m.contains("Nothing was downloaded"), m);
+        assertNothingDownloaded();
+
+        // a variant no part has is said as such
+        var none = assertThrows(IllegalArgumentException.class, () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q3_k_s"), List.of()));
+        assertTrue(none.getMessage().startsWith("No part of acme/Tune is q3_k_s"), none.getMessage());
+    }
+
+    @Test void aKeptRoleIsTheBasesAndAFlatRepoIsMatchedByHeaders() throws Exception {
+        ModelSet kept = hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q4_k_m"), List.of("llm", "audio_vae"));
+        assertEquals(base.part("llm").orElseThrow(), kept.part("llm").orElseThrow());
+        assertEquals(base.part("audio_vae").orElseThrow(), kept.part("audio_vae").orElseThrow());
+        assertEquals("split/vae/b-tune-vae.safetensors", kept.part("vae").orElseThrow().primary().file());
+        assertEquals(List.of("llm", "audio_vae"), kept.fineTune().kept());
+        var unknown = assertThrows(IllegalArgumentException.class, () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of("clip")));
+        assertTrue(unknown.getMessage().contains("tiny-distilled has no part clip to keep"), unknown.getMessage());
+
+        ModelSet flat = hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Flat"), List.of());
+        assertEquals("flat-Q8_0.gguf", flat.part("diffusion_model").orElseThrow().primary().file());
+        assertEquals("flat-video-vae.safetensors", flat.part("vae").orElseThrow().primary().file());
+        for (String r : List.of("llm", "audio_vae", "upscaler")) assertEquals(base.part(r).orElseThrow(), flat.part(r).orElseThrow());
+    }
+
+    @Test void aPartOfAnotherShapeIsRefusedByNameBeforeAnythingIsDownloaded() throws Exception {
+        FornaxHub hub = hub(false);
+        var e = assertThrows(IllegalArgumentException.class, () -> hub.fetch("tiny-distilled+acme/Bad:q8_0", PullListener.NONE));
+        assertEquals("acme/Bad split_files/diffusion_models/bad-Q8_0.gguf doesn't fit in place of tiny-distilled's diffusion_model: "
+                + "blocks.0.w.weight is [8, 5] in it, and [8, 4] in the base. --keep diffusion_model takes the base's instead. "
+                + "Nothing was downloaded.", e.getMessage());
+        // its header was read with a Range request, and nothing else: no file downloaded, no set kept
+        assertTrue(fake.gets(badQ8) >= 1);
+        assertNothingDownloaded();
+        assertTrue(hub.savedSets().isEmpty());
+    }
+
+    @Test void aKeptRoleTakesNoFileSoAMisfitInItsFolderIsPassedOver() throws Exception {
+        // a VAE folder whose one file is neither VAE: refused, naming --keep, which then takes the base's both
+        fake.add("acme/Odd", "split/diffusion_models/odd-Q8_0.gguf",
+                gguf(Map.of(), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8)), true);
+        fake.add("acme/Odd", "split/vae/odd-vae.safetensors", UPSCALER, true);
+        var e = assertThrows(IllegalArgumentException.class, () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Odd"), List.of()));
+        assertTrue(e.getMessage().contains("--keep vae,audio_vae takes the base's instead"), e.getMessage());
+        ModelSet kept = hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Odd"), List.of("vae", "audio_vae"));
+        assertEquals("split/diffusion_models/odd-Q8_0.gguf", kept.part("diffusion_model").orElseThrow().primary().file());
+        assertEquals(base.part("vae").orElseThrow(), kept.part("vae").orElseThrow());
+        assertEquals(base.part("audio_vae").orElseThrow(), kept.part("audio_vae").orElseThrow());
+        assertNothingDownloaded();
+    }
+
+    @Test void aListedPathWithDotDotOrADriveIsNeverAskedFor() throws Exception {
+        byte[] tuned = gguf(Map.of(), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
+        fake.add("acme/Dots", "split/diffusion_models/tune-Q8_0.gguf", tuned, true);
+        FakeHub.File evil = fake.add("acme/Dots", "split/diffusion_models/../diffusion_models/evil-Q8_0.gguf",
+                java.util.Arrays.copyOf(tuned, tuned.length + 1), true);   // its own etag, so its requests are its own
+        // names git allows that Windows reads as a drive's or its root's: outside the snapshot there too
+        FakeHub.File drive = fake.add("acme/Dots", "C:/diffusion_models/drive-Q8_0.gguf",
+                java.util.Arrays.copyOf(tuned, tuned.length + 2), true);
+        FakeHub.File root = fake.add("acme/Dots", "\\x/diffusion_models/root-Q8_0.gguf",
+                java.util.Arrays.copyOf(tuned, tuned.length + 3), true);
+        ModelSet set = hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Dots:q8_0"), List.of());
+        assertEquals("split/diffusion_models/tune-Q8_0.gguf", set.part("diffusion_model").orElseThrow().primary().file());
+        assertEquals(0, fake.gets(evil));
+        assertEquals(0, fake.gets(drive));
+        assertEquals(0, fake.gets(root));
+        assertThrows(IllegalArgumentException.class, () -> new Source("acme/Dots", "C:/x.gguf"));
+        assertThrows(IllegalArgumentException.class, () -> new Source("acme/Dots", "a\\b.gguf"));
+    }
+
+    @Test void aServerThatIgnoresRangeStillGivesTheHeaderAndNoDownload() throws Exception {
+        fake.ignoreRange = true;   // it sends the whole file: the read stops at the header, and the rest is dropped
+        ModelSet set = hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of());
+        assertEquals(q8.path(), set.part("diffusion_model").orElseThrow().primary().file());
+        assertNothingDownloaded();
+    }
+
+    // ---- untrusted headers ----
+
+    @Test void aShapeOfDimensionsThatArentCountsFitsNoBase() throws Exception {
+        PartHeader gguf = PartHeader.of(GgufHeader.table(new java.io.ByteArrayInputStream(
+                gguf(Map.of(), "w.weight", shape(32)))).orElseThrow());
+        // the same count of values, from dimensions that aren't counts: negative, fractional, too big for a long
+        PartHeader negative = PartHeader.safetensors(new java.io.ByteArrayInputStream(safetensors("w.weight", "BF16", shape(-4, -8))))
+                .map(PartHeader::of).orElseThrow();
+        assertTrue(negative.mismatch(gguf, false).orElseThrow().contains("w.weight is [-1, -1] in it"));
+        PartHeader fractional = PartHeader.of(Map.<String, Object>of("w.weight", Map.of("dtype", "BF16", "shape", List.of(4.0, 8.0))));
+        assertTrue(fractional.mismatch(gguf, false).isPresent());
+        PartHeader huge = PartHeader.of(Map.<String, Object>of("w.weight", Map.of("dtype", "BF16", "shape", List.of(1e30, 2L))));
+        assertTrue(huge.mismatch(gguf, false).isPresent());
+        // the same tensors, of counts, fit
+        PartHeader fits = PartHeader.of(Map.<String, Object>of("w.weight", Map.of("dtype", "BF16", "shape", List.of(4L, 8L))));
+        assertTrue(fits.mismatch(gguf, false).isEmpty());
+    }
+
+    @Test void aGgufTableOfTwoTensorsOfOneNameOrTooManyDimensionsIsNoHeader() {
+        assertTrue(GgufHeader.table(new java.io.ByteArrayInputStream(gguf(Map.of(), "w", shape(4), "w", shape(8)))).isEmpty());
+        assertTrue(GgufHeader.table(new java.io.ByteArrayInputStream(gguf(Map.of(), "w", shape(1, 1, 1, 1, 4)))).isEmpty());
+        byte[] cut = gguf(Map.of(), "w", shape(4), "v", shape(8));
+        assertTrue(GgufHeader.table(new java.io.ByteArrayInputStream(java.util.Arrays.copyOf(cut, 60))).isEmpty());
+        assertEquals(2, GgufHeader.table(new java.io.ByteArrayInputStream(cut)).orElseThrow().shapes().size());
+    }
+
+    // ---- pinning and the manifest ----
+
+    @Test void aDamagedOrHandEditedManifestIsPassedOverAndTheOthersAreStillFound() throws Exception {
+        String commit = "0123456789abcdef0123456789abcdef01234567";
+        ModelSet tuned = FineTunes.assemble(base, new FineTune(base.id(), TUNE, null, commit, "q8_0", List.of()),
+                Map.of("diffusion_model", new Source(TUNE, "split/diffusion_models/t-Q8_0.gguf", commit)));
+        FineTunes kept = new FineTunes(dir.resolve("sets"));
+        kept.save(tuned, Map.of());
+        Path good = kept.manifest(tuned.fineTune().reference());
+        String json = Files.readString(good);
+        // each names another reference (a revision), so none is the good one's file
+        Files.writeString(kept.dir().resolve("garbage.json"), "{\"base\": [[[");
+        Files.writeString(kept.dir().resolve("dots.json"), json.replace("\"revision\": null", "\"revision\": \"v1\"")
+                .replace("split/diffusion_models/t-Q8_0.gguf", "../../../etc/passwd"));
+        Files.writeString(kept.dir().resolve("absolute.json"), json.replace("\"revision\": null", "\"revision\": \"v2\"")
+                .replace("split/diffusion_models/t-Q8_0.gguf", "/etc/passwd"));
+        Files.writeString(kept.dir().resolve("control.json"), json.replace("\"revision\": null", "\"revision\": \"v3\"")
+                .replace("split/diffusion_models/t-Q8_0.gguf", "split/\\u001b[2Jt.gguf"));
+        Files.writeString(kept.dir().resolve("commit.json"), json.replace("\"revision\": null", "\"revision\": \"v4\"")
+                .replace("\"commit\": \"" + commit, "\"commit\": \"../" + commit));
+        Files.writeString(kept.dir().resolve("sha.json"), json.replace("\"revision\": null", "\"revision\": \"v5\"")
+                .replace("\"sha256\": null", "\"sha256\": \"../x\""));
+        Files.writeString(kept.dir().resolve("revision.json"), json.replace("\"revision\": null", "\"revision\": \"v\\u0007\""));
+        assertEquals(List.of(tuned), kept.saved(List.of(base)));
+        assertEquals(tuned, kept.saved(tuned.id(), List.of(base)).orElseThrow());
+    }
+
+    @Test void aManifestOfAnEarlierBaseTakesThePartsTheBaseGainedSinceFromTheBase() throws Exception {
+        // kept when the base had no upscaler; a later release's base has one: the fine-tune has none of its own, so the base's
+        String commit = "0123456789abcdef0123456789abcdef01234567";
+        ModelSet earlier = ModelSet.of(base.id(), Kind.VIDEO, base.title(), base.engine(),
+                base.parts().stream().filter(p -> !p.role().equals("upscaler")).toArray(Part[]::new));
+        FineTune ft = new FineTune(base.id(), TUNE, null, commit, "q8_0", List.of());
+        Map<String, Source> own = Map.of("diffusion_model", new Source(TUNE, "split/diffusion_models/t-Q8_0.gguf", commit));
+        FineTunes kept = new FineTunes(dir.resolve("sets"));
+        kept.save(FineTunes.assemble(earlier, ft, own), Map.of());
+        ModelSet now = kept.saved(ft.reference().toString(), List.of(base)).orElseThrow();
+        assertEquals(FineTunes.assemble(base, ft, own), now);
+        assertEquals(base.part("upscaler").orElseThrow(), now.part("upscaler").orElseThrow());
+    }
+
+
+    @Test void aPullPinsTheSetAndKeepsItSoItsReferenceNamesItOffline() throws Exception {
+        FornaxHub hub = hub(false);
+        Map<String, Path> files = hub.fetch("tiny-distilled+acme/Tune:q8_0", PullListener.NONE);
+        assertArrayEquals(q8.content(), Files.readAllBytes(files.get("diffusion_model")));
+        assertArrayEquals(UPSCALER, Files.readAllBytes(files.get("upscaler")));
+
+        Path manifest;
+        try (Stream<Path> l = Files.list(dir.resolve("home/sets"))) { manifest = l.findFirst().orElseThrow(); }
+        Object json = Json.parse(Files.readString(manifest));
+        String commit = FakeHub.commit(TUNE);
+        assertEquals("tiny-distilled+acme/Tune:q8_0", Json.get(json, "reference"));
+        assertEquals("tiny-distilled", Json.get(json, "base"));
+        assertEquals(TUNE, Json.get(json, "repo"));
+        assertEquals(commit, Json.get(json, "commit"));
+        assertEquals("q8_0", Json.get(json, "variant"));
+        assertEquals(List.of(), Json.get(json, "kept"));
+        assertEquals(Map.of("repo", TUNE, "path", q8.path(), "revision", commit, "sha256", q8.etag()),
+                Json.get(json, "parts", "diffusion_model"));
+        assertEquals(BASE_REPO, Json.get(json, "parts", "upscaler", "repo"));
+
+        // offline, a new hub finds it by its reference, alone: a listing, the files, and a fetch with no request
+        int listings = fake.listings.size();
+        FornaxHub offline = hub(true);
+        ModelSet saved = offline.named("tiny-distilled+acme/Tune:Q8_0").orElseThrow();
+        assertEquals("Tiny Video 1B distilled, acme/Tune Q8_0 (fine-tune)", saved.title());
+        assertTrue(saved.part("diffusion_model").orElseThrow().primary().pinned());
+        assertEquals(base.part("upscaler").orElseThrow(), saved.part("upscaler").orElseThrow());
+        assertEquals(List.of(saved), offline.savedSets());
+        assertTrue(offline.status(saved).available());
+        assertEquals(files, offline.fetch("tiny-distilled+acme/Tune:q8_0", PullListener.NONE));
+        assertEquals(listings, fake.listings.size());
+
+        // rm: its files go, the base's it uses too (the base has none of its own here), and so does its manifest
+        offline.evict(saved);
+        assertTrue(offline.named("tiny-distilled+acme/Tune:q8_0").isEmpty());
+        assertTrue(offline.savedSets().isEmpty());
+        assertFalse(Files.exists(files.get("diffusion_model")));
+    }
+
+    @Test void aServersDownloadTakesAFineTuneNotYetPulledByItsReference() throws Exception {
+        // what POST /v1/models/{id}/download asks: the set fornax pull would pull, assembled and checked, nothing downloaded
+        var models = new org.fornax4j.LocalModels(hub(false), new org.fornax4j.ModelPool(1L << 30, null), List.of(), true,
+                Map.of(), Map.of(), PullListener.NONE, s -> {}, org.fornax4j.LocalModels.Wording.IN_PROCESS);
+        ModelSet set = models.downloadable("tiny-distilled+acme/Tune:Q8_0");
+        assertEquals("tiny-distilled+acme/Tune:q8_0", set.id());
+        assertEquals(q8.path(), set.part("diffusion_model").orElseThrow().primary().file());
+        assertNothingDownloaded();
+        // several variants and none named: refused, listing them, as fornax pull refuses
+        var e = assertThrows(IllegalArgumentException.class, () -> models.downloadable("tiny-distilled+acme/Tune"));
+        assertTrue(e.getMessage().contains("q4_k_m"), e.getMessage());
+        assertThrows(org.fornax4j.UnknownModelException.class, () -> models.downloadable("tiny-distilled+acme/Missing:q8_0"));
+    }
+
+    @Test void evictingTheBaseKeepsWhatAFineTuneOnDiskUses() throws Exception {
+        FornaxHub hub = hub(false);
+        hub.pull(base, PullListener.NONE);
+        Map<String, Path> tune = hub.fetch("tiny-distilled+acme/Tune:q8_0", PullListener.NONE);
+        var plan = hub.planEviction(base);
+        assertTrue(plan.kept().contains(base.part("upscaler").orElseThrow()), plan.kept().toString());
+        hub.evict(base);
+        assertTrue(Files.exists(tune.get("upscaler")));
+        assertTrue(hub.status(hub.named("tiny-distilled+acme/Tune:q8_0").orElseThrow()).available());
+    }
+
+    @Test void evictingOneFineTuneKeepsWhatAnotherOnDiskUses() throws Exception {
+        FornaxHub hub = hub(false);
+        Map<String, Path> q8Files = hub.fetch("tiny-distilled+acme/Tune:q8_0", PullListener.NONE);
+        Map<String, Path> q4Files = hub.fetch("tiny-distilled+acme/Tune:q4_k_m", PullListener.NONE);
+        assertEquals(q8Files.get("vae"), q4Files.get("vae"));   // one repo's VAE, text encoder: the two share them
+        ModelSet q8set = hub.named("tiny-distilled+acme/Tune:q8_0").orElseThrow();
+        assertTrue(hub.planEviction(q8set).breaks().isEmpty());
+        hub.evict(q8set);
+        assertFalse(Files.exists(q8Files.get("diffusion_model")));
+        assertTrue(hub.status(hub.named("tiny-distilled+acme/Tune:q4_k_m").orElseThrow()).available());
+        assertEquals(List.of("tiny-distilled+acme/Tune:q4_k_m"), hub.savedSets().stream().map(ModelSet::id).toList());
+    }
+
+    @Test void aPullThatFailsPartWayKeepsNoSet() throws Exception {
+        // the header reads whole, so the set is assembled; its download is corrupt, past the header
+        byte[] tuned = gguf(Map.of(), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
+        fake.corrupt(fake.add("acme/Broken", "split/diffusion_models/broken-Q8_0.gguf", java.util.Arrays.copyOf(tuned, tuned.length * 4), true));
+        fake.add("acme/Broken", "split/vae/broken-vae.safetensors", VIDEO_VAE, true);
+        FornaxHub hub = hub(false);
+        assertThrows(java.io.IOException.class, () -> hub.fetch("tiny-distilled+acme/Broken", PullListener.NONE));
+        assertTrue(hub.savedSets().isEmpty());
+        assertTrue(hub.named("tiny-distilled+acme/Broken").isEmpty());
+    }
+
+    @Test void aPullThatCantSaveItsSetSaysWhereAndARunOfAKeptOneNeedsNoWrite() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(dir.getFileSystem().supportedFileAttributeViews().contains("posix"),
+                "permissions apply on POSIX file systems");
+        FornaxHub hub = hub(false);
+        Map<String, Path> q8Files = hub.fetch("tiny-distilled+acme/Tune:q8_0", PullListener.NONE);
+        Path sets = dir.resolve("home/sets");
+        var perms = Files.getPosixFilePermissions(sets);
+        Files.setPosixFilePermissions(sets, java.nio.file.attribute.PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(sets), "running as root");
+            // a pull that can't keep its set fails, saying where, though its files are downloaded
+            ModelSet q4set = hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q4_k_m"), List.of());
+            var e = assertThrows(HubException.class, () -> hub.pull(q4set, PullListener.NONE));
+            assertEquals(HubException.Reason.CACHE_NOT_WRITABLE, e.reason());
+            assertTrue(e.getMessage().startsWith("tiny-distilled+acme/Tune:q4_k_m couldn't be saved under " + sets + " ("),
+                    e.getMessage());
+            assertTrue(hub.named("tiny-distilled+acme/Tune:q4_k_m").isEmpty());
+            // a kept one runs, online or not: its manifest is as it would be written, so nothing is written
+            assertEquals(q8Files, hub.fetch("tiny-distilled+acme/Tune:q8_0", PullListener.NONE));
+            assertEquals(q8Files, hub(true).fetch("tiny-distilled+acme/Tune:q8_0", PullListener.NONE));
+            assertEquals(q8Files, hub.pull(hub.named("tiny-distilled+acme/Tune:q8_0").orElseThrow(), PullListener.NONE));
+            // and one whose files are all here, unkept, runs as assembled (the write that fails is only logged)
+            assertTrue(hub.status(hub.set("tiny-distilled+acme/Tune:q4_k_m").orElseThrow()).available());
+            assertEquals(q4set.parts().size(), hub.fetch("tiny-distilled+acme/Tune:q4_k_m", PullListener.NONE).size());
+            assertEquals(List.of("tiny-distilled+acme/Tune:q8_0"), hub.savedSets().stream().map(ModelSet::id).toList());
+        } finally {
+            Files.setPosixFilePermissions(sets, perms);
+        }
+    }
+
+    @Test void twoPullsOfOneReferenceAtOnceEachKeepAWholeManifest() throws Exception {
+        String commit = "0123456789abcdef0123456789abcdef01234567";
+        ModelSet tuned = FineTunes.assemble(base, new FineTune(base.id(), TUNE, null, commit, "q8_0", List.of("llm")),
+                Map.of("diffusion_model", new Source(TUNE, "split/diffusion_models/t-Q8_0.gguf", commit)));
+        FineTunes kept = new FineTunes(dir.resolve("sets"));
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(8);
+        try {
+            List<java.util.concurrent.Future<?>> saves = new java.util.ArrayList<>();
+            for (int i = 0; i < 200; i++) saves.add(pool.submit(() -> { kept.save(tuned, Map.of()); return null; }));
+            for (var f : saves) f.get();   // none failed: no save moved another's half-written file, or found it gone
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(List.of(tuned), kept.saved(List.of(base)));
+        try (Stream<Path> l = Files.list(kept.dir())) { assertEquals(1, l.count(), "no temporary file is left"); }
+        // a missing part's message names the pull that brings the set back as it was kept
+        var e = assertThrows(IllegalStateException.class, () -> hub(true).require(tuned));
+        assertTrue(e.getMessage().contains("`fornax pull tiny-distilled+acme/Tune:q8_0 --keep llm`"), e.getMessage());
+    }
+
+    // ---- base behaviour ----
+
+    @Test void aFineTuneBehavesAsItsBaseWhereverTheCatalogueKeysOnASet() {
+        ModelSet turbo = ModelCatalog.require("z-image-turbo"), klein = ModelCatalog.require("flux3-klein");
+        String commit = "0123456789abcdef0123456789abcdef01234567";
+        ModelSet tunedTurbo = FineTunes.assemble(turbo, new FineTune(turbo.id(), TUNE, null, commit, "q8_0", List.of()),
+                Map.of("diffusion_model", new Source(TUNE, "split/diffusion_models/t-Q8_0.gguf", commit)));
+        ModelSet tunedKlein = FineTunes.assemble(klein, new FineTune(klein.id(), TUNE, null, commit, null, List.of()),
+                Map.of("diffusion_model", new Source(TUNE, "t.gguf", commit)));
+        assertSame(turbo, ModelCatalog.base(tunedTurbo));
+        assertEquals(8, ModelCatalog.imageSteps(tunedTurbo));
+        assertEquals(1.0, ModelCatalog.imageCfg(tunedTurbo));
+        assertEquals(16, ModelCatalog.imageSteps(tunedKlein));
+        assertEquals(10, ModelCatalog.maxRefImages(tunedKlein));
+        assertEquals(ModelCatalog.textEncoderShape(turbo), ModelCatalog.textEncoderShape(tunedTurbo));
+        assertEquals(ModelCatalog.declared(turbo), ModelCatalog.declared(tunedTurbo));
+        assertFalse(ModelCatalog.declared(tunedTurbo).isEmpty());
+        // a set of the same id that is no fine-tune is itself, as before
+        ModelSet impostor = ModelSet.of("z-image-turbo", Kind.IMAGE, "x", "stable-diffusion.cpp", turbo.parts().get(0));
+        assertSame(impostor, ModelCatalog.base(impostor));
+        assertEquals(Set.of(), ModelCatalog.declared(impostor));
+    }
+
+    @Test void theCataloguesLookupFindsAKeptFineTuneByItsReference() throws Exception {
+        ModelSet turbo = ModelCatalog.require("z-image-turbo");
+        String commit = "0123456789abcdef0123456789abcdef01234567";
+        ModelSet tuned = FineTunes.assemble(turbo, new FineTune(turbo.id(), TUNE, null, commit, "q8_0", List.of()),
+                Map.of("diffusion_model", new Source(TUNE, "split/diffusion_models/t-Q8_0.gguf", commit, "a".repeat(64))));
+        String before = System.getProperty(FornaxHome.PROPERTY);
+        System.setProperty(FornaxHome.PROPERTY, dir.resolve("home").toString());
+        try {
+            assertTrue(ModelCatalog.byName("image:z-image-turbo+acme/Tune:q8_0").isEmpty());
+            new FineTunes(FornaxHome.sets()).save(tuned, Map.of());
+            // by its reference, the base by id or alias, the variant in any case
+            assertEquals(tuned, ModelCatalog.byName("z-image-turbo+acme/Tune:Q8_0").orElseThrow());
+            assertEquals(tuned, ModelCatalog.byName("image:z-image-turbo+acme/Tune:q8_0").orElseThrow());
+            assertTrue(ModelCatalog.byName("z-image-turbo+acme/Tune:fp8").isEmpty());
+            assertEquals(tuned, ModelCatalog.withSaved().get(ModelCatalog.withSaved().size() - 1));
+            assertEquals(ModelCatalog.all().size() + 1, ModelCatalog.withSaved().size());
+        } finally {
+            if (before == null) System.clearProperty(FornaxHome.PROPERTY); else System.setProperty(FornaxHome.PROPERTY, before);
+        }
+    }
+
+    @Test void fornaxHomeIsTheInstallersFolder() {
+        Map<String, String> env = new java.util.HashMap<>();
+        assertEquals(Path.of("/home/u/.local/share/fornax"), FornaxHome.root(null, env::get, "/home/u"));
+        env.put("XDG_DATA_HOME", "/data");
+        assertEquals(Path.of("/data/fornax"), FornaxHome.root(null, env::get, "/home/u"));
+        env.put("FORNAX_HOME", "/opt/fornax");
+        assertEquals(Path.of("/opt/fornax"), FornaxHome.root(null, env::get, "/home/u"));
+        assertEquals(Path.of("/tmp/f"), FornaxHome.root("/tmp/f", env::get, "/home/u"));
+    }
+
+    /**
+     * No weights file was downloaded: the cache has no blobs, and each request for a file's bytes was a header's, a
+     * Range with an end (a download asks for all of it, or from where it stopped to the end).
+     */
+    private void assertNothingDownloaded() throws Exception {
+        Path hub = dir.resolve("hub");
+        if (Files.exists(hub)) try (Stream<Path> w = Files.walk(hub)) {
+            assertEquals(List.of(), w.filter(p -> p.getParent() != null && p.getParent().getFileName().toString().equals("blobs")).toList());
+        }
+        for (String r : fake.ranges) assertTrue(r.matches("[0-9a-f]+ bytes=0-\\d+"), r);
+        int gets = fake.gets.values().stream().mapToInt(java.util.concurrent.atomic.AtomicInteger::get).sum();
+        assertEquals(fake.ranges.size(), gets, "every GET was a header's");
+    }
+}

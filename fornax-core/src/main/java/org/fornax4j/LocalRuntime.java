@@ -11,6 +11,7 @@ import org.fornax4j.api.ContextMismatchException;
 import org.fornax4j.api.ModelInfo;
 import org.fornax4j.api.Voice;
 import org.fornax4j.api.spi.LocalProvider;
+import org.fornax4j.hub.FineTuneRef;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.HubException;
 import org.fornax4j.hub.ModelCatalog;
@@ -1080,12 +1081,15 @@ public final class LocalRuntime implements AutoCloseable {
 
     /**
      * The id a download of this name goes by ({@link #download}'s set's), without asking the Hub: a catalogue alias's
-     * set's id, an embedding model's name, a reference as written canonically; else the name.
+     * set's id, an embedding model's name, a fine-tune's reference with its base's id (as its set's id has it), a
+     * reference as written canonically; else the name.
      */
     public String downloadId(String name) {
         String n = name.strip();
         var alias = ModelCatalog.byName(n);
         if (alias.isPresent()) return alias.get().id();
+        var tune = FineTuneRef.tryParse(n);
+        if (tune.isPresent()) return ModelCatalog.byName(tune.get().base()).map(b -> tune.get().withBase(b.id()).toString()).orElse(n);
         if (settings.embeddings().keySet().stream().anyMatch(n::equalsIgnoreCase)) return models.canonical(n, Capability.EMBEDDING);
         return ModelRef.tryParse(n).map(ModelRef::toString).orElse(n);
     }

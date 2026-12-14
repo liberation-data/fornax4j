@@ -10,11 +10,14 @@ import java.util.Map;
 // --8<-- [end:pull]
 import org.fornax4j.hub.Eviction;
 import org.fornax4j.hub.EvictionPlan;
+import org.fornax4j.hub.FineTuneRef;
 import org.fornax4j.hub.ModelStatus;
 import org.fornax4j.hub.PullListener;
 import org.fornax4j.hub.PullPlan;
 import org.fornax4j.hub.PullProgress;
 import org.fornax4j.hub.PullTask;
+
+import java.util.List;
 
 /** The snippets of website/src/content/docs/docs/guides/models.md: compiled, never run. */
 class Models {
@@ -54,6 +57,18 @@ class Models {
         Map<String, Path> files = task.result().join();
         // --8<-- [end:async]
         return files;
+    }
+
+    void fineTune(FornaxHub hub) throws Exception {
+        // --8<-- [start:fineTune]
+        // a community LTX-2.5 fine-tune: its parts from its repo, at Q8_0; the rest from ltx-2.5-distilled
+        Map<String, Path> files = hub.fetch("ltx-2.5-distilled+some/fine-tune:q8_0", PullListener.logging());
+
+        // or assembled and checked first, keeping the base's own text encoder, then pulled
+        ModelSet tuned = hub.fineTune(FineTuneRef.parse("ltx-2.5-distilled+some/fine-tune:q8_0"), List.of("llm"));
+        hub.pull(tuned, PullListener.logging());
+        // --8<-- [end:fineTune]
+        System.out.println(files); // --8<-- [skip]
     }
 
     long plan(FornaxHub hub, ModelSet flux) throws Exception {

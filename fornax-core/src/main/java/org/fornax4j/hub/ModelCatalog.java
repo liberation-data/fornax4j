@@ -254,8 +254,38 @@ public final class ModelCatalog {
     /** The sets of one kind. */
     public static List<ModelSet> of(Kind kind) { return ALL.stream().filter(m -> m.kind() == kind).toList(); }
 
-    /** The set with this id or alias, ignoring case. */
-    public static Optional<ModelSet> byName(String name) { return ALL.stream().filter(m -> m.isNamed(name)).findFirst(); }
+    /**
+     * The set with this id or alias, ignoring case; else the fine-tune of a catalogue set this reference names, if a pull
+     * has kept it in Fornax4j's own folder ({@link FineTunes#standard()}): read from its manifest, never the Hub, so that
+     * whatever takes a catalogue set's name takes a fine-tune's ({@code ltx-2.5-distilled+owner/repo:q8_0}) too.
+     */
+    public static Optional<ModelSet> byName(String name) {
+        Optional<ModelSet> own = ALL.stream().filter(m -> m.isNamed(name)).findFirst();
+        return own.isPresent() || !FineTuneRef.looksLike(name) ? own : FineTunes.standard().saved(name, ALL);
+    }
+
+    /**
+     * The catalogue's sets, then the fine-tunes pulls have kept ({@link FineTunes#standard()}): what a listing of the
+     * models Fornax4j knows by name shows, a fine-tune beside the catalogue's.
+     */
+    public static List<ModelSet> withSaved() {
+        List<ModelSet> saved = FineTunes.standard().saved(ALL);
+        if (saved.isEmpty()) return ALL;
+        List<ModelSet> all = new ArrayList<>(ALL);
+        all.addAll(saved);
+        return List.copyOf(all);
+    }
+
+    /**
+     * The catalogue set whose behaviour {@code m} has: {@code m} itself, or for a fine-tune ({@link ModelSet#fineTune})
+     * its base, so that its steps, guidance, reference images, text encoder's shape, capabilities and video recipe are
+     * the base's, as its parts are the base's model's. Any other set is itself, by its id, as before there were
+     * fine-tunes. The one place behaviour keyed on a set's id looks it up.
+     */
+    public static ModelSet base(ModelSet m) {
+        if (m.fineTune() == null) return m;
+        return ALL.stream().filter(s -> s.id().equals(m.fineTune().base())).findFirst().orElse(m);
+    }
 
     /**
      * The catalogue's source for {@code file} of {@code repo}, pinned to its commit and sha256, when a set uses it:
@@ -306,20 +336,21 @@ public final class ModelCatalog {
      * Z-Image Turbo, ERNIE-Image-Turbo and FLUX 3 Image Klein 1.0 (they are distilled to run without guidance).
      */
     public static double imageCfg(ModelSet m) {
-        return distilled(m) || m.id().equals("flux3-klein") ? 1.0 : m.id().startsWith("qwen") ? 2.5 : 4.0;
+        String id = base(m).id();
+        return distilled(m) || id.equals("flux3-klein") ? 1.0 : id.startsWith("qwen") ? 2.5 : 4.0;
     }
 
     /**
      * The steps an image set takes, where a request doesn't say: 20; 8 for the distilled Turbos; 16 for FLUX 3 Image
      * Klein, as Black Forest Labs distilled it to take.
      */
-    public static int imageSteps(ModelSet m) { return distilled(m) ? 8 : m.id().equals("flux3-klein") ? 16 : 20; }
+    public static int imageSteps(ModelSet m) { return distilled(m) ? 8 : base(m).id().equals("flux3-klein") ? 16 : 20; }
 
     /**
      * Whether an image set edits a picture rather than drawing one from nothing, so a request without a reference image
      * is refused: Qwen-Image-Edit.
      */
-    public static boolean needsRefImage(ModelSet m) { return m.id().equals("qwen-image-edit"); }
+    public static boolean needsRefImage(ModelSet m) { return base(m).id().equals("qwen-image-edit"); }
 
     /**
      * Each image set's own text encoder's shape ({@link TextEncoders#shape}), as its file's header gives it, recorded so
@@ -340,7 +371,8 @@ public final class ModelCatalog {
 
     /** The shape of an image set's own text encoder ({@link #TEXT_ENCODER_SHAPES}); empty for a set of another kind. */
     public static Optional<TextEncoders.Shape> textEncoderShape(ModelSet m) {
-        return ALL.contains(m) ? Optional.ofNullable(TEXT_ENCODER_SHAPES.get(m.id())) : Optional.empty();
+        ModelSet b = base(m);
+        return ALL.contains(b) ? Optional.ofNullable(TEXT_ENCODER_SHAPES.get(b.id())) : Optional.empty();
     }
 
     /**
@@ -357,7 +389,7 @@ public final class ModelCatalog {
      * encoded and attended to at every step, so more cost time and memory the model wasn't made to repay.
      */
     public static int maxRefImages(ModelSet m) {
-        return switch (m.id()) {
+        return switch (base(m).id()) {
             case "qwen-image-edit" -> 3;
             case "flux2-klein" -> 4;
             case "flux3-klein" -> 10;
@@ -378,7 +410,10 @@ public final class ModelCatalog {
         };
     }
 
-    private static boolean distilled(ModelSet m) { return m.id().equals("z-image-turbo") || m.id().equals("ernie-image-turbo"); }
+    private static boolean distilled(ModelSet m) {
+        String id = base(m).id();
+        return id.equals("z-image-turbo") || id.equals("ernie-image-turbo");
+    }
 
     /**
      * Whether a model's thinking is better off by default, where the CLI and Studio ask it: OCRia-1 writes the page
@@ -395,10 +430,13 @@ public final class ModelCatalog {
      * downloaded: for a chat model, what its chat template gives once read ({@code TOOLS}, {@code GENERIC_TOOLS},
      * {@code THINKING}, kept equal to it by {@code CatalogueTraitsIT} against the real GGUFs) less what the model hasn't
      * got, and what no file says ({@code OCR}, {@code TRANSLATION}, {@code AUDIO_INPUT}). Only the catalogue's own sets,
-     * as it knows their weights; a GGUF from anywhere else, even a set with the same id, has none declared, and is
-     * listed by what is read from it.
+     * as it knows their weights, and a fine-tune of one ({@link #base}), whose parts were checked to be its model's; a
+     * GGUF from anywhere else, even a set with the same id, has none declared, and is listed by what is read from it.
      */
-    public static Set<Capability> declared(ModelSet m) { return ALL.contains(m) ? m.capabilities() : Set.of(); }
+    public static Set<Capability> declared(ModelSet m) {
+        ModelSet b = base(m);
+        return ALL.contains(b) ? b.capabilities() : Set.of();
+    }
 
     /**
      * The traits llama.cpp can read from a catalogue chat model's template ({@code TOOLS}, {@code GENERIC_TOOLS},
