@@ -271,7 +271,8 @@ public final class RepoIndex {
     /**
      * The most bytes a header read takes from the start of a file: a GGUF's {@link #MAX_TABLE_BYTES}, and a safetensors
      * file's 8-byte length before its header too. One cap for a read from the Hub and from disk
-     * ({@link PartHeader#read(java.nio.file.Path)}), so a file in the cache isn't read further than its repo's copy.
+     * ({@link PartHeader#read(java.nio.file.Path)}, {@link PartFacts#of}), so a file in the cache isn't read further
+     * than its repo's copy.
      */
     static long maxRead(boolean gguf) { return gguf ? MAX_TABLE_BYTES : MAX_TABLE_BYTES + 8; }
 

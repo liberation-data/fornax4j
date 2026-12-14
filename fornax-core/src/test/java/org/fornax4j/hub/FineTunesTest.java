@@ -417,31 +417,11 @@ class FineTunesTest {
      */
     @Test void aGgufHeaderOnDiskOverTheCapOrCutShortIsntRead() throws Exception {
         long cap = RepoIndex.MAX_TABLE_BYTES;
-        assertTrue(PartHeader.read(paddedGguf("at-cap.gguf", cap)).isPresent());
-        assertTrue(PartHeader.read(paddedGguf("over.gguf", cap + 1)).isEmpty());
-        Path cut = paddedGguf("cut.gguf", 1 << 20);
+        assertTrue(PartHeader.read(WeightFiles.paddedGguf(dir.resolve("at-cap.gguf"), cap)).isPresent());
+        assertTrue(PartHeader.read(WeightFiles.paddedGguf(dir.resolve("over.gguf"), cap + 1)).isEmpty());
+        Path cut = WeightFiles.paddedGguf(dir.resolve("cut.gguf"), 1 << 20);
         try (var ch = java.nio.channels.FileChannel.open(cut, java.nio.file.StandardOpenOption.WRITE)) { ch.truncate((1 << 20) - 1); }
         assertTrue(PartHeader.read(cut).isEmpty());
-    }
-
-    /** A GGUF of one tensor, whose header (metadata, then its table) is {@code size} bytes, padded by a u8 array. */
-    private Path paddedGguf(String name, long size) throws Exception {
-        var head = java.nio.ByteBuffer.allocate(64).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        head.put("GGUF".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(3).putLong(1).putLong(1)
-                .putLong(3).put("pad".getBytes(java.nio.charset.StandardCharsets.US_ASCII)).putInt(9).putInt(0);
-        var tail = java.nio.ByteBuffer.allocate(64).order(java.nio.ByteOrder.LITTLE_ENDIAN);
-        tail.putLong(1).put((byte) 'w').putInt(1).putLong(4).putInt(0).putLong(0);
-        long pad = size - (head.position() + 8) - tail.position();
-        head.putLong(pad).flip();
-        tail.flip();
-        Path file = dir.resolve(name);
-        try (var ch = java.nio.channels.FileChannel.open(file, java.nio.file.StandardOpenOption.CREATE_NEW,
-                java.nio.file.StandardOpenOption.WRITE)) {
-            ch.write(head);
-            ch.write(tail, ch.position() + pad);
-        }
-        assertEquals(size, Files.size(file));
-        return file;
     }
 
     @Test void aServerThatIgnoresRangeStillGivesTheHeaderAndNoDownload() throws Exception {

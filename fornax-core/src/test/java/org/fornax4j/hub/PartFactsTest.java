@@ -111,6 +111,16 @@ class PartFactsTest {
         assertEquals(new PartFacts("Q8_0", Map.of()), PartFacts.of(f));
     }
 
+    /**
+     * A GGUF's header is read through the Hub's cap ({@link RepoIndex#maxRead}), not a safetensors file's 8 bytes more:
+     * one whose header ends at exactly the cap has its facts, one a byte longer only what its name says.
+     */
+    @Test void aGgufHeaderIsReadUpToTheHubsCapAndNoFurther() throws Exception {
+        long cap = RepoIndex.maxRead(true);
+        assertEquals(new PartFacts("Q8_0", Map.of("parameters", 4L)), PartFacts.of(WeightFiles.paddedGguf(dir.resolve("at-cap-Q8_0.gguf"), cap)));
+        assertEquals(new PartFacts("Q8_0", Map.of()), PartFacts.of(WeightFiles.paddedGguf(dir.resolve("over-Q8_0.gguf"), cap + 1)));
+    }
+
     private static void string(FileChannel ch, String s) throws java.io.IOException {
         byte[] b = s.getBytes(StandardCharsets.UTF_8);
         write(ch, ByteBuffer.allocate(8 + b.length).order(ByteOrder.LITTLE_ENDIAN).putLong(b.length).put(b));
