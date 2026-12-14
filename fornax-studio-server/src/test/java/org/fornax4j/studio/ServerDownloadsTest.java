@@ -565,7 +565,7 @@ class ServerDownloadsTest {
      */
     @Test void aSetNothingRunsOnTheServerIsntGotThere() throws Exception {
         for (String id : List.of("ltx-2.5-distilled", "video:ltx-2.5-distilled", "grounding-dino-tiny", "sam2.1-tiny",
-                "silero-vad"))
+                "silero-vad", "ltx-2.5-distilled+acme/Tune:q8_0"))   // nor a fine-tune of one (#899)
             // a pull that went would stream until it ended
             for (String route : List.of("/api/models/pull", "/api/models/plan")) {
                 var r = assertTimeoutPreemptively(Duration.ofSeconds(10),
@@ -576,6 +576,15 @@ class ServerDownloadsTest {
             }
         assertTrue(Json.object(call("POST", "/api/models/pull", "{\"id\": \"ltx-2.5-dev\"}").body()).toString()
                 .contains("a server runs no video models"));
+        assertTrue(remote.downloads.isEmpty(), "nothing reached the server");
+    }
+
+    /** keep is this computer's: a server's download takes the repo's part for every role, so nothing goes there (#899). */
+    @Test void keepIsRefusedWithAServer() throws Exception {
+        var r = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> call("POST", "/api/models/pull",
+                "{\"id\": \"flux2-klein+acme/Tune:q8_0\", \"keep\": [\"vae\"]}"));
+        assertEquals(400, r.statusCode(), r.body());
+        assertTrue(r.body().contains("keep is for a fine-tune pulled to this computer"), r.body());
         assertTrue(remote.downloads.isEmpty(), "nothing reached the server");
     }
 

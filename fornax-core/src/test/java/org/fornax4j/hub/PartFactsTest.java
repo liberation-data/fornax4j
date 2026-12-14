@@ -3,8 +3,13 @@ package org.fornax4j.hub;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.channels.FileChannel;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Map;
 
@@ -62,6 +67,58 @@ class PartFactsTest {
         Path damaged = Files.write(dir.resolve("x-bf16.safetensors"), new byte[] {1, 2, 3});
         assertEquals(new PartFacts("bf16", Map.of()), PartFacts.of(damaged));
         assertEquals(new PartFacts(null, Map.of()), PartFacts.of(dir.resolve("missing.gguf")));
+    }
+
+    /** A file in the cache is anyone's: one cut short, or garbage after the magic, has its name's facts alone. */
+    @Test void aTruncatedOrGarbageGgufHasItsNameAlone() throws Exception {
+        byte[] whole = GgufHeaderTest.gguf(List.of("token_embd.weight"), "general.architecture", "qwen3", "general.file_type", 15L);
+        Path cut = Files.write(dir.resolve("cut-Q8_0.gguf"), java.util.Arrays.copyOf(whole, whole.length / 2));
+        assertEquals(new PartFacts("Q8_0", Map.of()), PartFacts.of(cut));
+        byte[] garbage = new byte[4096];
+        new java.util.Random(7).nextBytes(garbage);
+        System.arraycopy("GGUF".getBytes(StandardCharsets.US_ASCII), 0, garbage, 0, 4);
+        assertEquals(new PartFacts(null, Map.of()), PartFacts.of(Files.write(dir.resolve("garbage.gguf"), garbage)));
+        byte[] notJson = new byte[64];
+        notJson[0] = 40;   // a header of 40 bytes, of zeros
+        assertEquals(new PartFacts(null, Map.of()), PartFacts.of(Files.write(dir.resolve("zeros.safetensors"), notJson)));
+    }
+
+    /**
+     * A GGUF whose header runs past what a header read takes ({@link RepoIndex#MAX_TABLE_BYTES}, as from the Hub) isn't
+     * read: its metadata's strings, each up to a MiB, would otherwise all be kept. Sparse, so it costs no disk.
+     */
+    @Test void aHeaderOverTheCapIsntRead() throws Exception {
+        Path f = dir.resolve("huge-Q8_0.gguf");
+        int strings = (int) (RepoIndex.MAX_TABLE_BYTES >> 20) + 2, mib = 1 << 20;
+        try (FileChannel ch = FileChannel.open(f, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+            ByteBuffer b = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN);
+            b.put("GGUF".getBytes(StandardCharsets.US_ASCII)).putInt(3).putLong(1).putLong(strings + 1);
+            write(ch, b);
+            for (int i = 0; i < strings; i++) {
+                string(ch, "k" + i);
+                write(ch, ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).putInt(8).putLong(mib));
+                ch.position(ch.position() + mib);   // a MiB of zeros, as a hole
+            }
+            string(ch, "general.architecture");
+            write(ch, ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(8));
+            string(ch, "qwen3");
+            string(ch, "a.weight");
+            write(ch, ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN).putInt(1).putLong(4).putInt(0).putLong(0));
+        }
+        try (var in = Files.newInputStream(f)) {   // uncapped, the file is a GGUF whose header says it is qwen3's
+            assertEquals("qwen3", GgufHeader.table(in).orElseThrow().metadata().get("general.architecture"));
+        }
+        assertEquals(new PartFacts("Q8_0", Map.of()), PartFacts.of(f));
+    }
+
+    private static void string(FileChannel ch, String s) throws java.io.IOException {
+        byte[] b = s.getBytes(StandardCharsets.UTF_8);
+        write(ch, ByteBuffer.allocate(8 + b.length).order(ByteOrder.LITTLE_ENDIAN).putLong(b.length).put(b));
+    }
+
+    private static void write(FileChannel ch, ByteBuffer b) throws java.io.IOException {
+        b.flip();
+        while (b.hasRemaining()) ch.write(b);
     }
 
     @Test void fileTypesAreLlamaCppsNames() {

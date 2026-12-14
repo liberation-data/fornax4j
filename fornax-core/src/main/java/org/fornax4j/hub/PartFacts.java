@@ -68,14 +68,16 @@ public record PartFacts(String precision, Map<String, Object> facts) {
 
     /**
      * The facts of a file on disk, from its header; what its name says ({@link #named}) for one that is neither a GGUF
-     * nor a safetensors file (an ONNX model, a whisper.cpp {@code .bin}), or whose header can't be read.
+     * nor a safetensors file (an ONNX model, a whisper.cpp {@code .bin}), or whose header can't be read: one over
+     * {@link RepoIndex#MAX_TABLE_BYTES} among them, as a header read from the Hub is capped, since a file in the cache is
+     * anyone's and its metadata's strings are kept as they are read.
      */
     public static PartFacts of(Path file) {
         String name = file.getFileName().toString();
         PartFacts byName = named(name);
         String lower = name.toLowerCase(Locale.ROOT);
         if (!lower.endsWith(".gguf") && !lower.endsWith(".safetensors")) return byName;
-        try (InputStream in = Files.newInputStream(file)) {
+        try (InputStream in = new RepoIndex.Capped(Files.newInputStream(file), RepoIndex.MAX_TABLE_BYTES + 8)) {
             if (PartHeader.isGguf(name)) return GgufHeader.table(in).map(t -> gguf(t, byName)).orElse(byName);
             return PartHeader.safetensors(in).map(j -> safetensors(j, byName)).orElse(byName);
         } catch (IOException | RuntimeException e) {

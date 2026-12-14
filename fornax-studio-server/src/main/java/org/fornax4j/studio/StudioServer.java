@@ -122,13 +122,13 @@ import java.util.regex.Pattern;
  * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, or (reason TOKEN_REFUSED) a token the Hub refused for a repo that isn't gated, 503 (reason OFFLINE) under HF_HUB_OFFLINE for one not on disk, 502 for another answer from the Hub
  * POST /api/models/lookup  {name, token?}   a Hugging Face reference's (or, for an embedding model a server knows by a short name, bge-m3, its pinned reference's: the id the answer gives) files, size, licence (as its card states it, or null), gated, architecture, kind and poolingType (from the start of its GGUF: what the listing will say it is, and its pooling type; null when not read) and cardUnreadable (why the card couldn't be read, too large included, or null) ({@link Lookups#lookup}); 403 gated (or TOKEN_REFUSED, as for a plan), 404 no such repo or revision, 503 (reason OFFLINE) under HF_HUB_OFFLINE, the Hub not asked, 422 (reason NOT_GGUF, ARCHITECTURE or ENCODER) one Studio wouldn't run, 400 not a reference or a tag that matches several models
  * POST /api/models/pull  {id, keep?, token?}   downloads it (id: a set's, a Hugging Face reference, org/name[@revision][:TAG], or a fine-tune of a set, set+org/name[@revision][:variant]) (start, progress, done | cancelled | error), or watches its download;
- *                                  keep: a fine-tune's roles to take from its base though the repo has them (fornax pull --keep), on this computer only: 400 with a server, or for an id that is no fine-tune
+ *                                  keep: a fine-tune's roles to take from its base though the repo has them (fornax pull --keep), on this computer only: 400 with a server, or for an id that is no fine-tune; a role the base hasn't is the stream's error
  * POST /api/models/finetune/plan {base, repo, revision?, variant?, keep?, token?}  what a fine-tune of a set would be, as GET anatomy has a model, before anything is downloaded ({@link Anatomy#plan},
  *                                  {@link FornaxHub#planFineTune}: the repo's file list and its files' headers, read with this computer's access, with a server too); each part adds choices
  *                                  ([{repo, file, precision, sizeBytes, fits, why}]: the repo's files that could be it, whether each fits the base's part and why not) and chosen (the file taken, or null),
  *                                  a part with several files and none chosen has file null; and refusal ({reason: SEVERAL_VARIANTS, NO_VARIANT, MISFIT or NO_PARTS, message}, or null) beside the parts,
- *                                  in a 200, nothing downloaded: pulling sends the reference (the answer's id) and keep to /api/models/pull. 400 for a missing base or repo, a repo or revision
- *                                  that isn't one, a base no fine-tune can be of, or a role to keep the base hasn't; 404 (code model_not_found, field base) for a base that is no set; the Hub's
+ *                                  in a 200, nothing downloaded: pulling sends the reference (the answer's id) and keep to /api/models/pull. 400 for a missing base or repo, a repo, revision
+ *                                  or variant that isn't one, a base no fine-tune can be of, or a role to keep the base hasn't; 404 (code model_not_found, field base) for a base that is no set; the Hub's
  *                                  refusals as for a lookup (403 gated or TOKEN_REFUSED, 404 no such repo or revision, 503 OFFLINE, 502 another)
  * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume (on a server, it is deleted there)
  * GET  /api/models/files    this computer's cache ({@link CachedFiles}): {onServer, files: [{repo, file, size, state (ready or unreadable), reason}], partials: [{repo, file, etag, bytesSoFar, size, downloading, resume (the id a pull resumes it with)}]}; with a server, onServer true and nothing listed
@@ -1983,6 +1983,9 @@ public final class StudioServer {
                 variant = string(b, "variant", false), token = token(b);
         List<String> keep = strings(b, "keep");
         var ref = new org.fornax4j.hub.FineTuneRef(base.strip(), repo.strip(), revision, variant);   // a bad repo or revision: 400
+        // the answer's id is what a pull sends back: a variant or revision its grammar can't spell (q8 0) is refused here
+        if (org.fornax4j.hub.FineTuneRef.tryParse(ref.toString()).filter(ref::equals).isEmpty())
+            throw new IllegalArgumentException("not a fine-tune reference: " + ref + " (<base set>+<owner>/<repo>[@revision][:variant])");
         FornaxHub hub = pulls.hub(token);
         if (hub.fineTuneBaseOf(ref).isEmpty()) throw new NotFound("no model set named " + base.strip(), "base");
         String id = ref.toString();

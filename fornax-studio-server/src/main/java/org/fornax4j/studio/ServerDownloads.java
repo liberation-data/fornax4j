@@ -113,7 +113,14 @@ final class ServerDownloads implements ModelDownloads {
         if (known != null) return known;
         // a fine-tune of a catalogue set, which the server's download route assembles from its repo itself (#890)
         var tune = Pulls.fineTune(name, sets);
-        if (tune.isPresent()) return tune.get().toString();
+        if (tune.isPresent()) {
+            // as for its base: a fine-tune of a set the server doesn't serve (LTX-2.5's) would sit unused there
+            ModelSet base = set(tune.get().base());
+            if (!offered(base))
+                throw new IllegalArgumentException(tune.get() + " can't be downloaded to the server: a server runs no "
+                        + base.kind().noun() + "s");
+            return tune.get().toString();
+        }
         return Pulls.reference(name).toString();
     }
 

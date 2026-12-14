@@ -120,6 +120,12 @@ public final class FakeHub implements AutoCloseable {
         return ranges.stream().allMatch(r -> r.matches("[0-9a-f]+ bytes=0-\\d+")) && all == ranges.size();
     }
 
+    /** Every request the Hub and its CDN have had, of any kind: none, where nothing may ask the Hub. */
+    private final AtomicInteger requests = new AtomicInteger();
+
+    /** How many requests the Hub and its CDN have had, of any kind (a listing, a HEAD, a file's bytes). */
+    public int requests() { return requests.get(); }
+
     /** How many requests for a file's bytes, headers' included, the CDN has had. */
     public int contentRequests() { return gets.values().stream().mapToInt(AtomicInteger::get).sum(); }
 
@@ -148,6 +154,7 @@ public final class FakeHub implements AutoCloseable {
     // /<org>/<name>/resolve/<rev>/<path>
     private void hub(HttpExchange x) throws IOException {
         try (x) {
+            requests.incrementAndGet();
             if (x.getRequestURI().getPath().startsWith("/api/models/")) { list(x); return; }
             String[] seg = x.getRequestURI().getPath().split("/", 6);
             if (seg.length < 6 || !seg[3].equals("resolve")) { send(x, 404, null); return; }
@@ -192,6 +199,7 @@ public final class FakeHub implements AutoCloseable {
 
     private void cdn(HttpExchange x) throws IOException {
         try (x) {
+            requests.incrementAndGet();
             String auth = x.getRequestHeaders().getFirst("Authorization");
             if (auth != null) cdnAuth.add(auth);
             String etag = x.getRequestURI().getPath().replaceFirst("^/(cdn|raw)/", "");

@@ -170,6 +170,11 @@ class AnatomyTest {
         @SuppressWarnings("unchecked") var models = (List<Map<String, Object>>) Json.object(call("GET", "/api/models", null).body()).get("models");
         var entry = models.stream().filter(m -> m.get("id").equals("video:ltx-2.5-distilled")).findFirst().orElseThrow();
         assertEquals(true, entry.get("loaded"));
+        // what the pool holds of it (a stub holds none of the budget), and only it: the one model loaded holds all the pool does
+        long resident = ((Number) entry.get("residentBytes")).longValue();
+        assertEquals(((Number) Json.object(call("GET", "/api/models", null).body()).get("loadedBytes")).longValue(), resident);
+        assertTrue(models.stream().filter(m -> !m.get("id").equals("video:ltx-2.5-distilled"))
+                .allMatch(m -> ((Number) m.get("residentBytes")).longValue() == 0), "another model holds memory");
         for (String id : List.of("video:ltx-2.5-distilled", "ltx-2.5-distilled")) {
             @SuppressWarnings("unchecked") var loaded = (Map<String, Object>) ok(id).get("loaded");
             assertEquals("loaded", loaded.get("state"), id);
@@ -229,6 +234,7 @@ class AnatomyTest {
                 .endpoint(fake.endpoint()).token((String) null).reserveBytes(0).retryDelay(Duration.ofMillis(10))
                 .catalogue(ModelCatalog.all()).build();
         hub.pull(hub.fineTune(FineTuneRef.parse(ref), List.of()), PullListener.NONE);
+        int asked = fake.requests();
         for (String id : List.of(ref, "video:" + ref)) {
             var doc = ok(id);
             assertEquals(id, doc.get("id"));
@@ -248,6 +254,7 @@ class AnatomyTest {
             assertEquals("base", part(doc, "audio_vae").get("from"));   // the repo's VAE folder has the video VAE alone
             assertEquals(LTX, part(doc, "upscaler").get("repo"));
         }
+        assertEquals(asked, fake.requests(), "a pulled fine-tune's anatomy asked the Hub");
     }
 
     @Test void anUnknownIdIs404AndOneThatIsNoReferenceIs400() throws Exception {
@@ -338,7 +345,12 @@ class AnatomyTest {
         for (String body : List.of("{\"base\": \"ltx-2.5-distilled\"}", "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"../x\"}",
                 "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Tune\", \"keep\": [\"clip\"]}",
                 "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Tune\", \"keep\": \"llm\"}",
-                "{\"base\": \"qwen3-4b\", \"repo\": \"acme/Tune\"}")) {
+                "{\"base\": \"qwen3-4b\", \"repo\": \"acme/Tune\"}",
+                "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Tune\", \"keep\": [\"llm\", 3]}",
+                // an id a pull couldn't send back
+                "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Tune\", \"variant\": \"q8 0\"}",
+                "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Tune\", \"variant\": \"q8:0\"}",
+                "{\"base\": \"ltx-2.5-distilled\", \"repo\": 7}")) {
             var r = call("POST", "/api/models/finetune/plan", body);
             assertEquals(400, r.statusCode(), body + ": " + r.body());
             assertNotNull(Json.object(r.body()).get("error"));
@@ -346,6 +358,72 @@ class AnatomyTest {
         var noRepo = call("POST", "/api/models/finetune/plan", "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Missing\"}");
         assertEquals(404, noRepo.statusCode(), noRepo.body());
         assertEquals(List.of(), blobs());
+    }
+
+    @Test void aGatedRepoIsTheHubsRefusal() throws Exception {
+        fake.gate(TUNE);
+        int asked = fake.requests();
+        var r = call("POST", "/api/models/finetune/plan", "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Tune\"}");
+        assertEquals(403, r.statusCode(), r.body());
+        assertEquals("ACCESS_DENIED", Json.object(r.body()).get("reason"), r.body());
+        assertTrue(fake.requests() > asked);
+        assertEquals(List.of(), blobs());
+    }
+
+    /**
+     * A GET reads this computer's disk alone: for every form of id (a set, a set partly here, Studio's ids, a
+     * reference in the cache and one not, a fine-tune not pulled, of a base here and of one partly here, ids that are
+     * no model or try to reach outside the cache), the Hub, which has the fine-tune's repo, is never asked.
+     */
+    @Test void aGetNeverAsksTheHub() throws Exception {
+        ModelFiles.put(cache, "acme/Broken-GGUF", "broken-Q4_K_M.gguf", java.util.Arrays.copyOf(GgufHeaderTest.gguf(
+                List.of("token_embd.weight"), "general.architecture", "qwen3"), 20));
+        for (String id : List.of("ltx-2.5-distilled", "video:ltx-2.5-distilled", "ltx-2.5-dev", "image:flux2-klein",
+                CHAT, CHAT + ":Q4_K_M", "chat:" + CHAT + "/chat-Q4_K_M.gguf", CHAT + "@main:Q4_K_M",
+                "acme/Broken-GGUF:Q4_K_M", TUNE, TUNE + ":Q8_0", "acme/Nothing:Q4_K_M", "chat:acme/Nothing/x.gguf",
+                "ltx-2.5-distilled+" + TUNE + ":q8_0", "ltx-2.5-dev+" + TUNE + ":q8_0", "video:ltx-2.5-distilled+" + TUNE,
+                "../..:x", "/etc/passwd", "chat:/etc/passwd", "chat:" + CHAT + "/../../../../etc/passwd",
+                CHAT + ":../../../../etc/passwd", "C:\\Windows\\x.gguf", "foo:bar", "foo:" + TUNE, "a\u0001b/c\nd",
+                CHAT + ":\u0007", "x".repeat(4000), TUNE + "/" + "y/".repeat(1000) + "z.gguf")) {
+            var r = anatomy(id);
+            assertTrue(List.of(200, 400, 404).contains(r.statusCode()), id + ": " + r.statusCode() + " " + r.body());
+            if (r.statusCode() != 200) assertNotNull(Json.object(r.body()).get("error"), id);
+        }
+        assertEquals(0, fake.requests(), "a GET asked the Hub");
+        // a file in the cache cut short is shown by its name alone
+        var broken = part(ok("acme/Broken-GGUF:Q4_K_M"), "gguf");
+        assertEquals("Q4_K_M", broken.get("precision"));
+        assertEquals(Map.of(), broken.get("facts"));
+    }
+
+    /** What a file's header says goes out as written, however odd: the file is anyone's. */
+    @Test void aHeadersWordsAreWrittenAsJsonWhateverTheyAre() throws Exception {
+        String odd = "qw\"en\\3\n\u0001</script>";
+        ModelFiles.put(cache, "acme/Odd-GGUF", "odd-Q8_0.gguf", GgufHeaderTest.gguf(List.of("token_embd.weight"),
+                "general.architecture", odd, "general.name", "Odd \"one\""));
+        var g = part(ok("acme/Odd-GGUF:Q8_0"), "gguf");
+        assertEquals(odd, ((Map<?, ?>) g.get("facts")).get("architecture"));
+    }
+
+    /**
+     * A fine-tune pulled through the route with keep takes the kept role from its base, and anatomies asked while it
+     * downloads are answered (a 404 for it until it is kept, never a failure).
+     */
+    @Test void aPullWithKeepTakesTheBasesPartAndAnatomiesMeanwhileAreAnswered() throws Exception {
+        String ref = "ltx-2.5-distilled+" + TUNE + ":q8_0";
+        var pull = client.sendAsync(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/api/models/pull"))
+                .POST(HttpRequest.BodyPublishers.ofString(Json.write(Json.obj("id", ref, "keep", List.of("llm"))))).build(),
+                HttpResponse.BodyHandlers.ofString());
+        while (!pull.isDone())
+            for (String id : List.of(ref, "ltx-2.5-distilled")) {
+                var r = anatomy(id);
+                assertTrue(r.statusCode() == 200 || r.statusCode() == 404 && id.equals(ref), id + ": " + r.body());
+            }
+        assertTrue(pull.get().body().contains("event: done"), pull.get().body());
+        var doc = ok(ref);
+        assertEquals("base", part(doc, "llm").get("from"));
+        assertEquals(LTX, part(doc, "llm").get("repo"));
+        assertEquals("fine-tune", part(doc, "diffusion_model").get("from"));
     }
 
     @Test void keepIsRefusedForAnIdThatIsNoFineTune() throws Exception {
