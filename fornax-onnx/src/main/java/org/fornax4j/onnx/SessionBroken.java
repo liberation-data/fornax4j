@@ -12,7 +12,7 @@ public final class SessionBroken extends IllegalStateException {
 
     private static final long serialVersionUID = 1L;
 
-    /** Public so that it is rebuilt as itself in the caller's JVM when it comes from an isolation worker. */
+    /** What one from an isolation worker is rebuilt with in the caller's JVM ({@link OnnxModel} lists it). */
     public SessionBroken(String message) {
         super(message);
     }

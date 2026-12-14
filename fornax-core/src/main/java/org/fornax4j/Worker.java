@@ -59,6 +59,11 @@ import java.util.stream.Stream;
  *   streamed item: the worker connects to it, or, with a {@link Launcher} that {@linkplain Launcher#passesChannel()
  *   passes the channel}, is handed the connection already made, as its standard input. Payloads over
  *   {@link Options#sharedMemoryThreshold} (images, audio) go through a memory-mapped file on {@code /dev/shm} instead.</li>
+ *   <li><b>Bounds.</b> This JVM bounds what it accepts from a worker: a payload up to {@link Options#maxPayload}, checked
+ *   before anything is mapped or copied; a call's events waiting for its caller up to {@link Options#eventBacklog}; an
+ *   error's causes, stack and message cut to a fixed size; and an exception rebuilt as its own class only for those
+ *   listed ({@link #rebuilds}), any other arriving as a {@link WorkerException}. A call past the first two fails alone;
+ *   a worker that sends what can't be read at all is ended, as a crash.</li>
  *   <li><b>Health.</b> A ping every {@link Options#heartbeat}; a worker that answers nothing for
  *   {@link Options#heartbeatTimeout} is killed, and counts as crashed. {@link #ping()} measures a round trip.</li>
  *   <li><b>Restart.</b> After a crash the next call starts a new worker, waiting first for a backoff that doubles with
@@ -81,7 +86,7 @@ import java.util.stream.Stream;
  */
 public final class Worker implements AutoCloseable {
     /**
-     * How a worker is launched and watched.
+     * How a worker is launched and watched, and how much this JVM accepts from it.
      * @param jvmArgs               more JVM options for the worker ({@code -Xmx2g}, ...), after Fornax's own
      * @param classPath             the worker's class path: this JVM's {@code java.class.path} by default
      * @param heartbeat             how often to ping the worker: longer than 0, and shorter than heartbeatTimeout
@@ -96,12 +101,31 @@ public final class Worker implements AutoCloseable {
      * @param environment           environment variables for the worker, beside those it is passed anyway (or in their place).
      *                              Not shown by {@link #toString}. The way to pass a secret: every {@code -Dfornax.*} property
      *                              of this JVM, and jvmArgs, are on the worker's command line, which other users can see
+     * @param maxPayload            the most bytes this JVM takes in one payload from the worker (a result, an event, an
+     *                              error), whether it comes in its frame or through shared memory: 1 GiB by default. It is
+     *                              checked against the size the frame states and, for a payload in a file of its own, the
+     *                              file's size, before anything is mapped or copied. A bigger one fails its call with an
+     *                              {@link IllegalStateException} that says so, and the call is cancelled in the worker; the
+     *                              worker and its other calls go on. A frame over the socket is never more than 64 MiB,
+     *                              whatever this is: a bigger payload comes through shared memory
+     * @param eventBacklog          the most bytes of a call's events that wait here for its caller to take them, each
+     *                              counted with 128 bytes more for what holds it: 256 MiB by default. A caller
+     *                              that falls further behind has its call fail with a {@link StreamOverflowException}, and
+     *                              the call is cancelled in the worker; what waited is dropped at once. One event always
+     *                              fits, however big, when none waits. The worker's other calls, and its pings, never wait
+     *                              for a slow caller
      */
     public record Options(List<String> jvmArgs, String classPath, Duration heartbeat, Duration heartbeatTimeout,
                           Duration startTimeout, int sharedMemoryThreshold, Duration backoff, Duration maxBackoff,
-                          boolean echoOutput, Map<String, String> environment) {
+                          boolean echoOutput, Map<String, String> environment, int maxPayload, long eventBacklog) {
+        /** {@link #maxPayload}'s default: 1 GiB, more than any engine's result or event. */
+        public static final int DEFAULT_MAX_PAYLOAD = 1 << 30;
+        /** {@link #eventBacklog}'s default: 256 MiB. */
+        public static final long DEFAULT_EVENT_BACKLOG = 256L << 20;
+
         public static final Options DEFAULT = new Options(List.of(), null, Duration.ofSeconds(2), Duration.ofSeconds(30),
-                Duration.ofSeconds(60), 64 << 10, Duration.ofMillis(250), Duration.ofSeconds(30), true, Map.of());
+                Duration.ofSeconds(60), 64 << 10, Duration.ofMillis(250), Duration.ofSeconds(30), true, Map.of(),
+                DEFAULT_MAX_PAYLOAD, DEFAULT_EVENT_BACKLOG);
 
         public Options {
             jvmArgs = List.copyOf(jvmArgs);
@@ -121,17 +145,30 @@ public final class Worker implements AutoCloseable {
                 throw new IllegalArgumentException("the heartbeat and its timeout must be longer than 0");
             if (heartbeat.compareTo(heartbeatTimeout) >= 0)
                 throw new IllegalArgumentException("the heartbeat (" + heartbeat + ") must be shorter than its timeout (" + heartbeatTimeout + ")");
+            if (maxPayload < 1) throw new IllegalArgumentException("maxPayload must be at least 1 byte");
+            if (eventBacklog < 1) throw new IllegalArgumentException("eventBacklog must be at least 1 byte");
         }
 
-        public Options withJvmArgs(String... args) { return new Options(List.of(args), classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment); }
-        public Options withClassPath(String cp) { return new Options(jvmArgs, cp, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment); }
-        public Options withHeartbeat(Duration every, Duration timeout) { return new Options(jvmArgs, classPath, every, timeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment); }
-        public Options withSharedMemoryThreshold(int bytes) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, bytes, backoff, maxBackoff, echoOutput, environment); }
-        public Options withBackoff(Duration first, Duration max) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, first, max, echoOutput, environment); }
-        public Options withEchoOutput(boolean echo) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echo, environment); }
-        public Options withEnvironment(Map<String, String> variables) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, variables); }
+        public Options withJvmArgs(String... args) { return new Options(List.of(args), classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment, maxPayload, eventBacklog); }
+        public Options withClassPath(String cp) { return new Options(jvmArgs, cp, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment, maxPayload, eventBacklog); }
+        public Options withHeartbeat(Duration every, Duration timeout) { return new Options(jvmArgs, classPath, every, timeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment, maxPayload, eventBacklog); }
+        public Options withSharedMemoryThreshold(int bytes) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, bytes, backoff, maxBackoff, echoOutput, environment, maxPayload, eventBacklog); }
+        public Options withBackoff(Duration first, Duration max) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, first, max, echoOutput, environment, maxPayload, eventBacklog); }
+        public Options withEchoOutput(boolean echo) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echo, environment, maxPayload, eventBacklog); }
+        public Options withEnvironment(Map<String, String> variables) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, variables, maxPayload, eventBacklog); }
+        /** With {@link #maxPayload} of {@code bytes}. */
+        public Options withMaxPayload(int bytes) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment, bytes, eventBacklog); }
+        /** With {@link #eventBacklog} of {@code bytes}. */
+        public Options withEventBacklog(long bytes) { return new Options(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment, maxPayload, bytes); }
 
-        /** With no environment variables of its own. */
+        /** With the default {@link #maxPayload} and {@link #eventBacklog}. */
+        public Options(List<String> jvmArgs, String classPath, Duration heartbeat, Duration heartbeatTimeout, Duration startTimeout,
+                       int sharedMemoryThreshold, Duration backoff, Duration maxBackoff, boolean echoOutput, Map<String, String> environment) {
+            this(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, environment,
+                    DEFAULT_MAX_PAYLOAD, DEFAULT_EVENT_BACKLOG);
+        }
+
+        /** With no environment variables of its own, and the default {@link #maxPayload} and {@link #eventBacklog}. */
         public Options(List<String> jvmArgs, String classPath, Duration heartbeat, Duration heartbeatTimeout, Duration startTimeout,
                        int sharedMemoryThreshold, Duration backoff, Duration maxBackoff, boolean echoOutput) {
             this(jvmArgs, classPath, heartbeat, heartbeatTimeout, startTimeout, sharedMemoryThreshold, backoff, maxBackoff, echoOutput, Map.of());
@@ -141,8 +178,21 @@ public final class Worker implements AutoCloseable {
         @Override public String toString() {
             return "Options[jvmArgs=" + jvmArgs + ", classPath=" + classPath + ", heartbeat=" + heartbeat + ", heartbeatTimeout=" + heartbeatTimeout
                     + ", startTimeout=" + startTimeout + ", sharedMemoryThreshold=" + sharedMemoryThreshold + ", backoff=" + backoff
-                    + ", maxBackoff=" + maxBackoff + ", echoOutput=" + echoOutput + ", environment=" + environment.keySet() + "]";
+                    + ", maxBackoff=" + maxBackoff + ", echoOutput=" + echoOutput + ", environment=" + environment.keySet()
+                    + ", maxPayload=" + maxPayload + ", eventBacklog=" + eventBacklog + "]";
         }
+    }
+
+    /**
+     * Has an exception of {@code type} that a worker's service throws arrive in this JVM as that type, made by
+     * {@code make} from the worker's message (with the worker's stack trace and causes). The JDK's common unchecked
+     * exceptions ({@link IllegalArgumentException}, {@link IllegalStateException},
+     * {@link java.util.concurrent.CancellationException}, ...) and Fornax's own are rebuilt already; an engine module
+     * adds its own here, before its first call. Any other arrives as a {@link WorkerException} naming its class: no
+     * class is looked up or loaded by a name a worker sends.
+     */
+    public static <T extends RuntimeException> void rebuilds(Class<T> type, java.util.function.Function<String, ? extends T> make) {
+        Frames.rebuilds(Objects.requireNonNull(type), Objects.requireNonNull(make));
     }
 
     private static final int TAIL_LINES = 40;
@@ -496,6 +546,8 @@ public final class Worker implements AutoCloseable {
         volatile boolean dead, stopping, unresponsive, modelFailed, ending, retired;
         final java.util.Set<Long> failedModels = ConcurrentHashMap.newKeySet();   // the instances whose model failed in it
         volatile RuntimeException death;
+        /** What it sent that broke the protocol, which this JVM ended it for. */
+        volatile Frames.Malformed malformed;
 
         /** Caller holds lock. Whether a call, a load or a free may start in it: it is neither being ended nor retired. */
         boolean admits() { return !ending && !retired; }
@@ -633,18 +685,35 @@ public final class Worker implements AutoCloseable {
             synchronized (tail) { return new ArrayList<>(tail); }
         }
 
+        /**
+         * Reads what the worker sends, on one thread, and hands each frame to the call it is for. It never waits for a
+         * caller: a call whose caller falls behind its events past {@link Options#eventBacklog}, or that is sent a payload
+         * over {@link Options#maxPayload}, fails ({@link Pending#refuse}), and the worker's other calls and pings go on.
+         */
         private void readFrames() {
             Throwable failure = null;
-            try (Frames.Reader reader = new Frames.Reader(channel, sharedDir)) {
+            try (Frames.Reader reader = new Frames.Reader(channel, sharedDir, options.maxPayload, Frames.WORKER_FILES)) {
                 while (true) {
                     Frames.Head h = reader.readHead();
                     answered = true;
                     silence.heard();   // as soon as it says anything: a big answer's copy here is this JVM's time
-                    Frames.Frame f = new Frames.Frame(h.type(), h.id(), h.ref(), h.name(), reader.payload(h));
+                    byte[] payload;
+                    try { payload = reader.payload(h); }
+                    catch (Frames.TooLarge e) {   // read whole, and not copied: the channel goes on
+                        Pending p = pending.get(h.id());
+                        if (p != null) p.refuse(this, h.id(), new IllegalStateException("worker " + name + " sent " + e.getMessage()
+                                + " (Worker.Options.maxPayload), so the call was cancelled"));
+                        continue;
+                    }
+                    Frames.Frame f = new Frames.Frame(h.type(), h.id(), h.ref(), h.name(), payload);
                     silence.heard();
                     Pending p = pending.get(f.id());
-                    if (p != null) p.queue.add(f);
+                    if (p != null) p.offer(f, this);
                 }
+            } catch (Frames.Malformed e) {   // nothing after it can be read: it is ended, as a crash
+                malformed = e;
+                failure = e;
+                process.destroyForcibly();
             } catch (Throwable e) {  // anything that ends this thread must fail the calls waiting on it
                 failure = e;
             }
@@ -761,6 +830,7 @@ public final class Worker implements AutoCloseable {
             } else {
                 String reason = startTimedOut ? "did not start within " + options.startTimeout
                         : unresponsive ? "stopped answering for " + options.heartbeatTimeout.toMillis() + " ms and was killed"
+                        : malformed != null ? "sent what this JVM can't read (" + malformed.getMessage() + "), and was ended"
                         : ending ? process.isAlive() ? "was killed, as a computation in its model failed, but has not ended"
                                 : "was ended: a computation in its model failed"
                         : process.isAlive() ? "closed its connection (" + cause + ")" : "crashed";
@@ -820,10 +890,54 @@ public final class Worker implements AutoCloseable {
     private static final Outgoing PING = new Outgoing(Frames.PING, null);
     private static final Outgoing END = new Outgoing((byte) 0, null);
 
+    /** What an event waiting for its caller counts for against {@link Options#eventBacklog}, beside its payload. */
+    static final int FRAME_COST = 128;
+
     /** The frames (or the crash) for one call, which its caller waits for. */
     private final class Pending {
         final LinkedBlockingQueue<Object> queue = new LinkedBlockingQueue<>();
+        /** The bytes of the events in {@link #queue}, each with {@link #FRAME_COST}. */
+        final AtomicLong backlog = new AtomicLong();
+        /** Answered, or failed by the reader: nothing more is queued for it. Set and read on the reader's thread. */
+        boolean over;
         boolean modelFailed;   // the worker said so (or that its device was lost), rather than the caller's consumer (whose own model may have)
+
+        /**
+         * On the reader's thread: queues a frame for the caller. An event is queued unless more than
+         * {@link Options#eventBacklog} would then wait (one always fits when none waits); the answer always is, and
+         * nothing after it.
+         */
+        void offer(Frames.Frame f, Incarnation inc) {
+            if (over) return;
+            if (f.type() != Frames.EVENT) {   // the answer: one payload, within maxPayload
+                over = true;
+                queue.add(f);
+                return;
+            }
+            long cost = cost(f), held = backlog.get();
+            if (held > 0 && held + cost > options.eventBacklog) {
+                refuse(inc, f.id(), new StreamOverflowException("the caller fell behind this call's events: more than "
+                        + options.eventBacklog + " bytes of them waited for it (Worker.Options.eventBacklog), so the call was cancelled"));
+                return;
+            }
+            backlog.addAndGet(cost);
+            queue.add(f);
+        }
+
+        /**
+         * On the reader's thread: fails the call with {@code why}, dropping what waits for its caller, and cancels it in
+         * the worker. What the worker sends for it from now on is read and dropped.
+         */
+        void refuse(Incarnation inc, long id, RuntimeException why) {
+            if (over) return;
+            over = true;
+            queue.clear();
+            backlog.set(0);
+            queue.add(why);
+            try { inc.send(Frames.CANCEL, id, 0, null, null); } catch (RuntimeException ignored) { /* it died: the call has failed anyway */ }
+        }
+
+        private static long cost(Frames.Frame f) { return (long) f.payload().length + FRAME_COST; }
 
         /**
          * Waits for the result, handing events to the caller's consumer on the caller's thread. A consumer that
@@ -845,6 +959,7 @@ public final class Worker implements AutoCloseable {
                     if (o instanceof WorkerCrashedException w) throw w.copy();
                     if (o instanceof RuntimeException r) throw r;
                     Frames.Frame f = (Frames.Frame) o;
+                    if (f.type() == Frames.EVENT) backlog.addAndGet(-cost(f));
                     switch (f.type()) {
                         case Frames.EVENT -> {
                             if (failed != null || events == null) continue;
@@ -931,8 +1046,11 @@ public final class Worker implements AutoCloseable {
          *             cancel arrives through {@link #cancel()} or {@link #cancel(Call)} (pass {@code instance::cancel}
          *             as the ModelThread's native cancel, or for one with lanes as its per-call cancel)
          * @throws WorkerCrashedException if the worker died during the call (or while restarting for it)
-         * @throws RuntimeException the worker's exception, as the same class where it can be rebuilt here
-         *         ({@link IllegalStateException}, {@link java.util.concurrent.CancellationException}, ...)
+         * @throws RuntimeException the worker's exception, as the same class where it is one rebuilt here
+         *         ({@link IllegalStateException}, {@link java.util.concurrent.CancellationException}, ...; see
+         *         {@link Worker#rebuilds}), else a {@link WorkerException} naming its class
+         * @throws StreamOverflowException if the caller fell behind the call's events past {@link Options#eventBacklog}
+         * @throws IllegalStateException if the worker sent a payload over {@link Options#maxPayload}
          */
         public byte[] invoke(String method, byte[] args, Call call, Consumer<byte[]> events) {
             calls.acquireUninterruptibly();

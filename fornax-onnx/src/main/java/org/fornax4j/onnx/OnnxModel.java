@@ -34,6 +34,12 @@ import org.fornax4j.Worker;
  * jars come later).
  */
 public final class OnnxModel implements AutoCloseable {
+    static {
+        // an isolated session's failures arrive here as themselves, for run() and its callers to tell them apart
+        Worker.rebuilds(SessionBroken.class, SessionBroken::new);
+        Worker.rebuilds(RuntimeFailure.class, RuntimeFailure::new);
+        Worker.rebuilds(ModelRefused.class, ModelRefused::new);
+    }
 
     /**
      * One file, pinned by its sha256 in lower-case hex. Any other spelling is refused here: it would never match, and

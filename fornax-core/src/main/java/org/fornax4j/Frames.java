@@ -5,8 +5,8 @@ import java.io.IOException;
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.lang.invoke.VarHandle;
-import java.lang.reflect.Constructor;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.nio.channels.FileChannel;
 import java.nio.channels.SocketChannel;
 import java.nio.file.Files;
@@ -17,7 +17,9 @@ import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
@@ -42,6 +44,8 @@ final class Frames {
     // worker to parent
     static final byte RESULT = 11, ERROR = 12, EVENT = 13, PONG = 14;
 
+    /** The prefix of the shared files a worker writes (its {@link Writer}'s); the parent's are "p". */
+    static final String WORKER_FILES = "w";
     static final int MAX_FRAME = 64 << 20;  // inline frames only; a bigger payload goes through shared memory
     static final long SLOT_MAX = 256L << 20;
     static final int MAX_SLOTS = 4;
@@ -70,6 +74,7 @@ final class Frames {
             Arena arena = Arena.ofShared();
             try {
                 long n = create ? size : fc.size();
+                if (n > SLOT_MAX) throw new Malformed(name + " has " + n + " bytes, more than a slot's " + SLOT_MAX);
                 return new Mapped(name, fc, arena, fc.map(FileChannel.MapMode.READ_WRITE, 0, n, arena));
             } catch (IOException | RuntimeException e) {   // an interrupt, say, closes the channel as it maps
                 arena.close();
@@ -244,14 +249,43 @@ final class Frames {
         }
     }
 
+    /** What the other side sent breaks the protocol (a length, a name, a shared file's size): the channel can't go on. */
+    static final class Malformed extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        Malformed(String message) { super(message); }
+
+        Malformed(String message, Throwable cause) { super(message, cause); }
+    }
+
+    /**
+     * A payload over the reader's limit, which it didn't copy (nor map, past a slot): the frame itself was read whole, so
+     * the channel goes on, and the payload's file of its own, if it had one, is deleted.
+     */
+    static final class TooLarge extends IOException {
+        private static final long serialVersionUID = 1L;
+
+        TooLarge(String message) { super(message); }
+    }
+
     /** Reads frames from one channel, on one thread (or heads on one and payloads on another), keeping the sender's slots mapped. */
     static final class Reader implements AutoCloseable {
         private final SocketChannel channel;
         private final Path sharedDir;
+        private final int maxPayload;
+        private final String peer;
         private final Map<String, Mapped> mapped = new LinkedHashMap<>(16, 0.75f, true);
         private final ByteBuffer length = ByteBuffer.allocate(4);
 
-        Reader(SocketChannel channel, Path sharedDir) { this.channel = channel; this.sharedDir = sharedDir; }
+        Reader(SocketChannel channel, Path sharedDir) { this(channel, sharedDir, Integer.MAX_VALUE, null); }
+
+        /**
+         * @param maxPayload the most bytes a payload may have, inline or in shared memory: a bigger one is {@link TooLarge}
+         * @param peer       the prefix of the other side's shared files ({@link Writer}'s), the only ones it reads; null for any
+         */
+        Reader(SocketChannel channel, Path sharedDir, int maxPayload, String peer) {
+            this.channel = channel; this.sharedDir = sharedDir; this.maxPayload = maxPayload; this.peer = peer;
+        }
 
         /** The next frame, blocking; EOFException when the other side has closed. */
         Frame read() throws IOException {
@@ -268,20 +302,38 @@ final class Frames {
             length.clear();
             readFully(length);
             int n = length.flip().getInt();
-            if (n < 0 || n > MAX_FRAME) throw new IOException("bad frame length " + n);
+            if (n < 0 || n > MAX_FRAME) throw new Malformed("bad frame length " + n);
             ByteBuffer body = ByteBuffer.allocate(n);
             readFully(body);
             try {
                 return decode(body.array(), n);
             } catch (RuntimeException e) {  // truncated, or a length that doesn't fit: the connection is unusable
-                throw new IOException("bad frame: " + e, e);
+                throw new Malformed("bad frame: " + e, e);
             }
         }
 
-        /** A head's payload: in it, or copied out of shared memory (freeing the slot). */
+        /**
+         * A head's payload: in it, or copied out of shared memory (freeing the slot). One over the limit, by the size
+         * its head says or, for a file of its own, by the file's, is {@link TooLarge}: nothing of it is copied, its slot
+         * is freed and its file deleted.
+         */
         byte[] payload(Head h) throws IOException {
-            if (h.inline() != null) return h.inline();
-            return h.slot() ? fromSlot(h.file(), h.size()) : readShared(sharedDir.resolve(h.file()), h.size());
+            if (h.inline() != null) {
+                if (h.size() > maxPayload) throw tooLarge(h.size());
+                return h.inline();
+            }
+            if (h.slot()) {
+                if (h.size() > maxPayload) {
+                    free(slot(h.file(), 0));
+                    throw tooLarge(h.size());
+                }
+                return fromSlot(h.file(), h.size());
+            }
+            return readShared(sharedDir.resolve(h.file()), h.size(), maxPayload);
+        }
+
+        private TooLarge tooLarge(long size) {
+            return new TooLarge("a payload of " + size + " bytes, more than the limit of " + maxPayload);
         }
 
         private Head decode(byte[] bytes, int n) throws IOException {
@@ -292,20 +344,32 @@ final class Frames {
             int kind = in.integer();
             if (kind == INLINE) {
                 int size = in.integer();
-                if (size < 0 || size > n) throw new IOException("bad payload length " + size);
+                if (size < 0 || size > n) throw new Malformed("bad payload length " + size);
                 byte[] payload = new byte[size];
                 System.arraycopy(bytes, n - size, payload, 0, size);
                 return new Head(type, id, ref, name, payload, false, null, size);
             }
             String file = in.string();
             int size = in.integer();
-            if (size < 0) throw new IOException("bad payload length " + size);
-            if (file == null || file.isEmpty() || file.contains("/") || file.contains("\\") || file.startsWith("."))
-                throw new IOException("bad shared file " + file);
+            if (size < 0) throw new Malformed("bad payload length " + size);
+            if (file == null || file.isEmpty() || file.contains("/") || file.contains("\\") || file.startsWith(".")
+                    || peer != null && !file.startsWith(peer))
+                throw new Malformed("bad shared file " + file);
             return new Head(type, id, ref, name, null, kind == SLOT, file, size);
         }
 
         private byte[] fromSlot(String file, int size) throws IOException {
+            Mapped m = slot(file, size);
+            if (m.segment().byteSize() < HEADER + size) throw new Malformed(file + " is smaller than " + size + " bytes");
+            byte[] out = m.segment().asSlice(HEADER, size).toArray(JAVA_BYTE);
+            free(m);
+            return out;
+        }
+
+        private static void free(Mapped slot) { STATE.setVolatile(slot.segment(), 0L, 0); }
+
+        /** The slot, mapped (again, if it has grown to hold {@code size} bytes): no bigger than {@link #SLOT_MAX}. */
+        private Mapped slot(String file, int size) throws IOException {
             Mapped m = mapped.get(file);
             if (m == null || m.segment().byteSize() < HEADER + size) {
                 if (m != null) m.close();
@@ -317,10 +381,7 @@ final class Frames {
                     eldest.remove();
                 }
             }
-            if (m.segment().byteSize() < HEADER + size) throw new IOException(file + " is smaller than " + size + " bytes");
-            byte[] out = m.segment().asSlice(HEADER, size).toArray(JAVA_BYTE);
-            STATE.setVolatile(m.segment(), 0L, 0);
-            return out;
+            return m;
         }
 
         private void readFully(ByteBuffer buf) throws IOException {
@@ -345,12 +406,20 @@ final class Frames {
         }
     }
 
-    /** Reads a payload from a file of its own, and deletes the file. */
-    static byte[] readShared(Path file, int size) throws IOException {
-        try (FileChannel fc = FileChannel.open(file, StandardOpenOption.READ); Arena arena = Arena.ofConfined()) {
-            if (fc.size() < size) throw new IOException(file + " has " + fc.size() + " bytes, expected " + size);
-            MemorySegment m = fc.map(FileChannel.MapMode.READ_ONLY, 0, size, arena);
-            return m.toArray(JAVA_BYTE);
+    /**
+     * Reads a payload from a file of its own, and deletes the file. Past {@code max} bytes, by the size its frame says or
+     * by the file's own, it is {@link TooLarge}, and nothing of it is mapped.
+     */
+    static byte[] readShared(Path file, int size, int max) throws IOException {
+        try {
+            if (size > max) throw new TooLarge("a payload of " + size + " bytes, more than the limit of " + max);
+            try (FileChannel fc = FileChannel.open(file, StandardOpenOption.READ); Arena arena = Arena.ofConfined()) {
+                long actual = fc.size();
+                if (actual > max) throw new TooLarge("a payload in a file of " + actual + " bytes, more than the limit of " + max);
+                if (actual < size) throw new Malformed(file + " has " + actual + " bytes, expected " + size);
+                MemorySegment m = fc.map(FileChannel.MapMode.READ_ONLY, 0, size, arena);
+                return m.toArray(JAVA_BYTE);
+            }
         } finally {
             Files.deleteIfExists(file);
         }
@@ -374,41 +443,142 @@ final class Frames {
         return out.toBytes();
     }
 
+    /** The most causes rebuilt from a worker's error: the worker sends 8 at most. */
+    static final int MAX_CAUSES = 16;
+    /** The most stack frames kept of each, as many as the JVM records by default. */
+    static final int MAX_STACK = 1024;
+    /** The most bytes of a message kept: the rest is cut, and the message says so. */
+    static final int MAX_MESSAGE = 64 << 10;
+    /** The most bytes kept of a class's, a method's or a file's name. */
+    static final int MAX_NAME = 1024;
+    static final String CUT = " ... (cut: it was longer)";
+
     /**
-     * The worker's exception rebuilt in this JVM: the same class when it is an unchecked one with a (String)
-     * constructor on this class path (IllegalStateException, CancellationException, ...), else a RuntimeException
-     * naming it. It carries the worker's stack trace, and its causes.
+     * The exceptions a worker's is rebuilt as, by class name, each from its message: the JDK's common unchecked ones,
+     * Fornax's own, the checked ones and errors that come as causes, and those an engine module adds
+     * ({@link Worker#rebuilds}). No other class is looked up, loaded or made here.
+     */
+    private static final Map<String, Function<String, ? extends Throwable>> REBUILT = new ConcurrentHashMap<>();
+
+    static {
+        // the JDK's common unchecked exceptions
+        rebuilds(RuntimeException.class, RuntimeException::new);
+        rebuilds(IllegalArgumentException.class, IllegalArgumentException::new);
+        rebuilds(IllegalStateException.class, IllegalStateException::new);
+        rebuilds(UnsupportedOperationException.class, UnsupportedOperationException::new);
+        rebuilds(NullPointerException.class, NullPointerException::new);
+        rebuilds(IndexOutOfBoundsException.class, IndexOutOfBoundsException::new);
+        rebuilds(ArrayIndexOutOfBoundsException.class, ArrayIndexOutOfBoundsException::new);
+        rebuilds(StringIndexOutOfBoundsException.class, StringIndexOutOfBoundsException::new);
+        rebuilds(NegativeArraySizeException.class, NegativeArraySizeException::new);
+        rebuilds(ArrayStoreException.class, ArrayStoreException::new);
+        rebuilds(ArithmeticException.class, ArithmeticException::new);
+        rebuilds(ClassCastException.class, ClassCastException::new);
+        rebuilds(NumberFormatException.class, NumberFormatException::new);
+        rebuilds(IllegalMonitorStateException.class, IllegalMonitorStateException::new);
+        rebuilds(SecurityException.class, SecurityException::new);
+        rebuilds(java.util.NoSuchElementException.class, java.util.NoSuchElementException::new);
+        rebuilds(java.util.ConcurrentModificationException.class, java.util.ConcurrentModificationException::new);
+        rebuilds(java.util.concurrent.CancellationException.class, java.util.concurrent.CancellationException::new);
+        rebuilds(java.util.concurrent.RejectedExecutionException.class, java.util.concurrent.RejectedExecutionException::new);
+        rebuilds(java.time.DateTimeException.class, java.time.DateTimeException::new);
+        // Fornax's own
+        rebuilds(ModelFailedException.class, ModelFailedException::new);
+        rebuilds(org.fornax4j.api.ModelFailedException.class, org.fornax4j.api.ModelFailedException::new);
+        rebuilds(ContextFullException.class, ContextFullException::new);
+        rebuilds(org.fornax4j.api.ContextFullException.class, org.fornax4j.api.ContextFullException::new);
+        rebuilds(NotEnoughMemoryException.class, NotEnoughMemoryException::new);
+        rebuilds(ModelTooLargeException.class, ModelTooLargeException::new);
+        rebuilds(UnknownModelException.class, UnknownModelException::new);
+        rebuilds(org.fornax4j.api.UnknownModelException.class, org.fornax4j.api.UnknownModelException::new);
+        rebuilds(org.fornax4j.api.ModelRefusedException.class, org.fornax4j.api.ModelRefusedException::new);
+        rebuilds(StreamOverflowException.class, StreamOverflowException::new);
+        // causes: checked exceptions and errors
+        rebuilds(Exception.class, Exception::new);
+        rebuilds(java.io.IOException.class, java.io.IOException::new);
+        rebuilds(EOFException.class, EOFException::new);
+        rebuilds(java.io.FileNotFoundException.class, java.io.FileNotFoundException::new);
+        rebuilds(java.nio.file.NoSuchFileException.class, java.nio.file.NoSuchFileException::new);
+        rebuilds(java.nio.file.AccessDeniedException.class, java.nio.file.AccessDeniedException::new);
+        rebuilds(java.nio.file.FileAlreadyExistsException.class, java.nio.file.FileAlreadyExistsException::new);
+        rebuilds(java.util.concurrent.TimeoutException.class, java.util.concurrent.TimeoutException::new);
+        rebuilds(InterruptedException.class, InterruptedException::new);
+        rebuilds(Error.class, Error::new);
+        rebuilds(OutOfMemoryError.class, OutOfMemoryError::new);
+        rebuilds(StackOverflowError.class, StackOverflowError::new);
+        rebuilds(InternalError.class, InternalError::new);
+        rebuilds(LinkageError.class, LinkageError::new);
+        rebuilds(UnsatisfiedLinkError.class, UnsatisfiedLinkError::new);
+        rebuilds(NoClassDefFoundError.class, NoClassDefFoundError::new);
+        rebuilds(ExceptionInInitializerError.class, ExceptionInInitializerError::new);
+    }
+
+    /** Has a worker's exception of {@code type} rebuilt here as one, by {@code make}, from its message. */
+    static <T extends Throwable> void rebuilds(Class<T> type, Function<String, ? extends T> make) {
+        REBUILT.put(type.getName(), make);
+    }
+
+    /**
+     * The worker's exception rebuilt in this JVM: the same class when it is one of {@link #REBUILT} (an unchecked one, at
+     * the top), else a {@link WorkerException} naming it. It carries the worker's stack trace, and its causes. What the
+     * worker sent is bounded here: {@link #MAX_CAUSES} causes, {@link #MAX_STACK} frames each, messages of
+     * {@link #MAX_MESSAGE} bytes and names of {@link #MAX_NAME}; past those, or where it can't be read, it is cut short.
      */
     static RuntimeException decodeError(byte[] payload) {
-        Wire.In in = new Wire.In(payload);
-        int depth = in.integer();
-        Throwable[] chain = new Throwable[depth];
-        for (int i = 0; i < depth; i++) {
-            String cls = in.string(), msg = in.string();
-            StackTraceElement[] st = new StackTraceElement[in.integer()];
-            for (int j = 0; j < st.length; j++) st[j] = new StackTraceElement(in.string(), in.string(), in.string(), in.integer());
-            Throwable t = rebuild(cls, msg, i == 0);
-            t.setStackTrace(st);
-            chain[i] = t;
+        ByteBuffer in = ByteBuffer.wrap(payload);
+        List<Throwable> chain = new ArrayList<>();
+        boolean cut = false;
+        try {
+            int depth = in.getInt();
+            if (depth < 0) depth = 0;
+            if (depth > MAX_CAUSES) cut = true;
+            for (int i = 0; i < Math.min(depth, MAX_CAUSES); i++) {
+                String cls = text(in, MAX_NAME), msg = text(in, MAX_MESSAGE);
+                int frames = in.getInt();
+                if (frames < 0) throw new java.nio.BufferUnderflowException();
+                StackTraceElement[] st = new StackTraceElement[Math.min(frames, MAX_STACK)];
+                for (int j = 0; j < frames; j++) {
+                    String c = text(in, MAX_NAME), m = text(in, MAX_NAME), f = text(in, MAX_NAME);
+                    int line = in.getInt();
+                    if (j < st.length) st[j] = new StackTraceElement(c == null ? "?" : c, m == null ? "?" : m, f, line);
+                }
+                Throwable t = rebuild(cls == null ? "?" : cls, msg, i == 0);
+                t.setStackTrace(st);
+                chain.add(t);
+            }
+        } catch (RuntimeException unreadable) {   // short, or a count that doesn't fit: what was read is kept
+            cut = true;
         }
-        for (int i = 0; i + 1 < depth; i++) {
-            try { chain[i].initCause(chain[i + 1]); } catch (IllegalStateException alreadySet) { /* keep its own */ }
+        for (int i = 0; i + 1 < chain.size(); i++) {
+            try { chain.get(i).initCause(chain.get(i + 1)); } catch (IllegalStateException alreadySet) { /* keep its own */ }
         }
-        Throwable top = depth == 0 ? new RuntimeException("the worker reported an error with no detail") : chain[0];
-        return top instanceof RuntimeException r ? r : new RuntimeException(top.toString(), top);
+        if (chain.isEmpty())
+            return new RuntimeException(cut ? "the worker reported an error that could not be read" : "the worker reported an error with no detail");
+        Throwable top = chain.getFirst();
+        return top instanceof RuntimeException r ? r : new WorkerException(top.getClass().getName(), top.getMessage());
+    }
+
+    /** A string as {@link Wire.Out#string} writes it, cut to its first {@code max} bytes: the rest is skipped, not decoded. */
+    private static String text(ByteBuffer in, int max) {
+        int n = in.getInt();
+        if (n < 0) return null;
+        if (n > in.remaining()) throw new java.nio.BufferUnderflowException();
+        String s = new String(in.array(), in.arrayOffset() + in.position(), Math.min(n, max), StandardCharsets.UTF_8);
+        in.position(in.position() + n);
+        return n > max ? s + CUT : s;
     }
 
     private static Throwable rebuild(String cls, String msg, boolean top) {
-        try {
-            Class<?> c = Class.forName(cls, false, Frames.class.getClassLoader());
-            if (top ? RuntimeException.class.isAssignableFrom(c) : Throwable.class.isAssignableFrom(c)) {
-                Constructor<?> k = c.getConstructor(String.class);
-                return (Throwable) k.newInstance(msg);
+        Function<String, ? extends Throwable> make = REBUILT.get(cls);
+        if (make != null) {
+            try {
+                Throwable t = make.apply(msg);
+                if (!top || t instanceof RuntimeException) return t;
+            } catch (RuntimeException ignored) {
+                // it can't be made from this message: named instead
             }
-        } catch (ReflectiveOperationException | LinkageError | RuntimeException ignored) {
-            // not here, or no (String) constructor: fall through
         }
-        return new RuntimeException(cls + (msg == null ? "" : ": " + msg));
+        return new WorkerException(cls, msg);
     }
 
     private Frames() {}

@@ -42,7 +42,19 @@ public final class WorkerMain {
     private WorkerMain(SocketChannel channel, Path sharedDir, int threshold) {
         this.channel = channel;
         this.sharedDir = sharedDir;
-        this.out = new Frames.Writer(channel, sharedDir, threshold, "w");
+        this.out = new Frames.Writer(channel, sharedDir, threshold, Frames.WORKER_FILES);
+        serving = this;
+    }
+
+    private static volatile WorkerMain serving;
+
+    /** For tests: the writer to the parent, so that a test's service can send frames of its own making. */
+    static Frames.Writer writer() { return serving.out; }
+
+    /** For tests: the id the parent gave the call {@code c} is, or -1. */
+    static long callId(Call c) {
+        for (Map.Entry<Long, Running> e : serving.calls.entrySet()) if (e.getValue().call == c) return e.getKey();
+        return -1;
     }
 
     private static volatile Path shared;

@@ -19,6 +19,6 @@ package org.fornax4j;
 public final class ModelFailedException extends org.fornax4j.api.ModelFailedException {
     private static final long serialVersionUID = 1L;
 
-    /** A public (String) constructor, so that one thrown in a worker is rebuilt as itself in the caller's JVM (Frames). */
+    /** The (String) constructor a worker's is rebuilt with in the caller's JVM (Frames lists it). */
     public ModelFailedException(String message) { super(message); }
 }
