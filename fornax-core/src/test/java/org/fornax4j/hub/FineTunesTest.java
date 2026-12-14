@@ -409,6 +409,36 @@ class FineTunesTest {
         assertTrue(hub.named("tiny-distilled+acme/Broken").isEmpty());
     }
 
+    @Test void aPullThatCantSaveItsSetSaysWhereAndARunOfAKeptOneNeedsNoWrite() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(dir.getFileSystem().supportedFileAttributeViews().contains("posix"),
+                "permissions apply on POSIX file systems");
+        FornaxHub hub = hub(false);
+        Map<String, Path> q8Files = hub.fetch("tiny-distilled+acme/Tune:q8_0", PullListener.NONE);
+        Path sets = dir.resolve("home/sets");
+        var perms = Files.getPosixFilePermissions(sets);
+        Files.setPosixFilePermissions(sets, java.nio.file.attribute.PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(sets), "running as root");
+            // a pull that can't keep its set fails, saying where, though its files are downloaded
+            ModelSet q4set = hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q4_k_m"), List.of());
+            var e = assertThrows(HubException.class, () -> hub.pull(q4set, PullListener.NONE));
+            assertEquals(HubException.Reason.CACHE_NOT_WRITABLE, e.reason());
+            assertTrue(e.getMessage().startsWith("tiny-distilled+acme/Tune:q4_k_m couldn't be saved under " + sets + " ("),
+                    e.getMessage());
+            assertTrue(hub.named("tiny-distilled+acme/Tune:q4_k_m").isEmpty());
+            // a kept one runs, online or not: its manifest is as it would be written, so nothing is written
+            assertEquals(q8Files, hub.fetch("tiny-distilled+acme/Tune:q8_0", PullListener.NONE));
+            assertEquals(q8Files, hub(true).fetch("tiny-distilled+acme/Tune:q8_0", PullListener.NONE));
+            assertEquals(q8Files, hub.pull(hub.named("tiny-distilled+acme/Tune:q8_0").orElseThrow(), PullListener.NONE));
+            // and one whose files are all here, unkept, runs as assembled (the write that fails is only logged)
+            assertTrue(hub.status(hub.set("tiny-distilled+acme/Tune:q4_k_m").orElseThrow()).available());
+            assertEquals(q4set.parts().size(), hub.fetch("tiny-distilled+acme/Tune:q4_k_m", PullListener.NONE).size());
+            assertEquals(List.of("tiny-distilled+acme/Tune:q8_0"), hub.savedSets().stream().map(ModelSet::id).toList());
+        } finally {
+            Files.setPosixFilePermissions(sets, perms);
+        }
+    }
+
     @Test void twoPullsOfOneReferenceAtOnceEachKeepAWholeManifest() throws Exception {
         String commit = "0123456789abcdef0123456789abcdef01234567";
         ModelSet tuned = FineTunes.assemble(base, new FineTune(base.id(), TUNE, null, commit, "q8_0", List.of("llm")),

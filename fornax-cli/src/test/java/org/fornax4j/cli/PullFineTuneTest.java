@@ -141,6 +141,22 @@ class PullFineTuneTest {
         assertTrue(err().contains("HF_HUB_OFFLINE"), err());
     }
 
+    @Test void aPullThatCantKeepItsSetFailsSayingWhere() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeTrue(root.getFileSystem().supportedFileAttributeViews().contains("posix"),
+                "permissions apply on POSIX file systems");
+        Path sets = Files.createDirectories(root.resolve("home/sets"));
+        var perms = Files.getPosixFilePermissions(sets);
+        Files.setPosixFilePermissions(sets, java.nio.file.attribute.PosixFilePermissions.fromString("r-xr-xr-x"));
+        try {
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(sets), "running as root");
+            assertEquals(1, run("pull", REF));
+            assertTrue(err().contains("fornax pull: " + REF + " couldn't be saved under " + sets + " ("), err());
+            assertFalse(out().contains("kept in"), out());
+        } finally {
+            Files.setPosixFilePermissions(sets, perms);
+        }
+    }
+
     @Test void aMisusedOptionIsSaidBeforeAnyRequest() {
         assertEquals(2, run("pull", "qwen3-4b", "--variant", "q8_0"));
         assertTrue(err().contains("--variant is for a fine-tune of a set"), err());

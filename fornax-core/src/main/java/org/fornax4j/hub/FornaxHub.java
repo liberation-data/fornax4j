@@ -208,7 +208,8 @@ public final class FornaxHub {
     public Map<String, Path> fetch(String ref, PullListener listener) throws IOException {
         Objects.requireNonNull(ref, "ref");
         Optional<ModelSet> set = FineTuneRef.looksLike(ref) ? set(ref) : alias(ref);
-        return pull(set.isPresent() ? set.get() : resolve(ModelRef.parse(ref)), listener);
+        // a run, not a pull: a fine-tune's set that can't be saved is logged, and its files are still the ones to run
+        return pull(set.isPresent() ? set.get() : resolve(ModelRef.parse(ref)), listener, new Cancel(), false);
     }
 
     // ---- fine-tunes ----
@@ -225,7 +226,8 @@ public final class FornaxHub {
     /**
      * The set a name names: {@link #named}'s, else, for a fine-tune not yet pulled, the one {@link #fineTune} assembles
      * from its repo, with every part the repo has (no {@code --keep}). Nothing is downloaded; a fine-tune all of whose
-     * files are on disk already is kept as a pull would keep it. Empty for a name that is neither.
+     * files are on disk already is kept as a pull would keep it, where Fornax4j's folder can be written (else that is
+     * logged, and the set is still the one found). Empty for a name that is neither.
      *
      * @throws IllegalArgumentException and {@link HubException} as {@link #fineTune} throws them
      */
@@ -235,7 +237,7 @@ public final class FornaxHub {
         Optional<FineTuneRef> ref = FineTuneRef.tryParse(name);
         if (ref.isEmpty()) return Optional.empty();
         ModelSet set = fineTune(ref.get(), List.of());
-        if (status(set).available()) fineTunes.save(set, sha256s(plan(set)));
+        if (status(set).available()) fineTunes.keep(set, sha256s(plan(set)));
         return Optional.of(set);
     }
 
@@ -476,14 +478,16 @@ public final class FornaxHub {
     /**
      * Downloads the set's missing parts into the Hugging Face cache and returns every part's file, by role. Parts
      * already in the cache or a model folder are used as they are. Blocks until done; interrupting the thread
-     * cancels it (with a {@link CancellationException}), and the partial file stays for the next pull to resume.
+     * cancels it (with a {@link CancellationException}), and the partial file stays for the next pull to resume. A
+     * fine-tune's set is then kept, pinned ({@link FineTunes}), so that its reference names it from then on.
      *
-     * @throws HubException for a gated repo without access, a missing file, a hash mismatch or too little disk
+     * @throws HubException for a gated repo without access, a missing file, a hash mismatch or too little disk, and
+     *         {@link HubException.Reason#CACHE_NOT_WRITABLE} for a fine-tune whose set can't be saved in Fornax4j's folder
      * @throws IOException  when the connection fails and keeps failing after retries
      * @throws IllegalArgumentException when a part is missing and the Hub's address is unusable ({@link Builder#endpoint})
      */
     public Map<String, Path> pull(ModelSet set, PullListener listener) throws IOException {
-        return pull(set, listener, new Cancel());
+        return pull(set, listener, new Cancel(), true);
     }
 
     /** {@link #pull} on a new virtual thread, with a {@link PullTask} to follow or cancel it. */
@@ -492,13 +496,17 @@ public final class FornaxHub {
         CompletableFuture<Map<String, Path>> result = new CompletableFuture<>();
         PullTask task = new PullTask(set, result, cancel);
         Thread.ofVirtual().name("fornax-pull-" + set.id()).start(() -> {
-            try { result.complete(pull(set, listener, cancel)); }
+            try { result.complete(pull(set, listener, cancel, true)); }
             catch (Throwable t) { result.completeExceptionally(t); }
         });
         return task;
     }
 
-    private Map<String, Path> pull(ModelSet set, PullListener listener, Cancel cancel) throws IOException {
+    /**
+     * {@link #pull}; a fine-tune's set is then kept ({@link FineTunes}): as a pull must keep it, failing if it can't
+     * ({@code mustKeep}), else as a run keeps it, logging that it couldn't.
+     */
+    private Map<String, Path> pull(ModelSet set, PullListener listener, Cancel cancel, boolean mustKeep) throws IOException {
         PullPlan plan = plan(set, listener, cancel);
         checkDisk(plan);
         Progress progress = new Progress(set, listener, plan);
@@ -518,7 +526,8 @@ public final class FornaxHub {
             if (GgufFiles.isGguf(s.file()) && !inCatalogue(s.repo())) cards.putIfAbsent(s.repo(), item.commit());
         }
         cards.forEach((repo, commit) -> card(repo, commit, cancel));
-        if (set.fineTune() != null) fineTunes.save(set, sha256s(plan));   // pinned: its reference names these files from now on
+        if (set.fineTune() != null && mustKeep) fineTunes.save(set, sha256s(plan));   // pinned: its reference names these files from now on
+        else if (set.fineTune() != null) fineTunes.keep(set, sha256s(plan));
         return out;
     }
 

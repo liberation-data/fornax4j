@@ -82,14 +82,55 @@ public final class FineTunes {
     }
 
     /**
-     * Keeps a fine-tune, pinned: its manifest records its reference, base, repo and commit, variant and kept roles, and
-     * each part's repo, path, revision and sha256 ({@code sha256s} by role, for a part whose source names none; null
-     * where it isn't known). Written whole and then moved into place, so a reader never sees half of one. A manifest of
-     * the same reference is replaced: the last pull of it is the set.
+     * Keeps a fine-tune, pinned, as a pull must: its manifest records its reference, base, repo and commit, variant and
+     * kept roles, and each part's repo, path, revision and sha256 ({@code sha256s} by role, for a part whose source names
+     * none; null where it isn't known). Written whole and then moved into place, so a reader never sees half of one, and
+     * only where it isn't on disk as it is: a manifest of the same reference is replaced (the last pull of it is the
+     * set), and one already as it would be written needs no write.
+     *
+     * @throws HubException {@link HubException.Reason#CACHE_NOT_WRITABLE} when it can't be written: a pull that keeps
+     *         no set must not seem to have kept one
      */
     void save(ModelSet set, Map<String, String> sha256s) throws IOException {
         FineTune ft = set.fineTune();
         if (ft == null) throw new IllegalArgumentException(set.id() + " isn't a fine-tune");
+        String json = json(set, ft, sha256s);
+        Path target = manifest(ft.reference());
+        try {
+            if (json.equals(Files.readString(target, StandardCharsets.UTF_8))) return;
+        } catch (IOException | RuntimeException absentOrDamaged) { /* written below */ }
+        try {
+            Files.createDirectories(dir);
+            // a temporary file of its own: two pulls of one reference at once each move a whole manifest into place
+            Path tmp = Files.createTempFile(dir, target.getFileName().toString(), ".tmp");
+            try {
+                Files.writeString(tmp, json, StandardCharsets.UTF_8);
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } finally {
+                Files.deleteIfExists(tmp);
+            }
+        } catch (IOException e) {
+            throw new HubException(HubException.Reason.CACHE_NOT_WRITABLE, null, set.id() + " couldn't be saved under " + dir
+                    + " (" + CacheLayout.why(e) + "), so its reference doesn't name it: make that folder writable, or set "
+                    + FornaxHome.ENV + " to one that is, and pull it again");
+        }
+    }
+
+    /**
+     * {@link #save} for a lookup or a run ({@link FornaxHub#set}, {@link FornaxHub#fetch}): the set found is the one to
+     * run, kept or not, so a home that can't be written (read-only, another user's) is logged, never a failure.
+     */
+    void keep(ModelSet set, Map<String, String> sha256s) {
+        try {
+            save(set, sha256s);
+        } catch (IOException e) {
+            System.getLogger(FineTunes.class.getPackageName()).log(System.Logger.Level.WARNING, e.getMessage()
+                    + ". Running it as assembled now");
+        }
+    }
+
+    /** The manifest {@link #save} writes. */
+    private static String json(ModelSet set, FineTune ft, Map<String, String> sha256s) {
         StringBuilder b = new StringBuilder("{\n");
         b.append("  \"reference\": ").append(Json.quote(set.id())).append(",\n");
         b.append("  \"base\": ").append(Json.quote(ft.base())).append(",\n");
@@ -110,15 +151,7 @@ public final class FineTunes {
                     .append(sha == null ? "null" : Json.quote(sha)).append('}');
         }
         b.append("\n  }\n}\n");
-        Files.createDirectories(dir);
-        // a temporary file of its own: two pulls of one reference at once each move a whole manifest into place
-        Path target = manifest(ft.reference()), tmp = Files.createTempFile(dir, target.getFileName().toString(), ".tmp");
-        try {
-            Files.writeString(tmp, b, StandardCharsets.UTF_8);
-            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } finally {
-            Files.deleteIfExists(tmp);
-        }
+        return b.toString();
     }
 
     /** Deletes a fine-tune's manifest, once its files are gone ({@link FornaxHub#evict}); whether there was one. */

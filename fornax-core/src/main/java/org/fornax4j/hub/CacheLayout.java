@@ -166,7 +166,7 @@ final class CacheLayout {
     }
 
     /** What a local IO failure was, in words: an {@link AccessDeniedException}'s message is only its path. */
-    private static String why(IOException e) {
+    static String why(IOException e) {
         if (e instanceof AccessDeniedException) return "permission denied";
         if (e instanceof FileSystemException f && f.getReason() != null) return f.getReason();
         return e.toString();
