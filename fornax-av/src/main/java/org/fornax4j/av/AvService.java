@@ -61,6 +61,7 @@ public final class AvService implements WorkerService {
             case "stream.finish" -> { Session s = session(in); yield s == null ? gone() : s.finish(events); }
             case "stream.close" -> { Session s = sessions.remove(in.longValue()); if (s != null) s.close(); yield ok(0); }
             case "confinement" -> new Wire.Out().string(Sandbox.applied()).toBytes();
+            case "streams" -> new Wire.Out().integer(sessions.size()).toBytes();   // for tests
             default -> throw new IllegalArgumentException("fornax-av's worker has no method " + method);
         };
     }
@@ -219,12 +220,11 @@ public final class AvService implements WorkerService {
 
         byte[] feed(byte[] chunk) {
             synchronized (this) {
-                if (failure != null) return failed(failure);
+                if (failure != null) return told();
                 fed += chunk.length;
                 if (fed > limits.maxInputBytes()) {
                     failure = new Decoding.Failure(AvException.Reason.TOO_LARGE, "the stream is over its limit of " + limits.maxInputBytes() + " bytes");
-                    cancel();
-                    return failed(failure);
+                    return told();
                 }
             }
             input.add(chunk);
@@ -234,7 +234,17 @@ public final class AvService implements WorkerService {
         /** What has been decoded so far, as events. */
         byte[] pull(Consumer<byte[]> events) {
             drain(events);
-            synchronized (this) { return failure != null ? failed(failure) : ok(0); }
+            synchronized (this) { return failure != null ? told() : ok(0); }
+        }
+
+        /**
+         * Its failure, as its caller is told it: that fails the stream there for good, with no further call for it, so
+         * it is forgotten here, with the input and PCM it holds.
+         */
+        private synchronized byte[] told() {
+            cancel();
+            sessions.values().remove(this);
+            return failed(failure);
         }
 
         /** The input's end: everything left, as events, once decoding is done. */

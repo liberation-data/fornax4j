@@ -38,8 +38,9 @@ import org.fornax4j.WorkerCrashedException;
  * the decoding. Calls on one decoder run one at a time; open several decoders to decode in parallel. The worker:
  * <ul>
  *   <li>is Fornax's child-JVM {@link Worker}: a trimmed environment, no core files, a heartbeat, and a restart (after a
- *   backoff) once it crashes. A crash fails only the input it was decoding, as {@link AvException.Reason#DECODER_CRASHED};
- *   the next one goes to a new worker;</li>
+ *   backoff) once it crashes. A crash fails what the worker was decoding, as {@link AvException.Reason#DECODER_CRASHED}:
+ *   the input, and any stream open in it (streams decode in their decoder's worker, beside its calls); the next one
+ *   goes to a new worker. Give inputs that shouldn't fail together decoders of their own;</li>
  *   <li>has a small heap ({@code -Xmx256m}, unless the options give an {@code -Xmx}), no crash report (it could hold
  *   bytes of the input), and ffmpeg's allocation cap and the OS's memory limits;</li>
  *   <li>is confined by Landlock from its first instruction, as {@code fornax-av-sandbox} starts its JVM (no files but
@@ -270,6 +271,9 @@ public final class AudioDecoder implements AutoCloseable {
 
     /** For tests: what the worker did to confine itself. */
     String confinementApplied() { return new Wire.In(call("confinement", new byte[0], null, e -> {})).string(); }
+
+    /** For tests: how many streams the worker holds. */
+    int streamsInWorker() { return new Wire.In(call("streams", new byte[0], null, e -> {})).integer(); }
 
     /**
      * Runs a call in the worker, one at a time (as the worker would anyway), so that a call's deadline is timed from when

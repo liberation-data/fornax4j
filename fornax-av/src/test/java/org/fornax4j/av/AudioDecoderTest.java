@@ -242,6 +242,21 @@ class AudioDecoderTest {
         }
     }
 
+    @Test void aStreamThatFailedIsForgottenInTheWorker() {
+        int before = decoder.streamsInWorker();
+        try (PushDecoder s = decoder.stream(Decode.DEFAULT.withMaxDecodedBytes(1000))) {
+            s.feed(ByteBuffer.wrap(Natives.fixture("tone.webm")));
+            long until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            AvException e = null;
+            while (e == null && System.nanoTime() < until) {   // its decoding fails on its own thread: a pull says so
+                try { s.pull(); Thread.onSpinWait(); } catch (AvException failed) { e = failed; }
+            }
+            assertEquals(AvException.Reason.TOO_LARGE, e == null ? null : e.reason());
+        }
+        // the stream told its caller and was done: nothing of it (its input, its PCM) stays in the worker's small heap
+        assertEquals(before, decoder.streamsInWorker());
+    }
+
     @Test void resamples() {
         Audio a = decoder.decode(Natives.fixture("tone-s16.wav"), Decode.DEFAULT.withSampleRate(16000));
         assertEquals(16000, a.sampleRate());

@@ -102,8 +102,10 @@ Every `Decode` has limits, and past one the decode stops with an `AvException` s
 The other reasons: `UNSUPPORTED_FORMAT` for anything the build doesn't read (its message lists what it reads),
 `CORRUPT` for invalid data (the demuxers and decoders run strict: a checksum or bitstream error fails the input rather
 than being skipped), a file cut short before its audio, or one with no audio in it; and `DECODER_CRASHED` when the
-decoder crashed its worker. A crash fails only that input: the worker restarts (after a short backoff that grows with
-crashes in a row), and the next decode runs in the new one. No message ever quotes the input: not its tags, not its
+decoder crashed its worker. A crash fails what that worker was decoding: the input, and any live stream open in it
+(streams decode in their decoder's worker, beside its calls), so give streams that mustn't fail together decoders of
+their own. The worker restarts (after a short backoff that grows with crashes in a row), and the next decode runs in
+the new one. No message ever quotes the input: not its tags, not its
 bytes, not the worker's crash report, which the worker doesn't write (it could hold bytes of the input).
 
 Some damage can't be told from sound: FLAC drops a frame whose checksum fails and goes on with the next, and Opus has
