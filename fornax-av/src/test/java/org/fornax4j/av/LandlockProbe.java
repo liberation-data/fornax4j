@@ -16,9 +16,10 @@ import org.fornax4j.WorkerService;
 /**
  * For LandlockTest only: opened in a fornax-av worker beside its decoder, it tries what a decoder taken over by its
  * input would: reading, listing and writing files, running a program (through Java, and as native code would, one it
- * planted in its shared-memory folder among them), binding, connecting and sending on sockets, and
- * taking more memory than the worker is allowed. Each call answers
- * "ok", or "denied: " and the exception.
+ * planted in its shared-memory folder among them), binding, connecting and sending on sockets, making sockets of any
+ * kind and connecting to Unix sockets by path, signalling other processes (and itself, which it may), and taking more
+ * memory than the worker is allowed. Each call answers "ok", or "denied: " and the exception (for the system calls made
+ * through libc, "errno N").
  */
 public final class LandlockProbe implements WorkerService {
     public LandlockProbe(byte[] config) {}
@@ -46,6 +47,21 @@ public final class LandlockProbe implements WorkerService {
                     Files.setPosixFilePermissions(p, java.nio.file.attribute.PosixFilePermissions.fromString("rwx------"));
                     return p.toString().getBytes(StandardCharsets.UTF_8);
                 }
+                case "socket" -> {   // "family type"
+                    String[] a = arg.split(" ");
+                    errno(Sandbox.socket(Integer.parseInt(a[0]), Integer.parseInt(a[1])));
+                }
+                case "socketpair" -> errno(Sandbox.socketpair(Integer.parseInt(arg)));
+                case "unix" -> { try (var c = java.nio.channels.SocketChannel.open(java.net.UnixDomainSocketAddress.of(arg))) { c.isConnected(); } }
+                case "kill" -> {   // "pid signal"
+                    String[] a = arg.split(" ");
+                    var d = java.lang.foreign.FunctionDescriptor.of(java.lang.foreign.ValueLayout.JAVA_INT, java.lang.foreign.ValueLayout.JAVA_INT, java.lang.foreign.ValueLayout.JAVA_INT);
+                    int r = Sandbox.libc("kill", d, Integer.parseInt(a[0]), Integer.parseInt(a[1]));
+                    errno(r < 0 ? -r : 0);
+                }
+                case "pid" -> { return String.valueOf(ProcessHandle.current().pid()).getBytes(StandardCharsets.UTF_8); }
+                case "pthread_kill" -> errno(pthreadKillSelf(Integer.parseInt(arg)));
+                case "busy" -> busy(Long.parseLong(arg));
                 case "check" -> { return String.valueOf(Sandbox.looseEnds()).getBytes(StandardCharsets.UTF_8); }
                 case "shared" -> { return org.fornax4j.WorkerMain.sharedDirectory().orElseThrow().toString().getBytes(StandardCharsets.UTF_8); }
                 case "alloc" -> { try (var arena = java.lang.foreign.Arena.ofConfined()) { arena.allocate(Long.parseLong(arg)).fill((byte) 1); } }
@@ -56,6 +72,41 @@ public final class LandlockProbe implements WorkerService {
             answer = "denied: " + e;
         }
         return answer.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private static void errno(int errno) throws java.io.IOException {
+        if (errno != 0) throw new java.io.IOException("errno " + errno);
+    }
+
+    /** pthread_kill(pthread_self(), signal), which glibc makes tgkill(its pid, this thread's id, signal): its result. */
+    private static int pthreadKillSelf(int signal) throws Throwable {
+        var linker = java.lang.foreign.Linker.nativeLinker();
+        var libc = linker.defaultLookup();
+        var LONG = java.lang.foreign.ValueLayout.JAVA_LONG;
+        var INT = java.lang.foreign.ValueLayout.JAVA_INT;
+        long self = (long) linker.downcallHandle(libc.find("pthread_self").orElseThrow(), java.lang.foreign.FunctionDescriptor.of(LONG)).invokeExact();
+        return (int) linker.downcallHandle(libc.find("pthread_kill").orElseThrow(), java.lang.foreign.FunctionDescriptor.of(INT, LONG, INT)).invokeExact(self, signal);
+    }
+
+    /**
+     * Keeps the JVM busy for {@code millis}: threads that allocate, and collections asked for, so it reaches safepoints
+     * and hands threads over many times (what a JVM does to its own threads, which the filter must leave alone).
+     */
+    private static void busy(long millis) throws InterruptedException {
+        long end = System.nanoTime() + millis * 1_000_000;
+        Thread[] threads = new Thread[4];
+        for (int i = 0; i < threads.length; i++) {
+            threads[i] = Thread.ofPlatform().start(() -> {
+                java.util.List<byte[]> kept = new java.util.ArrayList<>();
+                while (System.nanoTime() < end) {
+                    kept.add(new byte[64 << 10]);
+                    if (kept.size() > 200) kept.clear();
+                    Thread.getAllStackTraces();   // a handshake with every thread
+                }
+            });
+        }
+        while (System.nanoTime() < end) { System.gc(); Thread.sleep(50); }
+        for (Thread t : threads) t.join();
     }
 
     /**

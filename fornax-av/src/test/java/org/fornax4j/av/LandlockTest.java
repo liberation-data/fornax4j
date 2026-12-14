@@ -56,7 +56,7 @@ class LandlockTest {
     }
 
     @Test void confinesEveryThreadFromTheStart() {
-        assertTrue(decoder.confinementApplied().matches("Landlock ABI [0-9]+, every thread, from the JVM's start \\(fornax-av-sandbox\\)"),
+        assertTrue(decoder.confinementApplied().matches("Landlock ABI [0-9]+ and a system-call filter, every thread, from the JVM's start \\(fornax-av-sandbox\\)"),
                 decoder.confinementApplied());
         assertEquals("null", ask("check", ""), "the worker's own check finds nothing it can do and mustn't");
     }
@@ -110,9 +110,7 @@ class LandlockTest {
         }
         denied(ask("bind", 0));
         try (DatagramSocket udp = new DatagramSocket(0, InetAddress.getLoopbackAddress())) {
-            String answer = ask("udp", udp.getLocalPort());
-            int abi = Integer.parseInt(decoder.confinementApplied().replaceAll("Landlock ABI ([0-9]+),.*", "$1"));
-            if (abi >= 10) denied(answer);   // UDP from Landlock ABI 10
+            denied(ask("udp", udp.getLocalPort()));   // on every ABI: the system-call filter denies the socket (Landlock from ABI 10)
         }
     }
 }

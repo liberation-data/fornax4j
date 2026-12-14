@@ -229,7 +229,7 @@ shim() {
     build_one "$test" -DFORNAX_AV_TEST || return 1
     if [ "$OS" = linux ]; then
         sandbox "$out" || return 1
-        cp "$out/$SANDBOX" "$test/"
+        sandbox_test "$test" || return 1
     fi
     # shim_test.c, beside each copy (macOS finds them by @loader_path, Windows in the program's folder)
     for dir in "$out" "$test"; do
@@ -245,12 +245,29 @@ shim() {
     done
 }
 
-# sandbox <out dir>: fornax-av-sandbox (Linux), a position-independent program needing the C runtime alone; then checked
-sandbox() {
-    local out=$1 t abi interp sh_ true_
-    "$PROBE_CC" -std=c11 -O2 -Wall -Wextra -Werror -fPIE -pie -Wl,-z,noexecstack -Wl,-z,relro -Wl,-z,now \
+# sandbox_build <dir> [defines...]: fornax-av-sandbox (Linux), a position-independent program needing the C runtime alone
+sandbox_build() {
+    local out=$1
+    shift
+    "$PROBE_CC" -std=c11 -O2 -Wall -Wextra -Werror "$@" -fPIE -pie -Wl,-z,noexecstack -Wl,-z,relro -Wl,-z,now \
         -o "$out/$SANDBOX" "$HERE/fornax_av_sandbox.c" || { echo "ffmpeg: $SANDBOX didn't compile" >&2; return 1; }
     strip --strip-unneeded "$out/$SANDBOX"
+}
+
+# sandbox_test <test dir>: its test copy (-DFORNAX_AV_TEST: options to cap the Landlock ABI and to set no system-call
+# filter, for fornax-av's tests), beside the shim's test copy; never in a jar
+sandbox_test() {
+    local said
+    sandbox_build "$1" -DFORNAX_AV_TEST || return 1
+    # it knows them: past them, it finds no --write folder (where the jar's copy finds an option it doesn't know)
+    said=$("$1/$SANDBOX" --test-filter off --test-landlock-abi 4 -- /bin/true 2>&1) && { echo "ffmpeg: $SANDBOX's test copy ran without a --write folder" >&2; return 1; }
+    [[ $said == *"no --write folder"* ]] || { echo "ffmpeg: $SANDBOX's test copy doesn't know its test options: $said" >&2; return 1; }
+}
+
+# sandbox <out dir>: fornax-av-sandbox for the jar; then checked
+sandbox() {
+    local out=$1 t abi interp sh_ true_ bash_ sock
+    sandbox_build "$out" || return 1
     abi=$("$out/$SANDBOX" --abi) || { echo "ffmpeg: $SANDBOX --abi failed" >&2; return 1; }
     [[ $abi =~ ^-?[0-9]+$ ]] || { echo "ffmpeg: $SANDBOX --abi printed '$abi', not a number" >&2; return 1; }
     t=$(mktemp -d) || return 1; TMPS+=("$t"); chmod 700 "$t"
@@ -263,6 +280,9 @@ sandbox() {
     sandbox_expect 2 "no --write folder" --exec /bin/true -- /bin/true || return 1
     sandbox_expect 2 "isn't one of the --exec files" --write "$t" --exec /bin/true -- /bin/false || return 1
     sandbox_expect 2 "give a full path" --read relative --write "$t" -- /bin/true || return 1
+    # the test copy's options are unknown to it: nothing it ships can be told to confine less
+    sandbox_expect 2 "unknown option --test-filter" --test-filter off --write "$t" --exec /bin/true -- /bin/true || return 1
+    sandbox_expect 2 "unknown option --test-landlock-abi" --test-landlock-abi 4 --write "$t" --exec /bin/true -- /bin/true || return 1
     if [ "$abi" -ge 4 ]; then
         mkdir -m 755 "$t/open"
         sandbox_expect 4 "has mode 0755, not 0700" --write "$t/open" --exec /bin/true -- /bin/true || return 1
@@ -272,7 +292,14 @@ sandbox() {
         local libs=(--read /usr --read /lib --read /lib64 --read /etc/ld.so.cache)
         sandbox_expect 0 "" "${libs[@]}" --write "$t" --exec "$true_" --exec "$interp" -- "$true_" || return 1
         sandbox_expect 126 "" "${libs[@]}" --write "$t" --exec "$sh_" --exec "$interp" -- "$sh_" -c "exec $true_" || return 1
-        echo "$SANDBOX check: passed: Landlock ABI $abi here; it refuses a folder that isn't private, and a confined program can't run another"
+        # the system-call filter: a confined program can't make a socket (bash's /dev/tcp makes one), whatever Landlock allows
+        if bash_=$(readlink -f "$(type -P bash)") && [ -n "$bash_" ] && [ "$(readelf -l "$bash_" | sed -n 's/.*interpreter: \(.*\)]/\1/p')" = "$interp" ]; then
+            sandbox_expect 1 "socket: Operation not permitted" "${libs[@]}" --write "$t" --exec "$bash_" --exec "$interp" -- "$bash_" -c 'exec 3<> /dev/tcp/127.0.0.1/9' || return 1
+        fi
+        # --connect: a socket that isn't there fails before anything runs
+        sock=$t/none.sock
+        sandbox_expect 6 "could not connect to $sock" --connect "$sock" "${libs[@]}" --write "$t" --exec "$true_" --exec "$interp" -- "$true_" || return 1
+        echo "$SANDBOX check: passed: Landlock ABI $abi here; it refuses a folder that isn't private, a confined program can't run another, and can't make a socket"
     else
         echo "$SANDBOX check: passed its usage checks; this kernel's Landlock is ABI $abi, below 4, so confinement wasn't tried here"
     fi
@@ -286,7 +313,7 @@ source_txt() {
     {
         echo "FFmpeg $version: libavutil, libavcodec, libavformat and libswresample, LGPL 2.1 or later, for $platform."
         echo "And $SHIM, fornax-av's shim (Apache-2.0), linked to them dynamically."
-        [ "$OS" != linux ] || echo "And $SANDBOX, fornax-av's launcher (Apache-2.0), which starts its worker JVM confined by Landlock."
+        [ "$OS" != linux ] || echo "And $SANDBOX, fornax-av's launcher (Apache-2.0), which starts its worker JVM confined by Landlock and a system-call filter."
         echo "repository: $(pin source.repository)"
         echo "tag: $(pin source.tag)"
         echo "commit: $(pin source.commit)"

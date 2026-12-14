@@ -24,9 +24,11 @@ import org.fornax4j.Worker;
 
 /**
  * On Linux, the worker's JVM is started through {@code fornax-av-sandbox} (native/ffmpeg/fornax_av_sandbox.c, beside
- * the shim): a small single-threaded program that confines itself with Landlock and no_new_privs, then runs the JVM in
- * its own place, so every thread the JVM ever has is confined from its first instruction. A JVM can't do that to
- * itself: by the time it could, it has dozens of threads, and confining them all at once needs a kernel few have.
+ * the shim): a small single-threaded program that connects to the worker's socket and makes that connection the JVM's
+ * standard input (its channel: {@link Worker.Launcher#passesChannel()}), confines itself with Landlock, no_new_privs and
+ * a system-call filter, then runs the JVM in its own place, so every thread the JVM ever has is confined from its first
+ * instruction. A JVM can't do that to itself: by the time it could, it has dozens of threads, and confining them all at
+ * once needs a kernel few have.
  *
  * <p>This, in the application's process, works out the rules before each start ({@link #prefix}), and the worker
  * checks once it runs that it is confined ({@link Sandbox}). What the worker may do, all found by running fornax-av's
@@ -41,9 +43,12 @@ import org.fornax4j.Worker;
  *   would read there (cgroup limits among them, so in a container it sees the host's CPUs; its heap is set anyway);</li>
  *   <li><b>read and write</b>: its shared-memory folder, alone: files read, written, made, truncated and removed;</li>
  *   <li><b>run</b>: {@code java} itself and its dynamic loader (the kernel opens both to run it), nothing else;</li>
- *   <li><b>connect</b>: to Unix sockets in its socket's own folder, where the kernel's Landlock governs that (ABI 9).</li>
+ *   <li><b>read and write {@code /dev/null}</b>, which Java opens for its channel ({@link System#inheritedChannel()}).</li>
  * </ul>
- * And no TCP, nor UDP where the ABI has it (10); no abstract Unix sockets or signals outside it (6).
+ * And no TCP, nor UDP where the ABI has it (10); no abstract Unix sockets or signals outside it (6), no Unix sockets by
+ * path (9). The system-call filter, on every ABI: no socket of any kind is made (socket, socketpair and io_uring fail
+ * with EPERM), so the worker's one socket is the channel it was given; and no signal goes to another process (kill,
+ * tgkill and the like reach only the worker itself; nor does the kernel's SIGIO, F_SETOWN and its ioctls being denied).
  */
 final class SandboxLauncher implements Worker.Launcher {
     static final String PROGRAM = "fornax-av-sandbox";
@@ -56,6 +61,8 @@ final class SandboxLauncher implements Worker.Launcher {
     final int abi;
     private final List<String> rules;   // --read and --exec, the same for every start
     private volatile Path lastShared;   // for tests
+    /** For tests: options put before the rules, which only the launcher's test copy knows (--test-landlock-abi, --test-filter). */
+    volatile List<String> testOptions = List.of();
 
     private SandboxLauncher(Path program, int abi, List<String> rules) {
         this.program = program;
@@ -107,14 +114,18 @@ final class SandboxLauncher implements Worker.Launcher {
         lastShared = shared;
         List<String> cmd = new ArrayList<>();
         cmd.add(program.toString());
+        cmd.addAll(testOptions);
+        cmd.add("--connect");
+        cmd.add(socket.toString());
         cmd.addAll(rules);
         cmd.add("--write");
         cmd.add(shared.toString());
-        cmd.add("--unix");
-        cmd.add(socket.getParent().toString());
         cmd.add("--");
         return cmd;
     }
+
+    /** The launcher connects to the worker's socket before it confines itself, and passes the connection to the JVM. */
+    @Override public boolean passesChannel() { return true; }
 
     /**
      * The shared-memory folder must be the worker's alone: a folder (not a link), this user's, mode 0700. Worker makes
@@ -242,5 +253,5 @@ final class SandboxLauncher implements Worker.Launcher {
         try { return p.toRealPath().toString(); } catch (IOException e) { return p.toAbsolutePath().toString(); }
     }
 
-    @Override public String toString() { return PROGRAM + " (Landlock ABI " + abi + ")"; }
+    @Override public String toString() { return PROGRAM + " (Landlock ABI " + abi + " and a system-call filter)"; }
 }

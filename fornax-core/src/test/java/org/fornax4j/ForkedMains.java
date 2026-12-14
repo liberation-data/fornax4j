@@ -109,10 +109,11 @@ final class ForkedMains {
         }
     }
 
-    /** Starts a worker, prints its pid, and dies without closing it: the worker must go too. */
+    /** Starts a worker (args "passed": through a launcher that passes it its channel), prints its pid, and dies without closing it: the worker must go too. */
     static final class WorkerParent {
         public static void main(String[] args) {
-            var w = new Worker("orphan", Worker.Options.DEFAULT);
+            var w = args.length > 0 && args[0].equals("passed") ? new Worker("orphan", Worker.Options.DEFAULT, new ChannelPassingLauncher(false))
+                    : new Worker("orphan", Worker.Options.DEFAULT);
             w.open(TestService.class.getName(), null);
             System.out.println("worker=" + w.pid());
             System.out.flush();

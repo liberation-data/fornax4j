@@ -8,13 +8,15 @@ package org.fornax4j.av;
  * decode there, whatever this says (a later release confines it there too).
  *
  * <p>On Linux the worker's JVM is started through {@code fornax-av-sandbox}, a small program beside ffmpeg's libraries
- * that confines itself with Landlock and then runs the JVM in its own place, so every thread of the worker is confined
- * from its first instruction: it reads only its JDK, its class path, the ffmpeg libraries and the system libraries they
- * link; it writes only its own shared-memory folder (private to it, nothing run from it, deleted after it); it runs no
- * program (and has a guard against starting one); it binds and connects no TCP socket. That needs Landlock ABI 4 (Linux
- * 6.7). Later ABIs confine it further, where the kernel has them: from ABI 6 it reaches no abstract Unix socket and
- * signals no process outside it, from ABI 9 it connects to no Unix socket by path but its own, and from ABI 10 it
- * binds, connects and sends on no UDP socket. Where there is less than ABI 4,
+ * that connects to the application's process (the worker's channel, passed to the JVM as its standard input), confines
+ * itself with Landlock and a seccomp system-call filter, and then runs the JVM in its own place, so every thread of the
+ * worker is confined from its first instruction: it reads only its JDK, its class path, the ffmpeg libraries and the
+ * system libraries they link; it writes only its own shared-memory folder (private to it, nothing run from it, deleted
+ * after it); it runs no program (and has a guard against starting one); it can't open network or local sockets (it
+ * uses the channel it was given), or signal other processes. Denied calls fail with EPERM. That needs Landlock ABI 4
+ * (Linux 6.7), on x86_64 or aarch64. Later ABIs add Landlock's own rules to the filter's, where the kernel has them:
+ * from ABI 6 no abstract Unix socket and no signal outside it, from ABI 9 no Unix socket by path, and from ABI 10 no
+ * UDP. Where there is less than ABI 4,
  * {@link #whenUnconfined()} decides: {@link Unconfined#REFUSE} (the default) refuses to decode, {@link Unconfined#WARN}
  * logs a warning and decodes in a worker without Landlock. RLIMIT_AS and RLIMIT_DATA are set at what the worker uses
  * once started plus {@link #nativeMemory()}; ffmpeg's largest single allocation is {@link #maxAllocation()}; the worker's

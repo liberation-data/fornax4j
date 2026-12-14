@@ -74,6 +74,10 @@ public final class TestService implements WorkerService {
                 catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
             }
             case "pid" -> new Wire.Out().longValue(ProcessHandle.current().pid()).toBytes();
+            case "inherited" -> {   // what the worker's standard input is: the channel to its parent, passed by its launcher, or not
+                try { yield new Wire.Out().string(String.valueOf(System.inheritedChannel())).toBytes(); }
+                catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+            }
             case "sharedPayloads" -> new Wire.Out().longValue(Frames.SHARED_PAYLOADS.get()).toBytes();
             case "big" -> pattern(new Wire.In(args).integer());
             case "stream" -> {

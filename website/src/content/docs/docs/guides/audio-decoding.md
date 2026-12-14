@@ -165,12 +165,15 @@ heartbeat, and a new process after a crash. `fornax-av` adds:
   `ProcessBuilder` and `Runtime.exec` fail there (an invalid `jdk.lang.Process.launchMechanism`), and the worker
   checks the guard is set before it decodes.
 
-**Linux: Landlock, from the first instruction.** A JVM can't confine itself with Landlock: by the time it could, it
-has dozens of threads, and confining them all at once needs a kernel few have. So the worker's JVM is started through
-`fornax-av-sandbox`, a small single-threaded program (Apache 2.0) that ships beside FFmpeg's libraries in the Linux
-jars. It sets `no_new_privs`, confines itself with Landlock, then runs `java` in its own place. Both carry across
-`execve`, so every thread the worker's JVM ever has is confined from its first instruction. The rules, worked out by
-your process before each start and handed to it on its command line:
+**Linux: Landlock and a system-call filter, from the first instruction.** A JVM can't confine itself with Landlock: by
+the time it could, it has dozens of threads, and confining them all at once needs a kernel few have. So the worker's
+JVM is started through `fornax-av-sandbox`, a small single-threaded program (Apache 2.0) that ships beside FFmpeg's
+libraries in the Linux jars. It connects to your process (the worker's channel for calls and results, which it passes
+to the JVM as its standard input), sets `no_new_privs`, confines itself with Landlock and a seccomp system-call
+filter, then runs `java` in its own place. All of them carry across `execve`, so every thread the worker's JVM ever
+has is confined from its first instruction. The worker never opens a connection of its own: it uses the one it was
+given, and ends when your process closes it or exits. The rules, worked out by your process before each start and
+handed to it on its command line:
 
 - **Read**: the JDK (and what links in it lead to outside it, such as a distribution's time-zone data), the worker's
   class path, the FFmpeg folder, the system libraries those link to (libc and the like, found as the dynamic loader
@@ -183,13 +186,20 @@ your process before each start and handed to it on its command line:
   helper, not a file it wrote. (The loader can load a program it may read, as `ld.so FILE` does, and Landlock doesn't
   govern mapping a file as code; whatever runs that way runs in the worker's own confinement, which every process it
   starts inherits.)
-- **Network**: no TCP bind or connect; on kernels with Landlock ABI 10, no UDP either. From ABI 6, no abstract Unix
-  sockets or signals to processes outside it. From ABI 9, it connects to no Unix socket by path but its own, in a
-  folder private to your process; below 9, Landlock doesn't govern connecting to one, so the worker could reach any
-  your user can (a D-Bus session bus, say). `fornax-av-sandbox --abi` prints your kernel's ABI.
+- **Sockets**: it can't open network or local sockets. The system-call filter denies making one of any kind (`socket`,
+  and `io_uring`, which can make them too) with `EPERM`, on every kernel; it allows pairs of connected Unix stream
+  sockets, which reach nothing but each other (Java makes one as it starts). Landlock denies TCP as well, and, where
+  the kernel's ABI has them, UDP (ABI 10), abstract Unix sockets (6) and Unix sockets by path (9).
+- **Signals**: it can't signal other processes. The filter lets `kill`, `tgkill` and the like name only the worker
+  itself (not its process group, which is your application's), denies `pidfd_send_signal`, and denies asking the
+  kernel to send another process `SIGIO` (`F_SETOWN`). From ABI 6 Landlock denies signals outside it too. Landlock
+  also keeps it from tracing or reading the memory of other processes, on every ABI.
 
-Inside, before its first input, the worker checks that it is confined (it can't list `/` or bind a TCP socket), and
-refuses to decode if it isn't.
+A denied call fails with `EPERM`, never a signal, so the JVM goes on without it (it takes a refused socket as no
+IPv6, say). `fornax-av-sandbox --abi` prints your kernel's Landlock ABI.
+
+Inside, before its first input, the worker checks that it is confined (it can't list `/`, and making a socket fails
+with `EPERM`), and refuses to decode if it isn't.
 
 **The shared-memory folder.** Big payloads go between your process and the worker through files in a folder under
 `/dev/shm`, made for each worker. Three things hold for it, each enforced and tested:
@@ -203,9 +213,10 @@ refuses to decode if it isn't.
    worker ends any other way, a crash or a kill included.
 
 **The kernel it needs: Landlock ABI 4, Linux 6.7 or later**, with Landlock on (it is in most distributions' default
-`lsm=` list). Where there is less, the decoder refuses to decode, saying what the kernel has. To decode there anyway,
-open it with `Confinement.DEFAULT.withWhenUnconfined(Confinement.Unconfined.WARN)`: it logs a warning and decodes in a
-worker that Landlock doesn't confine (still a separate process, with the limits above).
+`lsm=` list), and seccomp filters (in every distribution's kernel), on x86_64 or aarch64. Where there is less, the
+decoder refuses to decode, saying what the kernel has. To decode there anyway, open it with
+`Confinement.DEFAULT.withWhenUnconfined(Confinement.Unconfined.WARN)`: it logs a warning and decodes in a worker that
+neither Landlock nor the filter confines (still a separate process, with the limits above).
 
 **macOS and Windows: not yet.** The worker isn't confined there yet, so `fornax-av` refuses to decode on them,
 whatever the `Confinement`. Confining it there (macOS's App Sandbox, Windows' AppContainer) is a later release's work.
