@@ -12,7 +12,9 @@ import org.fornax4j.Wire;
  * time spent decoding, not the time waiting for the next chunk. Not thread-safe: one caller at a time.
  *
  * <p>After a failure (a limit, a corrupt chunk, the worker's crash) every further call throws the same
- * {@link AvException}.
+ * {@link AvException}. The one exception that isn't a failure is {@link AvException.Reason#BACKLOGGED}: a feed refused
+ * because the decoder's worker holds as much unread stream input, across its streams, as its
+ * {@link AudioDecoder#streamInputBudget() budget} allows. Only that feed is refused; the stream goes on.
  */
 public final class PushDecoder implements AutoCloseable {
     private final AudioDecoder decoder;
@@ -32,18 +34,34 @@ public final class PushDecoder implements AutoCloseable {
         this.starts = starts;
     }
 
-    /** Hands the worker the chunk's remaining bytes (the buffer is read to its limit). */
+    /**
+     * Hands the worker the chunk's remaining bytes (the buffer is read to its limit).
+     *
+     * @throws AvException {@link AvException.Reason#BACKLOGGED} when the worker's streams already hold their budget of
+     *                     unread input: nothing of the chunk was taken (its position is where it was) and the stream goes
+     *                     on, so pull from (or finish, or close) a stream and feed it again. Any other reason fails the
+     *                     stream.
+     */
     public void feed(ByteBuffer chunk) {
         live();
-        fed += chunk.remaining();
-        if (fed > options.maxInputBytes()) {   // before copying it
-
+        int n = chunk.remaining();
+        if (fed + n > options.maxInputBytes()) {   // before copying it
             close();
             throw fail(new AvException(AvException.Reason.TOO_LARGE, "the stream is over its limit of " + options.maxInputBytes() + " bytes"));
         }
-        byte[] b = new byte[chunk.remaining()];
-        chunk.get(b);
-        check(call("stream.feed", new Wire.Out().longValue(id).bytes(b).toBytes(), null));
+        long budget = decoder.streamInputBudget();   // the worker holds to it whatever is checked here
+        if (n > budget) throw new AvException(AvException.Reason.BACKLOGGED, AvService.tooBigForBudget(n, budget));
+        byte[] b = new byte[n];
+        chunk.get(chunk.position(), b);   // the position moves once the worker has taken it
+        AudioDecoder.Result r = AudioDecoder.Result.read(call("stream.feed", new Wire.Out().longValue(id).bytes(b).toBytes(), null));
+        if (r.status() == AvException.Reason.BACKLOGGED.ordinal() + 1) throw new AvException(AvException.Reason.BACKLOGGED, r.message());
+        try {
+            r.check();
+        } catch (AvException e) {
+            throw fail(e);
+        }
+        fed += n;
+        chunk.position(chunk.position() + n);
     }
 
     /**

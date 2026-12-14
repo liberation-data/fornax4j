@@ -289,6 +289,19 @@ public final class Worker implements AutoCloseable {
         try { return generation; } finally { lock.unlock(); }
     }
 
+    /**
+     * Kills the running worker process, if there is one, as a crash would end it: the calls in flight in it fail with a
+     * {@link WorkerCrashedException}, and the next call starts a new process (after the backoff). Through the process
+     * itself, never by its pid: a process that has already ended, whose pid may since be another's, is never signalled.
+     * For a caller's own deadline on its calls.
+     */
+    public void kill() {
+        Incarnation inc;
+        lock.lock();
+        try { inc = current != null && !current.dead ? current : null; } finally { lock.unlock(); }
+        if (inc != null) inc.process.destroyForcibly();
+    }
+
     /** The running worker's shared-memory directory, or null: for tests. */
     Path sharedDir() {
         lock.lock();

@@ -12,9 +12,12 @@ final class Confined {
 
     private Confined() {}
 
-    static synchronized AudioDecoder decoder(Worker.Options options) {
+    static AudioDecoder decoder(Worker.Options options) { return decoder(options, Confinement.DEFAULT); }
+
+    /** As {@link #decoder(Worker.Options)}, from {@code confinement} rather than the default. */
+    static synchronized AudioDecoder decoder(Worker.Options options, Confinement confinement) {
         if (full == null || full) {
-            AudioDecoder d = AudioDecoder.open(options);
+            AudioDecoder d = AudioDecoder.open(options, confinement);
             try {
                 d.confinementApplied();
                 full = true;
@@ -26,7 +29,7 @@ final class Confined {
                 System.err.println("fornax-av tests: no full Landlock here (" + e.getMessage() + "): decoding with Confinement.Unconfined.WARN");
             }
         }
-        return AudioDecoder.open(options, Confinement.DEFAULT.withWhenUnconfined(Confinement.Unconfined.WARN));
+        return AudioDecoder.open(options, confinement.withWhenUnconfined(Confinement.Unconfined.WARN));
     }
 
     /** Whether the worker confines itself fully here (asks once, by opening one). */

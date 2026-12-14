@@ -21,7 +21,9 @@ import org.fornax4j.WorkerService;
  * <p>Made once per worker process: it loads ffmpeg and the shim, then sets its limits and checks its confinement
  * ({@link Sandbox}), before any input arrives. Methods: {@code decode} and {@code probe} (one input, given whole), and {@code stream.open},
  * {@code stream.feed}, {@code stream.pull}, {@code stream.finish} and {@code stream.close}. Decoded PCM goes back as
- * events of interleaved little-endian floats, never held whole here: the worker's heap is small.
+ * events of interleaved little-endian floats, never held whole here: the worker's heap is small. For the same reason the
+ * stream input it holds unread, across all its streams, has a budget (half its heap by default): a feed past it is
+ * refused, here and not only by the caller, and the stream lives on.
  */
 public final class AvService implements WorkerService {
     /** The exit code of a worker that ended itself because a decode didn't stop at its time limit. */
@@ -35,6 +37,10 @@ public final class AvService implements WorkerService {
 
     private final Shim shim;
     private final Map<Long, Session> sessions = new ConcurrentHashMap<>();
+    /** The most bytes of stream input held unread, across all streams. */
+    private final long budget;
+    /** Stream input held unread now, across all streams: chunks fed and not yet read whole by their decoders. */
+    private final AtomicLong unread = new AtomicLong();
     /** Streams' ids, from a random start: a stream from an earlier worker never names one in this (a crash, then a restart). */
     private final AtomicLong ids = new AtomicLong(java.util.concurrent.ThreadLocalRandom.current().nextLong());
 
@@ -45,6 +51,8 @@ public final class AvService implements WorkerService {
         Confinement confinement = Confinement.decode(in.bytes());
         int abi = in.integer();
         String unconfined = in.string();
+        budget = in.longValue();
+        if (budget < 1) throw new IllegalArgumentException("fornax-av's worker needs a stream input budget of at least 1 byte, not " + budget);
         shim = Shim.load();
         Sandbox.apply(shim, confinement, abi, unconfined);
         Guard.start();
@@ -61,7 +69,7 @@ public final class AvService implements WorkerService {
             case "stream.finish" -> { Session s = session(in); yield s == null ? gone() : s.finish(events); }
             case "stream.close" -> { Session s = sessions.remove(in.longValue()); if (s != null) s.close(); yield ok(0); }
             case "confinement" -> new Wire.Out().string(Sandbox.applied()).toBytes();
-            case "streams" -> new Wire.Out().integer(sessions.size()).toBytes();   // for tests
+            case "streams" -> new Wire.Out().integer(sessions.size()).longValue(unread.get()).toBytes();   // for tests
             default -> throw new IllegalArgumentException("fornax-av's worker has no method " + method);
         };
     }
@@ -120,20 +128,64 @@ public final class AvService implements WorkerService {
     /** The stream, or null when this worker hasn't got it: it was in one that has ended. */
     private Session session(Wire.In in) { return sessions.get(in.longValue()); }
 
+    /** Why a chunk larger than the whole budget is refused: it would be every time. */
+    static String tooBigForBudget(long chunk, long budget) {
+        return "this chunk of " + chunk + " bytes is larger than the decoder's whole budget for unread stream input (" + budget
+                + " bytes), so it is refused every time: feed it in smaller chunks (the stream goes on)";
+    }
+
+    /** Why a feed is refused when the worker's streams hold their budget's worth of unread input. */
+    static String backlogged(long budget) {
+        return "the decoder's streams hold too much unread input (its budget is " + budget + " bytes): pull from, finish or close a stream"
+                + " so its decoder reads what it holds, then feed this chunk again (the stream goes on)";
+    }
+
     private static byte[] gone() {
         return failed(new Decoding.Failure(AvException.Reason.DECODER_CRASHED,
                 "the worker this stream was decoding in has ended (a crash, or a decode past its time limit): the decoder's next stream starts a new one"));
     }
 
-    /** A stream's input, fed chunk by chunk: reads wait for the next one, and that wait isn't decoding time. */
-    private static final class Chunks implements Decoding.Source {
+    /** Takes {@code n} bytes of the budget for unread stream input, if they fit. */
+    private boolean reserve(long n) {
+        while (true) {
+            long now = unread.get();
+            if (now + n > budget) return false;
+            if (unread.compareAndSet(now, now + n)) return true;
+        }
+    }
+
+    /**
+     * A stream's input, fed chunk by chunk: reads wait for the next one, and that wait isn't decoding time. Each chunk
+     * holds its bytes of the budget for unread input until it has been read whole, or the stream is done with
+     * ({@link #discard}).
+     */
+    private final class Chunks implements Decoding.Source {
         private final ArrayDeque<byte[]> chunks = new ArrayDeque<>();
         private int at;            // in the first chunk
-        private boolean ended;
+        private boolean ended, discarded;
+        private long held;         // bytes of the budget the chunks hold
 
-        synchronized void add(byte[] b) { if (b.length > 0) chunks.add(b); notifyAll(); }
+        /** Queues {@code b} for the decoder: false, and nothing queued, when it doesn't fit the budget. */
+        synchronized boolean add(byte[] b) {
+            if (b.length == 0 || discarded) return true;   // a stream whose decoding has ended reads no more
+            if (!reserve(b.length)) return false;
+            chunks.add(b);
+            held += b.length;
+            notifyAll();
+            return true;
+        }
 
         synchronized void end() { ended = true; notifyAll(); }
+
+        /** No more is read: what is queued is dropped, and its bytes go back to the budget. */
+        synchronized void discard() {
+            ended = discarded = true;
+            chunks.clear();
+            at = 0;
+            unread.addAndGet(-held);
+            held = 0;
+            notifyAll();
+        }
 
         @Override public synchronized int read(MemorySegment buf, int size, Decoding d) {
             if (chunks.isEmpty() && !ended) {
@@ -153,7 +205,12 @@ public final class AvService implements WorkerService {
             int n = Math.min(size, c.length - at);
             MemorySegment.copy(c, at, buf, java.lang.foreign.ValueLayout.JAVA_BYTE, 0, n);
             at += n;
-            if (at == c.length) { chunks.removeFirst(); at = 0; }
+            if (at == c.length) {
+                chunks.removeFirst();
+                at = 0;
+                held -= c.length;
+                unread.addAndGet(-c.length);
+            }
             return n;
         }
     }
@@ -195,6 +252,7 @@ public final class AvService implements WorkerService {
             } catch (RuntimeException e) {
                 f = new Decoding.Failure(AvException.Reason.CORRUPT, "fornax-av's worker failed decoding the stream: " + e.getMessage());
             }
+            input.discard();   // nothing reads it now: its bytes go back to the budget
             synchronized (this) {
                 if (failure == null) failure = f;   // a limit feed found stopped it: that, not the stop it caused
                 ended = true;
@@ -218,16 +276,19 @@ public final class AvService implements WorkerService {
             }
         }
 
-        byte[] feed(byte[] chunk) {
-            synchronized (this) {
-                if (failure != null) return told();
-                fed += chunk.length;
-                if (fed > limits.maxInputBytes()) {
-                    failure = new Decoding.Failure(AvException.Reason.TOO_LARGE, "the stream is over its limit of " + limits.maxInputBytes() + " bytes");
-                    return told();
-                }
+        /**
+         * Queues a chunk. Past the stream's own input limit the stream fails; past the worker's budget for unread input
+         * only this feed is refused (BACKLOGGED, nothing of it taken), and the stream goes on.
+         */
+        synchronized byte[] feed(byte[] chunk) {
+            if (failure != null) return told();
+            if (fed + chunk.length > limits.maxInputBytes()) {
+                failure = new Decoding.Failure(AvException.Reason.TOO_LARGE, "the stream is over its limit of " + limits.maxInputBytes() + " bytes");
+                return told();
             }
-            input.add(chunk);
+            if (chunk.length > budget) return failed(new Decoding.Failure(AvException.Reason.BACKLOGGED, tooBigForBudget(chunk.length, budget)));
+            if (!input.add(chunk)) return failed(new Decoding.Failure(AvException.Reason.BACKLOGGED, backlogged(budget)));
+            fed += chunk.length;
             return ok(0);
         }
 
@@ -242,9 +303,15 @@ public final class AvService implements WorkerService {
          * it is forgotten here, with the input and PCM it holds.
          */
         private synchronized byte[] told() {
-            cancel();
-            sessions.values().remove(this);
+            forget();
             return failed(failure);
+        }
+
+        /** Stops decoding, and drops the stream with what it holds: its input goes back to the budget at once. */
+        synchronized void forget() {
+            cancel();
+            input.discard();
+            sessions.values().remove(this);
         }
 
         /** The input's end: everything left, as events, once decoding is done. */
@@ -254,7 +321,7 @@ public final class AvService implements WorkerService {
                 drain(events);
                 synchronized (this) {
                     if (ended && output.isEmpty()) {
-                        sessions.values().remove(this);
+                        forget();
                         return failure != null ? failed(failure) : ok(0);
                     }
                     if (output.isEmpty()) {
@@ -286,7 +353,7 @@ public final class AvService implements WorkerService {
             notifyAll();
         }
 
-        void close() { cancel(); }
+        void close() { forget(); }
     }
 
     // ---- what goes back ----

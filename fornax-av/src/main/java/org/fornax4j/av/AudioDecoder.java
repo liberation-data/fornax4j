@@ -16,10 +16,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import org.fornax4j.Audio;
 import org.fornax4j.Wire;
@@ -48,8 +47,12 @@ import org.fornax4j.WorkerCrashedException;
  *   starts no process;</li>
  *   <li>reads the input only through a callback, the bytes this process hands it: files are read here and passed as
  *   bytes, and the ffmpeg build has no protocols (no file or network access) anyway;</li>
+ *   <li>holds at most {@link #streamInputBudget()} bytes of stream input unread, across its streams (half its heap
+ *   unless the {@link Confinement} says otherwise): a feed past it is refused, the stream living on
+ *   ({@link AvException.Reason#BACKLOGGED});</li>
  *   <li>stops a decode at its {@link Decode#timeLimit()} through ffmpeg's interrupt callback, and is killed when a
- *   decoder doesn't stop within two seconds of it ({@link AvException.Reason#TIMED_OUT}).</li>
+ *   decoder doesn't stop within two seconds of it ({@link AvException.Reason#TIMED_OUT}). The deadline kills the
+ *   worker serving that call, and only while the call runs: one that fires as its call returns kills nothing.</li>
  * </ul>
  * The formats it reads: {@link Formats#build()}. ffmpeg's libraries come from the {@code org.fornax4j:fornax-ffmpeg-<os>-<arch>}
  * jar, or your own build ({@code -Dfornax.ffmpeg.library.path}, see the guide).
@@ -76,8 +79,6 @@ public final class AudioDecoder implements AutoCloseable {
     private boolean closed;             // guarded by this
     private Worker.Instance instance;   // guarded by this
     private final java.util.concurrent.locks.ReentrantLock calls = new java.util.concurrent.locks.ReentrantLock();
-    /** For tests: the worker's pid the last timed call's deadline would kill. */
-    volatile long deadlinePid;
 
     private AudioDecoder(Worker.Options options, Confinement confinement) {
         this.confinement = Objects.requireNonNull(confinement);
@@ -97,6 +98,49 @@ public final class AudioDecoder implements AutoCloseable {
     public static Formats formats() { return Formats.build(); }
 
     /**
+     * The most bytes of stream input this decoder's worker holds unread, across all its streams: its
+     * {@link Confinement#streamInputBudget()}, or half the worker's heap (its {@code -Xmx}, 256 MiB unless the options
+     * give one) when that is 0. The worker refuses a feed past it ({@link AvException.Reason#BACKLOGGED}).
+     */
+    public long streamInputBudget() {
+        return confinement.streamInputBudget() > 0 ? confinement.streamInputBudget() : heapBytes(options.jvmArgs()) / 2;
+    }
+
+    /** The heap the worker's JVM is given: the last -Xmx or -XX:MaxHeapSize of {@code args}, as the JVM reads them. */
+    static long heapBytes(List<String> args) {
+        long heap = HEAP;
+        for (String a : args) {
+            String size = a.startsWith("-Xmx") ? a.substring(4) : a.startsWith("-XX:MaxHeapSize=") ? a.substring(16) : null;
+            if (size == null) continue;
+            long b = bytes(size);
+            if (b > 0) heap = b;
+        }
+        return heap;
+    }
+
+    /** {@code 256m} and the like in bytes, as the JVM reads a size (k, m, g or t, either case), or -1. */
+    private static long bytes(String size) {
+        if (size.isEmpty()) return -1;
+        int shift = switch (Character.toLowerCase(size.charAt(size.length() - 1))) {
+            case 'k' -> 10;
+            case 'm' -> 20;
+            case 'g' -> 30;
+            case 't' -> 40;
+            default -> 0;
+        };
+        String digits = shift == 0 ? size : size.substring(0, size.length() - 1);
+        try {
+            long n = Long.parseLong(digits);
+            return n < 0 || n > Long.MAX_VALUE >> shift ? -1 : n << shift;
+        } catch (NumberFormatException e) {
+            return -1;
+        }
+    }
+
+    /** The worker's heap unless its options give one. */
+    static final long HEAP = 256L << 20;
+
+    /**
      * The worker's options with fornax-av's own: a small heap and the serial collector unless the options say
      * otherwise, no crash report (it holds memory near the crash, which may be the input's), and glibc's malloc held to
      * two arenas, so that the address-space limit isn't spent on arenas.
@@ -104,7 +148,7 @@ public final class AudioDecoder implements AutoCloseable {
     static Worker.Options hardened(Worker.Options o) {
         // (and the guard below: the worker starts no process, ProcessBuilder and Runtime.exec fail in it)
         List<String> args = new ArrayList<>();
-        if (o.jvmArgs().stream().noneMatch(a -> a.startsWith("-Xmx") || a.startsWith("-XX:MaxHeapSize"))) args.add("-Xmx256m");
+        if (o.jvmArgs().stream().noneMatch(a -> a.startsWith("-Xmx") || a.startsWith("-XX:MaxHeapSize"))) args.add("-Xmx" + (HEAP >> 20) + "m");
         if (o.jvmArgs().stream().noneMatch(a -> a.matches("-XX:\\+Use\\w*GC"))) args.add("-XX:+UseSerialGC");
         args.addAll(o.jvmArgs());
         args.add("-XX:+SuppressFatalErrorMessage");
@@ -230,7 +274,7 @@ public final class AudioDecoder implements AutoCloseable {
         } else {
             unconfined = Sandbox.unconfined(confinement.whenUnconfined() == Confinement.Unconfined.WARN, found);   // throws for REFUSE
         }
-        serviceConfig = new Wire.Out().bytes(confinement.encode()).integer(abi).string(unconfined).toBytes();
+        serviceConfig = new Wire.Out().bytes(confinement.encode()).integer(abi).string(unconfined).longValue(streamInputBudget()).toBytes();
         worker = new Worker("fornax-av", o, launcher);
         return worker;
     }
@@ -275,47 +319,95 @@ public final class AudioDecoder implements AutoCloseable {
     /** For tests: how many streams the worker holds. */
     int streamsInWorker() { return new Wire.In(call("streams", new byte[0], null, e -> {})).integer(); }
 
+    /** For tests: the stream input the worker holds unread, across its streams, in bytes. */
+    long unreadInWorker() {
+        Wire.In in = new Wire.In(call("streams", new byte[0], null, e -> {}));
+        in.integer();
+        return in.longValue();
+    }
+
     /**
      * Runs a call in the worker, one at a time (as the worker would anyway), so that a call's deadline is timed from when
      * it starts, not from when it was queued behind another's. With a time limit, the worker is killed when the call runs
      * {@link #KILL_AFTER} past it (the worker's own guard ends it at two seconds); a call that ends with the worker gone
      * is TIMED_OUT then, and DECODER_CRASHED otherwise.
+     *
+     * <p>The deadline kills the worker serving this call, and only while this call runs: it holds no pid. When it fires
+     * it takes its call's {@link Deadline} lock, and kills ({@link Worker#kill}, through the process, never by pid) the
+     * worker running then, unless the call has ended; the call marks itself ended under that lock before it lets the
+     * next call in. So a deadline that fires as its call returns finds it ended and kills nothing, and the worker it
+     * kills can only be this call's: no other call starts, nor starts a worker, while this one runs.
      */
     byte[] call(String method, byte[] args, Duration limit, Consumer<byte[]> events) {
         calls.lock();
         try {
             Worker.Instance i = instance();
-            AtomicBoolean killed = new AtomicBoolean();
-            ScheduledFuture<?> kill = null;
+            Deadline deadline = null;
             try {
                 if (limit != null) {
                     // after a crash the next worker starts with the next call: started first (with the service open in it,
-                    // before any input), so that the pid the deadline kills is the one this call runs in
+                    // before any input), so that the deadline times this call's decoding, not a JVM's start
                     if (worker().pid() < 0) i.invoke("confinement", new byte[0], null, e -> {});
-                    long pid = worker().pid();
-                    deadlinePid = pid;
                     long ms = saturatedMillis(limit) > Long.MAX_VALUE - KILL_AFTER.toMillis() ? -1 : saturatedMillis(limit) + KILL_AFTER.toMillis();
-                    if (ms > 0) kill = KILLER.schedule(() -> {
-                        killed.set(true);
-                        ProcessHandle.of(pid).ifPresent(ProcessHandle::destroyForcibly);
-                    }, ms, TimeUnit.MILLISECONDS);
+                    if (ms > 0) {
+                        deadline = new Deadline(worker());
+                        deadline.arm(timer.schedule(deadline, ms));
+                    }
                 }
                 return i.invoke(method, args, null, events);
             } catch (WorkerCrashedException e) {
                 var refused = launcherRefused(e);   // a new worker, after a crash, that the launcher wouldn't start
                 if (refused.isPresent()) throw refused.get();
-                if (killed.get() || e.exitCode() == AvService.STUCK)
+                if ((deadline != null && deadline.killed()) || e.exitCode() == AvService.STUCK)
                     throw new AvException(AvException.Reason.TIMED_OUT, "decoding took longer than its time limit of " + (limit == null ? "?" : limit.toMillis())
                             + " ms and didn't stop, so its worker was ended: the next decode starts a new one");
                 // not e's message, nor e as the cause: the worker's last output may be a crash's, and hold bytes of the input
                 throw new AvException(AvException.Reason.DECODER_CRASHED, "the decoder crashed its worker process on this input (exit code " + e.exitCode()
                         + e.signal().stream().mapToObj(s -> ", signal " + s).findFirst().orElse("") + "); the next decode starts a new worker");
             } finally {
-                if (kill != null) kill.cancel(false);
+                if (deadline != null) deadline.end();   // before the next call can start: from here it kills nothing
             }
         } finally {
             calls.unlock();
         }
+    }
+
+    /** Schedules a call's deadline: {@link #KILLER}, or for tests a timer they fire themselves. */
+    interface Timer {
+        Future<?> schedule(Runnable task, long millis);
+    }
+
+    /** For tests: what schedules calls' deadlines. */
+    volatile Timer timer = (task, ms) -> KILLER.schedule(task, ms, TimeUnit.MILLISECONDS);
+
+    /**
+     * One call's deadline: when it fires, it kills the worker running then, if its call hasn't ended. Its lock orders
+     * the two: once {@link #end} has returned, {@link #run} kills nothing.
+     */
+    static final class Deadline implements Runnable {
+        private final Worker worker;
+        private boolean ended, killed;   // guarded by this
+        private Future<?> scheduled;     // guarded by this
+
+        Deadline(Worker worker) { this.worker = worker; }
+
+        synchronized void arm(Future<?> f) {
+            scheduled = f;
+            if (ended) f.cancel(false);
+        }
+
+        @Override public synchronized void run() {
+            if (ended) return;
+            killed = true;
+            worker.kill();   // the process running now, which is this call's: none other runs while it does
+        }
+
+        synchronized void end() {
+            ended = true;
+            if (scheduled != null) scheduled.cancel(false);
+        }
+
+        synchronized boolean killed() { return killed; }
     }
 
     private static long saturatedMillis(Duration d) {

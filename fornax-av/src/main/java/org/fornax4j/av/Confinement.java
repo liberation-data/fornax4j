@@ -22,7 +22,8 @@ package org.fornax4j.av;
  * CONFIG_SECCOMP_FILTER) is refused either way: the launcher won't run the worker, and its line saying why is the
  * refusal (an IllegalStateException). RLIMIT_AS and RLIMIT_DATA are set at what the worker uses
  * once started plus {@link #nativeMemory()}; ffmpeg's largest single allocation is {@link #maxAllocation()}; the worker's
- * heap is small ({@code -Xmx256m}, unless the worker options give an {@code -Xmx} of their own).
+ * heap is small ({@code -Xmx256m}, unless the worker options give an {@code -Xmx} of their own), and the stream input
+ * it holds unread, across all its streams, is at most {@link #streamInputBudget()}.
  */
 public final class Confinement {
     /** What to do where Landlock can't confine the worker. */
@@ -33,19 +34,25 @@ public final class Confinement {
         WARN
     }
 
-    /** Refuse where Landlock can't confine; 1 GiB of native memory; 256 MiB at most in one allocation. */
-    public static final Confinement DEFAULT = new Confinement(Unconfined.REFUSE, 1L << 30, 256L << 20, false);
+    /**
+     * Refuse where Landlock can't confine; 1 GiB of native memory; 256 MiB at most in one allocation; unread stream input
+     * up to half the worker's heap.
+     */
+    public static final Confinement DEFAULT = new Confinement(Unconfined.REFUSE, 1L << 30, 256L << 20, 0, false);
 
     private final Unconfined whenUnconfined;
     private final long nativeMemory, maxAllocation;
+    private final long streamInputBudget;      // 0: half the worker's heap
     private final boolean pretendNoLandlock;   // for fornax-av's tests: act as though the kernel had no Landlock
 
-    private Confinement(Unconfined whenUnconfined, long nativeMemory, long maxAllocation, boolean pretendNoLandlock) {
+    private Confinement(Unconfined whenUnconfined, long nativeMemory, long maxAllocation, long streamInputBudget, boolean pretendNoLandlock) {
         this.whenUnconfined = java.util.Objects.requireNonNull(whenUnconfined);
         if (nativeMemory < 64L << 20) throw new IllegalArgumentException("nativeMemory must be at least 64 MiB");
         if (maxAllocation < 1L << 20) throw new IllegalArgumentException("maxAllocation must be at least 1 MiB");
+        if (streamInputBudget < 0) throw new IllegalArgumentException("streamInputBudget must be at least 1 byte, or 0 for half the worker's heap");
         this.nativeMemory = nativeMemory;
         this.maxAllocation = maxAllocation;
+        this.streamInputBudget = streamInputBudget;
         this.pretendNoLandlock = pretendNoLandlock;
     }
 
@@ -60,14 +67,24 @@ public final class Confinement {
     /** ffmpeg's largest single allocation, in bytes ({@code av_max_alloc}). */
     public long maxAllocation() { return maxAllocation; }
 
+    /**
+     * The most bytes of stream input the worker holds unread, across all its streams: chunks fed to a
+     * {@link PushDecoder} that its decoder hasn't read yet (a chunk counts until it has been read whole). A feed that
+     * would take it past this is refused ({@link AvException.Reason#BACKLOGGED}) and the stream lives on. 0, the
+     * default, is half the worker's heap: its {@code -Xmx} ({@link AudioDecoder#streamInputBudget()} gives the bytes).
+     */
+    public long streamInputBudget() { return streamInputBudget; }
+
     boolean pretendNoLandlock() { return pretendNoLandlock; }
 
-    public Confinement withWhenUnconfined(Unconfined u) { return new Confinement(u, nativeMemory, maxAllocation, pretendNoLandlock); }
-    public Confinement withNativeMemory(long bytes) { return new Confinement(whenUnconfined, bytes, maxAllocation, pretendNoLandlock); }
-    public Confinement withMaxAllocation(long bytes) { return new Confinement(whenUnconfined, nativeMemory, bytes, pretendNoLandlock); }
+    public Confinement withWhenUnconfined(Unconfined u) { return new Confinement(u, nativeMemory, maxAllocation, streamInputBudget, pretendNoLandlock); }
+    public Confinement withNativeMemory(long bytes) { return new Confinement(whenUnconfined, bytes, maxAllocation, streamInputBudget, pretendNoLandlock); }
+    public Confinement withMaxAllocation(long bytes) { return new Confinement(whenUnconfined, nativeMemory, bytes, streamInputBudget, pretendNoLandlock); }
+    /** See {@link #streamInputBudget()}: at least 1 byte, or 0 for half the worker's heap. */
+    public Confinement withStreamInputBudget(long bytes) { return new Confinement(whenUnconfined, nativeMemory, maxAllocation, bytes, pretendNoLandlock); }
 
     /** For tests: as though the kernel had no Landlock. */
-    Confinement pretendingNoLandlock() { return new Confinement(whenUnconfined, nativeMemory, maxAllocation, true); }
+    Confinement pretendingNoLandlock() { return new Confinement(whenUnconfined, nativeMemory, maxAllocation, streamInputBudget, true); }
 
     byte[] encode() {
         return new org.fornax4j.Wire.Out().integer(1).integer(whenUnconfined.ordinal()).longValue(nativeMemory).longValue(maxAllocation)
@@ -77,10 +94,12 @@ public final class Confinement {
     static Confinement decode(byte[] b) {
         var in = new org.fornax4j.Wire.In(b);
         if (in.integer() != 1) throw new IllegalArgumentException("not a fornax-av worker configuration");
-        return new Confinement(Unconfined.values()[in.integer()], in.longValue(), in.longValue(), in.bool());
+        // the stream input budget goes to the worker as bytes, worked out from its heap (AudioDecoder#streamInputBudget)
+        return new Confinement(Unconfined.values()[in.integer()], in.longValue(), in.longValue(), 0, in.bool());
     }
 
     @Override public String toString() {
-        return "Confinement[whenUnconfined=" + whenUnconfined + ", nativeMemory=" + nativeMemory + ", maxAllocation=" + maxAllocation + "]";
+        return "Confinement[whenUnconfined=" + whenUnconfined + ", nativeMemory=" + nativeMemory + ", maxAllocation=" + maxAllocation
+                + ", streamInputBudget=" + (streamInputBudget == 0 ? "half the heap" : streamInputBudget) + "]";
     }
 }

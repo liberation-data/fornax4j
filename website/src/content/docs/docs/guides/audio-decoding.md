@@ -99,6 +99,11 @@ Every `Decode` has limits, and past one the decode stops with an `AvException` s
 | `timeLimit` | 60 seconds | `TIMED_OUT`: FFmpeg's interrupt callback stops the decode; a decoder that hasn't stopped two seconds later is killed with its worker |
 | `withContainers`, `withCodecs` | the build's | `UNSUPPORTED_FORMAT`: narrows what the build reads, never widens it |
 
+A time limit's kill is aimed at the worker serving that call, and only while the call runs: your process doesn't note
+a process id to kill later, but kills whatever worker is running the call when its deadline comes, unless the call has
+returned by then. A deadline that comes just as its call returns kills nothing, so it never ends a worker that the
+next call is using.
+
 The other reasons: `UNSUPPORTED_FORMAT` for anything the build doesn't read (its message lists what it reads),
 `CORRUPT` for invalid data (the demuxers and decoders run strict: a checksum or bitstream error fails the input rather
 than being skipped), a file cut short before its audio, or one with no audio in it; and `DECODER_CRASHED` when the
@@ -133,6 +138,17 @@ the time waiting for the next chunk. One difference: a stream can't seek, and an
 frame or so longer or shorter at its ends than the same file decoded whole. After a failure, every call on the stream
 throws the same `AvException`.
 
+**Unread input has a budget.** A stream's decoder reads its chunks as it decodes, and stops to wait when 16 MiB of
+PCM is waiting for your next `pull`; what you feed meanwhile waits in the worker. All the streams of one decoder share
+a budget for that unread input: half the worker's heap (128 MiB with the default `-Xmx256m`), or what
+`Confinement.withStreamInputBudget` sets; `decoder.streamInputBudget()` gives it in bytes. A chunk counts until its
+decoder has read all of it. A `feed` that would take the total past the budget is refused with
+`AvException.Reason.BACKLOGGED`, and only the feed: nothing of the chunk is taken (the buffer's position stays where it
+was), and the stream goes on, unlike after any other `AvException`. Pull from a stream (or finish or close one) so its
+decoder reads what it holds, then feed the chunk again. A chunk larger than the whole budget is refused every time:
+feed it in smaller ones. A stream gives its share back as its decoder reads, and all of it when it finishes, fails or
+is closed. The worker keeps to the budget itself, whatever your process checks.
+
 ## The formats
 
 What the bundled build reads, and nothing else ([#894](https://github.com/liberation-data/fornax4j/issues/894)):
@@ -162,6 +178,8 @@ heartbeat, and a new process after a crash. `fornax-av` adds:
   sets its own `RLIMIT_AS` and `RLIMIT_DATA` at what it uses once started plus 1 GiB.
 - **No crash report** (`-XX:+SuppressFatalErrorMessage`): a JVM's report holds memory near the crash.
 - **A deadline** on every call, as above.
+- **A budget for unread stream input**, across all its streams: half its heap unless you set one
+  ([Live streams](#live-streams)).
 
 - **No processes.** Nothing in the worker starts a program, and it is started with a guard that makes sure of it:
   `ProcessBuilder` and `Runtime.exec` fail there (an invalid `jdk.lang.Process.launchMechanism`), and the worker
@@ -232,6 +250,7 @@ import org.fornax4j.av.Confinement;
 
 var decoder = AudioDecoder.open(Worker.Options.DEFAULT.withJvmArgs("-Xmx512m"),
         Confinement.DEFAULT.withNativeMemory(2L << 30)          // 2 GiB beyond what the worker starts with
+                .withStreamInputBudget(64L << 20)                 // unread stream input, across streams (default: half the heap)
                 .withWhenUnconfined(Confinement.Unconfined.WARN)); // decode on a kernel without Landlock, warning
 ```
 

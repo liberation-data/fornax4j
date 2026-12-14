@@ -870,6 +870,24 @@ class WorkerTest {
         assertNotEquals(first, pid(svc), "the next call started a new worker");
     }
 
+    /** kill() ends the running process: the call in flight fails as in a crash, the next starts a new one; with none running it does nothing. */
+    @Test
+    void killEndsTheRunningWorkerAsACrashWould() throws Exception {
+        Worker w = worker(FAST);
+        w.kill();   // none running yet: nothing to kill
+        var svc = w.open(SERVICE, null);
+        long first = pid(svc);
+        var started = new CompletableFuture<Void>();
+        CompletableFuture<byte[]> spin = CompletableFuture.supplyAsync(() -> svc.invoke("spin", null, null, x -> started.complete(null)));
+        started.get(30, TimeUnit.SECONDS);
+        w.kill();
+        var e = assertThrows(ExecutionException.class, () -> spin.get(30, TimeUnit.SECONDS));
+        assertInstanceOf(WorkerCrashedException.class, e.getCause());
+        assertEquals(first, ((WorkerCrashedException) e.getCause()).pid());
+        assertNotEquals(first, pid(svc), "the next call started a new worker");
+        assertEquals(2, w.starts());
+    }
+
     @Test
     void anAbortFailsTheCallAndTheNextCallRestartsTheWorker() {
         Worker w = worker(FAST);
