@@ -476,6 +476,24 @@ class FineTunesTest {
         assertTrue(before.endsWith("as the sets fornax models lists. Nothing was downloaded."), before);
         fake.cardData(TUNE, "{\"base_model\":\"someone/Elsewhere\"}");
         assertEquals(before, refusal(hub(false), TUNE + ":Q8_0"));
+        // the repo of a set no fine-tune can be of (one part) names no pull either
+        ModelSet single = ModelSet.of("tiny-one", Kind.VIDEO, "Tiny One", "stable-diffusion.cpp",
+                Part.of("diffusion_model", "solo/One", "diffusion_models/one.safetensors")).withCapabilities(Capability.VIDEO);
+        FornaxHub one = FornaxHub.builder().cacheRoot(dir.resolve("hub")).home(dir.resolve("home")).endpoint(fake.endpoint())
+                .token((String) null).modelFolders(ModelFolders.none()).reserveBytes(0).retryDelay(Duration.ofMillis(10))
+                .catalogue(List.of(base, single)).offline(false).build();
+        fake.cardData(TUNE, "{\"base_model\":\"solo/One\"}");
+        assertEquals(before, refusal(one, TUNE + ":Q8_0"));
+        assertNothingDownloaded();
+    }
+
+    @Test void aRevisionNamedIsTheOneThePullNamesAndTheVariantsAreOf() throws Exception {
+        fake.cardData(TUNE, "{\"base_model\":\"" + BASE_REPO.toLowerCase(java.util.Locale.ROOT) + "\"}");
+        String commit = FakeHub.commit(TUNE);
+        String m = refusal(hub(false), TUNE + "@" + commit + ":Q8_0");
+        assertTrue(m.contains("fornax pull tiny-distilled+" + TUNE + "@" + commit + ":<variant>."), m);
+        assertTrue(m.contains(" Its variants: q4_k_m"), m);
+        assertEquals(List.of(TUNE + "@" + commit, TUNE + "@" + commit), fake.listings);
         assertNothingDownloaded();
     }
 

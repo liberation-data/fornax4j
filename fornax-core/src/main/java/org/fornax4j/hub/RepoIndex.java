@@ -84,7 +84,6 @@ public final class RepoIndex {
         return license instanceof String s && !s.isBlank() ? s : null;
     }
 
-    /** Whether a repo's model info says it is gated: {@code "gated": "auto"} or {@code "manual"} (or {@code true}); false is not. */
     /** The most repos {@link #baseModels} keeps: a model card names a few. */
     static final int MAX_BASE_MODELS = 16;
 
@@ -102,6 +101,7 @@ public final class RepoIndex {
                 .filter(s -> REPO_NAME.matcher(s).matches()).distinct().limit(MAX_BASE_MODELS).toList();
     }
 
+    /** Whether a repo's model info says it is gated: {@code "gated": "auto"} or {@code "manual"} (or {@code true}); false is not. */
     public static boolean gated(Object modelInfo) {
         Object gated = modelInfo instanceof Map<?, ?> m ? m.get("gated") : null;
         return gated instanceof String || Boolean.TRUE.equals(gated);

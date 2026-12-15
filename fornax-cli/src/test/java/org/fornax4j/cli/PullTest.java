@@ -586,13 +586,19 @@ class PullTest {
      * route with its sha256 as the etag, as an LFS file's HEAD gives it after the CDN redirect. Records every request.
      */
     private HttpServer repoHub(String repo, java.util.Map<String, byte[]> files, List<String> seen) throws IOException {
+        return repoHub(repo, files, seen, null);
+    }
+
+    /** {@link #repoHub(String, java.util.Map, List)}, its model info with {@code cardData} (JSON) where not null. */
+    private HttpServer repoHub(String repo, java.util.Map<String, byte[]> files, List<String> seen, String cardData) throws IOException {
         var hub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         String siblings = String.join(",", files.entrySet().stream().map(e -> "{\"rfilename\":" + org.fornax4j.Json.quote(e.getKey())
                 + ",\"size\":" + e.getValue().length + ",\"lfs\":{\"sha256\":\"" + sha256(e.getValue()) + "\",\"size\":"
                 + e.getValue().length + "}}").toList());
         hub.createContext("/api/models/", ex -> {
             seen.add("API " + ex.getRequestURI().getPath());
-            send(ex, 200, ("{\"id\":\"" + repo + "\",\"sha\":\"" + COMMIT + "\",\"siblings\":[" + siblings + "]}").getBytes(StandardCharsets.UTF_8));
+            send(ex, 200, ("{\"id\":\"" + repo + "\",\"sha\":\"" + COMMIT + "\"" + (cardData == null ? "" : ",\"cardData\":" + cardData)
+                    + ",\"siblings\":[" + siblings + "]}").getBytes(StandardCharsets.UTF_8));
         });
         hub.createContext("/", ex -> {
             String path = ex.getRequestURI().getPath();
@@ -646,6 +652,26 @@ class PullTest {
                 assertTrue(e.getMessage().contains("part of a ComfyUI model set"), e.getMessage());
                 assertTrue(e.getMessage().contains("Nothing was downloaded"), e.getMessage());
                 assertEquals(List.of("API /api/models/acme/Tune/revision/main"), seen, "the file list only");
+            }
+            assertFalse(Files.exists(root.resolve("hub/models--acme--Tune")), "nothing in the cache");
+        } finally {
+            hub.stop(0);
+        }
+    }
+
+    /** A fine-tune whose card names the catalogue's LTX-2.5 repo as its base_model (#898): the refusal names both pulls. */
+    @Test
+    void aPartOfAFineTuneOfACatalogueSetNamesThePullsThatRunIt() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        HttpServer hub = repoHub("acme/Tune", comfySplit(), seen, "{\"base_model\":\"Lightricks/LTX-2.5\"}");
+        try {
+            for (String[] argv : List.of(new String[] {"acme/Tune"}, new String[] {"acme/Tune:Q8_0"}, new String[] {"acme/Tune@v2:Q8_0"})) {
+                String at = argv[0].contains("@v2") ? "@v2" : "";
+                var e = assertThrows(Main.Failure.class, () -> pullFrom(hub, argv), String.join(" ", argv));
+                assertTrue(e.getMessage().contains(" It is a fine-tune of Lightricks/LTX-2.5, which runs as a set of its own: "
+                        + "fornax pull ltx-2.5-distilled+acme/Tune" + at + ":<variant>, or fornax pull ltx-2.5-dev+acme/Tune" + at
+                        + ":<variant>."), e.getMessage());
+                assertTrue(e.getMessage().endsWith(" Nothing was downloaded."), e.getMessage());
             }
             assertFalse(Files.exists(root.resolve("hub/models--acme--Tune")), "nothing in the cache");
         } finally {
