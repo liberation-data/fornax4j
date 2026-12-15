@@ -87,8 +87,7 @@ final class Video {
         if (known.isEmpty() && !spec.contains("+") && hub.savedSets().stream().noneMatch(s -> s.id().equals(spec)))
             throw new Main.Failure("No such model: " + spec + "\n  video takes " + Models.kinds(Kind.VIDEO));
         String ffmpeg = Mp4.find(null);   // before the set, which is tens of GB, is downloaded
-        if (ffmpeg == null) throw new Main.Failure("making a video needs ffmpeg, which writes its mp4, and none was found: "
-                + "install ffmpeg (on the PATH, or where Homebrew puts it)");
+        if (ffmpeg == null) throw new Main.Failure(Mp4.NO_FFMPEG);
         var m = Models.fetch(spec, Kind.VIDEO, "video", false, hub, err, Main.terminal());
         Recipe r = recipe(m.set(), job);
 
@@ -244,6 +243,9 @@ final class Video {
             if (m.startsWith("width and height")) m = "--size: " + m;
             else if (m.startsWith("frames")) m = "--frames: " + m;
             else if (m.startsWith("fps")) m = "--fps: " + m;
+            else if (m.startsWith("steps")) m = "--steps: " + m;
+            else if (m.startsWith("cfg_scale")) m = "--cfg: " + m.replace("cfg_scale", "guidance");
+            else if (m.startsWith("seed")) m = "--seed: " + m;
             throw new UsageException(m);
         }
     }

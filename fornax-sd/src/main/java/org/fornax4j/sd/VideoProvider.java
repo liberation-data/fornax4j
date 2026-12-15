@@ -163,8 +163,7 @@ public final class VideoProvider extends InProcessProvider {
         VideoGeneration.check(set.title(), d.twoStage(), d.cfgFixed(), d.twoStage(), cfg);
         String ff = ffmpeg.get();
         if (ff == null)
-            throw new IllegalStateException("making a video needs ffmpeg, which writes its mp4, and none was found: install "
-                    + "ffmpeg (on the PATH, or where Homebrew puts it)");
+            throw new IllegalStateException(Mp4.NO_FFMPEG);
         long seed = r.seed() != null ? r.seed() : ImageGeneration.randomSeed();
         // the engine's own check of the prompt, before anything loads
         VideoGeneration.request(r.prompt(), r.width(), r.height(), r.frames(), r.fps(), steps, cfg, seed, false, d.strength(), null);

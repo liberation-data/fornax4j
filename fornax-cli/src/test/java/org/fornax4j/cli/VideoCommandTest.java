@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /** {@code fornax video} up to the point where a model would load: arguments, defaults, refusals, its progress line (#947). */
@@ -117,5 +118,61 @@ class VideoCommandTest {
         assertEquals("refine, step 1 of 3", Video.Progress.line(2, 2, 1, 3, -1));
         assertEquals("step 12 of 20, about 2:05 left", Video.Progress.line(1, 1, 12, 20, 125.4));
         assertEquals("step 1 of 20, about 1.0s left", Video.Progress.line(1, 1, 1, 20, 0.2));
+    }
+
+    @Test void everyOptionsRefusalNamesTheOption() {
+        for (var bad : List.of(List.of("--steps", "100000", "--steps: steps can be at most"), List.of("--steps", "-3", "--steps: steps must be"),
+                List.of("--steps", "9999999999", "--steps must be a whole number"), List.of("--cfg", "NaN", "--cfg: guidance must be 0 or more"),
+                List.of("--cfg", "-1", "--cfg: guidance must be 0 or more"), List.of("--cfg", "Infinity", "--cfg: guidance must be finite"),
+                List.of("--seed", "-1", "--seed: seed must be"), List.of("--seed", "3000000000", "--seed must be a whole number"),
+                List.of("--size", "0x0", "--size: width and height are multiples of 16"),
+                List.of("--size", "99999999999x448", "--size is width x height"), List.of("--frames", "99999999999", "--frames must be a whole number"))) {
+            assertEquals(2, run("video", "ltx-2.5-dev", "a fox", bad.get(0), bad.get(1)), bad + ": " + err());
+            assertTrue(err().contains(bad.get(2)), bad + ": " + err());
+        }
+    }
+
+    @Test void aFineTuneIsRecipedByItsBase() {
+        var job = Video.job(Args.parse(List.of(), Video.OPTIONS, Set.of()), "a fox");
+        for (var base : List.of("ltx-2.5-distilled", "ltx-2.5-dev")) {
+            var b = org.fornax4j.hub.ModelCatalog.require(base);
+            var tuned = new org.fornax4j.hub.ModelSet("%s+acme/tune:q8_0".formatted(base), b.kind(), "tune", b.engine(), b.parts(), null,
+                    false, List.of(), b.capabilities(), List.of(), new org.fornax4j.hub.ModelSet.FineTune(base, "acme/tune", null,
+                    "0123456789abcdef0123456789abcdef01234567", "q8_0", List.of()));
+            assertEquals(Video.recipe(b, job), Video.recipe(tuned, job), base);
+        }
+        var tuned = new org.fornax4j.hub.ModelSet("ltx-2.5-distilled+acme/tune:q8_0", org.fornax4j.hub.ModelSet.Kind.VIDEO, "tune", "stable-diffusion",
+                org.fornax4j.hub.ModelCatalog.require("ltx-2.5-distilled").parts(), null, false, List.of(), Set.of(), List.of(),
+                new org.fornax4j.hub.ModelSet.FineTune("ltx-2.5-distilled", "acme/tune", null, "0123456789abcdef0123456789abcdef01234567",
+                        "q8_0", List.of()));
+        var cfg3 = Video.job(Args.parse(List.of("--cfg", "3", "--steps", "4"), Video.OPTIONS, Set.of()), "a fox");
+        var e = assertThrows(Args.UsageException.class, () -> Video.recipe(tuned, cfg3));
+        assertTrue(e.getMessage().startsWith("--cfg: ltx-2.5-distilled+acme/tune:q8_0 is made for a guidance (cfg) of 1"), e.getMessage());
+        var dev = Video.recipe(org.fornax4j.hub.ModelCatalog.require("ltx-2.5-dev"), cfg3);
+        assertEquals(new Video.Recipe(4, 3.0, false, 0.7), dev);
+    }
+
+    @Test void withoutFfmpegItIsSaidBeforeAnythingDownloads() {
+        assumeFalse(Mp4.available(), "there is an ffmpeg here");
+        assertEquals(1, run("video", "ltx-2.5-distilled", "a fox", "-o", tmp.resolve("a.mp4").toString()));
+        assertEquals("fornax video: " + Mp4.NO_FFMPEG + "\n", err());
+    }
+
+    @Test void theProgressLineIsForATerminalAlone() throws Exception {
+        var request = org.fornax4j.sd.VideoGeneration.request("a fox", 512, 320, 25, 24, 8, 1.0, 1, true, 0.7, tmp.resolve("up.gguf"));
+        var quiet = new ByteArrayOutputStream();
+        var plain = new Video.Progress(new org.fornax4j.sd.VideoGeneration.Stages(request), new PrintStream(quiet, true), false);
+        plain.step(1, 8, 1f);
+        plain.end();
+        assertEquals(0, quiet.size(), "nothing, not even an escape code, when it isn't a terminal");
+        var tty = new ByteArrayOutputStream();
+        var p = new Video.Progress(new org.fornax4j.sd.VideoGeneration.Stages(request), new PrintStream(tty, true, StandardCharsets.UTF_8), true);
+        p.step(1, 8, 1f);
+        assertEquals("\r\033[K[fornax] draft, step 1 of 8", tty.toString(StandardCharsets.UTF_8));   // no pace to go by yet
+        Thread.sleep(20);
+        p.step(2, 8, 1f);
+        assertTrue(tty.toString(StandardCharsets.UTF_8).contains("draft, step 2 of 8, about "), tty.toString(StandardCharsets.UTF_8));
+        p.end();
+        assertTrue(tty.toString(StandardCharsets.UTF_8).endsWith("\r\033[K"));
     }
 }
