@@ -155,9 +155,10 @@ fornax-av reads ([Decoding audio](/docs/guides/audio-decoding/)): MP3, Ogg Opus 
   `UNSUPPORTED_FORMAT`, `CORRUPT`, `TOO_LONG`, `TOO_LARGE`, `TIMED_OUT` or `DECODER_CRASHED`. Its message never quotes
   the input.
 - **One at a time.** The server's plugins share the one worker, and their calls queue in the order they come. The
-  wait counts toward a call's `timeLimit`, so a call is never slower than its own limit. A decode that crashes the
-  worker fails as `DECODER_CRASHED`, and the next call starts a new one. The worker's memory is its own, outside the
-  server's model budget.
+  wait counts toward a call's `timeLimit`, so a call never waits longer than its own limit. The worker's start, on the
+  first call and after a crash, isn't counted, and a decoder that doesn't stop at the limit is ended with its worker
+  within two seconds. A decode that crashes the worker fails as `DECODER_CRASHED`, and the next call starts a new one.
+  The worker's memory is its own, outside the server's model budget.
 
 ### Start and stop
 

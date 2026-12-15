@@ -16,7 +16,8 @@ import java.util.Set;
  * @param maxDuration     the longest input decoded ({@link AudioDecodeException.Reason#TOO_LONG}): by the container's
  *                        word first, then by what is decoded
  * @param timeLimit       the most time the call takes ({@link AudioDecodeException.Reason#TIMED_OUT}), its wait for the
- *                        calls before it included
+ *                        calls before it included; a worker's start (on the first call, and after a crash) isn't
+ *                        counted, and a decoder that doesn't stop at it is ended with its worker within two seconds
  * @param maxInputBytes   the most bytes of input ({@link AudioDecodeException.Reason#TOO_LARGE}), checked before
  *                        anything is decoded
  * @param maxDecodedBytes the most PCM out, as 32-bit floats, every channel counted
