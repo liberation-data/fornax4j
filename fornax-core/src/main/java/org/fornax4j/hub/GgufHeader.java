@@ -34,8 +34,32 @@ public final class GgufHeader {
     private static final int[] SIZE = {1, 1, 2, 2, 4, 4, 4, 1, 0, 0, 8, 8, 8};
     // A key longer than this is a corrupt or hostile header; a string value this long isn't metadata, and is passed over.
     private static final long MAX_STRING = 1 << 20;
-    // More tensors than this, or a name as long as ggml's GGML_MAX_NAME (64), is a corrupt or hostile header.
-    private static final long MAX_TENSORS = 1 << 20, MAX_NAME = 64;
+    // More tensors than this, or a name this long, is a damaged header: no engine takes a name of even 160 bytes.
+    private static final long MAX_TENSORS = 1 << 20, MAX_NAME = 1024;
+
+    /**
+     * The bytes a tensor's name may take in the files {@code engine} loads, its terminating zero included: ggml's
+     * {@code GGML_MAX_NAME} as that engine is built. A name is held to it as {@code length < limit}. stable-diffusion.cpp
+     * is built with 160 and acestep.cpp and yue2.cpp with 128, for their models' longer names; llama.cpp, whisper.cpp and
+     * any other engine keep ggml's 64.
+     */
+    public static int nameLimit(String engine) {
+        return switch (engine) {
+            case "stable-diffusion.cpp" -> 160;
+            case "acestep.cpp", "yue2.cpp" -> 128;
+            case null, default -> 64;
+        };
+    }
+
+    /**
+     * Why a tensor name of {@code longest} bytes can't be loaded by {@code engine} ({@link #nameLimit}), or empty if it
+     * can: said as what it is, rather than as a header that can't be read.
+     */
+    public static Optional<String> nameTooLong(int longest, String engine) {
+        int limit = nameLimit(engine);
+        return longest < limit ? Optional.empty() : Optional.of("a tensor name of " + longest + " bytes, longer than "
+                + (engine == null ? "llama.cpp" : engine) + " takes (" + (limit - 1) + " at most)");
+    }
     // More tags than this, or a tag this long, isn't a model card's: the array is passed over.
     private static final long MAX_TAGS = 256, MAX_TAG = 256;
 
@@ -112,17 +136,29 @@ public final class GgufHeader {
      * order (the fastest-varying first, the reverse of PyTorch's and safetensors'): what a fine-tune's part is checked
      * against its base's by ({@link FineTunes}), without its data.
      */
-    public record Table(Map<String, Object> metadata, Map<String, long[]> shapes, Map<String, Long> arrayLengths) {
+    public record Table(Map<String, Object> metadata, Map<String, long[]> shapes, Map<String, Long> arrayLengths,
+                        int longestName) {
         /**
          * @param arrayLengths each array's length by key, as the metadata skips arrays (the tokenizer's tokens, whose
          *                     count is the vocabulary's size); empty where they weren't counted
+         * @param longestName  the longest tensor name's bytes: held to the engine that loads the file with
+         *                     {@link #nameTooLong}, as the table is read for any engine's
          */
         public Table {
             arrayLengths = arrayLengths == null ? Map.of() : Map.copyOf(arrayLengths);
         }
 
+        /** A table of the names in {@code shapes}. */
+        public Table(Map<String, Object> metadata, Map<String, long[]> shapes, Map<String, Long> arrayLengths) {
+            this(metadata, shapes, arrayLengths, longest(shapes.keySet()));
+        }
+
         /** A table whose arrays weren't counted. */
         public Table(Map<String, Object> metadata, Map<String, long[]> shapes) { this(metadata, shapes, Map.of()); }
+
+        private static int longest(Set<String> names) {
+            return names.stream().mapToInt(n -> n.getBytes(StandardCharsets.UTF_8).length).max().orElse(0);
+        }
     }
 
     /** The most dimensions ggml gives a tensor (GGML_MAX_DIMS); more is a corrupt or hostile header. */
@@ -131,7 +167,8 @@ public final class GgufHeader {
     /**
      * The header at the start of {@code in} (left open) as a {@link Table}: metadata then the tensors' table, read
      * through to its end, for a header over the network as from a file. Empty when {@code in} isn't a GGUF, or ends (or
-     * is damaged) before the table does.
+     * is damaged) before the table does. Its names aren't held to an engine's limit: {@link Table#longestName} is, by
+     * whoever knows which engine loads the file.
      */
     public static Optional<Table> table(InputStream in) {
         try {
@@ -141,9 +178,11 @@ public final class GgufHeader {
             Map<String, Long> lengths = new LinkedHashMap<>();
             long count = r.metadata(metadata, new HashSet<>(), lengths, key -> false);
             Map<String, long[]> shapes = new LinkedHashMap<>();
+            int longest = 0;
             for (long t = 0; t < count; t++) {
                 long name = r.length();
                 if (name >= MAX_NAME) return Optional.empty();
+                longest = Math.max(longest, (int) name);
                 String n = r.string(name);
                 long dims = r.u32();
                 if (dims > MAX_DIMS) return Optional.empty();
@@ -153,17 +192,25 @@ public final class GgufHeader {
                 r.length();   // the offset
                 if (shapes.put(n, ne) != null) return Optional.empty();   // two tensors of one name: ggml refuses the file too
             }
-            return Optional.of(new Table(metadata, shapes, lengths));
+            return Optional.of(new Table(metadata, shapes, lengths, longest));
         } catch (IOException | IllegalArgumentException | ArithmeticException e) {
             return Optional.empty();
         }
     }
 
     /**
-     * The file's whole header, its tensors' table included.
-     * @throws IOException if it isn't a GGUF, or its header is cut short or damaged
+     * The file's whole header, its tensors' table included, for llama.cpp: a name held to its limit.
+     * @throws IOException if it isn't a GGUF, or its header is cut short or damaged, or a name is too long for llama.cpp
      */
-    public static Contents contents(Path file) throws IOException {
+    public static Contents contents(Path file) throws IOException { return contents(file, "llama.cpp"); }
+
+    /**
+     * The file's whole header, its tensors' table included, for {@code engine}: each name held to its
+     * {@link #nameLimit}.
+     * @throws IOException if it isn't a GGUF, or its header is cut short or damaged, or a name is too long for
+     *                     {@code engine}, which it says
+     */
+    public static Contents contents(Path file, String engine) throws IOException {
         try (var in = new Reader(file)) {
             if (!in.isGguf()) throw new IOException(file.getFileName() + " isn't a GGUF");
             Map<String, Object> metadata = new LinkedHashMap<>();
@@ -173,6 +220,8 @@ public final class GgufHeader {
             for (long t = 0; t < count; t++) {
                 long name = in.length();
                 if (name >= MAX_NAME) throw new IOException("a tensor name of " + name + " bytes");
+                var tooLong = nameTooLong((int) name, engine);
+                if (tooLong.isPresent()) throw new IOException(tooLong.get());
                 String n = in.string(name);
                 in.skip(Math.multiplyExact(in.u32(), 8L));   // the dimensions
                 tensors.add(new Tensor(n, in.u32(), in.length()));
