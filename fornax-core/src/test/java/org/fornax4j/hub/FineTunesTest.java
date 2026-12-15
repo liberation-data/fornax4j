@@ -449,6 +449,48 @@ class FineTunesTest {
         assertTrue(fits.mismatch(gguf, false).isEmpty());
     }
 
+    /** A hub whose catalogue is a set like {@link #base}, on {@code engine}, whose diffusion model's one tensor is {@code name}. */
+    private FornaxHub longNames(String engine, String name) {
+        fake.add("base/Long", "diffusion_models/long-bf16.safetensors",
+                safetensors("model.diffusion_model." + name, "BF16", shape(8, 4)), true);
+        ModelSet longBase = ModelSet.of("long-distilled", Kind.VIDEO, "Long", engine,
+                Part.of("diffusion_model", "base/Long", "diffusion_models/long-bf16.safetensors"),
+                Part.of("vae", BASE_REPO, "vae/video-vae.safetensors"))
+                .withCapabilities(Capability.VIDEO);
+        return FornaxHub.builder().cacheRoot(dir.resolve("hub")).home(dir.resolve("home")).endpoint(fake.endpoint())
+                .token((String) null).modelFolders(ModelFolders.none()).reserveBytes(0).retryDelay(Duration.ofMillis(10))
+                .catalogue(List.of(longBase)).offline(false).build();
+    }
+
+    @Test void aNameLongerThanGgmlsDefaultFitsAnEngineBuiltForLongerOnes() throws Exception {
+        // LTX-2.5's longest, 78 bytes: past ggml's default of 64, within stable-diffusion.cpp's 160 (#930)
+        String name = "video_embeddings_connector.transformer_1d_blocks.0.attn1.to_gate_logits.weight";
+        assertTrue(name.length() >= 64 && name.length() < 160, name.length() + "");
+        fake.add("acme/Long", "split/diffusion_models/long-Q8_0.gguf", gguf(Map.of(), name, shape(8, 4)), true);
+        FineTunePlan plan = longNames("stable-diffusion.cpp", name).planFineTune(FineTuneRef.parse("long-distilled+acme/Long"), List.of());
+        assertNull(plan.refusal(), () -> plan.refusal().message());
+        assertEquals(true, plan.role("diffusion_model").orElseThrow().choices().get(0).fits());
+        assertNothingDownloaded();
+    }
+
+    @Test void aNameTooLongForTheSetsEngineIsSaidSoNotCalledUnreadable() throws Exception {
+        String name = "blocks." + "x".repeat(70) + ".weight";
+        fake.add("acme/Long", "split/diffusion_models/long-Q8_0.gguf", gguf(Map.of(), name, shape(8, 4)), true);
+        FineTunePlan plan = longNames("llama.cpp", name).planFineTune(FineTuneRef.parse("long-distilled+acme/Long"), List.of());
+        assertEquals(FineTunePlan.Refusal.MISFIT, plan.refusal().reason());
+        assertEquals("a tensor name of " + name.length() + " bytes, longer than llama.cpp takes (63 at most)",
+                plan.role("diffusion_model").orElseThrow().choices().get(0).why());
+        assertNothingDownloaded();
+    }
+
+    @Test void aNameTooLongForStableDiffusionCppIsSaidSo() throws Exception {
+        String name = "blocks." + "x".repeat(160) + ".weight";
+        fake.add("acme/Long", "split/diffusion_models/long-Q8_0.gguf", gguf(Map.of(), name, shape(8, 4)), true);
+        FineTunePlan plan = longNames("stable-diffusion.cpp", name).planFineTune(FineTuneRef.parse("long-distilled+acme/Long"), List.of());
+        assertEquals("a tensor name of " + name.length() + " bytes, longer than stable-diffusion.cpp takes (159 at most)",
+                plan.role("diffusion_model").orElseThrow().choices().get(0).why());
+    }
+
     @Test void aGgufTableOfTwoTensorsOfOneNameOrTooManyDimensionsIsNoHeader() {
         assertTrue(GgufHeader.table(new java.io.ByteArrayInputStream(gguf(Map.of(), "w", shape(4), "w", shape(8)))).isEmpty());
         assertTrue(GgufHeader.table(new java.io.ByteArrayInputStream(gguf(Map.of(), "w", shape(1, 1, 1, 1, 4)))).isEmpty());

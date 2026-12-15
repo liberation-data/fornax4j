@@ -142,7 +142,7 @@ final class AceStepMemory {
         Path lmFile = files.get("lm");
         if (lmFile == null) return new Shape(null, 0, hidden, ffn, layers, patch, VAE_CHUNK);
         try {
-            GgufHeader.Contents h = GgufHeader.contents(lmFile);
+            GgufHeader.Contents h = GgufHeader.contents(lmFile, "acestep.cpp");
             return new Shape(Lm.of(h.metadata(), "acestep.config_json"), tensorBytes(lmFile, h, "model.embed_tokens.weight"),
                     hidden, ffn, layers, patch, VAE_CHUNK);
         } catch (IOException e) {

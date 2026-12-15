@@ -155,7 +155,7 @@ final class FineTuneResolver {
 
         if (refusal == null)
             for (var e : chosen.entrySet()) {   // nothing is downloaded until every part is checked
-                String why = check(ref.repo(), commit, e.getValue(), base.part(e.getKey()).orElseThrow(), fit);
+                String why = check(ref.repo(), commit, e.getValue(), base.part(e.getKey()).orElseThrow(), base.engine(), fit);
                 if (!why.isEmpty()) {
                     refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT, misfit(ref, base, e.getKey(), e.getValue(), why));
                     break;
@@ -163,7 +163,7 @@ final class FineTuneResolver {
             }
         if (checkAll)
             for (var e : listed.entrySet())
-                for (RepoFile f : e.getValue()) check(ref.repo(), commit, f, base.part(e.getKey()).orElseThrow(), fit);
+                for (RepoFile f : e.getValue()) check(ref.repo(), commit, f, base.part(e.getKey()).orElseThrow(), base.engine(), fit);
 
         List<FineTunePlan.RoleChoices> out = new ArrayList<>();
         for (String r : roles) {
@@ -219,7 +219,7 @@ final class FineTuneResolver {
      */
     private Optional<String> classify(String repo, String commit, RepoFile f, ModelSet base, List<String> roles,
                                       Map<String, String> fit) throws IOException {
-        for (String r : roles) if (check(repo, commit, f, base.part(r).orElseThrow(), fit).isEmpty()) return Optional.of(r);
+        for (String r : roles) if (check(repo, commit, f, base.part(r).orElseThrow(), base.engine(), fit).isEmpty()) return Optional.of(r);
         return Optional.empty();
     }
 
@@ -227,18 +227,24 @@ final class FineTuneResolver {
      * Why the repo's file can't stand in for the base's part, by their headers; "" when it can. Kept in {@code fit} by
      * role and path, so a file is read and held to a role once.
      */
-    private String check(String repo, String commit, RepoFile f, Part own, Map<String, String> fit) throws IOException {
+    private String check(String repo, String commit, RepoFile f, Part own, String engine, Map<String, String> fit)
+            throws IOException {
         String k = key(own.role(), f), known = fit.get(k);
         if (known != null) return known;
-        String why = check(repo, commit, f, own).orElse("");
+        String why = check(repo, commit, f, own, engine).orElse("");
         fit.put(k, why);
         return why;
     }
 
-    /** Why the repo's file can't stand in for the base's part, by their headers; empty when it can. */
-    private Optional<String> check(String repo, String commit, RepoFile f, Part own) throws IOException {
+    /**
+     * Why the repo's file can't stand in for the base's part, by their headers; empty when it can. A GGUF's names are
+     * held to the limit of {@code engine}, the set's, which loads it ({@link GgufHeader#nameLimit}).
+     */
+    private Optional<String> check(String repo, String commit, RepoFile f, Part own, String engine) throws IOException {
         Optional<PartHeader> theirs = header(repo, commit, f.path());
         if (theirs.isEmpty()) return Optional.of("its header can't be read as a GGUF's or a safetensors file's");
+        Optional<String> tooLong = GgufHeader.nameTooLong(theirs.get().longestName, engine);
+        if (tooLong.isPresent()) return tooLong;
         Optional<PartHeader> base = baseHeader(own);
         if (base.isEmpty()) return Optional.of("the base's " + own.role() + "'s header can't be read to hold it to");
         return theirs.get().mismatch(base.get(), ModelFolders.folders(own.role()).contains("text_encoders"));

@@ -281,7 +281,7 @@ final class Anatomy {
     /** A model found by reference: its GGUF's own name ({@code general.name}), else its file's name without extension. */
     private static String referenceName(ModelSet set, ModelStatus status) {
         Path first = status.parts().get(0).path();
-        String name = first == null ? null : ModelFacts.of(first, false).name();
+        String name = first == null ? null : ModelFacts.of(first, false, engine(set)).name();
         if (name != null) return name;
         String file = set.parts().get(0).primary().fileName();
         return file.replaceAll("(?i)(-\\d{5}-of-\\d{5})?\\.(gguf|bin|onnx|safetensors)$", "");

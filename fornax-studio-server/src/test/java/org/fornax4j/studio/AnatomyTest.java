@@ -246,6 +246,16 @@ class AnatomyTest {
                 doc.get("edges"));
     }
 
+    /** A video GGUF by reference is named by its header though its names are past llama.cpp's limit: stable-diffusion.cpp's (#930). */
+    @Test void aVideoGgufByReferenceWithLongNamesHasItsOwnName() throws Exception {
+        String name = "video_embeddings_connector.transformer_1d_blocks.0.attn1.to_gate_logits.weight";   // 78 bytes
+        ModelFiles.put(cache, "acme/Video-GGUF", "video-Q8_0.gguf", GgufHeaderTest.gguf(List.of(name),
+                "general.architecture", "ltxv", "general.name", "Acme Video"));
+        var doc = ok("acme/Video-GGUF:Q8_0");
+        assertEquals("stable-diffusion.cpp", doc.get("engine"));
+        assertEquals("Acme Video", doc.get("name"));
+    }
+
     /** A split GGUF's header counts only its own file's tensors: the model's parameters are every file's, given once. */
     @Test void aSplitGgufsParametersAreTheWholeModelsOnItsFirstFile() throws Exception {
         String split = "acme/Split-GGUF";

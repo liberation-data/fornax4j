@@ -361,7 +361,8 @@ The set is put together from the repo's file list and the files' headers, before
   its dimensions in ggml's order, and ComfyUI's quantization scales are allowed for). A text encoder is held to the
   base's by its width and layers, as [another text encoder](/docs/guides/images/#another-text-encoder) is. A part of
   another shape fails the whole set, naming the file, the part and the first tensor that differs; nothing is
-  downloaded until every part fits.
+  downloaded until every part fits. A GGUF part's tensor names are held to what the set's engine takes (159 bytes for
+  stable-diffusion.cpp, which LTX-2.5's 78-byte names fit), and one with a longer name is refused as too long.
 
 A pull pins the set: the revision (default `main`) resolves to its commit, and each part to its sha256. It is kept as
 a small JSON manifest in `sets/` under Fornax4j's own folder, `FORNAX_HOME` (default `$XDG_DATA_HOME/fornax`, else
