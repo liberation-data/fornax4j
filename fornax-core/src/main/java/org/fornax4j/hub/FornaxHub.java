@@ -293,7 +293,7 @@ public final class FornaxHub {
      * Refuses {@code files} of the repo {@code info} lists at {@code revision} (null for the default branch) when one is a
      * part of a ComfyUI model set, as {@link ModelFolders#refuseSetParts} does, before anything is downloaded; and where
      * the repo's {@code base_model} ({@link RepoIndex.RepoInfo#baseModels}) is the repo a catalogue set's parts come from
-     * (in any case, as the Hub takes a repo's name), the refusal names the pull that runs it as a fine-tune of that set,
+     * (in any case, as the Hub takes a repo's name), the refusal names, a line each, the pull that runs it as a fine-tune of that set,
      * at that revision, for each such set, with the variants of the part that makes it and their sizes (#898). Those are
      * read from the Hub as {@link #planFineTune} reads them, file headers only; where that fails the command is named
      * without them.
@@ -303,23 +303,26 @@ public final class FornaxHub {
     public void refuseSetParts(RepoIndex.RepoInfo info, String revision, Collection<String> files) {
         Optional<String> why = ModelFolders.setPartRefusal(info.repo(), files);
         if (why.isEmpty()) return;
-        throw new IllegalArgumentException(why.get() + fineTuneHint(info, "main".equals(revision) ? null : revision)
-                + " Nothing was downloaded.");
+        String hint = fineTuneHint(info, "main".equals(revision) ? null : revision);
+        throw new IllegalArgumentException(why.get() + (hint.isEmpty() ? " " : hint) + "Nothing was downloaded.");
     }
 
-    /** What {@link #refuseSetParts} says to run instead: "" where the repo's base_model is no catalogue set's. */
+    /**
+     * What {@link #refuseSetParts} says to run instead, on lines of their own (each pull on one, after
+     * {@link FineTuneResolver#ARROW}): "" where the repo's base_model is no catalogue set's.
+     */
     private String fineTuneHint(RepoIndex.RepoInfo info, String revision) {
         java.util.function.Predicate<String> named = r -> info.baseModels().stream().anyMatch(r::equalsIgnoreCase);
         List<ModelSet> sets = fineTunable().stream().filter(m -> m.parts().stream().anyMatch(p -> named.test(p.primary().repo())))
                 .toList();
         if (sets.isEmpty()) return "";
         String base = sets.get(0).parts().stream().map(p -> p.primary().repo()).filter(named).findFirst().orElseThrow();
-        StringBuilder out = new StringBuilder(" It is a fine-tune of " + base + ", which runs as a set of its own: ");
-        List<String> commands = sets.stream().map(m -> "fornax pull " + new FineTuneRef(m.id(), info.repo(), revision, "<variant>"))
-                .toList();
-        out.append(String.join(", or ", commands)).append('.');
+        StringBuilder out = new StringBuilder("\nIt is a fine-tune of " + base + ", which runs as a set of its own:\n");
+        for (ModelSet m : sets)
+            out.append(FineTuneResolver.ARROW).append("fornax pull ").append(new FineTuneRef(m.id(), info.repo(), revision, "<variant>"))
+                    .append('\n');
         String variants = variants(sets.get(0), new FineTuneRef(sets.get(0).id(), info.repo(), revision, null));
-        if (!variants.isEmpty()) out.append(" Its variants: ").append(variants).append('.');
+        if (!variants.isEmpty()) out.append("Its variants: ").append(variants).append('\n');
         return out.toString();
     }
 

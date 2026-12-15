@@ -281,42 +281,50 @@ final class FineTuneResolver {
     /** What starts the line of a command to run, in a refusal. */
     static final String ARROW = "→ ";
 
+    /** The most files of one part {@link #fitting} reads the headers of: a part is in a few files of one precision. */
+    static final int MAX_FITTING = 8;
+
     /**
      * Of {@code files}, several of one part, those whose header fits the base's part: the one to take where only one
-     * does; all of them, still several, where none or more than one does.
+     * does; all of them, still several, where none or more than one does, or where there are more than
+     * {@link #MAX_FITTING} (none is read then).
      */
     private List<RepoFile> fitting(String repo, String commit, List<RepoFile> files, Part own, Map<String, String> fit)
             throws IOException {
+        if (files.size() > MAX_FITTING) return files;
         List<RepoFile> fits = new ArrayList<>();
         for (RepoFile f : files) if (check(repo, commit, f, own, fit).isEmpty()) fits.add(f);
         return fits.size() == 1 ? fits : files;
     }
 
     /**
-     * Why a plan can't choose: each part the repo has several files of that the variant doesn't settle, with its files,
-     * then every part, and what to run.
+     * Why a plan can't choose: with no variant named, the parts a variant would settle (each file of a precision of its
+     * own), with every part and the pull to name one; then each part a variant doesn't settle, with its files, and the
+     * pull that takes the base's instead.
      */
     private static String several(FineTuneRef ref, FineTuneRef named, ModelSet base, Map<String, List<RepoFile>> byRole,
                                   Map<String, List<RepoFile>> ambiguous) {
         StringBuilder b = new StringBuilder();
-        if (ref.variant() == null) {
-            b.append(ref.repo()).append(" has ").append(String.join(" and ", ambiguous.keySet().stream().map(r -> "its " + r).toList()))
-                    .append(" in several variants: name one.\n").append(listing(ref, base, byRole)).append('\n')
-                    .append(ARROW).append("fornax pull ").append(named.withVariant("<variant>")).append('\n');
-        } else {
-            for (var e : ambiguous.entrySet()) {
-                Set<String> precisions = new LinkedHashSet<>();
-                for (RepoFile f : e.getValue()) precisions.add(PartFacts.named(f.path()).precision());
-                b.append(ref.repo()).append(" has ").append(e.getValue().size()).append(' ').append(e.getKey()).append(" files")
-                        .append(precisions.size() == 1 && precisions.iterator().next() != null
-                                ? ", all " + precisions.iterator().next() : "")
-                        .append(", and none is ").append(ref.variant()).append(" alone:");
-                for (RepoFile f : e.getValue())
-                    b.append("\n  ").append(RepoIndex.CONTROL.matcher(f.path()).replaceAll("?"));
-                b.append('\n');
-            }
-            b.append(keepBase(ref, ambiguous.keySet()));
+        Map<String, List<RepoFile>> untold = new LinkedHashMap<>(ambiguous);
+        if (ref.variant() == null) untold.values().removeIf(Variants::distinct);
+        List<String> told = ambiguous.keySet().stream().filter(r -> !untold.containsKey(r)).toList();
+        if (!told.isEmpty()) {
+            b.append(ref.repo()).append(" has ").append(String.join(" and ", told.stream().map(r -> "its " + r).toList()))
+                    .append(" in several variants: name one.\n").append(listing(ref, base, byRole)).append('\n');
+            if (untold.isEmpty()) b.append(ARROW).append("fornax pull ").append(named.withVariant("<variant>")).append('\n');
         }
+        for (var e : untold.entrySet()) {
+            Set<String> precisions = new LinkedHashSet<>();
+            for (RepoFile f : e.getValue()) precisions.add(PartFacts.named(f.path()).precision());
+            b.append(ref.repo()).append(" has ").append(e.getValue().size()).append(' ').append(e.getKey()).append(" files")
+                    .append(precisions.size() == 1 && precisions.iterator().next() != null
+                            ? ", all " + precisions.iterator().next() : "")
+                    .append(ref.variant() == null ? ", which no variant tells apart:" : ", and none is " + ref.variant() + " alone:");
+            for (RepoFile f : e.getValue())
+                b.append("\n  ").append(RepoIndex.CONTROL.matcher(f.path()).replaceAll("?"));
+            b.append('\n');
+        }
+        if (!untold.isEmpty()) b.append(keepBase(told.isEmpty() ? ref : named.withVariant("<variant>"), untold.keySet()));
         return b.append("Nothing was downloaded.").toString();
     }
 

@@ -668,10 +668,10 @@ class PullTest {
             for (String[] argv : List.of(new String[] {"acme/Tune"}, new String[] {"acme/Tune:Q8_0"}, new String[] {"acme/Tune@v2:Q8_0"})) {
                 String at = argv[0].contains("@v2") ? "@v2" : "";
                 var e = assertThrows(Main.Failure.class, () -> pullFrom(hub, argv), String.join(" ", argv));
-                assertTrue(e.getMessage().contains(" It is a fine-tune of Lightricks/LTX-2.5, which runs as a set of its own: "
-                        + "fornax pull ltx-2.5-distilled+acme/Tune" + at + ":<variant>, or fornax pull ltx-2.5-dev+acme/Tune" + at
-                        + ":<variant>."), e.getMessage());
-                assertTrue(e.getMessage().endsWith(" Nothing was downloaded."), e.getMessage());
+                assertTrue(e.getMessage().contains("\nIt is a fine-tune of Lightricks/LTX-2.5, which runs as a set of its own:\n"
+                        + "→ fornax pull ltx-2.5-distilled+acme/Tune" + at + ":<variant>\n→ fornax pull ltx-2.5-dev+acme/Tune" + at
+                        + ":<variant>\n"), e.getMessage());
+                assertTrue(e.getMessage().endsWith("\nNothing was downloaded."), e.getMessage());
             }
             assertFalse(Files.exists(root.resolve("hub/models--acme--Tune")), "nothing in the cache");
         } finally {

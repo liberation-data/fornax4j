@@ -444,9 +444,9 @@ class FineTunesTest {
         fake.cardData(TUNE, "{\"base_model\":[\"someone/Other\",\"" + BASE_REPO + "\"]}");
         String m = refusal(hub(false), TUNE + ":Q8_0");
         assertTrue(m.startsWith(TUNE + " split/diffusion_models/tune-Q8_0.gguf is a part of a ComfyUI model set"), m);
-        assertTrue(m.contains(" It is a fine-tune of " + BASE_REPO + ", which runs as a set of its own: fornax pull tiny-distilled+"
-                + TUNE + ":<variant>."), m);
-        assertTrue(m.matches("(?s).* Its variants: q4_k_m \\(\\d+ B\\), q8_0 \\(\\d+ B\\), fp8_e4m3fn \\(\\d+ B\\)\\. Nothing was downloaded\\."), m);
+        assertTrue(m.contains(" as the sets fornax models lists.\nIt is a fine-tune of " + BASE_REPO
+                + ", which runs as a set of its own:\n→ fornax pull tiny-distilled+" + TUNE + ":<variant>\n"), m);
+        assertTrue(m.matches("(?s).*\nIts variants: q4_k_m \\(\\d+ B\\), q8_0 \\(\\d+ B\\), fp8_e4m3fn \\(\\d+ B\\)\nNothing was downloaded\\."), m);
         assertNothingDownloaded();
     }
 
@@ -468,7 +468,7 @@ class FineTunesTest {
                 .token((String) null).modelFolders(ModelFolders.none()).reserveBytes(0).retryDelay(Duration.ofMillis(10))
                 .catalogue(List.of(base, dev)).offline(false).build();
         String m = refusal(both, TUNE + ":Q8_0");
-        assertTrue(m.contains("fornax pull tiny-distilled+" + TUNE + ":<variant>, or fornax pull tiny-dev+" + TUNE + ":<variant>."), m);
+        assertTrue(m.contains("→ fornax pull tiny-distilled+" + TUNE + ":<variant>\n→ fornax pull tiny-dev+" + TUNE + ":<variant>\n"), m);
         assertNothingDownloaded();
     }
 
@@ -493,9 +493,107 @@ class FineTunesTest {
         fake.cardData(TUNE, "{\"base_model\":\"" + BASE_REPO.toLowerCase(java.util.Locale.ROOT) + "\"}");
         String commit = FakeHub.commit(TUNE);
         String m = refusal(hub(false), TUNE + "@" + commit + ":Q8_0");
-        assertTrue(m.contains("fornax pull tiny-distilled+" + TUNE + "@" + commit + ":<variant>."), m);
-        assertTrue(m.contains(" Its variants: q4_k_m"), m);
+        assertTrue(m.contains("→ fornax pull tiny-distilled+" + TUNE + "@" + commit + ":<variant>\n"), m);
+        assertTrue(m.contains("\nIts variants: q4_k_m"), m);
         assertEquals(List.of(TUNE + "@" + commit, TUNE + "@" + commit), fake.listings);
+        assertNothingDownloaded();
+    }
+
+    // ---- several files of a part that the variant doesn't settle (#898) ----
+
+    static final String UP = "acme/Up";
+    /** An upscaler of another shape than the base's, as a temporal one is beside a spatial one. */
+    static final byte[] TEMPORAL = safetensors("up.weight", "BF16", shape(4, 8));
+
+    /** acme/Up: its diffusion model at Q8_0 (and Q4_K_M too, where {@code q4}), and these upscalers, all bf16. */
+    private List<FakeHub.File> up(boolean q4, byte[]... upscalers) {
+        fake.add(UP, "split/diffusion_models/up-Q8_0.gguf", q8.content(), true);
+        if (q4) fake.add(UP, "split/diffusion_models/up-Q4_K_M.gguf", this.q4.content(), true);
+        List<FakeHub.File> out = new java.util.ArrayList<>();
+        for (int i = 0; i < upscalers.length; i++)
+            out.add(fake.add(UP, "split/latent_upscale_models/up-" + (char) ('a' + i) + "-x2-bf16.safetensors", upscalers[i], true));
+        return out;
+    }
+
+    /** {@code b} with {@code n} bytes more past its header: the same header, another file. */
+    private static byte[] another(byte[] b, int n) { return java.util.Arrays.copyOf(b, b.length + n); }
+
+    @Test void ofTwoFilesOfAPartInOnePrecisionTheOneThatFitsTheBasesIsTaken() throws Exception {
+        up(false, TEMPORAL, UPSCALER);
+        for (String ref : List.of("tiny-distilled+acme/Up:q8_0", "tiny-distilled+acme/Up")) {
+            FineTunePlan plan = hub(false).planFineTune(FineTuneRef.parse(ref), List.of());
+            assertNull(plan.refusal(), ref);
+            var up = plan.role("upscaler").orElseThrow();
+            assertEquals("split/latent_upscale_models/up-b-x2-bf16.safetensors", up.chosen(), ref);
+            assertEquals(List.of(false, true), up.choices().stream().map(FineTunePlan.Choice::fits).toList(), ref);
+            assertEquals("split/latent_upscale_models/up-b-x2-bf16.safetensors",
+                    hub(false).fineTune(FineTuneRef.parse(ref), List.of()).part("upscaler").orElseThrow().primary().file(), ref);
+        }
+        assertNothingDownloaded();
+    }
+
+    @Test void twoFilesOfAPartThatBothFitAreNamedWithTheirPrecisionAndThePullThatKeepsTheBases() throws Exception {
+        up(false, UPSCALER, another(UPSCALER, 1));
+        var e = assertThrows(IllegalArgumentException.class, () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Up:q8_0"), List.of()));
+        assertEquals("acme/Up has 2 upscaler files, all bf16, and none is q8_0 alone:\n"
+                + "  split/latent_upscale_models/up-a-x2-bf16.safetensors\n  split/latent_upscale_models/up-b-x2-bf16.safetensors\n"
+                + "To take the base's upscaler instead:\n→ fornax pull tiny-distilled+acme/Up:q8_0 --keep upscaler\n"
+                + "Nothing was downloaded.", e.getMessage());
+        // with no variant named, naming one wouldn't settle it, so the refusal says so rather than to name one
+        var none = assertThrows(IllegalArgumentException.class, () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Up"), List.of()));
+        assertEquals("acme/Up has 2 upscaler files, all bf16, which no variant tells apart:\n"
+                + "  split/latent_upscale_models/up-a-x2-bf16.safetensors\n  split/latent_upscale_models/up-b-x2-bf16.safetensors\n"
+                + "To take the base's upscaler instead:\n→ fornax pull tiny-distilled+acme/Up --keep upscaler\n"
+                + "Nothing was downloaded.", none.getMessage());
+        // as it says, the base's is taken
+        assertEquals(base.part("upscaler").orElseThrow(), hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Up:q8_0"),
+                List.of("upscaler")).part("upscaler").orElseThrow());
+        assertNothingDownloaded();
+    }
+
+    @Test void twoFilesOfAPartThatNeitherFitsAreRefusedAsSeveralEachSayingWhy() throws Exception {
+        up(false, TEMPORAL, another(TEMPORAL, 1));
+        FineTunePlan plan = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Up:q8_0"), List.of());
+        assertEquals(FineTunePlan.Refusal.SEVERAL_VARIANTS, plan.refusal().reason());
+        assertTrue(plan.refusal().message().startsWith("acme/Up has 2 upscaler files, all bf16, and none is q8_0 alone:"), plan.refusal().message());
+        var up = plan.role("upscaler").orElseThrow();
+        assertNull(up.chosen());
+        assertEquals(List.of(false, false), up.choices().stream().map(FineTunePlan.Choice::fits).toList());
+        assertNothingDownloaded();
+    }
+
+    @Test void aPartAVariantWouldSettleAndOneItWouldntAreEachSaidWithThePullForBoth() throws Exception {
+        up(true, UPSCALER, another(UPSCALER, 1));
+        String m = assertThrows(IllegalArgumentException.class,
+                () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Up"), List.of())).getMessage();
+        assertTrue(m.startsWith("acme/Up has its diffusion_model in several variants: name one.\nIts parts:"), m);
+        assertTrue(m.contains("\nacme/Up has 2 upscaler files, all bf16, which no variant tells apart:\n"), m);
+        assertTrue(m.endsWith("\n→ fornax pull tiny-distilled+acme/Up:<variant> --keep upscaler\nNothing was downloaded."), m);
+        assertNothingDownloaded();
+    }
+
+    @Test void manyFilesOfAPartAreNotEachReadToChooseOne() throws Exception {
+        byte[][] many = new byte[FineTuneResolver.MAX_FITTING + 1][];
+        for (int i = 0; i < many.length; i++) many[i] = another(UPSCALER, i);
+        List<FakeHub.File> files = up(false, many);
+        var e = assertThrows(IllegalArgumentException.class, () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Up:q8_0"), List.of()));
+        assertTrue(e.getMessage().startsWith("acme/Up has " + many.length + " upscaler files, all bf16"), e.getMessage());
+        for (FakeHub.File f : files) assertEquals(0, fake.gets(f), f.path());
+        assertNothingDownloaded();
+    }
+
+    @Test void aProjectorBesideATextEncoderIsNoTextEncoder() throws Exception {
+        fake.add("acme/Enc", "split/diffusion_models/enc-Q8_0.gguf", q8.content(), true);
+        fake.add("acme/Enc", "split/text_encoders/enc-fp8.safetensors", safetensors(
+                "model.embed_tokens.weight", "F8_E4M3", shape(32, 16),
+                "model.layers.0.mlp.weight", "F8_E4M3", shape(16, 16),
+                "model.layers.1.mlp.weight", "F8_E4M3", shape(16, 16)), true);
+        fake.add("acme/Enc", "split/text_encoders/mmproj-enc-F16.gguf", gguf(Map.of("general.architecture", "clip"), "v.w", shape(4, 4)), true);
+        FineTunePlan plan = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Enc"), List.of());
+        assertNull(plan.refusal(), () -> plan.refusal().message());
+        var llm = plan.role("llm").orElseThrow();
+        assertEquals("split/text_encoders/enc-fp8.safetensors", llm.chosen());
+        assertEquals(List.of("split/text_encoders/enc-fp8.safetensors"), llm.choices().stream().map(FineTunePlan.Choice::file).toList());
         assertNothingDownloaded();
     }
 
