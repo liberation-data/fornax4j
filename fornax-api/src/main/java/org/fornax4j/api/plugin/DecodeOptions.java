@@ -11,7 +11,8 @@ import java.util.Set;
  *
  * @param sampleRate      the output's rate in Hz, from 1000 to 768000; 0 keeps the input's
  * @param channels        1 for mono (two channels averaged, more mixed down first), 2 for stereo (mono put on both
- *                        sides), or 0 to keep the input's (more than two mixed down to two)
+ *                        sides), or 0 to keep the input's (more than two mixed down to two, and two with the same
+ *                        samples given as one)
  * @param maxDuration     the longest input decoded ({@link AudioDecodeException.Reason#TOO_LONG}): by the container's
  *                        word first, then by what is decoded
  * @param timeLimit       the most time the call takes ({@link AudioDecodeException.Reason#TIMED_OUT}), its wait for the
@@ -19,7 +20,9 @@ import java.util.Set;
  * @param maxInputBytes   the most bytes of input ({@link AudioDecodeException.Reason#TOO_LARGE}), checked before
  *                        anything is decoded
  * @param maxDecodedBytes the most PCM out, as 32-bit floats, every channel counted
- *                        ({@link AudioDecodeException.Reason#TOO_LARGE}): what the call may add to the server's heap
+ *                        ({@link AudioDecodeException.Reason#TOO_LARGE}): what the call's result holds in the server's
+ *                        heap. While it decodes, the server briefly holds up to about four times this (the samples
+ *                        as they arrive, and their copies), one call at a time
  * @param containers      the containers accepted, from {@link AudioDecoder#containers()}; empty: all of the build's
  * @param codecs          the codecs accepted, from {@link AudioDecoder#codecs()}; empty: all of the build's
  */

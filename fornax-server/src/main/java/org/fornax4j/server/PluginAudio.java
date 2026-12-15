@@ -92,16 +92,16 @@ final class PluginAudio implements AutoCloseable {
             if (input.length > options.maxInputBytes())
                 throw new AudioDecodeException(AudioDecodeException.Reason.TOO_LARGE, input.length
                         + " bytes of input, over the " + options.maxInputBytes() + " allowed");
-            long deadline = System.nanoTime() + options.timeLimit().toNanos();
+            long limit = saturatedNanos(options.timeLimit()), start = System.nanoTime();
             try {
-                if (!queue.tryLock(options.timeLimit().toNanos(), TimeUnit.NANOSECONDS)) throw timedOut(options, true);
+                if (!queue.tryLock(limit, TimeUnit.NANOSECONDS)) throw timedOut(options, true);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 throw new AudioDecodeException(AudioDecodeException.Reason.TIMED_OUT,
                         "interrupted while waiting for the decodes before it");
             }
             try {
-                long left = deadline - System.nanoTime();
+                long left = limit - (System.nanoTime() - start);   // never overflows, as start + limit could
                 if (left <= 0) throw timedOut(options, true);
                 Backend d;
                 synchronized (PluginAudio.this) {
@@ -119,6 +119,12 @@ final class PluginAudio implements AutoCloseable {
         @Override public Set<String> containers() { return org.fornax4j.av.AudioDecoder.formats().containers(); }
 
         @Override public Set<String> codecs() { return org.fornax4j.av.AudioDecoder.formats().codecs(); }
+    }
+
+    /** {@code d} in nanoseconds, a duration too long for a long as the longest one (as ModelPool reads its timeout). */
+    private static long saturatedNanos(Duration d) {
+        try { return d.toNanos(); }
+        catch (ArithmeticException tooLong) { return Long.MAX_VALUE; }
     }
 
     private static AudioDecodeException timedOut(DecodeOptions o, boolean waiting) {
@@ -142,7 +148,8 @@ final class PluginAudio implements AutoCloseable {
 
     /**
      * fornax-av's audio as fornax-api's: one channel as it is, two interleaved. Asked for the input's own channels, a
-     * result with the same samples on both sides is mono, as fornax-av gives a mono input.
+     * result with the same samples on both sides is mono: fornax-av's Audio always has two sides (a mono input's are
+     * copies), so a stereo input whose channels are the same comes as one too, losing nothing.
      */
     static DecodedAudio decoded(Audio a, int channels) {
         boolean mono = channels == 1 || channels == 0 && (a.left() == a.right() || Arrays.equals(a.left(), a.right()));

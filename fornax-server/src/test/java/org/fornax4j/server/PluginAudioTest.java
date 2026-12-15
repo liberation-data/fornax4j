@@ -162,6 +162,59 @@ class PluginAudioTest {
     }
 
     @Test
+    void aTimeLimitTooLongForNanosecondsIsTheLongestOne() {
+        Fake fake = new Fake(null, (i, d) -> MONO);
+        DecodedAudio out = offered(fake).decode(new byte[4], DecodeOptions.DEFAULT.withTimeLimit(Duration.ofSeconds(Long.MAX_VALUE)));
+        assertEquals(1, out.channels());
+        assertTrue(fake.asked.getFirst().timeLimit().compareTo(Duration.ofDays(365)) > 0, fake.asked.getFirst().timeLimit().toString());
+    }
+
+    @Test
+    void anInterruptedWaitDecodesNothingAndKeepsTheInterrupt() throws Exception {
+        Fake fake = new Fake(null, (i, d) -> MONO);
+        PluginAudio audio = new PluginAudio(() -> fake);
+        AudioDecoder d = audio.decoder().orElseThrow();
+        Thread.currentThread().interrupt();
+        try {
+            var e = assertThrows(AudioDecodeException.class, () -> d.decode(new byte[4]));
+            assertEquals(AudioDecodeException.Reason.TIMED_OUT, e.reason());
+            assertTrue(Thread.currentThread().isInterrupted(), "the interrupt was lost");
+        } finally {
+            Thread.interrupted();
+        }
+        assertTrue(fake.asked.isEmpty());
+        assertFalse(audio.queue.isLocked(), "the queue was left locked");
+        d.decode(new byte[4]);   // and the next call goes ahead
+        assertEquals(1, fake.asked.size());
+    }
+
+    @Test
+    void theQueueIsFreedWhateverTheDecodeEndsIn() {
+        Fake crashing = new Fake(null, (i, d) -> { throw new AvException(AvException.Reason.DECODER_CRASHED, "exit 139"); });
+        PluginAudio audio = new PluginAudio(() -> crashing);
+        AudioDecoder d = audio.decoder().orElseThrow();
+        assertEquals(AudioDecodeException.Reason.DECODER_CRASHED, assertThrows(AudioDecodeException.class, () -> d.decode(new byte[4])).reason());
+        assertFalse(audio.queue.isLocked());
+        Fake backlogged = new Fake(null, (i, o) -> { throw new AvException(AvException.Reason.BACKLOGGED, "full"); });
+        PluginAudio other = new PluginAudio(() -> backlogged);
+        assertThrows(IllegalStateException.class, () -> other.decoder().orElseThrow().decode(new byte[4]));
+        assertFalse(other.queue.isLocked());
+        audio.close();
+        assertThrows(IllegalStateException.class, () -> d.decode(new byte[4]));
+        assertFalse(audio.queue.isLocked());
+    }
+
+    @Test
+    void asForTheInputsOwnChannelsTwoTheSameComeAsOne() {
+        // fornax-av's Audio has two sides whatever the input, so a stereo input whose two channels are the same reads as mono
+        float[] same = {0.5f, -0.5f};
+        DecodedAudio out = PluginAudio.decoded(new Audio(same, same.clone(), 8000), 0);
+        assertEquals(1, out.channels());
+        assertArrayEquals(same, out.samples());
+        assertEquals(2, PluginAudio.decoded(new Audio(same, same.clone(), 8000), 2).channels(), "asked for two, it gets two");
+    }
+
+    @Test
     void eachRefusalOfAWholeInputKeepsItsReason() {
         for (AvException.Reason r : AvException.Reason.values()) {
             if (r == AvException.Reason.BACKLOGGED) {

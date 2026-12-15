@@ -40,6 +40,9 @@ class PluginAudioDecodeTest {
             assertEquals(AudioDecodeException.Reason.UNSUPPORTED_FORMAT, e.reason());
             var only = assertThrows(AudioDecodeException.class, () -> d.decode(fixture("tone.ogg"), DecodeOptions.DEFAULT.withContainers("mp3")));
             assertEquals(AudioDecodeException.Reason.UNSUPPORTED_FORMAT, only.reason());
+            // past its bound of samples out, refused rather than held in the server's heap
+            var big = assertThrows(AudioDecodeException.class, () -> d.decode(fixture("tone.ogg"), DecodeOptions.DEFAULT.withMaxDecodedBytes(4096)));
+            assertEquals(AudioDecodeException.Reason.TOO_LARGE, big.reason());
         }
     }
 }
