@@ -284,6 +284,34 @@ public final class AudioDecoder implements AutoCloseable {
         return worker;
     }
 
+    /**
+     * Why this decoder can't decode here, without starting its worker: an OS where the worker isn't confined yet, no
+     * ffmpeg libraries found, or a kernel whose Landlock can't confine the worker while its {@link Confinement} refuses
+     * to decode without it. Empty when it can, so a host can say whether it offers decoding before anything is decoded.
+     * It finds the libraries (extracting the jar's) and asks the sandbox program for the Landlock ABI, as the first
+     * decode does; the answer to that is kept, so the decode doesn't ask again.
+     */
+    public Optional<String> unavailable() {
+        String refused = refusal(System.getProperty("os.name"));
+        if (refused != null) return Optional.of(refused);
+        Path folder;
+        try {
+            folder = FfmpegNatives.folder(ownFolder(options));
+        } catch (UnsatisfiedLinkError e) {
+            return Optional.of(e.getMessage());
+        }
+        if (confinement.whenUnconfined() == Confinement.Unconfined.WARN) return Optional.empty();
+        SandboxLauncher.Abi found = confinement.pretendNoLandlock() ? new SandboxLauncher.Abi(-1, null)
+                : SandboxLauncher.abi(SandboxLauncher.program(folder));
+        if (found.abi() >= 4) return Optional.empty();
+        try {
+            Sandbox.unconfined(false, found);   // throws, saying why, as the first decode would
+            throw new AssertionError("Sandbox.unconfined refuses without warn");
+        } catch (IllegalStateException e) {
+            return Optional.of(e.getMessage());
+        }
+    }
+
     /** Where the guide says why fornax-av decodes on Linux only, for now. */
     static final String WHERE_IT_DECODES = "https://fornax4j.org/docs/guides/audio-decoding/#the-worker-and-how-it-is-confined";
 
@@ -297,6 +325,9 @@ public final class AudioDecoder implements AutoCloseable {
         return "fornax-av decodes only on Linux for now: on " + (os.contains("mac") ? "macOS" : os.contains("win") ? "Windows" : osName)
                 + " its worker isn't confined yet, so it refuses (see " + WHERE_IT_DECODES + ")";
     }
+
+    /** For tests: the worker, if one has been made, without making one. */
+    synchronized Worker workerIfStarted() { return worker; }
 
     /** For tests: what started the worker's JVM confined (Linux), or null. */
     synchronized SandboxLauncher launcher() {

@@ -36,6 +36,29 @@ class UnconfinedTest {
         }
     }
 
+    @Test void saysWhetherItCanDecodeWithoutStartingItsWorker() {
+        Natives.assumeBundled();
+        try (AudioDecoder refusing = AudioDecoder.open(Worker.Options.DEFAULT, Confinement.DEFAULT.pretendingNoLandlock());
+             AudioDecoder warning = AudioDecoder.open(Worker.Options.DEFAULT,
+                     Confinement.DEFAULT.withWhenUnconfined(Confinement.Unconfined.WARN).pretendingNoLandlock())) {
+            String why = refusing.unavailable().orElseThrow();
+            assertTrue(why.contains("fornax-av refuses to decode unconfined: this kernel has no Landlock"), why);
+            assertEquals(java.util.Optional.empty(), warning.unavailable());
+            assertTrue(refusing.workerIfStarted() == null && warning.workerIfStarted() == null, "a worker started");
+        }
+    }
+
+    @Test void saysSoWhenItFindsNoFfmpegLibraries() {
+        String before = System.getProperty(FfmpegNatives.PROPERTY);
+        System.setProperty(FfmpegNatives.PROPERTY, "relative/folder");
+        try (AudioDecoder d = AudioDecoder.open()) {
+            String why = d.unavailable().orElseThrow();
+            assertTrue(why.contains("is a relative path"), why);
+        } finally {
+            if (before == null) System.clearProperty(FfmpegNatives.PROPERTY); else System.setProperty(FfmpegNatives.PROPERTY, before);
+        }
+    }
+
     @Test void macOSAndWindowsAreRefusedWhateverTheConfinement() {
         assertEquals(null, AudioDecoder.refusal("Linux"));
         for (String os : new String[] {"Mac OS X", "Windows 11", "Windows Server 2025"}) {
