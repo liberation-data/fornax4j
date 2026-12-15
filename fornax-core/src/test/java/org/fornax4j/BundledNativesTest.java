@@ -231,6 +231,14 @@ class BundledNativesTest {
         try (var loader = loader(unstampedJar("same.jar", Map.of(entry, "the library", stamp, NativesStamps.stamp("9.9.9-SNAPSHOT", dir, expected.inputs()))))) {
             assertTrue(withCache(cache, loader, () -> BundledNatives.find("fornax_test")).isPresent());
         }
+        // a stamp written with Windows line endings reads the same
+        try (var loader = loader(unstampedJar("crlf.jar", Map.of(entry, "the library", stamp, NativesStamps.matching(dir).replace("\n", "\r\n"))))) {
+            assertTrue(withCache(cache, loader, () -> BundledNatives.find("fornax_test")).isPresent());
+        }
+        // a fornax-core built without natives-expected.properties checks nothing, stamp or none
+        try (var loader = loader(unstampedJar("none.jar", Map.of(entry, "the library")))) {
+            BundledNatives.checkStamp(loader.getResource(entry), dir, null);
+        }
         // ONNX Runtime's jars (<os>-<arch>/, no backend) carry no stamp, and need none
         try (var loader = loader(unstampedJar("ort.jar", Map.of(BundledNatives.ROOT + platform + "/" + file, "one build for every backend")))) {
             assertTrue(withCache(cache, loader, () -> BundledNatives.find("fornax_test")).isPresent());

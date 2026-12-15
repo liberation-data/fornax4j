@@ -427,7 +427,7 @@ jobs:
             for p in $(sed -n 's/^platforms=//p' native/ffmpeg/ffmpeg.properties | tr ',' ' '); do mkdir -p "build/ffmpeg/$p"; done
           fi
           fetch() {
-            ./gradlew --no-daemon "$NAT" "$NAT" "$ORT" "$FF" "$@" resolveDependencies spotlessCheck \
+            ./gradlew --no-daemon "$NAT" "$ORT" "$FF" "$@" resolveDependencies spotlessCheck \
               && samples/hello-fornax/gradlew --no-daemon "$@" -p samples/hello-fornax help \
               && mvn -B -ntp -f samples/hello-fornax/pom.xml "${RESOLVE%:*}:resolve-plugins" -Dmaven.repo.local="$RUNNER_TEMP/m2"
           }
