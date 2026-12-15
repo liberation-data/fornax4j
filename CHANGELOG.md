@@ -1,5 +1,122 @@
 # Changelog
 
+## 0.4.3 (2026-12-15)
+
+Community fine-tunes of a catalogue set (LTX-2.5, FLUX, Qwen-Image, Z-Image, ...) now run as sets of their own,
+and fornax-av decodes audio files and live streams on Linux, in a confined worker process. Fornax4j Studio's server
+can show a model's anatomy and plan a fine-tune before downloading it, keys and tokens no longer print their value,
+and the docs can be downloaded as one file. Fornax4j Studio 0.4.3 ships on this release.
+
+### Behaviour changes
+
+- A worker's exception of a type that isn't listed now arrives as a `WorkerException`, where it used to arrive as itself
+  when its class had a public (String) constructor: an engine module, or a third-party `WorkerService`'s caller,
+  registers its own types with `Worker.rebuilds`. An error a worker throws arrives as a `WorkerException` whose cause
+  is the error. ([#915](https://github.com/liberation-data/fornax4j/pull/915))
+
+### Fine-tunes, downloads and Studio
+
+- Fine-tunes of a set: a community fine-tune of a multi-part image or video set (LTX-2.5, FLUX, Qwen-Image, Z-Image,
+  ...) runs as a set of its own, named `<set>+<org/name>[@REV][:VARIANT]` wherever a catalogue alias is
+  (`FornaxHub.fetch`, `fornax pull`, a command's model, `fornax server -m`, a server's download route), or pulled with
+  `fornax pull <set> --from <org/name> --variant VARIANT [--keep ROLE,...]`. The repo's files are matched to the set's
+  parts by ComfyUI's folders (`split/`, `split_files/`, at any depth) or by their headers; the variant picks a precision
+  (`q8_0`, `q4_k_m`, `fp8`, `int8`, ...), and without one a repo with several lists them, with sizes, and downloads
+  nothing. Each part's header is read with a `Range` request (`RepoIndex.safetensorsHeader`, `RepoIndex.ggufHeader`)
+  and checked against the base's before anything is downloaded: one of another shape is refused, naming the part and
+  the first tensor that differs. Parts the repo lacks, and those `--keep` names, are the base's. A pull pins the
+  repo's commit and each file's sha256 and keeps the set as a manifest in `FORNAX_HOME/sets/`, so its reference names
+  it offline too (a pull that can't save it fails, saying where; running one on disk never needs `FORNAX_HOME`
+  writable); `fornax list`, a server's `GET /v1/models` and `ModelCatalog.withSaved()` list it beside the catalogue's
+  sets, and `fornax rm` removes it. A fine-tune behaves as its base wherever Fornax4j keys behaviour on a set
+  (`ModelCatalog.base`): steps, guidance, the video recipe, capabilities
+  ([#890](https://github.com/liberation-data/fornax4j/issues/890)).
+- `fornax pull` and `FornaxHub.fetch` refuse a file that is one part of a ComfyUI model set (in a `diffusion_models/`,
+  `text_encoders/`, `vae/` or other ComfyUI folder, as community fine-tunes in a `split/` layout ship them) before
+  downloading anything: alone it can't run, and a diffusion model's file is tens of GB. `fornax pull` on such a repo no
+  longer offers its parts to choose from. An engine's per-file reference (`DiffusionModel`'s `vae_path`, `fornax image --text-encoder`)
+  still takes one, and a file in `checkpoints/` or `LLM/`, a whole model, is fetched as before ([#889](https://github.com/liberation-data/fornax4j/issues/889)).
+- A fine-tune's part already in the cache has its header read through the same 64 MiB cap as a read from the Hub
+  ([#904](https://github.com/liberation-data/fornax4j/issues/904)).
+- A model's anatomy: `Pipelines`, one table in fornax-core of how data flows through each catalogue set's parts (each
+  role's category, label and one plain line about it, the inputs, outputs and edges, keyed by the base set's roles, so
+  a fine-tune is drawn as its base), and `PartFacts`, what a part's GGUF or safetensors header says of it (precision,
+  parameters, layers, width, context length, vocabulary size, quantization, tokenizer). Fornax4j Studio's server answers
+  `GET /api/models/anatomy?id=` from the disk alone, and `POST /api/models/finetune/plan` gives a fine-tune's parts in
+  the same shape, each with the repo's files that could be it, whether each fits and why not, and a refusal (several
+  variants, a misfit) as data, nothing downloaded (`FornaxHub.planFineTune`, `FineTunePlan`). A plan gives the reference
+  to pull, pinned to the commit it read, and the parts to keep with it; each file's variant, which chooses it when planned
+  again; and the repo's licence as its card states it and whether it is gated, from the file list's answer. Supporting
+  files (a tokenizer, a config, weights kept beside another part's) are parts of their own categories, `data` and
+  `config`, each naming the part it belongs to. Studio's
+  `/api/models/pull` takes a fine-tune's reference and `keep`, and its models listing gives each model's
+  `residentBytes` on this computer too. A stage event on the generation streams, `{node, elapsedMs}`, is reserved
+  ([#899](https://github.com/liberation-data/fornax4j/issues/899)).
+
+### Audio
+
+- fornax-av: decode audio files and live streams to fornax-core's `Audio` with FFmpeg's LGPL libraries: MP3, Ogg Opus
+  and Vorbis, FLAC, WebM/Matroska Opus and WAV (PCM, μ-law, A-law), at the sample rate and channels asked for.
+  `AudioDecoder.decode` takes bytes, a file or a stream; `probe` reads the container, codec, channels, rate and
+  duration without decoding; `stream` gives a `PushDecoder` for live chunks (WebM/Opus from a browser), fed in any
+  sizes. Every decode runs in a worker process, never in yours: one warm worker per decoder, with a small heap,
+  memory limits, a time limit (a decoder that doesn't stop is killed), no way to start a process, and Landlock and a
+  system-call filter confining it from its JVM's first instruction (started through `fornax-av-sandbox`, shipped in
+  the Linux jars): it reads only what it runs from, writes only its own private shared-memory folder (deleted after
+  use, nothing run from it), can't open network or local sockets (it is handed its one connection), and can't signal
+  other processes; it refuses to decode on a kernel without Landlock ABI 4 (Linux 6.7), unless told to decode
+  anyway. Linux only for now: on macOS and Windows the worker isn't confined yet, so it refuses to decode there. Limits on duration, input and output size, and an allowlist of formats; an
+  `AvException` says why an input was refused (`UNSUPPORTED_FORMAT` naming what the build reads, `CORRUPT`,
+  `TOO_LONG`, `TOO_LARGE`, `TIMED_OUT`, `DECODER_CRASHED`). A decoder's streams share one budget for what they hold
+  in its worker, unread input and unpulled PCM (an eighth of the worker's heap, or `Confinement.withStreamBudget`):
+  while it is full decoding pauses until you pull, and a feed that doesn't fit is refused as `BACKLOGGED`, the
+  stream going on. FFmpeg 9.1's libraries come in
+  `org.fornax4j:fornax-ffmpeg-<os>-<arch>` jars, now on Maven Central, LGPL-only with the exact source beside them, and
+  `-Dfornax.ffmpeg.library.path` swaps in your own build ([#894](https://github.com/liberation-data/fornax4j/issues/894)).
+- A Whisper transcription that is cancelled no longer logs whisper.cpp's `failed to encode`, `failed to decode`,
+  `failed to auto-detect language` or `encoder_begin_callback returned false` as errors (they go to the verbose log
+  only). A live transcription closed partway through a window, as one is when its client disconnects, logged them, and
+  they looked like a broken model. The caller still gets its `CancellationException`, and a transcription that really
+  fails still logs whisper.cpp's error and throws ([#913](https://github.com/liberation-data/fornax4j/issues/913)).
+
+### Workers
+
+- `Worker` bounds what the parent accepts from a worker: a payload up to `Worker.Options.maxPayload` (1 GiB by default),
+  checked against its frame and its shared-memory file before anything is mapped or copied; a call's events waiting
+  for its caller up to `Worker.Options.eventBacklog` (256 MiB by default), past which the call fails with a
+  `StreamOverflowException` and is cancelled, while the worker's other calls go on; an error's causes, stack and
+  message cut to a fixed size; and a worker's exception rebuilt as its own class only when it is one of the JDK's
+  common unchecked exceptions (an `UncheckedIOException` with its `IOException` cause), Fornax4j's own, or one an
+  engine module lists with `Worker.rebuilds`; any other
+  arrives as a `WorkerException` naming its class. ([#915](https://github.com/liberation-data/fornax4j/pull/915))
+- `Worker` keeps each line of a worker's output to its first 8 KiB, and the output a `WorkerCrashedException` carries to
+  64 K characters; a call's events and answer must name the instance the call went to, or they are dropped.
+  ([#915](https://github.com/liberation-data/fornax4j/pull/915))
+
+### Keys and tokens
+
+- fornax-api: `Secret`, a key or token that never prints its value: its `toString()` is a known prefix and a marker
+  (`hf_…[hidden]`, `sk-…[hidden]`, `fxk_…[hidden]`), or `[hidden]` alone for any other value or a short one, and
+  `reveal()` gives the value where it's used. It compares in constant time. The server's API key, the key a request
+  to `/api/voice` carries, fornax-api's key for a remote server and the Hugging Face token are now held as one, so a
+  config, record or exception that includes one, printed into a log, shows no key. `ApiKeys.create` makes a key as a
+  `Secret` (`ApiKeys.add` still gives it as text). A remote server's key that no HTTP header can carry is now refused
+  with a message that doesn't repeat it, as the Hub's token already was. Nothing sent or accepted changes
+  ([#886](https://github.com/liberation-data/fornax4j/issues/886)).
+
+### Docs and the skills plugin
+
+- fornax4j.org has a [Download the docs](https://fornax4j.org/docs/download/) page, linked from the docs' landing page
+  and every page's footer, that offers the latest release's docs as Markdown with each file's size: every page in one
+  file, `/fornax4j-docs.md`, to attach to an assistant, and the zip of the pages, now also at the fixed path
+  `/docs.zip` beside `/llms-full.txt` and `/llms.txt`; both are the release's own files, as attached to it on GitHub.
+  `/llms.txt` (an index for tools) and `/llms-full.txt` are the site's current pages, with the pages about the next
+  release marked as such. The page says what to attach when an assistant won't take a file that size. Each GitHub
+  release now attaches `fornax4j-docs-<version>.md`, every page in one file, beside `fornax4j-docs-<version>.zip`,
+  with its line in `SHA256SUMS` and its own `.sha256` ([#864](https://github.com/liberation-data/fornax4j/issues/864)).
+- The skills plugin (0.2.19) runs Fornax4j 0.4.2 through JBang when there's no `fornax` 0.3.14 or newer on your
+  `PATH` ([#891](https://github.com/liberation-data/fornax4j/issues/891)).
+
 ## 0.4.2 (2026-12-14)
 
 - The skills plugin (0.2.18) runs Fornax4j 0.4.1 through JBang when there's no `fornax` 0.3.14 or newer on your

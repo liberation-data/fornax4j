@@ -575,7 +575,8 @@ jobs:
 
       # The Java modules' unit tests; the engine tests skip themselves without models. fornax-onnx's run on ONNX Runtime
       # from its natives jar (built here, or Central's), and fornax-av's on ffmpeg's, and fail rather than skip if it
-      # isn't there.
+      # isn't there. fornax-av's tests that need the shim's test copy skip here: they ran with it in the ffmpeg build
+      # jobs, when this release builds ffmpeg (#920).
       - name: Build and test
         run: ./gradlew --no-daemon --offline build -Pversion="$VERSION" "$ORT" "$FF" -Pfornax.natives.require=true -Pfornax.onnx.require=true -Pfornax.av.require=true
 

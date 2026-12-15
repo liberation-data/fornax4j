@@ -24,12 +24,20 @@ final class Natives {
     static Path assumeTestNatives() {
         assumeBundled();
         String dir = System.getProperty("fornax.av.testNatives", "");
-        need(!dir.isEmpty() && Files.isDirectory(Path.of(dir)), "no test copy of the shim in " + dir + ": build it with native/ffmpeg/build.sh");
+        need(!dir.isEmpty() && Files.isDirectory(Path.of(dir)), "no test copy of the shim in " + dir + ": build it with native/ffmpeg/build.sh",
+                "fornax.av.requireTestNatives");
         return Path.of(dir);
     }
 
-    private static void need(boolean there, String why) {
-        if (!there && Boolean.getBoolean("fornax.av.require")) throw new AssertionError(why);
+    private static void need(boolean there, String why) { need(there, why, "fornax.av.require"); }
+
+    /**
+     * Skips the test without {@code there}, or fails it when the system property {@code require} is true. The test copy
+     * has a switch of its own: it exists only on the machine that built ffmpeg (the ffmpeg workflow's build job), while
+     * a release's tests have the platforms' release builds alone (#920).
+     */
+    private static void need(boolean there, String why, String require) {
+        if (!there && Boolean.getBoolean(require)) throw new AssertionError(why);
         assumeTrue(there, why);
     }
 
