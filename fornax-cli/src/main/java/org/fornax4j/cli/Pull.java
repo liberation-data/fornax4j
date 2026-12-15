@@ -315,8 +315,7 @@ final class Pull {
             case IMAGE -> new Hint(Image.needsRef(m) ? List.of("image", id, "--ref", "picture.png", "make it night")
                     : List.of("image", id, "a brick kiln at dusk"), "");
             case SONG -> new Hint(List.of("song", id, "acoustic folk, warm male vocal"), "");
-            case VIDEO -> new Hint(List.of("server", "-m", id, "--budget-gb", "64"), ", then POST /v1/videos (with "
-                    + "ffmpeg installed); or from Java with fornax-sd (" + m.engine() + ").");
+            case VIDEO -> new Hint(List.of("video", id, "a fox in the snow at dusk"), "");
             case DETECTION -> server(id, "/v1/detections");
             case SEGMENTATION -> null;
             case VAD -> id.equals(Transcribe.VAD) ? new Hint(List.of("transcribe", "--vad", "speech.wav"), "") : null;

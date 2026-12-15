@@ -53,13 +53,8 @@ public final class VideoProvider extends InProcessProvider {
         @Override public LocalProvider create(FornaxConfig config, Shared shared) { return new VideoProvider(shared); }
     }
 
-    /**
-     * What a clip takes besides the set's files, counted in its size in the pool's budget: the most memory (the GPU's
-     * and the process's, at one instant) that LTX-2.5 distilled's default clip took above the files' size, measured on
-     * Vulkan on a Strix Halo (a 672x448 draft refined at 1344x896, 49 frames, with sound: 45.4 GB, less the set's
-     * 39.7 GB). A larger clip takes more.
-     */
-    static final long ACTIVATION_BYTES = 45_420_232_704L - 39_689_918_812L;
+    /** What a clip takes besides the set's files, counted in its size in the pool's budget ({@link VideoGeneration#ACTIVATION_BYTES}). */
+    static final long ACTIVATION_BYTES = VideoGeneration.ACTIVATION_BYTES;
 
     /**
      * A loaded set, as the provider calls it: stable-diffusion.cpp's model ({@link #engine}), or a test's stand-in, so
