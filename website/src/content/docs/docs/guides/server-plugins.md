@@ -135,12 +135,13 @@ listener's port is 0, the `Host` is checked against the port of the plugin's `ur
 
 ### Decoding audio
 
-A plugin that takes audio files or streams in compressed formats doesn't bring a decoder of its own: it asks the
-server's, `ctx.audioDecoder()`. `decode(bytes, options)` gives the audio as 32-bit float samples (`DecodedAudio`:
-`samples`, `sampleRate`, `channels`, `seconds()`), at the rate and channels `DecodeOptions` asks for (16 kHz mono for
-speech recognition: `DecodeOptions.DEFAULT.withSampleRate(16000).withChannels(1)`), or the input's own. It reads what
-fornax-av reads ([Decoding audio](/docs/guides/audio-decoding/)): MP3, Ogg Opus and Vorbis, FLAC, WebM and WAV, as
-`containers()` and `codecs()` list them; `withContainers` and `withCodecs` narrow a call to those an endpoint promises.
+A plugin that takes audio files in compressed formats doesn't bring a decoder of its own: it asks the server's,
+`ctx.audioDecoder()`. `decode(bytes, options)` takes a whole file's bytes (a stream is decoded once all of it has
+come) and gives the audio as 32-bit float samples (`DecodedAudio`: `samples`, `sampleRate`, `channels`, `seconds()`),
+at the rate and channels `DecodeOptions` asks for (16 kHz mono for speech recognition:
+`DecodeOptions.DEFAULT.withSampleRate(16000).withChannels(1)`), or the input's own. It reads what fornax-av reads
+([Decoding audio](/docs/guides/audio-decoding/)): MP3, Ogg Opus and Vorbis, FLAC, WebM and WAV, as `containers()` and
+`codecs()` list them; `withContainers` and `withCodecs` narrow a call to those an endpoint promises.
 
 - **Where it decodes.** In one worker process of the server's, confined by Landlock, with FFmpeg's libraries, never in
   the server's process or the plugin's. It starts on the first decode and ends with the server. A plugin neither opens
