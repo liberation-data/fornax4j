@@ -264,20 +264,16 @@ public final class AudioDecoder implements AutoCloseable {
     synchronized Worker worker() {
         if (worker != null) return worker;
         if (closed) throw new IllegalStateException("worker fornax-av is closed");
-        String refused = refusal(System.getProperty("os.name"));
-        if (refused != null) throw new IllegalStateException(refused);
+        Start s = start();
         // the folder the worker loads ffmpeg from, worked out here and given to it: what the rules let it read
-        Path folder = FfmpegNatives.folder(ownFolder(options));
-        Worker.Options o = options.withJvmArgs(with(options.jvmArgs(), "-Dfornax.ffmpeg.library.path=" + folder.toAbsolutePath(), "-XX:-UsePerfData"));
-        Path program = SandboxLauncher.program(folder);
-        SandboxLauncher.Abi found = confinement.pretendNoLandlock() ? new SandboxLauncher.Abi(-1, null) : SandboxLauncher.abi(program);
+        Worker.Options o = options.withJvmArgs(with(options.jvmArgs(), "-Dfornax.ffmpeg.library.path=" + s.folder().toAbsolutePath(), "-XX:-UsePerfData"));
         int abi = -1;
         String unconfined = "";
-        if (found.abi() >= 4) {
-            abi = found.abi();
-            launcher = SandboxLauncher.of(folder, program, abi, o.classPath() != null ? o.classPath() : System.getProperty("java.class.path"));
+        if (s.found().abi() >= 4) {
+            abi = s.found().abi();
+            launcher = SandboxLauncher.of(s.folder(), s.program(), abi, o.classPath() != null ? o.classPath() : System.getProperty("java.class.path"));
         } else {
-            unconfined = Sandbox.unconfined(confinement.whenUnconfined() == Confinement.Unconfined.WARN, found);   // throws for REFUSE
+            unconfined = Sandbox.unconfined(true, s.found());   // start() refused already unless told to warn
         }
         serviceConfig = new Wire.Out().bytes(confinement.encode()).integer(abi).string(unconfined).longValue(streamBudget()).toBytes();
         worker = new Worker("fornax-av", o, launcher);
@@ -292,24 +288,32 @@ public final class AudioDecoder implements AutoCloseable {
      * decode does; the answer to that is kept, so the decode doesn't ask again.
      */
     public Optional<String> unavailable() {
+        try {
+            start();
+            return Optional.empty();
+        } catch (IllegalStateException | UnsatisfiedLinkError e) {
+            return Optional.of(e.getMessage());
+        }
+    }
+
+    /** What starting the worker takes: the ffmpeg folder, the sandbox program in it, and the Landlock ABI it found. */
+    private record Start(Path folder, Path program, SandboxLauncher.Abi found) {}
+
+    /**
+     * The one check both {@link #worker()} and {@link #unavailable()} make, so they can't disagree: the OS, the ffmpeg
+     * libraries, and Landlock, refused without it unless the {@link Confinement} says to warn.
+     *
+     * @throws IllegalStateException on an OS where the worker isn't confined yet, or without Landlock when it refuses
+     * @throws UnsatisfiedLinkError  when no ffmpeg libraries are found
+     */
+    private Start start() {
         String refused = refusal(System.getProperty("os.name"));
-        if (refused != null) return Optional.of(refused);
-        Path folder;
-        try {
-            folder = FfmpegNatives.folder(ownFolder(options));
-        } catch (UnsatisfiedLinkError e) {
-            return Optional.of(e.getMessage());
-        }
-        if (confinement.whenUnconfined() == Confinement.Unconfined.WARN) return Optional.empty();
-        SandboxLauncher.Abi found = confinement.pretendNoLandlock() ? new SandboxLauncher.Abi(-1, null)
-                : SandboxLauncher.abi(SandboxLauncher.program(folder));
-        if (found.abi() >= 4) return Optional.empty();
-        try {
-            Sandbox.unconfined(false, found);   // throws, saying why, as the first decode would
-            throw new AssertionError("Sandbox.unconfined refuses without warn");
-        } catch (IllegalStateException e) {
-            return Optional.of(e.getMessage());
-        }
+        if (refused != null) throw new IllegalStateException(refused);
+        Path folder = FfmpegNatives.folder(ownFolder(options));
+        Path program = SandboxLauncher.program(folder);
+        SandboxLauncher.Abi found = confinement.pretendNoLandlock() ? new SandboxLauncher.Abi(-1, null) : SandboxLauncher.abi(program);
+        if (found.abi() < 4 && confinement.whenUnconfined() != Confinement.Unconfined.WARN) Sandbox.unconfined(false, found);   // throws, saying why
+        return new Start(folder, program, found);
     }
 
     /** Where the guide says why fornax-av decodes on Linux only, for now. */

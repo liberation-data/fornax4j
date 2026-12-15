@@ -22,7 +22,7 @@ import java.util.function.Supplier;
 /**
  * The server's audio decoder for its plugins ({@code PluginContext.audioDecoder()}): one fornax-av decoder, its worker
  * started from the server's own class path on the first decode and ended with the server. Whether it can decode here
- * is asked once, on the first {@link #decoder()}, without starting the worker.
+ * is asked once, on the first {@link #decoder()}, without starting the worker (again, if that ask was interrupted).
  *
  * <p>Calls from every plugin queue on one fair lock, in the order they come, and the wait counts toward each call's time
  * limit: a call that can't start before its limit fails as TIMED_OUT, and one that starts is given what is left of it.
@@ -77,6 +77,9 @@ final class PluginAudio implements AutoCloseable {
         Optional<String> why = made.unavailable();
         if (why.isPresent()) {
             made.close();
+            // asked on a plugin's request thread, which a client hanging up interrupts: that's no answer, so ask again
+            // next time, and say nothing yet
+            if (Thread.currentThread().isInterrupted()) return Optional.empty();
             log.accept("plugins can't decode audio on this server: " + why.get());
             offered = Optional.empty();
         } else {

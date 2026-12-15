@@ -28,7 +28,7 @@ import org.junit.jupiter.api.Test;
 class PluginAudioTest {
 
     /** A backend that decodes as {@code answer} says, and records what it was asked. */
-    static final class Fake implements PluginAudio.Backend {
+    static class Fake implements PluginAudio.Backend {
         final String unavailable;
         final BiFunction<byte[], Decode, Audio> answer;
         final List<Decode> asked = new ArrayList<>();
@@ -65,6 +65,26 @@ class PluginAudioTest {
         assertTrue(fake.closed, "a decoder that can't decode isn't kept");
         // in the server's own log (Builder.log, the fornax command's stderr), once, saying why
         assertEquals(List.of("plugins can't decode audio on this server: fornax-av decodes only on Linux for now"), log);
+    }
+
+    @Test
+    void anInterruptedCheckIsntAnAnswerSoTheNextAskChecksAgain() {
+        List<String> logged = new ArrayList<>();
+        AtomicInteger opened = new AtomicInteger();
+        PluginAudio audio = new PluginAudio(() -> opened.incrementAndGet() == 1
+                ? new Fake("interrupted while asking fornax-av-sandbox for the Landlock ABI", (i, d) -> MONO) {
+                    @Override public Optional<String> unavailable() {
+                        Thread.currentThread().interrupt();   // as the ABI probe does when its wait is interrupted
+                        return super.unavailable();
+                    }
+                }
+                : new Fake(null, (i, d) -> MONO), logged::add);
+        assertTrue(audio.decoder().isEmpty());
+        assertTrue(Thread.interrupted(), "the interrupt is kept for the caller");
+        assertTrue(logged.isEmpty(), "an interrupted check says nothing: " + logged);
+        assertTrue(audio.decoder().isPresent(), "the next ask checks again");
+        assertEquals(2, opened.get());
+        assertTrue(logged.isEmpty());
     }
 
     @Test
