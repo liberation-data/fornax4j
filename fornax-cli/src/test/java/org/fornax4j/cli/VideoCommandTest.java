@@ -70,6 +70,9 @@ class VideoCommandTest {
         assertEquals("fornax video: flux2-klein is an image model; video takes a video model: ltx-2.5-distilled, ltx-2.5-dev\n", err());
         assertEquals(1, run("video", "no-such-model", "a fox", "-o", tmp.resolve("a.mp4").toString()));
         assertTrue(err().contains("No such model: no-such-model"), err());
+        // a reference to a repo is said as fetch says it, not as an unknown name
+        assertEquals(1, run("video", "acme/tune:q8_0", "a fox", "-o", tmp.resolve("a.mp4").toString()));
+        assertTrue(err().contains("acme/tune:q8_0: video loads a model set from the catalogue"), err());
     }
 
     @Test void aFirstFrameIsReadAndItsShapeCheckedFirst() throws Exception {

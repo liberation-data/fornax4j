@@ -5,6 +5,7 @@ import org.fornax4j.api.VideoRequest;
 import org.fornax4j.api.internal.Requests;
 import org.fornax4j.cli.Args.UsageException;
 import org.fornax4j.hub.FornaxHub;
+import org.fornax4j.hub.ModelRef;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.hub.ModelSet.Kind;
 import org.fornax4j.sd.DiffusionModel;
@@ -85,7 +86,10 @@ final class Video {
         // a name that is no model is said as fetch says it, before ffmpeg: a fine-tune (base+repo) or a set pulled as
         // one may still be fetched, so only a name that is neither is refused here
         if (known.isEmpty() && !spec.contains("+") && hub.savedSets().stream().noneMatch(s -> s.id().equals(spec)))
-            throw new Main.Failure("No such model: " + spec + "\n  video takes " + Models.kinds(Kind.VIDEO));
+            throw new Main.Failure(ModelRef.tryParse(spec).isPresent()
+                    ? spec + ": video loads a model set from the catalogue (its files come from several repos), not a reference; "
+                            + "video takes " + Models.kinds(Kind.VIDEO)
+                    : "No such model: " + spec + "\n  video takes " + Models.kinds(Kind.VIDEO));
         String ffmpeg = Mp4.find(null);   // before the set, which is tens of GB, is downloaded
         if (ffmpeg == null) throw new Main.Failure(Mp4.NO_FFMPEG);
         var m = Models.fetch(spec, Kind.VIDEO, "video", false, hub, err, Main.terminal());
@@ -142,7 +146,8 @@ final class Video {
         }, "fornax-video-stop");
         Runtime.getRuntime().addShutdownHook(hook);
         try {
-            return model.generateVideoAsync(request, progress::step).join();
+            var clip = model.generateVideoAsync(request, progress::step).join();
+            return stopped.get() ? null : clip;   // Ctrl+C as it finished: the hook says nothing was written, and none will be
         } catch (CancellationException e) {
             return null;
         } catch (CompletionException e) {
