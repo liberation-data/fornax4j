@@ -41,4 +41,14 @@ final class Variants {
         }
         return false;
     }
+
+    /** Whether each of {@code files} has a variant of its own: one no other of them has, so a variant picks it out. */
+    static boolean distinct(java.util.List<RepoIndex.RepoFile> files) {
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (RepoIndex.RepoFile f : files) {
+            Optional<String> v = of(f.path());
+            if (v.isEmpty() || !seen.add(v.get())) return false;
+        }
+        return true;
+    }
 }

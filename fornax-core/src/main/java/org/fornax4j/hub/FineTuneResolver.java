@@ -114,9 +114,9 @@ final class FineTuneResolver {
                 // in the folders, a file that fits none of its roles is refused, unless every one of them is kept: then
                 // no file of the folder is taken, so a misfit there is passed over as --keep says
                 if (refusal == null) refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT, ref.repo() + " " + f.path()
-                        + " fits none of " + base.id() + "'s " + String.join(", ", candidates) + ": against its "
-                        + candidates.get(0) + ", " + fit.get(key(candidates.get(0), f)) + ". --keep " + String.join(",", candidates)
-                        + " takes the base's instead. Nothing was downloaded.");
+                        + " fits none of " + base.id() + "'s " + String.join(", ", candidates) + ".\n"
+                        + "Against its " + candidates.get(0) + ": " + fit.get(key(candidates.get(0), f)) + ".\n"
+                        + keepBase(ref, candidates) + "Nothing was downloaded.");
                 for (String r : candidates) listed.get(r).add(f);
             }   // without the folders, it is no part, and is passed over
         }
@@ -138,20 +138,22 @@ final class FineTuneResolver {
             refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.NO_VARIANT, "No part of " + ref.repo() + " is "
                     + ref.variant() + ". " + listing(ref, base, byRole));
         Map<String, RepoFile> chosen = new LinkedHashMap<>();
-        boolean ambiguous = false;
+        Map<String, List<RepoFile>> ambiguous = new LinkedHashMap<>();
         for (var e : byRole.entrySet()) {
             List<RepoFile> files = e.getValue();
             if (files.isEmpty()) continue;
             List<RepoFile> picked = ref.variant() == null ? files
                     : files.stream().filter(f -> Variants.has(f.path(), ref.variant())).toList();
-            if (picked.isEmpty() && files.size() == 1) picked = files;   // the one precision the repo has of it
+            if (picked.isEmpty()) picked = files;   // none of the variant: the precisions the repo has of it
+            // several of a part that the variant doesn't settle, such as a spatial and a temporal upscaler, both bf16:
+            // the one whose header is the base part's, where only one is (#898)
+            if (picked.size() > 1 && (ref.variant() != null || !Variants.distinct(picked)))
+                picked = fitting(ref.repo(), commit, picked, base.part(e.getKey()).orElseThrow(), fit);
             if (picked.size() == 1) chosen.put(e.getKey(), picked.get(0));
-            else ambiguous = true;
+            else ambiguous.put(e.getKey(), picked);
         }
-        if (refusal == null && ambiguous)
-            refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.SEVERAL_VARIANTS, ref.repo() + " has several "
-                    + (ref.variant() == null ? "variants" : ref.variant() + " files") + " of a part; name one, as "
-                    + named.withVariant("<variant>") + ". " + listing(ref, base, byRole) + " Nothing was downloaded.");
+        if (refusal == null && !ambiguous.isEmpty())
+            refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.SEVERAL_VARIANTS, several(ref, named, base, byRole, ambiguous));
 
         if (refusal == null)
             for (var e : chosen.entrySet()) {   // nothing is downloaded until every part is checked
@@ -204,12 +206,15 @@ final class FineTuneResolver {
 
     /**
      * The roles a file may be in: in the folders, those of the base's parts whose ComfyUI folders the file is in; without
-     * them, every part that has a ComfyUI folder at all (a tokenizer's or a config's has none).
+     * them, every part that has a ComfyUI folder at all (a tokenizer's or a config's has none). A projector GGUF is only
+     * ever in an {@code mmproj} role, and nothing else is.
      */
     private static List<String> roles(RepoFile f, ModelSet base, boolean foldered) {
         Optional<String> folder = ModelFolders.folderOf(f.path());
         if (foldered && folder.isEmpty()) return List.of();
-        return base.parts().stream().map(Part::role).filter(r -> foldered
+        // a projector (mmproj-*.gguf, beside a text encoder's GGUF) is only ever a set's projector, never its text encoder
+        boolean projector = GgufFiles.isGguf(f.path()) && GgufFiles.isAuxiliary(f.path());
+        return base.parts().stream().map(Part::role).filter(r -> r.equals("mmproj") == projector).filter(r -> foldered
                 ? ModelFolders.folders(r).contains(folder.get()) : !ModelFolders.folders(r).isEmpty()).toList();
     }
 
@@ -263,8 +268,56 @@ final class FineTuneResolver {
     }
 
     private static String misfit(FineTuneRef ref, ModelSet base, String role, RepoFile f, String why) {
-        return ref.repo() + " " + f.path() + " doesn't fit in place of " + base.id() + "'s "
-                + role + ": " + why + ". --keep " + role + " takes the base's instead. Nothing was downloaded.";
+        return ref.repo() + " " + f.path() + " doesn't fit in place of " + base.id() + "'s " + role + ".\n"
+                + "Its header: " + why + ".\n" + keepBase(ref, List.of(role)) + "Nothing was downloaded.";
+    }
+
+    /** The lines that say how to take the base's {@code roles} instead: the pull with {@code --keep}, on a line of its own. */
+    private static String keepBase(FineTuneRef ref, java.util.Collection<String> roles) {
+        return "To take the base's " + String.join(" and ", roles) + " instead:\n"
+                + ARROW + "fornax pull " + ref + " --keep " + String.join(",", roles) + "\n";
+    }
+
+    /** What starts the line of a command to run, in a refusal. */
+    static final String ARROW = "→ ";
+
+    /**
+     * Of {@code files}, several of one part, those whose header fits the base's part: the one to take where only one
+     * does; all of them, still several, where none or more than one does.
+     */
+    private List<RepoFile> fitting(String repo, String commit, List<RepoFile> files, Part own, Map<String, String> fit)
+            throws IOException {
+        List<RepoFile> fits = new ArrayList<>();
+        for (RepoFile f : files) if (check(repo, commit, f, own, fit).isEmpty()) fits.add(f);
+        return fits.size() == 1 ? fits : files;
+    }
+
+    /**
+     * Why a plan can't choose: each part the repo has several files of that the variant doesn't settle, with its files,
+     * then every part, and what to run.
+     */
+    private static String several(FineTuneRef ref, FineTuneRef named, ModelSet base, Map<String, List<RepoFile>> byRole,
+                                  Map<String, List<RepoFile>> ambiguous) {
+        StringBuilder b = new StringBuilder();
+        if (ref.variant() == null) {
+            b.append(ref.repo()).append(" has ").append(String.join(" and ", ambiguous.keySet().stream().map(r -> "its " + r).toList()))
+                    .append(" in several variants: name one.\n").append(listing(ref, base, byRole)).append('\n')
+                    .append(ARROW).append("fornax pull ").append(named.withVariant("<variant>")).append('\n');
+        } else {
+            for (var e : ambiguous.entrySet()) {
+                Set<String> precisions = new LinkedHashSet<>();
+                for (RepoFile f : e.getValue()) precisions.add(PartFacts.named(f.path()).precision());
+                b.append(ref.repo()).append(" has ").append(e.getValue().size()).append(' ').append(e.getKey()).append(" files")
+                        .append(precisions.size() == 1 && precisions.iterator().next() != null
+                                ? ", all " + precisions.iterator().next() : "")
+                        .append(", and none is ").append(ref.variant()).append(" alone:");
+                for (RepoFile f : e.getValue())
+                    b.append("\n  ").append(RepoIndex.CONTROL.matcher(f.path()).replaceAll("?"));
+                b.append('\n');
+            }
+            b.append(keepBase(ref, ambiguous.keySet()));
+        }
+        return b.append("Nothing was downloaded.").toString();
     }
 
     /**

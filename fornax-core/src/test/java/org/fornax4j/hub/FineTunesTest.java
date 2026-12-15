@@ -173,7 +173,8 @@ class FineTunesTest {
     @Test void severalVariantsAndNoneNamedAreListedAndNothingIsDownloaded() throws Exception {
         var e = assertThrows(IllegalArgumentException.class, () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune"), List.of()));
         String m = e.getMessage();
-        assertTrue(m.contains("name one, as tiny-distilled+acme/Tune:<variant>"), m);
+        assertTrue(m.startsWith("acme/Tune has its diffusion_model in several variants: name one.\nIts parts:"), m);
+        assertTrue(m.contains("\n→ fornax pull tiny-distilled+acme/Tune:<variant>\nNothing was downloaded."), m);
         for (String v : List.of("q4_k_m", "q8_0", "fp8_e4m3fn")) assertTrue(m.contains(v), m);
         assertTrue(m.contains(FornaxHub.bytes(q4.content().length)), m);   // with sizes
         assertTrue(m.matches("(?s).*upscaler +from tiny-distilled \\(the base\\).*"), m);
@@ -333,8 +334,9 @@ class FineTunesTest {
     @Test void aPartOfAnotherShapeIsRefusedByNameBeforeAnythingIsDownloaded() throws Exception {
         FornaxHub hub = hub(false);
         var e = assertThrows(IllegalArgumentException.class, () -> hub.fetch("tiny-distilled+acme/Bad:q8_0", PullListener.NONE));
-        assertEquals("acme/Bad split_files/diffusion_models/bad-Q8_0.gguf doesn't fit in place of tiny-distilled's diffusion_model: "
-                + "blocks.0.w.weight is [8, 5] in it, and [8, 4] in the base. --keep diffusion_model takes the base's instead. "
+        assertEquals("acme/Bad split_files/diffusion_models/bad-Q8_0.gguf doesn't fit in place of tiny-distilled's diffusion_model.\n"
+                + "Its header: blocks.0.w.weight is [8, 5] in it, and [8, 4] in the base.\n"
+                + "To take the base's diffusion_model instead:\n→ fornax pull tiny-distilled+acme/Bad:q8_0 --keep diffusion_model\n"
                 + "Nothing was downloaded.", e.getMessage());
         // its header was read with a Range request, and nothing else: no file downloaded, no set kept
         assertTrue(fake.gets(badQ8) >= 1);
@@ -348,7 +350,7 @@ class FineTunesTest {
                 gguf(Map.of(), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8)), true);
         fake.add("acme/Odd", "split/vae/odd-vae.safetensors", UPSCALER, true);
         var e = assertThrows(IllegalArgumentException.class, () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Odd"), List.of()));
-        assertTrue(e.getMessage().contains("--keep vae,audio_vae takes the base's instead"), e.getMessage());
+        assertTrue(e.getMessage().contains("\n→ fornax pull tiny-distilled+acme/Odd --keep vae,audio_vae\n"), e.getMessage());
         ModelSet kept = hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Odd"), List.of("vae", "audio_vae"));
         assertEquals("split/diffusion_models/odd-Q8_0.gguf", kept.part("diffusion_model").orElseThrow().primary().file());
         assertEquals(base.part("vae").orElseThrow(), kept.part("vae").orElseThrow());
