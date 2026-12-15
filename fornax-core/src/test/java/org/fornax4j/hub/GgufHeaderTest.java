@@ -475,18 +475,7 @@ public class GgufHeaderTest {
     }
 
     /** A header of one tensor of one dimension, named {@code name}. */
-    private static byte[] oneTensor(String name) {
-        byte[] head = gguf("general.architecture", "ltxv");
-        head[8] = 1;   // one tensor
-        var out = new ByteArrayOutputStream();
-        out.writeBytes(head);
-        string(out, name);
-        out.writeBytes(le(4).putInt(1).array());
-        out.writeBytes(le(8).putLong(8).array());
-        out.writeBytes(le(4).putInt(0).array());
-        out.writeBytes(le(8).putLong(0).array());
-        return out.toByteArray();
-    }
+    private static byte[] oneTensor(String name) { return gguf(List.of(name), "general.architecture", "ltxv"); }
 
     /** Each engine's GGML_MAX_NAME, as Fornax4j builds it (#930). */
     @Test void eachEnginesNameLimitIsAsItIsBuilt() {
@@ -504,9 +493,11 @@ public class GgufHeaderTest {
     /** A table is read for any engine: its longest name is kept for the one that loads it to hold it to. */
     @Test void aTableKeepsItsLongestNameRatherThanRefusingPastGgmlsDefault() {
         String name = "video_embeddings_connector.transformer_1d_blocks.0.attn1.to_gate_logits.weight";   // 78 bytes
-        var t = GgufHeader.table(new java.io.ByteArrayInputStream(oneTensor(name))).orElseThrow();
+        var t = GgufHeader.table(new java.io.ByteArrayInputStream(gguf(List.of("w", name, "b"), "general.architecture", "ltxv")))
+                .orElseThrow();
         assertEquals(name.length(), t.longestName());
-        assertEquals(java.util.Set.of(name), t.shapes().keySet());
+        assertEquals(java.util.Set.of("w", name, "b"), t.shapes().keySet());
+        assertEquals(1023, GgufHeader.table(new java.io.ByteArrayInputStream(oneTensor("x".repeat(1023)))).orElseThrow().longestName());
         // past any engine's: a damaged header
         assertTrue(GgufHeader.table(new java.io.ByteArrayInputStream(oneTensor("x".repeat(1024)))).isEmpty());
     }

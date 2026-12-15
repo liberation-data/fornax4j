@@ -21,11 +21,17 @@ public record ModelFacts(Integer dimensions, Integer contextLength, String name)
         this(dimensions, contextLength, null);
     }
 
-    /** The facts of the model in {@code gguf}; its dimensions only if it is loaded to embed. */
-    public static ModelFacts of(Path gguf, boolean embeds) {
+    /** The facts of the model in {@code gguf}, which llama.cpp loads; its dimensions only if it is loaded to embed. */
+    public static ModelFacts of(Path gguf, boolean embeds) { return of(gguf, embeds, "llama.cpp"); }
+
+    /**
+     * The facts of the model in {@code gguf}, which {@code engine} loads: its tensors' names are held to that engine's
+     * limit ({@link GgufHeader#nameLimit}), so a stable-diffusion.cpp model's longer names don't hide what it says.
+     */
+    public static ModelFacts of(Path gguf, boolean embeds, String engine) {
         Map<String, Object> h;
         try {
-            h = GgufHeader.contents(gguf).metadata();
+            h = GgufHeader.contents(gguf, engine).metadata();
         } catch (IOException e) {
             return NONE;   // missing, not a GGUF, or a header not read to its end
         }
