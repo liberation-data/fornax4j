@@ -488,6 +488,8 @@ public class GgufHeaderTest {
         assertEquals(java.util.Optional.empty(), GgufHeader.nameTooLong(159, "stable-diffusion.cpp"));
         assertEquals(java.util.Optional.of("a tensor name of 160 bytes, longer than stable-diffusion.cpp takes (159 at most)"),
                 GgufHeader.nameTooLong(160, "stable-diffusion.cpp"));
+        assertEquals(java.util.Optional.of("a tensor name of 64 bytes, longer than llama.cpp takes (63 at most)"),
+                GgufHeader.nameTooLong(64, null));
     }
 
     /** A table is read for any engine: its longest name is kept for the one that loads it to hold it to. */
