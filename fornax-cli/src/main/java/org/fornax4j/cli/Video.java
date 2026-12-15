@@ -61,6 +61,9 @@ final class Video {
             VideoRequest.WIDTH * 2, VideoRequest.HEIGHT * 2, VideoRequest.FRAMES, VideoRequest.FRAMES / (double) VideoRequest.FPS,
             VideoRequest.FPS, VideoRequest.FPS);
 
+    /** What a clip stopped with Ctrl+C says. */
+    static final String STOPPED = "[fornax] stopped; nothing was written";
+
     private static final Pattern SIZE = Pattern.compile("(\\d{1,5})[xX×](\\d{1,5})");
 
     /** What to film: the request as a server checks it ({@link Requests#video}), with the seed chosen. */
@@ -97,14 +100,14 @@ final class Video {
         err.printf(Locale.ROOT, "[fornax] %dx%d, %d frames at %d fps%s, seed %d%n", w, h, job.frames(), job.fps(),
                 r.twoStage() ? " (drafted at " + (w / 2) + "x" + (h / 2) + ", then refined)" : "", job.seed());
 
+        // stable-diffusion.cpp reads the weights as the clip starts, so the load's time is in the first step's
         err.println("[fornax] loading " + m.set().id() + ": " + m.set().title());
         long t0 = System.nanoTime();
         DiffusionModel.Video clip;
         try (var model = new DiffusionModel(VideoGeneration.config(m.files()::get))) {
-            err.printf(Locale.ROOT, "[fornax] loaded in %s%n", Fmt.seconds(secs(t0)));
             clip = film(model, request, err, Main.terminal());
         }
-        if (clip == null) { err.println("[fornax] stopped; nothing was written"); return 130; }
+        if (clip == null) return 130;   // Ctrl+C: the hook has said so
         if (clip.frames().isEmpty()) throw new Main.Failure("the model made no frames");
         err.println("[fornax] writing the mp4");
         try { Mp4.write(clip, file, ffmpeg); }
@@ -131,6 +134,8 @@ final class Video {
             model.cancel();
             try { done.await(30, TimeUnit.SECONDS); }   // the engine stops at its next step; then the JVM may exit
             catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            // said here, as the JVM ends once its hooks have run, before the command's own thread would say it
+            err.println(STOPPED);
         }, "fornax-video-stop");
         Runtime.getRuntime().addShutdownHook(hook);
         try {
