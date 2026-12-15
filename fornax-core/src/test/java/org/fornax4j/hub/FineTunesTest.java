@@ -496,6 +496,17 @@ class FineTunesTest {
         assertNothingDownloaded();
     }
 
+    @Test void aFineTuneWhosePartsNameNoVariantIsNamedWithoutOne() throws Exception {
+        fake.add("acme/Plain", "split/diffusion_models/plain.gguf", q8.content(), true);
+        fake.cardData("acme/Plain", "{\"base_model\":\"" + BASE_REPO + "\"}");
+        String m = refusal(hub(false), "acme/Plain");
+        assertTrue(m.contains("\n→ fornax pull tiny-distilled+acme/Plain\nNothing was downloaded."), m);
+        assertFalse(m.contains("<variant>") || m.contains("Its variants"), m);
+        // as printed, it runs
+        assertNull(hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Plain"), List.of()).refusal());
+        assertNothingDownloaded();
+    }
+
     @Test void aRevisionNamedIsTheOneThePullNamesAndTheVariantsAreOf() throws Exception {
         fake.cardData(TUNE, "{\"base_model\":\"" + BASE_REPO.toLowerCase(java.util.Locale.ROOT) + "\"}");
         String commit = FakeHub.commit(TUNE);
@@ -597,6 +608,19 @@ class FineTunesTest {
         assertTrue(m.startsWith("acme/Up has its diffusion_model in several variants, none of them bf16: name one.\nIts parts:"), m);
         assertTrue(m.endsWith("\n→ fornax pull tiny-distilled+acme/Up:<variant>\nNothing was downloaded."), m);
         assertFalse(m.contains("--keep"), m);
+        assertNothingDownloaded();
+    }
+
+    @Test void aVariantNamedThatAPartHasntIsNotSettledByWhichOfItsPrecisionsFits() throws Exception {
+        // the diffusion model at q8_0, which fits, and q4_k_m, which doesn't: bf16 names neither, so neither is taken
+        fake.add(UP, "split/diffusion_models/up-Q8_0.gguf", q8.content(), true);
+        fake.add(UP, "split/diffusion_models/up-Q4_K_M.gguf", badQ8.content(), true);
+        fake.add(UP, "split/latent_upscale_models/up-x2-bf16.safetensors", UPSCALER, true);
+        FineTunePlan plan = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Up:bf16"), List.of());
+        assertEquals(FineTunePlan.Refusal.SEVERAL_VARIANTS, plan.refusal() == null ? null : plan.refusal().reason());
+        assertTrue(plan.refusal().message().startsWith("acme/Up has its diffusion_model in several variants, none of them bf16"),
+                plan.refusal().message());
+        assertNull(plan.role("diffusion_model").orElseThrow().chosen());
         assertNothingDownloaded();
     }
 

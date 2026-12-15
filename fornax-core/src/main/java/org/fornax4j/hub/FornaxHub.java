@@ -318,17 +318,20 @@ public final class FornaxHub {
         if (sets.isEmpty()) return "";
         String base = sets.get(0).parts().stream().map(p -> p.primary().repo()).filter(named).findFirst().orElseThrow();
         StringBuilder out = new StringBuilder("\nIt is a fine-tune of " + base + ", which runs as a set of its own:\n");
-        for (ModelSet m : sets)
-            out.append(FineTuneResolver.ARROW).append("fornax pull ").append(new FineTuneRef(m.id(), info.repo(), revision, "<variant>"))
-                    .append('\n');
         String variants = variants(sets.get(0), new FineTuneRef(sets.get(0).id(), info.repo(), revision, null));
-        if (!variants.isEmpty()) out.append("Its variants: ").append(variants).append('\n');
+        // a diffusion model whose files name no variant is pulled without one
+        String variant = "".equals(variants) ? null : "<variant>";
+        for (ModelSet m : sets)
+            out.append(FineTuneResolver.ARROW).append("fornax pull ").append(new FineTuneRef(m.id(), info.repo(), revision, variant))
+                    .append('\n');
+        if (variants != null && !variants.isEmpty()) out.append("Its variants: ").append(variants).append('\n');
         return out.toString();
     }
 
     /**
      * The variants of the part the fine-tune {@code ref} of {@code base} is made by, its diffusion model (the first of
-     * the base's parts), each with its size, as a plan lists them: "q8_0 (22 GB), ..."; "" where the plan can't be made.
+     * the base's parts), each with its size, as a plan lists them: "q8_0 (22 GB), ..."; "" where none of its files names
+     * one; null where the plan can't be made.
      */
     private String variants(ModelSet base, FineTuneRef ref) {
         try {
@@ -338,7 +341,7 @@ public final class FornaxHub {
                     .map(x -> x.variant() + (x.sizeBytes() == null ? "" : " (" + Sizes.bytes(x.sizeBytes()) + ")"))
                     .distinct().collect(java.util.stream.Collectors.joining(", "))).orElse("");
         } catch (IOException | RuntimeException e) {
-            return "";
+            return null;
         }
     }
 

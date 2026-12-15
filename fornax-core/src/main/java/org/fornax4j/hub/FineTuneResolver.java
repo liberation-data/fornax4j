@@ -144,10 +144,12 @@ final class FineTuneResolver {
             if (files.isEmpty()) continue;
             List<RepoFile> picked = ref.variant() == null ? files
                     : files.stream().filter(f -> Variants.has(f.path(), ref.variant())).toList();
-            if (picked.isEmpty()) picked = files;   // none of the variant: the precisions the repo has of it
+            boolean noneOfIt = picked.isEmpty();
+            if (noneOfIt) picked = files;   // none of the variant: the precisions the repo has of it
             // several of a part that the variant doesn't settle, such as a spatial and a temporal upscaler, both bf16:
-            // the one whose header is the base part's, where only one is (#898)
-            if (picked.size() > 1 && (ref.variant() != null || !Variants.distinct(picked)))
+            // the one whose header is the base part's, where only one is (#898); never one of several precisions of
+            // which the variant named none, which asks for a variant of its own
+            if (picked.size() > 1 && (ref.variant() != null && !noneOfIt || !Variants.distinct(picked)))
                 picked = fitting(ref.repo(), commit, picked, base.part(e.getKey()).orElseThrow(), fit);
             if (picked.size() == 1) chosen.put(e.getKey(), picked.get(0));
             else ambiguous.put(e.getKey(), picked);
