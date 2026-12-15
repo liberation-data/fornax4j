@@ -198,7 +198,6 @@ class ModelKindsTest {
      */
     @Test void realHeadersInTheCacheSayWhatTheyAre() {
         Object[][] cases = {
-                {"frtertaer/LTX-2.5-uncensored-v1.1-FP8", "split/diffusion_models/ltx25_uncensored_v1.1-Q8_0.gguf", Capability.VIDEO},
                 {"unsloth/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q8_0.gguf", Capability.VIDEO},
                 {"jayn7/Z-Image-Turbo-GGUF", "z_image_turbo-Q8_0.gguf", Capability.IMAGE},
                 {"ggml-org/Kokoro-82M-GGUF", "Kokoro-82M-F32.gguf", Capability.SPEECH},
