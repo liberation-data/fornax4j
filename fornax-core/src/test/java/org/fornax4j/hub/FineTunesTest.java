@@ -601,6 +601,27 @@ class FineTunesTest {
         assertNothingDownloaded();
     }
 
+    /**
+     * A fine-tune's diffusion models in several precisions, two of them fp8 (fp8 and fp8_scaled), as a real repo ships
+     * them: with no variant named, the refusal asks for one, and never offers the base's own diffusion model, which would
+     * drop the fine-tune.
+     */
+    @Test void precisionsTwoFilesShareStillAskForAVariantNotForTheBasesPart() throws Exception {
+        byte[] dm = gguf(Map.of(), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
+        for (String f : List.of("mix-Q4_K_M.gguf", "mix-Q8_0.gguf", "mix-fp8.gguf", "mix-fp8_scaled.gguf"))
+            fake.add("acme/Mix", "split/diffusion_models/" + f, dm, true);
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Mix"), List.of()));
+        String m = e.getMessage();
+        assertTrue(m.startsWith("acme/Mix has its diffusion_model in several variants: name one."), m);
+        assertTrue(m.contains("\n→ fornax pull tiny-distilled+acme/Mix:<variant>\n"), m);
+        assertFalse(m.contains("--keep diffusion_model") || m.contains("which no variant tells apart"), m);
+        assertNothingDownloaded();
+        // a variant one file has settles it
+        ModelSet q8 = hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Mix:q8_0"), List.of());
+        assertEquals("split/diffusion_models/mix-Q8_0.gguf", q8.part("diffusion_model").orElseThrow().primary().file());
+    }
+
     @Test void aVariantNamedThatAPartHasntAsksForOneOfItsOwnNotForTheBasesPart() throws Exception {
         up(true, UPSCALER);   // the upscaler is bf16 alone; the diffusion model q8_0 and q4_k_m
         String m = assertThrows(IllegalArgumentException.class,

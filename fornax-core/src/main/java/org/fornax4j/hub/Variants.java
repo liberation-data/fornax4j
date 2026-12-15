@@ -42,13 +42,12 @@ final class Variants {
         return false;
     }
 
-    /** Whether each of {@code files} has a variant of its own: one no other of them has, so a variant picks it out. */
-    static boolean distinct(java.util.List<RepoIndex.RepoFile> files) {
-        java.util.Set<String> seen = new java.util.HashSet<>();
-        for (RepoIndex.RepoFile f : files) {
-            Optional<String> v = of(f.path());
-            if (v.isEmpty() || !seen.add(v.get())) return false;
-        }
-        return true;
+    /**
+     * Whether naming a variant narrows {@code files}: they are in two precisions or more between them (a name with none
+     * counts as one more), as a fine-tune's diffusion models at Q4_K_M, Q8_0 and two fp8 are, even where two share one.
+     * Files all in one precision, such as a spatial and a temporal upscaler both bf16, no variant tells apart.
+     */
+    static boolean narrows(java.util.List<RepoIndex.RepoFile> files) {
+        return files.stream().map(f -> of(f.path()).orElse("")).distinct().limit(2).count() > 1;
     }
 }

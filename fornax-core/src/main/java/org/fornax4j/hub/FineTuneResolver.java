@@ -147,9 +147,9 @@ final class FineTuneResolver {
             boolean noneOfIt = picked.isEmpty();
             if (noneOfIt) picked = files;   // none of the variant: the precisions the repo has of it
             // several of a part that the variant doesn't settle, such as a spatial and a temporal upscaler, both bf16:
-            // the one whose header is the base part's, where only one is (#898); never one of several precisions of
-            // which the variant named none, which asks for a variant of its own
-            if (picked.size() > 1 && (ref.variant() != null && !noneOfIt || !Variants.distinct(picked)))
+            // the one whose header is the base part's, where only one is (#898); never one of several precisions where
+            // no variant was named, or one none of them is: that asks for a variant of its own
+            if (picked.size() > 1 && (ref.variant() != null && !noneOfIt || !Variants.narrows(picked)))
                 picked = fitting(ref.repo(), commit, picked, base.part(e.getKey()).orElseThrow(), fit);
             if (picked.size() == 1) chosen.put(e.getKey(), picked.get(0));
             else ambiguous.put(e.getKey(), picked);
@@ -305,7 +305,7 @@ final class FineTuneResolver {
     }
 
     /**
-     * Why a plan can't choose: the parts a variant would settle (each file of a precision of its own, none of them the
+     * Why a plan can't choose: the parts a variant would narrow (files in several precisions, none of them the
      * variant named, if one is), with every part and the pull to name one; then each part a variant doesn't settle, with its files, and the
      * pull that takes the base's instead.
      */
@@ -313,8 +313,8 @@ final class FineTuneResolver {
                                   Map<String, List<RepoFile>> byRole, Map<String, List<RepoFile>> ambiguous) {
         StringBuilder b = new StringBuilder();
         Map<String, List<RepoFile>> untold = new LinkedHashMap<>(ambiguous);
-        // a variant would settle a part whose files each have one of their own, none of them the variant named
-        untold.values().removeIf(fs -> Variants.distinct(fs)
+        // a variant would narrow a part whose files are in several precisions, none of them the variant named
+        untold.values().removeIf(fs -> Variants.narrows(fs)
                 && (ref.variant() == null || fs.stream().noneMatch(f -> Variants.has(f.path(), ref.variant()))));
         List<String> told = ambiguous.keySet().stream().filter(r -> !untold.containsKey(r)).toList();
         if (!told.isEmpty()) {
