@@ -138,7 +138,7 @@ def ffmpegInputs = java.security.MessageDigest.getInstance('SHA-256').with { md 
 if (ffmpegInputs != ffmpeg.getProperty('artifact.inputs')) {
     throw new GradleException("ffmpeg's inputs in native/ffmpeg/ changed: their hash is $ffmpegInputs, not the pinned " +
             "${ffmpeg.getProperty('artifact.inputs')}. Raise artifact.version's build number (from $ffmpegArtifactVersion) and set " +
-            "artifact.inputs=$ffmpegInputs in ffmpeg.properties (RELEASING.md)")
+            "artifact.inputs=$ffmpegInputs and delete the artifact.sha256 lines in ffmpeg.properties (RELEASING.md)")
 }
 // -Pfornax.ffmpeg.central=true (the release, when scripts/natives-central.sh ffmpeg check found artifact.version on
 // Maven Central and checked it there): no projects for the jars, so nothing builds or publishes them again; fornax-av's
