@@ -13,7 +13,7 @@ messages until the release that has them is on Maven Central and its advisory is
 | 2 | **Test** it: the full suites on Vulkan, HIP and Metal, and the model-free build | the raw logs are read, the skips counted against the last release's, and the libraries' hashes are of this commit. Every test task ran: a run that rebuilt the natives passes `--rerun` to its test tasks (`./gradlew :fornax-llama:test --rerun --tests ...`) or runs `cleanTest` first, and no test task in the log says UP-TO-DATE or FROM-CACHE. Until [#880](https://github.com/liberation-data/fornax4j/issues/880) a test task's inputs name the natives' folder but not the libraries in it, so after `native/build.sh` rebuilds one, Gradle can call the task up to date and show the old results, saying nothing (a stale Metal pass, #875) | |
 | 3 | **Dry run:** `gh workflow run release.yml --ref <branch> -f dry_run=true` (add `-f version=<version>` if `gradle.properties` doesn't say `<version>-SNAPSHOT`) | it passes, every job. Before tagging, every time: it runs tests without a GPU, which the suites don't, and checks `jbang-catalog.json` against the version | |
 | 4 | **Tag and publish** `v<version>` on GitHub, from that commit | the release workflow waits for approval | maintainer |
-| 5 | **Upload** to Maven Central | `verify-central` passes: the sample builds from repo1.maven.org; and `release-assets`: install.sh's downloads, the docs zip and the docs' single file are on the release; then run the Website workflow, which fails from the moment the release is published until they are, and serves them at `/docs.zip` and `/fornax4j-docs.md`. If it published ONNX Runtime's or ffmpeg's jars, their `artifact.sha256` lines it printed are pinned in a pull request of their own, checked against the jars it uploaded and Maven Central's ([below](#onnx-runtimes-jars), [ffmpeg's](#ffmpegs-jars)): the next release fails until they are | maintainer, in `release` |
+| 5 | **Upload** to Maven Central | `verify-central` passes: the sample builds from repo1.maven.org; and `release-assets`: install.sh's downloads, the docs zip and the docs' single file are on the release; then run the Website workflow, which fails from the moment the release is published until they are, and serves them at `/docs.zip` and `/fornax4j-docs.md`. If it published the engines', ONNX Runtime's or ffmpeg's jars, their `artifact.sha256` lines it printed are pinned in a pull request of their own, checked against the jars it uploaded and Maven Central's ([the engines'](#the-engines-natives-jars), [ONNX Runtime's](#onnx-runtimes-jars), [ffmpeg's](#ffmpegs-jars)): the next release fails until they are | maintainer, in `release` |
 | 6 | **JBang catalog:** pull `fornax4j/jbang-catalog`, then copy the tag's `jbang-catalog.json` | its `check-drift.sh` passes, and `jbang fornax@fornax4j --version` says the version (GitHub caches the file for 5 minutes) | |
 | 7 | **Studio:** `fornax.ref` is the tag's commit, `package.json` has its version, `npm test`, and the install checks for rpm and deb | the packaging jobs pass on the pull request and, by hand, the signed Mac build on main | maintainer, to merge |
 | 8 | **Studio's release:** publish `v<version>` as a pre-release, so that it isn't the latest before its downloads are there | the .deb, .rpm, .dmg and .zip are attached | maintainer, in `release`, once per workflow |
@@ -120,6 +120,36 @@ list (`native/ffmpeg/build-test.sh` tests that check; CI runs it). A change to t
 `artifact.version` hasn't been published, its inputs may change without raising it (nothing on Central is built from
 them yet).
 
+## The engines' natives jars
+
+`org.fornax4j:fornax-natives-<os>-<arch>-<backend>` (for `linux-x86_64-vulkan` and `macos-aarch64-metal`) hold the
+engines' libraries that `native/build.sh` builds: llama.cpp, stable-diffusion.cpp, acestep.cpp, yue2.cpp, whisper.cpp
+and stems.cpp, each one self-contained library, packed as `natives.tar.xz` with the `natives.sha256` list that unpacking
+checks them by ([#795](https://github.com/liberation-data/fornax4j/issues/795)).
+
+They are published as ONNX Runtime's and ffmpeg's are, at `artifact.version` in `native/natives.properties`, and only
+when Maven Central hasn't got it. Here `artifact.version` is the Fornax4j release that first published those natives,
+such as `0.4.4`, so a release whose native sources didn't change reuses the last one's jars, and uploads about 7 MB
+rather than 100. The selector POM `fornax-natives` and the BOM stay at Fornax4j's version and name the jars at
+`artifact.version`; a SNAPSHOT build keeps them at its own. The release's `natives-central` job runs
+`scripts/natives-central.sh natives check`, which decides as `onnxruntime-central` does: Central has none of them, and
+the release builds them (the `natives` jobs, then the Metal smoke test) and publishes them, printing the
+`artifact.sha256.<platform>` lines to record in `natives.properties`; Central has all of them, each the jar pinned
+there, and the release skips `natives` and `metal-smoke` and takes them (`-Pfornax.natives.central=true`); anything else
+stops it. A pin is the SHA-256 of the jar's `natives.sha256`.
+
+**Each jar is stamped** with its version and the inputs hash, in `org/fornax4j/natives/<platform>/SOURCE.txt`, and
+fornax-core is built knowing the hash its engines bind to. Loading from a natives jar whose stamp has another hash, or
+none (0.4.3's and earlier), fails with a message naming both versions: one built from other sources may not export the
+functions this fornax-core calls. Libraries from a folder (`fornax.library.path`, `FORNAX_LIBRARY_PATH`) aren't checked.
+
+**Changing the native sources** (`native/build.sh`, `engines.properties`, `exports.map`, the headers in `native/`, the
+patches in `native/patches/`, or a module's shim in `fornax-*/native/`): every build fails until `artifact.inputs` in
+`natives.properties` is the hash of the new inputs, and its message gives the hash. The first such change in a
+release's cycle also sets `artifact.version` to that release (the message says so) and deletes the `artifact.sha256`
+lines; later ones in the same cycle change only `artifact.inputs`, since nothing on Central is built from them yet.
+`native/ffmpeg/` and `native/onnxruntime/` are their own jars' inputs, and `native/test/` is in no library.
+
 ## The docs zip
 
 Each release attaches `fornax4j-docs-<version>.zip`: the docs pages of fornax4j.org (`website/src/content/docs/docs/`)
@@ -139,8 +169,8 @@ are exactly that release's docs. Its build fails if GitHub can't be reached, or 
 `/llms-full.txt` are different: they are the site's current pages, built from main, and mark the pages the sidebar
 badges Next (`astro.config.mjs`) as the next release's, in llms.txt's line and under the page's title in
 llms-full.txt. Take a page's Next badge off when a release has it: the build warns about a Next page the latest
-release already holds. `npm test` also fails unless the docs' `org.fornax4j:fornax-*` coordinates (not ONNX Runtime's
-or ffmpeg's platform jars, which have a version of their own) name one released version, which step 10 sets.
+release already holds. `npm test` also fails unless the docs' `org.fornax4j:fornax-*` coordinates (not the engines', ONNX
+Runtime's or ffmpeg's platform jars, which have a version of their own) name one released version, which step 10 sets.
 
 **The format is stable.** Apps pin a Fornax4j version and ingest that version's zip, so a reader written for one
 release reads the next. Any change to the format is called out in the changelog, and a change that could break a

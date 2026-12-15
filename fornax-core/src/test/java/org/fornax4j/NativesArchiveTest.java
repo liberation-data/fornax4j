@@ -213,6 +213,7 @@ class NativesArchiveTest {
                 j.write(e.getValue());
                 j.closeEntry();
             }
+            stamp(j, "cpu");   // the libraries unpacked, as a jar that isn't packed holds them, stamped as every one is
         }
         try (var loader = loader(jar)) {
             Path cache = tmp.resolve("cache");
@@ -235,6 +236,7 @@ class NativesArchiveTest {
         try (JarOutputStream j = new JarOutputStream(Files.newOutputStream(jar))) {
             put(j, BundledNatives.ROOT + PLATFORM + "-cpu/" + NativesArchive.ARCHIVE, Files.readAllBytes(packed.resolve(NativesArchive.ARCHIVE)));
             put(j, BundledNatives.ROOT + PLATFORM + "-cpu/" + NativesArchive.LIST, wrong.getBytes(StandardCharsets.UTF_8));
+            stamp(j, "cpu");
         }
         Path cache = tmp.resolve("cache");
         try (var loader = loader(jar)) {
@@ -355,8 +357,15 @@ class NativesArchiveTest {
         try (JarOutputStream j = new JarOutputStream(Files.newOutputStream(jar))) {
             for (String f : List.of(NativesArchive.ARCHIVE, NativesArchive.LIST))
                 put(j, BundledNatives.ROOT + PLATFORM + "-" + backend + "/" + f, Files.readAllBytes(packed.resolve(f)));
+            stamp(j, backend);
         }
         return jar;
+    }
+
+    /** This build's stamp ({@link BundledNatives#STAMP}) for {@code backend}'s natives, as every natives jar carries one. */
+    private static void stamp(JarOutputStream j, String backend) throws IOException {
+        put(j, BundledNatives.ROOT + PLATFORM + "-" + backend + "/" + BundledNatives.STAMP,
+                NativesStamps.matching(PLATFORM + "-" + backend).getBytes(StandardCharsets.UTF_8));
     }
 
     private static void put(JarOutputStream j, String entry, byte[] bytes) throws IOException {

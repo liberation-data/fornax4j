@@ -1,5 +1,6 @@
-// org.fornax4j:fornax-bom: every published module at this release's version, and ONNX Runtime's and ffmpeg's jars at theirs. Import
-// it once (Gradle platform(), Maven <scope>import</scope>) and add modules without versions.
+// org.fornax4j:fornax-bom: every published module at this release's version, and the natives jars (the engines', ONNX
+// Runtime's and ffmpeg's) at theirs. Import it once (Gradle platform(), Maven <scope>import</scope>) and add modules
+// without versions.
 plugins { id 'java-platform' }
 
 javaPlatform { allowDependencies() }
@@ -10,7 +11,8 @@ dependencies {
         api "org.fornax4j:fornax-natives:${project.version}"
         api "org.fornax4j:fornax-onnxruntime:${project.version}"
         api "org.fornax4j:fornax-ffmpeg:${project.version}"
-        gradle.nativePlatforms.each { runtime "org.fornax4j:fornax-natives-$it:${project.version}" }
+        // the engines' natives jars have a version of their own too (natives.properties' artifact.version, #795)
+        gradle.nativePlatforms.each { runtime "org.fornax4j:fornax-natives-$it:${rootProject.nativesJarVersion}" }
         // ONNX Runtime's jars have a version of their own (onnxruntime.properties' artifact.version, #793; build.gradle)
         gradle.onnxruntime.getProperty('platforms').split(',')*.trim().each { runtime "org.fornax4j:fornax-onnxruntime-$it:${rootProject.onnxruntimeJarVersion}" }
         // ffmpeg's, for fornax-av, likewise (ffmpeg.properties' artifact.version, #894)

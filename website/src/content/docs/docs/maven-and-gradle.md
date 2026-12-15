@@ -44,6 +44,10 @@ The natives, one jar per platform and GPU backend, each with all seven engines' 
 
 `fornax-natives` is a POM that depends on the one for the building machine (Maven only).
 
+The natives jars have a version of their own: the release that last changed them, which may be an earlier one than the
+rest. The BOM names it, so give a natives jar no version of its own, as below. Fornax4j refuses to load natives built
+from other sources than the ones its release names, and says which version it needs.
+
 On Linux, the GPU's Vulkan driver must be installed; it usually is. The Linux natives jar is about 130 MB.
 
 The Java packages keep their names: `org.fornax4j`, `org.fornax4j.llama` and so on.

@@ -22,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BundledNativesTest {
@@ -207,6 +208,46 @@ class BundledNativesTest {
         }
     }
 
+    /** A natives jar built from other native sources, or saying nothing of them (0.4.3's and before), is refused, naming both versions. */
+    @Test
+    void aNativesJarFromOtherSourcesIsRefused() throws IOException {
+        String platform = BundledNatives.platform(System.getProperty("os.name"), System.getProperty("os.arch"));
+        String dir = platform + "-cpu", file = System.mapLibraryName("fornax_test");
+        String entry = BundledNatives.ROOT + dir + "/" + file, stamp = BundledNatives.ROOT + dir + "/" + BundledNatives.STAMP;
+        var expected = BundledNatives.expected();
+        Path cache = tmp.resolve("cache");
+        try (var loader = loader(unstampedJar("other.jar", Map.of(entry, "the library", stamp, NativesStamps.stamp("0.4.9", dir, "0ther"))))) {
+            var e = assertThrows(UnsatisfiedLinkError.class, () -> withCache(cache, loader, () -> BundledNatives.find("fornax_test")));
+            assertTrue(e.getMessage().contains("in other.jar (fornax-natives 0.4.9) were built from other native sources"), e.getMessage());
+            assertTrue(e.getMessage().contains("needs fornax-natives " + expected.version()), e.getMessage());
+            assertTrue(e.getMessage().contains("runtimeOnly(\"org.fornax4j:fornax-natives-" + dir + "\")"), e.getMessage());
+        }
+        try (var loader = loader(unstampedJar("old.jar", Map.of(entry, "the library")))) {
+            var e = assertThrows(UnsatisfiedLinkError.class, () -> withCache(cache, loader, () -> BundledNatives.find("fornax_test")));
+            assertTrue(e.getMessage().contains("natives in old.jar don't say what they were built from"), e.getMessage());
+            assertTrue(e.getMessage().contains("needs fornax-natives " + expected.version()), e.getMessage());
+        }
+        // the same sources at another version (a SNAPSHOT build's jar, say) are the same natives
+        try (var loader = loader(unstampedJar("same.jar", Map.of(entry, "the library", stamp, NativesStamps.stamp("9.9.9-SNAPSHOT", dir, expected.inputs()))))) {
+            assertTrue(withCache(cache, loader, () -> BundledNatives.find("fornax_test")).isPresent());
+        }
+        // ONNX Runtime's jars (<os>-<arch>/, no backend) carry no stamp, and need none
+        try (var loader = loader(unstampedJar("ort.jar", Map.of(BundledNatives.ROOT + platform + "/" + file, "one build for every backend")))) {
+            assertTrue(withCache(cache, loader, () -> BundledNatives.find("fornax_test")).isPresent());
+        }
+    }
+
+    /** Fornax4j's build writes what its natives are: the version and the inputs pinned in native/natives.properties. */
+    @Test
+    void knowsTheNativesItBindsTo() throws IOException {
+        var expected = BundledNatives.expected();
+        assertNotNull(expected, "no org/fornax4j/natives-expected.properties: build.gradle writes it");
+        var pinned = new java.util.Properties();
+        try (var in = Files.newInputStream(Path.of(System.getProperty("user.dir")).getParent().resolve("native/natives.properties"))) { pinned.load(in); }
+        assertEquals(pinned.getProperty("artifact.inputs"), expected.inputs());
+        assertFalse(expected.version().isBlank());
+    }
+
     /** Runs find with this cache directory and this loader as the context class loader. */
     private static <T> T withCache(Path cache, ClassLoader loader, java.util.function.Supplier<T> find) {
         String before = System.getProperty("fornax.cache.dir");
@@ -221,7 +262,10 @@ class BundledNativesTest {
         }
     }
 
-    private Path jar(String name, Map<String, String> entries) throws IOException {
+    /** A jar of {@code entries}, with this build's stamp beside each engines' natives folder's ({@link NativesStamps#stamped}). */
+    private Path jar(String name, Map<String, String> entries) throws IOException { return unstampedJar(name, NativesStamps.stamped(entries)); }
+
+    private Path unstampedJar(String name, Map<String, String> entries) throws IOException {
         Path jar = tmp.resolve(name);
         try (OutputStream out = Files.newOutputStream(jar); JarOutputStream j = new JarOutputStream(out)) {
             for (var e : entries.entrySet()) {

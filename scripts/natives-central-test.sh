@@ -210,6 +210,50 @@ rm -rf "$d/central"
 out=$(NATIVES_PROPERTIES=$real ON_CENTRAL=$d/on-central CENTRAL_REPO="file://$d/central" "$here/natives-central.sh" ffmpeg check 2>&1) && rc=0 || rc=$?
 if grep -q '^artifact\.sha256\.' "$real"; then want=1 text="delete those lines"; else want=0 text="isn't on Maven Central"; fi
 [ "$rc" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: the real ffmpeg.properties: $rc $out"; exit 1; }
+# the engines' jars (#795): packed libraries and their natives.sha256 list, pinned by that list's SHA-256, with the stamp
+# beside them naming artifact.version and the inputs hash
+nv=0.4.4
+nprops() {
+  printf 'platforms=linux-x86_64-vulkan,macos-aarch64-metal\nartifact.version=%s\nartifact.inputs=nInputs\n' "$nv" > "$d/natives.properties"
+  for pin in "$@"; do echo "$pin" >> "$d/natives.properties"; done
+}
+njar() {   # <repository> <platform> <list bytes, or - for none> [inputs in the stamp] [version in the stamp]
+  local dir="$1/org/fornax4j/fornax-natives-$2/$nv" w="$d/nwork/$2"
+  rm -rf "$w"; mkdir -p "$dir" "$w/org/fornax4j/natives/$2"
+  [ "$3" = - ] || printf '%s' "$3" > "$w/org/fornax4j/natives/$2/natives.sha256"
+  printf 'xz %s' "$2" > "$w/org/fornax4j/natives/$2/natives.tar.xz"
+  printf 'Fornax4j natives %s: llama.cpp, ..., for %s.\ninputs: %s\n' "${5:-$nv}" "$2" "${4:-nInputs}" > "$w/org/fornax4j/natives/$2/SOURCE.txt"
+  rm -f "$dir/fornax-natives-$2-$nv.jar"
+  (cd "$w" && zip -qr "$dir/fornax-natives-$2-$nv.jar" .)
+}
+npins=("artifact.sha256.linux-x86_64-vulkan=$(sha 'list linux')" "artifact.sha256.macos-aarch64-metal=$(sha 'list mac')")
+nexpect() {
+  local want=$1 text=$2 got=0 out
+  out=$(NATIVES_PROPERTIES=$d/natives.properties ON_CENTRAL=$d/on-central CENTRAL_REPO="file://$d/central" \
+        "$here/natives-central.sh" natives "${@:3}" 2>&1) || got=$?
+  [ "$got" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: natives: expected $want and '$text', got $got: $out"; exit 1; }
+}
+rm -rf "$d/central"; nprops; nexpect 0 "fornax-natives-* $nv isn't on Maven Central" check
+njar "$d/central" linux-x86_64-vulkan 'list linux'; njar "$d/central" macos-aarch64-metal 'list mac'
+nprops "${npins[@]}"; nexpect 0 "on_central=true" check
+nprops "${npins[0]}" "artifact.sha256.macos-aarch64-metal=$(sha other)"; nexpect 1 "not the pinned $(sha other)" check
+nprops "${npins[@]}"; njar "$d/central" linux-x86_64-vulkan 'list linux' otherInputs
+nexpect 1 "has no 'inputs: nInputs' (raise artifact.version)" check
+njar "$d/central" linux-x86_64-vulkan 'list linux' nInputs 0.4.3; nexpect 1 "isn't Fornax4j natives $nv" check
+njar "$d/central" linux-x86_64-vulkan -; nexpect 1 "has no org/fornax4j/natives/linux-x86_64-vulkan/natives.sha256" check
+njar "$d/central" linux-x86_64-vulkan 'list linux'; nexpect 0 "each is the jar pinned here" inputs
+rm -rf "$d/m2"; njar "$d/m2" linux-x86_64-vulkan 'list linux'; njar "$d/m2" macos-aarch64-metal 'list mac'; nprops
+nexpect 0 "${npins[0]}"$'\n'"${npins[1]}" pins "$d/m2"
+# the natives.properties that is here is one it reads
+real=$here/../native/natives.properties
+rm -rf "$d/central"
+out=$(NATIVES_PROPERTIES=$real ON_CENTRAL=$d/on-central CENTRAL_REPO="file://$d/central" "$here/natives-central.sh" natives check 2>&1) && rc=0 || rc=$?
+if grep -q '^artifact\.sha256\.' "$real"; then want=1 text="delete those lines"; else want=0 text="isn't on Maven Central"; fi
+[ "$rc" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: the real natives.properties: $rc $out"; exit 1; }
+# artifact.inputs hashes these files' bytes (settings.gradle): a CRLF checkout would fail every build
+for f in native/build.sh native/engines.properties native/exports.map native/fornax_engine.h fornax-llama/native/fornax_llama.cpp; do
+  [ "$(git -C "$here/.." check-attr eol "$f")" = "$f: eol: lf" ] || { echo "FAILED: $f isn't eol=lf in .gitattributes"; exit 1; }
+done
 out=$("$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
 [ "$rc" = 2 ] && [[ $out == *usage* ]] || { echo "FAILED: an unknown natives: $rc $out"; exit 1; }
 echo "natives-central.sh: all pass"
