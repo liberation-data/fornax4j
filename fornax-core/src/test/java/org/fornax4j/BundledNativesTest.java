@@ -222,6 +222,11 @@ class BundledNativesTest {
             assertTrue(e.getMessage().contains("needs fornax-natives " + expected.version()), e.getMessage());
             assertTrue(e.getMessage().contains("runtimeOnly(\"org.fornax4j:fornax-natives-" + dir + "\")"), e.getMessage());
         }
+        // a stamp that names no inputs says nothing of the sources, as none does
+        try (var loader = loader(unstampedJar("blank.jar", Map.of(entry, "the library", stamp, "Fornax4j natives 0.4.9: llama.cpp\n")))) {
+            var e = assertThrows(UnsatisfiedLinkError.class, () -> withCache(cache, loader, () -> BundledNatives.find("fornax_test")));
+            assertTrue(e.getMessage().contains("in blank.jar (fornax-natives 0.4.9) were built from other native sources"), e.getMessage());
+        }
         try (var loader = loader(unstampedJar("old.jar", Map.of(entry, "the library")))) {
             var e = assertThrows(UnsatisfiedLinkError.class, () -> withCache(cache, loader, () -> BundledNatives.find("fornax_test")));
             assertTrue(e.getMessage().contains("natives in old.jar don't say what they were built from"), e.getMessage());
