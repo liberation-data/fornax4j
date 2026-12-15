@@ -17,7 +17,7 @@ class TornadoJvmTest {
         try {
             System.setProperty("fornax.tornadovm.home", dir.toString());
             var e = org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class, TornadoJvm::home);
-            assertTrue(e.getMessage().contains("has no tornado-argfile: is it a TornadoVM SDK (8.2.0 or newer)?"), e.getMessage());
+            assertTrue(e.getMessage().contains("has no tornado-argfile: is it a TornadoVM SDK (8.3.0 or newer)?"), e.getMessage());
             Files.writeString(dir.resolve("tornado-argfile.template"), "-server\n");
             assertEquals(dir.toAbsolutePath().normalize(), TornadoJvm.home());
             String env = System.getenv("TORNADOVM_HOME");
