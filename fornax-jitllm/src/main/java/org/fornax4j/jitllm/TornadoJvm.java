@@ -37,7 +37,7 @@ public final class TornadoJvm {
                     + "to one for this JDK and your GPU (https://github.com/beehive-lab/TornadoVM/releases)");
         Path home = Path.of(h).toAbsolutePath().normalize();
         if (!Files.isRegularFile(home.resolve("tornado-argfile")) && !Files.isRegularFile(home.resolve("tornado-argfile.template")))
-            throw new IllegalStateException(home + " has no tornado-argfile: is it a TornadoVM SDK (8.2.0 or newer)?");
+            throw new IllegalStateException(home + " has no tornado-argfile: is it a TornadoVM SDK (8.3.0 or newer)?");
         return home;
     }
 

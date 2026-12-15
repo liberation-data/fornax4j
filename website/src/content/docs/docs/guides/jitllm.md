@@ -11,7 +11,7 @@ and embedding models, next to llama.cpp: `fornax-jitllm`'s `JitLlmModel` takes t
 
 ## Install TornadoVM
 
-jitllm needs a TornadoVM SDK, 8.2.0 or newer, built for JDK 22 or newer (a `-jdk22plus` SDK) and for your GPU's
+jitllm needs a TornadoVM SDK, 8.3.0 or newer, built for JDK 22 or newer (a `-jdk22plus` SDK) and for your GPU's
 backend: CUDA for NVIDIA, OpenCL for AMD, Intel or NVIDIA, Metal for Apple silicon. Take one from the
 [TornadoVM downloads](https://www.tornadovm.org/downloads) or from SDKMAN!:
 

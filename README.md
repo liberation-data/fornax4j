@@ -101,7 +101,7 @@ try (var llm = new JitLlmModel("unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M")) { 
 }
 ```
 
-It needs a TornadoVM SDK for your JDK and GPU (`TORNADOVM_HOME`, 8.2.0 or newer). A JVM started with the SDK's
+It needs a TornadoVM SDK for your JDK and GPU (`TORNADOVM_HOME`, 8.3.0 or newer). A JVM started with the SDK's
 `tornado-argfile`, `--add-modules jdk.incubator.vector`, `-Duse.tornadovm=true` and
 `-Dtornado.tvm.maxbytecodesize=65536` runs the model in-process; any other JVM runs it in a
 [worker process](https://fornax4j.org/docs/guides/isolation/) that Fornax starts with those options, so a plain `java`
