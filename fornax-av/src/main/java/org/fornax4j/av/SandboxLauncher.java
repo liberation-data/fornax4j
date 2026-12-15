@@ -102,22 +102,25 @@ final class SandboxLauncher implements Worker.Launcher {
     }
 
     private static Abi ask(Path p) {
-            if (!Files.isRegularFile(p)) return new Abi(-1, "there is no " + PROGRAM + " in " + p.getParent() + " to start its worker confined");
-            try {
-                ProcessBuilder b = new ProcessBuilder(p.toString(), "--abi").redirectErrorStream(true);
-                b.environment().clear();
-                Process proc = b.start();
-                proc.getOutputStream().close();
-                String out = new String(proc.getInputStream().readNBytes(4096), StandardCharsets.UTF_8).trim();
-                if (!proc.waitFor(10, TimeUnit.SECONDS)) { proc.destroyForcibly(); return new Abi(-1, p + " --abi didn't answer", false); }
-                if (proc.exitValue() != 0 || !out.matches("-?[0-9]+")) return new Abi(-1, p + " --abi failed (exit " + proc.exitValue() + "): " + out);
-                return new Abi(Integer.parseInt(out), null);
-            } catch (IOException e) {
-                return new Abi(-1, "could not run " + p + ": " + e.getMessage());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return new Abi(-1, "interrupted while asking " + p + " for the Landlock ABI", false);
-            }
+        if (!Files.isRegularFile(p)) return new Abi(-1, "there is no " + PROGRAM + " in " + p.getParent() + " to start its worker confined");
+        Process proc = null;
+        try {
+            ProcessBuilder b = new ProcessBuilder(p.toString(), "--abi").redirectErrorStream(true);
+            b.environment().clear();
+            proc = b.start();
+            proc.getOutputStream().close();
+            String out = new String(proc.getInputStream().readNBytes(4096), StandardCharsets.UTF_8).trim();
+            if (!proc.waitFor(10, TimeUnit.SECONDS)) { proc.destroyForcibly(); return new Abi(-1, p + " --abi didn't answer", false); }
+            if (proc.exitValue() != 0 || !out.matches("-?[0-9]+")) return new Abi(-1, p + " --abi failed (exit " + proc.exitValue() + "): " + out);
+            return new Abi(Integer.parseInt(out), null);
+        } catch (IOException e) {
+            if (proc != null) proc.destroyForcibly();
+            return new Abi(-1, "could not run " + p + ": " + e.getMessage());
+        } catch (InterruptedException e) {
+            proc.destroyForcibly();   // started: the interrupt can only come from waitFor
+            Thread.currentThread().interrupt();
+            return new Abi(-1, "interrupted while asking " + p + " for the Landlock ABI", false);
+        }
     }
 
     /** The folder the last start was given: for tests. */

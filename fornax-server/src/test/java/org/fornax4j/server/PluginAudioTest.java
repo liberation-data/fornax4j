@@ -30,6 +30,7 @@ class PluginAudioTest {
     /** A backend that decodes as {@code answer} says, and records what it was asked. */
     static class Fake implements PluginAudio.Backend {
         final String unavailable;
+        boolean settled = true;
         final BiFunction<byte[], Decode, Audio> answer;
         final List<Decode> asked = new ArrayList<>();
         boolean closed;
@@ -39,7 +40,9 @@ class PluginAudioTest {
             this.answer = answer;
         }
 
-        @Override public Optional<String> unavailable() { return Optional.ofNullable(unavailable); }
+        @Override public Optional<org.fornax4j.av.AudioDecoder.Unavailable> unavailable() {
+            return Optional.ofNullable(unavailable).map(r -> new org.fornax4j.av.AudioDecoder.Unavailable(r, settled));
+        }
 
         @Override public synchronized Audio decode(byte[] input, Decode options) {
             asked.add(options);
@@ -73,7 +76,7 @@ class PluginAudioTest {
         AtomicInteger opened = new AtomicInteger();
         PluginAudio audio = new PluginAudio(() -> opened.incrementAndGet() == 1
                 ? new Fake("interrupted while asking fornax-av-sandbox for the Landlock ABI", (i, d) -> MONO) {
-                    @Override public Optional<String> unavailable() {
+                    @Override public Optional<org.fornax4j.av.AudioDecoder.Unavailable> unavailable() {
                         Thread.currentThread().interrupt();   // as the ABI probe does when its wait is interrupted
                         return super.unavailable();
                     }
@@ -85,6 +88,23 @@ class PluginAudioTest {
         assertTrue(audio.decoder().isPresent(), "the next ask checks again");
         assertEquals(2, opened.get());
         assertTrue(logged.isEmpty());
+    }
+
+    @Test
+    void aCheckWithNoAnswerYetIsntKeptSoTheNextAskChecksAgain() {
+        List<String> logged = new ArrayList<>();
+        AtomicInteger opened = new AtomicInteger();
+        PluginAudio audio = new PluginAudio(() -> {
+            if (opened.incrementAndGet() > 1) return new Fake(null, (i, d) -> MONO);
+            Fake unanswered = new Fake("fornax-av didn't start its worker: fornax-av-sandbox --abi didn't answer", (i, d) -> MONO);
+            unanswered.settled = false;
+            return unanswered;
+        }, logged::add);
+        assertTrue(audio.decoder().isEmpty());
+        assertFalse(Thread.currentThread().isInterrupted());
+        assertTrue(logged.isEmpty(), "a check with no answer says nothing: " + logged);
+        assertTrue(audio.decoder().isPresent(), "the next ask checks again");
+        assertEquals(2, opened.get());
     }
 
     @Test

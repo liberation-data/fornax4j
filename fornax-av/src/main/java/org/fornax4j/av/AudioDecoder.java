@@ -281,19 +281,37 @@ public final class AudioDecoder implements AutoCloseable {
     }
 
     /**
-     * Why this decoder can't decode here, without starting its worker: an OS where the worker isn't confined yet, no
-     * ffmpeg libraries found, or a kernel whose Landlock can't confine the worker while its {@link Confinement} refuses
-     * to decode without it. Empty when it can, so a host can say whether it offers decoding before anything is decoded.
-     * It finds the libraries (extracting the jar's) and asks the sandbox program for the Landlock ABI, as the first
-     * decode does; the answer to that is kept, so the decode doesn't ask again.
+     * Why this decoder can't decode here, found without starting its worker: an OS where the worker isn't confined
+     * yet, no ffmpeg libraries, or a kernel whose Landlock can't confine the worker while its {@link Confinement}
+     * refuses to decode without it. Empty when it can, so a host can say whether it offers decoding before anything is
+     * decoded. It finds the libraries (extracting the jar's) and asks the sandbox program for the Landlock ABI, as the
+     * first decode does; a settled answer to that is kept, so the decode doesn't ask again.
      */
-    public Optional<String> unavailable() {
+    public Optional<Unavailable> unavailable() {
         try {
             start();
             return Optional.empty();
+        } catch (Unsettled e) {
+            return Optional.of(new Unavailable(e.getMessage(), false));
         } catch (IllegalStateException | UnsatisfiedLinkError e) {
-            return Optional.of(e.getMessage());
+            return Optional.of(new Unavailable(e.getMessage(), true));
         }
+    }
+
+    /**
+     * Why a decoder can't decode here ({@link #unavailable()}).
+     *
+     * @param reason  why, to show
+     * @param settled whether asking again would answer the same: false when the Landlock check was interrupted or got
+     *                no answer in time, which the next ask (or decode) checks again
+     */
+    public record Unavailable(String reason, boolean settled) {}
+
+    /** {@link #start()}'s refusal when the Landlock check had no answer (interrupted, or none in time): ask again later. */
+    private static final class Unsettled extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+
+        Unsettled(String message) { super(message); }
     }
 
     /** What starting the worker takes: the ffmpeg folder, the sandbox program in it, and the Landlock ABI it found. */
@@ -301,9 +319,11 @@ public final class AudioDecoder implements AutoCloseable {
 
     /**
      * The one check both {@link #worker()} and {@link #unavailable()} make, so they can't disagree: the OS, the ffmpeg
-     * libraries, and Landlock, refused without it unless the {@link Confinement} says to warn.
+     * libraries, and Landlock, refused without it unless the {@link Confinement} says to warn. A Landlock check with no
+     * answer is refused whatever the Confinement says: no worker starts unconfined for want of an answer.
      *
-     * @throws IllegalStateException on an OS where the worker isn't confined yet, or without Landlock when it refuses
+     * @throws IllegalStateException on an OS where the worker isn't confined yet, without Landlock when it refuses, or
+     *                               with no answer from the Landlock check (then the next call checks again)
      * @throws UnsatisfiedLinkError  when no ffmpeg libraries are found
      */
     private Start start() {
@@ -312,6 +332,7 @@ public final class AudioDecoder implements AutoCloseable {
         Path folder = FfmpegNatives.folder(ownFolder(options));
         Path program = SandboxLauncher.program(folder);
         SandboxLauncher.Abi found = confinement.pretendNoLandlock() ? new SandboxLauncher.Abi(-1, null) : SandboxLauncher.abi(program);
+        if (!found.settled()) throw new Unsettled("fornax-av didn't start its worker: " + found.why() + "; it checks again next time");
         if (found.abi() < 4 && confinement.whenUnconfined() != Confinement.Unconfined.WARN) Sandbox.unconfined(false, found);   // throws, saying why
         return new Start(folder, program, found);
     }

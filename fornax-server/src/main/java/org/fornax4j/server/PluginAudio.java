@@ -22,7 +22,7 @@ import java.util.function.Supplier;
 /**
  * The server's audio decoder for its plugins ({@code PluginContext.audioDecoder()}): one fornax-av decoder, its worker
  * started from the server's own class path on the first decode and ended with the server. Whether it can decode here
- * is asked once, on the first {@link #decoder()}, without starting the worker (again, if that ask was interrupted).
+ * is asked on the first {@link #decoder()}, without starting the worker, and kept once it has a settled answer.
  *
  * <p>Calls from every plugin queue on one fair lock, in the order they come, and the wait counts toward each call's time
  * limit: a call that can't start before its limit fails as TIMED_OUT, and one that starts is given what is left of it.
@@ -31,7 +31,7 @@ final class PluginAudio implements AutoCloseable {
     /** What decodes: fornax-av's decoder, or a test's. */
     interface Backend extends AutoCloseable {
         /** Why it can't decode here, or empty when it can: without starting a worker. */
-        Optional<String> unavailable();
+        Optional<org.fornax4j.av.AudioDecoder.Unavailable> unavailable();
 
         Audio decode(byte[] input, Decode options);
 
@@ -40,7 +40,7 @@ final class PluginAudio implements AutoCloseable {
         /** fornax-av's decoder as one. */
         static Backend of(org.fornax4j.av.AudioDecoder av) {
             return new Backend() {
-                @Override public Optional<String> unavailable() { return av.unavailable(); }
+                @Override public Optional<org.fornax4j.av.AudioDecoder.Unavailable> unavailable() { return av.unavailable(); }
                 @Override public Audio decode(byte[] input, Decode options) { return av.decode(input, options); }
                 @Override public void close() { av.close(); }
             };
@@ -74,13 +74,13 @@ final class PluginAudio implements AutoCloseable {
         if (offered != null) return offered;
         if (closed) return Optional.empty();
         Backend made = open.get();
-        Optional<String> why = made.unavailable();
+        Optional<org.fornax4j.av.AudioDecoder.Unavailable> why = made.unavailable();
         if (why.isPresent()) {
             made.close();
-            // asked on a plugin's request thread, which a client hanging up interrupts: that's no answer, so ask again
-            // next time, and say nothing yet
-            if (Thread.currentThread().isInterrupted()) return Optional.empty();
-            log.accept("plugins can't decode audio on this server: " + why.get());
+            // no answer yet (the Landlock check got none in time), or asked on a plugin's request thread that a client
+            // hanging up interrupted: keep nothing and say nothing, and ask again next time
+            if (!why.get().settled() || Thread.currentThread().isInterrupted()) return Optional.empty();
+            log.accept("plugins can't decode audio on this server: " + why.get().reason());
             offered = Optional.empty();
         } else {
             av = made;

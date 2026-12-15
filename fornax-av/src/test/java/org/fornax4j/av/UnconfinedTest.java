@@ -41,7 +41,9 @@ class UnconfinedTest {
         try (AudioDecoder refusing = AudioDecoder.open(Worker.Options.DEFAULT, Confinement.DEFAULT.pretendingNoLandlock());
              AudioDecoder warning = AudioDecoder.open(Worker.Options.DEFAULT,
                      Confinement.DEFAULT.withWhenUnconfined(Confinement.Unconfined.WARN).pretendingNoLandlock())) {
-            String why = refusing.unavailable().orElseThrow();
+            AudioDecoder.Unavailable refused = refusing.unavailable().orElseThrow();
+            assertTrue(refused.settled());
+            String why = refused.reason();
             assertTrue(why.contains("fornax-av refuses to decode unconfined: this kernel has no Landlock"), why);
             assertEquals(java.util.Optional.empty(), warning.unavailable());
             assertTrue(refusing.workerIfStarted() == null && warning.workerIfStarted() == null, "a worker started");
@@ -52,7 +54,7 @@ class UnconfinedTest {
         String before = System.getProperty(FfmpegNatives.PROPERTY);
         System.setProperty(FfmpegNatives.PROPERTY, "relative/folder");
         try (AudioDecoder d = AudioDecoder.open()) {
-            String why = d.unavailable().orElseThrow();
+            String why = d.unavailable().orElseThrow().reason();
             assertTrue(why.contains("is a relative path"), why);
         } finally {
             if (before == null) System.clearProperty(FfmpegNatives.PROPERTY); else System.setProperty(FfmpegNatives.PROPERTY, before);

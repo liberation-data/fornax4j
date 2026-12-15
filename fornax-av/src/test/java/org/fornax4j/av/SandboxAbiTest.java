@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import org.fornax4j.Worker;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledOnOs;
 import org.junit.jupiter.api.condition.OS;
@@ -47,5 +48,24 @@ class SandboxAbiTest {
         SandboxLauncher.Abi none = SandboxLauncher.abi(dir.resolve(SandboxLauncher.PROGRAM));
         assertEquals(-1, none.abi());
         assertTrue(none.settled());
+    }
+
+    @Test
+    void withNoAnswerFromTheCheckNoWorkerStartsUnconfinedEvenWhenToldToWarn(@TempDir Path dir) throws IOException {
+        program(dir, "echo 6; exec sleep 2 >&- 2>&-");
+        String before = System.getProperty(FfmpegNatives.PROPERTY);
+        System.setProperty(FfmpegNatives.PROPERTY, dir.toString());
+        try (AudioDecoder warning = AudioDecoder.open(Worker.Options.DEFAULT,
+                Confinement.DEFAULT.withWhenUnconfined(Confinement.Unconfined.WARN))) {
+            Thread.currentThread().interrupt();
+            AudioDecoder.Unavailable unanswered = warning.unavailable().orElseThrow(
+                    () -> new AssertionError("an unanswered check would start the worker unconfined"));
+            assertTrue(Thread.interrupted());
+            assertFalse(unanswered.settled());
+            assertTrue(unanswered.reason().contains("it checks again next time"), unanswered.reason());
+            assertEquals(java.util.Optional.empty(), warning.unavailable(), "asked again, the check answers ABI 6");
+        } finally {
+            if (before == null) System.clearProperty(FfmpegNatives.PROPERTY); else System.setProperty(FfmpegNatives.PROPERTY, before);
+        }
     }
 }
