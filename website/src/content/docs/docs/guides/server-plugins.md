@@ -112,6 +112,7 @@ started (`null`, the default, for a plugin with none).
 | `ctx.auth()` | the server's API keys: `accepts(key)` checks one, hashed and compared in constant time, against the keys as they are now (a key added or revoked in the keys file is seen within a second); `required()` says whether the server takes keys at all |
 | `ctx.listenAddress()` | where its own listener is to bind: the plugins file's `listen` (or the address given with it to the builder), else `127.0.0.1:0` (loopback, any free port) |
 | `ctx.guard()` | the server's own request checks, for its listener (below) |
+| `ctx.audioDecoder()` | the server's audio decoder, for a plugin that takes compressed audio, or empty where the server can't decode ([Decoding audio](#decoding-audio)) |
 
 ### Its own listener
 
@@ -131,6 +132,34 @@ Each gives an `Admission`: `refusal()`, `null` when the request may go on, else 
 and `message`, generic, never repeating what was sent; `headers()`, the CORS headers to add, on a refusal too, so that
 the page that sent it can read why; and `preflight()`, a preflight to answer with 204 and those headers. When the
 listener's port is 0, the `Host` is checked against the port of the plugin's `url()`.
+
+### Decoding audio
+
+A plugin that takes audio files in compressed formats doesn't bring a decoder of its own: it asks the server's,
+`ctx.audioDecoder()`. `decode(bytes, options)` takes a whole file's bytes (a stream is decoded once all of it has
+come) and gives the audio as 32-bit float samples (`DecodedAudio`: `samples`, `sampleRate`, `channels`, `seconds()`),
+at the rate and channels `DecodeOptions` asks for (16 kHz mono for speech recognition:
+`DecodeOptions.DEFAULT.withSampleRate(16000).withChannels(1)`), or the input's own. It reads what fornax-av reads
+([Decoding audio](/docs/guides/audio-decoding/)): MP3, Ogg Opus and Vorbis, FLAC, WebM and WAV, as `containers()` and
+`codecs()` list them; `withContainers` and `withCodecs` narrow a call to those an endpoint promises.
+
+- **Where it decodes.** In one worker process of the server's, confined by Landlock, with FFmpeg's libraries, never in
+  the server's process or the plugin's. It starts on the first decode and ends with the server. A plugin neither opens
+  nor closes it.
+- **When it's empty.** The server checks once, the first time a plugin asks, without starting the worker: decoding
+  is on Linux only for now, needs FFmpeg's libraries on the server's class path (a `fornax-ffmpeg` jar, which the
+  `fornax` command's distribution has), and a kernel whose Landlock can confine the worker. The server's log says
+  which was missing. A server older than this method answers empty too.
+- **Its bounds.** Each call keeps to its options' bounds: the input's size (`maxInputBytes`, 100 MiB by default) and
+  length (`maxDuration`, 30 minutes), the samples it returns (`maxDecodedBytes`, 128 MiB: they land in the server's
+  heap), and its time (`timeLimit`, 60 s). Past one, `AudioDecodeException` says which in its `reason()`:
+  `UNSUPPORTED_FORMAT`, `CORRUPT`, `TOO_LONG`, `TOO_LARGE`, `TIMED_OUT` or `DECODER_CRASHED`. Its message never quotes
+  the input.
+- **One at a time.** The server's plugins share the one worker, and their calls queue in the order they come. The
+  wait counts toward a call's `timeLimit`, so a call never waits longer than its own limit. The worker's start, on the
+  first call and after a crash, isn't counted, and a decoder that doesn't stop at the limit is ended with its worker
+  within two seconds. A decode that crashes the worker fails as `DECODER_CRASHED`, and the next call starts a new one.
+  The worker's memory is its own, outside the server's model budget.
 
 ### Start and stop
 

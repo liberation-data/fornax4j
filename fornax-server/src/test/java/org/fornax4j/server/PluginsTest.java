@@ -6,6 +6,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.fornax4j.api.Capability;
 import org.fornax4j.api.Model;
 import org.fornax4j.api.ModelInfo;
+import org.fornax4j.api.plugin.AudioDecoder;
 import org.fornax4j.api.plugin.PluginContext;
 import org.fornax4j.api.plugin.ServerPlugin;
 import org.fornax4j.api.spi.LocalProvider;
@@ -22,6 +23,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -106,6 +108,15 @@ class PluginsTest {
         server = builder(PluginJars.file(dir, List.of("# none yet", "dir = ."))).build().start();
         assertTrue(health().contains("\"plugins\":[]"), health());
         assertTrue(events.isEmpty());
+    }
+
+    @Test void aPluginIsGivenTheServersAudioDecoderWhichEndsWithTheServer() throws Exception {
+        Path jar = PluginJars.jar(dir, "echo");
+        server = builder(PluginJars.file(dir, PluginJars.entry("echo", jar, key))).build().start();
+        Optional<AudioDecoder> given = context().audioDecoder();
+        assertEquals(server.pluginAudio.decoder(), given);   // the same one (empty on a machine that can't decode)
+        server.close();
+        given.ifPresent(d -> assertThrows(IllegalStateException.class, () -> d.decode(new byte[4])));
     }
 
     @Test void aPinnedJarLoadsStartsAndIsListed() throws Exception {

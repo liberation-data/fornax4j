@@ -4,6 +4,7 @@ import org.fornax4j.api.Fornax;
 
 import java.net.InetSocketAddress;
 import java.util.Map;
+import java.util.Optional;
 
 /** What a {@link ServerPlugin} is given of the server that runs it, in {@link ServerPlugin#start}. */
 public interface PluginContext {
@@ -48,4 +49,14 @@ public interface PluginContext {
      * are held to, never a copy.
      */
     PluginGuard guard();
+
+    /**
+     * The server's audio decoder, for a plugin that takes compressed audio (MP3, Ogg Opus and Vorbis, FLAC, WebM, WAV):
+     * one confined worker, shared by every plugin of the server ({@link AudioDecoder}). Empty when this server can't
+     * decode: FFmpeg's libraries for fornax-av aren't on its class path, or the OS can't confine the worker (decoding is
+     * on Linux only, for now). Checked once, without starting the worker, which starts on the first decode.
+     *
+     * <p>Empty from a server older than this method, too, so a plugin calls it on any server.
+     */
+    default Optional<AudioDecoder> audioDecoder() { return Optional.empty(); }
 }

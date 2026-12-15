@@ -3,6 +3,7 @@ package org.fornax4j.server;
 import com.sun.net.httpserver.Headers;
 import org.fornax4j.api.Fornax;
 import org.fornax4j.api.plugin.Admission;
+import org.fornax4j.api.plugin.AudioDecoder;
 import org.fornax4j.api.plugin.PluginAuth;
 import org.fornax4j.api.plugin.PluginContext;
 import org.fornax4j.api.plugin.PluginGuard;
@@ -14,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.ResourceBundle;
 import java.util.function.Consumer;
 import java.util.function.IntSupplier;
@@ -29,6 +31,7 @@ final class HostedPlugin implements PluginContext {
     private final Auth auth;
     private final Checks guard;
     private final Log log;
+    private final Supplier<Optional<AudioDecoder>> audio;
 
     HostedPlugin(Plugins.Loaded plugin, Plugins.Host host) {
         this.plugin = plugin;
@@ -40,6 +43,7 @@ final class HostedPlugin implements PluginContext {
             return url == null ? -1 : url.getPort();   // none: no Host has it, and every request is refused
         });
         this.log = new Log(plugin.name(), host.log());
+        this.audio = host.audio();
     }
 
     @Override public Fornax fornax() { return plugin.fornax; }
@@ -53,6 +57,9 @@ final class HostedPlugin implements PluginContext {
     @Override public InetSocketAddress listenAddress() { return plugin.spec.listen(); }
 
     @Override public PluginGuard guard() { return guard; }
+
+    /** The server's one decoder, shared by its plugins ({@link PluginAudio}), or empty where it can't decode. */
+    @Override public Optional<AudioDecoder> audioDecoder() { return audio.get(); }
 
     /** The server's keys, read as each key is checked: a reload is seen. */
     record Auth(Supplier<KeySet> keys) implements PluginAuth {

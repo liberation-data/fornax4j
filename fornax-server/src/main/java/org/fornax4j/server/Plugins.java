@@ -2,6 +2,7 @@ package org.fornax4j.server;
 
 import org.fornax4j.api.Fornax;
 import org.fornax4j.api.internal.Hosting;
+import org.fornax4j.api.plugin.AudioDecoder;
 import org.fornax4j.api.plugin.ServerPlugin;
 import org.fornax4j.api.spi.LocalProvider;
 
@@ -34,6 +35,7 @@ import java.util.Objects;
 import java.util.ServiceConfigurationError;
 import java.util.ServiceLoader;
 import java.util.Set;
+import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -89,8 +91,17 @@ final class Plugins implements AutoCloseable {
     /** The instances given to builders ({@link Source.Given}) that a server not yet closed holds, by identity. */
     private static final Set<ServerPlugin> GIVEN_IN_USE = Collections.newSetFromMap(new IdentityHashMap<>());
 
-    /** What the plugins are given of the server: its providers, its {@code --cors} origins and its keys (null for none). */
-    record Host(List<LocalProvider> providers, Set<String> origins, Supplier<KeySet> keys, Consumer<String> log) {}
+    /**
+     * What the plugins are given of the server: its providers, its {@code --cors} origins, its keys (null for none), and
+     * its audio decoder (empty where it can't decode), asked for when a plugin asks.
+     */
+    record Host(List<LocalProvider> providers, Set<String> origins, Supplier<KeySet> keys, Consumer<String> log,
+                Supplier<Optional<AudioDecoder>> audio) {
+        /** A host that offers no audio decoder. */
+        Host(List<LocalProvider> providers, Set<String> origins, Supplier<KeySet> keys, Consumer<String> log) {
+            this(providers, origins, keys, log, Optional::empty);
+        }
+    }
 
     /** Where a plugin is in its life: the steps between them are in the class's Javadoc. */
     enum Phase {

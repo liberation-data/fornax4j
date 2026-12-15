@@ -210,6 +210,8 @@ public final class FornaxServer implements AutoCloseable {
     private final Set<String> origins;
     /** Its plugins ({@link Builder#plugins}), started after its models load and stopped before they unload. */
     private final Plugins plugins;
+    /** The audio decoder plugins share ({@code PluginContext.audioDecoder()}): its worker starts on the first decode. */
+    final PluginAudio pluginAudio;   // package-private for tests
     /** The embedding app's own routes ({@link Builder#route}), by path. */
     private final Map<String, AppRoute> appRoutes;
     /** Whether models run on a GPU here, for the voice routes: read in the background from {@link #start}; null before. */
@@ -259,6 +261,7 @@ public final class FornaxServer implements AutoCloseable {
     private FornaxServer(Builder b) throws IOException {
         InetAddress address = InetAddress.getByName(b.host);
         this.log = b.log;
+        this.pluginAudio = new PluginAudio(log);
         this.loading = b.loading;
         this.downloadRoute = b.downloadRoute;
         this.pins = b.dataDir == null ? null : new SavedPins(b.dataDir, log);
@@ -387,7 +390,7 @@ public final class FornaxServer implements AutoCloseable {
             warm.run();
             if (pins != null) pins.pinLoaded(engines);   // a model it starts with that is saved as pinned loads as a pin
             // once the models it starts with are loaded, before requests come; one that fails stops the start
-            plugins.start(new Plugins.Host(engines.providers(), origins, keys, log));
+            plugins.start(new Plugins.Host(engines.providers(), origins, keys, log, pluginAudio::decoder));
         }
         catch (ApiError e) { close(); throw new IllegalStateException(e.getMessage(), e); }
         catch (RuntimeException | Error e) { close(); throw e; }
@@ -497,6 +500,7 @@ public final class FornaxServer implements AutoCloseable {
             if (left.compareTo(pluginTime) < 0) pluginTime = left.isNegative() ? Duration.ZERO : left;
         }
         plugins.stop(pluginTime);
+        pluginAudio.close();   // once the plugins have stopped: none decodes after it
         Hosting.end(fornax);   // as the plugins' own are: before the models unload
         generating.forEach(Stopper::stop);   // else unloading waits for each to run to its end
         videos.close();   // the clip being made too, and the clips kept

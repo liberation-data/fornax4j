@@ -264,24 +264,77 @@ public final class AudioDecoder implements AutoCloseable {
     synchronized Worker worker() {
         if (worker != null) return worker;
         if (closed) throw new IllegalStateException("worker fornax-av is closed");
-        String refused = refusal(System.getProperty("os.name"));
-        if (refused != null) throw new IllegalStateException(refused);
+        Start s = start();
         // the folder the worker loads ffmpeg from, worked out here and given to it: what the rules let it read
-        Path folder = FfmpegNatives.folder(ownFolder(options));
-        Worker.Options o = options.withJvmArgs(with(options.jvmArgs(), "-Dfornax.ffmpeg.library.path=" + folder.toAbsolutePath(), "-XX:-UsePerfData"));
-        Path program = SandboxLauncher.program(folder);
-        SandboxLauncher.Abi found = confinement.pretendNoLandlock() ? new SandboxLauncher.Abi(-1, null) : SandboxLauncher.abi(program);
+        Worker.Options o = options.withJvmArgs(with(options.jvmArgs(), "-Dfornax.ffmpeg.library.path=" + s.folder().toAbsolutePath(), "-XX:-UsePerfData"));
         int abi = -1;
         String unconfined = "";
-        if (found.abi() >= 4) {
-            abi = found.abi();
-            launcher = SandboxLauncher.of(folder, program, abi, o.classPath() != null ? o.classPath() : System.getProperty("java.class.path"));
+        if (s.found().abi() >= 4) {
+            abi = s.found().abi();
+            launcher = SandboxLauncher.of(s.folder(), s.program(), abi, o.classPath() != null ? o.classPath() : System.getProperty("java.class.path"));
         } else {
-            unconfined = Sandbox.unconfined(confinement.whenUnconfined() == Confinement.Unconfined.WARN, found);   // throws for REFUSE
+            unconfined = Sandbox.unconfined(true, s.found());   // start() refused already unless told to warn
         }
         serviceConfig = new Wire.Out().bytes(confinement.encode()).integer(abi).string(unconfined).longValue(streamBudget()).toBytes();
         worker = new Worker("fornax-av", o, launcher);
         return worker;
+    }
+
+    /**
+     * Why this decoder can't decode here, found without starting its worker: an OS where the worker isn't confined
+     * yet, no ffmpeg libraries, or a kernel whose Landlock can't confine the worker while its {@link Confinement}
+     * refuses to decode without it. Empty when it can, so a host can say whether it offers decoding before anything is
+     * decoded. It finds the libraries (extracting the jar's) and asks the sandbox program for the Landlock ABI, as the
+     * first decode does; a settled answer to that is kept, so the decode doesn't ask again.
+     */
+    public Optional<Unavailable> unavailable() {
+        try {
+            start();
+            return Optional.empty();
+        } catch (Unsettled e) {
+            return Optional.of(new Unavailable(e.getMessage(), false));
+        } catch (IllegalStateException | UnsatisfiedLinkError e) {
+            return Optional.of(new Unavailable(e.getMessage(), true));
+        }
+    }
+
+    /**
+     * Why a decoder can't decode here ({@link #unavailable()}).
+     *
+     * @param reason  why, to show
+     * @param settled whether asking again would answer the same: false when the Landlock check was interrupted or got
+     *                no answer in time, which the next ask (or decode) checks again
+     */
+    public record Unavailable(String reason, boolean settled) {}
+
+    /** {@link #start()}'s refusal when the Landlock check had no answer (interrupted, or none in time): ask again later. */
+    private static final class Unsettled extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+
+        Unsettled(String message) { super(message); }
+    }
+
+    /** What starting the worker takes: the ffmpeg folder, the sandbox program in it, and the Landlock ABI it found. */
+    private record Start(Path folder, Path program, SandboxLauncher.Abi found) {}
+
+    /**
+     * The one check both {@link #worker()} and {@link #unavailable()} make, so they can't disagree: the OS, the ffmpeg
+     * libraries, and Landlock, refused without it unless the {@link Confinement} says to warn. A Landlock check with no
+     * answer is refused whatever the Confinement says: no worker starts unconfined for want of an answer.
+     *
+     * @throws IllegalStateException on an OS where the worker isn't confined yet, without Landlock when it refuses, or
+     *                               with no answer from the Landlock check (then the next call checks again)
+     * @throws UnsatisfiedLinkError  when no ffmpeg libraries are found
+     */
+    private Start start() {
+        String refused = refusal(System.getProperty("os.name"));
+        if (refused != null) throw new IllegalStateException(refused);
+        Path folder = FfmpegNatives.folder(ownFolder(options));
+        Path program = SandboxLauncher.program(folder);
+        SandboxLauncher.Abi found = confinement.pretendNoLandlock() ? new SandboxLauncher.Abi(-1, null) : SandboxLauncher.abi(program);
+        if (!found.settled()) throw new Unsettled("fornax-av didn't start its worker: " + found.why() + "; it checks again next time");
+        if (found.abi() < 4 && confinement.whenUnconfined() != Confinement.Unconfined.WARN) Sandbox.unconfined(false, found);   // throws, saying why
+        return new Start(folder, program, found);
     }
 
     /** Where the guide says why fornax-av decodes on Linux only, for now. */
@@ -297,6 +350,9 @@ public final class AudioDecoder implements AutoCloseable {
         return "fornax-av decodes only on Linux for now: on " + (os.contains("mac") ? "macOS" : os.contains("win") ? "Windows" : osName)
                 + " its worker isn't confined yet, so it refuses (see " + WHERE_IT_DECODES + ")";
     }
+
+    /** For tests: the worker, if one has been made, without making one. */
+    synchronized Worker workerIfStarted() { return worker; }
 
     /** For tests: what started the worker's JVM confined (Linux), or null. */
     synchronized SandboxLauncher launcher() {
