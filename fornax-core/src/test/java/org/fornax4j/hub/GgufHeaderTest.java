@@ -511,4 +511,16 @@ public class GgufHeaderTest {
                 () -> GgufHeader.contents(write("longer.gguf", oneTensor("t".repeat(130))), "acestep.cpp"));
         assertEquals("a tensor name of 130 bytes, longer than acestep.cpp takes (127 at most)", past.getMessage());
     }
+
+    /** A name is counted in its UTF-8 bytes, as ggml counts it, not in characters: by the reader and a table built alike. */
+    @Test void aNamesLengthIsItsUtf8BytesNotItsCharacters() throws Exception {
+        String name = "é".repeat(35);   // 35 characters, 70 bytes
+        var read = GgufHeader.table(new java.io.ByteArrayInputStream(oneTensor(name))).orElseThrow();
+        assertEquals(70, read.longestName());
+        assertEquals(70, new GgufHeader.Table(read.metadata(), read.shapes()).longestName());
+        Path file = write("utf8.gguf", oneTensor(name));
+        assertEquals("a tensor name of 70 bytes, longer than llama.cpp takes (63 at most)",
+                assertThrows(java.io.IOException.class, () -> GgufHeader.contents(file)).getMessage());
+        assertEquals(name, GgufHeader.contents(file, "stable-diffusion.cpp").tensors().get(0).name());
+    }
 }

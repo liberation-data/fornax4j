@@ -148,7 +148,10 @@ public final class GgufHeader {
             arrayLengths = arrayLengths == null ? Map.of() : Map.copyOf(arrayLengths);
         }
 
-        /** A table of the names in {@code shapes}. */
+        /**
+         * A table of the names in {@code shapes}, its {@link #longestName} counted in their UTF-8 bytes, as a reader
+         * counts a file's (but for a name the reader decoded with replacement characters, which are longer).
+         */
         public Table(Map<String, Object> metadata, Map<String, long[]> shapes, Map<String, Long> arrayLengths) {
             this(metadata, shapes, arrayLengths, longest(shapes.keySet()));
         }
