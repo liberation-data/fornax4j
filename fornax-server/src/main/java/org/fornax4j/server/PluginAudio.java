@@ -16,6 +16,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -27,8 +28,6 @@ import java.util.function.Supplier;
  * limit: a call that can't start before its limit fails as TIMED_OUT, and one that starts is given what is left of it.
  */
 final class PluginAudio implements AutoCloseable {
-    private static final System.Logger LOG = System.getLogger(PluginAudio.class.getName());
-
     /** What decodes: fornax-av's decoder, or a test's. */
     interface Backend extends AutoCloseable {
         /** Why it can't decode here, or empty when it can: without starting a worker. */
@@ -49,16 +48,26 @@ final class PluginAudio implements AutoCloseable {
     }
 
     private final Supplier<Backend> open;
+    private final Consumer<String> log;
     final ReentrantLock queue = new ReentrantLock(true);   // package-private for tests
     private Backend av;                               // guarded by this: opened on the first decoder()
     private Optional<AudioDecoder> offered;           // guarded by this: the answer, once asked
     private boolean closed;                           // guarded by this
 
-    /** Over fornax-av's own decoder, with Fornax's default worker options: the server's class path. */
-    PluginAudio() { this(() -> Backend.of(org.fornax4j.av.AudioDecoder.open())); }
+    /**
+     * Over fornax-av's own decoder, with Fornax's default worker options: the server's class path.
+     *
+     * @param log the server's log, told once when it can't decode here, and why
+     */
+    PluginAudio(Consumer<String> log) { this(() -> Backend.of(org.fornax4j.av.AudioDecoder.open()), log); }
 
     /** @param open makes what decodes: for tests */
-    PluginAudio(Supplier<Backend> open) { this.open = Objects.requireNonNull(open, "open"); }
+    PluginAudio(Supplier<Backend> open) { this(open, line -> {}); }
+
+    PluginAudio(Supplier<Backend> open, Consumer<String> log) {
+        this.open = Objects.requireNonNull(open, "open");
+        this.log = Objects.requireNonNull(log, "log");
+    }
 
     /** The decoder plugins are given, or empty where this server can't decode (said once in the log, with why). */
     synchronized Optional<AudioDecoder> decoder() {
@@ -68,7 +77,7 @@ final class PluginAudio implements AutoCloseable {
         Optional<String> why = made.unavailable();
         if (why.isPresent()) {
             made.close();
-            LOG.log(System.Logger.Level.INFO, "plugins can't decode audio on this server: " + why.get());
+            log.accept("plugins can't decode audio on this server: " + why.get());
             offered = Optional.empty();
         } else {
             av = made;
@@ -90,8 +99,8 @@ final class PluginAudio implements AutoCloseable {
             Objects.requireNonNull(options, "options");
             Decode asked = fornaxAv(options, options.timeLimit());   // a container or codec the build lacks: before the wait
             if (input.length > options.maxInputBytes())
-                throw new AudioDecodeException(AudioDecodeException.Reason.TOO_LARGE, input.length
-                        + " bytes of input, over the " + options.maxInputBytes() + " allowed");
+                throw new AudioDecodeException(AudioDecodeException.Reason.TOO_LARGE, "the input is " + input.length
+                        + " bytes, over its limit of " + options.maxInputBytes());   // as fornax-av says it
             long limit = saturatedNanos(options.timeLimit()), start = System.nanoTime();
             try {
                 if (!queue.tryLock(limit, TimeUnit.NANOSECONDS)) throw timedOut(options, true);

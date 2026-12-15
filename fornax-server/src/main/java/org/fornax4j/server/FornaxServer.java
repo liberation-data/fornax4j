@@ -211,7 +211,7 @@ public final class FornaxServer implements AutoCloseable {
     /** Its plugins ({@link Builder#plugins}), started after its models load and stopped before they unload. */
     private final Plugins plugins;
     /** The audio decoder plugins share ({@code PluginContext.audioDecoder()}): its worker starts on the first decode. */
-    final PluginAudio pluginAudio = new PluginAudio();   // package-private for tests
+    final PluginAudio pluginAudio;   // package-private for tests
     /** The embedding app's own routes ({@link Builder#route}), by path. */
     private final Map<String, AppRoute> appRoutes;
     /** Whether models run on a GPU here, for the voice routes: read in the background from {@link #start}; null before. */
@@ -261,6 +261,7 @@ public final class FornaxServer implements AutoCloseable {
     private FornaxServer(Builder b) throws IOException {
         InetAddress address = InetAddress.getByName(b.host);
         this.log = b.log;
+        this.pluginAudio = new PluginAudio(log);
         this.loading = b.loading;
         this.downloadRoute = b.downloadRoute;
         this.pins = b.dataDir == null ? null : new SavedPins(b.dataDir, log);

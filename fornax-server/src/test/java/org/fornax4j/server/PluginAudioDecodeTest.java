@@ -29,7 +29,7 @@ class PluginAudioDecodeTest {
     @Test
     void aPluginDecodesOggOpusToSpeechRateMonoAndIsToldWhyItCantDecodeAnMp4() throws IOException {
         assumeTrue(Boolean.getBoolean("fornax.av.bundled"), "no fornax-ffmpeg jar for this machine: build it with native/ffmpeg/build.sh");
-        try (PluginAudio audio = new PluginAudio()) {
+        try (PluginAudio audio = new PluginAudio(line -> {})) {
             AudioDecoder d = audio.decoder().orElseThrow(() -> new AssertionError("this Linux machine has ffmpeg's jar but no decoder"));
             DecodedAudio out = d.decode(fixture("tone.ogg"), DecodeOptions.DEFAULT.withSampleRate(16000).withChannels(1));
             assertEquals(16000, out.sampleRate());

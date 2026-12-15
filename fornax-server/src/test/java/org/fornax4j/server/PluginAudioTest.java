@@ -57,11 +57,14 @@ class PluginAudioTest {
     void aServerThatCantDecodeOffersNoneAndAsksOnce() {
         AtomicInteger opened = new AtomicInteger();
         Fake fake = new Fake("fornax-av decodes only on Linux for now", (i, d) -> MONO);
-        PluginAudio audio = new PluginAudio(() -> { opened.incrementAndGet(); return fake; });
+        List<String> log = new ArrayList<>();
+        PluginAudio audio = new PluginAudio(() -> { opened.incrementAndGet(); return fake; }, log::add);
         assertTrue(audio.decoder().isEmpty());
         assertTrue(audio.decoder().isEmpty());
         assertEquals(1, opened.get());
         assertTrue(fake.closed, "a decoder that can't decode isn't kept");
+        // in the server's own log (Builder.log, the fornax command's stderr), once, saying why
+        assertEquals(List.of("plugins can't decode audio on this server: fornax-av decodes only on Linux for now"), log);
     }
 
     @Test
@@ -117,6 +120,7 @@ class PluginAudioTest {
         var e = assertThrows(AudioDecodeException.class,
                 () -> offered(fake).decode(new byte[11], DecodeOptions.DEFAULT.withMaxInputBytes(10)));
         assertEquals(AudioDecodeException.Reason.TOO_LARGE, e.reason());
+        assertEquals("the input is 11 bytes, over its limit of 10", e.getMessage());   // as fornax-av says it
         assertTrue(fake.asked.isEmpty());
     }
 
