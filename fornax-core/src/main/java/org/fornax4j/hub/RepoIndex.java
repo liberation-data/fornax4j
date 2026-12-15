@@ -49,7 +49,20 @@ public final class RepoIndex {
      * ({@link #license(Object)}), null where it states none; {@code gated}, whether the Hub says the repo is gated
      * ({@link #gated(Object)}).
      */
-    public record RepoInfo(String repo, String commit, List<RepoFile> files, String license, boolean gated) {
+    public record RepoInfo(String repo, String commit, List<RepoFile> files, String license, boolean gated,
+                           List<String> baseModels) {
+        /**
+         * @param baseModels the repos its model card's {@code base_model} names ({@link RepoIndex#baseModels}), as
+         *                   {@code owner/name}; empty where it names none
+         */
+        public RepoInfo {
+            baseModels = baseModels == null ? List.of() : List.copyOf(baseModels);
+        }
+
+        public RepoInfo(String repo, String commit, List<RepoFile> files, String license, boolean gated) {
+            this(repo, commit, files, license, gated, List.of());
+        }
+
         public RepoInfo(String repo, String commit, List<RepoFile> files) { this(repo, commit, files, null, false); }
 
         public Optional<RepoFile> file(String path) { return files.stream().filter(f -> f.path().equals(path)).findFirst(); }
@@ -72,6 +85,23 @@ public final class RepoIndex {
     }
 
     /** Whether a repo's model info says it is gated: {@code "gated": "auto"} or {@code "manual"} (or {@code true}); false is not. */
+    /** The most repos {@link #baseModels} keeps: a model card names a few. */
+    static final int MAX_BASE_MODELS = 16;
+
+    private static final java.util.regex.Pattern REPO_NAME = java.util.regex.Pattern.compile("[\\w.-]{1,96}/[\\w.-]{1,96}");
+
+    /**
+     * The repos the Hub's model info says its model was made from: its card's front matter's {@code base_model}
+     * ({@code cardData}), one or a list, each as {@code owner/name}; anything else in it passed over, and at most
+     * {@link #MAX_BASE_MODELS}. What a fine-tune of a catalogue set is told by (#898).
+     */
+    public static List<String> baseModels(Object modelInfo) {
+        Object v = Json.get(modelInfo, "cardData", "base_model");
+        List<?> all = v instanceof List<?> l ? l : v == null ? List.of() : List.of(v);
+        return all.stream().filter(String.class::isInstance).map(String.class::cast).map(String::strip)
+                .filter(s -> REPO_NAME.matcher(s).matches()).distinct().limit(MAX_BASE_MODELS).toList();
+    }
+
     public static boolean gated(Object modelInfo) {
         Object gated = modelInfo instanceof Map<?, ?> m ? m.get("gated") : null;
         return gated instanceof String || Boolean.TRUE.equals(gated);
@@ -214,7 +244,7 @@ public final class RepoIndex {
         }
         if (!(Json.get(json, "sha") instanceof String commit) || !CacheLayout.isCommit(commit))
             throw new HubException(Reason.PROTOCOL, repo, repo + ": the Hub didn't say which commit " + revision + " is");
-        return new RepoInfo(repo, commit, List.copyOf(files), license(json), gated(json));
+        return new RepoInfo(repo, commit, List.copyOf(files), license(json), gated(json), baseModels(json));
     }
 
     /**

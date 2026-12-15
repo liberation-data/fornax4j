@@ -109,6 +109,18 @@ public record ModelRef(String repo, String revision, String tag) {
                 + repo) + "; name one:\n  " + lines(hits.stream().map(h -> repo + ":" + h).toList()));
     }
 
+    /**
+     * The models the tag matches in {@code paths} when it matches several and each is a part of a ComfyUI model set
+     * ({@link ModelFolders#setFolder}), such as a fine-tune's diffusion model and text encoder of one precision; else
+     * empty. Those are refused as a set's parts ({@link FornaxHub#refuseSetParts}), which says what runs them, rather
+     * than as several to choose from, none of which runs alone (#898).
+     */
+    public List<String> setPartsMatched(java.util.Collection<String> paths) {
+        if (tag == null) return List.of();
+        List<String> hits = GgufFiles.match(GgufFiles.models(paths), tag);
+        return hits.size() > 1 && hits.stream().allMatch(h -> ModelFolders.setFolder(h).isPresent()) ? hits : List.of();
+    }
+
     /** A line each, whatever the names: the cache may hold one with a line break, which {@link RepoIndex} leaves out. */
     private static String lines(java.util.Collection<String> names) {
         return String.join("\n  ", names.stream().map(n -> RepoIndex.CONTROL.matcher(n).replaceAll("?")).toList());

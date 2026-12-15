@@ -356,4 +356,17 @@ class RepoIndexTest {
         assertEquals(List.of("/api/models/old/Name/revision/main Bearer hf_1", "/api/models/new/Name/revision/main Bearer hf_1",
                 "/api/models/old/Name/revision/main Bearer hf_2", "/api/models/new/Name/revision/main Bearer hf_2"), hubAuth);
     }
+
+    /** A card's base_model: one or a list, each owner/name; anything else passed over (#898). */
+    @Test void baseModelsAreTheCardsReposOneOrAList() {
+        assertEquals(List.of("Lightricks/LTX-2.5"), RepoIndex.baseModels(org.fornax4j.Json.parse(
+                "{\"cardData\": {\"base_model\": \" Lightricks/LTX-2.5 \"}}")));
+        assertEquals(List.of("a/b", "Lightricks/LTX-2.5"), RepoIndex.baseModels(org.fornax4j.Json.parse(
+                "{\"cardData\": {\"base_model\": [\"a/b\", 3, null, \"no-slash\", \"x/y/z\", \"a/b\", \"Lightricks/LTX-2.5\"]}}")));
+        assertEquals(List.of(), RepoIndex.baseModels(org.fornax4j.Json.parse("{\"cardData\": {}}")));
+        assertEquals(List.of(), RepoIndex.baseModels(org.fornax4j.Json.parse("{}")));
+        StringBuilder many = new StringBuilder("{\"cardData\": {\"base_model\": [");
+        for (int i = 0; i < 40; i++) many.append(i == 0 ? "" : ",").append("\"o/m").append(i).append('"');
+        assertEquals(RepoIndex.MAX_BASE_MODELS, RepoIndex.baseModels(org.fornax4j.Json.parse(many + "]}}")).size());
+    }
 }

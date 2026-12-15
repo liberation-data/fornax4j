@@ -128,7 +128,9 @@ A file in one of ComfyUI's model folders (`diffusion_models/`, `text_encoders/`,
 as a fine-tune's `split/` layout has them) is one part of a model set, which runs only beside the set's other parts.
 `fornax pull` and `FornaxHub.fetch` refuse it before downloading anything, and the list of a repo's models leaves such
 files out; one already in the cache, fetched by an engine's per-file reference, is used as it is. Image and video models run as the catalogue's sets. A file in `checkpoints/` or `LLM/` is a whole model, so
-is taken as any other.
+is taken as any other. Where the repo's model card names a catalogue set's repo as its `base_model` (a fine-tune of
+LTX-2.5 names `Lightricks/LTX-2.5`), the refusal names the pull that runs it as a fine-tune of each such set, such as
+`fornax pull ltx-2.5-distilled+some-org/ltx-2.5-finetune:<variant>`, with its variants and their sizes.
 
 An alias is a model set from [the catalogue](/docs/guides/models/#the-catalogue); `fornax` with no arguments lists
 them. `fornax pull` downloads with [`FornaxHub`](/docs/guides/models/): into the Hugging Face cache, in the layout

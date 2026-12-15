@@ -281,8 +281,60 @@ public final class FornaxHub {
     private ModelSet fineTuneBase(FineTuneRef ref) {
         return FineTunes.base(ref, catalogue).orElseThrow(() -> new IllegalArgumentException(ref.base()
                 + " isn't a set in the catalogue, so no fine-tune of it can be run: name the base by its id, such as "
-                + String.join(", ", catalogue.stream().filter(m -> FineTunes.KINDS.contains(m.kind()) && m.parts().size() > 1)
-                .map(ModelSet::id).toList())));
+                + String.join(", ", fineTunable().stream().map(ModelSet::id).toList())));
+    }
+
+    /** The catalogue's sets a fine-tune can be of: multi-part image and video sets. */
+    private List<ModelSet> fineTunable() {
+        return catalogue.stream().filter(m -> FineTunes.KINDS.contains(m.kind()) && m.parts().size() > 1).toList();
+    }
+
+    /**
+     * Refuses {@code files} of the repo {@code info} lists when one is a part of a ComfyUI model set, as
+     * {@link ModelFolders#refuseSetParts} does, before anything is downloaded; and where the repo's {@code base_model}
+     * ({@link RepoIndex.RepoInfo#baseModels}) is the repo a catalogue set's parts come from, the refusal names the pull
+     * that runs it as a fine-tune of that set, for each such set, with the variants of the part that makes it and their
+     * sizes (#898). Those are read from the Hub as {@link #planFineTune} reads them, file headers only; where that fails
+     * the command is named without them.
+     *
+     * @throws IllegalArgumentException naming the first such file, why, and what to run instead
+     */
+    public void refuseSetParts(RepoIndex.RepoInfo info, Collection<String> files) {
+        Optional<String> why = ModelFolders.setPartRefusal(info.repo(), files);
+        if (why.isEmpty()) return;
+        throw new IllegalArgumentException(why.get() + fineTuneHint(info) + " Nothing was downloaded.");
+    }
+
+    /** What {@link #refuseSetParts} says to run instead: "" where the repo's base_model is no catalogue set's. */
+    private String fineTuneHint(RepoIndex.RepoInfo info) {
+        List<ModelSet> sets = fineTunable().stream().filter(m -> m.parts().stream().anyMatch(p ->
+                info.baseModels().contains(p.primary().repo()))).toList();
+        if (sets.isEmpty()) return "";
+        String base = sets.get(0).parts().stream().map(p -> p.primary().repo()).filter(info.baseModels()::contains)
+                .findFirst().orElseThrow();
+        StringBuilder out = new StringBuilder(" It is a fine-tune of " + base + ", which runs as a set of its own: ");
+        List<String> commands = sets.stream().map(m -> "fornax pull " + m.id() + "+" + info.repo() + ":<variant>").toList();
+        out.append(String.join(", or ", commands)).append('.');
+        String variants = variants(sets.get(0), info.repo());
+        if (!variants.isEmpty()) out.append(" Its variants: ").append(variants).append('.');
+        return out.toString();
+    }
+
+    /**
+     * The variants of the part a fine-tune of {@code base} in {@code repo} is made by, its diffusion model (the first of
+     * the base's parts), each with its size, as a plan lists them: "q8_0 (22 GB), ..."; "" where the plan can't be made.
+     */
+    private String variants(ModelSet base, String repo) {
+        try {
+            FineTunePlan plan = new FineTuneResolver(this, index).plan(FineTuneRef.parse(base.id() + "+" + repo), base,
+                    List.of(), false);
+            String role = base.parts().get(0).role();
+            return plan.role(role).map(c -> c.choices().stream().filter(x -> x.variant() != null)
+                    .map(x -> x.variant() + (x.sizeBytes() == null ? "" : " (" + Sizes.bytes(x.sizeBytes()) + ")"))
+                    .distinct().collect(java.util.stream.Collectors.joining(", "))).orElse("");
+        } catch (IOException | RuntimeException e) {
+            return "";
+        }
     }
 
     /** The fine-tunes pulls have kept, by reference, from the disk alone; each in its base's place in a listing. */
@@ -332,8 +384,10 @@ public final class FornaxHub {
             return refSet(ref, ref.revision() == null ? "main" : ref.revision(), List.copyOf(cached.keySet()), cached);
         String revision = ref.revision() == null ? "main" : ref.revision();
         RepoIndex.RepoInfo info = index.info(ref.repo(), revision);
-        List<String> files = ref.pick(info.files().stream().map(RepoIndex.RepoFile::path).toList(), true);
-        if (wholeModel) ModelFolders.refuseSetParts(ref.repo(), files);   // before any download: a set's part can't run alone (#889)
+        List<String> paths = info.files().stream().map(RepoIndex.RepoFile::path).toList();
+        if (wholeModel) refuseSetParts(info, ref.setPartsMatched(paths));   // several, each a set's part (#898)
+        List<String> files = ref.pick(paths, true);
+        if (wholeModel) refuseSetParts(info, files);   // before any download: a set's part can't run alone (#889)
         // a named revision is pinned to the commit it names now, so main's copy of the same file in the cache isn't taken for it
         return refSet(ref, ref.revision() == null ? revision : info.commit(), files, Map.of());
     }

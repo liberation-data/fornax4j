@@ -82,13 +82,23 @@ public final class ModelFolders {
      * @throws IllegalArgumentException naming the first such file, why, and what runs such a model instead
      */
     public static void refuseSetParts(String repo, java.util.Collection<String> files) {
+        Optional<String> why = setPartRefusal(repo, files);
+        if (why.isPresent()) throw new IllegalArgumentException(why.get() + " Nothing was downloaded.");
+    }
+
+    /**
+     * Why {@code files} of {@code repo} aren't downloaded, as {@link #refuseSetParts} says it but for its last sentence;
+     * empty when none is a part of a ComfyUI model set. {@link FornaxHub#refuseSetParts} adds what to run instead.
+     */
+    static Optional<String> setPartRefusal(String repo, java.util.Collection<String> files) {
         for (String f : files) {
             Optional<String> folder = setFolder(f);
             if (folder.isPresent())
-                throw new IllegalArgumentException(repo + " " + f + " is a part of a ComfyUI model set (" + folder.get()
+                return Optional.of(repo + " " + f + " is a part of a ComfyUI model set (" + folder.get()
                         + "/), which runs only beside the set's other parts, not as a model of its own. Fornax4j runs image "
-                        + "and video models as the sets fornax models lists. Nothing was downloaded.");
+                        + "and video models as the sets fornax models lists.");
         }
+        return Optional.empty();
     }
 
     /** A projector's name with nothing of its model in it: mmproj.gguf, mmproj-F16.gguf, mmproj-model-Q8_0.gguf. */

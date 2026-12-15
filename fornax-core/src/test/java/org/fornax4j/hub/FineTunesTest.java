@@ -431,6 +431,54 @@ class FineTunesTest {
         assertNothingDownloaded();
     }
 
+    // ---- a set's part pulled by reference names the fine-tune pull (#898) ----
+
+    /** Why pulling {@code ref} by reference, a part of a ComfyUI set, is refused by {@code hub}. */
+    private static String refusal(FornaxHub hub, String ref) {
+        return assertThrows(IllegalArgumentException.class, () -> hub.resolve(ModelRef.parse(ref))).getMessage();
+    }
+
+    @Test void aPartOfAFineTuneOfACatalogueSetNamesThePullThatRunsItWithItsVariants() throws Exception {
+        fake.cardData(TUNE, "{\"base_model\":[\"someone/Other\",\"" + BASE_REPO + "\"]}");
+        String m = refusal(hub(false), TUNE + ":Q8_0");
+        assertTrue(m.startsWith(TUNE + " split/diffusion_models/tune-Q8_0.gguf is a part of a ComfyUI model set"), m);
+        assertTrue(m.contains(" It is a fine-tune of " + BASE_REPO + ", which runs as a set of its own: fornax pull tiny-distilled+"
+                + TUNE + ":<variant>."), m);
+        assertTrue(m.matches("(?s).* Its variants: q4_k_m \\(\\d+ B\\), q8_0 \\(\\d+ B\\), fp8_e4m3fn \\(\\d+ B\\)\\. Nothing was downloaded\\."), m);
+        assertNothingDownloaded();
+    }
+
+    @Test void aTagMatchingSeveralOfASetsPartsIsRefusedAsThemNotAsAChoice() throws Exception {
+        fake.cardData(TUNE, "{\"base_model\":\"" + BASE_REPO + "\"}");
+        fake.add(TUNE, "split/text_encoders/gguf/tune-encoder-Q8_0.gguf",
+                gguf(Map.of("general.architecture", "gemma3"), "token_embd.weight", shape(16, 32)), true);
+        String m = refusal(hub(false), TUNE + ":Q8_0");
+        assertTrue(m.contains("is a part of a ComfyUI model set") && m.contains("fornax pull tiny-distilled+" + TUNE + ":<variant>"), m);
+        assertFalse(m.contains("matches several"), m);
+        assertNothingDownloaded();
+    }
+
+    @Test void aBaseTwoSetsShareNamesEach() throws Exception {
+        fake.cardData(TUNE, "{\"base_model\":\"" + BASE_REPO + "\"}");
+        ModelSet dev = ModelSet.of("tiny-dev", Kind.VIDEO, "Tiny Video 1B dev", "stable-diffusion.cpp", base.parts().toArray(Part[]::new))
+                .withCapabilities(Capability.VIDEO);
+        FornaxHub both = FornaxHub.builder().cacheRoot(dir.resolve("hub")).home(dir.resolve("home")).endpoint(fake.endpoint())
+                .token((String) null).modelFolders(ModelFolders.none()).reserveBytes(0).retryDelay(Duration.ofMillis(10))
+                .catalogue(List.of(base, dev)).offline(false).build();
+        String m = refusal(both, TUNE + ":Q8_0");
+        assertTrue(m.contains("fornax pull tiny-distilled+" + TUNE + ":<variant>, or fornax pull tiny-dev+" + TUNE + ":<variant>."), m);
+        assertNothingDownloaded();
+    }
+
+    @Test void withoutABaseModelOrOneNotInTheCatalogueTheRefusalIsAsBefore() throws Exception {
+        String before = refusal(hub(false), TUNE + ":Q8_0");
+        assertFalse(before.contains("fine-tune of"), before);
+        assertTrue(before.endsWith("as the sets fornax models lists. Nothing was downloaded."), before);
+        fake.cardData(TUNE, "{\"base_model\":\"someone/Elsewhere\"}");
+        assertEquals(before, refusal(hub(false), TUNE + ":Q8_0"));
+        assertNothingDownloaded();
+    }
+
     // ---- untrusted headers ----
 
     @Test void aShapeOfDimensionsThatArentCountsFitsNoBase() throws Exception {

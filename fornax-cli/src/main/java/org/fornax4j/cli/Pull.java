@@ -128,12 +128,15 @@ final class Pull {
         List<String> patterns = a.rest(1);
         if (tag != null && !patterns.isEmpty()) throw new UsageException("give either " + repo + ":TAG or file names, not both");
         RepoInfo info = index.info(repo, revision);
+        // a tag that matches several of a set's parts is refused as one, saying what runs them (#898)
+        try { hub.refuseSetParts(info, new ModelRef(repo, null, tag).setPartsMatched(info.files().stream().map(RepoFile::path).toList())); }
+        catch (IllegalArgumentException e) { throw new Main.Failure(e.getMessage()); }
         List<RepoFile> files = select(info, tag, patterns);
         if (files.isEmpty()) {
             files = choose(info);
             if (files.isEmpty()) return 0;
         }
-        try { ModelFolders.refuseSetParts(repo, files.stream().map(RepoFile::path).toList()); }   // before any download (#889)
+        try { hub.refuseSetParts(info, files.stream().map(RepoFile::path).toList()); }   // before any download (#889, #898)
         catch (IllegalArgumentException e) { throw new Main.Failure(e.getMessage()); }
         Map<String, Path> pulled = pull(adHoc(target, repo, revision, files, kind));
         out.println(repo + " @ " + Fmt.name(info.commit().substring(0, Math.min(12, info.commit().length()))) + " in " + hub.cacheRoot());
@@ -487,7 +490,7 @@ final class Pull {
         Map<String, List<String>> models = new java.util.LinkedHashMap<>(all);
         models.keySet().removeIf(k -> ModelFolders.setFolder(k).isPresent());
         if (models.isEmpty() && !all.isEmpty()) {
-            try { ModelFolders.refuseSetParts(info.repo(), all.keySet()); }
+            try { hub.refuseSetParts(info, all.keySet()); }
             catch (IllegalArgumentException e) { throw new Main.Failure(e.getMessage()); }
         }
         if (models.isEmpty()) {
