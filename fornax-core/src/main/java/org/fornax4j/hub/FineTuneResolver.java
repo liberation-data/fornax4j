@@ -116,7 +116,7 @@ final class FineTuneResolver {
                 if (refusal == null) refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT, ref.repo() + " " + f.path()
                         + " fits none of " + base.id() + "'s " + String.join(", ", candidates) + ".\n"
                         + "Against its " + candidates.get(0) + ": " + fit.get(key(candidates.get(0), f)) + ".\n"
-                        + keepBase(ref, candidates) + "Nothing was downloaded.");
+                        + keepBase(ref, keep, candidates) + "Nothing was downloaded.");
                 for (String r : candidates) listed.get(r).add(f);
             }   // without the folders, it is no part, and is passed over
         }
@@ -153,13 +153,13 @@ final class FineTuneResolver {
             else ambiguous.put(e.getKey(), picked);
         }
         if (refusal == null && !ambiguous.isEmpty())
-            refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.SEVERAL_VARIANTS, several(ref, named, base, byRole, ambiguous));
+            refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.SEVERAL_VARIANTS, several(ref, named, base, keep, byRole, ambiguous));
 
         if (refusal == null)
             for (var e : chosen.entrySet()) {   // nothing is downloaded until every part is checked
                 String why = check(ref.repo(), commit, e.getValue(), base.part(e.getKey()).orElseThrow(), fit);
                 if (!why.isEmpty()) {
-                    refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT, misfit(ref, base, e.getKey(), e.getValue(), why));
+                    refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT, misfit(ref, base, keep, e.getKey(), e.getValue(), why));
                     break;
                 }
             }
@@ -267,15 +267,20 @@ final class FineTuneResolver {
         return h;
     }
 
-    private static String misfit(FineTuneRef ref, ModelSet base, String role, RepoFile f, String why) {
+    private static String misfit(FineTuneRef ref, ModelSet base, Collection<String> keep, String role, RepoFile f, String why) {
         return ref.repo() + " " + f.path() + " doesn't fit in place of " + base.id() + "'s " + role + ".\n"
-                + "Its header: " + why + ".\n" + keepBase(ref, List.of(role)) + "Nothing was downloaded.";
+                + "Its header: " + why + ".\n" + keepBase(ref, keep, List.of(role)) + "Nothing was downloaded.";
     }
 
-    /** The lines that say how to take the base's {@code roles} instead: the pull with {@code --keep}, on a line of its own. */
-    private static String keepBase(FineTuneRef ref, java.util.Collection<String> roles) {
+    /**
+     * The lines that say how to take the base's {@code roles} instead: the pull with {@code --keep}, on a line of its own,
+     * keeping the roles {@code kept} already keeps as well, so that it is the whole command to run.
+     */
+    private static String keepBase(FineTuneRef ref, Collection<String> kept, Collection<String> roles) {
+        Set<String> all = new LinkedHashSet<>(kept);
+        all.addAll(roles);
         return "To take the base's " + String.join(" and ", roles) + " instead:\n"
-                + ARROW + "fornax pull " + ref + " --keep " + String.join(",", roles) + "\n";
+                + ARROW + "fornax pull " + ref + " --keep " + String.join(",", all) + "\n";
     }
 
     /** What starts the line of a command to run, in a refusal. */
@@ -298,20 +303,24 @@ final class FineTuneResolver {
     }
 
     /**
-     * Why a plan can't choose: with no variant named, the parts a variant would settle (each file of a precision of its
-     * own), with every part and the pull to name one; then each part a variant doesn't settle, with its files, and the
+     * Why a plan can't choose: the parts a variant would settle (each file of a precision of its own, none of them the
+     * variant named, if one is), with every part and the pull to name one; then each part a variant doesn't settle, with its files, and the
      * pull that takes the base's instead.
      */
-    private static String several(FineTuneRef ref, FineTuneRef named, ModelSet base, Map<String, List<RepoFile>> byRole,
-                                  Map<String, List<RepoFile>> ambiguous) {
+    private static String several(FineTuneRef ref, FineTuneRef named, ModelSet base, Collection<String> keep,
+                                  Map<String, List<RepoFile>> byRole, Map<String, List<RepoFile>> ambiguous) {
         StringBuilder b = new StringBuilder();
         Map<String, List<RepoFile>> untold = new LinkedHashMap<>(ambiguous);
-        if (ref.variant() == null) untold.values().removeIf(Variants::distinct);
+        // a variant would settle a part whose files each have one of their own, none of them the variant named
+        untold.values().removeIf(fs -> Variants.distinct(fs)
+                && (ref.variant() == null || fs.stream().noneMatch(f -> Variants.has(f.path(), ref.variant()))));
         List<String> told = ambiguous.keySet().stream().filter(r -> !untold.containsKey(r)).toList();
         if (!told.isEmpty()) {
             b.append(ref.repo()).append(" has ").append(String.join(" and ", told.stream().map(r -> "its " + r).toList()))
-                    .append(" in several variants: name one.\n").append(listing(ref, base, byRole)).append('\n');
-            if (untold.isEmpty()) b.append(ARROW).append("fornax pull ").append(named.withVariant("<variant>")).append('\n');
+                    .append(" in several variants").append(ref.variant() == null ? "" : ", none of them " + ref.variant())
+                    .append(": name one.\n").append(listing(ref, base, byRole)).append('\n');
+            if (untold.isEmpty()) b.append(ARROW).append("fornax pull ").append(named.withVariant("<variant>"))
+                    .append(keep.isEmpty() ? "" : " --keep " + String.join(",", keep)).append('\n');
         }
         for (var e : untold.entrySet()) {
             Set<String> precisions = new LinkedHashSet<>();
@@ -324,7 +333,7 @@ final class FineTuneResolver {
                 b.append("\n  ").append(RepoIndex.CONTROL.matcher(f.path()).replaceAll("?"));
             b.append('\n');
         }
-        if (!untold.isEmpty()) b.append(keepBase(told.isEmpty() ? ref : named.withVariant("<variant>"), untold.keySet()));
+        if (!untold.isEmpty()) b.append(keepBase(told.isEmpty() ? ref : named.withVariant("<variant>"), keep, untold.keySet()));
         return b.append("Nothing was downloaded.").toString();
     }
 

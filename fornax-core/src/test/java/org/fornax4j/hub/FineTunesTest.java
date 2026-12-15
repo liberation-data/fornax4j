@@ -344,6 +344,13 @@ class FineTunesTest {
         assertTrue(hub.savedSets().isEmpty());
     }
 
+    @Test void thePullAMisfitNamesKeepsTheRolesAlreadyKept() throws Exception {
+        String m = assertThrows(IllegalArgumentException.class, () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Bad:q8_0"),
+                List.of("upscaler"))).getMessage();
+        assertTrue(m.contains("To take the base's diffusion_model instead:\n→ fornax pull tiny-distilled+acme/Bad:q8_0 --keep upscaler,diffusion_model\n"), m);
+        assertNothingDownloaded();
+    }
+
     @Test void aKeptRoleTakesNoFileSoAMisfitInItsFolderIsPassedOver() throws Exception {
         // a VAE folder whose one file is neither VAE: refused, naming --keep, which then takes the base's both
         fake.add("acme/Odd", "split/diffusion_models/odd-Q8_0.gguf",
@@ -569,6 +576,27 @@ class FineTunesTest {
         assertTrue(m.startsWith("acme/Up has its diffusion_model in several variants: name one.\nIts parts:"), m);
         assertTrue(m.contains("\nacme/Up has 2 upscaler files, all bf16, which no variant tells apart:\n"), m);
         assertTrue(m.endsWith("\n→ fornax pull tiny-distilled+acme/Up:<variant> --keep upscaler\nNothing was downloaded."), m);
+        assertNothingDownloaded();
+    }
+
+    @Test void thePullsASeveralRefusalNamesKeepTheRolesAlreadyKept() throws Exception {
+        String m = assertThrows(IllegalArgumentException.class,
+                () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune"), List.of("vae"))).getMessage();
+        assertTrue(m.contains("\n→ fornax pull tiny-distilled+acme/Tune:<variant> --keep vae\nNothing was downloaded."), m);
+        up(true, UPSCALER, another(UPSCALER, 1));
+        m = assertThrows(IllegalArgumentException.class,
+                () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Up"), List.of("vae"))).getMessage();
+        assertTrue(m.endsWith("\n→ fornax pull tiny-distilled+acme/Up:<variant> --keep vae,upscaler\nNothing was downloaded."), m);
+        assertNothingDownloaded();
+    }
+
+    @Test void aVariantNamedThatAPartHasntAsksForOneOfItsOwnNotForTheBasesPart() throws Exception {
+        up(true, UPSCALER);   // the upscaler is bf16 alone; the diffusion model q8_0 and q4_k_m
+        String m = assertThrows(IllegalArgumentException.class,
+                () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Up:bf16"), List.of())).getMessage();
+        assertTrue(m.startsWith("acme/Up has its diffusion_model in several variants, none of them bf16: name one.\nIts parts:"), m);
+        assertTrue(m.endsWith("\n→ fornax pull tiny-distilled+acme/Up:<variant>\nNothing was downloaded."), m);
+        assertFalse(m.contains("--keep"), m);
         assertNothingDownloaded();
     }
 

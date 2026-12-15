@@ -350,9 +350,9 @@ The set is put together from the repo's file list and the files' headers, before
   part by its header alone. No model's name is known to the matching, so it works for any multi-part image or video
   set: LTX-2.5, FLUX, Qwen-Image, Z-Image.
 - **The variant picks a precision.** Where the repo has a part in several precisions, the variant (`q8_0`, `q4_k_m`,
-  `fp8`, `int8`, `bf16`) picks the file with that word in its name, ignoring case. Without one, the pull fails and
-  lists every part with its variants and sizes, and whether it would come from the repo or the base. A part the repo
-  has in one precision only is taken as it is. Where several files of a part are left that the variant doesn't tell
+  `fp8`, `int8`, `bf16`) picks the file with that word in its name, ignoring case. Without one, or with one that a
+  part in several precisions hasn't, the pull fails and lists every part with its variants and sizes, and whether it
+  would come from the repo or the base. A part the repo has in one precision only is taken as it is. Where several files of a part are left that the variant doesn't tell
   apart (a spatial and a temporal upscaler, both bf16), the one whose header fits the base's part is taken; where none
   or more than one does, the pull fails, naming the part and its files, and the pull with `--keep` that takes the
   base's part instead. A projector (`mmproj-*.gguf`) beside a text encoder is never taken for the text encoder.
