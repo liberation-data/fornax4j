@@ -81,10 +81,14 @@ final class Video {
         // the recipe's refusals (a guidance the set doesn't take) before anything downloads, for a set known by name
         var known = Models.known(spec).filter(s -> s.kind() == Kind.VIDEO);
         if (known.isPresent()) recipe(known.get(), job);
-        String ffmpeg = Mp4.find(null);
+        Path file = OutFile.choose(a.option("out", null), Path.of(""), "clip.mp4", ".mp4");
+        // a name that is no model is said as fetch says it, before ffmpeg: a fine-tune (base+repo) or a set pulled as
+        // one may still be fetched, so only a name that is neither is refused here
+        if (known.isEmpty() && !spec.contains("+") && hub.savedSets().stream().noneMatch(s -> s.id().equals(spec)))
+            throw new Main.Failure("No such model: " + spec + "\n  video takes " + Models.kinds(Kind.VIDEO));
+        String ffmpeg = Mp4.find(null);   // before the set, which is tens of GB, is downloaded
         if (ffmpeg == null) throw new Main.Failure("making a video needs ffmpeg, which writes its mp4, and none was found: "
                 + "install ffmpeg (on the PATH, or where Homebrew puts it)");
-        Path file = OutFile.choose(a.option("out", null), Path.of(""), "clip.mp4", ".mp4");
         var m = Models.fetch(spec, Kind.VIDEO, "video", false, hub, err, Main.terminal());
         Recipe r = recipe(m.set(), job);
 
