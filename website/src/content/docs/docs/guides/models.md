@@ -21,7 +21,7 @@ fornax rm flux2-klein       # evict it again (--dry-run to see what would go)
 ```
 
 [Installing it](/docs/guides/cli/#installing-it) shows the ways to get `fornax`: JBang, install.sh, Fornax4j Studio's
-menu (coming in the next Fornax4j Studio release), or a build from source. For a model that isn't in
+menu, or a build from source. For a model that isn't in
 [the catalogue](#the-catalogue), `fornax pull` takes a repo and file names instead, and the Hugging Face CLI
 (`hf download <repo> <file>...`) is the fallback. Both use the same Hugging Face cache, so each sees the other's files.
 [Bring any model](/docs/guides/bring-any-model/) walks through pulling a model that isn't in the catalogue, a gated

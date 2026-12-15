@@ -149,7 +149,7 @@ that builds (Maven activates its profiles by OS and arch):
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.4.2</version>
+            <version>0.4.3</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -177,7 +177,7 @@ val fornaxNatives =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.4.2"))
+    implementation(platform("org.fornax4j:fornax-bom:0.4.3"))
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$fornaxNatives")
 }
@@ -367,7 +367,7 @@ compute timeout and lose the device. Fornax decodes ACE-Step audio in 512-frame 
 ## Models
 
 Fetch a model with `fornax pull <alias>`. To get the `fornax` command, install Fornax4j Studio and choose
-**Install fornax command** from its menu (coming in the next Fornax4j Studio release), run
+**Install fornax command** from its menu, run
 `jbang fornax@fornax4j` or [install.sh](https://fornax4j.org/install.sh), or build it from source (see
 [The fornax command](#the-fornax-command)).
 
@@ -450,7 +450,7 @@ fit is refused (`--force` loads it anyway), and one that may not fit loads with 
 [When a model may not fit](https://fornax4j.org/docs/guides/cli/#when-a-model-may-not-fit).
 
 **Installing it.** Fornax4j Studio installs `fornax` onto your `PATH` from its menu, **Install fornax command**, using
-Studio's own Java and engines (coming in the next Fornax4j Studio release). On a machine without a desktop, such as a
+Studio's own Java and engines. On a machine without a desktop, such as a
 server, `curl -fsSL https://fornax4j.org/install.sh | sh` (or read it first with `curl -fsSLO` and `less`, where `q` quits)
 installs the release's `fornax-cli` zip for Linux x86_64 or an Apple-silicon Mac into `~/.local`, checked against its
 `SHA256SUMS`, on a Java 22 or newer you already have; see [The fornax command](https://fornax4j.org/docs/guides/cli/).
@@ -458,13 +458,13 @@ Or build it from source: it needs JDK 25 to build and Java 22 or newer to run (`
 `PATH`).
 
 ```sh
-native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.4.2, below)
+native/build.sh vulkan                          # the engines (or -Pfornax.cli.nativesVersion=0.4.3, below)
 ./gradlew :fornax-cli:installDist                 # -> fornax-cli/build/install/fornax-cli/{bin,lib}
 export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
 ```
 
 The distribution's `lib/` holds the natives jar of each platform built in `build/native/`; with
-`-Pfornax.cli.nativesVersion=0.4.2` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points it
+`-Pfornax.cli.nativesVersion=0.4.3` it takes this platform's from Maven Central instead. `FORNAX_LIBRARY_PATH` points it
 at other native libraries. The launcher, `bin/fornax`, takes its Java, its jars and its natives from `FORNAX_JAVA`,
 `FORNAX_CLI_LIB` and `FORNAX_LIBRARY_PATH`, or from placeholders an installer fills in; see
 [The fornax command](https://fornax4j.org/docs/guides/cli/).
