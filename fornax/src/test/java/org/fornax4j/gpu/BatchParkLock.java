@@ -26,14 +26,13 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  */
 final class BatchParkLock {
     static final String TRANSCRIPTION = "whisper-base.en";
-    /** The transcription's bound: a few seconds' audio on whisper base.en, loaded already. */
-    static final long BOUND_SECONDS = 30;
+    /** The transcription's bound, as {@link GpuGateLockIT}'s: a few seconds' audio on whisper base.en, loaded already. */
+    static final long BOUND_SECONDS = GpuGateLockIT.BOUND_SECONDS;
 
     private BatchParkLock() {}
 
     static boolean onGpu() {
-        String path = System.getProperty("fornax.library.path", "");
-        return !path.isEmpty() && !path.endsWith("-cpu") && !path.endsWith("-null");
+        return GpuGateLockIT.onGpu();
     }
 
     /** Skips the test off a GPU, or without whisper base.en or Kokoro (which says the audio) downloaded. */
