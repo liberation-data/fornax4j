@@ -380,7 +380,7 @@ public final class GpuGate {
         private State state = State.NEW;
         private long since;          // when it joined the queue, or when its park began (nanoTime)
         private long park;           // its parks begun and ended so far: a waiter's own park is over once this moves
-        private int waiters;         // the threads of the call waiting in its park (waitOutPark's own, not a figure)
+        private int waiters;         // the call's threads waiting in its current park (waitOutPark's own, not a figure)
         private boolean forLive;     // whether live work ran during its park
         private long yieldPoints, ownYields, waited, ownLongestNanos, ownMaxParkSteps;
         private Job job;             // taken on the move to CLOSED, if it held the batch turn
@@ -521,7 +521,10 @@ public final class GpuGate {
                 maxParkSteps++;
                 ownMaxParkSteps++;
             }
-            if (to != State.CLOSED) park++;   // closed mid-park, its waiter goes on waiting, as one parked
+            if (to != State.CLOSED) {   // closed mid-park, its waiter goes on waiting, as one parked
+                park++;
+                waiters = 0;   // a thread whose wait is over waits in no park, though it hasn't run yet to say so
+            }
             boolean atYield = from == State.PARKED;
             String work = forLive ? "live" : "interactive";
             if (took >= LOGGED_NANOS)
@@ -629,7 +632,7 @@ public final class GpuGate {
                 }
                 return true;
             } finally {
-                waiters--;
+                if (park == mine) waiters--;   // else its park ended, and with it its count
             }
         }
 

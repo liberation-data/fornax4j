@@ -554,6 +554,42 @@ class GpuGateStateTest {
         }));
     }
 
+    /**
+     * A thread whose wait in a park is over, but which hasn't run again yet, waits in no park: so a stop of the one
+     * thread waiting in the next park ends that park, rather than leave the turn parked with no one waiting in it while
+     * its engine steps. The other thread's lag is the machine's, so this runs the race many times.
+     */
+    @Test
+    void aStopEndsTheNextParkWhileAThreadOfTheLastOneLags() throws Exception {
+        int raced = 0;
+        for (int i = 0; i < 100; i++) {
+            var stop = new AtomicBoolean();
+            Thread a = null, b = null;
+            try (var r = new Rig("lag-" + i, Duration.ofMillis(20))) {
+                var t = r.later(r.g.enter(Priority.BATCH, "an image"));
+                r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));   // a maxPark step ends each park; the next parks
+                var first = new CompletableFuture<State>();
+                a = Thread.ofPlatform().start(() -> {
+                    t.yieldPoint(stop::get);
+                    stop.set(true);
+                    t.yieldPoint(stop::get);   // parks again, and its stop ends that park: it is the only thread in it
+                    first.complete(t.state());
+                });
+                r.parked();
+                b = Thread.ofPlatform().start(() -> t.yieldPoint(() -> false));   // waits in the same park
+                r.until(() -> t.job().yieldPoints() == 2, "the second never came");
+                if (t.job().yields() != 1) continue;   // it came after the park: a park of its own, not this race
+                raced++;
+                assertEquals(State.RUNNING, first.get(10, TimeUnit.SECONDS), "run " + i + ": " + r.g.stats());
+            } finally {
+                stop.set(true);
+                if (a != null) a.join(10_000);
+                if (b != null) b.join(10_000);
+            }
+        }
+        assertTrue(raced >= 50, "the second thread joined the park in only " + raced + " of 100 runs");
+    }
+
     // ---- random interleavings ----
 
     /** The first seed and how many runs: to rerun a failing one alone, set FIRST_SEED to its seed and RUNS to 1. */
