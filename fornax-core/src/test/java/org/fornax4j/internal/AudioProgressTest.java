@@ -54,6 +54,18 @@ class AudioProgressTest {
         assertEquals(Duration.ZERO, heard.getLast().remaining());
     }
 
+    /** Nothing heard yet (whisper's 0 %): told after the load, as the engine's own, with no time left to say. */
+    @Test
+    void aShareOfNothingIsToldWithNoTimeLeft() {
+        var p = new AudioProgress(120, heard::add, now::get);
+        p.loading();
+        p.began();
+        now.addAndGet(10_000_000_000L);
+        p.heard(0);
+        p.heard(0);
+        assertEquals(List.of(new Progress(0, 120, "Loading the model"), new Progress(0, 120, "0 s of 120 s")), heard);
+    }
+
     /** Whisper's 100 % and the whole told once it is done are the same progress: told once. */
     @Test
     void theSameShareAgainGoesUntold() {

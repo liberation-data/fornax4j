@@ -221,8 +221,8 @@ next segment. `cancel()`, from another thread (or from the listener), stops a ca
 
 With fornax-api, `transcribeAsync(samples, sampleRate, language, progress)` tells a `Progress` in seconds of the audio
 heard, of its whole length ("34 s of 120 s"), with the time left at the call's own pace, from Whisper's percent or
-Qwen3-ASR's pieces; before that, while it waits for the model or loads it. Cancelling the future stops the
-transcription. From a Fornax4j Server it tells nothing yet, and a cancel only hangs up.
+the pieces Qwen3-ASR and LFM3-Audio hear; before that, while it waits for the model or loads it. Cancelling the future
+stops the transcription. From a Fornax4j Server it tells nothing yet, and a cancel only hangs up.
 
 ## Live transcription
 
