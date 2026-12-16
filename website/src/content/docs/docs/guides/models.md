@@ -352,11 +352,19 @@ The set is put together from the repo's file list and the files' headers, before
 - **The variant picks a precision.** Where the repo has a part in several precisions, the variant (`q8_0`, `q4_k_m`,
   `fp8`, `int8`, `bf16`) picks the file of that precision, ignoring case (`fp8` isn't `fp8_scaled`), or, where no
   file is of it, those with it as a word of their names. Without one, or with one that a part in several precisions
-  hasn't, the pull fails and lists every part with its variants and sizes, and whether it would come from the repo or
+  hasn't, `fineTune` and `fetch` fail and list every part with its variants and sizes, and whether it would come from the repo or
   the base; where two such parts share no variant, it lists the first's and keeps the base's for the rest. A part the repo has in one precision only is taken as it is. Where several files of a part are left that the variant doesn't tell
   apart (a spatial and a temporal upscaler, both bf16), the one whose header fits the base's part is taken; where none
   or more than one does, the pull fails, naming the part and its files, and the pull with `--keep` that takes the
   base's part instead. A projector (`mmproj-*.gguf`) beside a text encoder is never taken for the text encoder.
+- **Choosing a variant.** `hub.offerFineTune(ref, keep, fit)` gives the diffusion model's variants as options, each
+  with its plan, what pulling it would download, the whole set's bytes, and whether it fits as `fit` says (for this
+  machine, `bytes -> MemoryCheck.fit("stable-diffusion", bytes + working)`), and recommends the largest that fits:
+  what `fornax pull` lists and Fornax4j Studio shows. `hub.fineTuneOf(info, revision, variant)` tells a repo named
+  alone as a fine-tune of the set whose diffusion model its card's `base_model` names.
+- **Notes before the download.** `offer.notes()` gives the lines to show before a fine-tune is downloaded: the
+  licence its card declares beside its base's ("not stated" where a card names none), and what a community fine-tune of
+  the base's kind may do (`FineTuneOffer.riskNote(kind)`). Show them; they ask for nothing.
 - **The rest is the base's.** A part the repo hasn't got comes from the base set. Every part the repo has replaces the
   base's, its text encoder too; `fornax pull ... --keep llm` (or `fineTune(ref, List.of("llm"))`) keeps the base's.
 - **Each part is checked.** Its header is read with an HTTP `Range` request (the token goes to the Hub, never to the

@@ -231,6 +231,7 @@ public final class Main {
             case "see" -> See.FLAGS;
             case "server" -> Server.FLAGS;
             case "rm" -> Remove.FLAGS;
+            case "pull" -> Pull.FLAGS;
             default -> Set.of();
         };
     }

@@ -2,7 +2,10 @@ package org.fornax4j.cli;
 
 import org.fornax4j.LocalModels;
 import org.fornax4j.api.Capability;
+import org.fornax4j.hub.FineTuneOffer;
 import org.fornax4j.hub.FineTuneRef;
+import org.fornax4j.hub.PullPlan;
+import org.fornax4j.sd.VideoGeneration;
 import org.fornax4j.hub.GgufFiles;
 import org.fornax4j.hub.GgufHeader;
 import org.fornax4j.cli.Args.UsageException;
@@ -39,11 +42,13 @@ import java.util.Optional;
  */
 final class Pull {
     static final java.util.Set<String> OPTIONS = java.util.Set.of("revision", "kind", "with", "from", "variant", "keep");
+    /** {@code --yes}: a fine-tune's pull takes the recommended variant and downloads without asking (#931). */
+    static final java.util.Set<String> FLAGS = java.util.Set.of("yes");
 
     static final String USAGE = """
             usage: fornax pull <alias> [--with GROUP] | <org/name>[@REV][:TAG] [file|glob...] [--revision REV] [--kind KIND]
-                   fornax pull <set>+<org/name>[@REV][:VARIANT] [--keep ROLE,...]
-                   fornax pull <set> --from <org/name> [--variant VARIANT] [--revision REV] [--keep ROLE,...]
+                   fornax pull <set>+<org/name>[@REV][:VARIANT] [--keep ROLE,...] [--yes]
+                   fornax pull <set> --from <org/name> [--variant VARIANT] [--revision REV] [--keep ROLE,...] [--yes]
 
               fornax pull qwen3-4b                                  an alias: every file it needs
               fornax pull flux3-klein --with pup                    and an optional part too (FLUX 3 Image Klein's
@@ -52,6 +57,8 @@ final class Pull {
               fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M
               fornax pull Qwen/Qwen3-0.6B-GGUF Qwen3-0.6B-Q8_0.gguf README.md
               fornax pull some/repo '*.json'                        globs match paths in the repo
+              fornax pull some/fine-tune                            a fine-tune whose card names a set's model:
+                                                                    pulled as a fine-tune of that set
               fornax pull ltx-2.5-distilled+some/fine-tune:q8_0     a fine-tune of a set: its parts from the repo,
                                                                     the rest from the set
               fornax pull ltx-2.5-distilled --from some/fine-tune --variant q8_0 --keep llm
@@ -69,8 +76,13 @@ final class Pull {
             A fine-tune of a multi-part image or video set (LTX-2.5, FLUX, Qwen-Image, ...) is pulled as a set of its
             own: each of the set's parts the repo has (in ComfyUI's folders, split/diffusion_models/, text_encoders/,
             vae/, latent_upscale_models/, at any depth, or told by their headers), the set's own for the rest and for
-            each role --keep names. Where the repo has a part in several precisions, VARIANT picks one (q8_0, q4_k_m,
-            fp8, int8, bf16...); without it, the pull lists them and downloads nothing. Each part's header is checked
+            each role --keep names. A repo whose card's base_model is a set's model is pulled so by its name alone.
+            Where the repo has its diffusion model in several precisions, VARIANT picks one (q8_0, q4_k_m, fp8, int8,
+            bf16...); without it, the pull lists them, each with what the whole set takes and whether it fits this
+            machine's memory (✓, ⚠ little room, ✗ won't run here), and at a terminal asks which, Enter taking the
+            largest that fits; elsewhere, or with --yes, it takes that one and says so. Before downloading it shows the
+            plan (each part, its precision and size, the fine-tune's or the set's) and, at a terminal, asks to go on
+            (--yes doesn't). Each part's header is checked
             against the set's before anything is downloaded, and one of another shape is refused by name. The pull
             pins the repo's commit and each file's sha256 and keeps the set, so the reference names it in every
             command, and in fornax server -m, from then on, offline too; fornax list shows it, fornax rm removes it.""".formatted(kindNames());
@@ -95,8 +107,11 @@ final class Pull {
         if (target == null) throw new UsageException("which model? Give an alias or a Hugging Face repo");
         Optional<FineTuneRef> fineTune = fineTune(a, target);
         if (fineTune.isPresent()) return pullFineTune(a, fineTune.get());
-        for (String o : List.of("from", "variant", "keep"))
-            if (a.options().containsKey(o)) throw new UsageException("--" + o + " is for a fine-tune of a set: fornax pull <set> --from <org/name>");
+        if (a.options().containsKey("from"))
+            throw new UsageException("--from is for a fine-tune of a set: fornax pull <set> --from <org/name>");
+        String fineTuneOption = a.options().containsKey("variant") ? "variant" : a.options().containsKey("keep") ? "keep" : null;
+        if (fineTuneOption != null && ModelCatalog.byName(target).isPresent())
+            throw new UsageException("--" + fineTuneOption + " is for a fine-tune of a set: fornax pull <set> --from <org/name>");
         String revision = a.option("revision", "main");
         Kind kind = kind(a.option("kind", null));
         var alias = ModelCatalog.byName(target);
@@ -128,6 +143,11 @@ final class Pull {
         List<String> patterns = a.rest(1);
         if (tag != null && !patterns.isEmpty()) throw new UsageException("give either " + repo + ":TAG or file names, not both");
         RepoInfo info = index.info(repo, revision);
+        // a fine-tune whose card names a catalogue set's model: pulled as a fine-tune of that set (#931)
+        Optional<FineTuneRef> asFineTune = patterns.isEmpty() && kind == null ? fineTuneOf(info, ref, a) : Optional.empty();
+        if (asFineTune.isPresent()) return pullFineTune(a, asFineTune.get());
+        if (fineTuneOption != null)
+            throw new UsageException("--" + fineTuneOption + " is for a fine-tune of a set, and " + repo + " isn't one: fornax pull <set> --from <org/name>");
         // a tag that matches several of a set's parts is refused as one, saying what runs them (#898)
         try { hub.refuseSetParts(info, revision, new ModelRef(repo, null, tag).setPartsMatched(info.files().stream().map(RepoFile::path).toList())); }
         catch (IllegalArgumentException e) { throw new Main.Failure(e.getMessage()); }
@@ -181,6 +201,26 @@ final class Pull {
     }
 
     /**
+     * The fine-tune a repo is, pulled by its name alone ({@code fornax pull org/repo}): where its files are a ComfyUI
+     * set's parts and its card's {@code base_model} is a catalogue set's model, a fine-tune of that set (the first of
+     * them, the others said), its tag the variant; empty for any other repo, which is pulled as it was before.
+     */
+    private Optional<FineTuneRef> fineTuneOf(RepoInfo info, ModelRef ref, Args a) {
+        String tag = ref.tag();
+        if (tag != null && (tag.contains(".") || tag.contains("/"))) return Optional.empty();   // a file, not a variant
+        String variant = a.option("variant", null);
+        String revision = ref.revision() != null ? ref.revision() : a.option("revision", null);
+        Optional<FineTuneRef> ft = hub.fineTuneOf(info, revision, variant != null ? variant : tag);
+        if (ft.isEmpty()) return ft;
+        if (variant != null && tag != null) throw new UsageException("give the variant once: " + ref + " or --variant");
+        List<ModelSet> others = hub.fineTuneBases(info).stream().filter(b -> !b.id().equals(ft.get().base())).toList();
+        out.println(Fmt.name(info.repo()) + " is a fine-tune of " + ft.get().base() + "'s model: pulled as a set beside it"
+                + (others.isEmpty() ? "" : " (for " + String.join(" or ", others.stream()
+                        .map(b -> "fornax pull " + b.id() + "+" + info.repo()).toList()) + ")"));
+        return ft;
+    }
+
+    /**
      * A fine-tune's pull: the set assembled from its repo and checked ({@link FornaxHub#fineTune}, nothing downloaded
      * until every part fits), each role and where it comes from, then the download, which keeps the set pinned. Offline,
      * a fine-tune kept before is pulled as it was kept (its files are all there, or the pull says which aren't).
@@ -200,28 +240,136 @@ final class Pull {
                 if (!roles.contains(k)) throw new UsageException(named.get().id() + " has no part " + k + " to keep; its parts are "
                         + String.join(", ", roles));
         }
+        boolean ask = interactive && !a.has("yes");
+        out.println(Main.style.fire(Fmt.name(ref.repo())));
         ModelSet m;
+        PullPlan plan = null;
+        FineTuneOffer offer = null;
         try {
-            m = hub.fineTune(ref, keep);
+            long working = working(ref);
+            offer = hub.offerFineTune(ref, keep, b -> fit.apply(b + working));
+            if (offer.options().isEmpty()) throw new Main.Failure(offer.plan().refusal().message());
+            FineTuneOffer.Option o = offer.asks() ? choose(offer, ask) : offer.options().get(0);
+            if (o == null) return 0;
+            if (o.plan().refusal() != null) throw new Main.Failure(o.plan().refusal().message());
+            m = o.plan().set();
+            plan = o.pull();
+            if (!offer.asks() && o.mark() != FineTuneOffer.Mark.FITS && o.why() != null)
+                out.println(Main.style.warning(o.variant() == null ? m.id() + ": " + o.why() : o.variant() + ": " + o.why()));
         } catch (HubException e) {
             var kept = hub.named(ref.toString());
             if (e.reason() != HubException.Reason.OFFLINE || kept.isEmpty() || !java.util.Set.copyOf(kept.get().fineTune().kept()).equals(java.util.Set.copyOf(keep))) throw e;   // --keep in any order
             m = kept.get();
         }
         out.println(m.id() + ": " + m.title() + " (" + m.engine() + ")");
-        ModelSet base = ModelCatalog.base(m);
-        int w = m.parts().stream().mapToInt(p -> p.role().length()).max().orElse(0);
-        for (Part p : m.parts()) {
-            boolean own = base.part(p.role()).map(bp -> bp.equals(p)).orElse(false);
-            out.printf("  %-" + w + "s  %s%n", p.role(), own ? "from " + base.id() + (m.fineTune().kept().contains(p.role()) ? " (kept)" : "")
-                    : "from " + p.primary().repo() + " " + Fmt.name(p.primary().file()));
+        planTable(m, plan);
+        if (offer == null) notes(m, out);   // a set kept before, offline: its licence as it was saved
+        else {
+            // information, not a question: once, before the download is asked, and as it is under --yes
+            for (String note : offer.notes()) out.println(Main.style.warning(note));
+            gated(m, out);
         }
-        notes(m, out);
+        if (plan != null && !plan.complete() && ask) {
+            out.print("Download " + Fmt.bytes(plan.bytesToDownload()) + "? [Y/n] ");
+            out.flush();
+            String yes = in.readLine();
+            if (yes == null || !(yes.isBlank() || yes.strip().equalsIgnoreCase("y") || yes.strip().equalsIgnoreCase("yes"))) {
+                out.println("Nothing was downloaded.");
+                return 0;
+            }
+        }
         pull(m);
         out.println(m.fineTune().repo() + " @ " + m.fineTune().commit().substring(0, 12) + ", kept in " + hub.setsFolder());
+        out.println(Main.style.fire(m.id() + " is ready"));
         String hint = tryIt(m);
         if (hint != null) out.println(hint);
         return 0;
+    }
+
+    /** The native library that loads a fine-tune's set: every fine-tunable set is an image or video model's. */
+    static final String SD_LIBRARY = "stable-diffusion";
+
+    /**
+     * Whether a fine-tune's set of so many bytes, its working memory included, fits this machine now: a test's own
+     * answer in place of this machine's.
+     */
+    java.util.function.LongFunction<org.fornax4j.MemoryCheck.Fit> fit = b -> org.fornax4j.MemoryCheck.fit(SD_LIBRARY, b);
+
+    /** The working memory a fine-tune's set needs beside its files, where it is measured: a video model's. */
+    private long working(FineTuneRef ref) {
+        return hub.fineTuneBaseOf(ref).map(b -> b.kind() == Kind.VIDEO ? VideoGeneration.ACTIVATION_BYTES : 0L).orElse(0L);
+    }
+
+    /**
+     * The variant to pull, of an offer with several: listed with what each set takes and whether it fits, the
+     * recommended one marked. At a terminal ({@code ask}) Enter takes the recommended one, or a variant's name another;
+     * else the recommended one is taken, and said. Null for nothing to pull.
+     *
+     * @throws Main.Failure where none can be run here and none is named, or the one named can't be loaded
+     */
+    private FineTuneOffer.Option choose(FineTuneOffer offer, boolean ask) throws IOException {
+        var rec = offer.recommended();
+        String role = offer.role();
+        out.println("Which precision? (the " + role.replace('_', ' ') + "; the rest follows)");
+        int vw = offer.options().stream().mapToInt(o -> o.variant().length()).max().orElse(0);
+        java.util.List<String> sizes = offer.options().stream().map(o -> o.partBytes(role) == null ? "?" : Fmt.bytes(o.partBytes(role))).toList();
+        int sw = sizes.stream().mapToInt(String::length).max().orElse(0);
+        for (int i = 0; i < offer.options().size(); i++) {
+            var o = offer.options().get(i);
+            String mark = switch (o.mark()) {
+                case FITS -> Main.style.fitsMark();
+                case LITTLE_ROOM -> Main.style.tightMark();
+                case NO -> Main.style.noMark();
+            };
+            String note = rec.filter(r -> r == o).isPresent()
+                    ? o.fit() == org.fornax4j.MemoryCheck.Fit.UNKNOWN ? "the largest; free memory isn't known here" : "best quality that fits"
+                    : o.fit() == org.fornax4j.MemoryCheck.Fit.UNKNOWN && o.plan().refusal() == null ? null : o.why();
+            String cached = o.downloaded() ? "already downloaded" : null;
+            String words = java.util.stream.Stream.of(note, cached).filter(java.util.Objects::nonNull)
+                    .collect(java.util.stream.Collectors.joining(", "));
+            out.println("  " + mark + " " + String.format(Locale.ROOT, "%-" + vw + "s  %" + sw + "s", o.variant(), Main.style.dim(sizes.get(i)))
+                    + (Main.style.on() ? " ".repeat(Math.max(0, sw - sizes.get(i).length())) : "")
+                    + (words.isEmpty() ? "" : "  " + words) + (rec.filter(r -> r == o).isPresent() ? "   ← recommended" : ""));
+        }
+        if (!ask) {
+            var o = rec.orElseThrow(() -> new Main.Failure("None of " + offer.plan().ref().repo() + "'s variants can be run here; "
+                    + "name one to pull it anyway: " + offer.plan().ref().withVariant("<variant>")));
+            out.println("Taking " + o.variant() + (o.fit() == org.fornax4j.MemoryCheck.Fit.UNKNOWN ? ", the largest" : ", the largest that fits")
+                    + "; name another with :VARIANT or --variant.");
+            return o;
+        }
+        out.print(rec.map(r -> "Enter for " + r.variant() + ", or type one: ").orElse("None fits here. Type one to pull it anyway, or Enter to cancel: "));
+        out.flush();
+        String line = in.readLine();
+        if (line == null) return null;
+        String v = line.strip();
+        if (v.isEmpty()) {
+            if (rec.isEmpty()) { out.println("Nothing was downloaded."); return null; }
+            return rec.get();
+        }
+        var o = offer.option(v).orElseThrow(() -> new UsageException("not one of the variants: " + v));
+        if (o.plan().refusal() != null) throw new Main.Failure(o.plan().refusal().message());
+        return o;
+    }
+
+    /**
+     * Each of a fine-tune's parts: its precision, its size, whether the fine-tune's or the base's, and whether it is
+     * downloaded already; {@code plan} null (offline, a set kept before) leaves out the sizes.
+     */
+    private void planTable(ModelSet m, PullPlan plan) throws IOException {
+        ModelSet base = ModelCatalog.base(m);
+        int w = m.parts().stream().mapToInt(p -> p.role().length()).max().orElse(0);
+        out.println("Plan");
+        for (Part p : m.parts()) {
+            boolean own = base.part(p.role()).map(bp -> bp.equals(p)).orElse(false);
+            var item = plan == null ? null : plan.items().stream().filter(i -> i.part().role().equals(p.role())).findFirst().orElse(null);
+            String precision = own ? "" : java.util.Objects.requireNonNullElse(org.fornax4j.hub.PartFacts.named(p.primary().file()).precision(), "")
+                    .toLowerCase(Locale.ROOT);
+            String size = item == null ? "" : Fmt.bytes(item.present() != null ? java.nio.file.Files.size(item.present()) : Math.max(0, item.size()));
+            String from = own ? "base" + (m.fineTune().kept().contains(p.role()) ? " (kept)" : "") : "fine-tune";
+            String done = item != null && !item.needed() ? Main.style.done("already downloaded") : "";
+            out.println(String.format(Locale.ROOT, "  %-" + w + "s  %-10s %9s  %-12s %s", p.role(), precision, size, from, done).stripTrailing());
+        }
     }
 
     /**
@@ -284,6 +432,11 @@ final class Pull {
      */
     static void notes(ModelSet m, PrintStream out) {
         if (m.license() != null) out.println("  License: " + m.license());
+        gated(m, out);
+    }
+
+    /** For a gated set, what to do before its pull. */
+    static void gated(ModelSet m, PrintStream out) {
         if (m.gated()) out.println("  Gated: accept the terms on huggingface.co/" + ModelCatalog.base(m).parts().get(0).primary().repo()
                 + " and set HF_TOKEN (or run `hf auth login`) first.");
     }

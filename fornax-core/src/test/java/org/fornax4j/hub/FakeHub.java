@@ -42,6 +42,7 @@ public final class FakeHub implements AutoCloseable {
     /** Each repo's card's front matter, as the Hub's API gives it ({@code cardData}): JSON, by repo. */
     private final Map<String, String> cardData = new ConcurrentHashMap<>();
     private final Set<String> corrupt = ConcurrentHashMap.newKeySet();
+    private final Set<String> unlisted = ConcurrentHashMap.newKeySet();
     public final String token = "hf_test_token";
 
     /** Every Range header the CDN saw, as "etag bytes=N-". */
@@ -104,6 +105,9 @@ public final class FakeHub implements AutoCloseable {
 
     public void gate(String repo) { gated.add(repo); }
 
+    /** The repo's file list (and with it its card) fails with a server error; its files are still served. */
+    public void unlist(String repo) { unlisted.add(repo); }
+
     /** The front matter of the repo's card, as JSON, which its file list's answer gives as {@code cardData}. */
     public void cardData(String repo, String json) { cardData.put(repo, json); }
 
@@ -143,6 +147,7 @@ public final class FakeHub implements AutoCloseable {
         if (seg.length < 7 || !seg[5].equals("revision")) { send(x, 404, null); return; }
         String repo = seg[3] + "/" + seg[4], rev = seg[6];
         listings.add(repo + "@" + rev);
+        if (unlisted.contains(repo)) { send(x, 500, "unavailable"); return; }
         var mine = files.values().stream().filter(f -> f.repo().equals(repo)).sorted(java.util.Comparator.comparing(File::path)).toList();
         if (mine.isEmpty()) { send(x, 404, "Repository not found"); return; }
         if (gated.contains(repo) && !("Bearer " + token).equals(x.getRequestHeaders().getFirst("Authorization"))) { send(x, 401, "gated"); return; }

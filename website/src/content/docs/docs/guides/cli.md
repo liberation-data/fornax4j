@@ -129,9 +129,10 @@ A file in one of ComfyUI's model folders (`diffusion_models/`, `text_encoders/`,
 as a fine-tune's `split/` layout has them) is one part of a model set, which runs only beside the set's other parts.
 `fornax pull` and `FornaxHub.fetch` refuse it before downloading anything, and the list of a repo's models leaves such
 files out; one already in the cache, fetched by an engine's per-file reference, is used as it is. Image and video models run as the catalogue's sets. A file in `checkpoints/` or `LLM/` is a whole model, so
-is taken as any other. Where the repo's model card names the repo a catalogue set's diffusion model comes from as its `base_model` (a
-fine-tune of LTX-2.5 names `Lightricks/LTX-2.5`; a repo the set takes only its text encoder or VAE from is no base), the refusal names the pull that runs it as a fine-tune of each such set, such as
-`fornax pull ltx-2.5-distilled+some-org/ltx-2.5-finetune:<variant>`, with its variants and their sizes.
+is taken as any other. Where the repo's model card names the repo a catalogue set's diffusion model comes from as its
+`base_model` (a fine-tune of LTX-2.5 names `Lightricks/LTX-2.5`; a repo the set takes only its text encoder or VAE
+from is no base), `fornax pull some-org/ltx-2.5-finetune` pulls it as a fine-tune of that set (the first such set,
+the others named), as below.
 
 An alias is a model set from [the catalogue](/docs/guides/models/#the-catalogue); `fornax` with no arguments lists
 them. `fornax pull` downloads with [`FornaxHub`](/docs/guides/models/): into the Hugging Face cache, in the layout
@@ -179,7 +180,8 @@ A community fine-tune of a multi-part image or video set, such as a community LT
 its own: the parts its repo has, the base set's for the rest.
 
 ```sh
-fornax pull ltx-2.5-distilled+some/fine-tune                    # lists each part's variants, with sizes; downloads nothing
+fornax pull some/fine-tune                                      # its card names LTX-2.5: a fine-tune of ltx-2.5-distilled
+fornax pull ltx-2.5-distilled+some/fine-tune                    # the same, naming the set
 fornax pull ltx-2.5-distilled+some/fine-tune:q8_0               # its parts at Q8_0, the rest from ltx-2.5-distilled
 fornax pull ltx-2.5-distilled --from some/fine-tune --variant q8_0 --keep llm   # the same, keeping the base's text encoder
 fornax video ltx-2.5-distilled+some/fine-tune:q8_0 "a fox in the snow"          # then run it by the same name
@@ -193,6 +195,23 @@ the first tensor that differs. `--keep ROLE,...` takes the base's part for those
 role and where it comes from). The pull pins the repo's commit and each file's sha256 and keeps the set, so the
 reference names it from then on, offline too: `fornax list` shows it under its kind, `fornax image`, `fornax video` or
 `fornax server -m` runs it with the base's defaults, and `fornax rm <reference>` removes it.
+
+Without a variant, the pull offers the diffusion model's: each with its size, what the whole set takes, and whether
+that fits this machine's memory now (with a video set's working memory), `✓` fitting, `⚠` with little room left, `✗`
+too large or not loadable for this model, and which are downloaded already. At a terminal, Enter takes the largest
+that fits, or type another; then the plan (each part, its precision and size, the fine-tune's or the base's, and what
+is already downloaded), two notes, and `Download 8.9 GB? [Y/n]`. Piped, or with `--yes`, it takes the largest that
+fits and says so, and downloads without asking. `:VARIANT` or `--variant` skips the choice.
+
+The two notes come before every fine-tune's download, `⚠` in front at a terminal. They are information, not a question:
+with `--yes` or piped they are printed once and the pull goes on.
+
+- **The licence.** A fine-tune can carry different terms from its base (no commercial use, say). The note names the
+  licence the repo's model card declares (its `license:`) beside the base's, and says "not stated" where a card names
+  none.
+- **What a community fine-tune may do**, by the base's kind. Language models: "Community fine-tunes can follow
+  instructions hidden in web pages, files or tool output more readily than the original. If it uses tools, keep its
+  permissions narrow." Image, video and audio models: "Community fine-tunes can make content the original wouldn't."
 [Fine-tunes of a set](/docs/guides/models/#fine-tunes-of-a-set) has the details.
 
 A gated repo (`ltx-2.5-distilled`, for one) needs its terms accepted on its huggingface.co page and a token in

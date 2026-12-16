@@ -1,6 +1,7 @@
 package org.fornax4j.hub;
 
 import org.fornax4j.HfCache;
+import org.fornax4j.MemoryCheck;
 import org.fornax4j.internal.Sizes;
 import org.fornax4j.hub.HubException.Reason;
 import org.fornax4j.hub.HubHttp.Cancel;
@@ -273,6 +274,60 @@ public final class FornaxHub {
     }
 
     /**
+     * The variants {@code ref} can be pulled in, to choose from before anything is downloaded (#931): for each variant of
+     * the part that makes the fine-tune (its base's first part), its plan, what pulling it would download, what the set
+     * takes, and whether it fits, as {@code fit} says of the set's bytes on disk (for this machine now,
+     * {@code bytes -> MemoryCheck.fit(library, bytes + working)}, its working memory added). A reference that names its variant, or a repo with one file for the part, has one option; a plan
+     * refused for another reason (a misfit, no part) has none. Each variant is planned as {@link #planFineTune} plans
+     * it, by {@code ref} with that variant, so the set a choice pulls has the name the person would give it.
+     *
+     * @throws IllegalArgumentException as {@link #planFineTune} does
+     * @throws HubException as the Hub refuses the repo, its revision or a file, and offline
+     */
+    public FineTuneOffer offerFineTune(FineTuneRef ref, Collection<String> keep,
+                                       java.util.function.LongFunction<MemoryCheck.Fit> fit) throws IOException {
+        ModelSet base = fineTuneBase(ref);
+        var resolver = new FineTuneResolver(this, index);   // one, so that each header is read once for every variant
+        FineTunePlan plan = resolver.plan(ref, base, keep, true);
+        String role = base.parts().get(0).role();
+        String baseLicense = baseLicense(base);
+        if (plan.refusal() == null)
+            return new FineTuneOffer(plan, null, List.of(option(ref.variant(), plan, fit)), baseLicense);
+        if (!FineTunePlan.Refusal.SEVERAL_VARIANTS.equals(plan.refusal().reason()))
+            return new FineTuneOffer(plan, null, List.of(), baseLicense);
+        List<String> variants = plan.role(role).map(r -> r.choices().stream().map(FineTunePlan.Choice::variant)
+                .filter(java.util.Objects::nonNull).distinct().toList()).orElse(List.of());
+        List<FineTuneOffer.Option> options = new ArrayList<>();
+        for (String v : variants) options.add(option(v, resolver.plan(ref.withVariant(v), base, keep, false), fit));
+        return new FineTuneOffer(plan, variants.isEmpty() ? null : role, options, baseLicense);
+    }
+
+    /**
+     * A fine-tune base's licence, for {@link FineTuneOffer#licenseNote}: the catalogue's, where it says one; else as the
+     * card of its diffusion model's repo states it, at the commit the catalogue pins (null where it states none, and
+     * {@link FineTuneOffer#UNREAD} where it can't be read).
+     */
+    private String baseLicense(ModelSet base) {
+        if (base.license() != null) return base.license();
+        ModelSet.Source model = base.parts().get(0).primary();
+        try {
+            return index.info(model.repo(), model.revision()).license();
+        } catch (IOException | RuntimeException e) {
+            return FineTuneOffer.UNREAD;
+        }
+    }
+
+    private FineTuneOffer.Option option(String variant, FineTunePlan plan, java.util.function.LongFunction<MemoryCheck.Fit> fit)
+            throws IOException {
+        if (plan.refusal() != null) return new FineTuneOffer.Option(variant, plan, null, 0, MemoryCheck.Fit.UNKNOWN);
+        PullPlan pull = plan(plan.set());
+        long bytes = 0;
+        for (PullPlan.Item i : pull.items())
+            bytes += i.present() != null ? Files.size(i.present()) : Math.max(0, i.size());
+        return new FineTuneOffer.Option(variant, plan, pull, bytes, fit.apply(bytes));
+    }
+
+    /**
      * The catalogue set a fine-tune reference's base names; empty for a name that is none of this hub's sets. Whether a
      * fine-tune can be of it is {@link #fineTune}'s to say.
      */
@@ -308,13 +363,36 @@ public final class FornaxHub {
     }
 
     /**
+     * The catalogue sets a repo is a fine-tune of, by its card's {@code base_model} ({@link RepoIndex.RepoInfo#baseModels}):
+     * those whose diffusion model (the first part) comes from the repo it names (in any case, as the Hub takes a repo's
+     * name), in the catalogue's order; none where it names none of theirs. A set that only shares a text encoder or a
+     * VAE with the named model's repo isn't its base.
+     */
+    public List<ModelSet> fineTuneBases(RepoIndex.RepoInfo info) {
+        java.util.function.Predicate<String> named = r -> info.baseModels().stream().anyMatch(r::equalsIgnoreCase);
+        return fineTunable().stream().filter(m -> named.test(m.parts().get(0).primary().repo())).toList();
+    }
+
+    /**
+     * The fine-tune a repo is, named by the repo alone (a pull of {@code org/repo}, or one pasted into an app): where
+     * the repo's files are a ComfyUI set's parts ({@link ModelFolders#refuseSetParts}) and
+     * its card names a catalogue set's model ({@link #fineTuneBases}), a fine-tune of the first such set, at
+     * {@code revision} (null for the default branch), {@code variant} its variant. Empty for any other repo.
+     */
+    public Optional<FineTuneRef> fineTuneOf(RepoIndex.RepoInfo info, String revision, String variant) {
+        if (ModelFolders.setPartRefusal(info.repo(), info.files().stream().map(RepoIndex.RepoFile::path).toList()).isEmpty())
+            return Optional.empty();
+        List<ModelSet> bases = fineTuneBases(info);
+        if (bases.isEmpty()) return Optional.empty();
+        return Optional.of(new FineTuneRef(bases.get(0).id(), info.repo(), revision, variant));
+    }
+
+    /**
      * What {@link #refuseSetParts} says to run instead, on lines of their own (each pull on one, after
      * {@link FineTuneResolver#ARROW}): "" where the repo's base_model is no catalogue set's.
      */
     private String fineTuneHint(RepoIndex.RepoInfo info, String revision) {
-        java.util.function.Predicate<String> named = r -> info.baseModels().stream().anyMatch(r::equalsIgnoreCase);
-        // the sets whose diffusion model is the named repo's: one that only shares a text encoder or a VAE with it is no base
-        List<ModelSet> sets = fineTunable().stream().filter(m -> named.test(m.parts().get(0).primary().repo())).toList();
+        List<ModelSet> sets = fineTuneBases(info);   // the sets whose diffusion model is the named repo's
         if (sets.isEmpty()) return "";
         String base = sets.get(0).parts().get(0).primary().repo();
         StringBuilder out = new StringBuilder("\nIt is a fine-tune of " + base + ", which runs as a set of its own:\n");

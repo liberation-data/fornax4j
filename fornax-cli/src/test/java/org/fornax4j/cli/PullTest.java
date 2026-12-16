@@ -659,19 +659,19 @@ class PullTest {
         }
     }
 
-    /** A fine-tune whose card names the catalogue's LTX-2.5 repo as its base_model (#898): the refusal names both pulls. */
+    /**
+     * A fine-tune whose card names the catalogue's LTX-2.5 repo as its base_model: pulled by its name alone as a fine-tune
+     * of the first set whose diffusion model is that repo's, the other named (#931; the refusal of #898 before).
+     */
     @Test
-    void aPartOfAFineTuneOfACatalogueSetNamesThePullsThatRunIt() throws Exception {
+    void aPartOfAFineTuneOfACatalogueSetIsPulledAsItsFineTune() throws Exception {
         List<String> seen = new CopyOnWriteArrayList<>();
         HttpServer hub = repoHub("acme/Tune", comfySplit(), seen, "{\"base_model\":\"Lightricks/LTX-2.5\"}");
         try {
             for (String[] argv : List.of(new String[] {"acme/Tune"}, new String[] {"acme/Tune:Q8_0"}, new String[] {"acme/Tune@v2:Q8_0"})) {
-                String at = argv[0].contains("@v2") ? "@v2" : "";
-                var e = assertThrows(Main.Failure.class, () -> pullFrom(hub, argv), String.join(" ", argv));
-                assertTrue(e.getMessage().contains("\nIt is a fine-tune of Lightricks/LTX-2.5, which runs as a set of its own:\n"
-                        + "→ fornax pull ltx-2.5-distilled+acme/Tune" + at + ":<variant>\n→ fornax pull ltx-2.5-dev+acme/Tune" + at
-                        + ":<variant>\n"), e.getMessage());
-                assertTrue(e.getMessage().endsWith("\nNothing was downloaded."), e.getMessage());
+                assertThrows(Exception.class, () -> pullFrom(hub, argv), String.join(" ", argv));   // this hub has no base set
+                assertTrue(out.toString(StandardCharsets.UTF_8).startsWith("acme/Tune is a fine-tune of ltx-2.5-distilled's model: "
+                        + "pulled as a set beside it (for fornax pull ltx-2.5-dev+acme/Tune)\n"), out.toString(StandardCharsets.UTF_8));
             }
             assertFalse(Files.exists(root.resolve("hub/models--acme--Tune")), "nothing in the cache");
         } finally {
@@ -690,9 +690,9 @@ class PullTest {
                 && m.parts().stream().anyMatch(p -> p.primary().repo().equals(named))), "a set sharing the repo's parts");
         HttpServer hub = repoHub("acme/Tune", comfySplit(), new CopyOnWriteArrayList<>(), "{\"base_model\":\"" + named + "\"}");
         try {
-            var e = assertThrows(Main.Failure.class, () -> pullFrom(hub, "acme/Tune"));
-            assertTrue(e.getMessage().contains("→ fornax pull z-image-turbo+acme/Tune"), e.getMessage());
-            assertEquals(1, e.getMessage().lines().filter(l -> l.startsWith("→ fornax pull ")).count(), e.getMessage());
+            assertThrows(Exception.class, () -> pullFrom(hub, "acme/Tune"));   // this hub has no base set
+            String o = out.toString(StandardCharsets.UTF_8);
+            assertTrue(o.startsWith("acme/Tune is a fine-tune of z-image-turbo's model: pulled as a set beside it\n"), o);   // #931
         } finally {
             hub.stop(0);
         }

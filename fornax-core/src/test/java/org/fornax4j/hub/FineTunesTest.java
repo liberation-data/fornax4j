@@ -548,6 +548,103 @@ class FineTunesTest {
         return out;
     }
 
+    // ---- the variants offered to choose from (#931) ----
+
+    /**
+     * An offer lists each variant of the diffusion model with its whole set's size and fit; the recommended one is the
+     * largest that fits, else the largest with little room; a variant too large, or whose part doesn't load, is marked
+     * no and never recommended.
+     */
+    @Test void anOfferListsEachVariantAndRecommendsTheLargestThatFits() throws Exception {
+        FineTuneRef ref = FineTuneRef.parse("tiny-distilled+acme/Tune");
+        FineTuneOffer all = hub(false).offerFineTune(ref, List.of(), b -> org.fornax4j.MemoryCheck.Fit.FITS);
+        assertTrue(all.asks());
+        assertEquals("diffusion_model", all.role());
+        assertEquals(List.of("q4_k_m", "q8_0", "fp8_e4m3fn"), all.options().stream().map(FineTuneOffer.Option::variant).toList());
+        var q8 = all.option("q8_0").orElseThrow();
+        assertNull(q8.plan().refusal());
+        assertEquals("split/diffusion_models/tune-Q8_0.gguf", q8.plan().role("diffusion_model").orElseThrow().chosen());
+        assertTrue(q8.setBytes() > q8.partBytes("diffusion_model"), "the whole set, not the part alone");
+        assertFalse(q8.downloaded());
+        var largest = all.options().stream().filter(o -> o.mark() != FineTuneOffer.Mark.NO)
+                .max(java.util.Comparator.comparingLong(FineTuneOffer.Option::setBytes)).orElseThrow();
+        assertSame(largest, all.recommended().orElseThrow());
+
+        // what is larger than q8_0's set doesn't fit: q8_0 is recommended, the larger marked no
+        long limit = q8.setBytes();
+        FineTuneOffer some = hub(false).offerFineTune(ref, List.of(),
+                b -> b > limit ? org.fornax4j.MemoryCheck.Fit.TOO_LARGE : org.fornax4j.MemoryCheck.Fit.FITS);
+        assertEquals("q8_0", some.recommended().orElseThrow().variant());
+        some.options().stream().filter(o -> o.setBytes() > limit)
+                .forEach(o -> assertEquals(FineTuneOffer.Mark.NO, o.mark(), o.variant()));
+
+        // little room only: the largest of those
+        FineTuneOffer tight = hub(false).offerFineTune(ref, List.of(), b -> org.fornax4j.MemoryCheck.Fit.LITTLE_ROOM);
+        assertEquals(FineTuneOffer.Mark.LITTLE_ROOM, tight.recommended().orElseThrow().mark());
+        assertEquals("fits, little room left", tight.recommended().orElseThrow().why());
+        // none fits: none recommended
+        assertTrue(hub(false).offerFineTune(ref, List.of(), b -> org.fornax4j.MemoryCheck.Fit.TOO_LARGE).recommended().isEmpty());
+        assertNothingDownloaded();
+    }
+
+    /** A variant named, or a refusal that isn't for several variants: nothing to choose. */
+    @Test void anOfferWithAVariantNamedHasOneOptionAndAMisfitNone() throws Exception {
+        FineTuneOffer named = hub(false).offerFineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of(),
+                b -> org.fornax4j.MemoryCheck.Fit.FITS);
+        assertFalse(named.asks());
+        assertNull(named.role());
+        assertEquals(List.of("q8_0"), named.options().stream().map(FineTuneOffer.Option::variant).toList());
+        FineTuneOffer bad = hub(false).offerFineTune(FineTuneRef.parse("tiny-distilled+acme/Bad"), List.of(),
+                b -> org.fornax4j.MemoryCheck.Fit.FITS);
+        assertTrue(bad.options().isEmpty());
+        assertEquals(FineTunePlan.Refusal.MISFIT, bad.plan().refusal().reason());
+        assertNothingDownloaded();
+    }
+
+    /**
+     * Every offer says, before the download is asked, which licences to check, the fine-tune's card's beside its
+     * base's ("not stated" where a card names none), and what a community fine-tune of its kind may do.
+     */
+    @Test void anOfferNotesBothLicencesAndWhatAFineTuneOfItsKindMayDo() throws Exception {
+        FineTuneRef ref = FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0");
+        FineTuneOffer none = hub(false).offerFineTune(ref, List.of(), b -> org.fornax4j.MemoryCheck.Fit.FITS);
+        assertEquals(List.of("Check the licence: a fine-tune can carry different terms from its base (for example, no "
+                        + "commercial use). acme/Tune: not stated; " + BASE_REPO + " (its base): not stated.",
+                        "Community fine-tunes can make content the original wouldn't."), none.notes());
+
+        fake.cardData(TUNE, "{\"license\": \"other\", \"license_name\": \"acme-community\"}");
+        fake.cardData(BASE_REPO, "{\"license\": \"apache-2.0\"}");
+        String both = hub(false).offerFineTune(ref, List.of(), b -> org.fornax4j.MemoryCheck.Fit.FITS).licenseNote();
+        assertTrue(both.endsWith("acme/Tune: acme-community; " + BASE_REPO + " (its base): apache-2.0."), both);
+        // a refused offer notes them too, for an app that shows the refusal with its plan
+        assertEquals(2, hub(false).offerFineTune(FineTuneRef.parse("tiny-distilled+acme/Bad"), List.of(),
+                b -> org.fornax4j.MemoryCheck.Fit.FITS).notes().size());
+
+        // the catalogue's word for the base's licence is taken before its card's
+        base = base.withLicense("Tiny Licence (no commercial use)");
+        assertTrue(hub(false).offerFineTune(ref, List.of(), b -> org.fornax4j.MemoryCheck.Fit.FITS).licenseNote()
+                .endsWith("(its base): Tiny Licence (no commercial use)."));
+        assertNothingDownloaded();
+    }
+
+    @Test void aBaseWhoseCardCantBeReadIsSaidSo() throws Exception {
+        fake.unlist(BASE_REPO);   // its files are read, its card can't be: the offer still stands
+        FineTuneOffer offer = hub(false).offerFineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of(),
+                b -> org.fornax4j.MemoryCheck.Fit.FITS);
+        assertEquals(1, offer.options().size());
+        assertTrue(offer.licenseNote().endsWith(BASE_REPO + " (its base): " + FineTuneOffer.UNREAD + "."), offer.licenseNote());
+    }
+
+    /** One line by kind: a language model's, an image, video or sound model's; none for a kind neither is true of. */
+    @Test void theRiskNoteIsByKind() {
+        assertTrue(FineTuneOffer.riskNote(Kind.CHAT).startsWith("Community fine-tunes can follow instructions hidden in web pages"));
+        assertEquals(FineTuneOffer.riskNote(Kind.CHAT), FineTuneOffer.riskNote(Kind.VISION));
+        for (Kind k : List.of(Kind.IMAGE, Kind.VIDEO, Kind.SONG, Kind.SPEECH))
+            assertEquals("Community fine-tunes can make content the original wouldn't.", FineTuneOffer.riskNote(k), k.name());
+        for (Kind k : List.of(Kind.EMBEDDING, Kind.RERANK, Kind.TRANSCRIPTION, Kind.DETECTION, Kind.SEGMENTATION, Kind.VAD))
+            assertNull(FineTuneOffer.riskNote(k), k.name());
+    }
+
     // ---- every command a refusal suggests settles what it was refused for (#898) ----
 
     /**

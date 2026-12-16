@@ -112,6 +112,42 @@ public final class MemoryCheck {
                 + ", measured", 0), gpu(library).flatMap(reader::room), notice);
     }
 
+    /** Whether a model of a given size fits this machine's memory, as {@link #fit} answers it. */
+    public enum Fit {
+        /** It fits, leaving the room the rest of the machine wants. */
+        FITS,
+        /** It fits, but leaves little room for anything else. */
+        LITTLE_ROOM,
+        /** More than is free now. */
+        NOT_NOW,
+        /** More than this machine has for it. */
+        TOO_LARGE,
+        /** What is free can't be read here, or the check is off. */
+        UNKNOWN
+    }
+
+    /**
+     * Whether a model of {@code bytes}, its files and its working memory together, would fit this machine's memory now,
+     * loaded by {@code library}: on its GPU where the library uses one. For choosing among a model's variants before
+     * one is downloaded, as {@link #files} would warn or refuse once it is.
+     */
+    public static Fit fit(String library, long bytes) { return fit(library, bytes, MemoryReader.thisMachine()); }
+
+    static Fit fit(String library, long bytes, MemoryReader reader) {
+        if (off()) return Fit.UNKNOWN;
+        return fit(new Memory.Need(bytes, bytes, bytes), gpu(library).flatMap(reader::room));
+    }
+
+    static Fit fit(Memory.Need need, Optional<Memory.Room> room) {
+        return switch (Memory.answer(need, room)) {
+            case FITS -> Fit.FITS;
+            case JUST -> Fit.LITTLE_ROOM;
+            case NOT_NOW -> Fit.NOT_NOW;
+            case NEVER -> Fit.TOO_LARGE;
+            case UNKNOWN -> Fit.UNKNOWN;
+        };
+    }
+
     /** What a language model's figure is made of. */
     static Parts parts(long files, long others, long kv) {
         return new Parts("weights " + gb(files) + (others > 0 ? ", with it " + gb(others) : "") + (kv > 0 ? ", KV cache " + gb(kv) + ", estimated" : "")
