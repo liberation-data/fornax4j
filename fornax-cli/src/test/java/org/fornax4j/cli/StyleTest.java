@@ -60,6 +60,20 @@ class StyleTest {
         assertEquals("\033[31mx\033[0m no\n-> \033[1mfornax pull y\033[0m", ASCII.refusal("no\n→ fornax pull y"));
     }
 
+    /** A fine-tune's variant list (#931): its marks, the dimmed size, and the pull's first and last lines. */
+    @Test
+    void aVariantListsMarksSizesAndThePullsOwnLines() {
+        assertEquals("\033[32m✓\033[0m \033[33m⚠\033[0m \033[31m✗\033[0m",
+                String.join(" ", TERMINAL.fitsMark(), TERMINAL.tightMark(), TERMINAL.noMark()));
+        assertEquals("\033[32m+\033[0m \033[33m!\033[0m \033[31mx\033[0m", String.join(" ", ASCII.fitsMark(), ASCII.tightMark(), ASCII.noMark()));
+        assertEquals("  ! x", String.join(" ", Style.PLAIN.fitsMark(), Style.PLAIN.tightMark(), Style.PLAIN.noMark()));
+        assertEquals("\033[2m8.9 GB\033[0m", TERMINAL.dim("8.9 GB"));
+        assertEquals("8.9 GB", Style.PLAIN.dim("8.9 GB"));
+        assertEquals("🔥 x is ready", TERMINAL.fire("x is ready"));
+        assertEquals("x is ready", ASCII.fire("x is ready"));
+        assertEquals("x is ready", Style.PLAIN.fire("x is ready"));
+    }
+
     @Test
     void aCommandWithDollarsOrBackslashesIsKeptAsItIs() {
         assertEquals("→ \033[1mfornax chat \"a $1 \\\\ b\"\033[0m", TERMINAL.commands("→ fornax chat \"a $1 \\\\ b\""));

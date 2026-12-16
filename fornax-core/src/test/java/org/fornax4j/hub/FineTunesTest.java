@@ -338,7 +338,7 @@ class FineTunesTest {
         var e = assertThrows(IllegalArgumentException.class, () -> hub.fetch("tiny-distilled+acme/Bad:q8_0", PullListener.NONE));
         assertEquals("acme/Bad split_files/diffusion_models/bad-Q8_0.gguf doesn't fit in place of tiny-distilled's diffusion_model.\n"
                 + "Its header: blocks.0.w.weight is [8, 5] in it, and [8, 4] in the base.\n"
-                + "To take the base's diffusion_model instead:\n→ fornax pull tiny-distilled+acme/Bad:q8_0 --keep diffusion_model\n"
+                + "To use the base's diffusion model instead (results may differ from the fine-tune as published):\n→ fornax pull tiny-distilled+acme/Bad:q8_0 --keep diffusion_model\n"
                 + "Nothing was downloaded.", e.getMessage());
         // its header was read with a Range request, and nothing else: no file downloaded, no set kept
         assertTrue(fake.gets(badQ8) >= 1);
@@ -349,7 +349,7 @@ class FineTunesTest {
     @Test void thePullAMisfitNamesKeepsTheRolesAlreadyKept() throws Exception {
         String m = assertThrows(IllegalArgumentException.class, () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Bad:q8_0"),
                 List.of("upscaler"))).getMessage();
-        assertTrue(m.contains("To take the base's diffusion_model instead:\n→ fornax pull tiny-distilled+acme/Bad:q8_0 --keep upscaler,diffusion_model\n"), m);
+        assertTrue(m.contains("To use the base's diffusion model instead (results may differ from the fine-tune as published):\n→ fornax pull tiny-distilled+acme/Bad:q8_0 --keep upscaler,diffusion_model\n"), m);
         assertNothingDownloaded();
     }
 
@@ -537,6 +537,9 @@ class FineTunesTest {
     static final String UP = "acme/Up";
     /** An upscaler of another shape than the base's, as a temporal one is beside a spatial one. */
     static final byte[] TEMPORAL = safetensors("up.weight", "BF16", shape(4, 8));
+    /** A text encoder of another width than the base's, as one retrained for another model would be. */
+    static final byte[] MISFIT_ENCODER = safetensors("model.embed_tokens.weight", "BF16", shape(32, 24),
+            "model.layers.0.mlp.weight", "BF16", shape(24, 24));
 
     /** acme/Up: its diffusion model at Q8_0 (and Q4_K_M too, where {@code q4}), and these upscalers, all bf16. */
     private List<FakeHub.File> up(boolean q4, byte[]... upscalers) {
@@ -546,6 +549,265 @@ class FineTunesTest {
         for (int i = 0; i < upscalers.length; i++)
             out.add(fake.add(UP, "split/latent_upscale_models/up-" + (char) ('a' + i) + "-x2-bf16.safetensors", upscalers[i], true));
         return out;
+    }
+
+    // ---- the variants offered to choose from (#931) ----
+
+    /**
+     * An offer lists each variant of the diffusion model with its whole set's size and fit; the recommended one is the
+     * largest that fits, else the largest with little room; a variant too large, or whose part doesn't load, is marked
+     * no and never recommended.
+     */
+    @Test void anOfferListsEachVariantAndRecommendsTheLargestThatFits() throws Exception {
+        FineTuneRef ref = FineTuneRef.parse("tiny-distilled+acme/Tune");
+        FineTuneOffer all = hub(false).offerFineTune(ref, List.of(), b -> org.fornax4j.MemoryCheck.Fit.FITS);
+        assertTrue(all.asks());
+        assertEquals("diffusion_model", all.role());
+        assertEquals(List.of("q4_k_m", "q8_0", "fp8_e4m3fn"), all.options().stream().map(FineTuneOffer.Option::variant).toList());
+        var q8 = all.option("q8_0").orElseThrow();
+        assertSame(q8, all.option("Q8_0").orElseThrow(), "in any case, as a reference takes it");
+        assertNull(q8.plan().refusal());
+        assertEquals("split/diffusion_models/tune-Q8_0.gguf", q8.plan().role("diffusion_model").orElseThrow().chosen());
+        assertTrue(q8.setBytes() > q8.partBytes("diffusion_model"), "the whole set, not the part alone");
+        assertFalse(q8.downloaded());
+        var largest = all.options().stream().filter(o -> o.mark() != FineTuneOffer.Mark.NO)
+                .max(java.util.Comparator.comparingLong(FineTuneOffer.Option::setBytes)).orElseThrow();
+        assertSame(largest, all.recommended().orElseThrow());
+
+        // what is larger than q8_0's set doesn't fit: q8_0 is recommended, the larger marked no
+        long limit = q8.setBytes();
+        FineTuneOffer some = hub(false).offerFineTune(ref, List.of(),
+                b -> b > limit ? org.fornax4j.MemoryCheck.Fit.TOO_LARGE : org.fornax4j.MemoryCheck.Fit.FITS);
+        assertEquals("q8_0", some.recommended().orElseThrow().variant());
+        some.options().stream().filter(o -> o.setBytes() > limit)
+                .forEach(o -> assertEquals(FineTuneOffer.Mark.NO, o.mark(), o.variant()));
+
+        // little room only: the largest of those
+        FineTuneOffer tight = hub(false).offerFineTune(ref, List.of(), b -> org.fornax4j.MemoryCheck.Fit.LITTLE_ROOM);
+        assertEquals(FineTuneOffer.Mark.LITTLE_ROOM, tight.recommended().orElseThrow().mark());
+        assertEquals("fits, little room left", tight.recommended().orElseThrow().why());
+        // none fits: none recommended
+        assertTrue(hub(false).offerFineTune(ref, List.of(), b -> org.fornax4j.MemoryCheck.Fit.TOO_LARGE).recommended().isEmpty());
+        assertNothingDownloaded();
+    }
+
+    /** A variant named, or a refusal that isn't for several variants: nothing to choose. */
+    @Test void anOfferWithAVariantNamedHasOneOptionAndAMisfitNone() throws Exception {
+        FineTuneOffer named = hub(false).offerFineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of(),
+                b -> org.fornax4j.MemoryCheck.Fit.FITS);
+        assertFalse(named.asks());
+        assertNull(named.role());
+        assertEquals(List.of("q8_0"), named.options().stream().map(FineTuneOffer.Option::variant).toList());
+        FineTuneOffer bad = hub(false).offerFineTune(FineTuneRef.parse("tiny-distilled+acme/Bad"), List.of(),
+                b -> org.fornax4j.MemoryCheck.Fit.FITS);
+        assertTrue(bad.options().isEmpty());
+        assertEquals(FineTunePlan.Refusal.MISFIT, bad.plan().refusal().reason());
+        assertNothingDownloaded();
+    }
+
+    /**
+     * Every offer says, before the download is asked, which licences to check, the fine-tune's card's beside its
+     * base's ("not stated" where a card names none), and what a community fine-tune of its kind may do.
+     */
+    @Test void anOfferNotesBothLicencesAndWhatAFineTuneOfItsKindMayDo() throws Exception {
+        FineTuneRef ref = FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0");
+        FineTuneOffer none = hub(false).offerFineTune(ref, List.of(), b -> org.fornax4j.MemoryCheck.Fit.FITS);
+        assertEquals(List.of("Check the licence: a fine-tune can carry different terms from its base (for example, no "
+                        + "commercial use). acme/Tune: not stated; " + BASE_REPO + " (its base): not stated.",
+                        "Community fine-tunes can make content the original wouldn't."), none.notes());
+
+        fake.cardData(TUNE, "{\"license\": \"other\", \"license_name\": \"acme-community\"}");
+        fake.cardData(BASE_REPO, "{\"license\": \"apache-2.0\"}");
+        String both = hub(false).offerFineTune(ref, List.of(), b -> org.fornax4j.MemoryCheck.Fit.FITS).licenseNote();
+        assertTrue(both.endsWith("acme/Tune: acme-community; " + BASE_REPO + " (its base): apache-2.0."), both);
+        // a refused offer notes them too, for an app that shows the refusal with its plan
+        assertEquals(2, hub(false).offerFineTune(FineTuneRef.parse("tiny-distilled+acme/Bad"), List.of(),
+                b -> org.fornax4j.MemoryCheck.Fit.FITS).notes().size());
+
+        // the catalogue's word for the base's licence is taken before its card's
+        base = base.withLicense("Tiny Licence (no commercial use)");
+        assertTrue(hub(false).offerFineTune(ref, List.of(), b -> org.fornax4j.MemoryCheck.Fit.FITS).licenseNote()
+                .endsWith("(its base): Tiny Licence (no commercial use)."));
+        assertNothingDownloaded();
+    }
+
+    @Test void aBaseWhoseCardCantBeReadIsSaidSo() throws Exception {
+        fake.unlist(BASE_REPO);   // its files are read, its card can't be: the offer still stands
+        FineTuneOffer offer = hub(false).offerFineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of(),
+                b -> org.fornax4j.MemoryCheck.Fit.FITS);
+        assertEquals(1, offer.options().size());
+        assertTrue(offer.licenseNote().endsWith(BASE_REPO + " (its base): " + FineTuneOffer.UNREAD + "."), offer.licenseNote());
+    }
+
+    /**
+     * A repo named alone is a fine-tune where its files are a set's parts and its card names the set's model, among
+     * others too; not without a base_model, nor with another's, nor where its files aren't in a set's folders.
+     */
+    @Test void aRepoNamedAloneIsAFineTuneByItsCardsBaseModel() throws Exception {
+        RepoIndex index = new RepoIndex(fake.endpoint(), null);
+        assertTrue(hub(false).fineTuneOf(index.info(TUNE, "main"), null, null).isEmpty(), "no base_model");
+        fake.cardData(TUNE, "{\"base_model\":\"someone/Elsewhere\"}");
+        assertTrue(hub(false).fineTuneOf(index.info(TUNE, "main"), null, null).isEmpty(), "another's");
+        fake.cardData(TUNE, "{\"base_model\":[\"someone/Other\",\"" + BASE_REPO + "\"]}");
+        assertEquals(java.util.Optional.of(new FineTuneRef("tiny-distilled", TUNE, "v2", "q8_0")),
+                hub(false).fineTuneOf(index.info(TUNE, "main"), "v2", "Q8_0"));
+        fake.cardData(FLAT, "{\"base_model\":\"" + BASE_REPO + "\"}");
+        assertTrue(hub(false).fineTuneOf(index.info(FLAT, "main"), null, null).isEmpty(), "files in no set's folders");
+        assertNothingDownloaded();
+    }
+
+    /** One line by kind: a language model's, an image, video or sound model's; none for a kind neither is true of. */
+    @Test void theRiskNoteIsByKind() {
+        assertTrue(FineTuneOffer.riskNote(Kind.CHAT).startsWith("Community fine-tunes can follow instructions hidden in web pages"));
+        assertEquals(FineTuneOffer.riskNote(Kind.CHAT), FineTuneOffer.riskNote(Kind.VISION));
+        for (Kind k : List.of(Kind.IMAGE, Kind.VIDEO, Kind.SONG, Kind.SPEECH))
+            assertEquals("Community fine-tunes can make content the original wouldn't.", FineTuneOffer.riskNote(k), k.name());
+        for (Kind k : List.of(Kind.EMBEDDING, Kind.RERANK, Kind.TRANSCRIPTION, Kind.DETECTION, Kind.SEGMENTATION, Kind.VAD))
+            assertNull(FineTuneOffer.riskNote(k), k.name());
+    }
+
+    /**
+     * A variant whose own text encoder (or upscaler) doesn't load for the base is refused, never given the base's
+     * unasked: the fine-tune may have retrained it (#898). The pull that takes the base's for every such part is
+     * offered, with what that means, and it settles the variant. One whose own diffusion model doesn't load is offered
+     * nothing: the base's would be no fine-tune.
+     */
+    @Test void aVariantWhosePartsDontLoadIsOfferedTheBasesNeverGivenThem() throws Exception {
+        String repo = "acme/Enc";
+        byte[] tuned = gguf(Map.of("general.architecture", "ltxv"), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
+        fake.add(repo, "split/diffusion_models/enc-Q4_K_M.gguf", tuned, true);
+        fake.add(repo, "split/diffusion_models/enc-Q8_0.gguf", java.util.Arrays.copyOf(tuned, tuned.length + 1), true);
+        fake.add(repo, "split/diffusion_models/enc-BF16.gguf", gguf(Map.of(), "blocks.0.w.weight", shape(8, 5), "blocks.0.w.bias", shape(8)), true);
+        fake.add(repo, "split/text_encoders/enc-encoder.safetensors", safetensors("model.embed_tokens.weight", "BF16", shape(32, 24),
+                "model.layers.0.mlp.weight", "BF16", shape(24, 24)), true);
+        fake.add(repo, "split/latent_upscale_models/enc-up.safetensors", TEMPORAL, true);
+        FineTuneOffer offer = hub(false).offerFineTune(FineTuneRef.parse("tiny-distilled+acme/Enc"), List.of(),
+                b -> org.fornax4j.MemoryCheck.Fit.FITS);
+        assertEquals(List.of("bf16", "q4_k_m", "q8_0"), offer.options().stream().map(FineTuneOffer.Option::variant).toList());
+        for (var o : offer.options()) assertEquals(FineTuneOffer.Mark.NO, o.mark(), o.variant());
+        assertTrue(offer.recommended().isEmpty(), "never taken unasked");
+        assertNull(offer.option("bf16").orElseThrow().keepInstead(), "its own diffusion model doesn't load");
+
+        var q8 = offer.option("q8_0").orElseThrow();
+        assertEquals("its text encoder doesn't fit this model", q8.why());
+        assertEquals("fornax pull tiny-distilled+acme/Enc:q8_0 --keep llm,upscaler", q8.keepInstead());
+        assertEquals("text encoder and upscaler", q8.keptInsteadWords());
+        assertEquals(List.of("llm", "upscaler"), q8.plan().refusal().keep());
+        String m = q8.plan().refusal().message();
+        assertTrue(m.contains("enc-encoder.safetensors doesn't fit in place of tiny-distilled's llm.\n"), m);
+        assertTrue(m.contains("enc-up.safetensors doesn't fit in place of tiny-distilled's upscaler.\n"), m);
+        assertTrue(m.endsWith("To use the base's text encoder and upscaler instead (" + FineTunes.MAY_DIFFER + "):\n→ "
+                + q8.keepInstead() + "\nNothing was downloaded."), m);
+
+        // the pull offered settles it, and keeping one part already names only the other
+        FineTuneOffer kept = hub(false).offerFineTune(FineTuneRef.parse("tiny-distilled+acme/Enc:q8_0"), List.of("llm", "upscaler"),
+                b -> org.fornax4j.MemoryCheck.Fit.FITS);
+        assertNull(kept.options().get(0).plan().refusal());
+        assertNull(kept.options().get(0).keepInstead());
+        var some = hub(false).offerFineTune(FineTuneRef.parse("tiny-distilled+acme/Enc"), List.of("llm"),
+                b -> org.fornax4j.MemoryCheck.Fit.FITS).option("q8_0").orElseThrow();
+        assertEquals("fornax pull tiny-distilled+acme/Enc:q8_0 --keep llm,upscaler", some.keepInstead());
+        assertEquals("upscaler", some.keptInsteadWords());
+        assertNothingDownloaded();
+    }
+
+    /**
+     * A part none of whose files fits is said with a chosen part that doesn't fit, in one refusal whose one pull takes
+     * the base's for both: not one pull per refusal, each refused for the next part (#898).
+     */
+    @Test void aPartNoneOfWhoseFilesFitsIsRefusedWithTheOthersThatDont() throws Exception {
+        up(false, TEMPORAL, another(TEMPORAL, 1));
+        fake.add(UP, "split/text_encoders/up-encoder-bf16.safetensors", MISFIT_ENCODER, true);
+        FineTunePlan.Refusal r = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Up:q8_0"), List.of()).refusal();
+        assertEquals(FineTunePlan.Refusal.MISFIT, r.reason());
+        assertEquals(List.of("llm", "upscaler"), r.keep());
+        assertTrue(r.message().startsWith("acme/Up split/text_encoders/up-encoder-bf16.safetensors doesn't fit in place of "
+                + "tiny-distilled's llm.\n"), r.message());
+        assertTrue(r.message().contains("\nacme/Up split/latent_upscale_models/up-a-x2-bf16.safetensors doesn't fit in place of "
+                + "tiny-distilled's upscaler.\n"), r.message());
+        assertTrue(r.message().endsWith("To use the base's text encoder and upscaler instead (" + FineTunes.MAY_DIFFER + "):\n"
+                + "→ fornax pull tiny-distilled+acme/Up:q8_0 --keep llm,upscaler\nNothing was downloaded."), r.message());
+        assertNull(hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Up:q8_0"), r.keep()).refusal());
+        assertNothingDownloaded();
+    }
+
+    /**
+     * A VAE file in the folder both VAE roles share that fits neither no longer refuses the repo before its variants
+     * are offered: each variant says it with the rest that doesn't fit, and one pull takes the base's for all of them.
+     */
+    @Test void aVaeThatFitsNeitherRoleIsSaidWithTheRestThatDont() throws Exception {
+        String repo = "acme/Lt";
+        byte[] tuned = gguf(Map.of("general.architecture", "ltxv"), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
+        fake.add(repo, "split/diffusion_models/lt-Q4_K_M.gguf", tuned, true);
+        fake.add(repo, "split/diffusion_models/lt-Q8_0.gguf", java.util.Arrays.copyOf(tuned, tuned.length + 1), true);
+        fake.add(repo, "split/text_encoders/lt-encoder.safetensors", MISFIT_ENCODER, true);
+        fake.add(repo, "split/vae/lt-vae.safetensors", safetensors("first_stage_model.conv.weight", "BF16", shape(4, 4)), true);
+        FineTuneOffer offer = hub(false).offerFineTune(FineTuneRef.parse("tiny-distilled+acme/Lt"), List.of(),
+                b -> org.fornax4j.MemoryCheck.Fit.FITS);
+        assertEquals(List.of("q4_k_m", "q8_0"), offer.options().stream().map(FineTuneOffer.Option::variant).toList());
+        var q8 = offer.option("q8_0").orElseThrow();
+        assertEquals("fornax pull tiny-distilled+acme/Lt:q8_0 --keep llm,vae,audio_vae", q8.keepInstead());
+        assertEquals("text encoder, VAE and audio VAE", q8.keptInsteadWords());
+        String m = q8.plan().refusal().message();
+        assertTrue(m.contains("lt-encoder.safetensors doesn't fit in place of tiny-distilled's llm.\n"), m);
+        assertTrue(m.contains("lt-vae.safetensors fits none of tiny-distilled's vae, audio_vae.\n"), m);
+        // it settles in one step
+        assertNull(hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Lt:q8_0"), List.of("llm", "vae", "audio_vae"))
+                .refusal());
+        // a variant to name, or one the repo hasn't, is asked for first, so that the pull it names says them all
+        assertEquals(FineTunePlan.Refusal.SEVERAL_VARIANTS, hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Lt"),
+                List.of()).refusal().reason());
+        assertEquals(FineTunePlan.Refusal.NO_VARIANT, hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Lt:iq2_xs"),
+                List.of()).refusal().reason());
+        assertNothingDownloaded();
+    }
+
+    /**
+     * A VAE that fits neither VAE role, a part none of whose files fits and a chosen part that doesn't are said in one
+     * refusal, in the base's order; where one of the VAE's roles is kept already, the pull keeps it too and its words
+     * name only the parts it adds.
+     */
+    @Test void aVaeThatFitsNeitherRoleIsSaidInTheBasesOrderWithEveryOtherKind() throws Exception {
+        up(false, TEMPORAL, another(TEMPORAL, 1));
+        fake.add(UP, "split/text_encoders/up-encoder-bf16.safetensors", MISFIT_ENCODER, true);
+        fake.add(UP, "split/vae/up-vae.safetensors", UPSCALER, true);
+        FineTuneRef ref = FineTuneRef.parse("tiny-distilled+acme/Up:q8_0");
+        FineTunePlan.Refusal r = hub(false).planFineTune(ref, List.of()).refusal();
+        assertEquals(FineTunePlan.Refusal.MISFIT, r.reason());
+        assertEquals(List.of("llm", "vae", "audio_vae", "upscaler"), r.keep());
+        String m = r.message();
+        int encoder = m.indexOf("up-encoder-bf16.safetensors doesn't fit"), vae = m.indexOf("up-vae.safetensors fits none of"),
+                upscaler = m.indexOf("up-a-x2-bf16.safetensors doesn't fit");
+        assertTrue(m.startsWith("acme/Up split/text_encoders/") && encoder < vae && vae < upscaler, m);
+        assertTrue(m.endsWith("To use the base's text encoder, VAE, audio VAE and upscaler instead (" + FineTunes.MAY_DIFFER
+                + "):\n→ fornax pull tiny-distilled+acme/Up:q8_0 --keep llm,vae,audio_vae,upscaler\nNothing was downloaded."), m);
+        assertNull(hub(false).planFineTune(ref, r.keep()).refusal());
+
+        FineTunePlan.Refusal kept = hub(false).planFineTune(ref, List.of("vae")).refusal();
+        assertEquals(List.of("vae", "llm", "audio_vae", "upscaler"), kept.keep());
+        assertTrue(kept.message().endsWith("To use the base's text encoder, audio VAE and upscaler instead (" + FineTunes.MAY_DIFFER
+                + "):\n→ fornax pull tiny-distilled+acme/Up:q8_0 --keep vae,llm,audio_vae,upscaler\nNothing was downloaded."),
+                kept.message());
+        assertNull(hub(false).planFineTune(ref, kept.keep()).refusal());
+        assertNothingDownloaded();
+    }
+
+    @Test void aRoleIsSaidInWords() {
+        assertEquals("text encoder", FineTunes.roleNoun("llm"));
+        assertEquals("text encoder", FineTunes.roleNoun("text_encoder"));
+        assertEquals("VAE", FineTunes.roleNoun("vae"));
+        assertEquals("audio VAE", FineTunes.roleNoun("audio_vae"));
+        assertEquals("diffusion model", FineTunes.roleNoun("diffusion_model"));
+        assertEquals("upscaler", FineTunes.roleNoun("upscaler"));
+        assertEquals("", FineTunes.roleNouns(List.of()));
+        assertEquals("upscaler", FineTunes.roleNouns(List.of("upscaler")));
+        assertEquals("VAE and text encoder", FineTunes.roleNouns(List.of("vae", "llm")));
+        assertEquals("text encoder, VAE and audio VAE", FineTunes.roleNouns(List.of("llm", "vae", "audio_vae")));
+        // the words a refusal and an offer say alike: those not kept already, in the order given
+        assertEquals("VAE and audio VAE", FineTunes.insteadWords(List.of("vae", "audio_vae"), List.of()));
+        assertEquals("audio VAE", FineTunes.insteadWords(List.of("vae", "audio_vae"), List.of("vae", "llm")));
+        assertEquals("", FineTunes.insteadWords(List.of("vae", "audio_vae"), List.of("audio_vae", "vae")));
+        assertEquals("upscaler and text encoder", FineTunes.insteadWords(List.of("upscaler", "vae", "llm"), List.of("vae")));
     }
 
     // ---- every command a refusal suggests settles what it was refused for (#898) ----
@@ -558,7 +820,8 @@ class FineTunesTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"tune", "tune-keep-vae", "tune-bad-variant", "up-two-same",
             "up-spatial-temporal", "up-none-fit", "up-named-other", "fp8-word", "mix", "mix2", "bad", "two-parts", "two-parts-q8",
-            "two-parts-shared", "plain-bad-variant", "two-parts-up", "single-two-fit", "single-misfit", "single-vae-misfit"})
+            "two-parts-shared", "plain-bad-variant", "two-parts-up", "single-two-fit", "single-misfit", "single-vae-misfit",
+            "parts-misfit", "parts-misfit-none-fit", "vae-unfit-and-encoder", "vae-unfit-none-fit"})
     void everySuggestedCommandSettlesThePart(String shape) throws Exception {
         String start = repoShape(shape);
         List<String> keep = shape.equals("tune-keep-vae") ? List.of("vae") : List.of();
@@ -576,7 +839,8 @@ class FineTunesTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"tune", "tune-bad-variant", "up-two-same",
             "up-spatial-temporal", "up-none-fit", "up-named-other", "fp8-word", "mix", "mix2", "bad", "two-parts", "two-parts-q8",
-            "two-parts-shared", "plain-bad-variant", "two-parts-up", "single-two-fit", "single-misfit", "single-vae-misfit"})
+            "two-parts-shared", "plain-bad-variant", "two-parts-up", "single-two-fit", "single-misfit", "single-vae-misfit",
+            "parts-misfit", "parts-misfit-none-fit", "vae-unfit-and-encoder", "vae-unfit-none-fit"})
     void everyHintedCommandSettlesThePart(String shape) throws Exception {
         String repo = FineTuneRef.parse(repoShape(shape)).repo();
         fake.cardData(repo, "{\"base_model\": \"" + BASE_REPO + "\"}");
@@ -640,6 +904,34 @@ class FineTunesTest {
             case "single-vae-misfit" -> {   // one file in vae/ that fits neither VAE
                 fake.add("acme/One", "split/vae/one-vae-bf16.safetensors", UPSCALER, true);
                 yield "tiny-distilled+acme/One";
+            }
+            // several parts that don't load (#898): one pull, its --keep naming them all, settles every one
+            case "parts-misfit" -> {   // a text encoder and an upscaler, each of another shape
+                fake.add("acme/Enc", "split/diffusion_models/enc-Q8_0.gguf", q8.content(), true);
+                fake.add("acme/Enc", "split/text_encoders/enc-encoder.safetensors", MISFIT_ENCODER, true);
+                fake.add("acme/Enc", "split/latent_upscale_models/enc-up.safetensors", TEMPORAL, true);
+                yield "tiny-distilled+acme/Enc";
+            }
+            case "vae-unfit-and-encoder" -> {   // diffusion models that fit, a text encoder of another shape, and a VAE
+                // file in the folder both VAE roles share that fits neither
+                byte[] tuned = gguf(Map.of("general.architecture", "ltxv"), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
+                fake.add("acme/Lt", "split/diffusion_models/lt-Q4_K_M.gguf", tuned, true);
+                fake.add("acme/Lt", "split/diffusion_models/lt-Q8_0.gguf", java.util.Arrays.copyOf(tuned, tuned.length + 1), true);
+                fake.add("acme/Lt", "split/text_encoders/lt-encoder.safetensors", MISFIT_ENCODER, true);
+                fake.add("acme/Lt", "split/vae/lt-vae.safetensors", safetensors("first_stage_model.conv.weight", "BF16", shape(4, 4)), true);
+                yield "tiny-distilled+acme/Lt";
+            }
+            case "vae-unfit-none-fit" -> {   // a VAE file that fits neither VAE role, a text encoder of another shape, and
+                // two upscalers neither of which fits
+                up(false, TEMPORAL, another(TEMPORAL, 1));
+                fake.add(UP, "split/text_encoders/up-encoder-bf16.safetensors", MISFIT_ENCODER, true);
+                fake.add(UP, "split/vae/up-vae.safetensors", UPSCALER, true);
+                yield "tiny-distilled+acme/Up";
+            }
+            case "parts-misfit-none-fit" -> {   // a text encoder of another shape, and two upscalers neither of which fits
+                up(false, TEMPORAL, another(TEMPORAL, 1));
+                fake.add(UP, "split/text_encoders/up-encoder-bf16.safetensors", MISFIT_ENCODER, true);
+                yield "tiny-distilled+acme/Up";
             }
             case "two-parts", "two-parts-q8", "two-parts-shared" -> {
                 // the diffusion model and the text encoder each in several precisions: q8_0 and q4_k_m (or fp8) against
@@ -732,6 +1024,12 @@ class FineTunesTest {
             }
             assertTrue(r.message().contains("would leave nothing of " + repo + " to run.\n"), r.message());
         }
+        // the VAE kept already, the VAE that fits neither is still refused alone, its words naming only the audio VAE
+        FineTunePlan.Refusal kept = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Vae"), List.of("vae")).refusal();
+        assertEquals(FineTunePlan.Refusal.MISFIT, kept.reason());
+        assertEquals(List.of(), kept.keep());
+        assertTrue(kept.message().endsWith("Taking the base's audio VAE instead would leave nothing of acme/Vae to run.\n"
+                + "Nothing was downloaded."), kept.message());
         assertNothingDownloaded();
     }
 
@@ -754,13 +1052,13 @@ class FineTunesTest {
         var e = assertThrows(IllegalArgumentException.class, () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Up:q8_0"), List.of()));
         assertEquals("acme/Up has 2 upscaler files, all bf16, and none is q8_0 alone:\n"
                 + "  split/latent_upscale_models/up-a-x2-bf16.safetensors\n  split/latent_upscale_models/up-b-x2-bf16.safetensors\n"
-                + "To take the base's upscaler instead:\n→ fornax pull tiny-distilled+acme/Up:q8_0 --keep upscaler\n"
+                + "To use the base's upscaler instead (results may differ from the fine-tune as published):\n→ fornax pull tiny-distilled+acme/Up:q8_0 --keep upscaler\n"
                 + "Nothing was downloaded.", e.getMessage());
         // with no variant named, naming one wouldn't settle it, so the refusal says so rather than to name one
         var none = assertThrows(IllegalArgumentException.class, () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Up"), List.of()));
         assertEquals("acme/Up has 2 upscaler files, all bf16, which no variant tells apart:\n"
                 + "  split/latent_upscale_models/up-a-x2-bf16.safetensors\n  split/latent_upscale_models/up-b-x2-bf16.safetensors\n"
-                + "To take the base's upscaler instead:\n→ fornax pull tiny-distilled+acme/Up --keep upscaler\n"
+                + "To use the base's upscaler instead (results may differ from the fine-tune as published):\n→ fornax pull tiny-distilled+acme/Up --keep upscaler\n"
                 + "Nothing was downloaded.", none.getMessage());
         // as it says, the base's is taken
         assertEquals(base.part("upscaler").orElseThrow(), hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Up:q8_0"),
@@ -864,7 +1162,7 @@ class FineTunesTest {
         for (String ref : List.of("tiny-distilled+acme/Two", "tiny-distilled+acme/Two:q8_0", "tiny-distilled+acme/Two:iq2_xs")) {
             String m = assertThrows(IllegalArgumentException.class, () -> hub(false).fineTune(FineTuneRef.parse(ref), List.of())).getMessage();
             assertTrue(m.contains("\n  Variants: q4_k_m, q8_0\nNo one variant is its diffusion_model's and its llm's: name its diffusion_model's.\n"
-                    + "To take the base's llm instead:\n→ fornax pull tiny-distilled+acme/Two:<variant> --keep llm\nNothing was downloaded."), m);
+                    + "To use the base's text encoder instead (results may differ from the fine-tune as published):\n→ fornax pull tiny-distilled+acme/Two:<variant> --keep llm\nNothing was downloaded."), m);
         }
         assertEquals("split/diffusion_models/two-Q4_K_M.gguf", hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Two:q4_k_m"),
                 List.of("llm")).part("diffusion_model").orElseThrow().primary().file());

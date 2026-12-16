@@ -19,7 +19,7 @@ final class Style {
     /** Lines as they are: for anything but a terminal. */
     static final Style PLAIN = new Style(false, false);
 
-    private static final String RESET = "\033[0m", BOLD = "\033[1m", RED = "\033[31m", GREEN = "\033[32m",
+    private static final String RESET = "\033[0m", BOLD = "\033[1m", DIM = "\033[2m", RED = "\033[31m", GREEN = "\033[32m",
             YELLOW = "\033[33m";
     /** A line of a message that names a command to run: "→ fornax pull ...", indented or not. */
     private static final Pattern NEXT = Pattern.compile("(?m)^(\\s*)→ (.*)$");
@@ -56,6 +56,15 @@ final class Style {
     /** Whether anything is added to the lines: at a terminal, colour not turned off. */
     boolean on() { return on; }
 
+    /** The mark of an option that fits, as a list shows it: a green ✓ (ASCII {@code +}); plain, a space. */
+    String fitsMark() { return on ? paint(GREEN, unicode ? "✓" : "+") : " "; }
+
+    /** The mark of an option that fits with little room: a yellow ⚠; plain, {@code !}. */
+    String tightMark() { return on ? paint(YELLOW, unicode ? "⚠" : "!") : "!"; }
+
+    /** The mark of an option that can't be run here: a red ✗; plain, {@code x}. */
+    String noMark() { return on ? paint(RED, unicode ? "✗" : "x") : "x"; }
+
     /** A thing done: "✓ saved clip.mp4". */
     String done(String line) { return on ? paint(GREEN, unicode ? "✓" : "ok") + " " + line : line; }
 
@@ -82,10 +91,19 @@ final class Style {
     }
 
     /** A command to run next: "→ fornax video ...", the command bold. Plain: "→ " and the command, as before. */
-    String next(String command) {
-        if (!on) return "→ " + command;
-        return (unicode ? "→" : "->") + " " + paint(BOLD, command);
-    }
+    String next(String command) { return arrow() + " " + (on ? paint(BOLD, command) : command); }
+
+    /** The arrow before a thing to do: {@code →}, or {@code ->} at a terminal that can't show it. */
+    String arrow() { return on && !unicode ? "->" : "→"; }
+
+    /**
+     * A line that opens a pull or says what it made is ready: a 🔥 before it, at a terminal that shows symbols, used
+     * sparingly (a pull's first and last line). Plain: the line as it is.
+     */
+    String fire(String line) { return on && unicode ? "🔥 " + line : line; }
+
+    /** A size or other figure beside a name, dimmed. */
+    String dim(String s) { return on ? paint(DIM, s) : s; }
 
     /** A command named inside a line ("Try it: fornax chat qwen3-4b"), bold. */
     String command(String command) { return on ? paint(BOLD, command) : command; }

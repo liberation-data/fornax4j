@@ -222,6 +222,7 @@ class MemoryCheckTest {
         try {
             MemoryCheck.languageModel("fornax_no_such", none, List.of(), -1, () -> { throw new AssertionError("read"); }, said::add);
             MemoryCheck.files("fornax_no_such", "x", List.of(none), said::add);
+            assertEquals(MemoryCheck.Fit.UNKNOWN, MemoryCheck.fit("fornax_no_such", 1));   // a variant's fit, not read either
             assertTrue(MemoryCheck.most().isEmpty());
         } finally {
             System.clearProperty(MemoryCheck.PROPERTY);
@@ -306,5 +307,16 @@ class MemoryCheckTest {
     @Test void aWorkersRefusalIsTheSameHere() throws Exception {
         for (Class<?> c : List.of(NotEnoughMemoryException.class, ModelTooLargeException.class))
             assertEquals("why", ((Exception) c.getConstructor(String.class).newInstance("why")).getMessage());
+    }
+
+    /** A model's fit, for choosing among its variants (#931): fits, little room, not now, too large, or not known. */
+    @Test
+    void aSizesFitIsSaidAsTheCheckWouldAnswerIt() {
+        var room = new Memory.Room(20 * GB, 32 * GB);
+        assertEquals(MemoryCheck.Fit.FITS, MemoryCheck.fit(new Memory.Need(GB, GB, GB), Optional.of(room)));
+        assertEquals(MemoryCheck.Fit.LITTLE_ROOM, MemoryCheck.fit(new Memory.Need(19 * GB, 19 * GB, 19 * GB), Optional.of(room)));
+        assertEquals(MemoryCheck.Fit.NOT_NOW, MemoryCheck.fit(new Memory.Need(25 * GB, 25 * GB, 25 * GB), Optional.of(room)));
+        assertEquals(MemoryCheck.Fit.TOO_LARGE, MemoryCheck.fit(new Memory.Need(40 * GB, 40 * GB, 40 * GB), Optional.of(room)));
+        assertEquals(MemoryCheck.Fit.UNKNOWN, MemoryCheck.fit(new Memory.Need(GB, GB, GB), Optional.empty()));
     }
 }

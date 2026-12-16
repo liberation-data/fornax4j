@@ -22,6 +22,9 @@ public record PullPlan(ModelSet set, List<Item> items) {
 
         /** What is left to download, 0 when present, -1 when the Hub gave no size. */
         public long bytesToDownload() { return present != null ? 0 : size < 0 ? -1 : Math.max(0, size - bytesOnDisk); }
+
+        /** Its size: on disk where present, else as the Hub lists it (0 where it gave none). */
+        public long bytes() throws java.io.IOException { return present != null ? java.nio.file.Files.size(present) : Math.max(0, size); }
     }
 
     public PullPlan { items = List.copyOf(items); }

@@ -37,9 +37,11 @@ class PullFineTuneTest {
 
     @TempDir Path root;
     FakeHub fake;
-    String home;
+    String home, memoryCheck;
     ByteArrayOutputStream out, err;
     boolean offline;
+    /** This machine's fit for {@link #pull}, a set's bytes in; null for the check's own (off in these tests). */
+    java.util.function.LongFunction<org.fornax4j.MemoryCheck.Fit> fit;
 
     @BeforeEach
     void start() throws Exception {
@@ -60,6 +62,8 @@ class PullFineTuneTest {
         fake.add(TUNE, "split/diffusion_models/turbo-tune-Q4_K_M.gguf", tuned, true);
         fake.add(TUNE, "split/diffusion_models/turbo-tune-Q8_0.gguf", java.util.Arrays.copyOf(tuned, tuned.length + 3), true);
         fake.add(TUNE, "README.md", "# Turbo tune\n".getBytes(StandardCharsets.UTF_8), false);
+        memoryCheck = System.getProperty(org.fornax4j.MemoryCheck.PROPERTY);
+        System.setProperty(org.fornax4j.MemoryCheck.PROPERTY, "off");   // the offer's fit, the same on every machine
         home = System.getProperty(FornaxHome.PROPERTY);
         System.setProperty(FornaxHome.PROPERTY, root.resolve("home").toString());   // ModelCatalog's lookups read it too
     }
@@ -68,6 +72,8 @@ class PullFineTuneTest {
     void stop() {
         fake.close();
         if (home == null) System.clearProperty(FornaxHome.PROPERTY); else System.setProperty(FornaxHome.PROPERTY, home);
+        if (memoryCheck == null) System.clearProperty(org.fornax4j.MemoryCheck.PROPERTY);
+        else System.setProperty(org.fornax4j.MemoryCheck.PROPERTY, memoryCheck);
     }
 
     FornaxHub hub() {
@@ -86,22 +92,240 @@ class PullFineTuneTest {
 
     String err() { return err.toString(StandardCharsets.UTF_8); }
 
-    @Test void withoutAVariantThePullListsThemAndDownloadsNothing() {
+    /** Not at a terminal, a pull with no variant lists them, takes the largest, and says so (#931). */
+    @Test void withoutAVariantThePullListsThemAndTakesTheLargest() {
+        assertEquals(0, run("pull", "z-image-turbo", "--from", TUNE), err());
+        String o = out();
+        assertTrue(o.startsWith("acme/Turbo\nWhich precision? (the diffusion model; the rest follows)\n"), o);
+        assertTrue(o.matches("(?s).*\n    q4_k_m +\\d+ B\n.*"), o);
+        assertTrue(o.matches("(?s).*\n    q8_0 +\\d+ B  the largest; free memory isn't known here   ← recommended\n.*"), o);
+        assertTrue(o.contains("Taking q8_0, the largest; name another with :VARIANT or --variant.\n"), o);
+        assertTrue(o.contains(REF + " is ready\n"), o);
+    }
+
+    /** At a terminal, the variant is asked, then the download, Enter taking the recommended one; --yes asks neither. */
+    @Test void atATerminalTheVariantAndTheDownloadAreAsked() throws Exception {
+        String o = pull("q4_k_m\ny\n", "z-image-turbo", "--from", TUNE);
+        assertTrue(o.contains("Enter for q8_0, or type one: "), o);
+        assertTrue(o.matches("(?s).*\nPlan\n  diffusion_model  q4_k_m +\\d+ B  fine-tune\n.*"), o);
+        assertTrue(o.matches("(?s).*Download [0-9.]+ [kM]?B\\? \\[Y/n\\] .*"), o);
+        // the notes: after the plan, before the download is asked, once, and nothing to accept
+        assertTrue(o.matches("(?s).*\nPlan\n.*\nCheck the licence: [^\n]*acme/Turbo: not stated; [^\n]*\n"
+                + "Community fine-tunes can make content the original wouldn't\\.\nDownload .*"), o);
+        assertTrue(o.contains("z-image-turbo+acme/Turbo:q4_k_m is ready"), o);
+
+        o = pull("", "z-image-turbo", "--from", TUNE);   // end of input at the variant's prompt
+        assertTrue(o.endsWith("or type one: \nNothing was downloaded.\n"), o);
+
+        o = pull("\nn\n", "z-image-turbo", "--from", TUNE);   // Enter for q8_0, then no
+        assertTrue(o.contains("Download ") && o.endsWith("Nothing was downloaded.\n"), o);
+        assertFalse(o.contains("is ready"), o);
+
+        o = pull("", "z-image-turbo", "--from", TUNE, "--yes");
+        assertFalse(o.contains("[Y/n]") || o.contains("Enter for"), o);
+        assertTrue(o.contains("Taking q8_0") && o.contains(REF + " is ready"), o);
+        assertEquals(1, o.split("Check the licence: ", -1).length - 1, o);   // printed once, and the pull goes on
+        assertEquals(1, o.split("Community fine-tunes can ", -1).length - 1, o);
+    }
+
+    /** A variant named at a terminal is still asked to download; end of input at that question is no. */
+    @Test void aNamedVariantAtATerminalIsAskedToDownloadAndEndOfInputIsNo() throws Exception {
+        String o = pull("", "z-image-turbo", "--from", TUNE, "--variant", "q4_k_m");
+        assertFalse(o.contains("Which precision?"), o);
+        assertTrue(o.contains("Download ") && o.endsWith("[Y/n] Nothing was downloaded.\n"), o);
+        assertFalse(o.contains("is ready"), o);
+    }
+
+    /** {@code fornax pull org/repo} of a repo whose card names a catalogue set's model: that set's fine-tune (#931). */
+    @Test void aRepoWhoseCardNamesASetsModelIsPulledAsItsFineTune() throws Exception {
+        fake.cardData(TUNE, "{\"base_model\": \"" + ModelCatalog.require("z-image-turbo").parts().get(0).primary().repo() + "\"}");
+        String o = pull(false, "", TUNE + ":q8_0");
+        assertTrue(o.startsWith("acme/Turbo is a fine-tune of z-image-turbo's model: pulled as a set beside it\n"), o);
+        assertTrue(o.contains(REF + " is ready"), o);
+        // --keep is a fine-tune's: taken here as it is after --from
+        o = pull(false, "", TUNE, "--variant", "q8_0", "--keep", "llm");
+        assertTrue(o.contains("z-image-turbo+acme/Turbo:q8_0: Z-Image Turbo, acme/Turbo Q8_0 (fine-tune)"), o);
+        var e = assertThrows(Args.UsageException.class, () -> pull(false, "", TUNE + ":q8_0", "--variant", "q4_k_m"));
+        assertTrue(e.getMessage().startsWith("give the variant once: "), e.getMessage());
+        // a tag that names a file is no variant: the repo's file, as any repo's
+        o = pull(false, "", TUNE + ":README.md");
+        assertFalse(o.contains("is a fine-tune of"), o);
+    }
+
+    /** A repo with one file for the diffusion model: no choice, and where it doesn't fit, a warning naming the set. */
+    @Test void aSingleVariantThatDoesntFitIsPulledWithAWarning() throws Exception {
+        fake.add("acme/One", "split/diffusion_models/one.gguf", gguf(Map.of("general.architecture", "lumina2"),
+                "layers.0.attn.weight", shape(16, 8), "final.bias", shape(16)), true);
+        fit = b -> org.fornax4j.MemoryCheck.Fit.TOO_LARGE;
+        String o = pull(false, "", "z-image-turbo", "--from", "acme/One");
+        assertFalse(o.contains("Which precision?"), o);
+        assertTrue(o.contains("\nz-image-turbo+acme/One: more than this machine has for it\n"), o);
+        assertTrue(o.contains("z-image-turbo+acme/One is ready"), o);
+    }
+
+    /**
+     * A variant named that only another part has doesn't settle the diffusion model: the pull is refused as the plan
+     * says, listing the variants, never swapped for the recommended one.
+     */
+    @Test void aVariantNamedThatDoesntSettleTheDiffusionModelIsRefused() throws Exception {
+        fake.add(TUNE, "split/text_encoders/turbo-enc-bf16.safetensors", safetensors("model.embed_tokens.weight", "BF16",
+                shape(64, 32), "model.layers.0.mlp.weight", "BF16", shape(32, 32)), true);
+        var offer = hub().offerFineTune(org.fornax4j.hub.FineTuneRef.parse("z-image-turbo+acme/Turbo:bf16"), List.of(),
+                b -> org.fornax4j.MemoryCheck.Fit.FITS);
+        assertTrue(offer.options().isEmpty(), offer.options().toString());
+        for (boolean terminal : new boolean[] {false, true}) {
+            var e = assertThrows(Main.Failure.class, () -> pull(terminal, "\ny\n", "z-image-turbo+acme/Turbo:bf16"));
+            assertTrue(e.getMessage().contains("q8_0"), e.getMessage());
+        }
+        assertFalse(Files.exists(root.resolve("home/sets")), "nothing kept");
+    }
+
+    /** A variant whose part doesn't load for the set is marked so in the list, and refused when typed. */
+    @Test void aVariantThatDoesntLoadIsMarkedAndRefusedWhenTyped() throws Exception {
+        fake.add(TUNE, "split/diffusion_models/turbo-tune-F16.gguf", gguf(Map.of("general.architecture", "lumina2"),
+                "layers.0.attn.weight", shape(16, 9), "final.bias", shape(16)), true);
+        String o = pull("\nn\n", "z-image-turbo", "--from", TUNE);   // Enter for q8_0, then no
+        assertTrue(o.matches("(?s).*\n  x f16 +\\d+ B  its diffusion model doesn't fit this model\n.*"), o);
+        assertTrue(o.contains("Enter for q8_0"), o);
+        assertThrows(Main.Failure.class, () -> pull("f16\n", "z-image-turbo", "--from", TUNE));
+        assertFalse(Files.exists(root.resolve("home/sets")), "nothing kept");
+    }
+
+    /** A set on disk already: listed as downloaded, and pulled again at a terminal without asking to download. */
+    @Test void aSetDownloadedAlreadyIsntAskedToDownload() throws Exception {
+        pull(false, "", REF);
+        String o = pull("\n", "z-image-turbo", "--from", TUNE);   // Enter for q8_0
+        assertTrue(o.matches("(?s).*\n    q8_0 +\\d+ B  [^\n]*already downloaded[^\n]*\n.*"), o);
+        assertFalse(o.contains("[Y/n]"), o);
+        assertTrue(o.contains(REF + " is ready"), o);
+    }
+
+    /** A variant typed in another case is the one listed; one not listed is a usage error, nothing downloaded. */
+    @Test void aVariantTypedAtTheTerminalIsTakenInAnyCase() throws Exception {
+        assertTrue(pull("Q4_K_M\ny\n", "z-image-turbo", "--from", TUNE).contains("z-image-turbo+acme/Turbo:q4_k_m is ready"));
+        assertThrows(Args.UsageException.class, () -> pull("q5_k\n", "z-image-turbo", "--from", TUNE));
+    }
+
+    /**
+     * Where no variant fits this machine: piped, the pull fails naming how to take one anyway; at a terminal, Enter
+     * cancels and a variant typed is pulled all the same. A variant named that doesn't fit is pulled with a warning.
+     */
+    @Test void whereNoVariantFitsNoneIsTakenUnasked() throws Exception {
+        fit = b -> org.fornax4j.MemoryCheck.Fit.TOO_LARGE;
+        var e = assertThrows(Main.Failure.class, () -> pull(false, "", "z-image-turbo", "--from", TUNE));
+        assertEquals("None of acme/Turbo's variants can be run here; name one to pull it anyway: z-image-turbo+acme/Turbo:<variant>",
+                e.getMessage());
+        assertThrows(Main.Failure.class, () -> pull("", "z-image-turbo", "--from", TUNE, "--yes"));
+
+        String o = pull("\n", "z-image-turbo", "--from", TUNE);
+        assertTrue(o.matches("(?s).*\n  x q8_0 +\\d+ B  more than this machine has for it\n.*"), o);
+        assertTrue(o.endsWith("None fits here. Type one to pull it anyway, or Enter to cancel: Nothing was downloaded.\n"), o);
+        assertFalse(Files.exists(root.resolve("home/sets")), "nothing kept");
+
+        o = pull("q4_k_m\ny\n", "z-image-turbo", "--from", TUNE);
+        assertTrue(o.contains("z-image-turbo+acme/Turbo:q4_k_m is ready"), o);
+        o = pull(false, "", "z-image-turbo", "--from", TUNE, "--variant", "q8_0");
+        assertTrue(o.contains("\nq8_0: more than this machine has for it\n") && o.contains(REF + " is ready"), o);
+    }
+
+    /**
+     * Where no variant can be pulled by any name (its text encoder comes in other precisions, which no diffusion model
+     * variant settles), the pull says why, as the plan does, and offers no name to type.
+     */
+    @Test void whereNoVariantCanBePulledThePlanSaysWhy() throws Exception {
+        byte[] encoder = safetensors("model.embed_tokens.weight", "BF16", shape(64, 32), "model.layers.0.mlp.weight", "BF16", shape(32, 32));
+        fake.add(TUNE, "split/text_encoders/turbo-enc-bf16.safetensors", encoder, true);
+        fake.add(TUNE, "split/text_encoders/turbo-enc-fp8.safetensors", java.util.Arrays.copyOf(encoder, encoder.length), true);
+        for (boolean terminal : new boolean[] {false, true}) {
+            var e = assertThrows(Main.Failure.class, () -> pull(terminal, "q8_0\ny\n", "z-image-turbo", "--from", TUNE));
+            assertFalse(e.getMessage().contains("pull it anyway"), e.getMessage());
+            assertTrue(e.getMessage().contains("llm"), e.getMessage());
+        }
+        assertFalse(Files.exists(root.resolve("home/sets")), "nothing kept");
+    }
+
+    /**
+     * Where the repo's own text encoder doesn't load for the base, each variant is marked so, with the pull that takes
+     * the base's instead and what that means; none is taken unasked (#898).
+     */
+    @Test void aTextEncoderThatDoesntLoadIsOfferedTheBasesNotGivenIt() {
+        fake.add(TUNE, "split/text_encoders/turbo-encoder.safetensors", safetensors("model.embed_tokens.weight", "BF16", shape(64, 40),
+                "model.layers.0.mlp.weight", "BF16", shape(40, 40)), true);
         assertEquals(1, run("pull", "z-image-turbo", "--from", TUNE));
-        assertTrue(err().contains("acme/Turbo has its diffusion_model in several variants: name one.") && err().contains("→ fornax pull z-image-turbo+acme/Turbo:<variant>"), err());
-        assertTrue(err().contains("q4_k_m") && err().contains("q8_0"), err());
-        assertTrue(err().matches("(?s).*vae +from z-image-turbo \\(the base\\).*"), err());
+        String o = out();
+        assertTrue(o.matches("(?s).*\n  x q8_0 +\\d+ B  its text encoder doesn't fit this model\n"
+                + "      → use the base's text encoder instead: fornax pull z-image-turbo\\+acme/Turbo:q8_0 --keep llm\n.*"), o);
+        assertTrue(o.contains("\n  With the base's part, results may differ from the fine-tune as published.\n"), o);
+        assertFalse(o.contains("Taking "), o);
+        assertTrue(err().contains("→ fornax pull z-image-turbo+acme/Turbo:q4_k_m --keep llm"), err());
+        assertFalse(Files.exists(root.resolve("home/sets")), "nothing kept");
+
+        // the pull offered takes the base's, and is ready
+        assertEquals(0, run("pull", "z-image-turbo+acme/Turbo:q8_0", "--keep", "llm"), err());
+        assertTrue(out().contains(REF + " is ready"), out());
+    }
+
+    /** Where only the smaller variant fits, it is recommended; with little room, the largest of those, said so. */
+    @Test void theLargestThatFitsIsRecommended() throws Exception {
+        long q8 = hub().offerFineTune(org.fornax4j.hub.FineTuneRef.parse(REF), List.of(), b -> org.fornax4j.MemoryCheck.Fit.FITS)
+                .options().get(0).setBytes();
+        fit = b -> b >= q8 ? org.fornax4j.MemoryCheck.Fit.NOT_NOW : org.fornax4j.MemoryCheck.Fit.FITS;
+        String o = pull(false, "", "z-image-turbo", "--from", TUNE);
+        assertTrue(o.matches("(?s).*\n    q4_k_m +\\d+ B  best quality that fits   ← recommended\n  x q8_0 +\\d+ B  more than is free now\n.*"), o);
+        assertTrue(o.contains("Taking q4_k_m, the largest that fits;"), o);
+        fit = b -> org.fornax4j.MemoryCheck.Fit.LITTLE_ROOM;
+        o = pull(false, "", "z-image-turbo", "--from", TUNE);
+        assertTrue(o.matches("(?s).*\n  ! q8_0 +\\d+ B  best quality that fits   ← recommended\n.*"), o);
+    }
+
+    /**
+     * The fit is asked of the set's bytes with its working memory: a video set's clip besides its files, an image set's
+     * files alone.
+     */
+    @Test void aVideoSetsFitCountsItsWorkingMemory() throws Exception {
+        var p = new Pull(hub(), new org.fornax4j.hub.RepoIndex(fake.endpoint(), null), System.out, System.err,
+                new java.io.BufferedReader(new java.io.StringReader("")), false);
+        assertEquals(org.fornax4j.sd.VideoGeneration.ACTIVATION_BYTES, p.working(org.fornax4j.hub.FineTuneRef.parse("ltx-2.5-distilled+" + TUNE)));
+        assertEquals(0, p.working(org.fornax4j.hub.FineTuneRef.parse(REF)));
+
+        long q8 = hub().offerFineTune(org.fornax4j.hub.FineTuneRef.parse(REF), List.of(), b -> org.fornax4j.MemoryCheck.Fit.FITS)
+                .options().get(0).setBytes();
+        List<Long> asked = new java.util.concurrent.CopyOnWriteArrayList<>();
+        fit = b -> { asked.add(b); return org.fornax4j.MemoryCheck.Fit.FITS; };
+        pull(false, "", REF);
+        assertEquals(List.of(q8), asked);
+    }
+
+    /** {@code --variant} on a repo pulled by name that isn't a fine-tune of a set: a usage error, nothing downloaded. */
+    @Test void aVariantForARepoThatIsntAFineTuneIsMisused() {
+        var e = assertThrows(Args.UsageException.class, () -> pull(false, "", TUNE, "--variant", "q8_0"));   // no base_model
+        assertTrue(e.getMessage().contains("--variant is for a fine-tune of a set, and acme/Turbo isn't one"), e.getMessage());
         assertFalse(Files.exists(root.resolve("hub")), "nothing downloaded");
-        assertFalse(Files.exists(root.resolve("home/sets")));
+    }
+
+    /** The pull as a person at a terminal runs it, {@code input} typed: what it printed. */
+    private String pull(String input, String... argv) throws Exception { return pull(true, input, argv); }
+
+    /** As {@link #pull(String, String...)}, at a terminal or not. */
+    private String pull(boolean terminal, String input, String... argv) throws Exception {
+        var bytes = new ByteArrayOutputStream();
+        var ps = new PrintStream(bytes, true, StandardCharsets.UTF_8);
+        var p = new Pull(hub(), new org.fornax4j.hub.RepoIndex(fake.endpoint(), null), ps, ps,
+                new java.io.BufferedReader(new java.io.StringReader(input)), terminal);
+        if (fit != null) p.fit = fit;
+        p.run(Args.parse(List.of(argv), Pull.OPTIONS, Pull.FLAGS));
+        return bytes.toString(StandardCharsets.UTF_8);
     }
 
     @Test void aFineTuneIsPulledKeptListedAndRemovedByItsReference() throws Exception {
         assertEquals(0, run("pull", "z-image-turbo", "--from", TUNE, "--variant", "Q8_0", "--keep", "llm"), err());
         String o = out();
-        assertTrue(o.startsWith(REF + ": Z-Image Turbo, acme/Turbo Q8_0 (fine-tune) (stable-diffusion.cpp)"), o);
-        assertTrue(o.matches("(?s).*diffusion_model +from acme/Turbo split/diffusion_models/turbo-tune-Q8_0\\.gguf.*"), o);
-        assertTrue(o.matches("(?s).*llm +from z-image-turbo \\(kept\\).*"), o);
-        assertTrue(o.contains("License: the fine-tune's own license, on acme/Turbo's model card, applies to its parts too"), o);
+        assertTrue(o.startsWith("acme/Turbo\n" + REF + ": Z-Image Turbo, acme/Turbo Q8_0 (fine-tune) (stable-diffusion.cpp)"), o);
+        assertTrue(o.matches("(?s).*\n  diffusion_model  q8_0 +\\d+ B  fine-tune\n.*"), o);
+        assertTrue(o.matches("(?s).*\n  llm  +[0-9.]+ kB  base \\(kept\\)  already downloaded\n.*"), o);
+        assertTrue(o.contains(REF + " is ready\n"), o);
+        assertTrue(o.contains("Check the licence: a fine-tune can carry different terms from its base (for example, no "
+                + "commercial use). acme/Turbo: not stated; "), o);
         assertTrue(o.contains("Try it: fornax image " + REF + " \"a brick kiln at dusk\""), o);
 
         Path manifest;
@@ -135,7 +359,7 @@ class PullFineTuneTest {
         assertEquals(0, run("pull", REF, "--keep", "llm,vae"), err());
         offline = true;
         assertEquals(0, run("pull", REF, "--keep", "vae,llm"), err());
-        assertTrue(out().startsWith(REF + ": "), out());
+        assertTrue(out().contains("\n" + REF + ": "), out());
         // another --keep is another set, which offline can't be assembled
         assertEquals(1, run("pull", REF, "--keep", "llm"));
         assertTrue(err().contains("HF_HUB_OFFLINE"), err());

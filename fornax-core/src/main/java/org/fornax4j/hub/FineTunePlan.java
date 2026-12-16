@@ -28,8 +28,12 @@ public record FineTunePlan(FineTuneRef ref, ModelSet base, String commit, List<R
      *
      * @param reason  {@link #SEVERAL_VARIANTS}, {@link #NO_VARIANT}, {@link #MISFIT} or {@link #NO_PARTS}
      * @param message in words, as {@link FornaxHub#fineTune} refuses it, listing each role's files where that helps
+     * @param keep    for a {@link #MISFIT}, the roles of the pull that takes the base's part for each that doesn't fit
+     *                ({@code --keep}, those kept already included): never taken unasked, since the fine-tune may have
+     *                retrained that part, so results may differ from it as published; empty where there is none, or
+     *                where it would leave nothing of the repo
      */
-    public record Refusal(String reason, String message) {
+    public record Refusal(String reason, String message, List<String> keep) {
         /** A role has several files, and no variant was named or the one named doesn't settle it. */
         public static final String SEVERAL_VARIANTS = "SEVERAL_VARIANTS";
         /** No part of the repo is of the variant named. */
@@ -42,7 +46,10 @@ public record FineTunePlan(FineTuneRef ref, ModelSet base, String commit, List<R
         public Refusal {
             Objects.requireNonNull(reason, "reason");
             Objects.requireNonNull(message, "message");
+            keep = keep == null ? List.of() : List.copyOf(keep);
         }
+
+        public Refusal(String reason, String message) { this(reason, message, List.of()); }
     }
 
     /**
