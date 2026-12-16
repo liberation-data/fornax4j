@@ -846,10 +846,13 @@ class ProviderEnginesTest {
             var step = new org.fornax4j.api.Progress(1, 1, "Step 1 of 1");
             assertEquals(List.of(step, step), told);
 
+            // a stop asked for before the drawing: nothing is drawn or edited, however quick the drawing would be
             Stopper stopped = new Stopper();
             stopped.stop();
+            int drawn = fake.generated.size(), edited = fake.editRequests.size();
             assertThrows(CancellationException.class, () -> e.images("flux2-klein", job, p -> {}, stopped));
             assertThrows(CancellationException.class, () -> e.edit("flux2-klein", edit, p -> {}, stopped));
+            assertEquals(List.of(drawn, edited), List.of(fake.generated.size(), fake.editRequests.size()));
         }
     }
 

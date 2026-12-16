@@ -480,6 +480,8 @@ final class ProviderEngines implements Engines {
         if (encoder != null) withTextEncoder(f, encoder);
         var request = new ImageRequest(job.prompt(), job.width(), job.height(), job.n(), job.steps(), job.cfg(), job.seed(),
                 encoder == null ? null : encoder.toString(), job.upsample());
+        // stopped as its set was found: not drawn for a client that has gone (a stop before stop.during isn't heard)
+        if (stop.requested()) throw new CancellationException("stopped before the drawing began");
         CompletableFuture<List<Image>> run;
         try { run = opened(imageProvider, f.id(), ImageMaker.class).generateAsync(request, progress); }
         catch (RuntimeException e) { throw upsampled(e); }
@@ -601,6 +603,7 @@ final class ProviderEngines implements Engines {
         ImageJob j = job.image();
         var request = new ImageRequest(j.prompt(), j.width(), j.height(), j.n(), j.steps(), j.cfg(), j.seed(),
                 encoder == null ? null : encoder.toString(), j.upsample());
+        if (stop.requested()) throw new CancellationException("stopped before the edit began");   // as a draw's
         CompletableFuture<List<Image>> run;
         try { run = edits.editAsync(f.id(), request, images, progress); }
         catch (RuntimeException e) { throw upsampled(e); }
