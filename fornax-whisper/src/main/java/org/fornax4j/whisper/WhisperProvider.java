@@ -7,6 +7,7 @@ import org.fornax4j.WindowDecoder;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.internal.AudioProgress;
 import org.fornax4j.internal.LoadListener;
+import org.fornax4j.api.CallTiming;
 import org.fornax4j.api.Capability;
 import org.fornax4j.api.FornaxConfig;
 import org.fornax4j.api.ListenEvent;
@@ -25,7 +26,9 @@ import java.util.EnumSet;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * fornax-api's transcription in-process, through whisper.cpp: with fornax-whisper on the classpath,
@@ -71,13 +74,37 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
      * The whole transcript, as the server's route needs it; the audio as it is (whisper mixes stereo down), and the
      * language and prompt as the route checked them: whisper refuses a language it doesn't know.
      */
-    @Override public Transcript transcript(String model, Audio audio, String language, String prompt) {
-        return transcribed(model, audio, options(language, prompt), LoadListener.NONE);
+    @Override public CompletableFuture<Transcript> transcriptAsync(String model, Audio audio, String language,
+                                                                   String prompt, Consumer<Progress> progress) {
+        Objects.requireNonNull(progress, "progress");
+        return heardAsync(model, audio, options(language, prompt), progress, t -> t, (t, timing) -> t);
     }
 
     /**
-     * The model's transcript of {@code audio}, for the route and fornax-api's {@link Transcriber} alike: holding what it
-     * takes beside the model against the budget meanwhile ({@link Transcripts#workingBytes}), an hour's about 1.2 GB.
+     * The model's transcript of {@code audio} off the calling thread, as {@code as} gives it and {@code stamp} times it,
+     * for the route's {@link #transcriptAsync} and fornax-api's {@link Handle#transcribeAsync} alike: whisper's percent
+     * told as seconds of the audio heard ({@link AudioProgress}), and cancelling the future stops whisper
+     * ({@link #callAsyncStopping}). Its working memory is held meanwhile, as {@link #transcribed}'s is.
+     */
+    private <R> CompletableFuture<R> heardAsync(String model, Audio audio, WhisperModel.Options options,
+            Consumer<Progress> progress, Function<Transcript, R> as, BiFunction<? super R, CallTiming, ? extends R> stamp) {
+        var told = new AudioProgress(audio.seconds(), progress);
+        WhisperModel.Listener listener = new WhisperModel.Listener() {
+            @Override public void progress(int percent) { told.heard(percent / 100.0); }
+        };
+        return callAsyncStopping(model, Capability.TRANSCRIPTION, told,
+                (WhisperModel m, CompletableFuture<R> out) -> {
+                    told.began();
+                    Transcript t = heard(model, m, audio, options, listener);
+                    told.heardAll(out);
+                    return as.apply(t);
+                }, stamp);
+    }
+
+    /**
+     * The model's transcript of {@code audio} on the calling thread, for fornax-api's {@link Transcriber#transcribe}:
+     * holding what it takes beside the model against the budget meanwhile ({@link Transcripts#workingBytes}), an hour's
+     * about 1.2 GB.
      */
     private Transcript transcribed(String model, Audio audio, WhisperModel.Options options, LoadListener loads) {
         // its own memory held against the budget too (#460)
@@ -149,8 +176,9 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
         }
 
         /**
-         * Checked as {@link #transcribe(float[], int, String)} is, before a future is made; whisper's percent told as
-         * seconds of the audio heard ({@link AudioProgress}). Cancelling the future stops whisper.
+         * Checked as {@link #transcribe(float[], int, String)} is, before a future is made; then as the server's
+         * transcripts run ({@link #heardAsync}): whisper's percent told as seconds of the audio heard, and cancelling the
+         * future stops whisper.
          */
         @Override public CompletableFuture<Transcription> transcribeAsync(float[] samples, int sampleRate,
                                                                          String language, Consumer<Progress> progress) {
@@ -158,18 +186,8 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
             Objects.requireNonNull(progress, "progress");
             Requests.audio(samples, sampleRate);
             var options = WhisperModel.Options.DEFAULT.withLanguage(Requests.language(language));
-            Audio audio = Audio.ofMono(samples, sampleRate);
-            var told = new AudioProgress((double) samples.length / sampleRate, progress);
-            WhisperModel.Listener listener = new WhisperModel.Listener() {
-                @Override public void progress(int percent) { told.heard(percent / 100.0); }
-            };
-            return callAsyncStopping(id(), Capability.TRANSCRIPTION, told,
-                    (WhisperModel m, CompletableFuture<Transcription> out) -> {
-                        told.began();
-                        Transcript t = heard(id(), m, audio, options, listener);
-                        told.heardAll(out);
-                        return Transcripts.transcription(t);
-                    }, Transcription::withTiming);
+            return heardAsync(id(), Audio.ofMono(samples, sampleRate), options, progress, Transcripts::transcription,
+                    Transcription::withTiming);
         }
 
         /**

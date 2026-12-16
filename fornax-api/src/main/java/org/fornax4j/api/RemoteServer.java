@@ -829,30 +829,41 @@ final class RemoteServer {
     }
 
     /**
-     * Images streamed by a Fornax4j Server ({@code stream: true} on an image route), read on a virtual thread of their
-     * own ({@link #streamed}): each progress comment ({@link ProgressComments}) told to {@code progress}, each event of
-     * type {@code <type>.completed} kept as an image, up to {@code data: [DONE]}; then checked as a whole reply's
-     * images are ({@link #images(Object, int)}: the {@code n} asked for, each a PNG). An error event is the exception it
-     * stands for, as a chat's; other events and comments (keep-alives) are passed over; and a stream that ends before
-     * {@code [DONE]} lost its connection. A server too old to stream images ignores {@code stream} and answers with
-     * JSON, read as a whole reply. An exception from {@code progress} fails the future and closes the stream, so the
-     * server stops at its next write.
+     * Images streamed by a Fornax4j Server ({@code stream: true} on an image route), read as {@link #progressStream}
+     * reads a stream: each event of type {@code <type>.completed} kept as an image; then checked as a whole reply's
+     * images are ({@link #images(Object, int)}: the {@code n} asked for, each a PNG). A server too old to stream images
+     * answers with JSON, read as a whole reply.
      */
     private CompletableFuture<List<Image>> imagesStream(HttpRequest req, int n, String type, Consumer<Progress> progress) {
-        return streamed(req, new CompletableFuture<>(), "fornax-images-stream", () -> {}, (res, in) -> {
+        return progressStream(req, "fornax-images-stream", type + ".completed", progress, r -> images(r, n),
+                data -> images(Json.obj("data", data), n));
+    }
+
+    /**
+     * A reply that a Fornax4j Server streams with its progress (images, a transcription), read on a virtual thread of
+     * its own named {@code thread} ({@link #streamed}): each progress comment ({@link ProgressComments}) told to
+     * {@code progress}, each event of type {@code type} kept, up to {@code data: [DONE]}; then those events read by
+     * {@code done}. An error event is the exception it stands for, as a chat's; other events and comments (keep-alives)
+     * are passed over; and a stream that ends before {@code [DONE]} lost its connection. A server from before the
+     * stream ignores {@code stream} and answers with JSON, read by {@code unstreamed}. An exception from
+     * {@code progress} fails the future and closes the stream, so the server stops at its next write.
+     */
+    private <T> CompletableFuture<T> progressStream(HttpRequest req, String thread, String type,
+            Consumer<Progress> progress, Function<Object, T> unstreamed, Function<List<Object>, T> done) {
+        return streamed(req, new CompletableFuture<>(), thread, () -> {}, (res, in) -> {
             if (!res.headers().firstValue("Content-Type").orElse("").startsWith("text/event-stream"))
-                return images(reply(res.statusCode(), new String(whole(req, res), StandardCharsets.UTF_8),
-                        res.headers().firstValue("Retry-After").orElse(null)), n);
+                return unstreamed.apply(reply(res.statusCode(), new String(whole(req, res), StandardCharsets.UTF_8),
+                        res.headers().firstValue("Retry-After").orElse(null)));
             var events = sse(in);
-            List<Object> data = new ArrayList<>();
+            List<Object> kept = new ArrayList<>();
             Consumer<String> comment = c -> {
                 Progress p = ProgressComments.parse(c);
                 if (p != null) progress.accept(p);
             };
             for (String d; (d = events.next(comment)) != null; ) {
-                if (d.equals("[DONE]")) return images(Json.obj("data", data), n);
+                if (d.equals("[DONE]")) return done.apply(kept);
                 Map<String, Object> event = eventJson(d);
-                if (event != null && (type + ".completed").equals(event.get("type"))) data.add(event);
+                if (event != null && type.equals(event.get("type"))) kept.add(event);
             }
             throw new IOException("the reply ended before data: [DONE]");
         });
@@ -1253,33 +1264,41 @@ final class RemoteServer {
 
         @Override public Transcription transcribe(float[] samples, int sampleRate, String language) {
             need(Capability.TRANSCRIPTION);
-            return transcription(json(transcriptionForm(samples, sampleRate, language)));
+            return transcription(json(transcriptionForm(samples, sampleRate, language, false)));
         }
 
         /**
-         * Checked as {@link #transcribe(float[], int, String)} is, before anything is sent. The server's reply isn't
-         * streamed, so {@code progress} is told nothing, and cancelling the future hangs up while the server goes on
-         * transcribing ({@link #jsonAsync}).
+         * Checked as {@link #transcribe(float[], int, String)} is, before anything is sent; then streamed
+         * ({@link #progressStream}): {@code progress} is told the seconds of audio the server has heard, and the
+         * transcription is its {@code transcript.text.done} event, verbose_json's fields. Cancelling the future hangs
+         * up, which stops the server's transcription. A server from before streamed transcriptions answers whole: then
+         * {@code progress} is told nothing, and the server transcribes on after a cancel.
          */
         @Override public CompletableFuture<Transcription> transcribeAsync(float[] samples, int sampleRate,
                                                                          String language, Consumer<Progress> progress) {
             need(Capability.TRANSCRIPTION);
             Objects.requireNonNull(progress, "progress");
-            return jsonAsync(transcriptionForm(samples, sampleRate, language), this::transcription);
+            return progressStream(transcriptionForm(samples, sampleRate, language, true), "fornax-transcription-stream",
+                    "transcript.text.done", progress, this::transcription,
+                    done -> transcription(done.size() == 1 ? done.getFirst() : null));
         }
 
-        /** The audio as {@code /v1/audio/transcriptions} takes it, checked first: a WAV, for verbose_json's words. */
-        private HttpRequest transcriptionForm(float[] samples, int sampleRate, String language) {
+        /**
+         * The audio as {@code /v1/audio/transcriptions} takes it, checked first: a WAV, for verbose_json's words;
+         * {@code stream} {@code true} where the reply is to be streamed.
+         */
+        private HttpRequest transcriptionForm(float[] samples, int sampleRate, String language, boolean stream) {
             Requests.audio(samples, sampleRate);
             language = Requests.language(language);
             Map<String, String> fields = new LinkedHashMap<>();
             fields.put("model", id);
             fields.put("response_format", "verbose_json");
             if (language != null) fields.put("language", language);
+            if (stream) fields.put("stream", "true");
             return form("audio/transcriptions", fields, List.of(FilePart.wav("file", Wav.write(sampleRate, samples))));
         }
 
-        /** A verbose_json reply as a {@link Transcription}, else the server's fault. */
+        /** A verbose_json reply, or a streamed one's last event, as a {@link Transcription}, else the server's fault. */
         private Transcription transcription(Object reply) {
             Map<String, Object> r = object(reply, "a transcription");
             if (!(r.get("text") instanceof String t)) throw notA("a transcription");

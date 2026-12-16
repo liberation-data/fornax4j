@@ -314,10 +314,35 @@ class StubEngines implements Engines {
 
     private final java.util.concurrent.atomic.AtomicInteger spoken = new java.util.concurrent.atomic.AtomicInteger();
 
-    @Override public Transcript transcribe(String model, Audio audio, String language, String prompt) {
+    /** Awaited, when set, after the first progress a transcription tells, until a stop: which ends it cancelled. */
+    volatile CountDownLatch heardHeld;
+    /** Whether a transcription was stopped. */
+    volatile boolean transcribeStopped;
+    /** Thrown by a transcription after its first progress (a model failing part-way), or null for none. */
+    volatile RuntimeException heardFailure;
+
+    /**
+     * " Hello there.", in English, as whisper says it: one segment of two words. Tells {@code progress} half the audio
+     * heard, then all of it, as whisper's provider tells seconds of audio; {@link #heardHeld} awaited after the first
+     * (a test's client hanging up meanwhile), and {@link #heardFailure} thrown after it.
+     */
+    @Override public Transcript transcribe(String model, Audio audio, String language, String prompt,
+            Consumer<org.fornax4j.api.Progress> progress, Stopper stop) {
         if (transcribeFailure != null) throw transcribeFailure;
         mostTranscribing.accumulateAndGet(transcribing.incrementAndGet(), Math::max);
-        try { Thread.sleep(transcribeMillis); }
+        try {
+            Thread.sleep(transcribeMillis);
+            double seconds = audio.seconds();
+            progress.accept(new org.fornax4j.api.Progress(seconds / 2, seconds, "half of it"));
+            CountDownLatch held = heardHeld;
+            if (held != null) while (!held.await(10, java.util.concurrent.TimeUnit.MILLISECONDS) && !stop.requested()) { }
+            if (stop.requested()) {
+                transcribeStopped = true;
+                throw new java.util.concurrent.CancellationException("stopped");
+            }
+            if (heardFailure != null) throw heardFailure;
+            progress.accept(new org.fornax4j.api.Progress(seconds, seconds, "all of it"));
+        }
         catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         finally { transcribing.decrementAndGet(); }
         models.add(model);

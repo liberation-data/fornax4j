@@ -512,6 +512,23 @@ abstract class ModelsContract {
     }
 
     /**
+     * transcribeAsync tells the seconds of audio heard and gives the transcription, the same in-process as from a
+     * server, which streams it: Whisper's words and all, and Qwen3-ASR's text alone.
+     */
+    @Test void transcribeAsyncTellsItsProgress() throws Exception {
+        for (String model : List.of(TRANSCRIPTION, ASR)) {
+            List<org.fornax4j.api.Progress> told = new java.util.concurrent.CopyOnWriteArrayList<>();
+            var t = fornax.transcriber(model).transcribeAsync(new float[32000], 16000, null, told::add)
+                    .get(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertEquals(model.equals(ASR) ? new Transcription("Hi.", null)
+                    : new Transcription("Hi.", null, List.of(new Transcription.Word("Hi.", 0.1, 0.7, (double) 0.9f))), t);
+            assertEquals(List.of(1.0, 2.0), told.stream().filter(p -> p.progress() > 0)
+                    .map(org.fornax4j.api.Progress::progress).toList(), model + ": " + told);
+            assertEquals("2 s of 2 s", told.getLast().message());
+        }
+    }
+
+    /**
      * A reranker scores each document, best first, with the tokens it read: the fake scores a document its index over
      * 10, and counts the query's and the document's length and 5 for each pair.
      */
