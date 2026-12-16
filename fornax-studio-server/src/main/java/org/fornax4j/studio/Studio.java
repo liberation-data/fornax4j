@@ -208,7 +208,9 @@ final class Studio implements AutoCloseable, ModelListing {
 
     /**
      * Borrows the model, loading it first if it isn't loaded, a language model with the context a load without a size
-     * gives it ({@link #defaultContext}). Close the lease to give it back; it stays loaded.
+     * gives it ({@link #defaultContext}). Close the lease to give it back; it stays loaded. A chat model is lent the
+     * loaded vision model of its GGUF, if there is one of the context its own copy has (or any, with no copy), so the
+     * weights aren't loaded twice (#991); the lease is then that vision model's.
      */
     <M extends AutoCloseable> ModelPool.Lease<M> lease(Catalog.Model m, Class<M> type) { return lease(m, type, 0); }
 

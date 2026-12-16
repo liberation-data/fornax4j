@@ -140,6 +140,34 @@ class StudioSharedVisionTest {
         assertEquals(4096, listed(CHAT).get("contextLength"), "a chat request runs in the vision model's 4096 tokens");
     }
 
+    @Test void aChatLoadOfTheVisionModelsContextLoadsNoCopy() throws Exception {
+        studio.load(VISION, 4096);
+        studio.load(CHAT, 4096);
+        assertFalse(pooled(CHAT), "the vision model of that context answers for it");
+        assertEquals(4096, listed(CHAT).get("contextLength"));
+    }
+
+    @Test void unloadingTheVisionModelLeavesTheChatModelUnloaded() throws Exception {
+        Object seer;
+        try (var vision = studio.lease(model(VISION), Engines.Seer.class)) { seer = vision.model(); }
+        assertTrue(studio.unload(VISION));
+        assertEquals(false, listed(CHAT).get("loaded"), "nothing answers for it now");
+        try (var chat = studio.lease(model(CHAT), Engines.Chat.class)) {
+            assertNotSame(seer, chat.model());
+            assertFalse(chat.model() instanceof Engines.Seer, "it loads its own, without the projector");
+        }
+        assertTrue(pooled(CHAT));
+    }
+
+    @Test void aVisionLoadOfTheChatCopysContextLetsItGo() throws Exception {
+        studio.load(CHAT, 4096);
+        studio.load(VISION, 4096);
+        assertFalse(pooled(CHAT), "the same context: the vision model answers for it");
+        studio.unloadAll(false);
+        assertFalse(pooled(VISION));
+        assertEquals(false, listed(CHAT).get("loaded"));
+    }
+
     @Test void theRoutesTreatTheSharedChatModelAsLoaded() throws Exception {
         var server = new StudioServer(studio, 0);
         server.start();
