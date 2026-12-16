@@ -158,7 +158,8 @@ public final class GpuGate {
      * @param what what the call is, for the log
      * @param stop polled while a batch call waits: true, or throwing, gives up
      * @throws CancellationException if {@code stop} said so (or threw), or the thread was interrupted (the interrupt kept), while it
-     *                               waited for the batch turn or parked at its start
+     *                               waited for the batch turn or parked at its start, or its turn was closed from
+     *                               another thread meanwhile
      */
     public Turn enter(Priority priority, String what, BooleanSupplier stop) {
         Objects.requireNonNull(priority, "priority");
@@ -326,7 +327,8 @@ public final class GpuGate {
      *       {@link Stats#lastJob}, and its summary said: at INFO if it yielded, else at DEBUG.</li>
      *   <li>{@code PARKED → CLOSED} or {@code PARKED_AT_START → CLOSED}: a close from another thread mid-park. The park
      *       so far is counted and said as at its end, then as from RUNNING. The parked thread waits on as it would have
-     *       (a cancel's stop is what usually ends it), changing nothing more: its job is the one taken at the close.</li>
+     *       (a cancel's stop is what usually ends it), changing nothing more: its job is the one taken at the close.
+     *       Parked at its start, {@code enter} then gives up rather than start its engine without the turn.</li>
      *   <li>{@code QUEUED → CLOSED}: it gave up waiting for the batch turn ({@code enter} closes it). It leaves the
      *       queue; it ran no job, so there is none.</li>
      *   <li>{@code NEW → CLOSED}: a turn given back before it entered. Nothing.</li>
@@ -569,7 +571,7 @@ public final class GpuGate {
         /**
          * Enter's wait: for the device's batch turn, in arrival order, and then parked while higher work runs; false if
          * stopped (its check throwing too) or interrupted (the interrupt kept) while waiting for the batch turn, still
-         * in the queue for {@link #close} to take it out, or interrupted while parked.
+         * in the queue for {@link #close} to take it out, or interrupted while parked, or closed from another thread.
          */
         private boolean start(BooleanSupplier stop) {
             List<Line> said = new ArrayList<>(2);
@@ -584,7 +586,8 @@ public final class GpuGate {
                             moved(higherPending(now) ? State.PARKED_AT_START : State.RUNNING, false, now, said);
                         } else if (safely(stop) || !waitNanos(POLL_NANOS)) return false;
                     }
-                    return state != State.PARKED_AT_START || waitOutPark(stop, false, said);
+                    // a turn given back from another thread while it waited gives up rather than run without the turn
+                    return (state != State.PARKED_AT_START || waitOutPark(stop, false, said)) && state != State.CLOSED;
                 }
             } finally {
                 say(said);

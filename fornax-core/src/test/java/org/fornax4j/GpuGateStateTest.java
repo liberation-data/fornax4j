@@ -332,6 +332,20 @@ class GpuGateStateTest {
                             assertInstanceOf(CancellationException.class, outcome.get(10, TimeUnit.SECONDS));
                             return t;
                         }),
+                row(State.PARKED_AT_START, "a close from another thread (and enter gives up)", State.CLOSED,
+                        "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=0 maxParkSteps=0"
+                                + " | points=0 yielded=0 steps=0 | lastJob=its",
+                        List.of(SUMMARY), r -> {
+                            var live = r.g.enter(Priority.LIVE, "a decode");
+                            var next = r.entering("an image", () -> false);
+                            var t = r.parked();
+                            r.at(State.PARKED_AT_START, t);
+                            t.close();
+                            live.close();   // its park ends: it gives up rather than start without the turn
+                            var e = assertThrows(ExecutionException.class, () -> next.get(10, TimeUnit.SECONDS));
+                            assertInstanceOf(CancellationException.class, e.getCause());
+                            return t;
+                        }),
                 row(State.RUNNING, "a yield point, nothing higher", State.RUNNING,
                         "live=0 interactive=0 batchTurns=1 waiting=0 parks=0 yields=0 maxParkSteps=0"
                                 + " | points=1 yielded=0 steps=0 | lastJob=none",
@@ -366,6 +380,20 @@ class GpuGateStateTest {
                             stop.set(true);   // its stop ends its own wait only, not the park
                             t.wake();
                             second.await();
+                            return t;
+                        }),
+                row(State.PARKED, "an interrupt of another thread of the call", State.PARKED,
+                        "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=2 yielded=1 steps=0 | lastJob=none",
+                        List.of(), r -> {
+                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
+                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            r.yielding(t, () -> false);
+                            r.at(State.PARKED, r.parked());
+                            var second = r.yielding(t, () -> false);
+                            r.until(() -> t.job().yieldPoints() == 2, "the second never came");
+                            second.thread().interrupt();   // ends its own wait only, not the park
+                            assertTrue(second.done().get(10, TimeUnit.SECONDS), "the interrupt kept");
                             return t;
                         }),
                 row(State.PARKED, "higher work done", State.RUNNING,
@@ -689,7 +717,8 @@ class GpuGateStateTest {
 
     /**
      * One batch worker's script: jobs, some entered already stopped (so they give up queued, or parked at their start,
-     * or just after taking the turn), each stepping a few times, with nested calls and live calls of its own between
+     * or just after taking the turn), each holding the device's batch turn alone once entered, stepping a few times,
+     * some with a second thread of the call stepping beside it, with nested calls and live calls of its own between
      * steps, stopped at some step, and closed by itself or, mid-run, by a canceller on another thread.
      */
     static void batchWorker(GpuGate g, int worker, Random script, List<GpuGate.Turn> turns,
@@ -705,9 +734,21 @@ class GpuGateStateTest {
             }
             turns.add(t);
             ownTurns.add(t);   // a fresh turn: this thread held none open
+            if (g.batchTurn() != t || t.state() != State.RUNNING)   // one batch call per device at a time
+                escaped.add(new AssertionError(t + " entered as " + t.state() + " beside " + g.batchTurn()));
             int steps = 1 + script.nextInt(6);
             int cancelAt = script.nextInt(3) == 0 ? script.nextInt(steps) : -1;
             Thread canceller = null;
+            Thread second = null;   // another thread of the call, at yield points of its own (it parks with the first)
+            if (script.nextInt(3) == 0) {
+                var shared = t;
+                int points = 1 + script.nextInt(4);
+                second = Thread.ofPlatform().start(() -> {
+                    for (int k = 0; k < points; k++) {
+                        try { shared.yieldPoint(stop::get); } catch (Throwable e) { escaped.add(e); }
+                    }
+                });
+            }
             for (int k = 0; k < steps; k++) {
                 if (k == cancelAt) {
                     var closeIt = t;
@@ -749,6 +790,7 @@ class GpuGateStateTest {
                 escaped.add(e);
             }
             if (canceller != null) canceller.join();
+            if (second != null) second.join();
         }
     }
 
