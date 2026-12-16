@@ -109,6 +109,32 @@ class FineTuneListingTest {
         assertEquals("acme/ink-tune", tune.parts().stream().filter(p -> p.role().equals("diffusion_model")).findFirst().orElseThrow().repo());
     }
 
+    @Test void itsOwnPartIsFoundInAModelFolderAndOneFoundNowhereLeavesItListedButNotAvailable() throws Exception {
+        keep(root.resolve("sets"), "ink-tune");
+        Path folder = root.resolve("models");
+        var gone = new Catalog(root.resolve("hub"), List.of(folder), new FineTunes(root.resolve("sets"))).find("video:" + REF).orElseThrow();
+        assertNull(gone.path("diffusion_model"), "its repo isn't in the cache, nor in a folder");
+        assertFalse(gone.available());
+        Path file = Files.write(Files.createDirectories(folder.resolve("acme/ink-tune")).resolve("ink-tune-Q8_0.gguf"), new byte[] {1});
+        var found = new Catalog(root.resolve("hub"), List.of(folder), new FineTunes(root.resolve("sets"))).find("video:" + REF).orElseThrow();
+        assertEquals(file, found.path("diffusion_model"), "in a folder named for its repo, as a preset's part is found");
+    }
+
+    @Test void oneThatKeepsItsBasesDiffusionModelIsListedAsThatPresetWithItsOwnOtherParts() throws Exception {
+        String ref = "ltx-2.5-distilled+acme/ink-vae";
+        Path sets = Files.createDirectories(root.resolve("sets"));
+        Files.writeString(sets.resolve(manifestFile(ref)), """
+                {"reference": "%s", "name": "ink-vae", "base": "ltx-2.5-distilled", "repo": "acme/ink-vae", "revision": null,
+                 "commit": "%s", "variant": null, "kept": ["diffusion_model"],
+                 "parts": {"vae": {"repo": "acme/ink-vae", "path": "vae.safetensors", "revision": "%s", "sha256": null}}}
+                """.formatted(ref, COMMIT, COMMIT));
+        var models = new Catalog(root.resolve("hub"), List.of(), new FineTunes(sets)).models();
+        var base = models.stream().filter(m -> m.id().equals("video:ltx-2.5-distilled")).findFirst().orElseThrow();
+        var tune = models.stream().filter(m -> m.id().equals("video:" + ref)).findFirst().orElseThrow();
+        assertEquals(base.parts().getFirst(), tune.parts().getFirst(), "the base's own diffusion model, which it kept");
+        assertEquals("acme/ink-vae", tune.parts().stream().filter(p -> p.role().equals("vae")).findFirst().orElseThrow().repo());
+    }
+
     @Test void itCarriesTheFineTunesLicenceAndIsntListedWithoutItsBasesPreset() throws Exception {
         keep(root.resolve("sets"), "ink-tune");
         var catalog = new Catalog(root.resolve("hub"), List.of(), new FineTunes(root.resolve("sets")));
