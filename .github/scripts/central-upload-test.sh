@@ -36,7 +36,8 @@ s.serve_forever()
 EOF
 python3 -I "$d/portal.py" "$d" & server=$!
 for _ in $(seq 50); do [ -s "$d/port" ] && break; sleep 0.1; done
-export CENTRAL_PORTAL_URL="http://127.0.0.1:$(cat "$d/port")" CENTRAL_POLL=0 CENTRAL_PORTAL_USERNAME=user CENTRAL_PORTAL_PASSWORD=secret-pass
+port=$(cat "$d/port")
+export CENTRAL_PORTAL_URL="http://127.0.0.1:$port" CENTRAL_POLL=0 CENTRAL_PORTAL_USERNAME=user CENTRAL_PORTAL_PASSWORD=secret-pass
 echo bundle > "$d/bundle.zip"
 id=0123abcd-4567-89ef-0123-456789abcdef
 st() { printf '{"code": 200, "body": {"deploymentId": "%s", "deploymentState": "%s"%s}}\n' "$id" "$1" "${2:-}"; }
