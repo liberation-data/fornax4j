@@ -69,4 +69,18 @@ class AudioProgressTest {
         var p = new AudioProgress(10, x -> { throw new IllegalStateException("enough"); }, now::get);
         assertEquals("enough", assertThrows(IllegalStateException.class, () -> p.heard(0.5)).getMessage());
     }
+
+    /** A clock whose nanoseconds start at 0 is a clock like any other: began once, and timed from it. */
+    @Test
+    void theClockMayReadZeroAndBeganIsOnlyOnce() {
+        now.set(0);
+        var p = new AudioProgress(100, heard::add, now::get);
+        p.began();
+        now.set(10_000_000_000L);
+        p.began();
+        p.heard(0.5);
+        assertEquals(Duration.ofSeconds(10), heard.getLast().remaining());
+        assertThrows(IllegalArgumentException.class, () -> new AudioProgress(Double.NaN, heard::add));
+        assertThrows(IllegalArgumentException.class, () -> new AudioProgress(Double.POSITIVE_INFINITY, heard::add));
+    }
 }

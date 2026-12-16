@@ -25,8 +25,9 @@ public final class AudioProgress implements LoadListener {
     private final LongSupplier clock;
     private double told = -1;
     private String toldMessage;
-    /** When the engine began, in the clock's nanoseconds: 0 until then. */
+    /** When the engine began, in the clock's nanoseconds (any value, 0 too), valid once {@link #begun}. */
     private long began;
+    private boolean begun;
 
     /** For audio {@code seconds} long, telling {@code to}, timed by the system's clock. */
     public AudioProgress(double seconds, Consumer<Progress> to) { this(seconds, to, System::nanoTime); }
@@ -48,13 +49,17 @@ public final class AudioProgress implements LoadListener {
 
     /** The engine begins on the audio: its pace is timed from now. */
     public synchronized void began() {
-        if (began == 0) began = clock.getAsLong();
+        begin();
+    }
+
+    private void begin() {
+        if (!begun) { begun = true; began = clock.getAsLong(); }
     }
 
     /** The engine has heard {@code share} of the audio, from 0 to 1 (clamped). */
     public synchronized void heard(double share) {
         if (Double.isNaN(share)) return;
-        if (began == 0) began = clock.getAsLong();
+        begin();
         double s = Math.clamp(share, 0, 1);
         Duration left = null;
         if (s > 0) {
