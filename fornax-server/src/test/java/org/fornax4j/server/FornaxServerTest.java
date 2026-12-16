@@ -2068,6 +2068,46 @@ class FornaxServerTest {
         }
     }
 
+    /**
+     * A streamed transcription whose client hangs up while it waits its turn behind another isn't decoded or run once
+     * its turn comes, and gives the turn back: the next one runs.
+     */
+    @Test void aStreamedTranscriptionWhoseClientHasGoneIsntRunInItsTurn() throws Exception {
+        Sse.keepAliveMillis = 50;
+        engines.heardHeld = new CountDownLatch(1);
+        byte[] audio = Audio.ofMono(new float[1600], 16000).wav();
+        var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var first = pool.submit(() -> multipart(Map.of("model", "whisper-base.en"), audio));
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (engines.transcribing.get() == 0 && System.nanoTime() < until) Thread.sleep(5);
+            assertEquals(1, engines.transcribing.get(), "the first transcription is running");
+            byte[] body = multipart("gone", List.of(FormPart.field("model", "whisper-base.en"), FormPart.field("stream", "true"),
+                    FormPart.file("file", audio)));
+            try (Socket s = new Socket(InetAddress.getLoopbackAddress(), server.port())) {
+                OutputStream out = s.getOutputStream();
+                out.write(("POST /v1/audio/transcriptions HTTP/1.1\r\nHost: 127.0.0.1:" + server.port()
+                        + "\r\nContent-Type: multipart/form-data; boundary=gone\r\nContent-Length: " + body.length
+                        + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                out.write(body);
+                out.flush();
+                assertTrue(s.getInputStream().read(new byte[200]) > 0, "the stream started: a keep-alive as it waits");
+            }   // and the client hangs up while it waits its turn
+            Thread.sleep(500);   // ten keep-alives: the server has found it gone
+            engines.heardHeld.countDown();
+            assertEquals(200, first.get(10, TimeUnit.SECONDS).statusCode());
+            Thread.sleep(300);
+            assertEquals(1, engines.requests.size(), "only the first was transcribed: " + engines.requests);
+            assertFalse(engines.transcribeStopped, "the gone one wasn't started to be stopped");
+            assertEquals(200, multipart(Map.of("model", "whisper-base.en"), audio).statusCode(), "its turn was given back");
+        } finally {
+            engines.heardHeld.countDown();
+            engines.heardHeld = null;
+            pool.shutdownNow();
+            Sse.keepAliveMillis = 3_000;
+        }
+    }
+
     /** A small request that would make the server allocate or compute without bound is a 400 before any engine runs. */
     @Test void oneRequestCantExhaustTheServer() throws Exception {
         // 2049 one-letter inputs: within the body limit, but a 64 MB body of them would be 16M vectors

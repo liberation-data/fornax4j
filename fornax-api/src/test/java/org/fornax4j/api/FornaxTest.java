@@ -124,13 +124,20 @@ class FornaxTest {
             case "/v1/audio/transcriptions" -> {
                 String body = seen.get(path);
                 if (body.contains("name=\"model\"\r\n\r\nwhisper-slow\r\n")) slow(ex);
+                else if (body.contains("whisper-nodone")) {   // a stream with no transcript.text.done before [DONE]
+                    byte[] b = "data: [DONE]\n\n".getBytes(StandardCharsets.UTF_8);
+                    ex.getResponseHeaders().set("Content-Type", "text/event-stream");
+                    ex.sendResponseHeaders(200, b.length);
+                    try (var out = ex.getResponseBody()) { out.write(b); }
+                }
                 // as Fornax4j Server streams one when asked; as an older server, which ignores stream, answers otherwise
                 else if (body.contains("name=\"stream\"\r\n\r\ntrue\r\n") && !body.contains("whisper-old"))
                     transcriptionStream(ex, body.contains("whisper-midstream")
                             ? "data: {\"error\":{\"message\":\"out of memory\",\"type\":\"server_error\"}}\n\n" : "");
                 else send(ex, 200, "{\"task\":\"transcribe\",\"text\":\" hello \",\"language\":\"english\"}");
             }
-            case "/v1/models/whisper-old", "/v1/models/whisper-slow", "/v1/models/whisper-midstream" ->
+            case "/v1/models/whisper-old", "/v1/models/whisper-slow", "/v1/models/whisper-midstream",
+                 "/v1/models/whisper-nodone" ->
                     send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"transcription\"]}");
             case "/v1/images/generations" -> {
                 String body = seen.get(path);
@@ -499,7 +506,8 @@ class FornaxTest {
 
     /**
      * A server from before streamed transcriptions ignores stream and answers whole: the transcription is its reply,
-     * and progress is told nothing. A stream that fails part-way fails with its error event's exception.
+     * and progress is told nothing. A stream that fails part-way fails with its error event's exception, and one that
+     * ends with no transcript.text.done isn't a transcription.
      */
     @Test
     void anOlderServersTranscriptionIsReadWhole() throws Exception {
@@ -512,6 +520,9 @@ class FornaxTest {
                     .transcribeAsync(new float[] {0}, 16000, null, p -> {}).get(10, TimeUnit.SECONDS));
             assertInstanceOf(ServerFailedException.class, midstream.getCause());
             assertTrue(midstream.getCause().getMessage().contains("out of memory"), midstream.getCause().getMessage());
+            var noDone = assertThrows(ExecutionException.class, () -> fornax.transcriber("whisper-nodone")
+                    .transcribeAsync(new float[] {0}, 16000, null, p -> {}).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(UnexpectedReplyException.class, noDone.getCause());
         }
     }
 

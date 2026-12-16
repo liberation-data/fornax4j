@@ -1430,7 +1430,10 @@ public final class FornaxServer implements AutoCloseable {
         else sendImages(ex, engines.images(model, job), job);
     }
 
-    /** An image route's {@code stream}: true or false, or left out (false); anything else a 400 on it. */
+    /**
+     * A route's {@code stream} (an image route's, a transcription's): true or false, or left out (false); anything else
+     * a 400 on it.
+     */
     static boolean streamed(Object stream) {
         if (stream != null && !(stream instanceof Boolean))
             throw ApiError.badRequest("stream must be true or false", "stream");
