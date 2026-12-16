@@ -105,6 +105,34 @@ that builds: Maven activates its profiles by the OS and arch, so your POM needs 
 To ship for another platform than the one building, name its natives jar instead (`fornax-natives-macos-aarch64-metal`,
 version from the BOM).
 
+## A release before Maven Central has it
+
+Each release reaches Maven Central some minutes to hours after it is announced, while Central syncs it. To use one
+sooner, add Liberation Data's own repository. It holds the latest release only, the same signed files that went to
+Central, so add it as well as Central, never instead. Gradle asks it after Central, for Fornax4j alone; Maven asks a
+POM's repositories before Central, for every dependency, and finds only Fornax4j's there.
+
+Gradle:
+
+```kotlin
+repositories {
+    mavenCentral()
+    maven("https://maven.liberation-data.com") { content { includeGroup("org.fornax4j") } }
+}
+```
+
+Maven:
+
+```xml
+<repositories>
+    <repository>
+        <id>liberation-data</id>
+        <url>https://maven.liberation-data.com</url>
+        <snapshots><enabled>false</enabled></snapshots>
+    </repository>
+</repositories>
+```
+
 ## ONNX models
 
 `fornax-onnx` runs ONNX models through ONNX Runtime 1.29.0, in process through FFM, on the CPU for now. ONNX Runtime
