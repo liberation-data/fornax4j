@@ -30,6 +30,18 @@ class ProgressCommentsTest {
         assertNull(ProgressComments.parse(ProgressComments.comment(forever)).remaining(), "past a year: no estimate");
     }
 
+    /** None left, a long wait written in exponent form, and the year itself read back; a moment past the year doesn't. */
+    @Test
+    void theEdgesOfTheTimeLeft() {
+        for (var left : new java.time.Duration[] {java.time.Duration.ZERO, java.time.Duration.ofDays(200),
+                java.time.Duration.ofDays(365)}) {
+            var p = new Progress(1, 4, "m", left);
+            assertEquals(p, ProgressComments.parse(ProgressComments.comment(p)), left.toString());
+        }
+        var past = new Progress(1, 4, "m", java.time.Duration.ofDays(365).plusSeconds(1));
+        assertFalse(ProgressComments.comment(past).contains("remaining"), "past a year: left out");
+    }
+
     @Test
     void anythingElseIsNoProgress() {
         for (String c : new String[] {"keep-alive", "fornax loading", "fornax progress", "fornax progress {not json}",

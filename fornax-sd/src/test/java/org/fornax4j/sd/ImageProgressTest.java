@@ -131,6 +131,16 @@ class ImageProgressTest {
         assertEquals(2, heard.getLast().progress(), "past its steps counts as its last");
     }
 
+    /** Without a model id (the two-argument form) a call still goes by its own steps, and keeps no pace. */
+    @Test
+    void aCallWithNoModelGoesByItsOwnSteps() {
+        var p = new ImageProgress(List.of(large(2)), heard::add);
+        p.waiting();
+        assertNull(heard.getLast().remaining());
+        p.image(0).progress(1, 2, 2f);
+        assertEquals(java.time.Duration.ofSeconds(2), heard.getLast().remaining());
+    }
+
     /** A step with no time, or of an image of no pixels, gives no pace: the call and its model have none to go by. */
     @Test
     void anUntimedOrEmptyStepGivesNoPace() {
