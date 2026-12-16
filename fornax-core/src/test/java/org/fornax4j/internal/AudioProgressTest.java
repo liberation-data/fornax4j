@@ -1,0 +1,54 @@
+package org.fornax4j.internal;
+
+import org.fornax4j.api.Progress;
+import org.junit.jupiter.api.Test;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** A transcription's progress in seconds of audio, its time left at its own pace, only rising. */
+class AudioProgressTest {
+
+    final List<Progress> heard = new ArrayList<>();
+    final AtomicLong now = new AtomicLong(1_000);
+
+    @Test
+    void theShareHeardIsToldInSecondsWithTheTimeLeftAtItsOwnPace() {
+        var p = new AudioProgress(120, heard::add, now::get);
+        p.waiting();
+        p.loading();
+        p.began();
+        now.addAndGet(10_000_000_000L);   // 10 s
+        p.heard(0.25);
+        assertEquals(List.of(new Progress(0, 120, "Waiting for the model"), new Progress(0, 120, "Loading the model"),
+                new Progress(30, 120, "30 s of 120 s", Duration.ofSeconds(30))), heard);
+        now.addAndGet(10_000_000_000L);
+        p.heard(1);
+        assertEquals(new Progress(120, 120, "120 s of 120 s", Duration.ZERO), heard.getLast());
+    }
+
+    @Test
+    void aShareThatFallsBackOrIsntOneGoesUntold() {
+        var p = new AudioProgress(60, heard::add, now::get);
+        p.heard(0.5);
+        p.heard(0.25);
+        p.heard(Double.NaN);
+        p.waiting();
+        assertEquals(1, heard.size(), heard.toString());
+        p.heard(2);
+        assertEquals(60, heard.getLast().progress(), "clamped to the whole");
+        assertThrows(IllegalArgumentException.class, () -> new AudioProgress(-1, heard::add));
+    }
+
+    /** Heard before it was told it began: timed from that first share, so the first estimate is none-too-soon zero. */
+    @Test
+    void aShareBeforeBeganStartsTheClock() {
+        var p = new AudioProgress(10, heard::add, now::get);
+        p.heard(0.5);
+        assertEquals(Duration.ZERO, heard.getLast().remaining());
+    }
+}

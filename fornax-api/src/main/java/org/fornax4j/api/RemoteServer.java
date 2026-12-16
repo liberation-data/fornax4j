@@ -1253,14 +1253,35 @@ final class RemoteServer {
 
         @Override public Transcription transcribe(float[] samples, int sampleRate, String language) {
             need(Capability.TRANSCRIPTION);
+            return transcription(json(transcriptionForm(samples, sampleRate, language)));
+        }
+
+        /**
+         * Checked as {@link #transcribe(float[], int, String)} is, before anything is sent. The server's reply isn't
+         * streamed, so {@code progress} is told nothing, and cancelling the future hangs up while the server goes on
+         * transcribing ({@link #jsonAsync}).
+         */
+        @Override public CompletableFuture<Transcription> transcribeAsync(float[] samples, int sampleRate,
+                                                                         String language, Consumer<Progress> progress) {
+            need(Capability.TRANSCRIPTION);
+            Objects.requireNonNull(progress, "progress");
+            return jsonAsync(transcriptionForm(samples, sampleRate, language), this::transcription);
+        }
+
+        /** The audio as {@code /v1/audio/transcriptions} takes it, checked first: a WAV, for verbose_json's words. */
+        private HttpRequest transcriptionForm(float[] samples, int sampleRate, String language) {
             Requests.audio(samples, sampleRate);
             language = Requests.language(language);
             Map<String, String> fields = new LinkedHashMap<>();
             fields.put("model", id);
             fields.put("response_format", "verbose_json");
             if (language != null) fields.put("language", language);
-            var req = form("audio/transcriptions", fields, List.of(FilePart.wav("file", Wav.write(sampleRate, samples))));
-            Map<String, Object> r = object(json(req), "a transcription");
+            return form("audio/transcriptions", fields, List.of(FilePart.wav("file", Wav.write(sampleRate, samples))));
+        }
+
+        /** A verbose_json reply as a {@link Transcription}, else the server's fault. */
+        private Transcription transcription(Object reply) {
+            Map<String, Object> r = object(reply, "a transcription");
             if (!(r.get("text") instanceof String t)) throw notA("a transcription");
             String text = t.strip();
             return new Transcription(text, r.get("language") instanceof String l ? Languages.code(l) : null,

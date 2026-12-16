@@ -131,6 +131,11 @@ class SpeechRecognitionProviderTest {
             assertEquals("samples can't be empty",
                     assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[0], 16000)).getMessage());
             assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[16000], 1000));
+            // async alike: thrown before a future is made
+            assertEquals(language.getMessage(), assertThrows(IllegalArgumentException.class,
+                    () -> t.transcribeAsync(new float[16000], 16000, "de", x -> {})).getMessage());
+            assertThrows(IllegalArgumentException.class, () -> t.transcribeAsync(new float[0], 16000, null, x -> {}));
+            assertThrows(NullPointerException.class, () -> t.transcribeAsync(new float[16000], 16000, null, null));
             assertEquals(List.of(), runtime.pool().entries(), "nothing loaded");
         }
     }

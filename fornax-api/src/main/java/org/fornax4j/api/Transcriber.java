@@ -1,5 +1,7 @@
 package org.fornax4j.api;
 
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /**
@@ -29,6 +31,33 @@ public interface Transcriber extends Model {
      * @throws ServerUnreachableException for a Fornax4j Server that can't be reached, or is lost during the call
      */
     Transcription transcribe(float[] samples, int sampleRate, String language);
+
+    /**
+     * {@link #transcribe(float[], int, String)}, off the calling thread, telling {@code progress} how far it has got,
+     * in seconds of the audio heard of its whole length ({@link Progress#total}): while it waits its turn for the model,
+     * as it loads the model, and as the model hears the audio, with the time left at the call's own pace
+     * ({@link Progress#remaining}). Take each as where the transcription is now: a share may go untold.
+     * {@code progress} is called on a thread of Fornax4j's, so it should return quickly; an exception it throws fails
+     * the call. The future fails as {@link #transcribe(float[], int, String)} does, with the exception itself; a
+     * request refused up front is thrown here, before a future is made. Cancelling the future stops the
+     * transcription, in-process.
+     *
+     * <p>This default runs {@link #transcribe(float[], int, String)} on a virtual thread and tells nothing, nor stops
+     * when cancelled (the future is cancelled, the transcription runs to its end): Fornax4j's own transcribers tell
+     * their progress and stop.
+     *
+     * @throws NullPointerException for a null {@code progress}
+     */
+    default CompletableFuture<Transcription> transcribeAsync(float[] samples, int sampleRate,
+            String language, Consumer<Progress> progress) {
+        Objects.requireNonNull(progress, "progress");
+        var out = new CompletableFuture<Transcription>();
+        Thread.ofVirtual().name("fornax-transcribe").start(() -> {
+            try { out.complete(transcribe(samples, sampleRate, language)); }
+            catch (Throwable t) { out.completeExceptionally(t); }
+        });
+        return out;
+    }
 
     /**
      * Transcribes live audio as it is fed: the stream returned takes it ({@link TranscriptionStream#feed}), and
