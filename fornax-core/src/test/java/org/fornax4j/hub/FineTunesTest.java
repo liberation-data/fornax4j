@@ -544,7 +544,8 @@ class FineTunesTest {
      */
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"tune", "tune-keep-vae", "tune-bad-variant", "up-two-same",
-            "up-spatial-temporal", "up-none-fit", "up-named-other", "fp8-word", "mix", "mix2", "bad"})
+            "up-spatial-temporal", "up-none-fit", "up-named-other", "fp8-word", "mix", "mix2", "bad", "two-parts", "two-parts-q8",
+            "two-parts-shared"})
     void everySuggestedCommandSettlesThePart(String shape) throws Exception {
         String start = switch (shape) {
             case "tune", "tune-keep-vae" -> "tiny-distilled+acme/Tune";
@@ -566,6 +567,19 @@ class FineTunesTest {
                 yield shape.equals("mix") ? "tiny-distilled+acme/M" : "tiny-distilled+acme/M:fp8";
             }
             case "bad" -> "tiny-distilled+acme/Bad";
+            case "two-parts", "two-parts-q8", "two-parts-shared" -> {
+                // the diffusion model and the text encoder each in several precisions: q8_0 and q4_k_m (or fp8) against
+                // fp8 and bf16, so no one variant (or only fp8) is both's
+                byte[] dm = gguf(Map.of(), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
+                fake.add("acme/Two", "split/diffusion_models/two-Q8_0.gguf", dm, true);
+                fake.add("acme/Two", "split/diffusion_models/two-" + (shape.equals("two-parts-shared") ? "fp8" : "Q4_K_M") + ".gguf", dm, true);
+                fake.add("acme/Two", "split/text_encoders/two-encoder-bf16.safetensors", ENCODER, true);
+                fake.add("acme/Two", "split/text_encoders/two-encoder-fp8.safetensors", safetensors(
+                        "model.embed_tokens.weight", "F8_E4M3", shape(32, 16),
+                        "model.layers.0.mlp.weight", "F8_E4M3", shape(16, 16),
+                        "model.layers.1.mlp.weight", "F8_E4M3", shape(16, 16)), true);
+                yield shape.equals("two-parts-q8") ? "tiny-distilled+acme/Two:q8_0" : "tiny-distilled+acme/Two";
+            }
             default -> throw new IllegalArgumentException(shape);
         };
         List<String> keep = shape.equals("tune-keep-vae") ? List.of("vae") : List.of();
@@ -719,6 +733,26 @@ class FineTunesTest {
                 () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Mix2:fp8"), List.of())).getMessage();
         assertTrue(m.startsWith("acme/Mix2 has its diffusion_model in several variants, more than one of them fp8: name one."), m);
         assertFalse(m.contains("--keep"), m);
+        assertNothingDownloaded();
+    }
+
+    /**
+     * The diffusion model at q8_0 and q4_k_m, the text encoder at fp8 and bf16: no one variant settles both, so the
+     * refusal names the diffusion model's and takes the base's text encoder, rather than a variant that unsettles the other.
+     */
+    @Test void partsInVariantsNoneOfWhichTheyShareNameTheFirstsAndTakeTheBasesOfTheRest() throws Exception {
+        byte[] dm = gguf(Map.of(), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
+        fake.add("acme/Two", "split/diffusion_models/two-Q8_0.gguf", dm, true);
+        fake.add("acme/Two", "split/diffusion_models/two-Q4_K_M.gguf", dm, true);
+        fake.add("acme/Two", "split/text_encoders/two-encoder-bf16.safetensors", ENCODER, true);
+        fake.add("acme/Two", "split/text_encoders/two-encoder-fp8.safetensors", ENCODER, true);
+        for (String ref : List.of("tiny-distilled+acme/Two", "tiny-distilled+acme/Two:q8_0", "tiny-distilled+acme/Two:iq2_xs")) {
+            String m = assertThrows(IllegalArgumentException.class, () -> hub(false).fineTune(FineTuneRef.parse(ref), List.of())).getMessage();
+            assertTrue(m.contains("\n  Variants: q4_k_m, q8_0\nNo one variant is its diffusion_model's and its llm's: name its diffusion_model's.\n"
+                    + "To take the base's llm instead:\n→ fornax pull tiny-distilled+acme/Two:<variant> --keep llm\nNothing was downloaded."), m);
+        }
+        assertEquals("split/diffusion_models/two-Q4_K_M.gguf", hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Two:q4_k_m"),
+                List.of("llm")).part("diffusion_model").orElseThrow().primary().file());
         assertNothingDownloaded();
     }
 

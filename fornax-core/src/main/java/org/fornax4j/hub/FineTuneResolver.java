@@ -141,8 +141,8 @@ final class FineTuneResolver {
         if (refusal == null && ref.variant() != null
                 && tables.values().stream().allMatch(t -> t.matching(ref.variant()).isEmpty()))
             refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.NO_VARIANT, "No part of " + ref.repo() + " is "
-                    + ref.variant() + ". " + listing(ref, base, tables, asked(tables)) + "\n" + ARROW + "fornax pull "
-                    + named.withVariant("<variant>") + (keep.isEmpty() ? "" : " --keep " + String.join(",", keep)) + "\nNothing was downloaded.");
+                    + ref.variant() + ". " + listing(ref, base, tables, asked(tables, Map.of()).variants()) + "\n"
+                    + namePull(named, keep, asked(tables, Map.of())) + "Nothing was downloaded.");
         Map<String, RepoFile> chosen = new LinkedHashMap<>();
         Map<String, PartFiles.Decision> unsettled = new LinkedHashMap<>();
         String noneFits = null;
@@ -300,16 +300,14 @@ final class FineTuneResolver {
         List<String> told = unsettled.entrySet().stream().filter(e -> e.getValue().kind() == PartFiles.Decision.Kind.ASK_VARIANT)
                 .map(Map.Entry::getKey).toList();
         List<String> untold = unsettled.keySet().stream().filter(r -> !told.contains(r)).toList();
+        Asked asked = asked(tables, unsettled);
         if (!told.isEmpty()) {
             boolean noneOfIt = ref.variant() == null || told.stream().allMatch(r -> tables.get(r).matching(ref.variant()).isEmpty());
             b.append(ref.repo()).append(" has ").append(String.join(" and ", told.stream().map(r -> "its " + r).toList()))
                     .append(" in several variants").append(ref.variant() == null ? ""
                             : noneOfIt ? ", none of them " + ref.variant() : ", more than one of them " + ref.variant())
-                    .append(": name one.\n").append(listing(ref, base, tables, told.stream()
-                            .flatMap(r -> tables.get(r).precisions(unsettled.get(r).files()).stream())
-                            .collect(java.util.stream.Collectors.toCollection(LinkedHashSet::new)))).append('\n');
-            if (untold.isEmpty()) b.append(ARROW).append("fornax pull ").append(named.withVariant("<variant>"))
-                    .append(keep.isEmpty() ? "" : " --keep " + String.join(",", keep)).append('\n');
+                    .append(": name one.\n").append(listing(ref, base, tables, asked.variants())).append('\n');
+            if (untold.isEmpty()) b.append(namePull(named, keep, asked));
         }
         for (String r : untold) {
             List<RepoFile> files = unsettled.get(r).files();
@@ -321,19 +319,60 @@ final class FineTuneResolver {
                 b.append("\n  ").append(RepoIndex.CONTROL.matcher(f.path()).replaceAll("?"));
             b.append('\n');
         }
-        if (!untold.isEmpty()) b.append(keepBase(told.isEmpty() ? ref : named.withVariant("<variant>"), keep, untold));
+        if (!untold.isEmpty()) {
+            if (!told.isEmpty() && !asked.keepToo().isEmpty()) b.append(asked.why());
+            List<String> takeBase = new ArrayList<>(untold);
+            if (!told.isEmpty()) takeBase.addAll(asked.keepToo());
+            b.append(keepBase(told.isEmpty() ? ref : named.withVariant("<variant>"), keep, takeBase));
+        }
         return b.append("Nothing was downloaded.").toString();
     }
 
     /**
-     * The variants worth naming: those of the parts in several precisions, which a variant settles; where none is, every
-     * precision the files have. Another part's precision would leave the part that asks as unsettled as before.
+     * The pull that names a variant, on a line of its own, with the roles {@code keep} keeps; where no one variant
+     * settles every part that asks for one, it says so and takes the base's of the rest ({@link Asked#keepToo}).
      */
-    private static Set<String> asked(Map<String, PartFiles> tables) {
-        Set<String> out = new LinkedHashSet<>();
-        for (PartFiles t : tables.values()) if (t.precisions(t.rows()).size() > 1) out.addAll(t.precisions(t.rows()));
-        if (out.isEmpty()) for (PartFiles t : tables.values()) out.addAll(t.precisions(t.rows()));
-        return out;
+    private static String namePull(FineTuneRef named, Collection<String> keep, Asked asked) {
+        if (!asked.keepToo().isEmpty()) return asked.why() + keepBase(named.withVariant("<variant>"), keep, asked.keepToo());
+        return ARROW + "fornax pull " + named.withVariant("<variant>") + (keep.isEmpty() ? "" : " --keep " + String.join(",", keep)) + "\n";
+    }
+
+    /**
+     * The variants a refusal lists, and the parts whose base's are taken beside one: a variant named must settle every
+     * part whose files are in several precisions ({@link PartFiles#asks}), so those listed are the precisions all of
+     * them have; where they share none, those of the first ({@code first}), and the others' base's are taken
+     * ({@code keepToo}). Another part's precision alone would leave the part that asks as unsettled as before.
+     */
+    private record Asked(Set<String> variants, String first, List<String> keepToo) {
+        /** Why the base's of {@link #keepToo} are taken, where any are. */
+        String why() {
+            return "No one variant is its " + first + "'s and its " + String.join("'s and its ", keepToo) + "'s: name its "
+                    + first + "'s.\n";
+        }
+    }
+
+    /**
+     * {@link Asked} for {@code tables}: of a part whose decision asks for a variant, the precisions of the files the
+     * variant named left it; of one a variant named settled, those of all its files; a part no variant tells apart
+     * ({@link PartFiles.Decision.Kind#UNTELLABLE}) is the base's anyway. Where no part asks, every precision the files have.
+     */
+    private static Asked asked(Map<String, PartFiles> tables, Map<String, PartFiles.Decision> unsettled) {
+        Map<String, Set<String>> each = new LinkedHashMap<>();
+        for (PartFiles t : tables.values()) {
+            PartFiles.Decision d = unsettled.get(t.role());
+            if (!t.asks(t.rows()) || d != null && d.kind() == PartFiles.Decision.Kind.UNTELLABLE) continue;
+            each.put(t.role(), t.precisions(d != null ? d.files() : t.rows()));
+        }
+        if (each.isEmpty()) {
+            Set<String> all = new LinkedHashSet<>();
+            for (PartFiles t : tables.values()) all.addAll(t.precisions(t.rows()));
+            return new Asked(all, null, List.of());
+        }
+        String first = each.keySet().iterator().next();
+        Set<String> common = new LinkedHashSet<>(each.get(first));
+        each.values().forEach(common::retainAll);
+        if (!common.isEmpty()) return new Asked(common, first, List.of());
+        return new Asked(each.get(first), first, each.keySet().stream().skip(1).toList());
     }
 
     /**

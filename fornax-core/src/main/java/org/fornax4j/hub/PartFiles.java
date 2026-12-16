@@ -101,6 +101,12 @@ final class PartFiles {
         return out;
     }
 
+    /** Whether a variant tells {@code files} apart: they are in several precisions, or some in one and some in none. */
+    boolean asks(List<RepoFile> files) {
+        int n = precisions(files).size();
+        return n > 1 || n == 1 && files.stream().anyMatch(f -> precision(f) == null);
+    }
+
     /**
      * What the table settles with {@code variant} named (null for none): the rows it picks, or every row where it picks
      * none of this part's (a variant may name another part's precision only), then as the class says. Headers are read
@@ -110,10 +116,7 @@ final class PartFiles {
         List<RepoFile> picked = variant == null ? rows : matching(variant);
         if (picked.isEmpty()) picked = rows;
         if (picked.size() == 1) return new Decision(Decision.Kind.CHOSEN, picked, null);
-        // rows of several precisions, or some of one and some of none: a variant tells them apart
-        boolean noneSaid = picked.stream().anyMatch(f -> precision(f) == null);
-        if (precisions(picked).size() > 1 || noneSaid && precisions(picked).size() == 1)
-            return new Decision(Decision.Kind.ASK_VARIANT, picked, null);
+        if (asks(picked)) return new Decision(Decision.Kind.ASK_VARIANT, picked, null);
         if (picked.size() > MAX_FITTING) return new Decision(Decision.Kind.UNTELLABLE, picked, null);
         List<RepoFile> fits = new ArrayList<>();
         String firstWhy = null;

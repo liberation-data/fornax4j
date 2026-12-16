@@ -313,8 +313,10 @@ public final class FornaxHub {
      */
     private String fineTuneHint(RepoIndex.RepoInfo info, String revision) {
         java.util.function.Predicate<String> named = r -> info.baseModels().stream().anyMatch(r::equalsIgnoreCase);
-        List<ModelSet> sets = fineTunable().stream().filter(m -> m.parts().stream().anyMatch(p -> named.test(p.primary().repo())))
-                .toList();
+        // the sets whose diffusion model is the named repo's: one that only shares a text encoder with it is no base
+        List<ModelSet> sets = fineTunable().stream().filter(m -> named.test(m.parts().get(0).primary().repo())).toList();
+        if (sets.isEmpty())
+            sets = fineTunable().stream().filter(m -> m.parts().stream().anyMatch(p -> named.test(p.primary().repo()))).toList();
         if (sets.isEmpty()) return "";
         String base = sets.get(0).parts().stream().map(p -> p.primary().repo()).filter(named).findFirst().orElseThrow();
         StringBuilder out = new StringBuilder("\nIt is a fine-tune of " + base + ", which runs as a set of its own:\n");

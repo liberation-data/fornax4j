@@ -679,6 +679,25 @@ class PullTest {
         }
     }
 
+    /**
+     * A fine-tune whose card names a repo two catalogue sets take parts from: only the set whose diffusion model is that
+     * repo's is named, not one that shares its text encoder (#898).
+     */
+    @Test
+    void aSetThatOnlySharesATextEncoderIsNotNamedAsTheBase() throws Exception {
+        String named = ModelCatalog.require("z-image-turbo").parts().get(0).primary().repo();
+        org.junit.jupiter.api.Assumptions.assumeTrue(ModelCatalog.all().stream().anyMatch(m -> !m.id().equals("z-image-turbo")
+                && m.parts().stream().anyMatch(p -> p.primary().repo().equals(named))), "a set sharing the repo's parts");
+        HttpServer hub = repoHub("acme/Tune", comfySplit(), new CopyOnWriteArrayList<>(), "{\"base_model\":\"" + named + "\"}");
+        try {
+            var e = assertThrows(Main.Failure.class, () -> pullFrom(hub, "acme/Tune"));
+            assertTrue(e.getMessage().contains("→ fornax pull z-image-turbo+acme/Tune"), e.getMessage());
+            assertEquals(1, e.getMessage().lines().filter(l -> l.startsWith("→ fornax pull ")).count(), e.getMessage());
+        } finally {
+            hub.stop(0);
+        }
+    }
+
     /** A repo with a whole model beside a set's parts (#889): the chooser offers the model, never a part. */
     @Test
     void theChooserLeavesOutASetsPartsAndOffersTheRest() throws Exception {
