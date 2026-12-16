@@ -363,6 +363,16 @@ class PullFineTuneTest {
         assertTrue(out().contains("\nready as \"turbo\"\n"), out());
     }
 
+    /** {@code fornax pull NAME} pulls the fine-tune its short name names again, as its reference would; --as renames it. */
+    @Test void aFineTuneIsPulledAgainByItsShortName() throws Exception {
+        assertEquals(0, run("pull", REF), err());
+        assertEquals(0, run("pull", "turbo"), err());
+        assertTrue(out().endsWith("\nready as \"turbo\"\n→ fornax image turbo \"a brick kiln at dusk\"\n"), out());
+        assertEquals(0, run("pull", "turbo", "--as", "fox"), err());
+        assertTrue(out().contains("\nready as \"fox\"\n"), out());
+        assertEquals(REF, ModelCatalog.byName("fox").orElseThrow().id());
+    }
+
     @Test void aFineTuneIsPulledKeptListedAndRemovedByItsReference() throws Exception {
         assertEquals(0, run("pull", "z-image-turbo", "--from", TUNE, "--variant", "Q8_0", "--keep", "llm"), err());
         String o = out();

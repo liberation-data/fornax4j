@@ -108,6 +108,11 @@ final class Listing {
                 .flatMap(m -> m.parts().stream()).flatMap(p -> p.sources().stream()).anyMatch(s -> s.repo().equals(repo));
     }
 
+    /** A set as list and rm name it: its id, or a fine-tune's short name with its reference, {@code fox (ref)} (#931). */
+    static String label(FornaxHub hub, ModelSet m) {
+        return hub.fineTuneName(m).map(n -> n + " (" + m.id() + ")").orElse(m.id());
+    }
+
     static int run(FornaxHub hub, PrintStream out) {
         out.println("Cache: " + hub.cacheRoot() + (hub.modelFolders().dirs().isEmpty() ? "" : ", then " + hub.modelFolders().dirs()));
         List<String> missing = new ArrayList<>();
@@ -118,7 +123,7 @@ final class Listing {
             List<String> lines = new ArrayList<>();
             // a fine-tune by the short name its pull gave it, beside its reference (#931)
             Map<ModelSet, String> label = new java.util.IdentityHashMap<>();
-            for (ModelSet m : sets) label.put(m, hub.fineTuneName(m).map(n -> n + " (" + m.id() + ")").orElse(m.id()));
+            for (ModelSet m : sets) label.put(m, label(hub, m));
             int w = sets.stream().mapToInt(m -> label.get(m).length()).max().orElse(0);
             for (ModelSet m : sets) {
                 ModelStatus s = hub.status(m);

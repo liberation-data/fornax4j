@@ -70,7 +70,7 @@ final class Remove {
                 return 1;
             }
         }
-        String name = hub.fineTuneName(m).map(n -> n + " (" + m.id() + ")").orElse(m.id());   // before its manifest goes
+        String name = Listing.label(hub, m);   // before its manifest goes
         Eviction e = hub.evict(m);
         out.println(name + ": freed " + Fmt.bytes(e.bytesFreed()) + " (" + e.removed().size() + " files and links)");
         if (!breaks.isEmpty()) out.println("  " + breaks + " will need pulling again");

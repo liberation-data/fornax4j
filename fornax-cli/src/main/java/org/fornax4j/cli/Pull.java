@@ -181,7 +181,8 @@ final class Pull {
 
     /**
      * The fine-tune the arguments name, if they name one: {@code <set>+<org/name>[@REV][:VARIANT]}, or a set with
-     * {@code --from <org/name>}, {@code --variant} and {@code --revision} (the one string's parts, given apart).
+     * {@code --from <org/name>}, {@code --variant} and {@code --revision} (the one string's parts, given apart), or the
+     * short name of one a pull has kept.
      *
      * @throws UsageException for {@code --from} after a name that isn't a catalogue set, or a part given twice
      */
@@ -197,7 +198,9 @@ final class Pull {
             try { return Optional.of(new FineTuneRef(base.id(), repo.repo(), repo.revision() != null ? repo.revision() : revision, variant)); }
             catch (IllegalArgumentException e) { throw new UsageException(e.getMessage()); }
         }
-        Optional<FineTuneRef> ref = FineTuneRef.tryParse(target);
+        // a kept fine-tune by its short name (#931) is pulled as its reference would be, not as a catalogue alias
+        Optional<FineTuneRef> ref = FineTuneRef.tryParse(target)
+                .or(() -> ModelCatalog.byName(target).map(ModelSet::fineTune).map(ModelSet.FineTune::reference));
         if (ref.isEmpty()) return ref;
         if (variant != null && ref.get().variant() != null) throw new UsageException("give the variant once: " + target + " or --variant");
         if (revision != null && ref.get().revision() != null) throw new UsageException("give the revision once: " + target + " or --revision");
@@ -296,7 +299,7 @@ final class Pull {
         try { name = hub.nameFineTune(m, as); }
         catch (IllegalArgumentException e) { throw new UsageException(e.getMessage()); }   // taken since it was checked
         out.println(Main.style.fire("ready as \"" + name + "\""));
-        command(m, name).ifPresent(h -> out.println(Main.style.next(h.command())));
+        command(m, name).ifPresent(h -> out.println(Main.style.next(h.command()) + h.then()));
         return 0;
     }
 
