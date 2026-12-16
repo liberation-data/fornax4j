@@ -9,6 +9,7 @@ import org.fornax4j.api.ListenEvent;
 import org.fornax4j.api.ListenOptions;
 import org.fornax4j.api.Model;
 import org.fornax4j.api.ModelInfo;
+import org.fornax4j.api.Priority;
 import org.fornax4j.api.TranscriptionStream;
 import org.fornax4j.api.UnsupportedCapabilityException;
 import org.fornax4j.api.Voice;
@@ -545,18 +546,21 @@ public abstract class InProcessProvider implements LocalProvider {
 
     private <M extends AutoCloseable, R> R call(String id, Capability use, UnaryOperator<Found> as, LoadListener loads,
             Function<? super M, ? extends R> work) {
-        return call(id, use, as, loads, work, GpuGate.priority(use), () -> false);
+        return call(id, use, as, loads, work, Priority.forCall(GpuGate.priority(use)), () -> false);
     }
 
     /**
-     * The call itself, its work run with a turn of the GPU's gate ({@link GpuGate}) of class {@code priority}: taken
-     * once the model is leased (memory first: a call waiting for its model or for room holds no turn, so it holds up no
-     * batch work for nothing), and bound to the model meanwhile ({@link GpuWork}), where the engine's yield points find
-     * it. A batch call waiting for the device's batch turn, or parked at its start, gives up when {@code cancelled} says
-     * so, or this provider closes. A model on the CPU ({@link GpuWork#onGpu}) takes no turn.
+     * The call itself, its work run with a turn of the GPU's gate ({@link GpuGate}) of class {@code priority}: its
+     * kind's ({@link GpuGate#priority}), lowered to the one its caller asked for ({@link Priority#forCall}) on the
+     * thread that made the call (an async call's caller's, taken as it is made: the pool's thread that runs it has
+     * none), never raised. Taken once the model is leased (memory first: a call waiting for its model or for room holds
+     * no turn, so it holds up no batch work for nothing), and bound to the model meanwhile ({@link GpuWork}), where the
+     * engine's yield points find it. A batch or background call waiting for the device's batch turn, or parked at its
+     * start, gives up when {@code cancelled} says so, or this provider closes. A model on the CPU
+     * ({@link GpuWork#onGpu}) takes no turn.
      */
     private <M extends AutoCloseable, R> R call(String id, Capability use, UnaryOperator<Found> as, LoadListener loads,
-            Function<? super M, ? extends R> work, GpuGate.Priority priority, java.util.function.BooleanSupplier cancelled) {
+            Function<? super M, ? extends R> work, Priority priority, java.util.function.BooleanSupplier cancelled) {
         checkOpen();
         ModelPool.Lease<AutoCloseable> leased;
         long[] took = {0};
@@ -622,9 +626,10 @@ public abstract class InProcessProvider implements LocalProvider {
     }
 
     /**
-     * {@link #call} off the calling thread, on a thread of the pool's own. A future cancelled before the call starts
-     * loads nothing; {@code work} gets the future too, to stop the engine when it is cancelled during the call. The
-     * future fails as {@link #call} does, with the exception itself rather than a {@code CompletionException}.
+     * {@link #call} off the calling thread, on a thread of the pool's own, at the class asked for on the calling thread
+     * ({@link Priority#where}) as the call is made, as the pool's thread has none. A future cancelled before the call
+     * starts loads nothing; {@code work} gets the future too, to stop the engine when it is cancelled during the call.
+     * The future fails as {@link #call} does, with the exception itself rather than a {@code CompletionException}.
      *
      * @throws IllegalStateException if this provider is closed
      */
@@ -675,13 +680,14 @@ public abstract class InProcessProvider implements LocalProvider {
             BiFunction<? super R, CallTiming, ? extends R> stamp) {
         checkOpen();
         CompletableFuture<R> out = new CompletableFuture<>();
+        Priority priority = Priority.forCall(GpuGate.priority(use));   // here: the pool's thread has no class asked for
         try {
             runtime.executor().execute(() -> {
                 if (out.isDone()) return;   // cancelled before it started
                 CallTiming[] timing = {null};
                 LoadListener timed = LoadListener.also(loads, t -> timing[0] = t);
                 try {
-                    R r = this.<M, R>call(id, use, as, timed, m -> work.apply(m, out), GpuGate.priority(use), out::isDone);
+                    R r = this.<M, R>call(id, use, as, timed, m -> work.apply(m, out), priority, out::isDone);
                     out.complete(stamp.apply(r, timing[0]));
                 }
                 catch (Throwable t) { out.completeExceptionally(t); }
@@ -842,6 +848,8 @@ public abstract class InProcessProvider implements LocalProvider {
         Objects.requireNonNull(vad, "vad");
         Objects.requireNonNull(decoder, "decoder");
         Capability use = Capability.TRANSCRIPTION;
+        // its decodes are live, or the class asked for here if lower: they run on the stream's thread, which has none
+        Priority decoding = Priority.forCall(Priority.LIVE);
         ModelPool.Hold[] taken = new ModelPool.Hold[1];   // given back if the call fails once it is taken: closed meanwhile
         ModelPool.Hold held;
         try {
@@ -863,10 +871,10 @@ public abstract class InProcessProvider implements LocalProvider {
                     current = cancel;
                 }
                 try {
-                    // live: each decode of a live transcription runs before batch work (GpuGate)
+                    // live: each decode of a live transcription runs before batch work (GpuGate), unless lowered
                     return InProcessProvider.this.<M, WindowDecoder.Decoded>call(id, use, UnaryOperator.identity(),
                             LoadListener.NONE, m -> stopping(m, cancel, x -> decoder.apply(x).decode(pcm16k, prompt, language)),
-                            GpuGate.Priority.LIVE, cancel::isDone);
+                            decoding, cancel::isDone);
                 } finally {
                     synchronized (this) { current = null; }
                 }

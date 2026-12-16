@@ -14,6 +14,7 @@ import org.fornax4j.api.ListenOptions;
 import org.fornax4j.api.Message;
 import org.fornax4j.api.Model;
 import org.fornax4j.api.ModelInfo;
+import org.fornax4j.api.Priority;
 import org.fornax4j.api.spi.LocalProvider;
 import org.fornax4j.api.Reply;
 import org.fornax4j.api.Transcriber;
@@ -1462,7 +1463,7 @@ class InProcessProviderTest {
     }
 
     /** What {@link Engine#bindings} records for an unbinding (a list can't hold null). */
-    static final GpuGate.Turn NO_TURN = new GpuGate("none", Duration.ZERO, Duration.ZERO).enter(GpuGate.Priority.LIVE, "none");
+    static final GpuGate.Turn NO_TURN = new GpuGate("none", Duration.ZERO, Duration.ZERO).enter(Priority.LIVE, "none");
 
     /**
      * Each call runs with a turn of the GPU's gate, bound to its model while it runs and unbound after: a chat's is
@@ -1481,7 +1482,7 @@ class InProcessProviderTest {
                 bound[0] = m.turn;
                 return m;
             });
-            assertEquals(GpuGate.Priority.INTERACTIVE, bound[0].priority());
+            assertEquals(Priority.INTERACTIVE, bound[0].priority());
             assertEquals(1, during[0].interactiveRunning());
             assertEquals(before + 1, GpuGate.of("0").stats().interactiveTurns());
             assertEquals(0, GpuGate.of("0").stats().interactiveRunning(), "given back");
@@ -1521,7 +1522,7 @@ class InProcessProviderTest {
         String id = whisperFile().toString();
         try (var p = new Hears(shared, hub())) {
             var vad = new ListeningTest.FakeVad();
-            List<GpuGate.Priority> classes = new CopyOnWriteArrayList<>();
+            List<Priority> classes = new CopyOnWriteArrayList<>();
             List<Integer> liveRunning = new CopyOnWriteArrayList<>();
             p.onRead = e -> {
                 classes.add(e.turn.priority());
@@ -1532,8 +1533,70 @@ class InProcessProviderTest {
                 s.finish().get(20, TimeUnit.SECONDS);
             }
             assertFalse(classes.isEmpty());
-            assertTrue(classes.stream().allMatch(c -> c == GpuGate.Priority.LIVE), classes.toString());
+            assertTrue(classes.stream().allMatch(c -> c == Priority.LIVE), classes.toString());
             assertTrue(liveRunning.stream().allMatch(n -> n >= 1), liveRunning.toString());
+        }
+    }
+
+    /**
+     * A call made where a lower class is asked for ({@link Priority#where}) runs at it: a background chat takes the
+     * device's batch turn as a background call; one asking for a higher class keeps its own, as a request may only
+     * lower its class (#975).
+     */
+    @Test
+    void aCallRunsAtTheClassAskedForIfLowerNeverHigher() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            long background = GpuGate.of("0").stats().backgroundTurns();
+            Priority lowered = Priority.where(Priority.BACKGROUND,
+                    () -> p.call(path, Capability.CHAT, (Engine m) -> m.turn.priority()));
+            assertEquals(Priority.BACKGROUND, lowered);
+            assertEquals(background + 1, GpuGate.of("0").stats().backgroundTurns(), "a background turn of the gate");
+            assertEquals(Priority.INTERACTIVE, Priority.where(Priority.LIVE,
+                    () -> p.call(path, Capability.CHAT, (Engine m) -> m.turn.priority())), "not raised");
+            assertEquals(Priority.INTERACTIVE, p.call(path, Capability.CHAT, (Engine m) -> m.turn.priority()),
+                    "nothing asked: its own");
+        }
+    }
+
+    /**
+     * An async call takes the class asked for as it is made: the pool's thread it runs on has none of its own, and
+     * keeps none from one call to the next (#975).
+     */
+    @Test
+    void anAsyncCallTakesTheClassAskedForAsItIsMade() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            CompletableFuture<Priority> lowered = Priority.where(Priority.BACKGROUND, () -> p.callAsync(path,
+                    Capability.CHAT, (Engine e, CompletableFuture<Priority> out) -> e.turn.priority()));
+            assertEquals(Priority.BACKGROUND, lowered.get(20, TimeUnit.SECONDS));
+            CompletableFuture<Priority> plain = p.callAsync(path, Capability.CHAT,
+                    (Engine e, CompletableFuture<Priority> out) -> e.turn.priority());
+            assertEquals(Priority.INTERACTIVE, plain.get(20, TimeUnit.SECONDS), "none asked: its own");
+            CompletableFuture<Priority> raised = Priority.where(Priority.LIVE, () -> p.callAsync(path,
+                    Capability.CHAT, (Engine e, CompletableFuture<Priority> out) -> e.turn.priority()));
+            assertEquals(Priority.INTERACTIVE, raised.get(20, TimeUnit.SECONDS), "not raised");
+        }
+    }
+
+    /**
+     * A live transcription started where a lower class is asked for reads at it, though its reads run later, on the
+     * stream's own thread (#975).
+     */
+    @Test
+    void aLiveTranscriptionStartedAsBatchReadsAsBatch() throws Exception {
+        String id = whisperFile().toString();
+        try (var p = new Hears(shared, hub())) {
+            var vad = new ListeningTest.FakeVad();
+            List<Priority> classes = new CopyOnWriteArrayList<>();
+            p.onRead = e -> classes.add(e.turn.priority());
+            try (var s = Priority.where(Priority.BATCH,
+                    () -> ((Hears.Handle) p.open(id)).listen(ListenOptions.of(16000), ev -> {}, vad))) {
+                s.feed(oneTurn());
+                s.finish().get(20, TimeUnit.SECONDS);
+            }
+            assertFalse(classes.isEmpty());
+            assertTrue(classes.stream().allMatch(c -> c == Priority.BATCH), classes.toString());
         }
     }
 

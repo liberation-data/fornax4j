@@ -139,9 +139,16 @@ class StubEngines implements Engines {
         if (tools && model.equals("no-tools")) throw ApiError.badRequest(model + " can't call tools", "tools");
     }
 
+    /**
+     * The class each embedding call ran at: an embedding's own (interactive), lowered to the one its request asked for,
+     * as an in-process provider's call takes it ({@link org.fornax4j.api.Priority#forCall}).
+     */
+    final List<org.fornax4j.api.Priority> embedClasses = new CopyOnWriteArrayList<>();
+
     /** Each text takes its length in tokens, plus one. */
     @Override public Embeddings embed(String model, List<String> texts) {
         models.add(model);
+        embedClasses.add(org.fornax4j.api.Priority.forCall(org.fornax4j.GpuGate.priority(Capability.EMBEDDING)));
         float[][] out = new float[texts.size()][];
         int tokens = 0;
         for (int i = 0; i < out.length; i++) { out[i] = new float[]{0.6f, 0.8f, 0f, i}; tokens += texts.get(i).length() + 1; }

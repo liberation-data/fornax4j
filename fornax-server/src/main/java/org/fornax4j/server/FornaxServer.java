@@ -16,6 +16,7 @@ import org.fornax4j.api.Fornax;
 import org.fornax4j.api.Image;
 import org.fornax4j.api.LabelScore;
 import org.fornax4j.api.Model;
+import org.fornax4j.api.Priority;
 import org.fornax4j.api.Secret;
 import org.fornax4j.api.Speech;
 import org.fornax4j.api.VideoRequest;
@@ -592,8 +593,8 @@ public final class FornaxServer implements AutoCloseable {
         // detection: whether a detection can run here, which takes ONNX Runtime's library (POST /v1/detections)
         // budget: the model pool's, and where it came from (set, worked out from the machine, or the default)
         // plugins: each one's name, version and the URL of its own listener (null for none)
-        // gpu: each device's GPU gate (GpuGate): what runs now, how often and how long batch work parked for live work,
-        // and the last batch call's yields
+        // gpu: each device's GPU gate (GpuGate): what runs now, how often and how long batch and background work parked
+        // for live work, and the last such call's yields
         if (path.equals("/health"))
             return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading),
                     "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout),
@@ -679,7 +680,12 @@ public final class FornaxServer implements AutoCloseable {
                 status[0] = error(ex, new ApiError(405, "invalid_request_error", method + " isn't allowed on " + path, null, "method_not_allowed"));
                 return;
             }
-            r.handle(ex);
+            Priority asked = requestedPriority(h);
+            if (asked == null) r.handle(ex);
+            else Priority.where(asked, () -> {
+                r.handle(ex);
+                return null;
+            });
             status[0] = ex.getResponseCode();
         } catch (Base64Json.Cut e) {
             // a 200 cut off mid-body: no error can follow it, so the connection is closed unended (below)
@@ -703,6 +709,21 @@ public final class FornaxServer implements AutoCloseable {
                     + (key != null ? " key=" + key : ""));
         }
         if (cut != null) throw cut;   // out of the handler: the JDK's server closes the connection
+    }
+
+    /**
+     * The class the request asked for in its {@value Priority#HEADER} header ({@code live}, {@code interactive},
+     * {@code batch} or {@code background}, in any case), null for none; any other value is a 400 naming the header. The
+     * route runs at it ({@link Priority#where}), so each engine call it makes runs at its own kind's class, lowered to
+     * this one where this one is lower ({@link Priority#forCall}), never raised: one header can go on every request a
+     * client makes, and only lowers what it may. The one place a request's class is decided, so a key's own class,
+     * when keys carry one, lowers it here too.
+     */
+    static Priority requestedPriority(com.sun.net.httpserver.Headers h) {
+        String v = h.getFirst(Priority.HEADER);
+        if (v == null) return null;
+        return Priority.fromWire(v).orElseThrow(() -> ApiError.badRequest(Priority.HEADER + " is " + v.strip()
+                + ": it takes live, interactive, batch or background", Priority.HEADER));
     }
 
     /** The app's route for {@code path}: the one whose path it is, or is under ({@code /api/voice/keys/k1} under {@code /api/voice/keys}); null for none. */
@@ -1303,25 +1324,28 @@ public final class FornaxServer implements AutoCloseable {
 
     /**
      * {@code /health}'s {@code gpu}: each device's GPU gate ({@link GpuGate}) by its key, with what runs on it now
-     * ({@code state}: idle, live, interactive, batch or batch parked), the calls running and waiting, the turns of each
-     * class, batch work's parks: how many, how many of them at a yield point, their time in all and the longest, and
-     * the steps a long park let run, and the last batch call's summary ({@link #job}).
+     * ({@code state}: idle, live, interactive, batch, batch parked, background or background parked), the calls running
+     * and waiting, the turns of each class, batch and background work's parks: how many, how many of them at a yield
+     * point, their time in all and the longest, and the steps a long park let run, and the last batch or background
+     * call's summary ({@link #job}).
      */
     static Map<String, Object> gpuGates() {
         Map<String, Object> out = new java.util.TreeMap<>();
         GpuGate.allStats().forEach((device, g) -> out.put(device, Json.obj("state", g.state(),
                 "live_running", g.liveRunning(), "interactive_running", g.interactiveRunning(),
                 "batch_running", g.batchRunning(), "batch_parked", g.batchParked(), "batch_waiting", g.batchWaiting(),
+                "background_running", g.backgroundRunning(), "background_parked", g.backgroundParked(),
+                "background_waiting", g.backgroundWaiting(),
                 "live_turns", g.liveTurns(), "interactive_turns", g.interactiveTurns(), "batch_turns", g.batchTurns(),
-                "parks", g.parks(), "yields", g.yields(), "parked_ms", millis(g.parked()),
-                "longest_park_ms", millis(g.longestPark()), "max_park_steps", g.maxParkSteps(),
+                "background_turns", g.backgroundTurns(), "parks", g.parks(), "yields", g.yields(),
+                "parked_ms", millis(g.parked()), "longest_park_ms", millis(g.longestPark()), "max_park_steps", g.maxParkSteps(),
                 "last_job", job(g.lastJob()))));
         return out;
     }
 
     /**
-     * {@code /health}'s {@code gpu.last_job}: a batch call's yields, as its summary line in the log has them, as an
-     * object so a client reads the figures rather than parse the line; null for none yet.
+     * {@code /health}'s {@code gpu.last_job}: a batch or background call's yields, as its summary line in the log has
+     * them, as an object so a client reads the figures rather than parse the line; null for none yet.
      */
     static Map<String, Object> job(GpuGate.Job j) {
         if (j == null) return null;

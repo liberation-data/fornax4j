@@ -1,6 +1,6 @@
 package org.fornax4j;
 
-import org.fornax4j.GpuGate.Priority;
+import org.fornax4j.api.Priority;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 

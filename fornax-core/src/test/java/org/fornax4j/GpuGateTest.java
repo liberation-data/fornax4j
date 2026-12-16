@@ -1,6 +1,6 @@
 package org.fornax4j;
 
-import org.fornax4j.GpuGate.Priority;
+import org.fornax4j.api.Priority;
 import org.fornax4j.api.Capability;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
@@ -71,7 +71,7 @@ class GpuGateTest {
 
     static void awaitParked(GpuGate g) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (!g.stats().batchParked()) {
+        while (!g.stats().batchParked() && !g.stats().backgroundParked()) {
             assertTrue(System.nanoTime() < deadline, "never parked: " + g.stats());
             Thread.sleep(5);
         }
@@ -105,8 +105,9 @@ class GpuGateTest {
         assertEquals("live", s.state());
         batch.close();
         assertEquals("idle", g.stats().state());
-        assertEquals(new GpuGate.Stats("test", "idle", 0, 0, false, false, 0, 2, 1, 1, 0, 0, Duration.ZERO,
-                Duration.ZERO, 0, new GpuGate.Job("an image", 0, 0, Duration.ZERO, Duration.ZERO, 0)), g.stats());
+        assertEquals(new GpuGate.Stats("test", "idle", 0, 0, false, false, 0, false, false, 0, 2, 1, 1, 0, 0, 0,
+                Duration.ZERO, Duration.ZERO, 0, new GpuGate.Job("an image", 0, 0, Duration.ZERO, Duration.ZERO, 0)),
+                g.stats());
     }
 
     @Test
@@ -228,6 +229,139 @@ class GpuGateTest {
         CompletableFuture.allOf(others.toArray(CompletableFuture[]::new)).get(5, TimeUnit.SECONDS);
         assertEquals(List.of("b", "c"), order);
         assertEquals(3, g.stats().batchTurns());
+    }
+
+    /** Waits until the gate's queue for the batch turn holds this many calls. */
+    static void awaitQueued(GpuGate g, int n) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (g.queued().size() < n) {
+            assertTrue(System.nanoTime() < deadline, "never queued: " + g.stats());
+            Thread.sleep(5);
+        }
+    }
+
+    /**
+     * Background calls wait for the batch turn after every batch call waiting, whenever those came; each class in
+     * arrival order (#975).
+     */
+    @Test
+    void backgroundCallsGetTheBatchTurnAfterTheBatchCallsWaiting() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        var order = new CopyOnWriteArrayList<String>();
+        var first = g.enter(Priority.BATCH, "a");
+        List<CompletableFuture<Void>> others = new ArrayList<>();
+        var calls = List.of(Map.entry("an index", Priority.BACKGROUND), Map.entry("b", Priority.BATCH),
+                Map.entry("a backup's index", Priority.BACKGROUND), Map.entry("c", Priority.BATCH));
+        for (var call : calls) {
+            others.add(CompletableFuture.runAsync(() -> {
+                try (var t = g.enter(call.getValue(), call.getKey())) {
+                    order.add(call.getKey());
+                    assertEquals(call.getValue(), t.priority());
+                }
+            }));
+            awaitQueued(g, others.size());
+        }
+        assertEquals(List.of(Priority.BATCH, Priority.BATCH, Priority.BACKGROUND, Priority.BACKGROUND), g.queued());
+        var s = g.stats();
+        assertEquals(2, s.batchWaiting());
+        assertEquals(2, s.backgroundWaiting());
+        first.close();
+        CompletableFuture.allOf(others.toArray(CompletableFuture[]::new)).get(5, TimeUnit.SECONDS);
+        assertEquals(List.of("b", "c", "an index", "a backup's index"), order);
+        assertEquals(3, g.stats().batchTurns());
+        assertEquals(2, g.stats().backgroundTurns());
+    }
+
+    /**
+     * A background call holds the batch turn, and the gate's stats say so: as batch work's, under background's own
+     * names.
+     */
+    @Test
+    void aBackgroundCallHoldsTheBatchTurn() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        var index = closed(g.enter(Priority.BACKGROUND, "an index"));
+        var s = g.stats();
+        assertEquals("background", s.state());
+        assertTrue(s.backgroundRunning());
+        assertFalse(s.batchRunning());
+        assertSame(index, g.batchTurn());
+        var chat = g.enter(Priority.INTERACTIVE, "a chat");
+        var resumed = yieldingAt(index, () -> false);
+        awaitParked(g);
+        s = g.stats();
+        assertEquals("interactive", s.state());
+        assertTrue(s.backgroundParked());
+        assertFalse(s.batchParked());
+        chat.close();
+        resumed.get(5, TimeUnit.SECONDS);
+        assertEquals(1, g.stats().yields());
+    }
+
+    /**
+     * Background work has no bound: past maxPark while interactive work runs, it runs no step, as a batch call would;
+     * it stays parked until the interactive work is done (#975).
+     */
+    @Test
+    void aBackgroundCallTakesNoMaxParkStep() throws Exception {
+        GpuGate g = gate(Duration.ofMillis(100));
+        var index = closed(g.enter(Priority.BACKGROUND, "an index"));
+        var chat = g.enter(Priority.INTERACTIVE, "a long chat");
+        var resumed = yieldingAt(index, () -> false);
+        awaitParked(g);
+        Thread.sleep(800);
+        assertFalse(resumed.isDone(), "parked for eight maxParks");
+        assertEquals("interactive", g.stats().state());
+        chat.close();
+        long took = resumed.get(5, TimeUnit.SECONDS);
+        assertTrue(took >= TimeUnit.MILLISECONDS.toNanos(800), took / 1e6 + " ms");
+        assertEquals(0, g.stats().maxParkSteps());
+        assertEquals(0, index.job().maxParkSteps());
+    }
+
+    /** Nor at its start: a background call entering while interactive work runs waits it out, maxPark or not. */
+    @Test
+    void aBackgroundCallParkedAtItsStartTakesNoMaxParkStep() throws Exception {
+        GpuGate g = gate(Duration.ofMillis(100));
+        var chat = g.enter(Priority.INTERACTIVE, "a long chat");
+        var entered = CompletableFuture.supplyAsync(() -> g.enter(Priority.BACKGROUND, "an index"));
+        awaitParked(g);
+        Thread.sleep(500);
+        assertFalse(entered.isDone(), "started past maxPark");
+        chat.close();
+        closed(entered.get(5, TimeUnit.SECONDS));
+        assertEquals(0, g.stats().maxParkSteps());
+    }
+
+    /**
+     * A background call isn't parked for a batch call waiting: it goes on stepping, and the batch call gets the batch
+     * turn once it is done (see the class doc for why).
+     */
+    @Test
+    void aBackgroundCallIsNotParkedForABatchCallWaiting() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        var index = g.enter(Priority.BACKGROUND, "an index");
+        var image = CompletableFuture.supplyAsync(() -> g.enter(Priority.BATCH, "an image"));
+        awaitQueued(g, 1);
+        for (int i = 0; i < 3; i++) step(index);
+        assertEquals(0, g.stats().parks());
+        assertFalse(image.isDone());
+        index.close();
+        var t = closed(image.get(5, TimeUnit.SECONDS));
+        assertSame(t, g.batchTurn());
+        assertEquals("batch", g.stats().state());
+    }
+
+    /** A batch call nested in a background one shares its turn, and so its class: it waits for no one, itself least. */
+    @Test
+    void aBatchCallNestedInABackgroundOneSharesItsTurn() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        try (var index = g.enter(Priority.BACKGROUND, "an index");
+             var nested = g.enter(Priority.BATCH, "its thumbnail")) {
+            assertEquals(Priority.BACKGROUND, nested.priority());
+            assertSame(index, g.batchTurn());
+            assertEquals(1, g.stats().backgroundTurns());
+            assertEquals(0, g.stats().batchTurns());
+        }
     }
 
     /** A batch call waiting for the batch turn gives up when told to stop, and leaves the queue. */

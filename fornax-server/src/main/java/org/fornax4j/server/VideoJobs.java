@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.api.Priority;
 import org.fornax4j.api.Video;
 import org.fornax4j.api.VideoProgress;
 import org.fornax4j.internal.Stopper;
@@ -186,6 +187,11 @@ final class VideoJobs implements AutoCloseable {
         final Long seed;
         /** The size asked for: the draft's, for two-stage. */
         final int draftWidth, draftHeight;
+        /**
+         * The class its request asked for ({@link FornaxServer#requestedPriority}), null for none: taken here, on the
+         * request's thread, for the maker's thread, which has none, to make the clip at.
+         */
+        final Priority priority = Priority.requested().orElse(null);
         /** Told by {@link #retire}: stops the clip between its steps. */
         final Stopper stop = new Stopper();
         Status status = Status.QUEUED;
@@ -434,7 +440,8 @@ final class VideoJobs implements AutoCloseable {
         Video clip = null;
         Path file = null;
         try {
-            clip = engines.video(plan, p -> progress(job, p), job.stop);
+            clip = job.priority == null ? engines.video(plan, p -> progress(job, p), job.stop)
+                    : Priority.where(job.priority, () -> engines.video(plan, p -> progress(job, p), job.stop));
             synchronized (folder) {
                 file = dir().resolve(job.id + ".mp4");
                 Files.write(file, clip.mp4());

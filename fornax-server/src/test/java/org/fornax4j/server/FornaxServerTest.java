@@ -179,7 +179,7 @@ class FornaxServerTest {
 
     /** /health says each device's GPU gate: what runs on it now, its turns and its batch work's parks (#914). */
     @Test void healthSaysTheGpuGate() throws Exception {
-        try (var t = org.fornax4j.GpuGate.of("0").enter(org.fornax4j.GpuGate.Priority.LIVE, "a test's")) {
+        try (var t = org.fornax4j.GpuGate.of("0").enter(org.fornax4j.api.Priority.LIVE, "a test's")) {
             var r = json(getPath("/health"));
             assertEquals("live", get(r, "gpu", "0", "state"));
             assertTrue(((Number) get(r, "gpu", "0", "live_running")).intValue() >= 1, r.toString());
@@ -189,6 +189,73 @@ class FornaxServerTest {
                     "max_park_steps", "last_job"))
                 assertTrue(((Map<?, ?>) get(r, "gpu", "0")).containsKey(k), k + " in " + r);
         }
+    }
+
+    /**
+     * /health says a background call holding the batch turn, and background calls waiting, under background's names
+     * (#975).
+     */
+    @Test void healthSaysBackgroundWork() throws Exception {
+        var gate = org.fornax4j.GpuGate.of("0");
+        long before = ((Number) get(json(getPath("/health")), "gpu", "0", "background_turns")).longValue();
+        try (var t = gate.enter(org.fornax4j.api.Priority.BACKGROUND, "a test's index")) {
+            var waiting = java.util.concurrent.CompletableFuture.supplyAsync(
+                    () -> gate.enter(org.fornax4j.api.Priority.BACKGROUND, "another test's index"));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (gate.stats().backgroundWaiting() < 1) {
+                assertTrue(System.nanoTime() < deadline, "never queued: " + gate.stats());
+                Thread.sleep(5);
+            }
+            var r = json(getPath("/health"));
+            assertEquals("background", get(r, "gpu", "0", "state"));
+            assertEquals(true, get(r, "gpu", "0", "background_running"));
+            assertEquals(false, get(r, "gpu", "0", "background_parked"));
+            assertEquals(1L, ((Number) get(r, "gpu", "0", "background_waiting")).longValue());
+            assertEquals(false, get(r, "gpu", "0", "batch_running"), "batch's own, not background's");
+            assertEquals(before + 1, ((Number) get(r, "gpu", "0", "background_turns")).longValue());
+            t.close();
+            waiting.get(10, TimeUnit.SECONDS).close();
+        }
+    }
+
+    /**
+     * {@code X-Fornax-Priority} sets the class a request's engine calls run at, lowered to it from their own, never
+     * raised: an embedding is interactive, so {@code batch} and {@code background} lower it, and {@code live} is taken
+     * as asking for no more than its own, as a client may send one header on every request (#975).
+     */
+    @Test void thePriorityHeaderLowersARequestsCallsNeverRaisesThem() throws Exception {
+        var sent = new java.util.LinkedHashMap<String, org.fornax4j.api.Priority>();
+        sent.put("live", org.fornax4j.api.Priority.INTERACTIVE);
+        sent.put("interactive", org.fornax4j.api.Priority.INTERACTIVE);
+        sent.put("batch", org.fornax4j.api.Priority.BATCH);
+        sent.put("background", org.fornax4j.api.Priority.BACKGROUND);
+        sent.put("Background", org.fornax4j.api.Priority.BACKGROUND);
+        for (var e : sent.entrySet()) {
+            engines.embedClasses.clear();
+            var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/embeddings"))
+                    .header("Content-Type", "application/json").header("X-Fornax-Priority", e.getKey())
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"input\": \"a\"}")).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, r.statusCode(), r.body());
+            assertEquals(List.of(e.getValue()), engines.embedClasses, e.getKey());
+        }
+        engines.embedClasses.clear();
+        assertEquals(200, post("/v1/embeddings", "{\"input\": \"a\"}").statusCode());
+        assertEquals(List.of(org.fornax4j.api.Priority.INTERACTIVE), engines.embedClasses, "none sent: its own");
+    }
+
+    /** A class the header doesn't know is the request's mistake: a 400 that names the header, before any work. */
+    @Test void aBadPriorityHeaderIsA400NamingIt() throws Exception {
+        engines.embedClasses.clear();
+        var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/embeddings"))
+                .header("Content-Type", "application/json").header("X-Fornax-Priority", "urgent")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"input\": \"a\"}")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(400, r.statusCode(), r.body());
+        assertEquals("X-Fornax-Priority", get(json(r), "error", "param"));
+        assertEquals("X-Fornax-Priority is urgent: it takes live, interactive, batch or background",
+                get(json(r), "error", "message"));
+        assertEquals(List.of(), engines.embedClasses, "no work done");
     }
 
     /** /health's last_job is the last batch call's yields, as an object of figures, not its log line; null for none. */
