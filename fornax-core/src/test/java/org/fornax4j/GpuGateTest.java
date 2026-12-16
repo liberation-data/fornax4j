@@ -333,22 +333,58 @@ class GpuGateTest {
     }
 
     /**
-     * A background call isn't parked for a batch call waiting: it goes on stepping, and the batch call gets the batch
-     * turn once it is done (see the class doc for why).
+     * A background call parks at its next step for a batch call waiting, as for live or interactive work, and hands it
+     * the batch turn; it takes the turn back once the batch call is done (#975). This replaces the rule that a
+     * background call wasn't parked for batch work, under which the batch call waited for the whole background call.
      */
     @Test
-    void aBackgroundCallIsNotParkedForABatchCallWaiting() throws Exception {
+    void aBackgroundCallParksAtItsNextStepForABatchCallWaiting() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        var index = g.enter(Priority.BACKGROUND, "an index");
+        var index = closed(g.enter(Priority.BACKGROUND, "an index"));
         var image = CompletableFuture.supplyAsync(() -> g.enter(Priority.BATCH, "an image"));
         awaitQueued(g, 1);
-        for (int i = 0; i < 3; i++) step(index);
-        assertEquals(0, g.stats().parks());
-        assertFalse(image.isDone());
-        index.close();
-        var t = closed(image.get(5, TimeUnit.SECONDS));
+        var resumed = yieldingAt(index, () -> false);
+        var t = image.get(5, TimeUnit.SECONDS);
         assertSame(t, g.batchTurn());
-        assertEquals("batch", g.stats().state());
+        var s = g.stats();
+        assertEquals("batch", s.state());
+        assertTrue(s.batchRunning() && s.backgroundParked() && !s.backgroundRunning(), s.toString());
+        Thread.sleep(100);
+        assertFalse(resumed.isDone(), "the index ran beside the image");
+        t.close();
+        resumed.get(5, TimeUnit.SECONDS);
+        assertSame(index, g.batchTurn());
+        assertEquals("background", g.stats().state());
+        assertEquals(1, index.job().yields());
+        assertEquals(1, g.stats().backgroundTurns(), "the same turn, taken back");
+    }
+
+    /**
+     * A background call parked for interactive work hands the batch turn to a batch call that comes meanwhile, at
+     * once: the batch call doesn't wait for the background call, only for the interactive work, as any batch call does,
+     * and runs first once that is done; the background call goes on after it (#975).
+     */
+    @Test
+    void aParkedBackgroundCallHandsTheBatchTurnToABatchCall() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        var index = closed(g.enter(Priority.BACKGROUND, "an index"));
+        var chat = g.enter(Priority.INTERACTIVE, "a chat");
+        var resumed = yieldingAt(index, () -> false);
+        awaitParked(g);
+        var image = CompletableFuture.supplyAsync(() -> g.enter(Priority.BATCH, "an image"));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!g.stats().batchParked()) {   // it took the turn, and parks at its start for the chat
+            assertTrue(System.nanoTime() < deadline, "never took the turn: " + g.stats());
+            Thread.sleep(5);
+        }
+        assertTrue(g.stats().backgroundParked() && !g.stats().backgroundRunning(), g.stats().toString());
+        chat.close();
+        var t = image.get(5, TimeUnit.SECONDS);
+        assertSame(t, g.batchTurn());
+        assertFalse(resumed.isDone(), "the index ran beside the image");
+        t.close();
+        resumed.get(5, TimeUnit.SECONDS);
+        assertSame(index, g.batchTurn());
     }
 
     /** A batch call nested in a background one shares its turn, and so its class: it waits for no one, itself least. */

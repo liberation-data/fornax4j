@@ -169,9 +169,10 @@ read) and `reason`, the figures it came from, as the server's first lines say it
 machine's 121.5 GB less the 16 GB floor"}`.
 `gpu` is each device's [GPU gate](/docs/guides/model-pool/#sharing-the-gpu), by its key (`"0"`): `state`, what runs on
 it now (`idle`, `live`, `interactive`, `batch`, `batch parked`, `background` or `background parked`), `live_running`,
-`interactive_running`, `batch_running`, `batch_parked`, `batch_waiting`, `background_running`, `background_parked` and
-`background_waiting`, the turns of each class so far (`live_turns`, `interactive_turns`, `batch_turns`,
-`background_turns`), batch and background work's parks: `parks`, `yields` (those of them between two steps of a call,
+`interactive_running`, `batch_running`, `batch_parked`, `batch_waiting`, `background_running`, `background_parked` (a
+background call that handed the turn to a batch call is parked but not running) and `background_waiting`, the turns
+of each class so far (`live_turns`, `interactive_turns`, `batch_turns`, `background_turns`), batch and background
+work's parks: `parks`, `yields` (those of them between two steps of a call,
 not at its start), `parked_ms` in all, `longest_park_ms`, and `max_park_steps`, the steps a long park let a batch call
 run, and `last_job`, the last batch or background call's yields, once it is done: `{"what": "IMAGE:flux2-klein", "yield_points": 16, "yields": 5, "waited_ms":
 3200.0, "longest_park_ms": 1100.0, "max_park_steps": 0}` (`null` before the first).
