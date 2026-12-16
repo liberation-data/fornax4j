@@ -537,6 +537,9 @@ class FineTunesTest {
     static final String UP = "acme/Up";
     /** An upscaler of another shape than the base's, as a temporal one is beside a spatial one. */
     static final byte[] TEMPORAL = safetensors("up.weight", "BF16", shape(4, 8));
+    /** A text encoder of another width than the base's, as one retrained for another model would be. */
+    static final byte[] MISFIT_ENCODER = safetensors("model.embed_tokens.weight", "BF16", shape(32, 24),
+            "model.layers.0.mlp.weight", "BF16", shape(24, 24));
 
     /** acme/Up: its diffusion model at Q8_0 (and Q4_K_M too, where {@code q4}), and these upscalers, all bf16. */
     private List<FakeHub.File> up(boolean q4, byte[]... upscalers) {
@@ -708,6 +711,52 @@ class FineTunesTest {
         assertNothingDownloaded();
     }
 
+    /**
+     * A part none of whose files fits is said with a chosen part that doesn't fit, in one refusal whose one pull takes
+     * the base's for both: not one pull per refusal, each refused for the next part (#898).
+     */
+    @Test void aPartNoneOfWhoseFilesFitsIsRefusedWithTheOthersThatDont() throws Exception {
+        up(false, TEMPORAL, another(TEMPORAL, 1));
+        fake.add(UP, "split/text_encoders/up-encoder-bf16.safetensors", MISFIT_ENCODER, true);
+        FineTunePlan.Refusal r = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Up:q8_0"), List.of()).refusal();
+        assertEquals(FineTunePlan.Refusal.MISFIT, r.reason());
+        assertEquals(List.of("llm", "upscaler"), r.keep());
+        assertTrue(r.message().startsWith("acme/Up split/text_encoders/up-encoder-bf16.safetensors doesn't fit in place of "
+                + "tiny-distilled's llm.\n"), r.message());
+        assertTrue(r.message().contains("\nacme/Up split/latent_upscale_models/up-a-x2-bf16.safetensors doesn't fit in place of "
+                + "tiny-distilled's upscaler.\n"), r.message());
+        assertTrue(r.message().endsWith("To use the base's text encoder and upscaler instead (" + FineTunes.MAY_DIFFER + "):\n"
+                + "→ fornax pull tiny-distilled+acme/Up:q8_0 --keep llm,upscaler\nNothing was downloaded."), r.message());
+        assertNull(hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Up:q8_0"), r.keep()).refusal());
+        assertNothingDownloaded();
+    }
+
+    /**
+     * A VAE file in the folder both VAE roles share that fits neither no longer refuses the repo before its variants
+     * are offered: each variant says it with the rest that doesn't fit, and one pull takes the base's for all of them.
+     */
+    @Test void aVaeThatFitsNeitherRoleIsSaidWithTheRestThatDont() throws Exception {
+        String repo = "acme/Lt";
+        byte[] tuned = gguf(Map.of("general.architecture", "ltxv"), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
+        fake.add(repo, "split/diffusion_models/lt-Q4_K_M.gguf", tuned, true);
+        fake.add(repo, "split/diffusion_models/lt-Q8_0.gguf", java.util.Arrays.copyOf(tuned, tuned.length + 1), true);
+        fake.add(repo, "split/text_encoders/lt-encoder.safetensors", MISFIT_ENCODER, true);
+        fake.add(repo, "split/vae/lt-vae.safetensors", safetensors("first_stage_model.conv.weight", "BF16", shape(4, 4)), true);
+        FineTuneOffer offer = hub(false).offerFineTune(FineTuneRef.parse("tiny-distilled+acme/Lt"), List.of(),
+                b -> org.fornax4j.MemoryCheck.Fit.FITS);
+        assertEquals(List.of("q4_k_m", "q8_0"), offer.options().stream().map(FineTuneOffer.Option::variant).toList());
+        var q8 = offer.option("q8_0").orElseThrow();
+        assertEquals("fornax pull tiny-distilled+acme/Lt:q8_0 --keep llm,vae,audio_vae", q8.keepInstead());
+        assertEquals("text encoder, VAE and audio VAE", q8.keptInsteadWords());
+        String m = q8.plan().refusal().message();
+        assertTrue(m.contains("lt-encoder.safetensors doesn't fit in place of tiny-distilled's llm.\n"), m);
+        assertTrue(m.contains("lt-vae.safetensors fits none of tiny-distilled's vae, audio_vae.\n"), m);
+        // it settles in one step
+        assertNull(hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Lt:q8_0"), List.of("llm", "vae", "audio_vae"))
+                .refusal());
+        assertNothingDownloaded();
+    }
+
     @Test void aRoleIsSaidInWords() {
         assertEquals("text encoder", FineTunes.roleNoun("llm"));
         assertEquals("text encoder", FineTunes.roleNoun("text_encoder"));
@@ -715,6 +764,9 @@ class FineTunesTest {
         assertEquals("audio VAE", FineTunes.roleNoun("audio_vae"));
         assertEquals("diffusion model", FineTunes.roleNoun("diffusion_model"));
         assertEquals("upscaler", FineTunes.roleNoun("upscaler"));
+        assertEquals("", FineTunes.roleNouns(List.of()));
+        assertEquals("VAE and text encoder", FineTunes.roleNouns(List.of("vae", "llm")));
+        assertEquals("text encoder, VAE and audio VAE", FineTunes.roleNouns(List.of("llm", "vae", "audio_vae")));
     }
 
     // ---- every command a refusal suggests settles what it was refused for (#898) ----
@@ -727,7 +779,8 @@ class FineTunesTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"tune", "tune-keep-vae", "tune-bad-variant", "up-two-same",
             "up-spatial-temporal", "up-none-fit", "up-named-other", "fp8-word", "mix", "mix2", "bad", "two-parts", "two-parts-q8",
-            "two-parts-shared", "plain-bad-variant", "two-parts-up", "single-two-fit", "single-misfit", "single-vae-misfit"})
+            "two-parts-shared", "plain-bad-variant", "two-parts-up", "single-two-fit", "single-misfit", "single-vae-misfit",
+            "parts-misfit", "parts-misfit-none-fit", "vae-unfit-and-encoder"})
     void everySuggestedCommandSettlesThePart(String shape) throws Exception {
         String start = repoShape(shape);
         List<String> keep = shape.equals("tune-keep-vae") ? List.of("vae") : List.of();
@@ -745,7 +798,8 @@ class FineTunesTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"tune", "tune-bad-variant", "up-two-same",
             "up-spatial-temporal", "up-none-fit", "up-named-other", "fp8-word", "mix", "mix2", "bad", "two-parts", "two-parts-q8",
-            "two-parts-shared", "plain-bad-variant", "two-parts-up", "single-two-fit", "single-misfit", "single-vae-misfit"})
+            "two-parts-shared", "plain-bad-variant", "two-parts-up", "single-two-fit", "single-misfit", "single-vae-misfit",
+            "parts-misfit", "parts-misfit-none-fit", "vae-unfit-and-encoder"})
     void everyHintedCommandSettlesThePart(String shape) throws Exception {
         String repo = FineTuneRef.parse(repoShape(shape)).repo();
         fake.cardData(repo, "{\"base_model\": \"" + BASE_REPO + "\"}");
@@ -809,6 +863,27 @@ class FineTunesTest {
             case "single-vae-misfit" -> {   // one file in vae/ that fits neither VAE
                 fake.add("acme/One", "split/vae/one-vae-bf16.safetensors", UPSCALER, true);
                 yield "tiny-distilled+acme/One";
+            }
+            // several parts that don't load (#898): one pull, its --keep naming them all, settles every one
+            case "parts-misfit" -> {   // a text encoder and an upscaler, each of another shape
+                fake.add("acme/Enc", "split/diffusion_models/enc-Q8_0.gguf", q8.content(), true);
+                fake.add("acme/Enc", "split/text_encoders/enc-encoder.safetensors", MISFIT_ENCODER, true);
+                fake.add("acme/Enc", "split/latent_upscale_models/enc-up.safetensors", TEMPORAL, true);
+                yield "tiny-distilled+acme/Enc";
+            }
+            case "vae-unfit-and-encoder" -> {   // diffusion models that fit, a text encoder of another shape, and a VAE
+                // file in the folder both VAE roles share that fits neither
+                byte[] tuned = gguf(Map.of("general.architecture", "ltxv"), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
+                fake.add("acme/Lt", "split/diffusion_models/lt-Q4_K_M.gguf", tuned, true);
+                fake.add("acme/Lt", "split/diffusion_models/lt-Q8_0.gguf", java.util.Arrays.copyOf(tuned, tuned.length + 1), true);
+                fake.add("acme/Lt", "split/text_encoders/lt-encoder.safetensors", MISFIT_ENCODER, true);
+                fake.add("acme/Lt", "split/vae/lt-vae.safetensors", safetensors("first_stage_model.conv.weight", "BF16", shape(4, 4)), true);
+                yield "tiny-distilled+acme/Lt";
+            }
+            case "parts-misfit-none-fit" -> {   // a text encoder of another shape, and two upscalers neither of which fits
+                up(false, TEMPORAL, another(TEMPORAL, 1));
+                fake.add(UP, "split/text_encoders/up-encoder-bf16.safetensors", MISFIT_ENCODER, true);
+                yield "tiny-distilled+acme/Up";
             }
             case "two-parts", "two-parts-q8", "two-parts-shared" -> {
                 // the diffusion model and the text encoder each in several precisions: q8_0 and q4_k_m (or fp8) against

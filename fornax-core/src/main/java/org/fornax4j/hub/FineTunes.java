@@ -265,4 +265,10 @@ public final class FineTunes {
             default -> role.replace('_', ' ');
         };
     }
+
+    /** Roles in words, as a sentence lists them: "text encoder", "VAE and text encoder", "VAE, audio VAE and text encoder". */
+    public static String roleNouns(java.util.Collection<String> roles) {
+        List<String> w = roles.stream().map(FineTunes::roleNoun).toList();
+        return w.size() < 2 ? String.join("", w) : String.join(", ", w.subList(0, w.size() - 1)) + " and " + w.get(w.size() - 1);
+    }
 }
