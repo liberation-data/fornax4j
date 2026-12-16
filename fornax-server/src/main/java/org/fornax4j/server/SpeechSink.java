@@ -28,8 +28,11 @@ sealed interface SpeechSink extends AutoCloseable {
      */
     void start(HttpExchange ex, int sampleRate) throws IOException;
 
-    /** One piece's speech, and the text it speaks. */
-    void piece(Speech speech, String text) throws IOException;
+    /**
+     * One piece's speech, the text it speaks, and which piece it is ({@code piece}, from 1) of how many
+     * ({@code pieces}): how far the speech has got, for an encoding with somewhere to say it.
+     */
+    void piece(Speech speech, String text, int piece, int pieces) throws IOException;
 
     /** The end of a whole reply. */
     void end() throws IOException;
@@ -50,7 +53,8 @@ sealed interface SpeechSink extends AutoCloseable {
 
     /**
      * {@code stream_format: "sse"}: OpenAI's speech events, {@code data: {"type": "speech.audio.delta", "audio": ...}}
-     * of base64 16-bit little-endian mono PCM, with {@code text}, the piece it speaks, beside OpenAI's fields; then
+     * of base64 16-bit little-endian mono PCM, with Fornax4j's own beside OpenAI's fields (which OpenAI's clients pass
+     * over): {@code text}, the piece it speaks, and {@code piece} and {@code pieces}, which piece it is of how many; then
      * {@code {"type": "speech.audio.done"}}. No {@code [DONE]}: OpenAI's speech stream has none. A failure once started
      * is an error event, as a chat stream's is; an Error is thrown on and the stream closed without one, as chat's is.
      */
@@ -73,9 +77,10 @@ sealed interface SpeechSink extends AutoCloseable {
             sse = new Sse(ex, onGone);
         }
 
-        @Override public void piece(Speech speech, String text) {
+        @Override public void piece(Speech speech, String text, int piece, int pieces) {
             sse.data(Json.obj("type", "speech.audio.delta",
-                    "audio", Base64.getEncoder().encodeToString(Wav.pcm16le(speech.samples())), "text", text));
+                    "audio", Base64.getEncoder().encodeToString(Wav.pcm16le(speech.samples())), "text", text,
+                    "piece", piece, "pieces", pieces));
         }
 
         @Override public void end() { sse.data(Json.obj("type", "speech.audio.done")); }
@@ -118,8 +123,11 @@ sealed interface SpeechSink extends AutoCloseable {
             if (wav) out.write(Wav.streamedHeader(sampleRate, 2));
         }
 
-        /** Throws a {@link Base64Json.Cut} for a write that fails (the client gone), once the work is stopped. */
-        @Override public void piece(Speech speech, String text) {
+        /**
+         * Throws a {@link Base64Json.Cut} for a write that fails (the client gone), once the work is stopped. The text
+         * and the piece's number aren't sent: raw audio is nothing but samples, with nowhere to put them.
+         */
+        @Override public void piece(Speech speech, String text, int piece, int pieces) {
             try {
                 if (!wav) out.write(Wav.pcm16le(speech.samples()));
                 else {

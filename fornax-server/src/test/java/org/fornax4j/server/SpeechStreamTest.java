@@ -89,6 +89,8 @@ class SpeechStreamTest {
         List<Object> events = events(r.body());
         assertEquals(4, events.size(), events.toString());
         assertEquals(List.of("Hello there.", "How are you?", "Fine!"), events.subList(0, 3).stream().map(e -> get(e, "text")).toList());
+        assertEquals(List.of("1/3", "2/3", "3/3"), events.subList(0, 3).stream().map(e -> get(e, "piece") + "/" + get(e, "pieces")).toList(),
+                "which piece each is, of how many");
         for (Object e : events.subList(0, 3)) {
             assertEquals("speech.audio.delta", get(e, "type"));
             assertArrayEquals(engines.speech.samples(), pcm(e), "the engine's samples, exactly");
@@ -315,6 +317,8 @@ class SpeechStreamTest {
             List<SpeechChunk> chunks = new CopyOnWriteArrayList<>();
             fornax.speaker("kokoro").speakAsync(THREE, "af_heart", 1.5f, 16000, chunks::add).get(5, TimeUnit.SECONDS);
             assertEquals(List.of("Hello there.", "How are you?", "Fine!"), chunks.stream().map(SpeechChunk::text).toList());
+            assertEquals(List.of("Part 1 of 3", "Part 2 of 3", "Part 3 of 3"), chunks.stream().map(c -> c.progress().message()).toList(),
+                    "the server's pieces, as in-process");
             for (SpeechChunk c : chunks) {
                 assertEquals(16000, c.sampleRate());
                 assertArrayEquals(Resampling.speech(engines.speech, 16000).samples(), c.samples(), "the server's samples, exactly");

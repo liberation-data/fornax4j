@@ -40,7 +40,8 @@ public final class SpeechStream extends CompletableFuture<Void> {
      * {@code speaker}'s default {@link Speaker#speakAsync}: checked here as {@link Speaker#speak(String, String, float,
      * int)} checks a call, then cut into pieces ({@link SpeechPieces}) and spoken one after another, each by that
      * method, on a virtual thread of its own, as a {@link Speaker} that has nothing to stop part-way (a model speaks a
-     * piece in one go) runs one.
+     * piece in one go) runs one. Each chunk says its piece's number, and how many there are, as the pieces are all known
+     * before the first is spoken.
      *
      * @throws IllegalArgumentException as {@link Speaker#speak(String, String, float, int)} throws it for the call, here
      *         and not from the future
@@ -51,10 +52,11 @@ public final class SpeechStream extends CompletableFuture<Void> {
         var out = new SpeechStream(onChunk);
         Thread.ofVirtual().name("fornax-speech-stream").start(() -> {
             try {
-                for (String piece : pieces) {
+                for (int i = 0; i < pieces.size(); i++) {
                     if (out.isDone()) return;   // cancelled: the next piece isn't started
+                    String piece = pieces.get(i);
                     Speech s = speaker.speak(piece, voice, speed, sampleRate);
-                    if (!out.give(new SpeechChunk(s.samples(), s.sampleRate(), piece))) return;
+                    if (!out.give(new SpeechChunk(s.samples(), s.sampleRate(), piece, i + 1, pieces.size()))) return;
                 }
                 out.complete(null);
             } catch (Throwable t) { out.completeExceptionally(t); }

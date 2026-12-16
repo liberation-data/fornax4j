@@ -67,6 +67,10 @@ class SpeakerTest {
             threads.add(Thread.currentThread());
         }).get(5, TimeUnit.SECONDS);
         assertEquals(List.of("Hello there.", "How are you?", "Fine!"), chunks.stream().map(SpeechChunk::text).toList());
+        assertEquals(List.of(1, 2, 3), chunks.stream().map(SpeechChunk::piece).toList(), "each says which piece it is");
+        assertTrue(chunks.stream().allMatch(c -> c.pieces() == 3), "of how many, from the first");
+        assertEquals(List.of("Part 1 of 3", "Part 2 of 3", "Part 3 of 3"),
+                chunks.stream().map(c -> c.progress().message()).toList());
         assertEquals(List.of("Hello there.|af_heart|1.5", "How are you?|af_heart|1.5", "Fine!|af_heart|1.5"), s.asked);
         assertEquals(12, chunks.get(0).samples().length, "each piece's own speech");
         assertTrue(chunks.stream().allMatch(c -> c.sampleRate() == 24000));
@@ -80,6 +84,43 @@ class SpeakerTest {
         s.speakAsync("One. Two.", null, 0, 16000, chunks::add).get(5, TimeUnit.SECONDS);
         assertEquals(List.of(16000, 16000), chunks.stream().map(SpeechChunk::sampleRate).toList());
         assertEquals(Resampling.speech(new Speech(new float[4], 24000), 16000).samples().length, chunks.get(0).samples().length);
+    }
+
+    /** A long first sentence is cut at a clause: the pieces count the clause as one. */
+    @Test
+    void aClauseIsAPieceOfItsOwn() throws Exception {
+        Recording s = new Recording();
+        List<SpeechChunk> chunks = new CopyOnWriteArrayList<>();
+        s.speakAsync("This first sentence, which runs on for rather more than sixty characters, ends here. Short.",
+                null, 0, 0, chunks::add).get(5, TimeUnit.SECONDS);
+        assertEquals(List.of("This first sentence,", "which runs on for rather more than sixty characters, ends here.",
+                "Short."), chunks.stream().map(SpeechChunk::text).toList());
+        assertEquals(List.of("1/3", "2/3", "3/3"), chunks.stream().map(c -> c.piece() + "/" + c.pieces()).toList());
+    }
+
+    /** A chunk's piece and count, checked; as a Progress, so speech shows its progress as an image's steps do. */
+    @Test
+    void aChunkSaysWhichPieceItIsAsAProgress() {
+        float[] none = new float[0];
+        Progress p = new SpeechChunk(none, 24000, "Two.", 2, 5).progress();
+        assertEquals(new Progress(2, 5, "Part 2 of 5"), p);
+        assertEquals(0.4, p.fraction(), 1e-9);
+        assertEquals(new Progress(1, 1, "Part 1 of 1"), new SpeechChunk(none, 24000, "One.", 1, 1).progress());
+
+        SpeechChunk old = new SpeechChunk(none, 24000, "Hi.");
+        assertEquals(0, old.piece(), "the old constructor's: unknown");
+        assertEquals(0, old.pieces());
+        assertEquals(new Progress(0, 0, "Speaking"), old.progress());
+        assertTrue(Double.isNaN(old.progress().fraction()));
+        assertEquals(new Progress(3, 0, "Part 3"), new SpeechChunk(none, 24000, "Hi.", 3, 0).progress(),
+                "a piece's number without their count");
+
+        for (int[] bad : new int[][] {{-1, 0}, {0, -1}, {0, 2}, {3, 2}, {-1, 2}})
+            assertThrows(IllegalArgumentException.class, () -> new SpeechChunk(none, 24000, "Hi.", bad[0], bad[1]),
+                    bad[0] + " of " + bad[1]);
+        assertThrows(IllegalArgumentException.class, () -> new SpeechChunk(none, 0, "Hi.", 1, 1));
+        assertThrows(NullPointerException.class, () -> new SpeechChunk(null, 24000, "Hi.", 1, 1));
+        assertThrows(NullPointerException.class, () -> new SpeechChunk(none, 24000, null, 1, 1));
     }
 
     /** Everything speak refuses, refused here and now, not by the future: nothing is spoken. */
