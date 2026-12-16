@@ -1822,7 +1822,8 @@ class FornaxTest {
             for (String bad : List.of(delta.apply(1.5, 2), delta.apply(-1, 2), delta.apply("\"1\"", 2), delta.apply(1, 1e10),
                     delta.apply(1, "true"), delta.apply(0, 2), delta.apply(3, 2), delta.apply(1, 2) + delta.apply(2, 3),
                     delta.apply(2, 2) + delta.apply(1, 2), delta.apply(1, 2) + delta.apply(1, 2),
-                    delta.apply(1, 2) + delta.apply(null, null), delta.apply(2, null) + delta.apply(1, null))) {
+                    delta.apply(1, 2) + delta.apply(null, null), delta.apply(2, null) + delta.apply(1, null),
+                    delta.apply(1, null) + delta.apply(null, null))) {
                 var e = assertThrows(UnexpectedReplyException.class,
                         () -> server.speechEvents(sse(bad + done), 16000, new SpeechStream(c -> {})), bad);
                 assertFalse(e.getMessage().contains("Hi."), "in this client's words, not the reply's");

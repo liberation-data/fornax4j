@@ -992,7 +992,7 @@ final class RemoteServer {
             int pieces = pieceNumber(e.get("pieces"), "pieces");
             if (count >= 0 && pieces != count)
                 throw new UnexpectedReplyException(shown, "streamed speech whose number of pieces changed part-way");
-            if (pieces > 0 ? piece < 1 || piece > pieces || piece <= last : piece != 0 && piece <= last)
+            if (pieces > 0 && (piece < 1 || piece > pieces) || last > 0 && piece <= last)
                 throw new UnexpectedReplyException(shown, "streamed a piece of speech out of order or out of range");
             count = pieces;
             last = piece;
