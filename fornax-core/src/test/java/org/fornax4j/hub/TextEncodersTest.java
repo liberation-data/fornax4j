@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -65,6 +66,31 @@ class TextEncodersTest {
         for (int i = 0; i < 32; i++) sb.append(", \"model.visual.blocks.").append(i).append(".attn.qkv.weight\": {\"shape\": [1, 1]}");
         sb.append(", \"model.language_model.vision_tower.encoder.layers.40.weight\": {\"shape\": [1, 1]}");
         assertEquals(Optional.of(new TextEncoders.Shape(null, 3584, 28)), TextEncoders.shape(safetensors("vl.safetensors", sb.append('}').toString())));
+    }
+
+    @Test void anEmbeddingWidthThatIsntACountIsNoShape() throws Exception {
+        for (String width : List.of("-8", "0", "1e30", "2147483648", "\"16\"", "null")) {
+            String json = "{\"model.embed_tokens.weight\": {\"shape\": [32, " + width + "]}, \"model.layers.0.mlp.weight\": {\"shape\": [1, 1]}}";
+            assertEquals(Optional.empty(), TextEncoders.shape(safetensors("w.safetensors", json)), "width " + width);
+        }
+        // the header's first embedding table is the one read, and its own blocks counted
+        String later = "{\"a.embed_tokens.weight\": {\"shape\": [32, 16]}, \"a.layers.0.w\": {\"shape\": [1]}, "
+                + "\"b.embed_tokens.weight\": {\"shape\": [32, 8]}, \"b.layers.0.w\": {\"shape\": [1]}, \"b.layers.1.w\": {\"shape\": [1]}}";
+        assertEquals(Optional.of(new TextEncoders.Shape(null, 16, 1)), TextEncoders.shape(safetensors("later.safetensors", later)));
+    }
+
+    @Test void namedShapeReadsWidthAndCountsOnlyTheEmbeddingsOwnBlocks() {
+        Map<String, long[]> t = new java.util.LinkedHashMap<>();
+        t.put("model.embed_tokens.weight", new long[] {32, 16});
+        t.put("model.layers.0.w", new long[] {1});
+        t.put("model.layers.1.w", new long[] {1});
+        t.put("vision.layers.0.w", new long[] {1});   // another tower's, not counted
+        assertEquals(Optional.of(new TextEncoders.Shape(null, 16, 2)), TextEncoders.namedShape(t));
+        t.remove("model.layers.0.w");
+        t.remove("model.layers.1.w");
+        assertEquals(Optional.empty(), TextEncoders.namedShape(t), "no blocks");
+        assertEquals(Optional.empty(), TextEncoders.namedShape(Map.of("blk.0.w", new long[] {1})), "no embedding table");
+        assertEquals(Optional.empty(), TextEncoders.namedShape(Map.of("model.embed_tokens.weight", new long[] {16})), "not a table");
     }
 
     @Test void aSafetensorsHeaderLengthOutOfRangeIsNoShape() throws Exception {

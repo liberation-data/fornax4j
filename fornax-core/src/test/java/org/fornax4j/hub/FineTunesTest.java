@@ -1217,6 +1217,89 @@ class FineTunesTest {
         assertNothingDownloaded();
     }
 
+    /**
+     * A GGUF text encoder that names its tensors as the base's safetensors file does, not as llama.cpp does, and whose
+     * metadata gives no shape (as some ComfyUI fine-tunes ship theirs) is held to the base's by the shape its tensors
+     * give: one of the base's width and layers is the fine-tune's own, one of another is refused (#968).
+     */
+    @Test void aGgufTextEncoderNamedAsSafetensorsIsHeldToTheBaseByItsTensors() throws Exception {
+        fake.add("acme/Enc", "split/diffusion_models/enc-Q8_0.gguf", q8.content(), true);
+        fake.add("acme/Enc", "split/text_encoders/gguf/enc-Q8_0.gguf", gguf(Map.of("general.architecture", "gemma4"),
+                "model.embed_tokens.weight", shape(32, 16),
+                "model.layers.0.mlp.weight", shape(16, 16),
+                "model.layers.1.mlp.weight", shape(16, 16)), true);
+        FineTunePlan plan = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Enc:q8_0"), List.of());
+        assertNull(plan.refusal(), () -> plan.refusal().message());
+        assertEquals("split/text_encoders/gguf/enc-Q8_0.gguf", plan.role("llm").orElseThrow().chosen());
+
+        fake.add("acme/Odd", "split/diffusion_models/odd-Q8_0.gguf", q8.content(), true);
+        fake.add("acme/Odd", "split/text_encoders/gguf/odd-Q8_0.gguf", gguf(Map.of("general.architecture", "gemma4"),
+                "model.embed_tokens.weight", shape(32, 16),
+                "model.layers.0.mlp.weight", shape(16, 16),
+                "model.layers.1.mlp.weight", shape(16, 16),
+                "model.layers.2.mlp.weight", shape(16, 16)), true);
+        FineTunePlan.Refusal r = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Odd:q8_0"), List.of()).refusal();
+        assertEquals(FineTunePlan.Refusal.MISFIT, r.reason());
+        assertEquals(List.of("llm"), r.keep());
+        assertTrue(r.message().contains("it is a text encoder of 16 wide, 3 layers, and the base's is of 16 wide, 2 layers"), r.message());
+        assertNothingDownloaded();
+    }
+
+    /**
+     * An int8 file whose weights have no {@code .comfy_quant} config is refused, as stable-diffusion.cpp would read
+     * them without their scales, though its names and shapes are the base's; with the config it is the fine-tune's own.
+     */
+    @Test void anInt8FileWithoutItsComfyQuantConfigIsRefused() throws Exception {
+        fake.add("acme/Int", "split/diffusion_models/int-Q8_0.gguf", q8.content(), true);
+        fake.add("acme/Int", "split/text_encoders/int-encoder-int8.safetensors", safetensors(
+                "model.embed_tokens.weight", "I8", shape(32, 16),
+                "model.embed_tokens.weight_scale", "F32", shape(1),
+                "model.layers.0.mlp.weight", "I8", shape(16, 16),
+                "model.layers.0.mlp.weight_scale", "F32", shape(1),
+                "model.layers.1.mlp.weight", "I8", shape(16, 16),
+                "model.layers.1.mlp.weight_scale", "F32", shape(1)), true);
+        FineTunePlan.Refusal r = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Int:q8_0"), List.of()).refusal();
+        assertEquals(FineTunePlan.Refusal.MISFIT, r.reason());
+        assertEquals(List.of("llm"), r.keep());
+        assertTrue(r.message().contains("its int8 weight model.embed_tokens.weight has no .comfy_quant config"), r.message());
+
+        fake.add("acme/Conf", "split/diffusion_models/conf-Q8_0.gguf", q8.content(), true);
+        fake.add("acme/Conf", "split/text_encoders/conf-encoder-int8.safetensors", safetensors(
+                "model.embed_tokens.weight", "BF16", shape(32, 16),
+                "model.layers.0.mlp.weight", "I8", shape(16, 16),
+                "model.layers.0.mlp.weight_scale", "F32", shape(16, 1),
+                "model.layers.0.mlp.comfy_quant", "U8", shape(24),
+                "model.layers.1.mlp.weight", "I8", shape(16, 16),
+                "model.layers.1.mlp.weight_scale", "F32", shape(16, 1),
+                "model.layers.1.mlp.comfy_quant", "U8", shape(24)), true);
+        FineTunePlan plan = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Conf:q8_0"), List.of());
+        assertNull(plan.refusal(), () -> plan.refusal().message());
+        assertEquals("split/text_encoders/conf-encoder-int8.safetensors", plan.role("llm").orElseThrow().chosen());
+        assertNothingDownloaded();
+    }
+
+    /**
+     * One int8 weight without its config among configured ones is refused, and the refusal names the first such weight
+     * by name, not by the header's order, so it says the same whichever order the file lists them in.
+     */
+    @Test void anInt8FileMissingOneConfigIsRefusedNamingTheFirstByName() throws Exception {
+        fake.add("acme/Mix", "split/diffusion_models/mix-Q8_0.gguf", q8.content(), true);
+        fake.add("acme/Mix", "split/text_encoders/mix-encoder-int8.safetensors", safetensors(
+                "model.embed_tokens.weight", "BF16", shape(32, 16),
+                "model.layers.1.mlp.weight", "I8", shape(16, 16),
+                "model.layers.1.mlp.weight_scale", "F32", shape(16, 1),
+                "model.layers.0.mlp.weight", "I8", shape(16, 16),
+                "model.layers.0.mlp.weight_scale", "F32", shape(16, 1),
+                "model.layers.0.attn.weight", "I8", shape(16, 16),
+                "model.layers.0.attn.weight_scale", "F32", shape(16, 1),
+                "model.layers.0.attn.comfy_quant", "U8", shape(24)), true);
+        FineTunePlan.Refusal r = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Mix:q8_0"), List.of()).refusal();
+        assertEquals(FineTunePlan.Refusal.MISFIT, r.reason());
+        assertEquals(List.of("llm"), r.keep());
+        assertTrue(r.message().contains("its int8 weight model.layers.0.mlp.weight has no .comfy_quant config"), r.message());
+        assertNothingDownloaded();
+    }
+
     // ---- untrusted headers ----
 
     @Test void aShapeOfDimensionsThatArentCountsFitsNoBase() throws Exception {
