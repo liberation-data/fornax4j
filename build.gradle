@@ -176,6 +176,10 @@ configure(subprojects.findAll { it.name.startsWith('fornax-onnxruntime-') }) { v
 // ffmpeg's natives jars likewise (#894): artifact.version in native/ffmpeg/ffmpeg.properties, published once.
 ext.ffmpegJarVersion = version.toString().endsWith('-SNAPSHOT') ? version.toString() : gradle.ffmpeg.getProperty('artifact.version')
 configure(subprojects.findAll { it.name.startsWith('fornax-ffmpeg-') }) { version = rootProject.ffmpegJarVersion }
+// The engines' natives jars likewise (#795): artifact.version in native/natives.properties, the release that first
+// published these natives, so a release whose native sources didn't change reuses the last one's from Central.
+ext.nativesJarVersion = version.toString().endsWith('-SNAPSHOT') ? version.toString() : gradle.natives.getProperty('artifact.version')
+configure(subprojects.findAll { it.name.startsWith('fornax-natives-') }) { version = rootProject.nativesJarVersion }
 configure(subprojects.findAll { published.containsKey(it.name) || it.name.startsWith('fornax-natives') || it.name.startsWith('fornax-onnxruntime') || it.name.startsWith('fornax-ffmpeg') || it.name == 'fornax-bom' }) { p ->
     if (p.name in pomOnly) apply plugin: 'java-platform'  // before the publishing plugin's configure below
     apply plugin: 'com.vanniktech.maven.publish'
@@ -418,7 +422,20 @@ configure(subprojects.findAll { it.name.startsWith('fornax-natives-') }) { p ->
     // NativesArchiveTest runs the packing and unpacking themselves.
     def packing = providers.gradleProperty('fornax.natives.pack').orElse(providers.gradleProperty('fornax.natives.require'))
             .map { it.toBoolean() }.getOrElse(false)
+    // The stamp (#795): this jar's version and the inputs hash its libraries were built from, which fornax-core's loader
+    // holds to the hash it was built against (BundledNatives.checkStamp), and scripts/natives-central.sh to the pin.
+    def stamp = layout.buildDirectory.file("natives-stamp/SOURCE.txt")
+    def writeStamp = tasks.register('nativesStamp') {
+        def text = "Fornax4j natives ${p.version}: llama.cpp, stable-diffusion.cpp, acestep.cpp, yue2.cpp, whisper.cpp and " +
+                "stems.cpp, for $platform.\ninputs: ${gradle.nativeInputs}\n"
+        inputs.property('text', text)
+        outputs.file(stamp)
+        doLast { stamp.get().asFile.text = text }
+    }
     tasks.named('jar', Jar) {
+        // The stamp is this checkout's inputs: a release builds the libraries from the same checkout (release.yml), so
+        // they are what it says. A local build/native/ left from other sources isn't caught here; it isn't published.
+        from(writeStamp) { into "org/fornax4j/natives/$platform" }
         if (packing) {
             from(pack) { into "org/fornax4j/natives/$platform" }
             // natives.tar.xz is compressed already: stored, it is read straight from the jar, with nothing to inflate
@@ -520,6 +537,17 @@ project(':fornax-core') {
         // XZ for Java (pure Java, 0BSD): unpacks a natives jar's natives.tar.xz (#794), as the JDK has no xz decoder
         implementation 'org.tukaani:xz:1.12'
     }
+    // The natives this build's engines bind to (#795): the version of the fornax-natives jars it names, and the hash of
+    // the native sources they are built from (settings.gradle). BundledNatives refuses a natives jar whose stamp has
+    // another hash: one built from other sources, whose functions may not be the ones this build calls.
+    def expected = layout.buildDirectory.dir('generated/natives-resource')
+    def writeExpected = tasks.register('nativesExpected') {
+        def text = "version=${rootProject.nativesJarVersion}\ninputs=${gradle.nativeInputs}\n"
+        inputs.property('text', text)
+        outputs.dir(expected)
+        doLast { new File(expected.get().asFile, 'org/fornax4j').with { mkdirs(); new File(it, 'natives-expected.properties').text = text } }
+    }
+    sourceSets.main.resources.srcDir(writeExpected)
     // ./gradlew :fornax-core:workerBench: per-call overhead of an isolated worker vs in-process, with a trivial service
     tasks.register('workerBench', JavaExec) {
         group = 'fornax examples'
@@ -756,8 +784,10 @@ project(':fornax-cli') {
     // from Maven Central instead, for a build without natives of its own.
     def publishedNatives = findProperty('fornax.cli.nativesVersion')
     def hostPlatform = os != 'macos' ? 'linux-x86_64-vulkan' : 'macos-aarch64-metal'  // no Intel Mac natives (#123)
+    // In a release that reuses the natives on Maven Central (settings.gradle), every platform's from there, at their version.
     def natives = publishedNatives ? ["org.fornax4j:fornax-natives-${hostPlatform}:${publishedNatives}".toString()]
-                                   : gradle.nativesDirs.keySet().collect { project(":fornax-natives-${it}") }
+                : gradle.nativesFromCentral ? gradle.nativePlatforms.collect { "org.fornax4j:fornax-natives-$it:${rootProject.nativesJarVersion}".toString() }
+                                            : gradle.nativesDirs.keySet().collect { project(":fornax-natives-${it}") }
     // ONNX Runtime, for the server's detections, as fornax-onnx's tests find it: every fornax-onnxruntime jar this build
     // has (settings.gradle includes a platform when its library is built, or always with Microsoft's), or, in a release
     // that reuses the jars on Maven Central (settings.gradle), every platform's from there. Without one, the server

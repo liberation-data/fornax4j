@@ -5,14 +5,15 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
 F=$d/repos/liberation-data/fornax4j/releases; S=$d/repos/liberation-data/fornax-studio/releases; C=$d/fornax4j/jbang-catalog/HEAD
-P=$d/liberation-data/fornax4j/HEAD/plugins/fornax4j/scripts
-mkdir -p "$F" "$S" "$C" "$P"
+P=$d/liberation-data/fornax4j/HEAD/plugins/fornax4j/scripts; N=$d/liberation-data/fornax4j/HEAD/native
+mkdir -p "$F" "$S" "$C" "$P" "$N"
 ago() { jq -rn --argjson h "$1" '(now - $h * 3600) | floor | todateiso8601'; }
 release() { jq -n --arg t "$1" --arg at "$(ago "$2")" --args '{tag_name: $t, published_at: $at, assets: [$ARGS.positional[] | {name: ., state: "uploaded"}]}' -- "${@:3}"; }
 all=(a.deb a.rpm a.dmg a.zip)
 catalog() { jq -n --args '{aliases: ($ARGS.positional | to_entries | map({key: "a\(.key)", value: {"script-ref": .value}}) | from_entries)}' -- "$@" > "$C/jbang-catalog.json"; }
 plugin() { echo "VERSION=\${FORNAX_SKILLS_VERSION:-$1}" > "$P/fornax"; }
-set_up() { plugin 1.2.3; release v1.2.3 "${1:-25}" > "$F/latest"; release v1.2.3 1 "${all[@]}" > "$S/latest"; catalog org.fornax4j:fornax-cli:1.2.3{,}; }
+natives() { printf 'artifact.version=%s\n' "$1" > "$N/natives.properties"; [ -z "${2:-}" ] || echo "artifact.sha256.linux-x86_64-vulkan=$2" >> "$N/natives.properties"; }
+set_up() { natives 1.2.3 abc; plugin 1.2.3; release v1.2.3 "${1:-25}" > "$F/latest"; release v1.2.3 1 "${all[@]}" > "$S/latest"; catalog org.fornax4j:fornax-cli:1.2.3{,}; }
 expect() {
   local want=$1 text=$2 got=0 out
   out=$(RELEASE_TRAIN_API=file://$d RELEASE_TRAIN_RAW=file://$d "$here/release-train.sh" 2>&1) || got=$?
@@ -53,4 +54,11 @@ set_up; echo '{}' > "$F/latest"; expect 2 "isn't as expected"
 set_up; rm "$S/latest"; expect 2 "Couldn't check"
 set_up; echo '{}' > "$S/latest"; expect 2 "Studio's latest release isn't as expected"
 set_up; rm "$F/latest"; expect 2 "GitHub didn't answer for Fornax"
+# the natives: pinned once a release at or after their version has published them; not before
+set_up; natives 1.2.3; expect 1 "pins no artifact.sha256 lines for the natives 1.2.3"
+set_up; natives 1.2.0; expect 1 "for the natives 1.2.0"
+set_up; natives 1.2.10; expect 0 "its natives are pinned"
+set_up; natives 1.2.0 abc; expect 0 "are on it"
+set_up; echo 'platforms=x' > "$N/natives.properties"; expect 2 "has no artifact.version"
+set_up; rm "$N/natives.properties"; expect 2 "natives.properties didn't download"
 echo "release-train.sh: all pass"

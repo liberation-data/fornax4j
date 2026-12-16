@@ -735,8 +735,8 @@ export const isVersion = (v: string): boolean => VERSION.test(v);
 /**
  * The Fornax4j release the docs pages document: the version in every `org.fornax4j:fornax-<module>:<version>` they
  * name, which release step 10 (RELEASING.md) sets right after a release, as it does in the README and the samples.
- * ONNX Runtime's and ffmpeg's platform jars (fornax-onnxruntime-<os>-<arch>, fornax-ffmpeg-<os>-<arch>) are left out:
- * they have a version of their own (RELEASING.md).
+ * The platform natives jars (fornax-natives-<platform>, fornax-onnxruntime-<os>-<arch>, fornax-ffmpeg-<os>-<arch>) are
+ * left out: they have a version of their own (RELEASING.md). The selector POM fornax-natives is at the release's.
  * Docs naming no version, two versions, or a -SNAPSHOT are an error naming the pages: `npm test` runs it over the real
  * docs, so a half-done step 10 fails. The site's /docs.zip and /fornax4j-docs.md don't use it: they are the latest
  * release's own, labelled by that release (docs-release.ts).
@@ -744,7 +744,7 @@ export const isVersion = (v: string): boolean => VERSION.test(v);
 export const releasedVersionOf = (sources: { file: string; text: string }[]): string => {
     const found = new Map<string, Set<string>>();
     for (const { file, text } of sources) {
-        for (const m of text.matchAll(/\borg\.fornax4j:fornax-(?!(?:onnxruntime|ffmpeg)-)[a-z0-9_-]+:([0-9][0-9A-Za-z.-]*[0-9A-Za-z])/g)) {
+        for (const m of text.matchAll(/\borg\.fornax4j:fornax-(?!(?:natives|onnxruntime|ffmpeg)-)[a-z0-9_-]+:([0-9][0-9A-Za-z.-]*[0-9A-Za-z])/g)) {
             found.set(m[1], (found.get(m[1]) ?? new Set()).add(file));
         }
     }
