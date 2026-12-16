@@ -354,6 +354,8 @@ class PullFineTuneTest {
         assertTrue(out().contains("  fox (" + REF + ")  "), out());
         assertTrue(out().contains("  turbo-q4_k_m (z-image-turbo+acme/Turbo:q4_k_m)  "), out());
 
+        assertEquals(0, run("rm", "fox", "--dry-run"), err());
+        assertTrue(out().startsWith("fox (" + REF + "): would free "), out());
         assertEquals(0, run("rm", "fox"), err());
         assertTrue(out().startsWith("fox (" + REF + "): freed "), out());
         assertTrue(ModelCatalog.byName("fox").isEmpty() && ModelCatalog.byName(REF).isEmpty(), "the set and its name gone");

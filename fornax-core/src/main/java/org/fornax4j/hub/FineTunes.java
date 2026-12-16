@@ -304,11 +304,14 @@ public final class FineTunes {
         return n.isEmpty() ? "fine-tune" : n;
     }
 
-    /** {@code name}, else with the variant, else with a number: the first that isn't another's. */
-    private static String unique(String name, String variant, String reference, Map<String, String> taken,
+    /**
+     * {@code name}, else with the variant, else with a number: the first that isn't another's. A variant given as
+     * {@code --variant} may hold what a name can't (a space): that is a {@code -}, as in {@link #derived}.
+     */
+    static String unique(String name, String variant, String reference, Map<String, String> taken,
                                  Collection<ModelSet> catalogue) {
         List<String> tries = new ArrayList<>(List.of(name));
-        if (variant != null) tries.add(name + "-" + variant);
+        if (variant != null) tries.add(name + "-" + variant.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9._-]+", "-"));
         String last = tries.get(tries.size() - 1);
         for (int i = 2; i < 1000; i++) tries.add(last + "-" + i);
         for (String t : tries) {

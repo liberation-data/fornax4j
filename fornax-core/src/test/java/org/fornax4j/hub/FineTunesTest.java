@@ -1452,6 +1452,17 @@ class FineTunesTest {
         }
     }
 
+    /** A name made unique stays a name: 64 at most with its suffix, from a letter or digit, a --variant's space a '-'. */
+    @Test void aNameMadeUniqueStaysAName() {
+        String long64 = "x".repeat(64);
+        String n = FineTunes.unique(long64, "q8_0", "r", Map.of(long64, "other"), List.of(base));
+        assertEquals("x".repeat(59) + "-q8_0", n);
+        String dots = "a" + ".".repeat(63);
+        n = FineTunes.unique(dots, "q8_0", "r", Map.of(dots, "other"), List.of(base));
+        assertTrue(FineTunes.NAME.matcher(n).matches(), n);
+        assertEquals("tune-v-2", FineTunes.unique("tune", "V 2", "r", Map.of("tune", "other"), List.of(base)));
+    }
+
     /** No name names nothing, as before names were looked up in the manifests. */
     @Test void noNameNamesNoFineTune() {
         assertTrue(new FineTunes(dir.resolve("sets")).saved(null, List.of(base)).isEmpty());
