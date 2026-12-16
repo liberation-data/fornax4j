@@ -832,6 +832,28 @@ class ProviderEnginesTest {
     }
 
     /**
+     * A draw and an edit tell their progress as the provider tells it; a stop asked for before the drawing begins (a
+     * client that has gone) cancels it, and the wait ends in a CancellationException, which the route answers with 499.
+     */
+    @Test void aDrawAndAnEditTellTheirProgressAndStop() throws Exception {
+        try (var e = faked(List.of(), s -> {}, true)) {
+            downloaded("flux2-klein");
+            var job = new Engines.ImageJob("a fox", 64, 64, 1, null, 0, 1);
+            var edit = new Engines.EditJob(job, List.of(png(64, 64)), null);
+            List<org.fornax4j.api.Progress> told = new CopyOnWriteArrayList<>();
+            assertEquals(1, e.images("flux2-klein", job, told::add, new Stopper()).size());
+            assertEquals(1, e.edit("flux2-klein", edit, told::add, new Stopper()).size());
+            var step = new org.fornax4j.api.Progress(1, 1, "Step 1 of 1");
+            assertEquals(List.of(step, step), told);
+
+            Stopper stopped = new Stopper();
+            stopped.stop();
+            assertThrows(CancellationException.class, () -> e.images("flux2-klein", job, p -> {}, stopped));
+            assertThrows(CancellationException.class, () -> e.edit("flux2-klein", edit, p -> {}, stopped));
+        }
+    }
+
+    /**
      * Where models load only when told to, a set with another text encoder can't be: its 409 names it with the encoder's
      * file name, says to leave text_encoder out, and gives the set's own id, not the variant's key with its path (#758).
      */

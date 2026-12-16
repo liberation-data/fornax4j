@@ -486,20 +486,27 @@ final class ProviderEngines implements Engines {
         return drawn(run, stop);
     }
 
-    /**
-     * The images {@code run} draws, waited for with {@code stop} attached: a stop cancels it, which stops the engine at
-     * its next step, and the wait ends in a CancellationException. What it fails with is thrown as {@link #upsampled}
-     * has it, as a call on this thread would throw it.
-     */
+    /** The images {@code run} draws, waited for as {@link #awaited} waits, its failures as {@link #upsampled} has them. */
     private static List<Image> drawn(CompletableFuture<List<Image>> run, Stopper stop) {
+        return awaited(run, stop, "the images were drawn", ProviderEngines::upsampled);
+    }
+
+    /**
+     * What {@code run} gives, a draw's or a clip's, waited for with {@code stop} attached: a stop cancels it, which stops
+     * the engine at its next step, and the wait ends in a CancellationException, as an interrupt's does ({@code what}
+     * is what was under way). What it fails with is thrown as {@code failed} has it, as a call on this thread would
+     * throw it.
+     */
+    private static <T> T awaited(CompletableFuture<T> run, Stopper stop, String what,
+                                 java.util.function.UnaryOperator<RuntimeException> failed) {
         return stop.during(() -> run.cancel(true), () -> {
             try { return run.get(); }
             catch (InterruptedException x) {
                 Thread.currentThread().interrupt();
                 run.cancel(true);
-                throw new CancellationException("interrupted while the images were drawn");
+                throw new CancellationException("interrupted while " + what);
             } catch (ExecutionException x) {
-                if (x.getCause() instanceof RuntimeException r) throw upsampled(r);
+                if (x.getCause() instanceof RuntimeException r) throw failed.apply(r);
                 if (x.getCause() instanceof Error err) throw err;
                 throw new IllegalStateException(x.getCause());
             }
@@ -907,18 +914,7 @@ final class ProviderEngines implements Engines {
         try { run = opened(videoProvider, f.id(), VideoMaker.class).videoAsync(job.request(), progress); }
         catch (RuntimeException x) { throw provided(x, null); }
         try {
-            return stop.during(() -> run.cancel(true), () -> {
-                try { return run.get(); }
-                catch (InterruptedException x) {
-                    Thread.currentThread().interrupt();
-                    run.cancel(true);
-                    throw new CancellationException("interrupted while the clip was made");
-                } catch (ExecutionException x) {
-                    if (x.getCause() instanceof RuntimeException r) throw provided(r, null);
-                    if (x.getCause() instanceof Error err) throw err;
-                    throw new IllegalStateException(x.getCause());
-                }
-            });
+            return awaited(run, stop, "the clip was made", r -> provided(r, null));
         } finally {
             if (run.isCancelled()) givenBack(key);
         }

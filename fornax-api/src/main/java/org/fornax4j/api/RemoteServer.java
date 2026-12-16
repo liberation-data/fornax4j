@@ -792,9 +792,9 @@ final class RemoteServer {
     }
 
     /**
-     * A streamed exchange, a chat's or speech's: sent, and its 2xx reply read by {@code read} on a virtual thread of its
-     * own, named {@code thread}, into {@code out}; another status is the exception it stands for, its body read up to
-     * {@link #MAX_ERROR_BYTES}. Cancelling {@code out} runs {@code onCancel}, aborts the exchange and closes the response's
+     * A streamed exchange, a chat's, speech's or images': sent, and its 2xx reply read by {@code read} on a virtual thread
+     * of its own, named {@code thread}, into {@code out}; another status is the exception it stands for (a 429's with its
+     * {@code Retry-After}), its body read up to {@link #MAX_ERROR_BYTES}. Cancelling {@code out} runs {@code onCancel}, aborts the exchange and closes the response's
      * body, whether the headers have come yet or not, so the server's next write fails and it stops; a body still being
      * read then fails, which leaves {@code out} cancelled.
      */
@@ -811,7 +811,8 @@ final class RemoteServer {
             Thread.ofVirtual().name(thread).start(() -> {
                 try (InputStream in = res.body()) {
                     if (res.statusCode() / 100 != 2)
-                        reply(res.statusCode(), new String(in.readNBytes(MAX_ERROR_BYTES), StandardCharsets.UTF_8));
+                        reply(res.statusCode(), new String(in.readNBytes(MAX_ERROR_BYTES), StandardCharsets.UTF_8),
+                                res.headers().firstValue("Retry-After").orElse(null));
                     out.complete(read.read(res, in));
                 } catch (IOException x) { out.completeExceptionally(out.isDone() ? x : unreachable(req, x)); }
                 catch (RuntimeException | Error x) { out.completeExceptionally(x); }

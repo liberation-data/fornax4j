@@ -206,8 +206,9 @@ class StubEngines implements Engines {
 
     /**
      * Black PNGs of the size asked for, encoded as fornax-sd's provider encodes them; an upsampled job's each with the
-     * caption "upsampled: " and its prompt, as its revised prompt. Tells {@code progress} "Step 1 of 1" once an image,
-     * {@link #progressHeld} awaited after the first (a test's client hanging up meanwhile).
+     * caption "upsampled: " and its prompt, as its revised prompt. Tells {@code progress} "Image i of n" once an image,
+     * {@link #progressHeld} awaited after the first (a test's client hanging up meanwhile), and {@link #imageFailure}
+     * thrown after it.
      */
     @Override public List<Image> images(String model, ImageJob job, Consumer<org.fornax4j.api.Progress> progress, Stopper stop) {
         models.add(model);
@@ -220,6 +221,8 @@ class StubEngines implements Engines {
     volatile CountDownLatch progressHeld;
     /** Whether an image call was stopped. */
     volatile boolean imagesStopped;
+    /** Thrown by an image call (a draw or an edit) after its first progress, or null for none. */
+    volatile RuntimeException imageFailure;
 
     private void tell(ImageJob job, Consumer<org.fornax4j.api.Progress> progress, Stopper stop) {
         for (int i = 1; i <= job.n(); i++) {
@@ -233,6 +236,7 @@ class StubEngines implements Engines {
                 imagesStopped = true;
                 throw new java.util.concurrent.CancellationException("stopped");
             }
+            if (imageFailure != null) throw imageFailure;
         }
     }
 

@@ -98,7 +98,7 @@ class FornaxTest {
             case "/v1/models/flux2-klein", "/v1/models/refused", "/v1/models/garbled-image", "/v1/models/url-image",
                  "/v1/models/bad-base64", "/v1/models/no-images", "/v1/models/not-an-object", "/v1/models/images-not-a-list",
                  "/v1/models/short-images", "/v1/models/extra-images", "/v1/models/bad-revised", "/v1/models/old-server",
-                 "/v1/models/image-midstream", "/v1/models/image-cut" ->
+                 "/v1/models/image-midstream", "/v1/models/image-cut", "/v1/models/busy-image" ->
                     send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"image\",\"speech\"]}");
             case "/v1/models/kokoro" -> send(ex, 200, "{\"id\":\"kokoro\",\"capabilities\":[\"speech\"]}");
             case "/v1/models/editor" -> send(ex, 200, "{\"id\":\"editor\",\"capabilities\":[\"image_edit\"]}");
@@ -126,6 +126,10 @@ class FornaxTest {
                 String body = seen.get(path);
                 if (body.contains("\"model\":\"slow\"")) slow(ex);
                 else if (body.contains("\"model\":\"refused\"")) send(ex, 400, REFUSED);
+                else if (body.contains("\"model\":\"busy-image\"")) {   // a server (or a proxy) with no room now
+                    ex.getResponseHeaders().set("Retry-After", "7");
+                    send(ex, 429, "{\"error\":{\"message\":\"busy\",\"type\":\"rate_limit_error\",\"code\":\"busy\"}}");
+                }
                 else if (body.contains("\"model\":\"garbled-image\"")) send(ex, 200, "{\"data\":[{\"b64_json\":\"aGVsbG8=\"}]}");
                 else if (body.contains("\"model\":\"url-image\"")) send(ex, 200, "{\"data\":[{\"url\":\"https://x/1.png\"}]}");
                 else if (body.contains("\"model\":\"bad-base64\"")) send(ex, 200, "{\"data\":[{\"b64_json\":\"not base64!\"}]}");
@@ -1609,7 +1613,8 @@ class FornaxTest {
 
     /**
      * A streamed draw that fails part-way fails with the error event's exception; one cut short before [DONE] lost its
-     * connection; one whose listener throws fails with that, and so does a model that failed before the stream began.
+     * connection; one whose listener throws fails with that; and one refused with a status before the stream began
+     * fails as an unstreamed one would, a 429 with its Retry-After.
      */
     @Test
     void aStreamedImageThatFailsFailsTheFuture() throws Exception {
@@ -1625,6 +1630,10 @@ class FornaxTest {
             var thrown = assertThrows(ExecutionException.class, () -> fornax.imageMaker("flux2-klein")
                     .generateAsync(ImageRequest.of("a kiln"), p -> { throw listenerFailed; }).get(10, TimeUnit.SECONDS));
             assertSame(listenerFailed, thrown.getCause());
+            var busy = assertThrows(ExecutionException.class, () -> fornax.imageMaker("busy-image")
+                    .generateAsync(ImageRequest.of("a kiln"), p -> {}).get(10, TimeUnit.SECONDS));
+            assertEquals(java.time.Duration.ofSeconds(7), assertInstanceOf(ServerBusyException.class, busy.getCause()).retryAfter(),
+                    "a status before the stream is read as a whole reply's, its Retry-After too");
         }
     }
 

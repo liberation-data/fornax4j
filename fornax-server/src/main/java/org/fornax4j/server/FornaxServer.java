@@ -1612,8 +1612,11 @@ public final class FornaxServer implements AutoCloseable {
         if (stream) {
             streamImages(ex, job.image(), "image_edit", (progress, stop) -> {
                 enter(editing);
-                try { return engines.edit(model, job, progress, stop); }
-                finally { editing.release(); }
+                try {
+                    // gone while it waited its turn: nothing decoded, downloaded or loaded for no one
+                    if (stop.requested()) throw new CancellationException("the client has gone");
+                    return engines.edit(model, job, progress, stop);
+                } finally { editing.release(); }
             });
             return;
         }
