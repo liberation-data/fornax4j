@@ -578,7 +578,8 @@ the `response_format` asked for would: `json`'s `text` alone, or `verbose_json`'
 A request refused before anything is sent is refused with its status, as one that isn't streamed is; a failure after,
 with an error event. The status goes out with the first comment, so a file that waited its turn behind another
 transcription long enough for a keep-alive, and then turns out not to be a WAV, is refused in an error event. A client
-that hangs up stops the transcription: Whisper at its next progress, Qwen3-ASR and LFM3-Audio before their next piece.
+that hangs up stops the transcription once the server next writes to it (a progress comment, or a keep-alive every
+few seconds): Whisper at its next computation step, Qwen3-ASR and LFM3-Audio in the piece under way.
 fornax-api's `transcribeAsync` streams, and gives the progress to its caller
 ([Progress and streaming](/docs/guides/speech-to-text/#progress-and-streaming)).
 

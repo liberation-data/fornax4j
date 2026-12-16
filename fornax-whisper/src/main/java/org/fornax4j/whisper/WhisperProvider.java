@@ -103,7 +103,8 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
 
     /**
      * The model's transcript of {@code audio} on the calling thread, for fornax-api's {@link Transcriber#transcribe}:
-     * holding what it takes beside the model against the budget meanwhile ({@link Transcripts#workingBytes}), an hour's about 1.2 GB.
+     * holding what it takes beside the model against the budget meanwhile ({@link Transcripts#workingBytes}), an hour's
+     * about 1.2 GB.
      */
     private Transcript transcribed(String model, Audio audio, WhisperModel.Options options, LoadListener loads) {
         // its own memory held against the budget too (#460)

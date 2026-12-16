@@ -31,8 +31,8 @@ public interface Transcripts {
      * in seconds of the audio heard, as fornax-api's {@code Transcriber.transcribeAsync} tells it: while the call waits
      * for the model, as it loads it, and from whisper's percent. The model is found for transcription whatever its name
      * says, as the server finds it: a whisper model's path or reference needn't have "whisper" in it, which
-     * {@code open} would need to know it as one. Cancelling the future stops whisper at its next progress callback,
-     * so a streamed reply whose client hangs up frees the model.
+     * {@code open} would need to know it as one. Cancelling the future stops whisper at its next computation step
+     * (whisper.cpp's abort callback), so a streamed reply whose client hangs up frees the model.
      *
      * <p>The future fails with the exception itself, as the provider's calls do: {@code ModelRefusedException} for a
      * model the lookup refuses, {@code UnknownModelException} for one not here, a plain IllegalArgumentException from

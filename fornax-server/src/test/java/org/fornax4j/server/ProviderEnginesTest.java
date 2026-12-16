@@ -2709,11 +2709,13 @@ class ProviderEnginesTest {
     @Test void aModelThatFailedIsTheEnginesException() throws Exception {
         var failed = new ModelFailedException("ggml: device fault in /home/someone/models/flux.gguf");
         String demucs = htdemucs().toString();
-        downloaded("ace-step-turbo");
+        downloaded("ace-step-turbo", "qwen3-asr-0.6b");
         try (var e = faked(List.of(demucs), s -> {})) {
             fake.failure = failed;
             assertSame(failed, assertThrows(ModelFailedException.class, () -> e.images("flux2-klein", JOB)));
             assertSame(failed, assertThrows(ModelFailedException.class, () -> e.transcribe("whisper-base.en", AUDIO, null, null)));
+            assertSame(failed, assertThrows(ModelFailedException.class, () -> e.transcribe("qwen3-asr-0.6b", AUDIO, null, null)),
+                    "a text-only set's, through fornax-api's transcribeAsync, as through its transcribe");
             assertSame(failed, assertThrows(ModelFailedException.class, () -> e.embed(embedding(), List.of("a"))));
             assertSame(failed, assertThrows(ModelFailedException.class, () -> e.separate(demucs, AUDIO)), "not a 400 on file");
             assertSame(failed, assertThrows(ModelFailedException.class, () -> e.song("ace-step-turbo", SONG)), "not a 400");

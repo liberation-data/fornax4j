@@ -218,8 +218,8 @@ interface Engines extends AutoCloseable {
     /**
      * {@link #transcribe(String, Audio, String, String)}, telling {@code progress} how far it has got in seconds of the
      * audio heard, as fornax-api's {@code Transcriber.transcribeAsync} tells it; {@code stop} stops the transcription
-     * (a streamed reply's client that has gone): Whisper at its next progress, Qwen3-ASR and LFM3-Audio between their
-     * pieces. It then ends in a CancellationException.
+     * (a streamed reply's client that has gone): Whisper at its next computation step (whisper.cpp's abort callback),
+     * Qwen3-ASR and LFM3-Audio in the piece under way, beginning no other. It then ends in a CancellationException.
      */
     Transcript transcribe(String model, Audio audio, String language, String prompt, Consumer<Progress> progress,
                           Stopper stop);

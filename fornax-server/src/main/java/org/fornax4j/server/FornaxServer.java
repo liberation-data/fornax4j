@@ -1474,9 +1474,9 @@ public final class FornaxServer implements AutoCloseable {
      * A streamed reply of work that tells its progress, the image routes' and a transcription's: server-sent events. How
      * far it has got as it goes, in comments, which OpenAI's clients skip ({@link ProgressComments}:
      * {@code : fornax progress {...}}, the shape of an MCP progress notification); then the events {@code events} makes
-     * of what it gave, each sent as it is made; then {@code [DONE]}. A request refused before anything is streamed is refused with its status; a
-     * failure after, with an error event, as a streamed chat's. A client that hangs up stops the work ({@code stop}): a
-     * reply that isn't streamed writes nothing until it is done, so the server can't tell.
+     * of what it gave, each sent as it is made; then {@code [DONE]}. A request refused before anything is streamed is
+     * refused with its status; a failure after, with an error event, as a streamed chat's. A client that hangs up stops
+     * the work ({@code stop}): a reply that isn't streamed writes nothing until it is done, so the server can't tell.
      */
     private <T> void progressStream(HttpExchange ex, Streamed<T> work,
                                     java.util.function.BiConsumer<T, Consumer<Object>> events) {
