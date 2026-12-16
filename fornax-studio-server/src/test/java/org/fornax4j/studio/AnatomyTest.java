@@ -34,7 +34,8 @@ import static org.fornax4j.hub.WeightFiles.shape;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * {@code GET /api/models/anatomy} and {@code POST /api/models/finetune/plan} (#899) over HTTP: LTX-2.5 on disk as small
+ * {@code GET /api/models/anatomy}, {@code POST /api/models/finetune/plan} (#899) and {@code GET /api/models/finetune/browse}
+ * (#931) over HTTP: LTX-2.5 on disk as small
  * files with real headers, a fine-tune of it on a fake Hub on localhost, a chat GGUF in the cache. No network, no GPU,
  * no real weights; the engines are stubs.
  */
@@ -344,6 +345,25 @@ class AnatomyTest {
         assertEquals(502, call("GET", "/api/models/finetune/browse?base=ltx-2.5-distilled", null).statusCode());
         fake.searchStatus = 403;
         assertEquals(403, call("GET", "/api/models/finetune/browse?base=ltx-2.5-distilled", null).statusCode());
+    }
+
+    /** Under HF_HUB_OFFLINE a browse is a 503 (reason OFFLINE), the Hub not asked: no gateway failed. */
+    @Test void browsingOfflineIs503AndAsksTheHubNothing() throws Exception {
+        URI endpoint = fake.endpoint();
+        var offline = new StudioServer(studio, 0, null, new Pulls(ModelCatalog.all(), token -> FornaxHub.builder().cacheRoot(cache)
+                .home(dir.resolve("home")).modelFolders(ModelFolders.none()).endpoint(endpoint).token(token).offline(true)
+                .catalogue(ModelCatalog.all()).build(), endpoint), null, Placement.here());
+        offline.start();
+        try {
+            var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + offline.port()
+                    + "/api/models/finetune/browse?base=ltx-2.5-distilled")).timeout(Duration.ofSeconds(20)).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(503, r.statusCode(), r.body());
+            assertEquals("OFFLINE", Json.object(r.body()).get("reason"), r.body());
+            assertTrue(fake.searches.isEmpty());
+        } finally {
+            offline.stop();
+        }
     }
 
     @Test void aPlanListsTheRepoFilesForEachPartAndRefusesSeveralVariantsWithNothingDownloaded() throws Exception {

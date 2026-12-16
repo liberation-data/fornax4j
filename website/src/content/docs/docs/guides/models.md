@@ -342,6 +342,11 @@ ModelSet tuned = hub.fineTune(FineTuneRef.parse("ltx-2.5-distilled+some/fine-tun
 hub.pull(tuned, PullListener.logging());
 ```
 
+To find one, `hub.fineTunesOf(set, words, limit)` asks the Hub's model search for the repos whose card names the set's
+diffusion model as their `base_model`, those whose name holds the words (null for any), most downloaded first, with
+their downloads, likes, licence and whether they are gated. LoRAs and the catalogue's own repos are passed over, and
+no repo is read: what a repo really holds is for its plan to say.
+
 The set is put together from the repo's file list and the files' headers, before anything is downloaded:
 
 - **Each part by its folder.** A part's role says which of ComfyUI's folders it is in (a VAE in `vae/`, a diffusion
