@@ -101,7 +101,8 @@ import java.util.regex.Pattern;
  * GET  /api/models                 the models (this computer's cache, or with a server, the server's: {@link ModelListing}; on this computer the fine-tunes a pull has kept too, as kind:set+org/name[:variant] named by their short name, {@link Catalog#fineTunePresets}), each with its capabilities ("tools" for a chat model that calls them), the image presets a chat model is a text encoder for where its model card says it is one (textEncoderFor, else null), what is loaded, and the memory in use
  * POST /api/models/load   {id, contextLength?}  loads a model into the pool, with a context of that many tokens where it takes one (takesContext), else the default; with a server, on the server, strictly (nothing unloaded for it): {id, loaded, pinned, underway (still loading there after a wait), server} ({@link ModelListing#load})
  * POST /api/models/unload {id}     unloads it ({"id": "*"} unloads every model not in use but pinned ones, and
- *                                  {"id": "*", "includePinned": true} those too, unpinning them); with a server, there, unpinning it
+ *                                  {"id": "*", "includePinned": true} those too, unpinning them); with a server, there, unpinning it.
+ *                                  Here, a chat model a loaded vision model of its GGUF answers for (listed loaded, residentBytes 0) unloads that vision model (#991)
  * POST /api/models/pin    {id, contextLength?}  with a server, pins it there, loading it first (with that context); 400 with none
  * POST /api/models/estimate {id, contextLengths}  what loading it with each size (at most 16) would take, and whether it would fit now: {id, estimates: [{contextLength, memoryBytes, fits, budgetBytes, availableBytes, reason}]} ({@link ModelListing#estimate})
  *                                  A size refused: 400 {@code context_too_large} (with maxContextLength) or {@code context_length_unsupported}; 409 {@code context_mismatch} (the model has another, contextLength); 409 {@code insufficient_memory}
@@ -2166,7 +2167,7 @@ public final class StudioServer {
      */
     private <M extends AutoCloseable> org.fornax4j.ModelPool.Lease<M> leaseSaying(Sse sse, Catalog.Model m, Class<M> type) {
         placement.requireLocal(m);
-        boolean cold = !studio.isLoaded(m.id());
+        boolean cold = !studio.isLoaded(m);   // a chat model a vision model answers for is loaded (#991)
         String here = Placement.THIS_COMPUTER;
         // a variant with another text encoder by the model it is a variant of: its own id has the encoder's path in it
         String shown = LocalModels.variantOf(m.id());

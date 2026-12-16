@@ -5,7 +5,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -107,5 +112,50 @@ class StudioSharedVisionTest {
         start(EnumSet.of(Catalog.Kind.vision));
         try (var vision = studio.lease(model(VISION), Engines.Seer.class)) { vision.model(); }
         assertEquals(false, listed(CHAT).get("loaded"), "a stub answers for no real model");
+    }
+
+    @Test void aChatLoadedWithAnotherContextIsUsedAndKept() throws Exception {
+        try (var vision = studio.lease(model(VISION), Engines.Seer.class)) { vision.model(); }
+        studio.load(CHAT, 4096);
+        try (var chat = studio.lease(model(CHAT), Engines.Chat.class)) {
+            assertFalse(chat.model() instanceof Engines.Seer, "the copy asked for with 4096 tokens answers, not the 8192 one");
+        }
+        assertTrue(pooled(CHAT), "and it stays loaded");
+        try (var vision = studio.lease(model(VISION), Engines.Seer.class)) { vision.model(); }
+        assertTrue(pooled(CHAT), "a vision request doesn't unload a chat copy of another context");
+        assertEquals(4096, listed(CHAT).get("contextLength"));
+    }
+
+    @Test void theSharedChatRowSaysTheVisionModelsContext() throws Exception {
+        studio.load(VISION, 4096);
+        assertEquals(true, listed(CHAT).get("loaded"));
+        assertEquals(4096, listed(CHAT).get("contextLength"), "a chat request runs in the vision model's 4096 tokens");
+    }
+
+    @Test void theRoutesTreatTheSharedChatModelAsLoaded() throws Exception {
+        var server = new StudioServer(studio, 0);
+        server.start();
+        try {
+            var client = HttpClient.newHttpClient();
+            java.util.function.BiFunction<String, String, String> post = (path, body) -> {
+                try {
+                    return client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path))
+                            .timeout(Duration.ofSeconds(20)).POST(HttpRequest.BodyPublishers.ofString(body)).build(),
+                            HttpResponse.BodyHandlers.ofString()).body();
+                } catch (Exception e) { throw new AssertionError(e); }
+            };
+            post.apply("/api/models/load", "{\"id\": \"" + VISION + "\"}");
+            String chat = post.apply("/api/chat", "{\"model\": \"" + CHAT + "\", \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}");
+            assertTrue(chat.contains("event: done"), chat);
+            assertFalse(chat.contains("\"loading\""), "the vision model answers at once, with nothing to load:\n" + chat);
+            assertFalse(pooled(CHAT));
+
+            // Unload on the chat row, listed as loaded in the vision model's memory, gives that memory back
+            assertEquals(true, Json.object(post.apply("/api/models/unload", "{\"id\": \"" + CHAT + "\"}")).get("unloaded"));
+            assertEquals(false, listed(CHAT).get("loaded"));
+            assertFalse(pooled(VISION));
+        } finally {
+            server.stop();
+        }
     }
 }
