@@ -140,6 +140,11 @@ BOM names, and the release's own: a natives jar an earlier release published sta
 keeps the whole history. The site is capped at 1 GB; the push fails past 900 MB. A pre-release (not x.y.z), or a
 release older than the one there (a late re-run, or a fix to an earlier line), is published to Central alone.
 
+**When Central fails a deployment the repository already took,** the next patch release prunes that version, but not
+the jars at their own version (the engines', ONNX Runtime's, ffmpeg's) that the failed release built: Central doesn't
+have them, so the next release builds and signs them again, other bytes under the same version, and `maven-mirror.sh`
+refuses them. Delete those version folders from liberation-data/maven by hand before releasing again.
+
 **The token** is the `release` environment's secret `FORNAX_MAVEN_TOKEN`: fine-grained, liberation-data/maven only,
 Contents read and write. It expires on 2027-12-15: renew it before then, or the release stops at this step.
 

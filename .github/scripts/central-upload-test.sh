@@ -96,5 +96,8 @@ CENTRAL_UPLOAD_BUDGET=1 CENTRAL_POLL=1 expect 2 "still VALIDATING past this step
 # a 5xx to the upload itself isn't asked again: the Portal may have taken it
 printf '{"code": 502, "body": "bad gateway"}\n' > "$d/script"; expect 2 "may or may not have taken the bundle"
 [ "$(grep -c bundle "$d/log")" = 1 ] || { echo "FAILED: the upload was sent again after a 502: $(cat "$d/log")"; exit 1; }
+# nor after a dropped connection (here, none at all): once, then exit 2
+CENTRAL_PORTAL_URL=http://127.0.0.1:1 expect 2 "answered 000 to the upload, so it may or may not have taken the bundle"
+grep -q "try 1 of 7" <<< "$out" && { echo "FAILED: the upload was tried again after a dropped connection: $out"; exit 1; }
 CENTRAL_PORTAL_PASSWORD='' expect 1 "must be set"
 echo "central-upload.sh: all pass"

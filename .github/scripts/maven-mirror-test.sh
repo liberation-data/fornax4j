@@ -82,13 +82,22 @@ exec "$real_git" "\$@"
 EOF
 chmod +x "$d/shim/git"
 bundle r112 1.1.2 - 1.1.0
-PATH="$d/shim:$PATH" expect 0 "moved on before the push (try 1 of 3)" r112 1.1.2
+PATH="$d/shim:$PATH" expect 0 "push to liberation-data/maven failed (try 1 of 3)" r112 1.1.2
 look
 [ -f "$d/look/org/drivine/drivine4j/1.0.1/drivine4j-1.0.1.jar" ] && [ "$(versions fornax-core)" = "1.1.2 " ] && [ "$(versions fornax-natives-linux)" = "1.1.0 " ] \
     && grep -q '<release>1.1.2</release>' "$d/look/org/fornax4j/fornax-core/maven-metadata.xml" || { echo "FAILED: after the race: $(versions fornax-core)"; exit 1; }
 
 # refusals
 before=$(heads)
+# a push that never goes through (a token that may no longer write): three tries, then a failure
+cat > "$d/shim/git" <<EOF
+#!/usr/bin/env bash
+[[ " \$* " == *" push -q origin HEAD:main "* ]] && exit 1
+exec "$real_git" "\$@"
+EOF
+bundle r120 1.2.0 - 1.1.0
+PATH="$d/shim:$PATH" expect 1 "Couldn't push to liberation-data/maven after 3 tries" r120 1.2.0
+[ "$(heads)" = "$before" ] || { echo "FAILED: a failed push changed main"; exit 1; }
 # an older release (a late re-run, or a fix to an earlier line) doesn't take the place of the latest
 expect 0 "older than the 1.1.2 there" r101 1.0.1
 expect 0 "is no release version" r111 1.1.2-rc.1

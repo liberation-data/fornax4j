@@ -164,7 +164,7 @@ for attempt in 1 2 3; do
         echo "Published $name $version to maven.liberation-data.com${pruned[*]:+, and pruned ${pruned[*]}}."
         exit 0
     fi
-    echo "liberation-data/maven moved on before the push (try $attempt of 3): publishing again on its new head."
+    echo "The push to liberation-data/maven failed (try $attempt of 3), as when another release pushed first: publishing again on its new head."
     sleep $((attempt * 5))
 done
 echo "::error::Couldn't push to liberation-data/maven after 3 tries."
