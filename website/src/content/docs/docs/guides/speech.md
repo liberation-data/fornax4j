@@ -143,8 +143,9 @@ rounding for Kokoro, ZONOS3 and LFM3-Audio.
 For a conversation, the first words should play while the rest is still being made. fornax-api's
 `Speaker.speakAsync` speaks the text a sentence at a time (a first sentence over 60 characters is cut at its
 first clause at least 15 characters in, so the first chunk comes quickly) and gives each `SpeechChunk` (its
-`samples`, `sampleRate` and the
-`text` it speaks) to a callback as soon as it is ready, off the calling thread:
+`samples`, `sampleRate`, the `text` it speaks, and which `piece` it is of how many `pieces`) to a callback as soon as
+it is ready, off the calling thread. `progress()` gives the piece as a `Progress` ("Part 2 of 5"), so speech can show
+how far it has got as [images](/docs/guides/images/#progress-and-logs) show their steps:
 
 <!-- snippet: Speech#streamed -->
 ```java
@@ -155,7 +156,10 @@ import java.util.concurrent.CompletableFuture;
 try (Fornax fornax = Fornax.open()) {
     CompletableFuture<Void> speaking = fornax.speaker("kokoro").speakAsync(
             "Sure, I can help with that. Which day suits you best?", "af_heart", 0, 0,
-            chunk -> player.queue(chunk.samples(), chunk.sampleRate()));   // the first sentence plays while the next is made
+            chunk -> {
+                player.queue(chunk.samples(), chunk.sampleRate());   // the first sentence plays while the next is made
+                System.out.println(chunk.progress().message() + ": " + chunk.text());   // Part 1 of 2: Sure, ...
+            });
     if (userStartedTalking) speaking.cancel(true);   // barge-in: once cancel returns, no more chunks come
     else speaking.join();
 }
@@ -170,7 +174,8 @@ one long `speak`.
 
 Every `Speaker` streams, an in-process one or a [Fornax4j Server](/docs/guides/openai-server/#speech-and-transcription)'s,
 which streams it with `stream_format: "sse"` and stops when the client hangs up. A server from before streamed speech
-sends the whole WAV instead: it arrives as one chunk, with the whole text.
+sends the whole WAV instead: it arrives as one chunk, with the whole text, piece 1 of 1. One from before the pieces
+were numbered streams chunks whose `piece` and `pieces` are 0, unknown.
 
 ## Try it
 

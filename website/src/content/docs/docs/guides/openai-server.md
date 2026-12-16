@@ -532,12 +532,14 @@ as soon as it is spoken. Each piece is spoken as a whole request's speech is, on
 `stream_format` the reply is the one WAV, as above.
 
 - `"sse"`: server-sent events of OpenAI's speech stream, each piece's speech in one
-  `data: {"type": "speech.audio.delta", "audio": "<base64>", "text": "Hello there."}` (16-bit little-endian mono PCM;
-  `text`, the piece it speaks, is Fornax4j's own), then `data: {"type": "speech.audio.done"}`, with no `[DONE]`.
-  `response_format` is `pcm` or left out.
+  `data: {"type": "speech.audio.delta", "audio": "<base64>", "text": "Hello there.", "piece": 1, "pieces": 3}`
+  (16-bit little-endian mono PCM). `text`, the piece it speaks, and `piece` and `pieces`, which piece it is (from 1)
+  of how many, are Fornax4j's own, for captions and progress; OpenAI's clients pass over them. Then
+  `data: {"type": "speech.audio.done"}`, with no `[DONE]`. `response_format` is `pcm` or left out.
 - `"audio"`: the raw audio, chunked: `response_format: "pcm"` is 16-bit little-endian mono PCM (`audio/pcm`), and
   `"wav"` (the default) a WAV whose two sizes say `0xFFFFFFFF` ("to the end", as a streamed WAV's do), then its
-  samples, stereo as the whole WAV is.
+  samples, stereo as the whole WAV is. Raw audio is samples alone, with nowhere to say a piece's text or number: use
+  `"sse"` for those.
 
 Either way the reply's `X-Sample-Rate` header says the rate: the model's own, or `sample_rate` (exposed to a page
 `--cors` allows, which could not read it otherwise). A `stream_format` other

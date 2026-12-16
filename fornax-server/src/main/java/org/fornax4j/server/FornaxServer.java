@@ -1737,8 +1737,10 @@ public final class FornaxServer implements AutoCloseable {
         generating.add(stopper);
         SpeechSink started = null;
         try {
-            for (String piece : SpeechPieces.of(input)) {
+            List<String> pieces = SpeechPieces.of(input);
+            for (int i = 0; i < pieces.size(); i++) {
                 if (stopper.requested()) throw new CancellationException("the client has gone, or the server is closing");
+                String piece = pieces.get(i);
                 Speech speech = Resampling.speech(engines.speak(model, piece, voice, pace), rate);
                 if (started == null) {
                     release(ex);
@@ -1746,7 +1748,7 @@ public final class FornaxServer implements AutoCloseable {
                     s.start(ex, speech.sampleRate());
                     started = s;
                 }
-                started.piece(speech, piece);
+                started.piece(speech, piece, i + 1, pieces.size());
             }
             if (started != null) started.end();
         } catch (Throwable t) {

@@ -935,7 +935,8 @@ final class RemoteServer {
      * Speech streamed as server-sent events ({@code stream_format: "sse"}), read off the calling thread on a virtual
      * thread of its own, each chunk given on ({@link SpeechStream#give}) as its event comes, as {@link #chatStream} reads
      * a chat's. A reply that isn't an event stream is a server from before streamed speech, which ignores
-     * {@code stream_format} and sends the whole WAV: that is given as one chunk, its text the whole {@code text}.
+     * {@code stream_format} and sends the whole WAV: that is given as one chunk, its text the whole {@code text}, piece 1
+     * of 1.
      * Cancelling the future aborts the exchange and closes the response's body, so the server's next chunk fails to go
      * out and it speaks no more; so does an exception from the caller's callback, which the future fails with.
      */
@@ -945,7 +946,7 @@ final class RemoteServer {
                 speechEvents(in, sampleRate(res), out);
             } else {
                 Speech whole = wavSpeech(bounded(res, in, maxEvent, "speech"));
-                out.give(new SpeechChunk(whole.samples(), whole.sampleRate(), text.strip()));
+                out.give(new SpeechChunk(whole.samples(), whole.sampleRate(), text.strip(), 1, 1));
             }
             return null;
         });
@@ -963,14 +964,20 @@ final class RemoteServer {
 
     /**
      * The chunks of a speech stream, given on as they come: each {@code speech.audio.delta}'s {@code audio} (base64
-     * 16-bit little-endian PCM, at {@code rate}) and {@code text} (the piece it speaks, Fornax4j's own beside OpenAI's
-     * event), up to {@code speech.audio.done}. An event's data may span lines, as {@link #events} reads them; other events
-     * and comments (keep-alives) are passed over, an error event is the exception it stands for ({@link #streamError}),
-     * data that isn't JSON or audio is the server's fault, and a stream that ends before {@code speech.audio.done} lost
-     * its connection. Returns early once the future is done (cancelled, or failed by the callback).
+     * 16-bit little-endian PCM, at {@code rate}), and Fornax4j's own beside OpenAI's event: {@code text} (the piece it
+     * speaks) and {@code piece} and {@code pieces} (which piece it is, of how many), up to {@code speech.audio.done}. An
+     * event's data may span lines, as {@link #events} reads them; other events and comments (keep-alives) are passed
+     * over, an error event is the exception it stands for ({@link #streamError}), data that isn't JSON or audio is the
+     * server's fault, and a stream that ends before {@code speech.audio.done} lost its connection. A server from before
+     * pieces were numbered leaves them out: each chunk's are 0, unknown. Numbers that aren't a progress (not whole, out
+     * of range, a count that changes, a piece that doesn't follow the one before) are the server's fault too, as a
+     * caller's progress bar must never go back. Returns early once the future is done (cancelled, or failed by the
+     * callback).
      */
     void speechEvents(InputStream in, int rate, SpeechStream out) throws IOException {
         var events = sse(in);
+        int last = 0;
+        int count = -1;   // the stream's number of pieces, once its first delta says it
         for (String data; (data = events.next(c -> {})) != null; ) {
             Map<String, Object> e = eventJson(data);
             if (e == null) continue;
@@ -981,9 +988,25 @@ final class RemoteServer {
             float[] samples;
             try { samples = Wav.pcm16le(Base64.getDecoder().decode(audio)); }
             catch (IllegalArgumentException x) { throw new UnexpectedReplyException(shown, "streamed audio that isn't 16-bit PCM: " + x.getMessage()); }
-            if (!out.give(new SpeechChunk(samples, rate, e.get("text") instanceof String t ? t : ""))) return;
+            int piece = pieceNumber(e.get("piece"), "piece");
+            int pieces = pieceNumber(e.get("pieces"), "pieces");
+            if (count >= 0 && pieces != count)
+                throw new UnexpectedReplyException(shown, "streamed speech whose number of pieces changed part-way");
+            if (pieces > 0 ? piece < 1 || piece > pieces || piece <= last : piece != 0 && piece <= last)
+                throw new UnexpectedReplyException(shown, "streamed a piece of speech out of order or out of range");
+            count = pieces;
+            last = piece;
+            if (!out.give(new SpeechChunk(samples, rate, e.get("text") instanceof String t ? t : "", piece, pieces))) return;
         }
         throw new IOException("the speech ended before speech.audio.done");
+    }
+
+    /** A speech event's {@code piece} or {@code pieces}: a whole number, 0 or more, or 0 where it is left out. */
+    private int pieceNumber(Object v, String name) {
+        if (v == null) return 0;
+        if (v instanceof Number n && n.doubleValue() >= 0 && n.doubleValue() <= Integer.MAX_VALUE
+                && n.doubleValue() == Math.rint(n.doubleValue())) return n.intValue();
+        throw new UnexpectedReplyException(shown, "streamed speech whose " + name + " isn't a whole number, 0 or more");
     }
 
     /**

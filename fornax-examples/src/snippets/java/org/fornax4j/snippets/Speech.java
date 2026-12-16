@@ -81,7 +81,10 @@ class Speech {
         try (Fornax fornax = Fornax.open()) {
             CompletableFuture<Void> speaking = fornax.speaker("kokoro").speakAsync(
                     "Sure, I can help with that. Which day suits you best?", "af_heart", 0, 0,
-                    chunk -> player.queue(chunk.samples(), chunk.sampleRate()));   // the first sentence plays while the next is made
+                    chunk -> {
+                        player.queue(chunk.samples(), chunk.sampleRate());   // the first sentence plays while the next is made
+                        System.out.println(chunk.progress().message() + ": " + chunk.text());   // Part 1 of 2: Sure, ...
+                    });
             if (userStartedTalking) speaking.cancel(true);   // barge-in: once cancel returns, no more chunks come
             else speaking.join();
         }

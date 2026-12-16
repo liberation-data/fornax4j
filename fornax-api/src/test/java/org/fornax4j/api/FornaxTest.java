@@ -1730,6 +1730,7 @@ class FornaxTest {
             fornax.speaker("kokoro").speakAsync(" Hello there. Bye. ", "alloy", 0, 16000, chunks::add).get(5, TimeUnit.SECONDS);
             assertEquals(1, chunks.size());
             assertEquals("Hello there. Bye.", chunks.getFirst().text());
+            assertEquals(new Progress(1, 1, "Part 1 of 1"), chunks.getFirst().progress(), "the whole text: piece 1 of 1");
             assertArrayEquals(new float[] {0, 16384 / 32768f, -32767 / 32768f}, chunks.getFirst().samples());
             assertEquals(24000, chunks.getFirst().sampleRate(), "the WAV's own");
             assertEquals(Map.of("model", "kokoro", "input", " Hello there. Bye. ", "voice", "alloy", "sample_rate", 16000L,
@@ -1773,6 +1774,8 @@ class FornaxTest {
             assertArrayEquals(new float[] {16384 / 32768f, -32767 / 32768f}, chunks.getFirst().samples());
             assertEquals(16000, chunks.getFirst().sampleRate());
             assertEquals("Hi.", chunks.getFirst().text());
+            assertEquals(0, chunks.getFirst().piece(), "a server from before pieces were numbered: unknown");
+            assertEquals(0, chunks.getFirst().pieces());
 
             String delta = "data: {\"type\":\"speech.audio.delta\",\"audio\":\"" + one + "\"}\n\n";
             assertEquals(ModelFailedException.FAILED, assertThrows(ModelFailedException.class, () -> server.speechEvents(sse(delta
@@ -1789,6 +1792,41 @@ class FornaxTest {
             var stopped = new SpeechStream(c -> {});
             stopped.cancel(true);
             server.speechEvents(sse(delta), 16000, stopped);   // done already: it returns at the first chunk, as nothing is wanted
+        } finally { server.close(); }
+    }
+
+    /**
+     * Each delta's piece and count, Fornax4j's own beside OpenAI's fields, read as the chunk's; numbers that aren't a
+     * progress (not whole, out of range, a count that changes, a piece that doesn't follow the one before) are the
+     * server's fault, as a progress bar must never go back.
+     */
+    @Test
+    void aSpeechStreamsPiecesAreReadAndCheckedAsAProgress() throws IOException {
+        var server = new RemoteServer(url, null);
+        try {
+            String one = java.util.Base64.getEncoder().encodeToString(new byte[] {0, 0x40});
+            java.util.function.BiFunction<Object, Object, String> delta = (piece, pieces) ->
+                    "data: {\"type\":\"speech.audio.delta\",\"audio\":\"" + one + "\",\"text\":\"Hi.\""
+                    + (piece == null ? "" : ",\"piece\":" + piece) + (pieces == null ? "" : ",\"pieces\":" + pieces) + "}\n\n";
+            String done = "data: {\"type\":\"speech.audio.done\"}\n\n";
+            List<SpeechChunk> chunks = new java.util.concurrent.CopyOnWriteArrayList<>();
+            server.speechEvents(sse(delta.apply(1, 2) + delta.apply(2.0, 2) + done), 16000, new SpeechStream(chunks::add));
+            assertEquals(List.of(new Progress(1, 2, "Part 1 of 2"), new Progress(2, 2, "Part 2 of 2")),
+                    chunks.stream().map(SpeechChunk::progress).toList());
+
+            chunks.clear();
+            server.speechEvents(sse(delta.apply(1, null) + delta.apply(2, null) + done), 16000, new SpeechStream(chunks::add));
+            assertEquals(List.of("1/0", "2/0"), chunks.stream().map(c -> c.piece() + "/" + c.pieces()).toList(),
+                    "a piece's number without their count");
+
+            for (String bad : List.of(delta.apply(1.5, 2), delta.apply(-1, 2), delta.apply("\"1\"", 2), delta.apply(1, 1e10),
+                    delta.apply(1, "true"), delta.apply(0, 2), delta.apply(3, 2), delta.apply(1, 2) + delta.apply(2, 3),
+                    delta.apply(2, 2) + delta.apply(1, 2), delta.apply(1, 2) + delta.apply(1, 2),
+                    delta.apply(1, 2) + delta.apply(null, null), delta.apply(2, null) + delta.apply(1, null))) {
+                var e = assertThrows(UnexpectedReplyException.class,
+                        () -> server.speechEvents(sse(bad + done), 16000, new SpeechStream(c -> {})), bad);
+                assertFalse(e.getMessage().contains("Hi."), "in this client's words, not the reply's");
+            }
         } finally { server.close(); }
     }
 
