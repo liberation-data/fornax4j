@@ -266,6 +266,14 @@ public final class FineTunes {
         };
     }
 
+    /**
+     * The parts whose base part a pull takes instead, in words, leaving out those {@code kept} keeps already: what a
+     * refusal and an offer's option both say ("text encoder and audio VAE").
+     */
+    public static String insteadWords(java.util.Collection<String> roles, java.util.Collection<String> kept) {
+        return roleNouns(roles.stream().filter(r -> !kept.contains(r)).toList());
+    }
+
     /** Roles in words, as a sentence lists them: "text encoder", "VAE and text encoder", "VAE, audio VAE and text encoder". */
     public static String roleNouns(java.util.Collection<String> roles) {
         List<String> w = roles.stream().map(FineTunes::roleNoun).toList();

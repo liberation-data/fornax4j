@@ -76,7 +76,7 @@ public record FineTuneOffer(FineTunePlan plan, String role, List<Option> options
         public String keptInsteadWords() {
             if (keepInstead() == null) return null;
             var kept = plan.roles().stream().filter(FineTunePlan.RoleChoices::kept).map(FineTunePlan.RoleChoices::role).toList();
-            return FineTunes.roleNouns(plan.refusal().keep().stream().filter(k -> !kept.contains(k)).toList());
+            return FineTunes.insteadWords(plan.refusal().keep(), kept);
         }
 
         /** Whether everything it needs is on disk already. */

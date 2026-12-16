@@ -138,8 +138,7 @@ final class FineTuneResolver {
         for (String k : keep) byRole.get(k).clear();
 
         if (unfit != null && byRole.values().stream().allMatch(List::isEmpty))
-            refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT, unfitLines + keepBase(ref, keep, unfitRoles, present)
-                    + "Nothing was downloaded.", keeping(keep, unfitRoles, present));
+            refusal = new Misfits().add(unfitRoles, unfitLines).refusal(ref, keep, present);
         if (refusal == null && byRole.values().stream().allMatch(List::isEmpty))
             refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.NO_PARTS, ref.repo() + " has no part of " + base.id()
                     + (keep.isEmpty() ? "" : " but those kept")
@@ -177,28 +176,18 @@ final class FineTuneResolver {
             // nothing is downloaded until every part is checked; each that doesn't fit (a file in a folder of several
             // roles that fits none, none of a part's files, or the one chosen) is said, in the base's order, and one
             // pull takes the base's for all of them
-            Map<String, String> misfits = new LinkedHashMap<>();
-            Set<String> keepRoles = new LinkedHashSet<>();
+            Misfits misfits = new Misfits();
             for (String r : roles) {
-                if (unfit != null && r.equals(unfitRoles.get(0))) {
-                    misfits.put(r, unfitLines);
-                    keepRoles.addAll(unfitRoles);
-                }
+                if (unfit != null && r.equals(unfitRoles.get(0))) misfits.add(unfitRoles, unfitLines);
                 String lines = noneFits.get(r);
                 RepoFile c = chosen.get(r);
                 if (lines == null && c != null) {
                     String why = check(ref.repo(), commit, c, base.part(r).orElseThrow(), base.engine(), fit);
                     if (!why.isEmpty()) lines = misfitLines(ref, base, r, c, why);
                 }
-                if (lines != null) {
-                    misfits.merge(r, lines, String::concat);
-                    keepRoles.add(r);
-                }
+                if (lines != null) misfits.add(List.of(r), lines);
             }
-            if (!misfits.isEmpty())
-                refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT, String.join("", misfits.values())
-                        + keepBase(ref, keep, keepRoles, present) + "Nothing was downloaded.",
-                        keeping(keep, keepRoles, present));
+            if (!misfits.isEmpty()) refusal = misfits.refusal(ref, keep, present);
         }
         if (checkAll)
             for (var e : listed.entrySet())
@@ -299,6 +288,30 @@ final class FineTuneResolver {
         return h;
     }
 
+    /**
+     * The parts of a plan that don't fit, gathered as they are found in the base's order: each one's lines, and the
+     * roles whose base part would take its place. The one {@link FineTunePlan.Refusal#MISFIT} refusal is made from this
+     * alone: its lines, its {@code --keep} ({@link #keeping}) and its words ({@link FineTunes#insteadWords}, as
+     * {@link FineTuneOffer.Option#keptInsteadWords} says them), so they can't tell different stories.
+     */
+    private static final class Misfits {
+        private final StringBuilder lines = new StringBuilder();
+        private final Set<String> roles = new LinkedHashSet<>();
+
+        Misfits add(Collection<String> roles, String lines) {
+            this.lines.append(lines);
+            this.roles.addAll(roles);
+            return this;
+        }
+
+        boolean isEmpty() { return roles.isEmpty(); }
+
+        FineTunePlan.Refusal refusal(FineTuneRef ref, Collection<String> kept, Collection<String> present) {
+            return new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT,
+                    lines + keepBase(ref, kept, roles, present) + "Nothing was downloaded.", keeping(kept, roles, present));
+        }
+    }
+
     /** That the repo's file doesn't fit in place of the base's part, and why, as its header says. */
     private static String misfitLines(FineTuneRef ref, ModelSet base, String role, RepoFile f, String why) {
         return ref.repo() + " " + f.path() + " doesn't fit in place of " + base.id() + "'s " + role + ".\n"
@@ -309,11 +322,12 @@ final class FineTuneResolver {
      * The lines that say how to take the base's {@code roles} instead: the pull with {@code --keep}, on a line of its own,
      * keeping the roles {@code kept} already keeps as well, so that it is the whole command to run. Where those are
      * every role the repo has a part for ({@code present}), that pull would be refused as having no part, so it is said
-     * instead that nothing of the repo would be left.
+     * instead that nothing of the repo would be left. The words name only the roles not kept already: of a VAE that fits
+     * neither VAE role, with the VAE kept, only the audio VAE is added ({@link FineTuneOffer.Option#keptInsteadWords}).
      */
     private static String keepBase(FineTuneRef ref, Collection<String> kept, Collection<String> roles, Collection<String> present) {
         List<String> all = keeping(kept, roles, present);
-        String words = FineTunes.roleNouns(roles);
+        String words = FineTunes.insteadWords(roles, kept);
         if (all.isEmpty()) return "Taking the base's " + words + " instead would leave nothing of " + ref.repo() + " to run.\n";
         return "To use the base's " + words + " instead (" + FineTunes.MAY_DIFFER + "):\n"
                 + ARROW + "fornax pull " + ref + " --keep " + String.join(",", all) + "\n";

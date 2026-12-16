@@ -754,6 +754,41 @@ class FineTunesTest {
         // it settles in one step
         assertNull(hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Lt:q8_0"), List.of("llm", "vae", "audio_vae"))
                 .refusal());
+        // a variant to name, or one the repo hasn't, is asked for first, so that the pull it names says them all
+        assertEquals(FineTunePlan.Refusal.SEVERAL_VARIANTS, hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Lt"),
+                List.of()).refusal().reason());
+        assertEquals(FineTunePlan.Refusal.NO_VARIANT, hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Lt:iq2_xs"),
+                List.of()).refusal().reason());
+        assertNothingDownloaded();
+    }
+
+    /**
+     * A VAE that fits neither VAE role, a part none of whose files fits and a chosen part that doesn't are said in one
+     * refusal, in the base's order; where one of the VAE's roles is kept already, the pull keeps it too and its words
+     * name only the parts it adds.
+     */
+    @Test void aVaeThatFitsNeitherRoleIsSaidInTheBasesOrderWithEveryOtherKind() throws Exception {
+        up(false, TEMPORAL, another(TEMPORAL, 1));
+        fake.add(UP, "split/text_encoders/up-encoder-bf16.safetensors", MISFIT_ENCODER, true);
+        fake.add(UP, "split/vae/up-vae.safetensors", UPSCALER, true);
+        FineTuneRef ref = FineTuneRef.parse("tiny-distilled+acme/Up:q8_0");
+        FineTunePlan.Refusal r = hub(false).planFineTune(ref, List.of()).refusal();
+        assertEquals(FineTunePlan.Refusal.MISFIT, r.reason());
+        assertEquals(List.of("llm", "vae", "audio_vae", "upscaler"), r.keep());
+        String m = r.message();
+        int encoder = m.indexOf("up-encoder-bf16.safetensors doesn't fit"), vae = m.indexOf("up-vae.safetensors fits none of"),
+                upscaler = m.indexOf("up-a-x2-bf16.safetensors doesn't fit");
+        assertTrue(m.startsWith("acme/Up split/text_encoders/") && encoder < vae && vae < upscaler, m);
+        assertTrue(m.endsWith("To use the base's text encoder, VAE, audio VAE and upscaler instead (" + FineTunes.MAY_DIFFER
+                + "):\n→ fornax pull tiny-distilled+acme/Up:q8_0 --keep llm,vae,audio_vae,upscaler\nNothing was downloaded."), m);
+        assertNull(hub(false).planFineTune(ref, r.keep()).refusal());
+
+        FineTunePlan.Refusal kept = hub(false).planFineTune(ref, List.of("vae")).refusal();
+        assertEquals(List.of("vae", "llm", "audio_vae", "upscaler"), kept.keep());
+        assertTrue(kept.message().endsWith("To use the base's text encoder, audio VAE and upscaler instead (" + FineTunes.MAY_DIFFER
+                + "):\n→ fornax pull tiny-distilled+acme/Up:q8_0 --keep vae,llm,audio_vae,upscaler\nNothing was downloaded."),
+                kept.message());
+        assertNull(hub(false).planFineTune(ref, kept.keep()).refusal());
         assertNothingDownloaded();
     }
 
@@ -765,6 +800,7 @@ class FineTunesTest {
         assertEquals("diffusion model", FineTunes.roleNoun("diffusion_model"));
         assertEquals("upscaler", FineTunes.roleNoun("upscaler"));
         assertEquals("", FineTunes.roleNouns(List.of()));
+        assertEquals("upscaler", FineTunes.roleNouns(List.of("upscaler")));
         assertEquals("VAE and text encoder", FineTunes.roleNouns(List.of("vae", "llm")));
         assertEquals("text encoder, VAE and audio VAE", FineTunes.roleNouns(List.of("llm", "vae", "audio_vae")));
     }
@@ -780,7 +816,7 @@ class FineTunesTest {
     @org.junit.jupiter.params.provider.ValueSource(strings = {"tune", "tune-keep-vae", "tune-bad-variant", "up-two-same",
             "up-spatial-temporal", "up-none-fit", "up-named-other", "fp8-word", "mix", "mix2", "bad", "two-parts", "two-parts-q8",
             "two-parts-shared", "plain-bad-variant", "two-parts-up", "single-two-fit", "single-misfit", "single-vae-misfit",
-            "parts-misfit", "parts-misfit-none-fit", "vae-unfit-and-encoder"})
+            "parts-misfit", "parts-misfit-none-fit", "vae-unfit-and-encoder", "vae-unfit-none-fit"})
     void everySuggestedCommandSettlesThePart(String shape) throws Exception {
         String start = repoShape(shape);
         List<String> keep = shape.equals("tune-keep-vae") ? List.of("vae") : List.of();
@@ -799,7 +835,7 @@ class FineTunesTest {
     @org.junit.jupiter.params.provider.ValueSource(strings = {"tune", "tune-bad-variant", "up-two-same",
             "up-spatial-temporal", "up-none-fit", "up-named-other", "fp8-word", "mix", "mix2", "bad", "two-parts", "two-parts-q8",
             "two-parts-shared", "plain-bad-variant", "two-parts-up", "single-two-fit", "single-misfit", "single-vae-misfit",
-            "parts-misfit", "parts-misfit-none-fit", "vae-unfit-and-encoder"})
+            "parts-misfit", "parts-misfit-none-fit", "vae-unfit-and-encoder", "vae-unfit-none-fit"})
     void everyHintedCommandSettlesThePart(String shape) throws Exception {
         String repo = FineTuneRef.parse(repoShape(shape)).repo();
         fake.cardData(repo, "{\"base_model\": \"" + BASE_REPO + "\"}");
@@ -879,6 +915,13 @@ class FineTunesTest {
                 fake.add("acme/Lt", "split/text_encoders/lt-encoder.safetensors", MISFIT_ENCODER, true);
                 fake.add("acme/Lt", "split/vae/lt-vae.safetensors", safetensors("first_stage_model.conv.weight", "BF16", shape(4, 4)), true);
                 yield "tiny-distilled+acme/Lt";
+            }
+            case "vae-unfit-none-fit" -> {   // a VAE file that fits neither VAE role, a text encoder of another shape, and
+                // two upscalers neither of which fits
+                up(false, TEMPORAL, another(TEMPORAL, 1));
+                fake.add(UP, "split/text_encoders/up-encoder-bf16.safetensors", MISFIT_ENCODER, true);
+                fake.add(UP, "split/vae/up-vae.safetensors", UPSCALER, true);
+                yield "tiny-distilled+acme/Up";
             }
             case "parts-misfit-none-fit" -> {   // a text encoder of another shape, and two upscalers neither of which fits
                 up(false, TEMPORAL, another(TEMPORAL, 1));
