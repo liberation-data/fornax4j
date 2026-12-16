@@ -150,7 +150,7 @@ final class FineTuneResolver {
             // the one whose header is the base part's, where only one is (#898); never one of several precisions where
             // no variant was named, or one none of them is: that asks for a variant of its own
             if (picked.size() > 1 && (ref.variant() != null && !noneOfIt || !Variants.narrows(picked)))
-                picked = fitting(ref.repo(), commit, picked, base.part(e.getKey()).orElseThrow(), fit);
+                picked = fitting(ref.repo(), commit, picked, base.part(e.getKey()).orElseThrow(), base.engine(), fit);
             if (picked.size() == 1) chosen.put(e.getKey(), picked.get(0));
             else ambiguous.put(e.getKey(), picked);
         }
@@ -302,11 +302,11 @@ final class FineTuneResolver {
      * does; all of them, still several, where none or more than one does, or where there are more than
      * {@link #MAX_FITTING} (none is read then).
      */
-    private List<RepoFile> fitting(String repo, String commit, List<RepoFile> files, Part own, Map<String, String> fit)
+    private List<RepoFile> fitting(String repo, String commit, List<RepoFile> files, Part own, String engine, Map<String, String> fit)
             throws IOException {
         if (files.size() > MAX_FITTING) return files;
         List<RepoFile> fits = new ArrayList<>();
-        for (RepoFile f : files) if (check(repo, commit, f, own, fit).isEmpty()) fits.add(f);
+        for (RepoFile f : files) if (check(repo, commit, f, own, engine, fit).isEmpty()) fits.add(f);
         return fits.size() == 1 ? fits : files;
     }
 
