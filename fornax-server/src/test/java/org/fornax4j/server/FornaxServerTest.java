@@ -261,6 +261,30 @@ class FornaxServerTest {
         assertEquals(List.of(), engines.embedClasses, "no work done");
     }
 
+    /**
+     * The header takes its four names and nothing else: spaces or tabs around one are HTTP's own, but a value with
+     * nothing in it (empty, blank, only commas, an empty item in a list) or with more than a name (a parameter, a second
+     * word) is a 400, not a class guessed at, and not the request's own class either (#975).
+     */
+    @Test void thePriorityHeaderTakesItsNamesAloneWithSpacesAround() {
+        java.util.function.Function<List<String>, org.fornax4j.api.Priority> read = lines -> {
+            var h = new com.sun.net.httpserver.Headers();
+            lines.forEach(l -> h.add("x-fornax-priority", l));
+            return FornaxServer.requestedPriority(h);
+        };
+        assertNull(read.apply(List.of()), "none sent: the route's own class");
+        assertEquals(org.fornax4j.api.Priority.BACKGROUND, read.apply(List.of("\tbackground ")));
+        assertEquals(org.fornax4j.api.Priority.BATCH, read.apply(List.of(" live ,\tbatch")));
+        for (String bad : List.of("", "   ", "\t", ",", " , ", "background,", ",background", "batch, ,live",
+                "batch;q=1", "batch junk", "back ground", "background\u0000")) {
+            var e = assertThrows(ApiError.class, () -> read.apply(List.of(bad)), "[" + bad + "]");
+            assertEquals(400, e.status, bad);
+            assertEquals("X-Fornax-Priority", e.param, bad);
+        }
+        var e = assertThrows(ApiError.class, () -> read.apply(List.of("background", "")), "an empty line after a good one");
+        assertEquals(400, e.status);
+    }
+
     /** An embedding request with these {@code X-Fornax-Priority} lines, each its own header line. */
     HttpResponse<String> embedAt(String body, String... classes) throws Exception {
         var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/embeddings"))

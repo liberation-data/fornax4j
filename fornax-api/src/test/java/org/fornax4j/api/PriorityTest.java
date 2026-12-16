@@ -10,7 +10,9 @@ import java.nio.charset.StandardCharsets;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
 import static org.fornax4j.api.Priority.*;
 import static org.junit.jupiter.api.Assertions.*;
@@ -101,6 +103,41 @@ class PriorityTest {
         assertEquals(Optional.empty(), fromWire(""));
         assertEquals(Optional.empty(), fromWire(null));
         assertEquals("X-Fornax-Priority", HEADER);
+    }
+
+    /**
+     * The async defaults that run their calls on a thread of their own run them at the class asked for as they were
+     * made, as a provider's own async calls do: in-process, a {@link Speaker}'s {@code speakAsync} is this default, so
+     * without it a background stream of speech would be spoken as live work.
+     */
+    @Test
+    void theAsyncDefaultsRunAtTheClassAskedForAsTheyAreMade() throws Exception {
+        var seen = new CopyOnWriteArrayList<Optional<Priority>>();
+        Speaker speaker = new Speaker() {
+            @Override public String id() { return "a speaker"; }
+            @Override public Set<Capability> capabilities() { return Set.of(Capability.SPEECH); }
+            @Override public Speech speak(String text, String voice, float speed) {
+                seen.add(requested());
+                return new Speech(new float[1], 24000);
+            }
+        };
+        Transcriber transcriber = new Transcriber() {
+            @Override public String id() { return "a transcriber"; }
+            @Override public Set<Capability> capabilities() {
+                return Set.of(Capability.TRANSCRIPTION);
+            }
+            @Override public Transcription transcribe(float[] samples, int sampleRate, String language) {
+                seen.add(requested());
+                return new Transcription("", null);
+            }
+        };
+        where(BACKGROUND, () -> speaker.speakAsync("One. Two.", null, 0, 0, c -> {}))
+                .get(5, TimeUnit.SECONDS);
+        where(BATCH, () -> transcriber.transcribeAsync(new float[16], 16000, null, p -> {}))
+                .get(5, TimeUnit.SECONDS);
+        speaker.speakAsync("Three.", null, 0, 0, c -> {}).get(5, TimeUnit.SECONDS);
+        assertEquals(List.of(Optional.of(BACKGROUND), Optional.of(BACKGROUND), Optional.of(BATCH), Optional.empty()),
+                seen);
     }
 
     /**
