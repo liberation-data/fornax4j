@@ -216,7 +216,7 @@ final class Pull {
         List<ModelSet> others = hub.fineTuneBases(info).stream().filter(b -> !b.id().equals(ft.get().base())).toList();
         out.println(Fmt.name(info.repo()) + " is a fine-tune of " + ft.get().base() + "'s model: pulled as a set beside it"
                 + (others.isEmpty() ? "" : " (for " + String.join(" or ", others.stream()
-                        .map(b -> "fornax pull " + b.id() + "+" + info.repo()).toList()) + ")"));
+                        .map(b -> "fornax pull " + ft.get().withBase(b.id())).toList()) + ")"));
         return ft;
     }
 
@@ -345,7 +345,7 @@ final class Pull {
         out.print(rec.map(r -> "Enter for " + r.variant() + ", or type one: ").orElse("None fits here. Type one to pull it anyway, or Enter to cancel: "));
         out.flush();
         String line = in.readLine();
-        if (line == null) return null;
+        if (line == null) { out.println(); out.println("Nothing was downloaded."); return null; }   // end of input: as no
         String v = line.strip();
         if (v.isEmpty()) {
             if (rec.isEmpty()) { out.println("Nothing was downloaded."); return null; }
@@ -369,7 +369,7 @@ final class Pull {
             var item = plan == null ? null : plan.items().stream().filter(i -> i.part().role().equals(p.role())).findFirst().orElse(null);
             String precision = own ? "" : java.util.Objects.requireNonNullElse(org.fornax4j.hub.PartFacts.named(p.primary().file()).precision(), "")
                     .toLowerCase(Locale.ROOT);
-            String size = item == null ? "" : Fmt.bytes(item.bytes());
+            String size = item == null ? "" : item.present() == null && item.size() < 0 ? "?" : Fmt.bytes(item.bytes());   // ? where the Hub gave none
             String from = own ? "base" + (m.fineTune().kept().contains(p.role()) ? " (kept)" : "") : "fine-tune";
             String done = item != null && !item.needed() ? Main.style.done("already downloaded") : "";
             out.println(String.format(Locale.ROOT, "  %-" + w + "s  %-10s %9s  %-12s %s", p.role(), precision, size, from, done).stripTrailing());

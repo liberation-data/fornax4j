@@ -670,8 +670,10 @@ class PullTest {
         try {
             for (String[] argv : List.of(new String[] {"acme/Tune"}, new String[] {"acme/Tune:Q8_0"}, new String[] {"acme/Tune@v2:Q8_0"})) {
                 assertThrows(Exception.class, () -> pullFrom(hub, argv), String.join(" ", argv));   // this hub has no base set
+                // the other set's pull at the revision and variant asked
+                String asked = argv[0].substring("acme/Tune".length()).toLowerCase(java.util.Locale.ROOT);
                 assertTrue(out.toString(StandardCharsets.UTF_8).startsWith("acme/Tune is a fine-tune of ltx-2.5-distilled's model: "
-                        + "pulled as a set beside it (for fornax pull ltx-2.5-dev+acme/Tune)\n"), out.toString(StandardCharsets.UTF_8));
+                        + "pulled as a set beside it (for fornax pull ltx-2.5-dev+acme/Tune" + asked + ")\n"), out.toString(StandardCharsets.UTF_8));
             }
             assertFalse(Files.exists(root.resolve("hub/models--acme--Tune")), "nothing in the cache");
         } finally {

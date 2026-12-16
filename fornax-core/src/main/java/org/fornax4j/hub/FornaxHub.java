@@ -277,9 +277,10 @@ public final class FornaxHub {
      * The variants {@code ref} can be pulled in, to choose from before anything is downloaded (#931): for each variant of
      * the part that makes the fine-tune (its base's first part), its plan, what pulling it would download, what the set
      * takes, and whether it fits, as {@code fit} says of the set's bytes on disk (for this machine now,
-     * {@code bytes -> MemoryCheck.fit(library, bytes + working)}, its working memory added). A reference that names its variant, or a repo with one file for the part, has one option; a plan
-     * refused for another reason (a misfit, no part) has none. Each variant is planned as {@link #planFineTune} plans
-     * it, by {@code ref} with that variant, so the set a choice pulls has the name the person would give it.
+     * {@code bytes -> MemoryCheck.fit(library, bytes + working)}, its working memory added). A reference that names
+     * its variant, or a repo with one file for the part, has one option; a plan refused for another reason (a misfit,
+     * no part, a variant named that doesn't settle the part) has none. Each variant is planned as {@link #planFineTune}
+     * plans it, by {@code ref} with that variant, so the set a choice pulls has the name the person would give it.
      *
      * @throws IllegalArgumentException as {@link #planFineTune} does
      * @throws HubException as the Hub refuses the repo, its revision or a file, and offline
@@ -293,7 +294,8 @@ public final class FornaxHub {
         String baseLicense = baseLicense(base);
         if (plan.refusal() == null)
             return new FineTuneOffer(plan, null, List.of(option(ref.variant(), plan, fit)), baseLicense);
-        if (!FineTunePlan.Refusal.SEVERAL_VARIANTS.equals(plan.refusal().reason()))
+        // a variant named that doesn't settle the diffusion model is refused as asked, never swapped for another
+        if (ref.variant() != null || !FineTunePlan.Refusal.SEVERAL_VARIANTS.equals(plan.refusal().reason()))
             return new FineTuneOffer(plan, null, List.of(), baseLicense);
         List<String> variants = plan.role(role).map(r -> r.choices().stream().map(FineTunePlan.Choice::variant)
                 .filter(java.util.Objects::nonNull).distinct().toList()).orElse(List.of());
