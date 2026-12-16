@@ -13,7 +13,7 @@ messages until the release that has them is on Maven Central and its advisory is
 | 2 | **Test** it: the full suites on Vulkan, HIP and Metal, and the model-free build | the raw logs are read, the skips counted against the last release's, and the libraries' hashes are of this commit. Every test task ran: a run that rebuilt the natives passes `--rerun` to its test tasks (`./gradlew :fornax-llama:test --rerun --tests ...`) or runs `cleanTest` first, and no test task in the log says UP-TO-DATE or FROM-CACHE. Until [#880](https://github.com/liberation-data/fornax4j/issues/880) a test task's inputs name the natives' folder but not the libraries in it, so after `native/build.sh` rebuilds one, Gradle can call the task up to date and show the old results, saying nothing (a stale Metal pass, #875) | |
 | 3 | **Dry run:** `gh workflow run release.yml --ref <branch> -f dry_run=true` (add `-f version=<version>` if `gradle.properties` doesn't say `<version>-SNAPSHOT`) | it passes, every job. Before tagging, every time: it runs tests without a GPU, which the suites don't, and checks `jbang-catalog.json` against the version | |
 | 4 | **Tag and publish** `v<version>` on GitHub, from that commit | the release workflow waits for approval | maintainer |
-| 5 | **Upload** to Maven Central | `verify-central` passes: the sample builds from repo1.maven.org; and `release-assets`: install.sh's downloads, the docs zip and the docs' single file are on the release; then run the Website workflow, which fails from the moment the release is published until they are, and serves them at `/docs.zip` and `/fornax4j-docs.md`. If it published the engines', ONNX Runtime's or ffmpeg's jars, their `artifact.sha256` lines it printed are pinned in a pull request of their own, checked against the jars it uploaded and Maven Central's ([the engines'](#the-engines-natives-jars), [ONNX Runtime's](#onnx-runtimes-jars), [ffmpeg's](#ffmpegs-jars)): the next release fails until they are | maintainer, in `release` |
+| 5 | **Upload** to maven.liberation-data.com, then Maven Central ([below](#our-own-repository)) | `verify-central` passes: the sample builds from repo1.maven.org; and `release-assets`: install.sh's downloads, the docs zip and the docs' single file are on the release; then run the Website workflow, which fails from the moment the release is published until they are, and serves them at `/docs.zip` and `/fornax4j-docs.md`. If it published the engines', ONNX Runtime's or ffmpeg's jars, their `artifact.sha256` lines it printed are pinned in a pull request of their own, checked against the jars it uploaded and Maven Central's ([the engines'](#the-engines-natives-jars), [ONNX Runtime's](#onnx-runtimes-jars), [ffmpeg's](#ffmpegs-jars)): the next release fails until they are | maintainer, in `release` |
 | 6 | **JBang catalog:** pull `fornax4j/jbang-catalog`, then copy the tag's `jbang-catalog.json` | its `check-drift.sh` passes, and `jbang fornax@fornax4j --version` says the version (GitHub caches the file for 5 minutes) | |
 | 7 | **Studio:** `fornax.ref` is the tag's commit, `package.json` has its version, `npm test`, and the install checks for rpm and deb | the packaging jobs pass on the pull request and, by hand, the signed Mac build on main | maintainer, to merge |
 | 8 | **Studio's release:** publish `v<version>` as a pre-release, so that it isn't the latest before its downloads are there | the .deb, .rpm, .dmg and .zip are attached | maintainer, in `release`, once per workflow |
@@ -119,6 +119,32 @@ list (`native/ffmpeg/build-test.sh` tests that check; CI runs it). A change to t
 `FORNAX_AV_ABI` in `fornax_av.h` and `Shim.ABI` in fornax-av together: fornax-av refuses a shim of another ABI. While
 `artifact.version` hasn't been published, its inputs may change without raising it (nothing on Central is built from
 them yet).
+
+## Our own repository
+
+A release goes to Liberation Data's own Maven repository, https://maven.liberation-data.com, before Maven Central
+([#923](https://github.com/liberation-data/fornax4j/issues/923)), so it reaches builds while Central syncs it, which
+has taken hours. The repository is liberation-data/maven's main branch, served by GitHub Pages; Drivine publishes
+`org.drivine` there too.
+
+**One signed bundle, both places.** The publish job signs into a local repository and checks it, as before, then zips
+what it holds of `org.fornax4j` with each file's checksums: the bundle, kept as the run's artifact
+`maven-bundle-<version>`. `.github/scripts/maven-mirror.sh` pushes the bundle's files to liberation-data/maven, then
+`.github/scripts/central-upload.sh` uploads the same zip to the Central Portal as one deployment and waits until the
+Portal publishes it. A re-run of the job publishes the kept bundle, never a new signing (signatures carry the time
+they were made), and waits on the deployment an earlier attempt uploaded (`central-deployment-<version>`) rather than
+upload it again. A dry run pushes the bundle to a stand-in, twice, and checks it byte for byte.
+
+**The latest release only.** In the same commit, every `org.fornax4j` artifact there keeps only the versions the new
+BOM names, and the release's own: a natives jar an earlier release published stays while the BOM names it. Central
+keeps the whole history. The site is capped at 1 GB; the push fails past 900 MB. A pre-release (not x.y.z) is published
+to Central alone.
+
+**The token** is the `release` environment's secret `FORNAX_MAVEN_TOKEN`: fine-grained, liberation-data/maven only,
+Contents read and write. It expires on 2027-12-15: renew it before then, or the release stops at this step.
+
+`maven-mirror.sh` is a parameterised copy of drivine4j's. Once both have run cleanly through a release or two, the
+proven one moves to a small shared repository that each project pins by tag.
 
 ## The engines' natives jars
 

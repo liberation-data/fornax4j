@@ -23,6 +23,13 @@ allprojects {
     repositories {
         mavenCentral()
         maven { url = 'https://maven-central.storage-download.googleapis.com/maven2/' }
+        // Our own repository, the latest Fornax4j release only (#923): after Central, for org.fornax4j alone, so a
+        // published jar this build takes (natives a release reuses, -Pfornax.natives.central) resolves while Central's
+        // sync of a new release takes its time.
+        maven {
+            url = 'https://maven.liberation-data.com'
+            content { includeGroup 'org.fornax4j' }
+        }
     }
     spotless {
         java {

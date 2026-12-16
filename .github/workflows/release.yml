@@ -710,6 +710,68 @@ jobs:
           echo "Deployment: $((total / 1024 / 1024)) MB"
           [ "$total" -lt 1000000000 ] || { echo "::error::the deployment is over the Central Portal's 1 GB"; exit 1; }
 
+      # The signed bundle (#923): what this release built, as just signed and checked, with each file's checksums, in one
+      # zip. It goes to maven.liberation-data.com and then, the same bytes, to Maven Central. A re-run of this job
+      # publishes the bundle an earlier attempt kept, not a new signing of it: signatures carry the time they were made,
+      # and the repository refuses other bytes under a version it has. Artifacts are the run's, so a re-run reads its
+      # earlier attempts'.
+      - name: The bundle an earlier attempt signed
+        id: kept
+        if: github.run_attempt > 1
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: maven-bundle-${{ env.VERSION }}
+          path: ${{ runner.temp }}/bundle
+      - name: Bundle the signed repository
+        if: steps.kept.outcome != 'success'
+        run: |
+          set -euo pipefail
+          src="$RUNNER_TEMP/m2" out="$RUNNER_TEMP/bundle-tree"
+          rm -rf "$out"; mkdir -p "$out/org/fornax4j" "$RUNNER_TEMP/bundle"
+          # each artifact's version folders, without what Maven's local repository keeps for itself
+          cp -R "$src/org/fornax4j/." "$out/org/fornax4j/"
+          find "$out" \( -name 'maven-metadata*' -o -name '_remote.repositories' -o -name '*.lastUpdated' \) -delete
+          # each file's checksums, as Central asks for them (not a signature's): the files listed before any is written
+          mapfile -t files < <(find "$out" -type f ! -name '*.asc')
+          for f in "${files[@]}"; do
+            for kind in md5 sha1 sha256 sha512; do "${kind}sum" "$f" | cut -d' ' -f1 > "$f.$kind"; done
+          done
+          (cd "$out" && zip -qrX "$RUNNER_TEMP/bundle/fornax4j-$VERSION-bundle.zip" org)
+          unzip -l "$RUNNER_TEMP/bundle/fornax4j-$VERSION-bundle.zip" | tail -1
+      # Kept before anything is published from it, so whatever is published, a re-run publishes the same bytes.
+      - name: Keep the signed bundle
+        if: steps.kept.outcome != 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: maven-bundle-${{ env.VERSION }}
+          path: ${{ runner.temp }}/bundle/fornax4j-${{ env.VERSION }}-bundle.zip
+          if-no-files-found: error
+          retention-days: 30
+      # The bundle onto a stand-in for liberation-data/maven, as a real release publishes it, twice (a re-run publishes
+      # nothing), and checked to be the bundle's, byte for byte, with maven-metadata.xml naming the version.
+      - name: Publish to maven.liberation-data.com's stand-in (dry run)
+        if: env.DRY_RUN == 'true'
+        env:
+          MIRROR_REPOSITORY: file://${{ runner.temp }}/maven.git
+          FORNAX_MAVEN_TOKEN: dry-run
+        run: |
+          set -euo pipefail
+          git init -q --bare -b main "$RUNNER_TEMP/maven.git"
+          git clone -q "$RUNNER_TEMP/maven.git" "$RUNNER_TEMP/maven-seed" 2> /dev/null
+          git -C "$RUNNER_TEMP/maven-seed" -c user.name=dry -c user.email=dry@invalid commit -q --allow-empty -m seed
+          git -C "$RUNNER_TEMP/maven-seed" push -q origin HEAD:main
+          bundle="$RUNNER_TEMP/bundle/fornax4j-$VERSION-bundle.zip"
+          .github/scripts/maven-mirror.sh "$bundle" "$VERSION"
+          .github/scripts/maven-mirror.sh "$bundle" "$VERSION"
+          out="$RUNNER_TEMP/maven-out"; git clone -q "$RUNNER_TEMP/maven.git" "$out"
+          rm -rf "$RUNNER_TEMP/bundle-check"; mkdir "$RUNNER_TEMP/bundle-check"; unzip -q "$bundle" -d "$RUNNER_TEMP/bundle-check"
+          for v in "$RUNNER_TEMP"/bundle-check/org/fornax4j/*/*/; do
+            rel=${v#"$RUNNER_TEMP/bundle-check/"}
+            diff -r "$v" "$out/$rel" || { echo "::error::$rel on the stand-in isn't the bundle's."; exit 1; }
+          done
+          grep -q "<release>$VERSION</release>" "$out/org/fornax4j/fornax-core/maven-metadata.xml" || { echo "::error::fornax-core's maven-metadata.xml doesn't name $VERSION"; exit 1; }
+
       # samples/hello-fornax, a standalone build, against what was just signed: the coordinates users will copy work.
       # Compiling alone never resolves the runtime-only natives jar, so Gradle installs the app and Maven resolves.
       - name: Build the sample against the signed repository
@@ -780,14 +842,30 @@ jobs:
           path: ${{ runner.temp }}/m2/org/fornax4j
           retention-days: 3
 
-      # Uploads one deployment, waits for the Central Portal to validate it, and publishes it.
+      # Our own repository first, the bundle just checked, so a release reaches JVM builds while Central's sync takes its
+      # time (#923). It keeps only this release: every older org.fornax4j version goes, but those the BOM still names
+      # (natives jars an earlier release published). Re-run, it publishes nothing it has already.
+      - name: Publish to maven.liberation-data.com
+        if: env.DRY_RUN != 'true'
+        env:
+          FORNAX_MAVEN_TOKEN: ${{ secrets.FORNAX_MAVEN_TOKEN }}
+        run: .github/scripts/maven-mirror.sh "$RUNNER_TEMP/bundle/fornax4j-$VERSION-bundle.zip" "$VERSION"
+
+      # Then the same bundle to Maven Central, as one deployment: uploaded, validated by the Portal, and published. A
+      # re-run waits on the deployment an earlier attempt uploaded (its id kept as an artifact) rather than upload again.
+      - name: The deployment an earlier attempt uploaded
+        id: deployment
+        if: env.DRY_RUN != 'true' && github.run_attempt > 1
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: central-deployment-${{ env.VERSION }}
+          path: ${{ runner.temp }}/deployment
       - name: Publish to Maven Central
         if: env.DRY_RUN != 'true'
         env:
-          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
-          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_PASSWORD }}
-          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
-          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
+          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
+          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
         run: |
           set -euo pipefail
           # A re-run after an upload that went through (the job failed later, or while waiting): Central refuses a
@@ -799,9 +877,15 @@ jobs:
             1) ;;
             *) echo "::error::Couldn't tell whether Fornax $VERSION is on Maven Central: throttled. Re-run the job"; exit 1 ;;
           esac
-          # Not --offline: the cache gradle-deps saved serves what this resolves, and the upload keeps the network it
-          # has always had.
-          ./gradlew --no-daemon publishAndReleaseToMavenCentral -Pversion="$VERSION" "$NAT" "$ORT" "$FF" -Pfornax.natives.require=true
+          mkdir -p "$RUNNER_TEMP/deployment"
+          .github/scripts/central-upload.sh "$RUNNER_TEMP/bundle/fornax4j-$VERSION-bundle.zip" "$VERSION" "$RUNNER_TEMP/deployment/id"
+      - name: Keep the deployment's id
+        if: always() && env.DRY_RUN != 'true' && hashFiles(format('{0}/deployment/id', runner.temp)) != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: central-deployment-${{ env.VERSION }}
+          path: ${{ runner.temp }}/deployment/id
+          overwrite: true
 
   # After the upload to Maven Central: the fornax-cli downloads and their SHA256SUMS, which install.sh fetches, and the
   # docs zip and single file with their .sha256, onto the GitHub release. The only job that writes to the repository, and
