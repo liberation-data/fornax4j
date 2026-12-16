@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -82,5 +84,24 @@ class AudioProgressTest {
         assertEquals(Duration.ofSeconds(10), heard.getLast().remaining());
         assertThrows(IllegalArgumentException.class, () -> new AudioProgress(Double.NaN, heard::add));
         assertThrows(IllegalArgumentException.class, () -> new AudioProgress(Double.POSITIVE_INFINITY, heard::add));
+    }
+
+    /**
+     * Heard all: the whole told though the engine never told it (Qwen3-ASR's audio too short to hear, no pieces), once
+     * however often; and nothing told once the call's future is done (cancelled as the engine ended), which throws.
+     */
+    @Test
+    void heardAllTellsTheWholeOnceUnlessTheCallIsDone() {
+        var p = new AudioProgress(0.05, heard::add, now::get);
+        p.loading();
+        var call = new CompletableFuture<String>();
+        p.heardAll(call);
+        p.heardAll(call);
+        assertEquals(List.of(new Progress(0, 0.05, "Loading the model"), new Progress(0.05, 0.05, "0 s of 0 s",
+                Duration.ZERO)), heard);
+        var cancelled = new AudioProgress(10, heard::add, now::get);
+        call.cancel(true);
+        assertThrows(CancellationException.class, () -> cancelled.heardAll(call));
+        assertEquals(2, heard.size(), heard.toString());
     }
 }

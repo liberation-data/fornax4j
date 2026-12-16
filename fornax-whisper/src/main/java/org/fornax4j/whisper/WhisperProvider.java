@@ -24,7 +24,6 @@ import java.nio.file.Path;
 import java.util.EnumSet;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
@@ -168,9 +167,7 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
                     (WhisperModel m, CompletableFuture<Transcription> out) -> {
                         told.began();
                         Transcript t = heard(id(), m, audio, options, listener);
-                        // cancelled as whisper ended: nothing more told after the future is
-                        if (out.isDone()) throw new CancellationException("cancelled");
-                        told.heard(1);   // whisper tells its percent in steps, the last perhaps short of 100
+                        told.heardAll(out);
                         return Transcripts.transcription(t);
                     }, Transcription::withTiming);
         }

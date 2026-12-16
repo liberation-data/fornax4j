@@ -121,13 +121,14 @@ public final class SpeechRecognitionProvider extends InProcessProvider {
             return callAsyncStopping(id(), Capability.TRANSCRIPTION, told,
                     (LlamaModel m, CompletableFuture<Transcription> out) -> {
                         told.began();
-                        return new Transcription(SpeechRecognition.transcribe(m, recogniser, audio, name,
-                                (piece, pieces, r) -> {
-                                    // the stop ends only the piece under way, which returns what it had
-                                    if (out.isDone()) throw new CancellationException("cancelled");
-                                    each.piece(piece, pieces, r);
-                                    told.heard((double) piece / pieces);
-                                }).text(), null);
+                        String text = SpeechRecognition.transcribe(m, recogniser, audio, name, (piece, pieces, r) -> {
+                            // the stop ends only the piece under way, which returns what it had
+                            if (out.isDone()) throw new CancellationException("cancelled");
+                            each.piece(piece, pieces, r);
+                            told.heard((double) piece / pieces);
+                        }).text();
+                        told.heardAll(out);
+                        return new Transcription(text, null);
                     }, Transcription::withTiming);
         }
 

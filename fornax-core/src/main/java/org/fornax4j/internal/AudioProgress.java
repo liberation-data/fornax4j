@@ -5,6 +5,8 @@ import org.fornax4j.api.Progress;
 import java.time.Duration;
 import java.util.Locale;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.Future;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
@@ -68,6 +70,18 @@ public final class AudioProgress implements LoadListener {
         }
         long done = Math.round(seconds * s), all = Math.round(seconds);
         tell(seconds * s, String.format(Locale.ROOT, "%d s of %d s", done, all), left);
+    }
+
+    /**
+     * The engine has heard all the audio, for the call's future {@code call}: told as the whole, as the engine may not
+     * have told it (whisper's percent in steps, the last perhaps short of 100; Qwen3-ASR's audio too short to hear,
+     * no pieces). A call done meanwhile was cancelled as the engine ended: nothing is told after its future is done.
+     *
+     * @throws CancellationException if {@code call} is done
+     */
+    public void heardAll(Future<?> call) {
+        if (call.isDone()) throw new CancellationException("cancelled");
+        heard(1);
     }
 
     private synchronized void tell(double progress, String message, Duration remaining) {
