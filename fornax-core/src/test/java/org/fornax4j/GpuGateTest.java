@@ -801,6 +801,39 @@ class GpuGateTest {
     }
 
     /**
+     * A turn closed from another thread while parked, whose engine stays parked until its stop, doesn't take the parked
+     * state with it when that park ends: the next call, parked at its start meanwhile, is still parked, and /health says
+     * so (#982).
+     */
+    @Test
+    void aClosedTurnsParkEndingLeavesTheNextCallParked() throws Exception {
+        GpuGate g = new GpuGate("test", Duration.ofSeconds(30), Duration.ZERO);   // a linger that keeps both parked
+        var first = g.enter(Priority.BATCH, "an image");
+        var live = g.enter(Priority.LIVE, "a decode");
+        var firstStop = new AtomicBoolean();
+        var firstResumed = yieldingAt(first, firstStop::get);
+        awaitParked(g);
+        first.close();   // from another thread than the parked one, as a cancel does
+        var nextStop = new AtomicBoolean();
+        var next = CompletableFuture.supplyAsync(() -> g.enter(Priority.BATCH, "the next image", nextStop::get));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (g.batchTurn() == null || !g.stats().batchParked()) {
+            assertTrue(System.nanoTime() < deadline, "the next call never parked: " + g.stats());
+            Thread.sleep(5);
+        }
+        live.close();
+        firstStop.set(true);
+        first.wake();
+        firstResumed.get(5, TimeUnit.SECONDS);   // the closed turn's park is over
+        assertTrue(g.stats().batchParked(), "the next call is still parked: " + g.stats());
+        assertEquals("batch parked", g.stats().state());
+        nextStop.set(true);
+        g.batchTurn().wake();
+        var e = assertThrows(ExecutionException.class, () -> next.get(5, TimeUnit.SECONDS));
+        assertInstanceOf(CancellationException.class, e.getCause());
+    }
+
+    /**
      * A linger or maxPark that isn't a number of milliseconds, 0 or more, falls back to the default, with a warning,
      * rather than making {@link GpuGate#of}, and with it every engine call, throw.
      */
