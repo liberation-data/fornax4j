@@ -38,8 +38,9 @@ public final class SingleModelEngine implements FailableModel, GpuWork {
     static final int CANCELLED = 1000, INVALID = 1001, DEAD = 1002;
 
     /**
-     * A run's progress: done of total units of the engine's own (steps, segments), on the model's thread. An engine's
-     * ticks (fornax_engine.h's done of -1, a step that isn't one of those units) never reach it.
+     * A run's progress: done of total units of the engine's own (steps, segments), on the thread that runs it (the
+     * caller's for {@link #run}, the model's own for {@link #runAsync}). An engine's ticks (fornax_engine.h's done of -1,
+     * a step that isn't one of those units) never reach it.
      */
     public interface Progress {
         void update(int done, int total);
