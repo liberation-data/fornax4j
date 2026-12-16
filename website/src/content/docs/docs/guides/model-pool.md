@@ -235,7 +235,7 @@ the step ends, and runs alone after it. `CallTiming.gpuWaited()` is how long a c
 server's [`/health`](/docs/guides/openai-server/) says each gate's state, parks and the last batch call's yields
 (`gpu`). The log says a park of a second or more, and each batch call's yields when it is done, as
 `GPU 0: IMAGE:flux2-klein: 16 yield points, yielded 5×, waited 3.2 s (longest park 1.1 s), 0 maxPark steps`; at DEBUG,
-each shorter yield as it happens.
+each shorter yield as it happens, and the summary of a call that never yielded.
 
 ## Isolated models
 

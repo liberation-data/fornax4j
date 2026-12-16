@@ -318,10 +318,10 @@ public final class GpuGate {
      *   <li>{@code RUNNING → RUNNING}: a yield point with no higher work pending. One more yield point.</li>
      *   <li>{@code RUNNING → PARKED}: a yield point with higher work pending. One more yield point, park and yield.</li>
      *   <li>{@code PARKED → PARKED}: a yield point from another thread of the call while it is parked. One more yield
-     *       point; that thread waits in the same park, which it leaves to the thread that parked unless the park ends
-     *       for both (its own stop or interrupt ends only its own wait).</li>
-     *   <li>{@code PARKED → RUNNING}: the park ends, as from PARKED_AT_START. Counted as that is, and said at DEBUG
-     *       with its step, or at INFO if a second or more.</li>
+     *       point; that thread waits in the same park. A thread's own stop or interrupt ends only its own wait while
+     *       another waits in the park, whichever came first.</li>
+     *   <li>{@code PARKED → RUNNING}: the park ends, as from PARKED_AT_START (a stop or an interrupt of the last thread
+     *       waiting in it). Counted as that is, and said at DEBUG with its step, or at INFO if a second or more.</li>
      *   <li>{@code RUNNING → CLOSED}: {@link Turn#close}, from any thread. Live or interactive: one fewer running, and
      *       the linger starts. Batch: the batch turn is free, its job ({@link Turn#job}) is taken, as the gate's
      *       {@link Stats#lastJob}, and its summary said: at INFO if it yielded, else at DEBUG.</li>
@@ -380,6 +380,7 @@ public final class GpuGate {
         private State state = State.NEW;
         private long since;          // when it joined the queue, or when its park began (nanoTime)
         private long park;           // its parks begun and ended so far: a waiter's own park is over once this moves
+        private int waiters;         // the threads of the call waiting in its park (waitOutPark's own, not a figure)
         private boolean forLive;     // whether live work ran during its park
         private long yieldPoints, ownYields, waited, ownLongestNanos, ownMaxParkSteps;
         private Job job;             // taken on the move to CLOSED, if it held the batch turn
@@ -551,11 +552,11 @@ public final class GpuGate {
                         case RUNNING -> {
                             long now = System.nanoTime();
                             moved(higherPending(now) ? State.PARKED : State.RUNNING, false, now, said);
-                            if (state == State.PARKED) waitOutPark(stop, false, said);
+                            if (state == State.PARKED) waitOutPark(stop, said);
                         }
                         case PARKED -> {   // another thread of the call is parked here: wait with it
                             moved(State.PARKED, false, System.nanoTime(), said);
-                            waitOutPark(stop, true, said);
+                            waitOutPark(stop, said);
                         }
                         // not given out yet, or closed (from another thread, as its engine winds down): no step of its
                         case NEW, QUEUED, PARKED_AT_START, CLOSED -> {}
@@ -587,7 +588,7 @@ public final class GpuGate {
                         } else if (safely(stop) || !waitNanos(POLL_NANOS)) return false;
                     }
                     // a turn given back from another thread while it waited gives up rather than run without the turn
-                    return (state != State.PARKED_AT_START || waitOutPark(stop, false, said)) && state != State.CLOSED;
+                    return (state != State.PARKED_AT_START || waitOutPark(stop, said)) && state != State.CLOSED;
                 }
             } finally {
                 say(said);
@@ -597,33 +598,39 @@ public final class GpuGate {
         /**
          * Waits out the park the turn is in, and ends it (moves it to RUNNING) when it is over, unless it ended first
          * on another thread waiting in it, or the turn was closed meanwhile: then it waits as it would have and moves
-         * nothing. A {@code joined} waiter (a second thread of the call at a yield point) leaves its own wait at its stop
-         * or interrupt without ending the park, which is the first thread's. False if interrupted (the interrupt
-         * kept). Caller holds the gate.
+         * nothing. A thread's stop or interrupt ends only its own wait while another thread of the call waits in the
+         * park (one at a yield point of its own): the park is over for that one only once higher work is, or once the
+         * last thread waiting in it is stopped or interrupted. False if interrupted (the interrupt kept). Caller holds
+         * the gate.
          */
-        private boolean waitOutPark(BooleanSupplier stop, boolean joined, List<Line> said) {
+        private boolean waitOutPark(BooleanSupplier stop, List<Line> said) {
             long mine = park, start = since;
-            while (park == mine) {   // else ended by another thread waiting in it
-                boolean ours = state != State.CLOSED;
-                if (safely(stop)) {
-                    if (ours && !joined) moved(State.RUNNING, false, System.nanoTime(), said);
-                    return true;
+            waiters++;
+            try {
+                while (park == mine) {   // else ended by another thread waiting in it
+                    boolean ours = state != State.CLOSED;
+                    if (safely(stop)) {
+                        if (ours && waiters == 1) moved(State.RUNNING, false, System.nanoTime(), said);
+                        return true;
+                    }
+                    long now = System.nanoTime();
+                    boolean maxed = maxParkNanos > 0 && now - start >= maxParkNanos && live == 0;
+                    if (!higherPending(now) || maxed) {
+                        if (ours) moved(State.RUNNING, higherPending(now), now, said);
+                        return true;
+                    }
+                    long wait = live > 0 || interactive > 0 ? POLL_NANOS : higherDoneAt + lingerNanos - now;
+                    if (maxParkNanos > 0) wait = Math.min(wait, Math.max(1, start + maxParkNanos - now));
+                    if (!waitNanos(Math.min(wait, POLL_NANOS))) {
+                        if (state != State.CLOSED && park == mine && waiters == 1)
+                            moved(State.RUNNING, false, System.nanoTime(), said);
+                        return false;
+                    }
                 }
-                long now = System.nanoTime();
-                boolean maxed = maxParkNanos > 0 && now - start >= maxParkNanos && live == 0;
-                if (!higherPending(now) || maxed) {
-                    if (ours) moved(State.RUNNING, higherPending(now), now, said);
-                    return true;
-                }
-                long wait = live > 0 || interactive > 0 ? POLL_NANOS : higherDoneAt + lingerNanos - now;
-                if (maxParkNanos > 0) wait = Math.min(wait, Math.max(1, start + maxParkNanos - now));
-                if (!waitNanos(Math.min(wait, POLL_NANOS))) {
-                    if (state != State.CLOSED && park == mine && !joined)
-                        moved(State.RUNNING, false, System.nanoTime(), said);
-                    return false;
-                }
+                return true;
+            } finally {
+                waiters--;
             }
-            return true;
         }
 
         /** Wakes this turn if it is parked, to look again at whether it was asked to stop: a cancel calls it. */

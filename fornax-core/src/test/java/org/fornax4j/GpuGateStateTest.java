@@ -396,6 +396,22 @@ class GpuGateStateTest {
                             assertTrue(second.done().get(10, TimeUnit.SECONDS), "the interrupt kept");
                             return t;
                         }),
+                row(State.PARKED, "an interrupt of the thread that parked, another waiting", State.PARKED,
+                        "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=2 yielded=1 steps=0 | lastJob=none",
+                        List.of(), r -> {
+                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
+                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            var first = r.yielding(t, () -> false);
+                            r.at(State.PARKED, r.parked());
+                            var second = r.yielding(t, () -> false);
+                            r.until(() -> t.job().yieldPoints() == 2, "the second never came");
+                            first.thread().interrupt();   // ends its own wait only: the other still waits
+                            assertTrue(first.done().get(10, TimeUnit.SECONDS), "the interrupt kept");
+                            Thread.sleep(50);
+                            assertFalse(second.done().isDone(), "the other thread ran a step while live work runs");
+                            return t;
+                        }),
                 row(State.PARKED, "higher work done", State.RUNNING,
                         "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=none",
@@ -703,6 +719,14 @@ class GpuGateStateTest {
         assertEquals(s.maxParkSteps(), maxParkSteps, "maxPark steps");
         assertTrue(s.parks() >= s.yields() && s.parks() <= s.yields() + s.batchTurns(),
                 "parks: each a yield, or one at a call's start: " + s);
+        assertTrue(s.maxParkSteps() <= s.parks() && s.longestPark().compareTo(s.parked()) <= 0,
+                "a maxPark step ends a park; the longest park is one of them: " + s);
+        for (var t : ownTurns) {   // a job's own figures fit together, and within the gate's
+            var j = t.job();
+            assertTrue(j.yields() <= j.yieldPoints() && j.maxParkSteps() <= j.yields() + 1
+                    && j.longestPark().compareTo(j.waited()) <= 0 && j.longestPark().compareTo(s.longestPark()) <= 0,
+                    j + " in " + s);
+        }
         var unclaimed = new ArrayList<>(summaries);
         for (var t : ownTurns)
             assertTrue(unclaimed.remove(t.job().summary()), t.job() + " not said at its close, or changed after");
@@ -718,7 +742,7 @@ class GpuGateStateTest {
     /**
      * One batch worker's script: jobs, some entered already stopped (so they give up queued, or parked at their start,
      * or just after taking the turn), each holding the device's batch turn alone once entered, stepping a few times,
-     * some with a second thread of the call stepping beside it, with nested calls and live calls of its own between
+     * some with a second thread of the call stepping beside it (interrupted at some step), with nested calls and live calls of its own between
      * steps, stopped at some step, and closed by itself or, mid-run, by a canceller on another thread.
      */
     static void batchWorker(GpuGate g, int worker, Random script, List<GpuGate.Turn> turns,
@@ -743,8 +767,10 @@ class GpuGateStateTest {
             if (script.nextInt(3) == 0) {
                 var shared = t;
                 int points = 1 + script.nextInt(4);
+                int interruptAt = script.nextInt(4) == 0 ? script.nextInt(points) : -1;
                 second = Thread.ofPlatform().start(() -> {
                     for (int k = 0; k < points; k++) {
+                        if (k == interruptAt) Thread.currentThread().interrupt();   // its yield points return at once
                         try { shared.yieldPoint(stop::get); } catch (Throwable e) { escaped.add(e); }
                     }
                 });
