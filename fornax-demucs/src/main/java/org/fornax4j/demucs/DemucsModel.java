@@ -2,6 +2,7 @@ package org.fornax4j.demucs;
 
 import org.fornax4j.Audio;
 import org.fornax4j.FailableModel;
+import org.fornax4j.GpuGate;
 import org.fornax4j.GpuWork;
 import org.fornax4j.HfCache;
 import org.fornax4j.Json;
@@ -202,6 +203,12 @@ public final class DemucsModel implements FailableModel, GpuWork {
      * take no turn of the GPU's gate.
      */
     @Override public boolean onGpu() { return gpu && engine.onGpu(); }
+
+    /**
+     * Its runs yield to more urgent GPU work after each pass: the provider binds its call's turn here, for the engine's
+     * checkpoints ({@link SingleModelEngine#bindTurn}).
+     */
+    @Override public void bindTurn(GpuGate.Turn turn) { engine.bindTurn(turn); }
 
     /**
      * fornax_demucs_run's request, once the audio is known to have samples. Any negative overlap is the model's own, as

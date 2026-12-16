@@ -229,11 +229,12 @@ step, unless live work runs throughout, and that step runs only while no live ca
 it yields, which would make live work wait just when there is most of it.
 
 A step is the unit: stable-diffusion.cpp's engine yields between steps, tiles and stages, so images, edits, video and
-the upscale in a two-stage clip park; songs and stems don't park in mid-run yet, and only wait for their turn and for
-higher work before they start. A step already running finishes first: a decode that comes mid-step shares the GPU until
-the step ends, and runs alone after it. `CallTiming.gpuWaited()` is how long a call waited for the GPU, and the
-server's [`/health`](/docs/guides/openai-server/) says each gate's state, parks and the last batch call's yields
-(`gpu`). The log says a park of a second or more, and each batch call's yields when it is done, as
+the upscale in a two-stage clip park; ACE-Step and YuE2 songs park between language-model tokens, diffusion (ACE-Step)
+or NAR (YuE2) steps and decoder tiles, and stems between the segments they separate. A step already running finishes
+first: a decode that comes mid-step shares the GPU until the step ends, and runs alone after it.
+`CallTiming.gpuWaited()` is how long a call waited for the GPU, and the server's
+[`/health`](/docs/guides/openai-server/) says each gate's state, parks and the last batch call's yields (`gpu`). The log
+says a park of a second or more, and each batch call's yields when it is done, as
 `GPU 0: IMAGE:flux2-klein: 16 yield points, yielded 5×, waited 3.2 s (longest park 1.1 s), 0 maxPark steps`; at DEBUG,
 each shorter yield as it happens, and the summary of a call that never yielded.
 

@@ -1,6 +1,7 @@
 package org.fornax4j.yue2;
 
 import org.junit.jupiter.api.Test;
+import org.fornax4j.GpuGate;
 import org.fornax4j.Json;
 
 import java.util.List;
@@ -9,7 +10,10 @@ import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** The request Yue2Model hands the engine, checked before anything reaches it (no model or native library needed). */
+/**
+ * The request Yue2Model hands the engine, checked before anything reaches it, and the GPU turn it hands on (no model or
+ * native library needed).
+ */
 class Yue2ModelTest {
     private static final int MAX = Yue2Model.MAX_FRAMES;
 
@@ -166,5 +170,13 @@ class Yue2ModelTest {
         assertThrows(IllegalArgumentException.class, () -> Yue2Model.checked("{\"duration\": 1e999}"));
         assertThrows(IllegalArgumentException.class, () -> Yue2Model.checked("{\"lyrics\": \"la\\ud800\"}"));
         assertThrows(NullPointerException.class, () -> Yue2Model.checked(null));
+    }
+
+    /**
+     * Its runs yield the GPU at their engine's steps only if it hands the call's turn on to its engine: GpuWork's own
+     * bindTurn binds nothing, and a run that keeps its turn throughout still works, so nothing else would notice.
+     */
+    @Test void itHandsItsCallsTurnToItsEngine() throws NoSuchMethodException {
+        assertEquals(Yue2Model.class, Yue2Model.class.getMethod("bindTurn", GpuGate.Turn.class).getDeclaringClass());
     }
 }

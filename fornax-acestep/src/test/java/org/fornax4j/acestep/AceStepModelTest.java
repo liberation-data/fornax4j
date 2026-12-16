@@ -1,6 +1,7 @@
 package org.fornax4j.acestep;
 
 import org.junit.jupiter.api.Test;
+import org.fornax4j.GpuGate;
 import org.fornax4j.Json;
 
 import java.util.List;
@@ -8,7 +9,10 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** The request AceStepModel hands the engine, checked before anything reaches it (no model or native library needed). */
+/**
+ * The request AceStepModel hands the engine, checked before anything reaches it, and the GPU turn it hands on (no model or
+ * native library needed).
+ */
 class AceStepModelTest {
     private static String request(String caption) { return "{\"caption\": " + Json.quote(caption) + ", \"duration\": 30}"; }
 
@@ -224,5 +228,13 @@ class AceStepModelTest {
         assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("[]"));
         assertThrows(IllegalArgumentException.class, () -> AceStepModel.checked("{\"caption\": "));
         assertThrows(NullPointerException.class, () -> AceStepModel.checked(null));
+    }
+
+    /**
+     * Its runs yield the GPU at their engine's steps only if it hands the call's turn on to its engine: GpuWork's own
+     * bindTurn binds nothing, and a run that keeps its turn throughout still works, so nothing else would notice.
+     */
+    @Test void itHandsItsCallsTurnToItsEngine() throws NoSuchMethodException {
+        assertEquals(AceStepModel.class, AceStepModel.class.getMethod("bindTurn", GpuGate.Turn.class).getDeclaringClass());
     }
 }

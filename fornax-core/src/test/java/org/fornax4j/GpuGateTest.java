@@ -468,6 +468,33 @@ class GpuGateTest {
     }
 
     /**
+     * A call woken by a close has its engine asked to stop by the time its checkpoint returns: the close wakes the park
+     * before its native cancel, so the engine's own poll, right after the checkpoint, would otherwise miss it and run
+     * one more graph.
+     */
+    @Test
+    void aCallWokenByACloseIsCancelledInItsEngineBeforeItsCheckpointReturns() throws Exception {
+        var flag = new AtomicBoolean();
+        Runnable slowCancel = () -> {
+            try { Thread.sleep(300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            flag.set(true);
+        };
+        GpuGate g = new GpuGate("test", Duration.ofSeconds(30), Duration.ZERO);
+        var m = new ModelThread("song", () -> {}, slowCancel, () -> flag.set(false));
+        var batch = closed(g.enter(Priority.BATCH, "a song"));
+        m.bindTurn(batch);
+        try (var live = g.enter(Priority.LIVE, "a decode")) {
+            var seen = m.submit(call -> {
+                call.checkpoint();
+                return flag.get();
+            });
+            awaitParked(g);
+            CompletableFuture.runAsync(m::close).get(5, TimeUnit.SECONDS);
+            assertTrue(seen.get(5, TimeUnit.SECONDS), "the engine's flag, read as the checkpoint returns");
+        }
+    }
+
+    /**
      * No deadlock: a batch call parked on its model's thread, and live calls running meanwhile on other models' threads,
      * on the threads that entered the gate, and on as many threads as there are models. Each live call finishes, and
      * then the batch call does.

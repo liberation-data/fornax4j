@@ -28,12 +28,20 @@ import static java.lang.foreign.ValueLayout.JAVA_LONG;
  * <p>Calls run one at a time, on the model's own platform thread ({@link ModelThread}): {@link #run} from any thread,
  * {@link #runAsync} for virtual threads. {@link #cancel} stops the run in progress; {@link #close} cancels it, waits,
  * then frees the model.
+ *
+ * <p>A run on the GPU yields to more urgent GPU work at each of its engine's step boundaries ({@link GpuGate}): the
+ * engine calls its progress callback there, between graphs and on the run's thread, with a unit done or with a tick
+ * (fornax_engine.h), and each call is the run's {@link Call#checkpoint()}.
  */
 public final class SingleModelEngine implements FailableModel, GpuWork {
     /** fornax_engine.h's FORNAX_ENGINE_CANCELLED, FORNAX_ENGINE_INVALID and FORNAX_ENGINE_DEAD. */
     static final int CANCELLED = 1000, INVALID = 1001, DEAD = 1002;
 
-    /** A run's progress: done of total units of the engine's own (steps, segments), on the model's thread. */
+    /**
+     * A run's progress: done of total units of the engine's own (steps, segments), on the thread that runs it (the
+     * caller's for {@link #run}, the model's own for {@link #runAsync}). An engine's ticks (fornax_engine.h's done of -1,
+     * a step that isn't one of those units) never reach it.
+     */
     public interface Progress {
         void update(int done, int total);
     }
@@ -201,6 +209,13 @@ public final class SingleModelEngine implements FailableModel, GpuWork {
      */
     @Override public boolean onGpu() { return fn.library().gpuBuild(); }
 
+    /**
+     * Binds the turn of the call now using this model to its thread, where the run's checkpoints park: the engine calls
+     * back on the thread that runs it, the caller's for {@link #run} and the model's own for {@link #runAsync}, so the
+     * turn is the model's, not a thread's ({@link ModelThread#bindTurn}).
+     */
+    @Override public void bindTurn(GpuGate.Turn turn) { thread.bindTurn(turn); }
+
     /** Stops the run in progress, from any thread. A run that hasn't started isn't affected: cancel its future instead. */
     public void cancel() { thread.cancel(); }
 
@@ -229,8 +244,7 @@ public final class SingleModelEngine implements FailableModel, GpuWork {
                 in.set(JAVA_INT, 16, 2);
                 in.set(JAVA_INT, 20, input.sampleRate());
             }
-            MemorySegment cb = progress == null ? MemorySegment.NULL
-                    : NativeLibrary.linker().upcallStub(MethodHandles.insertArguments(ON_PROGRESS, 0, new Sink(call, progress)), PROGRESS_CB, a);
+            MemorySegment cb = progressStub(onGpu(), call, progress, a);
             MemorySegment out = a.allocate(OUTPUT);
             int rc = (int) fn.run().invokeExact(handle, NativeLibrary.cString(a, requestJson), in, out, cb, MemorySegment.NULL);
             // before a listener's exception, which mustn't hide that the model can't be used any more; nothing was output
@@ -286,20 +300,39 @@ public final class SingleModelEngine implements FailableModel, GpuWork {
         }
     }
 
-    private record Sink(Call call, Progress progress) {}
+    /** A run's progress listener (null for none) and the call it belongs to. */
+    record Sink(Call call, Progress progress) {}
+
+    /**
+     * The progress callback a run passes its engine, in arena a, or NULL for none. Always one on the GPU, listener or
+     * not: each of its calls is the run's yield point. On the CPU only for a listener: there is no turn to yield, and
+     * an upcall at every LM token would cost for nothing.
+     */
+    static MemorySegment progressStub(boolean onGpu, Call call, Progress progress, Arena a) {
+        if (!onGpu && progress == null) return MemorySegment.NULL;
+        return NativeLibrary.linker().upcallStub(MethodHandles.insertArguments(ON_PROGRESS, 0, new Sink(call, progress)), PROGRESS_CB, a);
+    }
 
     /**
      * The progress upcall, bound to its call's sink in that call's own stub (not a thread-local, which a call to
-     * another engine from the listener, on the same thread, would replace and clear). Nothing may escape it: an
-     * exception thrown into the engine's frames kills the JVM. So a listener's exception is recorded in the call,
-     * which cancels the run, and {@link #run} rethrows it.
+     * another engine from the listener, on the same thread, would replace and clear). The engine calls it at a step
+     * boundary, between graphs, so the call's checkpoint comes first: a batch run parks there while more urgent work
+     * has the GPU, and the listener hears of a unit done once the run goes on. A tick (done -1, a step that isn't a unit:
+     * fornax_engine.h) is the checkpoint alone. Nothing may escape it: an exception thrown into the engine's frames kills
+     * the JVM. So a listener's exception is recorded in the call, which cancels the run, and {@link #run} rethrows it.
      */
-    private static void onProgress(Sink sink, int done, int total, MemorySegment user) {
-        if (sink.call().stopRequested()) return;
+    static void onProgress(Sink sink, int done, int total, MemorySegment user) {
+        Call call = sink.call();
+        if (call.stopRequested()) return;
         try {
+            call.checkpoint();
+            // stopped while parked: the checkpoint has asked the engine to stop by now, so it stops at its poll, and the
+            // listener hears nothing more of the run
+            if (call.stopRequested()) return;
+            if (done < 0 || sink.progress() == null) return;
             sink.progress().update(done, total);
         } catch (Throwable t) {
-            sink.call().fail(t);
+            call.fail(t);
         }
     }
 

@@ -1,10 +1,11 @@
 package org.fornax4j.demucs;
 
+import org.fornax4j.GpuGate;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** DemucsModel's nested types, which load without the native library. */
+/** DemucsModel's nested types, and the GPU turn it hands on, which need no native library. */
 class OptionsTest {
     @Test
     void optionsRefuseWhatStemsCppWould() {
@@ -37,5 +38,13 @@ class OptionsTest {
         assertEquals(DemucsModel.Weights.HTDEMUCS_FT, DemucsModel.Weights.named("HTDEMUCS_ft"));
         assertEquals(DemucsModel.Weights.HTDEMUCS_F16, DemucsModel.Weights.named("htdemucs-f16"));
         assertThrows(IllegalArgumentException.class, () -> DemucsModel.Weights.named("mdx"));
+    }
+
+    /**
+     * Its runs yield the GPU at their engine's steps only if it hands the call's turn on to its engine: GpuWork's own
+     * bindTurn binds nothing, and a run that keeps its turn throughout still works, so nothing else would notice.
+     */
+    @Test void itHandsItsCallsTurnToItsEngine() throws NoSuchMethodException {
+        assertEquals(DemucsModel.class, DemucsModel.class.getMethod("bindTurn", GpuGate.Turn.class).getDeclaringClass());
     }
 }
