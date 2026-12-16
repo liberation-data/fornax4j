@@ -128,12 +128,15 @@ final class Pull {
         List<String> patterns = a.rest(1);
         if (tag != null && !patterns.isEmpty()) throw new UsageException("give either " + repo + ":TAG or file names, not both");
         RepoInfo info = index.info(repo, revision);
+        // a tag that matches several of a set's parts is refused as one, saying what runs them (#898)
+        try { hub.refuseSetParts(info, revision, new ModelRef(repo, null, tag).setPartsMatched(info.files().stream().map(RepoFile::path).toList())); }
+        catch (IllegalArgumentException e) { throw new Main.Failure(e.getMessage()); }
         List<RepoFile> files = select(info, tag, patterns);
         if (files.isEmpty()) {
-            files = choose(info);
+            files = choose(info, revision);
             if (files.isEmpty()) return 0;
         }
-        try { ModelFolders.refuseSetParts(repo, files.stream().map(RepoFile::path).toList()); }   // before any download (#889)
+        try { hub.refuseSetParts(info, revision, files.stream().map(RepoFile::path).toList()); }   // before any download (#889, #898)
         catch (IllegalArgumentException e) { throw new Main.Failure(e.getMessage()); }
         Map<String, Path> pulled = pull(adHoc(target, repo, revision, files, kind));
         out.println(repo + " @ " + Fmt.name(info.commit().substring(0, Math.min(12, info.commit().length()))) + " in " + hub.cacheRoot());
@@ -480,13 +483,13 @@ final class Pull {
      * No files named: list the repo's GGUF models and, on a terminal, ask which to fetch. A ComfyUI set's parts
      * ({@link ModelFolders#setFolder}) aren't offered, and a repo with nothing else is refused (#889).
      */
-    private List<RepoFile> choose(RepoInfo info) throws IOException {
+    private List<RepoFile> choose(RepoInfo info, String revision) throws IOException {
         Map<String, List<String>> all = GgufFiles.models(info.files().stream().map(RepoFile::path).toList());
         // a ComfyUI set's parts are no models to offer: each runs only beside the others (#889)
         Map<String, List<String>> models = new java.util.LinkedHashMap<>(all);
         models.keySet().removeIf(k -> ModelFolders.setFolder(k).isPresent());
         if (models.isEmpty() && !all.isEmpty()) {
-            try { ModelFolders.refuseSetParts(info.repo(), all.keySet()); }
+            try { hub.refuseSetParts(info, revision, all.keySet()); }
             catch (IllegalArgumentException e) { throw new Main.Failure(e.getMessage()); }
         }
         if (models.isEmpty()) {

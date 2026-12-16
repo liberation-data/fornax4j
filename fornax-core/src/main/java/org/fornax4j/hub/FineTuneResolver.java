@@ -33,8 +33,10 @@ import java.util.regex.Pattern;
  *       role's; one in several's (or any, in a repo without the folders) is read, and is the first role whose base part it
  *       fits. In the folders, a file that fits none is refused, naming the tensor that differs; without them, it is no
  *       part and is passed over.</li>
- *   <li>Each role with several files is narrowed to the variant's; with no variant, or none of them the variant's, the
- *       refusal lists them all, with sizes, and for each role whether it comes from the repo or the base.</li>
+ *   <li>Each role's files are a table ({@link PartFiles}), from which its part is chosen and every refusal and command
+ *       a refusal suggests is read: a variant picks the files of its precision; files in several precisions ask for a
+ *       variant, listing those that settle it; files of one precision are told apart by their headers, or the base's
+ *       part is offered. Each command suggested, run, settles the part or is refused for it again.</li>
  *   <li>Each part chosen is checked against the base's: its header, by a {@code Range} request, against the base's,
  *       read from disk when the base has it there, else from the Hub the same way.</li>
  * </ol>
@@ -102,6 +104,9 @@ final class FineTuneResolver {
         // each file's fit to a role's base part, once read: "" where it fits, else why not
         Map<String, String> fit = new HashMap<>();
         FineTunePlan.Refusal refusal = null;
+        // the first file in the folders that fits none of its roles, and those roles: refused once every file is placed
+        RepoFile unfit = null;
+        List<String> unfitRoles = null;
         for (RepoFile f : weights) {
             List<String> candidates = roles(f, base, foldered);
             if (candidates.isEmpty()) continue;
@@ -113,16 +118,19 @@ final class FineTuneResolver {
             } else if (foldered && !keep.containsAll(candidates)) {
                 // in the folders, a file that fits none of its roles is refused, unless every one of them is kept: then
                 // no file of the folder is taken, so a misfit there is passed over as --keep says
-                if (refusal == null) refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT, ref.repo() + " " + f.path()
-                        + " fits none of " + base.id() + "'s " + String.join(", ", candidates) + ": against its "
-                        + candidates.get(0) + ", " + fit.get(key(candidates.get(0), f)) + ". --keep " + String.join(",", candidates)
-                        + " takes the base's instead. Nothing was downloaded.");
+                if (unfit == null) { unfit = f; unfitRoles = candidates; }
                 for (String r : candidates) listed.get(r).add(f);
             }   // without the folders, it is no part, and is passed over
         }
         // each role's files before --keep empties its own: a choice's variant is the word that picks it out of these
         Map<String, List<RepoFile>> matched = new LinkedHashMap<>();
         byRole.forEach((r, files) -> matched.put(r, List.copyOf(files)));
+        // the roles the repo has a part for: a pull that takes the base's for all of them leaves nothing of it
+        List<String> present = matched.keySet().stream().filter(r -> !matched.get(r).isEmpty()).toList();
+        if (unfit != null) refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT, ref.repo() + " " + unfit.path()
+                + " fits none of " + base.id() + "'s " + String.join(", ", unfitRoles) + ".\n"
+                + "Against its " + unfitRoles.get(0) + ": " + fit.get(key(unfitRoles.get(0), unfit)) + ".\n"
+                + keepBase(ref, keep, unfitRoles, present) + "Nothing was downloaded.");
         for (String k : keep) byRole.get(k).clear();
 
         if (refusal == null && byRole.values().stream().allMatch(List::isEmpty))
@@ -133,31 +141,39 @@ final class FineTuneResolver {
                     .map(r -> r + ": " + String.join("/, ", ModelFolders.folders(r)) + "/").toList())
                     + "), or fits one of them");
 
+        // each part's files as a table, from which every choice and refusal below is read (PartFiles)
+        Map<String, PartFiles> tables = new LinkedHashMap<>();
+        byRole.forEach((r, files) -> tables.put(r, new PartFiles(r, files)));
         if (refusal == null && ref.variant() != null
-                && byRole.values().stream().flatMap(List::stream).noneMatch(f -> Variants.has(f.path(), ref.variant())))
+                && tables.values().stream().allMatch(t -> t.matching(ref.variant()).isEmpty()))
             refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.NO_VARIANT, "No part of " + ref.repo() + " is "
-                    + ref.variant() + ". " + listing(ref, base, byRole));
+                    + ref.variant() + ". " + listing(ref, base, tables, asked(tables, Map.of()).variants()) + "\n"
+                    + namePull(named, keep, present, asked(tables, Map.of())) + "Nothing was downloaded.");
         Map<String, RepoFile> chosen = new LinkedHashMap<>();
-        boolean ambiguous = false;
-        for (var e : byRole.entrySet()) {
-            List<RepoFile> files = e.getValue();
-            if (files.isEmpty()) continue;
-            List<RepoFile> picked = ref.variant() == null ? files
-                    : files.stream().filter(f -> Variants.has(f.path(), ref.variant())).toList();
-            if (picked.isEmpty() && files.size() == 1) picked = files;   // the one precision the repo has of it
-            if (picked.size() == 1) chosen.put(e.getKey(), picked.get(0));
-            else ambiguous = true;
+        Map<String, PartFiles.Decision> unsettled = new LinkedHashMap<>();
+        String noneFits = null;
+        for (PartFiles t : tables.values()) {
+            if (t.rows().isEmpty()) continue;
+            Part own = base.part(t.role()).orElseThrow();
+            PartFiles.Decision d = t.decide(ref.variant(), f -> check(ref.repo(), commit, f, own, base.engine(), fit));
+            switch (d.kind()) {
+                case CHOSEN -> chosen.put(t.role(), d.files().get(0));
+                case NONE_FITS -> {
+                    if (noneFits == null) noneFits = misfit(ref, base, keep, present, t.role(), d.files().get(0), d.why());
+                }
+                case ASK_VARIANT, UNTELLABLE -> unsettled.put(t.role(), d);
+            }
         }
-        if (refusal == null && ambiguous)
-            refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.SEVERAL_VARIANTS, ref.repo() + " has several "
-                    + (ref.variant() == null ? "variants" : ref.variant() + " files") + " of a part; name one, as "
-                    + named.withVariant("<variant>") + ". " + listing(ref, base, byRole) + " Nothing was downloaded.");
+        if (refusal == null && !unsettled.isEmpty())
+            refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.SEVERAL_VARIANTS, several(ref, named, base, keep, present, tables, unsettled));
+        if (refusal == null && noneFits != null)
+            refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT, noneFits);
 
         if (refusal == null)
             for (var e : chosen.entrySet()) {   // nothing is downloaded until every part is checked
                 String why = check(ref.repo(), commit, e.getValue(), base.part(e.getKey()).orElseThrow(), base.engine(), fit);
                 if (!why.isEmpty()) {
-                    refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT, misfit(ref, base, e.getKey(), e.getValue(), why));
+                    refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT, misfit(ref, base, keep, present, e.getKey(), e.getValue(), why));
                     break;
                 }
             }
@@ -172,7 +188,7 @@ final class FineTuneResolver {
                 String why = fit.get(key(r, f));
                 choices.add(new FineTunePlan.Choice(ref.repo(), f.path(), f.size() >= 0 ? f.size() : null,
                         PartFacts.named(f.path()).precision(), why == null ? null : why.isEmpty(),
-                        why == null || why.isEmpty() ? null : why, variant(f, matched.get(r))));
+                        why == null || why.isEmpty() ? null : why, new PartFiles(r, matched.get(r)).variant(f)));
             }
             RepoFile c = chosen.get(r);
             out.add(new FineTunePlan.RoleChoices(r, choices, c == null ? null : c.path(), keep.contains(r)));
@@ -188,28 +204,20 @@ final class FineTuneResolver {
         return new FineTunePlan(named, base, commit, out, set, refusal, info.license(), info.gated());
     }
 
-    /**
-     * The variant that picks {@code f} out of its role's files, as {@link #plan} narrows them: its name's precision word,
-     * where no other of them has it too; null for none, and for a file that isn't among them (it fits none of its roles).
-     */
-    private static String variant(RepoFile f, List<RepoFile> role) {
-        if (!role.contains(f)) return null;
-        String v = Variants.of(f.path()).orElse(null);
-        if (v == null || role.stream().filter(g -> Variants.has(g.path(), v)).count() != 1) return null;
-        return v;
-    }
-
     /** The key a file's fit to a role is kept under. */
     private static String key(String role, RepoFile f) { return role + "\n" + f.path(); }
 
     /**
      * The roles a file may be in: in the folders, those of the base's parts whose ComfyUI folders the file is in; without
-     * them, every part that has a ComfyUI folder at all (a tokenizer's or a config's has none).
+     * them, every part that has a ComfyUI folder at all (a tokenizer's or a config's has none). A projector GGUF is only
+     * ever in an {@code mmproj} role, and nothing else is.
      */
     private static List<String> roles(RepoFile f, ModelSet base, boolean foldered) {
         Optional<String> folder = ModelFolders.folderOf(f.path());
         if (foldered && folder.isEmpty()) return List.of();
-        return base.parts().stream().map(Part::role).filter(r -> foldered
+        // a projector (mmproj-*.gguf, beside a text encoder's GGUF) is only ever a set's projector, never its text encoder
+        boolean projector = GgufFiles.isGguf(f.path()) && GgufFiles.isAuxiliary(f.path());
+        return base.parts().stream().map(Part::role).filter(r -> r.equals("mmproj") == projector).filter(r -> foldered
                 ? ModelFolders.folders(r).contains(folder.get()) : !ModelFolders.folders(r).isEmpty()).toList();
     }
 
@@ -268,29 +276,134 @@ final class FineTuneResolver {
         return h;
     }
 
-    private static String misfit(FineTuneRef ref, ModelSet base, String role, RepoFile f, String why) {
-        return ref.repo() + " " + f.path() + " doesn't fit in place of " + base.id() + "'s "
-                + role + ": " + why + ". --keep " + role + " takes the base's instead. Nothing was downloaded.";
+    private static String misfit(FineTuneRef ref, ModelSet base, Collection<String> keep, Collection<String> present,
+                                 String role, RepoFile f, String why) {
+        return ref.repo() + " " + f.path() + " doesn't fit in place of " + base.id() + "'s " + role + ".\n"
+                + "Its header: " + why + ".\n" + keepBase(ref, keep, List.of(role), present) + "Nothing was downloaded.";
+    }
+
+    /**
+     * The lines that say how to take the base's {@code roles} instead: the pull with {@code --keep}, on a line of its own,
+     * keeping the roles {@code kept} already keeps as well, so that it is the whole command to run. Where those are
+     * every role the repo has a part for ({@code present}), that pull would be refused as having no part, so it is said
+     * instead that nothing of the repo would be left.
+     */
+    private static String keepBase(FineTuneRef ref, Collection<String> kept, Collection<String> roles, Collection<String> present) {
+        Set<String> all = new LinkedHashSet<>(kept);
+        all.addAll(roles);
+        if (all.containsAll(present)) return "Taking the base's " + String.join(" and ", roles) + " instead would leave nothing of "
+                + ref.repo() + " to run.\n";
+        return "To take the base's " + String.join(" and ", roles) + " instead:\n"
+                + ARROW + "fornax pull " + ref + " --keep " + String.join(",", all) + "\n";
+    }
+
+    /** What starts the line of a command to run, in a refusal. */
+    static final String ARROW = "→ ";
+
+    /**
+     * Why a plan can't choose, from each unsettled part's {@link PartFiles.Decision}: the parts a variant settles (files
+     * in several precisions), with every part and the pull to name one; then each part no variant settles (files of one
+     * precision whose headers all fit), with its files, and the pull that takes the base's instead.
+     */
+    private static String several(FineTuneRef ref, FineTuneRef named, ModelSet base, Collection<String> keep,
+                                  Collection<String> present, Map<String, PartFiles> tables, Map<String, PartFiles.Decision> unsettled) {
+        StringBuilder b = new StringBuilder();
+        List<String> told = unsettled.entrySet().stream().filter(e -> e.getValue().kind() == PartFiles.Decision.Kind.ASK_VARIANT)
+                .map(Map.Entry::getKey).toList();
+        List<String> untold = unsettled.keySet().stream().filter(r -> !told.contains(r)).toList();
+        Asked asked = asked(tables, unsettled);
+        if (!told.isEmpty()) {
+            boolean noneOfIt = ref.variant() == null || told.stream().allMatch(r -> tables.get(r).matching(ref.variant()).isEmpty());
+            b.append(ref.repo()).append(" has ").append(String.join(" and ", told.stream().map(r -> "its " + r).toList()))
+                    .append(" in several variants").append(ref.variant() == null ? ""
+                            : noneOfIt ? ", none of them " + ref.variant() : ", more than one of them " + ref.variant())
+                    .append(": name one.\n").append(listing(ref, base, tables, asked.variants())).append('\n');
+            if (untold.isEmpty()) b.append(namePull(named, keep, present, asked));
+        }
+        for (String r : untold) {
+            List<RepoFile> files = unsettled.get(r).files();
+            Set<String> precisions = tables.get(r).precisions(files);
+            b.append(ref.repo()).append(" has ").append(files.size()).append(' ').append(r).append(" files")
+                    .append(precisions.size() == 1 ? ", all " + precisions.iterator().next() : "")
+                    .append(ref.variant() == null ? ", which no variant tells apart:" : ", and none is " + ref.variant() + " alone:");
+            for (RepoFile f : files)
+                b.append("\n  ").append(RepoIndex.CONTROL.matcher(f.path()).replaceAll("?"));
+            b.append('\n');
+        }
+        if (!untold.isEmpty()) {
+            if (!told.isEmpty() && !asked.keepToo().isEmpty()) b.append(asked.why());
+            List<String> takeBase = new ArrayList<>(untold);
+            if (!told.isEmpty()) takeBase.addAll(asked.keepToo());
+            b.append(keepBase(told.isEmpty() ? ref : named.withVariant("<variant>"), keep, takeBase, present));
+        }
+        return b.append("Nothing was downloaded.").toString();
+    }
+
+    /**
+     * The pull that names a variant, on a line of its own, with the roles {@code keep} keeps; where no one variant
+     * settles every part that asks for one, it says so and takes the base's of the rest ({@link Asked#keepToo}); where
+     * no file names a variant, the pull names none.
+     */
+    private static String namePull(FineTuneRef named, Collection<String> keep, Collection<String> present, Asked asked) {
+        if (!asked.keepToo().isEmpty()) return asked.why() + keepBase(named.withVariant("<variant>"), keep, asked.keepToo(), present);
+        return ARROW + "fornax pull " + named.withVariant(asked.variants().isEmpty() ? null : "<variant>")
+                + (keep.isEmpty() ? "" : " --keep " + String.join(",", keep)) + "\n";
+    }
+
+    /**
+     * The variants a refusal lists, and the parts whose base's are taken beside one: a variant named must settle every
+     * part whose files are in several precisions ({@link PartFiles#asks}), so those listed are the precisions all of
+     * them have; where they share none, those of the first ({@code first}), and the others' base's are taken
+     * ({@code keepToo}). Another part's precision alone would leave the part that asks as unsettled as before.
+     */
+    private record Asked(Set<String> variants, String first, List<String> keepToo) {
+        /** Why the base's of {@link #keepToo} are taken, where any are. */
+        String why() {
+            return "No one variant is its " + first + "'s and its " + String.join("'s and its ", keepToo) + "'s: name its "
+                    + first + "'s.\n";
+        }
+    }
+
+    /**
+     * {@link Asked} for {@code tables}: of a part whose decision asks for a variant, the precisions of the files the
+     * variant named left it; of one a variant named settled, those of all its files; a part no variant tells apart
+     * ({@link PartFiles.Decision.Kind#UNTELLABLE}) is the base's anyway. Where no part asks, every precision the files have.
+     */
+    private static Asked asked(Map<String, PartFiles> tables, Map<String, PartFiles.Decision> unsettled) {
+        Map<String, Set<String>> each = new LinkedHashMap<>();
+        for (PartFiles t : tables.values()) {
+            PartFiles.Decision d = unsettled.get(t.role());
+            if (!t.asks(t.rows()) || d != null && d.kind() == PartFiles.Decision.Kind.UNTELLABLE) continue;
+            each.put(t.role(), t.precisions(d != null ? d.files() : t.rows()));
+        }
+        if (each.isEmpty()) {
+            Set<String> all = new LinkedHashSet<>();
+            for (PartFiles t : tables.values()) all.addAll(t.precisions(t.rows()));
+            return new Asked(all, null, List.of());
+        }
+        String first = each.keySet().iterator().next();
+        Set<String> common = new LinkedHashSet<>(each.get(first));
+        each.values().forEach(common::retainAll);
+        if (!common.isEmpty()) return new Asked(common, first, List.of());
+        return new Asked(each.get(first), first, each.keySet().stream().skip(1).toList());
     }
 
     /**
      * Each role, and where its part would come from: the repo's files for it, each with its variant and size, or the
      * base. What a refusal shows, so the variant to name can be picked from it.
      */
-    private static String listing(FineTuneRef ref, ModelSet base, Map<String, List<RepoFile>> byRole) {
-        Set<String> variants = new LinkedHashSet<>();
+    private static String listing(FineTuneRef ref, ModelSet base, Map<String, PartFiles> tables, Set<String> variants) {
         StringBuilder b = new StringBuilder();
-        int w = byRole.keySet().stream().mapToInt(String::length).max().orElse(0);
-        for (var e : byRole.entrySet()) {
-            b.append("\n  ").append(String.format("%-" + w + "s", e.getKey())).append("  ");
-            if (e.getValue().isEmpty()) {
-                b.append("from ").append(base.id()).append(" (the base): ").append(base.part(e.getKey()).orElseThrow().primary().fileName());
+        int w = tables.keySet().stream().mapToInt(String::length).max().orElse(0);
+        for (PartFiles t : tables.values()) {
+            b.append("\n  ").append(String.format("%-" + w + "s", t.role())).append("  ");
+            if (t.rows().isEmpty()) {
+                b.append("from ").append(base.id()).append(" (the base): ").append(base.part(t.role()).orElseThrow().primary().fileName());
                 continue;
             }
             b.append("from ").append(ref.repo()).append(':');
-            for (RepoFile f : e.getValue()) {
-                String v = Variants.of(f.path()).orElse(null);
-                if (v != null) variants.add(v);
+            for (RepoFile f : t.rows()) {
+                String v = PartFiles.precision(f);
                 b.append("\n  ").append(" ".repeat(w)).append("    ").append(v == null ? "(no variant in its name)" : v)
                         .append("  ").append(FornaxHub.bytes(Math.max(0, f.size()))).append("  ").append(RepoIndex.CONTROL.matcher(f.path()).replaceAll("?"));
             }

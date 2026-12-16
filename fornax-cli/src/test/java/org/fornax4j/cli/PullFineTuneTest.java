@@ -88,7 +88,7 @@ class PullFineTuneTest {
 
     @Test void withoutAVariantThePullListsThemAndDownloadsNothing() {
         assertEquals(1, run("pull", "z-image-turbo", "--from", TUNE));
-        assertTrue(err().contains("acme/Turbo has several variants of a part; name one, as z-image-turbo+acme/Turbo:<variant>"), err());
+        assertTrue(err().contains("acme/Turbo has its diffusion_model in several variants: name one.") && err().contains("→ fornax pull z-image-turbo+acme/Turbo:<variant>"), err());
         assertTrue(err().contains("q4_k_m") && err().contains("q8_0"), err());
         assertTrue(err().matches("(?s).*vae +from z-image-turbo \\(the base\\).*"), err());
         assertFalse(Files.exists(root.resolve("hub")), "nothing downloaded");
