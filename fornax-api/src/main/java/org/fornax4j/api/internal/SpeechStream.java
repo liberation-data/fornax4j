@@ -41,8 +41,8 @@ public final class SpeechStream extends CompletableFuture<Void> {
      * {@code speaker}'s default {@link Speaker#speakAsync}: checked here as {@link Speaker#speak(String, String, float,
      * int)} checks a call, then cut into pieces ({@link SpeechPieces}) and spoken one after another, each by that
      * method, on a virtual thread of its own, at the class asked for as it is called ({@link Priority#where}), as a
-     * {@link Speaker} that has nothing to stop part-way (a model speaks a piece in one go) runs one. Each chunk says its piece's number, and how many there are, as the pieces are all known
-     * before the first is spoken.
+     * {@link Speaker} that has nothing to stop part-way (a model speaks a piece in one go) runs one. Each chunk says its
+     * piece's number, and how many there are, as the pieces are all known before the first is spoken.
      *
      * @throws IllegalArgumentException as {@link Speaker#speak(String, String, float, int)} throws it for the call, here
      *         and not from the future
