@@ -922,6 +922,23 @@ class InProcessProviderTest {
         }
     }
 
+    /** An async call that rewrites the set it found, as fornax-sd's upsampling does, is still told its model's load. */
+    @Test
+    void anAsyncCallThatRewritesItsSetIsToldItsLoad() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            p.onLoad = () -> sleep(60);
+            String path = chatGguf("model.gguf").toString();
+            List<Duration> loads = new CopyOnWriteArrayList<>();
+            java.util.concurrent.atomic.AtomicInteger rewrites = new java.util.concurrent.atomic.AtomicInteger();
+            String answer = p.callAsync(path, Capability.CHAT, f -> { rewrites.incrementAndGet(); return f; },
+                    LoadListener.of(() -> {}, loads::add), (Engine e, CompletableFuture<String> out) -> "done")
+                    .get(10, TimeUnit.SECONDS);
+            assertEquals("done", answer);
+            assertEquals(1, rewrites.get());
+            assertEquals(1, loads.size(), "the listener told the load");
+        }
+    }
+
     /** An async call's answer can carry its timing (a chat's Reply::withTiming), its listener still told the load. */
     @Test
     void anAsyncCallsAnswerIsStampedWithItsTiming() throws Exception {

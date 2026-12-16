@@ -34,6 +34,23 @@ class InProcessImageMakerIT extends ImageMakerContract {
 
     @Override String side() { return "in-process"; }
 
+    /**
+     * Progress counts every image's steps: two images of three steps are six in all, told rising, the last at six with
+     * the second image's last step.
+     */
+    @Test
+    void progressCountsEveryImagesSteps() {
+        var heard = new java.util.concurrent.CopyOnWriteArrayList<org.fornax4j.api.Progress>();
+        var images = maker().generateAsync(ImageRequest.of("a fox").withSize(256, 256).withSteps(3).withN(2).withSeed(1),
+                heard::add).join();
+        assertEquals(2, images.size());
+        assertFalse(heard.isEmpty());
+        for (int i = 1; i < heard.size(); i++)
+            assertTrue(heard.get(i).progress() >= heard.get(i - 1).progress(), "went back: " + heard);
+        assertTrue(heard.stream().allMatch(p -> p.total() == 6), heard.toString());
+        assertEquals(new org.fornax4j.api.Progress(6, 6, "Image 2 of 2, step 3 of 3"), heard.getLast());
+    }
+
     /** The run stops at its next step, and the model is free for the next call at once, rather than after 20 steps. */
     @Test
     void cancellingStopsTheDrawingAtItsNextStep() throws Exception {

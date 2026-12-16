@@ -156,8 +156,9 @@ public final class Sd {
     static final ThreadLocal<Call> CALL = new ThreadLocal<>();
 
     /**
-     * The sink of the call running on this thread, if it has one of its own ({@link DiffusionModel#generateVideo(
-     * DiffusionModel.VideoRequest, ProgressSink)}): told each step after the process-wide sink, so two models
+     * The sink of the call running on this thread, if it has one of its own ({@link DiffusionModel#generate(
+     * DiffusionModel.Request, ProgressSink)}, {@link DiffusionModel#generateVideo(DiffusionModel.VideoRequest,
+     * ProgressSink)}): told each step after the process-wide sink, so two models
      * generating at once each tell their own caller.
      */
     static final ThreadLocal<ProgressSink> STEPS = new ThreadLocal<>();

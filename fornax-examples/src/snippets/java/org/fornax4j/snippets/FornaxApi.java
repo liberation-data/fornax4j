@@ -23,6 +23,7 @@ import org.fornax4j.api.Image;
 import java.nio.file.Files;
 import java.nio.file.Path;
 // --8<-- [end:image]
+import org.fornax4j.api.ImageRequest;
 // --8<-- [start:others]
 import org.fornax4j.api.Ranking;
 import org.fornax4j.api.Song;
@@ -236,5 +237,14 @@ class FornaxApi {
             System.out.println(e.getMessage());          // which bound ran out, and the setting for it
         }
         // --8<-- [end:timeouts]
+    }
+
+    void imageProgress(Fornax fornax) {
+        // --8<-- [start:image-progress]
+        List<Image> images = fornax.imageMaker("flux2-klein")
+                .generateAsync(ImageRequest.of("a fornax at dusk").withN(4).withSteps(4), p ->
+                        System.out.printf("%.0f%% %s%n", p.fraction() * 100, p.message()))   // 31% Image 2 of 4, step 1 of 4
+                .join();
+        // --8<-- [end:image-progress]
     }
 }

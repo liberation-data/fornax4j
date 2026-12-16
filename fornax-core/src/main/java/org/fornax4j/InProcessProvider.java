@@ -661,6 +661,15 @@ public abstract class InProcessProvider implements LocalProvider {
         return callAsync(id, use, as, LoadListener.NONE, work, (r, timing) -> r);
     }
 
+    /**
+     * {@link #callAsync(String, Capability, UnaryOperator, BiFunction)}, telling {@code loads} when the call waits its
+     * turn for its model and loads it, as {@link #callAsync(String, Capability, LoadListener, BiFunction)} does.
+     */
+    protected final <M extends AutoCloseable, R> CompletableFuture<R> callAsync(String id, Capability use,
+            UnaryOperator<Found> as, LoadListener loads, BiFunction<? super M, CompletableFuture<R>, ? extends R> work) {
+        return callAsync(id, use, as, loads, work, (r, timing) -> r);
+    }
+
     private <M extends AutoCloseable, R> CompletableFuture<R> callAsync(String id, Capability use, UnaryOperator<Found> as,
             LoadListener loads, BiFunction<? super M, CompletableFuture<R>, ? extends R> work,
             BiFunction<? super R, CallTiming, ? extends R> stamp) {

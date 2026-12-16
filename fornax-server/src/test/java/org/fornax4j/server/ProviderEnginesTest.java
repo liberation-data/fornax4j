@@ -1706,7 +1706,8 @@ class ProviderEnginesTest {
             }
 
             @Override public CompletableFuture<List<Image>> editAsync(
-                    org.fornax4j.api.ImageEditRequest request) {
+                    org.fornax4j.api.ImageEditRequest request,
+                    java.util.function.Consumer<org.fornax4j.api.Progress> progress) {
                 throw new UnsupportedOperationException("the server edits on its own thread");
             }
 
@@ -1734,7 +1735,8 @@ class ProviderEnginesTest {
                 });
             }
 
-            @Override public CompletableFuture<List<Image>> generateAsync(ImageRequest request) {
+            @Override public CompletableFuture<List<Image>> generateAsync(ImageRequest request,
+                    java.util.function.Consumer<org.fornax4j.api.Progress> progress) {
                 throw new UnsupportedOperationException("the server draws on its own thread");
             }
 

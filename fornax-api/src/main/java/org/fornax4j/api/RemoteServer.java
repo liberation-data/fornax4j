@@ -1343,9 +1343,11 @@ final class RemoteServer {
             return images(json(editForm(Requests.imageEdit(request))), request.n());
         }
 
-        /** Hangs up when cancelled, but the server draws on: its reply isn't streamed ({@link #jsonAsync}). */
-        @Override public CompletableFuture<List<Image>> editAsync(ImageEditRequest request) {
+        /** As {@link #generateAsync(ImageRequest, Consumer)}: {@code progress} is told nothing. */
+        @Override public CompletableFuture<List<Image>> editAsync(ImageEditRequest request,
+                                                                  Consumer<Progress> progress) {
             need(Capability.IMAGE_EDIT);
+            Objects.requireNonNull(progress, "progress");
             return jsonAsync(editForm(Requests.imageEdit(request)), r -> images(r, request.n()));
         }
 
@@ -1481,9 +1483,14 @@ final class RemoteServer {
             return images(json(post("images/generations", imageBody(Requests.image(request)))), request.n());
         }
 
-        /** Hangs up when cancelled, but the server draws on: its reply isn't streamed ({@link #jsonAsync}). */
-        @Override public CompletableFuture<List<Image>> generateAsync(ImageRequest request) {
+        /**
+         * Hangs up when cancelled, but the server draws on: its reply isn't streamed ({@link #jsonAsync}), so nor is its
+         * progress, and {@code progress} is told nothing.
+         */
+        @Override public CompletableFuture<List<Image>> generateAsync(ImageRequest request,
+                                                                      Consumer<Progress> progress) {
             need(Capability.IMAGE);
+            Objects.requireNonNull(progress, "progress");
             return jsonAsync(post("images/generations", imageBody(Requests.image(request))), r -> images(r, request.n()));
         }
 

@@ -444,7 +444,23 @@ A key or value the engine rejects fails with an `Sd.SdException` that names the 
 
 ## Progress and logs
 
-The engine reports each sampling step. `onProgress` and `onLog` are process-wide.
+With fornax-api, `generateAsync(request, progress)` (and `editAsync(request, progress)`) tells you how far a call has
+got, as a `Progress` shaped like MCP's progress notification: `progress()` of `total()` and a `message()` to show. The
+total is the steps of every image asked for, so four images of 20 steps are 80. Before the first step it says what the
+call waits on: "Waiting for the model", "Loading the model", or "Rewriting the prompt" for an upsampled request.
+
+<!-- snippet: FornaxApi#image-progress -->
+```java
+List<Image> images = fornax.imageMaker("flux2-klein")
+        .generateAsync(ImageRequest.of("a fornax at dusk").withN(4).withSteps(4), p ->
+                System.out.printf("%.0f%% %s%n", p.fraction() * 100, p.message()))   // 31% Image 2 of 4, step 1 of 4
+        .join();
+```
+
+From a Fornax4j Server it is told nothing yet: an images reply isn't streamed.
+
+On `DiffusionModel` itself, `generate(request, onStep)` and `generateAsync(request, onStep)` tell that run's own
+sink each step. `onProgress` and `onLog` are process-wide.
 
 <!-- snippet: Images#progress -->
 ```java

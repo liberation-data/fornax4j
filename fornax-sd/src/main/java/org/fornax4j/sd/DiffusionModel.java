@@ -379,7 +379,14 @@ public final class DiffusionModel implements FailableModel, GpuWork {
     @Override public boolean onGpu() { return Sd.onGpu(); }
 
     /** {@link #generate}, on this model's thread. Cancelling the future stops the run. */
-    public CompletableFuture<List<BufferedImage>> generateAsync(Request r) { return thread.submit(c -> generateOn(c, r)); }
+    public CompletableFuture<List<BufferedImage>> generateAsync(Request r) { return generateAsync(r, null); }
+
+    /**
+     * {@link #generate(Request, Sd.ProgressSink)}, on this model's thread. Cancelling the future stops the run.
+     */
+    public CompletableFuture<List<BufferedImage>> generateAsync(Request r, Sd.ProgressSink onStep) {
+        return thread.submit(c -> generateOn(c, r, onStep));
+    }
 
     /** {@link #generateVideo}, on this model's thread. Cancelling the future stops the run. */
     public CompletableFuture<Video> generateVideoAsync(VideoRequest r) { return generateVideoAsync(r, null); }
@@ -438,11 +445,23 @@ public final class DiffusionModel implements FailableModel, GpuWork {
      *         run or an earlier one (a lost device among them): no image is returned, and every later run fails the same
      *         way ({@link #failed()})
      */
-    public List<BufferedImage> generate(Request r) { return thread.run(c -> generateOn(c, r)); }
+    public List<BufferedImage> generate(Request r) { return generate(r, null); }
 
-    private List<BufferedImage> generateOn(Call call, Request r) {
+    /**
+     * {@link #generate(Request)}, telling {@code onStep} each sampling step, as well as the process-wide sink
+     * ({@link #onProgress}): this run's own, as {@link #generateVideo(VideoRequest, Sd.ProgressSink)}'s is. An exception
+     * it throws stops the run, which throws it.
+     *
+     * @param onStep told each step, on the generating thread; null for none
+     */
+    public List<BufferedImage> generate(Request r, Sd.ProgressSink onStep) {
+        return thread.run(c -> generateOn(c, r, onStep));
+    }
+
+    private List<BufferedImage> generateOn(Call call, Request r, Sd.ProgressSink onStep) {
         Map<String, Object> o = r.options();
         Sd.CALL.set(call);
+        Sd.STEPS.set(onStep);
         try (Arena tmp = Arena.ofConfined()) {
             files.request(o, r.loras());
             MemorySegment opt = (MemorySegment) Sd.img_gen_opt_create.invokeExact();
@@ -481,7 +500,7 @@ public final class DiffusionModel implements FailableModel, GpuWork {
                 Sd.opt_free.invokeExact(opt);
             }
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
-        finally { files.requestDone(); Sd.CALL.remove(); }
+        finally { files.requestDone(); Sd.CALL.remove(); Sd.STEPS.remove(); }
     }
 
     /** sd_lora_t: { bool is_high_noise; float multiplier; const char* path; } */

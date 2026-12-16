@@ -1542,6 +1542,22 @@ class FornaxTest {
         }
     }
 
+    /** An images reply isn't streamed, so a server's draw or edit tells its progress nothing; a null one is refused. */
+    @Test
+    void aServersImageTellsItsProgressNothing() throws Exception {
+        try (Fornax fornax = remote()) {
+            List<Progress> heard = new java.util.concurrent.CopyOnWriteArrayList<>();
+            ImageMaker maker = fornax.imageMaker("flux2-klein");
+            assertEquals(2, maker.generateAsync(ImageRequest.of("a kiln").withN(2), heard::add).get(10, TimeUnit.SECONDS).size());
+            var edit = ImageEditRequest.of("a kiln", List.of(Image.of(png(32, 16))));
+            ImageEditor editor = fornax.imageEditor("editor");
+            assertEquals(1, editor.editAsync(edit, heard::add).get(10, TimeUnit.SECONDS).size());
+            assertEquals(List.of(), heard);
+            assertThrows(NullPointerException.class, () -> maker.generateAsync(ImageRequest.of("a kiln"), null));
+            assertThrows(NullPointerException.class, () -> editor.editAsync(edit, null));
+        }
+    }
+
     @Test
     void cancellingAnImageHangsUp() throws Exception {
         try (Fornax fornax = remote()) {
