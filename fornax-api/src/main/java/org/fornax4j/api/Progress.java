@@ -16,8 +16,8 @@ import java.util.Objects;
  * @param message   what the call is doing, for a person to read, such as "Image 2 of 4, step 13 of 20"
  * @param remaining about how long the work left will take, or null where there is nothing to go by: from the call's
  *                  own pace once it has done some, and before that from the pace this model kept in its earlier calls
- *                  in this process. The time to wait for the model or load it isn't counted. An estimate, not a
- *                  promise: it can go up as well as down
+ *                  that told progress in this process. The time to wait for the model or load it isn't counted. An
+ *                  estimate, not a promise: it can go up as well as down
  */
 public record Progress(double progress, double total, String message, Duration remaining) {
 

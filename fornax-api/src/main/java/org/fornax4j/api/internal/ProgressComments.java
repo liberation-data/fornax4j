@@ -20,10 +20,15 @@ public final class ProgressComments {
     /** What a progress comment starts with, before its JSON. */
     public static final String PREFIX = "fornax progress ";
 
-    /** The comment's text (after the colon) for {@code p}. */
+    /**
+     * The comment's text (after the colon) for {@code p}, leaving out a time left past a year, which {@link #parse}
+     * would pass over as no estimate anyway, and which at its longest ({@code ChronoUnit.FOREVER}) overflows
+     * milliseconds.
+     */
     public static String comment(Progress p) {
         Map<String, Object> o = Json.obj("progress", p.progress(), "total", p.total(), "message", p.message());
-        if (p.remaining() != null) o.put("remaining", p.remaining().toMillis() / 1000.0);
+        if (p.remaining() != null && p.remaining().getSeconds() <= MAX_REMAINING_SECONDS)
+            o.put("remaining", p.remaining().toMillis() / 1000.0);
         return PREFIX + Json.write(o);
     }
 

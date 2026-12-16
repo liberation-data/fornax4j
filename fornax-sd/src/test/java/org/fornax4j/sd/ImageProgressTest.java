@@ -102,6 +102,48 @@ class ImageProgressTest {
         assertNull(heard.getLast().remaining(), "another model has no pace");
     }
 
+    /**
+     * A step's work is its image's megapixels: a 1024x1024 step timed at 4 s leaves its other step at 4 s and the
+     * 512x512 image's two steps at a quarter of that each.
+     */
+    @Test
+    void imagesOfDifferentSizesWeighTheirMegapixels() {
+        var p = new ImageProgress(List.of(large(2), new DiffusionModel.Request("a fornax at dusk", 512, 512, 2, 1.0, 7)),
+                "m", new Pace(), heard::add);
+        p.image(0).progress(1, 2, 4f);
+        assertEquals(java.time.Duration.ofSeconds(6), heard.getLast().remaining());
+        p.image(1).progress(1, 2, 1f);
+        assertEquals(java.time.Duration.ofSeconds(1), heard.getLast().remaining());
+    }
+
+    /**
+     * A step told again, or past its image's steps, was work the engine did: it goes into the pace, but the work left
+     * is still counted from the steps told, so the estimate doesn't jump.
+     */
+    @Test
+    void aStepToldAgainOrPastTheStepsLeavesTheWorkLeft() {
+        var p = new ImageProgress(List.of(large(2), large(2)), "m", new Pace(), heard::add);
+        var first = p.image(0);
+        first.progress(2, 2, 2f);
+        first.progress(2, 2, 2f);
+        first.progress(3, 2, 2f);
+        assertEquals(java.time.Duration.ofSeconds(4), heard.getLast().remaining(), "two steps left at 2 s");
+        assertEquals(2, heard.getLast().progress(), "past its steps counts as its last");
+    }
+
+    /** A step with no time, or of an image of no pixels, gives no pace: the call and its model have none to go by. */
+    @Test
+    void anUntimedOrEmptyStepGivesNoPace() {
+        var pace = new Pace();
+        var p = new ImageProgress(List.of(new DiffusionModel.Request("a fornax at dusk", 0, 64, 2, 1.0, 7), large(2)),
+                "m", pace, heard::add);
+        p.image(0).progress(1, 2, 3f);
+        p.image(1).progress(1, 2, 0f);
+        p.image(1).progress(2, 2, Float.NaN);
+        assertNull(heard.getLast().remaining());
+        assertNull(pace.of("m"));
+    }
+
     /** A step's pace moves the model's a little, and one that isn't timed (0 s, NaN) moves it not at all. */
     @Test
     void aModelsPaceMovesALittleWithEachStep() {

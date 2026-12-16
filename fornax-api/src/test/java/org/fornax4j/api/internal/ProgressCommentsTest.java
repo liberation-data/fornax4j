@@ -26,6 +26,8 @@ class ProgressCommentsTest {
         for (String bad : new String[] {"-1", "\"12\"", "1e12", "null"})
             assertNull(ProgressComments.parse("fornax progress {\"progress\":1,\"total\":4,\"message\":\"m\",\"remaining\":" + bad + "}")
                     .remaining(), bad);
+        var forever = new Progress(1, 4, "m", java.time.temporal.ChronoUnit.FOREVER.getDuration());
+        assertNull(ProgressComments.parse(ProgressComments.comment(forever)).remaining(), "past a year: no estimate");
     }
 
     @Test
