@@ -36,7 +36,7 @@ class InProcessImageMakerIT extends ImageMakerContract {
 
     /**
      * Progress counts every image's steps: two images of three steps are six in all, told rising, the last at six with
-     * the second image's last step.
+     * the second image's last step and no time left (none told, where nothing was timed to go by).
      */
     @Test
     void progressCountsEveryImagesSteps() {
@@ -48,7 +48,11 @@ class InProcessImageMakerIT extends ImageMakerContract {
         for (int i = 1; i < heard.size(); i++)
             assertTrue(heard.get(i).progress() >= heard.get(i - 1).progress(), "went back: " + heard);
         assertTrue(heard.stream().allMatch(p -> p.total() == 6), heard.toString());
-        assertEquals(new org.fornax4j.api.Progress(6, 6, "Image 2 of 2, step 3 of 3"), heard.getLast());
+        var last = heard.getLast();
+        assertEquals(6, last.progress(), heard.toString());
+        assertEquals(6, last.total(), heard.toString());
+        assertEquals("Image 2 of 2, step 3 of 3", last.message());
+        assertTrue(last.remaining() == null || last.remaining().isZero(), "time left at the end: " + last);
     }
 
     /** The run stops at its next step, and the model is free for the next call at once, rather than after 20 steps. */
