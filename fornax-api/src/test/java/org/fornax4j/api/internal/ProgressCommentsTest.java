@@ -16,6 +16,18 @@ class ProgressCommentsTest {
         assertEquals(p, ProgressComments.parse(c));
     }
 
+    /** The time left goes as seconds, to the millisecond, and reads back; one that can't be is no estimate. */
+    @Test
+    void theTimeLeftGoesAsSeconds() {
+        var p = new Progress(1, 4, "Step 1 of 4", java.time.Duration.ofMillis(12_345));
+        String c = ProgressComments.comment(p);
+        assertTrue(c.endsWith(",\"remaining\":12.345}"), c);
+        assertEquals(p, ProgressComments.parse(c));
+        for (String bad : new String[] {"-1", "\"12\"", "1e12", "null"})
+            assertNull(ProgressComments.parse("fornax progress {\"progress\":1,\"total\":4,\"message\":\"m\",\"remaining\":" + bad + "}")
+                    .remaining(), bad);
+    }
+
     @Test
     void anythingElseIsNoProgress() {
         for (String c : new String[] {"keep-alive", "fornax loading", "fornax progress", "fornax progress {not json}",

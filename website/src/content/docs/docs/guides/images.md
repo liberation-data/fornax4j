@@ -448,6 +448,9 @@ With fornax-api, `generateAsync(request, progress)` (and `editAsync(request, pro
 got, as a `Progress` shaped like MCP's progress notification: `progress()` of `total()` and a `message()` to show. The
 total is the steps of every image asked for, so four images of 20 steps are 80. Before the first step it says what the
 call waits on: "Waiting for the model", "Loading the model", or "Rewriting the prompt" for an upsampled request.
+`remaining()` is about how long the steps left will take: from the call's own pace once it has run a step, and before
+that from the pace the model kept in its earlier calls in this process (null before the model's first call). The time
+to wait for the model or load it isn't counted.
 
 <!-- snippet: FornaxApi#image-progress -->
 ```java

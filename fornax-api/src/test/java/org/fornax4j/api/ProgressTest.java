@@ -20,5 +20,7 @@ class ProgressTest {
         assertThrows(IllegalArgumentException.class, () -> new Progress(1, Double.POSITIVE_INFINITY, "m"));
         assertThrows(IllegalArgumentException.class, () -> new Progress(1, -4, "m"));
         assertThrows(NullPointerException.class, () -> new Progress(1, 4, null));
+        assertThrows(IllegalArgumentException.class, () -> new Progress(1, 4, "m", java.time.Duration.ofSeconds(-1)));
+        assertNull(new Progress(1, 4, "m").remaining(), "no estimate");
     }
 }

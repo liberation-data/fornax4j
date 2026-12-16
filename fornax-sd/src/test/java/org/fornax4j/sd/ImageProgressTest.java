@@ -23,7 +23,7 @@ class ImageProgressTest {
         p.waiting();
         p.loading();
         var sink = p.image(0);
-        for (int s = 1; s <= 3; s++) sink.progress(s, 3, 0.5f);
+        for (int s = 1; s <= 3; s++) sink.progress(s, 3, 0);   // untimed: no estimate
         assertEquals(List.of(new Progress(0, 3, "Waiting for the model"), new Progress(0, 3, "Loading the model"),
                 new Progress(1, 3, "Step 1 of 3"), new Progress(2, 3, "Step 2 of 3"), new Progress(3, 3, "Step 3 of 3")),
                 heard);
@@ -59,6 +59,60 @@ class ImageProgressTest {
         var failed = new IllegalStateException("the listener failed");
         var p = new ImageProgress(List.of(request(1)), x -> { throw failed; });
         assertSame(failed, assertThrows(IllegalStateException.class, () -> p.image(0).progress(1, 1, 0)));
+    }
+
+    /** A megapixel: 1024x1024 is a little more. */
+    static final double MP = 1024 * 1024 / 1e6;
+
+    static DiffusionModel.Request large(int steps) {
+        return new DiffusionModel.Request("a fornax at dusk", 1024, 1024, steps, 1.0, 7);
+    }
+
+    /**
+     * Once a step is timed, the time left is the work left at this call's pace: two images of two steps, the first
+     * step 2 s, leaves three steps of 2 s; the next, 4 s, makes the pace 3 s a step, and two steps left 6 s.
+     */
+    @Test
+    void theTimeLeftIsTheWorkLeftAtTheCallsOwnPace() {
+        var pace = new Pace();
+        var p = new ImageProgress(List.of(large(2), large(2)), "flux2-klein", pace, heard::add);
+        p.waiting();
+        assertNull(heard.getLast().remaining(), "no pace yet: nothing to go by");
+        p.image(0).progress(1, 2, 2f);
+        assertEquals(java.time.Duration.ofSeconds(6), heard.getLast().remaining());
+        p.image(0).progress(2, 2, 4f);
+        assertEquals(java.time.Duration.ofSeconds(6), heard.getLast().remaining());
+        p.image(1).progress(2, 2, 3f);
+        assertEquals(java.time.Duration.ZERO, heard.getLast().remaining(), "done: none left");
+        assertNotNull(pace.of("flux2-klein"), "the steps went into the model's pace");
+        assertNull(pace.of("another"));
+    }
+
+    /** Before its first step, a call goes by the pace its model kept: every step's work at it, from the first progress. */
+    @Test
+    void beforeItsFirstStepACallGoesByItsModelsPace() {
+        var pace = new Pace();
+        pace.heard("flux2-klein", 2.0);
+        var p = new ImageProgress(List.of(large(3), large(3)), "flux2-klein", pace, heard::add);
+        p.loading();
+        assertEquals(java.time.Duration.ofMillis(Math.round(6 * MP * 2.0 * 1000)), heard.getLast().remaining());
+        assertEquals(6, heard.getLast().total(), "the size, up front");
+        var untimed = new ImageProgress(List.of(large(3)), "another", pace, heard::add);
+        untimed.waiting();
+        assertNull(heard.getLast().remaining(), "another model has no pace");
+    }
+
+    /** A step's pace moves the model's a little, and one that isn't timed (0 s, NaN) moves it not at all. */
+    @Test
+    void aModelsPaceMovesALittleWithEachStep() {
+        var pace = new Pace();
+        pace.heard("m", 10);
+        pace.heard("m", 0);
+        pace.heard("m", Double.NaN);
+        pace.heard("m", Double.POSITIVE_INFINITY);
+        assertEquals(10, pace.of("m"));
+        pace.heard("m", 20);
+        assertEquals(10 + Pace.WEIGHT * 10, pace.of("m"), 1e-9);
     }
 
     @Test

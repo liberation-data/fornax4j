@@ -453,11 +453,13 @@ answers with server-sent events, as OpenAI streams images. As the images are dra
 how far it has got, in the shape of an MCP progress notification:
 
 ```
-: fornax progress {"progress":5.0,"total":16.0,"message":"Image 2 of 4, step 1 of 4"}
+: fornax progress {"progress":5.0,"total":16.0,"message":"Image 2 of 4, step 1 of 4","remaining":33.6}
 ```
 
 `total` is the steps of every image asked for (0 while it isn't known), `progress` never goes down, and before the first
 step the message says what it waits on ("Waiting for the model", "Loading the model", "Rewriting the prompt").
+`remaining` is about how many seconds the steps left will take, from the request's own pace once it has run a step and
+from the model's pace in the server's earlier requests before that; it is left out where there is nothing to go by.
 OpenAI's clients skip comments. Then each image is an event of its own, in order of its seed, of type
 `image_generation.completed` (`image_edit.completed` for an edit) with its PNG as `b64_json`, `revised_prompt` where
 upsampled, `created`, `size` and `output_format`, and the stream ends with `data: [DONE]`. A request refused before
