@@ -558,13 +558,14 @@ class FineTunesTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"tune", "tune-keep-vae", "tune-bad-variant", "up-two-same",
             "up-spatial-temporal", "up-none-fit", "up-named-other", "fp8-word", "mix", "mix2", "bad", "two-parts", "two-parts-q8",
-            "two-parts-shared", "plain-bad-variant", "two-parts-up"})
+            "two-parts-shared", "plain-bad-variant", "two-parts-up", "single-two-fit", "single-misfit", "single-vae-misfit"})
     void everySuggestedCommandSettlesThePart(String shape) throws Exception {
         String start = repoShape(shape);
         List<String> keep = shape.equals("tune-keep-vae") ? List.of("vae") : List.of();
         java.util.Set<String> ran = new java.util.HashSet<>();
         int settled = settle(hub(false), start, keep, ran, 0);
-        assertTrue(settled > 0, shape + ": no command it suggests resolves");
+        // a repo of one part that can't run here ends at a refusal that says so, with nothing to run
+        assertTrue(settled > 0 || shape.startsWith("single-"), shape + ": no command it suggests resolves");
         assertNothingDownloaded();
     }
 
@@ -575,7 +576,7 @@ class FineTunesTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"tune", "tune-bad-variant", "up-two-same",
             "up-spatial-temporal", "up-none-fit", "up-named-other", "fp8-word", "mix", "mix2", "bad", "two-parts", "two-parts-q8",
-            "two-parts-shared", "plain-bad-variant", "two-parts-up"})
+            "two-parts-shared", "plain-bad-variant", "two-parts-up", "single-two-fit", "single-misfit", "single-vae-misfit"})
     void everyHintedCommandSettlesThePart(String shape) throws Exception {
         String repo = FineTuneRef.parse(repoShape(shape)).repo();
         fake.cardData(repo, "{\"base_model\": \"" + BASE_REPO + "\"}");
@@ -584,7 +585,8 @@ class FineTunesTest {
         String m = assertThrows(IllegalArgumentException.class, () -> hub.refuseSetParts(info, null,
                 info.files().stream().map(RepoIndex.RepoFile::path).toList())).getMessage();
         java.util.Set<String> ran = new java.util.HashSet<>();
-        assertTrue(walk(hub, "pull " + repo, m, ran, 0) > 0, shape + ": no command the hint suggests resolves:\n" + m);
+        assertTrue(walk(hub, "pull " + repo, m, ran, 0) > 0 || shape.startsWith("single-"),
+                shape + ": no command the hint suggests resolves:\n" + m);
         assertNothingDownloaded();
     }
 
@@ -622,6 +624,22 @@ class FineTunesTest {
                 // no file names a precision: a variant named is none of them, and the pull to run names none
                 fake.add("acme/Plain", "split/diffusion_models/tune.safetensors", fp8.content(), true);
                 yield "tiny-distilled+acme/Plain:q8_0";
+            }
+            // repos of one part (#951 pass 9): taking the base's for it would leave nothing of the repo
+            case "single-two-fit" -> {   // two diffusion models of one precision, both fitting: no variant tells them apart
+                byte[] dm = gguf(Map.of(), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
+                fake.add("acme/One", "split/diffusion_models/one-a-Q8_0.gguf", dm, true);
+                fake.add("acme/One", "split/diffusion_models/one-b-Q8_0.gguf", another(dm, 1), true);
+                yield "tiny-distilled+acme/One";
+            }
+            case "single-misfit" -> {   // one diffusion model, of another width
+                fake.add("acme/One", "split/diffusion_models/one-Q8_0.gguf",
+                        gguf(Map.of(), "blocks.0.w.weight", shape(8, 5), "blocks.0.w.bias", shape(8)), true);
+                yield "tiny-distilled+acme/One";
+            }
+            case "single-vae-misfit" -> {   // one file in vae/ that fits neither VAE
+                fake.add("acme/One", "split/vae/one-vae-bf16.safetensors", UPSCALER, true);
+                yield "tiny-distilled+acme/One";
             }
             case "two-parts", "two-parts-q8", "two-parts-shared" -> {
                 // the diffusion model and the text encoder each in several precisions: q8_0 and q4_k_m (or fp8) against
@@ -664,6 +682,8 @@ class FineTunesTest {
     private int walk(FornaxHub hub, String command, String m, java.util.Set<String> ran, int depth) throws Exception {
         List<String> suggested = m.lines().filter(l -> l.startsWith(FineTuneResolver.ARROW + "fornax pull "))
                 .map(l -> l.substring((FineTuneResolver.ARROW + "fornax pull ").length())).toList();
+        // nothing to run only where the refusal says why: the base's for every part would leave nothing of the repo
+        if (suggested.isEmpty() && m.contains(" instead would leave nothing of ")) return 0;
         assertFalse(suggested.isEmpty(), command + " is refused with nothing to run:\n" + m);
         // a refusal's "  Variants: a, b", or a hint's "Its variants: a (22 GB), b (14 GB)"
         List<String> variants = m.lines().filter(l -> l.startsWith("  Variants: ") || l.startsWith("Its variants: ")).findFirst()
@@ -689,6 +709,31 @@ class FineTunesTest {
 
     /** {@code b} with {@code n} bytes more past its header: the same header, another file. */
     private static byte[] another(byte[] b, int n) { return java.util.Arrays.copyOf(b, b.length + n); }
+
+    /**
+     * A repo whose only part is refused (two diffusion models of one precision that both fit, one that doesn't, a VAE
+     * that fits neither VAE): taking the base's instead would leave nothing of the repo, which is refused as having no
+     * part, so no such pull is suggested, and the refusal says why.
+     */
+    @Test void aPullThatWouldTakeTheBasesForEveryPartTheRepoHasIsNeverSuggested() throws Exception {
+        fake.add("acme/Two", "split/diffusion_models/two-a-Q8_0.gguf", q8.content(), true);
+        fake.add("acme/Two", "split/diffusion_models/two-b-Q8_0.gguf", another(q8.content(), 1), true);
+        fake.add("acme/Misfit", "split/diffusion_models/misfit-Q8_0.gguf", badQ8.content(), true);
+        fake.add("acme/Vae", "split/vae/odd-vae.safetensors", TEMPORAL, true);
+        for (String repo : List.of("acme/Two", "acme/Misfit", "acme/Vae")) {
+            FineTunePlan.Refusal r = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+" + repo), List.of()).refusal();
+            assertNotNull(r, repo);
+            for (String l : r.message().lines().filter(l -> l.startsWith(FineTuneResolver.ARROW)).toList()) {
+                String[] words = l.substring((FineTuneResolver.ARROW + "fornax pull ").length()).split(" --keep ");
+                FineTunePlan.Refusal next = hub(false).planFineTune(FineTuneRef.parse(words[0]),
+                        words.length > 1 ? List.of(words[1].split(",")) : List.of()).refusal();
+                assertFalse(next != null && next.reason().equals(FineTunePlan.Refusal.NO_PARTS), repo + " suggests " + l
+                        + ", which leaves no part of it:\n" + r.message() + "\n" + next.message());
+            }
+            assertTrue(r.message().contains("would leave nothing of " + repo + " to run.\n"), r.message());
+        }
+        assertNothingDownloaded();
+    }
 
     @Test void ofTwoFilesOfAPartInOnePrecisionTheOneThatFitsTheBasesIsTaken() throws Exception {
         up(false, TEMPORAL, UPSCALER);

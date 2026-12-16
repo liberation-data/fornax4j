@@ -41,5 +41,4 @@ final class Variants {
         }
         return false;
     }
-
 }
