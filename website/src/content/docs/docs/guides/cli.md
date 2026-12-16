@@ -201,7 +201,8 @@ fits this machine's memory now (with a video set's working memory), `✓` fittin
 too large or not loadable for this model, and which are downloaded already. At a terminal, Enter takes the largest
 that fits, or type another; then the plan (each part, its precision and size, the fine-tune's or the base's, and what
 is already downloaded), two notes, and `Download 8.9 GB? [Y/n]`. Piped, or with `--yes`, it takes the largest that
-fits and says so, and downloads without asking. `:VARIANT` or `--variant` skips the choice.
+fits and says so, and downloads without asking. Where none fits, Enter cancels at a terminal; piped or with `--yes`,
+the pull fails, naming the pull that takes one anyway. `:VARIANT` or `--variant` skips the choice.
 
 The two notes come before every fine-tune's download, `⚠` in front at a terminal. They are information, not a question:
 with `--yes` or piped they are printed once and the pull goes on.

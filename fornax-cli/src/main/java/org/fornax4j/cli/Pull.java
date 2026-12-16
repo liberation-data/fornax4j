@@ -296,7 +296,7 @@ final class Pull {
     java.util.function.LongFunction<org.fornax4j.MemoryCheck.Fit> fit = b -> org.fornax4j.MemoryCheck.fit(SD_LIBRARY, b);
 
     /** The working memory a fine-tune's set needs beside its files, where it is measured: a video model's. */
-    private long working(FineTuneRef ref) {
+    long working(FineTuneRef ref) {
         return hub.fineTuneBaseOf(ref).map(b -> b.kind() == Kind.VIDEO ? VideoGeneration.ACTIVATION_BYTES : 0L).orElse(0L);
     }
 

@@ -68,8 +68,8 @@ public record FineTuneOffer(FineTunePlan plan, String role, List<Option> options
         }
 
         /**
-         * Why it is marked so, in a few words ("not loadable here: ...", "fits, little room left"); null for a variant
-         * that simply fits.
+         * Why it is marked so, in a few words ("its diffusion model doesn't fit this model", "fits, little room left");
+         * null for a variant that simply fits.
          */
         public String why() {
             if (plan.refusal() != null) return refusedWhy(plan.refusal().message());
@@ -143,14 +143,12 @@ public record FineTuneOffer(FineTunePlan plan, String role, List<Option> options
     }
 
     /**
-     * A refusal in a few words, for a list: a part that doesn't fit, by its role ("its llm doesn't fit here"); else the
-     * refusal's first line.
+     * A refusal in a few words, for a list: a part that doesn't fit, by its role ("its llm doesn't fit this model");
+     * else the refusal's first line. (A file that fits none of its roles refuses the whole offer, never one option.)
      */
     private static String refusedWhy(String message) {
         var misfit = java.util.regex.Pattern.compile(" doesn't fit in place of [^']+'s ([a-z_]+)\\.").matcher(message);
         if (misfit.find()) return "its " + misfit.group(1).replace('_', ' ') + " doesn't fit this model";
-        var none = java.util.regex.Pattern.compile(" fits none of [^']+'s ([a-z_, ]+)\\.").matcher(message);
-        if (none.find()) return "a file fits none of its " + none.group(1).replace('_', ' ');
         int nl = message.indexOf('\n');
         return nl < 0 ? message : message.substring(0, nl);
     }

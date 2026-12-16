@@ -249,6 +249,24 @@ class PullFineTuneTest {
         assertTrue(o.matches("(?s).*\n  ! q8_0 +\\d+ B  best quality that fits   ← recommended\n.*"), o);
     }
 
+    /**
+     * The fit is asked of the set's bytes with its working memory: a video set's clip besides its files, an image set's
+     * files alone.
+     */
+    @Test void aVideoSetsFitCountsItsWorkingMemory() throws Exception {
+        var p = new Pull(hub(), new org.fornax4j.hub.RepoIndex(fake.endpoint(), null), System.out, System.err,
+                new java.io.BufferedReader(new java.io.StringReader("")), false);
+        assertEquals(org.fornax4j.sd.VideoGeneration.ACTIVATION_BYTES, p.working(org.fornax4j.hub.FineTuneRef.parse("ltx-2.5-distilled+" + TUNE)));
+        assertEquals(0, p.working(org.fornax4j.hub.FineTuneRef.parse(REF)));
+
+        long q8 = hub().offerFineTune(org.fornax4j.hub.FineTuneRef.parse(REF), List.of(), b -> org.fornax4j.MemoryCheck.Fit.FITS)
+                .options().get(0).setBytes();
+        List<Long> asked = new java.util.concurrent.CopyOnWriteArrayList<>();
+        fit = b -> { asked.add(b); return org.fornax4j.MemoryCheck.Fit.FITS; };
+        pull(false, "", REF);
+        assertEquals(List.of(q8), asked);
+    }
+
     /** {@code --variant} on a repo pulled by name that isn't a fine-tune of a set: a usage error, nothing downloaded. */
     @Test void aVariantForARepoThatIsntAFineTuneIsMisused() {
         var e = assertThrows(Args.UsageException.class, () -> pull(false, "", TUNE, "--variant", "q8_0"));   // no base_model
