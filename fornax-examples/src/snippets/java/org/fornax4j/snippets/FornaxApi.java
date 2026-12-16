@@ -19,11 +19,11 @@ import java.util.ArrayList;
 // --8<-- [end:tools]
 // --8<-- [start:image]
 import org.fornax4j.api.Image;
-import org.fornax4j.api.ImageRequest;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
 // --8<-- [end:image]
+import org.fornax4j.api.ImageRequest;
 // --8<-- [start:others]
 import org.fornax4j.api.Ranking;
 import org.fornax4j.api.Song;

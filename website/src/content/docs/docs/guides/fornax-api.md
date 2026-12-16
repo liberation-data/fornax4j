@@ -200,7 +200,6 @@ the file's header. A model without the `VISION` trait refuses them before anythi
 <!-- snippet: FornaxApi#image -->
 ```java
 import org.fornax4j.api.Image;
-import org.fornax4j.api.ImageRequest;
 
 import java.nio.file.Files;
 import java.nio.file.Path;

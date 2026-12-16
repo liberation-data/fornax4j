@@ -369,12 +369,19 @@ class DiffusionProviderTest {
             assertEquals(loads, model.loads, "the upsampler wasn't loaded");
             ImageEditor editor = p.open("flux3-klein").as(ImageEditor.class);
             var png = org.fornax4j.api.Image.of(ImageGeneration.png(image));
+            heard.clear();
             var asyncEdit = editor.editAsync(org.fornax4j.api.ImageEditRequest.of("make it night", List.of(png))
-                    .withUpsample(true));
+                    .withN(3).withSteps(2).withUpsample(true), heard::add);
             assertInstanceOf(PromptUpsampler.TooLongException.class, assertThrows(java.util.concurrent.ExecutionException.class,
                     () -> asyncEdit.get(30, java.util.concurrent.TimeUnit.SECONDS)).getCause());
+            assertEquals(List.of(new org.fornax4j.api.Progress(0, 6, "Rewriting the prompt")), heard,
+                    "an edit counted as a draw: three images' two steps each");
             assertEquals("EDIT", model.system());
             assertEquals(5, model.loads, "loaded for each request, and freed after each");
+            assertThrows(NullPointerException.class, () -> flux3.generateAsync(ImageRequest.of("a fox"), null));
+            assertThrows(NullPointerException.class, () -> editor.editAsync(
+                    org.fornax4j.api.ImageEditRequest.of("make it night", List.of(png)), null));
+            assertEquals(5, model.loads, "refused before anything loads");
             assertTrue(model.closed);
             assertEquals(0, runtime.pool().loadedBytes());
         }
