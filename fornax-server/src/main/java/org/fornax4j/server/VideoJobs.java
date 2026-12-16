@@ -192,6 +192,8 @@ final class VideoJobs implements AutoCloseable {
         String phase;
         int step, steps, stage = 1, stages;
         double fraction;
+        /** About how long the clip will take from here, as the provider last said; null with nothing to go by. */
+        java.time.Duration remaining;
         Instant completed, expires;
         /** The clip's, once made: as planned until then. */
         int width, height, frames, fps;
@@ -226,7 +228,9 @@ final class VideoJobs implements AutoCloseable {
          * {@code created_at}, {@code completed_at} and {@code expires_at} (Unix seconds, null until it is done),
          * {@code size} (the clip's, twice the draft's for two-stage), {@code draft_size} (the size asked for),
          * {@code frames}, {@code fps}, {@code seconds}, {@code seed}, {@code audio}, and {@code error} ({@code code} and
-         * {@code message} once failed, else null).
+         * {@code message} once failed, else null), and Fornax4j's {@code remaining_seconds}: about how long the clip will
+         * take from here, while in progress and where there is something to go by ({@link VideoProgress#remaining}),
+         * else null.
          */
         Map<String, Object> json() {
             synchronized (VideoJobs.this) {
@@ -239,6 +243,8 @@ final class VideoJobs implements AutoCloseable {
                         "expires_at", seconds(expires), "size", width + "x" + height,
                         "draft_size", draftWidth + "x" + draftHeight, "frames", frames, "fps", fps, "seconds", this.seconds,
                         "seed", seed, "audio", audio,
+                        "remaining_seconds", status == Status.IN_PROGRESS
+                                ? org.fornax4j.api.internal.ProgressComments.seconds(remaining) : null,
                         "error", errorCode == null ? null : Json.obj("code", errorCode, "message", errorMessage));
             }
         }
@@ -456,6 +462,7 @@ final class VideoJobs implements AutoCloseable {
         job.stage = Math.max(1, p.stage());
         if (p.stages() > 0) job.stages = p.stages();
         job.fraction = p.fraction();
+        job.remaining = p.remaining();
     }
 
     /**

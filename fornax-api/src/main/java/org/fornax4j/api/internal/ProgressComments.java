@@ -27,8 +27,8 @@ public final class ProgressComments {
      */
     public static String comment(Progress p) {
         Map<String, Object> o = Json.obj("progress", p.progress(), "total", p.total(), "message", p.message());
-        if (p.remaining() != null && p.remaining().getSeconds() <= MAX_REMAINING_SECONDS)
-            o.put("remaining", p.remaining().toMillis() / 1000.0);
+        Double left = seconds(p.remaining());
+        if (left != null) o.put("remaining", left);
         return PREFIX + Json.write(o);
     }
 
@@ -51,7 +51,19 @@ public final class ProgressComments {
     /** The most time left a comment may say: a year, past which it is no estimate. */
     private static final double MAX_REMAINING_SECONDS = 365 * 24 * 3600.0;
 
-    private static Duration remaining(Object seconds) {
+    /**
+     * A time left as the seconds a progress comment or a video job says: null for none, or for one past a year, which
+     * {@link #remaining(Object)} would read as no estimate (and whose milliseconds can overflow a long).
+     */
+    public static Double seconds(Duration remaining) {
+        return remaining != null && remaining.getSeconds() <= MAX_REMAINING_SECONDS ? remaining.toMillis() / 1000.0 : null;
+    }
+
+    /**
+     * A number of seconds left, as a progress comment or a video job says it, as a time: null for one that isn't a
+     * number from 0 to a year, which is no estimate.
+     */
+    public static Duration remaining(Object seconds) {
         if (!(seconds instanceof Number n)) return null;
         double s = n.doubleValue();
         return s >= 0 && s <= MAX_REMAINING_SECONDS ? Duration.ofMillis(Math.round(s * 1000)) : null;

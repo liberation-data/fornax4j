@@ -721,7 +721,7 @@ The job, from the POST and from `GET /v1/videos/{id}`:
  "status": "in_progress", "progress": 37, "phase": "generating", "step": 3, "steps": 8, "stage": 1, "stages": 2,
  "queue_position": 0, "created_at": 1796774400, "completed_at": null, "expires_at": null,
  "size": "1344x896", "draft_size": "672x448", "frames": 49, "fps": 24, "seconds": 2.0416666666666665, "seed": 42,
- "audio": true, "error": null}
+ "audio": true, "remaining_seconds": 141.2, "error": null}
 ```
 
 - `status` is `queued`, `in_progress`, `completed` or `failed`. While queued, `queue_position` is its place in the line,
@@ -730,7 +730,11 @@ The job, from the POST and from `GET /v1/videos/{id}`:
   another request started), `generating` or `encoding` (the mp4 being written), else `null`; `step` of `steps` counts
   within the `stage`, of
   `stages` (the distilled set's two-stage recipe drafts in stage 1 and refines in stage 2; dev has one); `progress` is
-  the share of all the steps done, 0 to 100.
+  the share of all the steps done, 0 to 100. `remaining_seconds`, Fornax4j's own, is about how long the clip will take
+  from there: each stage's steps left at the clip's own pace in that stage once it has timed one, else at the pace the
+  model kept in that stage in the server's earlier clips, with the decode and the mp4's encoding as long as they took
+  the model's last clip. It is `null` where there is nothing to go by yet (a stage the model hasn't run since the server
+  started), and once the job is done.
 - `size` is the clip's: the distilled set refines its draft at twice its size, so its clip is twice `draft_size`, the
   size asked for (each side rounded to a multiple of 32 first, halves up). `seconds` is `frames` / `fps`, and `seed` the
   one it is made with, picked where none was asked for, so that the same request with it makes the same clip.

@@ -1524,7 +1524,8 @@ class ProviderEnginesTest {
                 for (int step = 1; step <= steps; step++) {
                     stopped(e, out);
                     progress.accept(new VideoProgress(VideoProgress.Phase.GENERATING, 0, step, steps, stage, stages,
-                            ((stage - 1) * steps + step) / (double) (stages * steps)));
+                            ((stage - 1) * steps + step) / (double) (stages * steps),
+                            java.time.Duration.ofSeconds(10L * (stages * steps - (stage - 1) * steps - step))));
                     videoStepped.countDown();
                     if (videoFailure != null) throw videoFailure;
                     CountDownLatch hold = videoHold;
