@@ -7,7 +7,8 @@ import java.util.Objects;
  * How far a call has got, in MCP's shape for a progress notification: how much is done, of how much in all, and a
  * line to show a person, with an estimate of the time left. {@link ImageMaker#generateAsync(ImageRequest,
  * java.util.function.Consumer)} counts sampling steps across every image asked for, and tells the total from the first
- * progress on, while the call still waits for its model or loads it. A caller can draw a bar from {@link #fraction}
+ * progress on, while the call still waits for its model or loads it. Streamed speech counts the pieces of its text, on
+ * each chunk ({@link SpeechChunk#progress()}). A caller can draw a bar from {@link #fraction}
  * and show the message, and the time left, beside it.
  *
  * @param progress  how much is done, in the units of {@code total}: 0 or more, and never less than the call's progress
