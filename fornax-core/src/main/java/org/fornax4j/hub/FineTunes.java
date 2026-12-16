@@ -235,9 +235,13 @@ public final class FineTunes {
     /** The names' lock held by one thread of this JVM at a time (a file lock is the process's): {@link #locked}. */
     private static final Object NAMING = new Object();
 
-    /** The short name a pull gave the fine-tune kept as {@code set}; empty for none, or one not kept here. */
+    /**
+     * The short name a pull gave the fine-tune kept as {@code set}; empty for none, one not kept here, or a name another
+     * manifest claims first (two given one by hand, say): the name says the set it finds, in a listing as in a lookup.
+     */
     public Optional<String> nameOf(ModelSet set) {
-        return set.fineTune() == null ? Optional.empty() : nameIn(manifest(set.fineTune().reference()));
+        if (set.fineTune() == null) return Optional.empty();
+        return nameIn(manifest(set.fineTune().reference())).filter(n -> set.id().equals(names().get(n)));
     }
 
     /**
@@ -254,12 +258,12 @@ public final class FineTunes {
         FineTune ft = set.fineTune();
         if (ft == null) throw new IllegalArgumentException(set.id() + " isn't a fine-tune");
         Path target = manifest(ft.reference());
-        Optional<String> has = nameIn(target);   // named as asked already: nothing to write, so no lock (a read-only home)
+        Optional<String> has = nameOf(set);   // named as asked already: nothing to write, so no lock (a read-only home)
         if (has.isPresent() && (asked == null || asked.equals(has.get()))) return has.get();
         return locked(() -> {
-            Optional<String> had = nameIn(target);
+            Optional<String> had = nameOf(set);
             if (asked == null && had.isPresent()) return had.get();
-            Map<String, String> taken = names(catalogue);
+            Map<String, String> taken = names();
             String name;
             if (asked != null) {
                 String why = nameRefusal(asked, set.id(), taken, catalogue);
@@ -282,7 +286,7 @@ public final class FineTunes {
      * another kept fine-tune's name; null where it can. What {@code --as} is checked by before anything is downloaded.
      */
     public String nameRefusal(String asked, String reference, Collection<ModelSet> catalogue) {
-        return nameRefusal(asked, reference, names(catalogue), catalogue);
+        return nameRefusal(asked, reference, names(), catalogue);
     }
 
     private static String nameRefusal(String asked, String reference, Map<String, String> taken, Collection<ModelSet> catalogue) {
@@ -321,8 +325,11 @@ public final class FineTunes {
         throw new IllegalStateException("no name left for " + reference);
     }
 
-    /** Every short name given here, to the reference it names; a manifest that can't be read names nothing. */
-    private Map<String, String> names(Collection<ModelSet> catalogue) {
+    /**
+     * Every short name given here, to the reference it names; a manifest that can't be read names nothing, and a name
+     * two claim is the first's in order, as {@link #byName} finds it.
+     */
+    private Map<String, String> names() {
         Map<String, String> out = new java.util.TreeMap<>();
         for (Path p : manifests()) {
             try {
@@ -338,9 +345,8 @@ public final class FineTunes {
     private Optional<ModelSet> byName(String name, Collection<ModelSet> catalogue) {
         String n = name.strip().toLowerCase(Locale.ROOT);
         if (!NAME.matcher(n).matches()) return Optional.empty();
-        for (Path p : manifests())
-            if (nameIn(p).filter(n::equals).isPresent()) return read(p, catalogue);
-        return Optional.empty();
+        String reference = names().get(n);   // by its reference, as the name is told apart from others' (nameOf)
+        return reference == null || FineTuneRef.tryParse(reference).isEmpty() ? Optional.empty() : saved(reference, catalogue);
     }
 
     /** The manifests kept here, in order; none where the folder can't be listed. */

@@ -433,6 +433,8 @@ public final class FornaxHub {
      *
      * @return the name it has now
      * @throws IllegalArgumentException for a name asked for that can't be one ({@link #fineTuneNameRefusal})
+     * @throws IOException where its manifest can't be read or written (a home that can't be written): its reference
+     *         still names it
      */
     public String nameFineTune(ModelSet fineTune, String asked) throws IOException { return fineTunes.name(fineTune, asked, catalogue); }
 

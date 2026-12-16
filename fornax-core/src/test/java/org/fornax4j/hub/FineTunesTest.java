@@ -1469,6 +1469,49 @@ class FineTunesTest {
         assertTrue(ModelCatalog.byName(null).isEmpty());
     }
 
+    /** A manifest an older Fornax4j wrote has no name, and one whose name is no name's shape names nothing: named afresh. */
+    @Test void aManifestWithNoNameOrABadOneIsNamedAfresh() throws Exception {
+        FornaxHub hub = hub(false);
+        ModelSet q8 = hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of());
+        hub.pull(q8, PullListener.NONE);
+        Path manifest = new FineTunes(hub.setsFolder()).manifest(q8.fineTune().reference());
+        String unnamed = Files.readString(manifest);
+        assertFalse(unnamed.contains("\"name\""), unnamed);   // as an older Fornax4j wrote it
+        assertTrue(hub.fineTuneName(q8).isEmpty());
+        assertTrue(hub.named("tune").isEmpty());
+        for (String bad : List.of("\"Tune Den\"", "\"a/b\"", "42", "null")) {
+            Files.writeString(manifest, unnamed.replaceFirst("\\{\n", "{\n  \"name\": " + bad + ",\n"));
+            assertEquals(q8.id(), hub.named(q8.id()).orElseThrow().id(), bad + ": still the set by its reference");
+            assertTrue(hub.fineTuneName(q8).isEmpty(), bad);
+            assertTrue(hub.named("tune den").isEmpty() && hub.named("a/b").isEmpty() && hub.named("42").isEmpty(), bad);
+            assertEquals("tune", hub.nameFineTune(q8, null), bad);
+            assertEquals(q8.id(), hub.named("tune").orElseThrow().id(), bad);
+        }
+    }
+
+    /**
+     * Two manifests claiming one name (written by hand, or by an older race): the first in order has it, in a lookup, in
+     * what the set's name is said to be (a listing's, rm's) and in what a name is refused for; the other is named anew.
+     */
+    @Test void aNameTwoManifestsClaimIsTheFirstsAlone() throws Exception {
+        FornaxHub hub = hub(false);
+        ModelSet q4 = hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q4_k_m"), List.of());
+        ModelSet q8 = hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of());
+        hub.pull(q4, PullListener.NONE);
+        hub.pull(q8, PullListener.NONE);
+        assertEquals("tune", hub.nameFineTune(q4, null));
+        Path manifest = new FineTunes(hub.setsFolder()).manifest(q8.fineTune().reference());
+        Files.writeString(manifest, Files.readString(manifest).replaceFirst("\\{\n", "{\n  \"name\": \"tune\",\n"));
+
+        assertEquals(q4.id(), hub.named("tune").orElseThrow().id());
+        assertEquals(java.util.Optional.of("tune"), hub.fineTuneName(q4));
+        assertTrue(hub.fineTuneName(q8).isEmpty(), "not the name of the set it doesn't find");
+        assertThrows(IllegalArgumentException.class, () -> hub.nameFineTune(q8, "tune"));
+        assertEquals("tune-q8_0", hub.nameFineTune(q8, null));
+        assertEquals(q8.id(), hub.named("tune-q8_0").orElseThrow().id());
+        assertEquals(q4.id(), hub.named("tune").orElseThrow().id());
+    }
+
     @Test void evictingTheBaseKeepsWhatAFineTuneOnDiskUses() throws Exception {
         FornaxHub hub = hub(false);
         hub.pull(base, PullListener.NONE);

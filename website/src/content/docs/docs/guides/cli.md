@@ -209,7 +209,8 @@ letters, digits, `.`, `_` and `-`), checked before anything is downloaded. A set
 it had. The name works wherever the reference does (every command, `fornax server -m`, the API's `model`, Fornax4j
 Studio), `fornax list` shows it beside the reference, and `fornax rm <name>` removes the set as `fornax rm <reference>`
 does: its files, except those the base or another set on disk still uses, and its name. The name, or the reference,
-pulls it again.
+pulls it again. Where the name can't be written (a `FORNAX_HOME` that can't be written now), the pull says so and ends
+ready as the reference.
 
 Without a variant, the pull offers the diffusion model's: each with its size and whether the whole set
 fits this machine's memory now (with a video set's working memory), `✓` fitting, `⚠` with little room left, `✗`

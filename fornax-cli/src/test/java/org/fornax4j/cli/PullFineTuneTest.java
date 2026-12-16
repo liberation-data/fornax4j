@@ -375,6 +375,28 @@ class PullFineTuneTest {
         assertEquals(REF, ModelCatalog.byName("fox").orElseThrow().id());
     }
 
+    /**
+     * A set kept unnamed (by an older Fornax4j) pulled again in a home that can't be written now: the pull, its files all
+     * there, still succeeds, by its reference, saying it couldn't be named.
+     */
+    @Test void aPullThatCantNameTheSetEndsReadyByItsReference() throws Exception {
+        assertEquals(0, run("pull", REF), err());
+        Path sets = root.resolve("home/sets");
+        Path manifest;
+        try (Stream<Path> l = Files.list(sets)) { manifest = l.filter(f -> f.toString().endsWith(".json")).findFirst().orElseThrow(); }
+        Files.writeString(manifest, Files.readString(manifest).replace("  \"name\": \"turbo\",\n", ""));
+        Files.delete(sets.resolve(".names.lock"));
+        assertTrue(sets.toFile().setWritable(false));
+        try {
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(sets), "a user who can write anywhere");
+            assertEquals(0, run("pull", REF), err());
+            assertTrue(out().contains("\n" + REF + " couldn't be given a short name ("), out());
+            assertTrue(out().endsWith("\nready as \"" + REF + "\"\n→ fornax image " + REF + " \"a brick kiln at dusk\"\n"), out());
+        } finally {
+            sets.toFile().setWritable(true);
+        }
+    }
+
     @Test void aFineTuneIsPulledKeptListedAndRemovedByItsReference() throws Exception {
         assertEquals(0, run("pull", "z-image-turbo", "--from", TUNE, "--variant", "Q8_0", "--keep", "llm"), err());
         String o = out();
