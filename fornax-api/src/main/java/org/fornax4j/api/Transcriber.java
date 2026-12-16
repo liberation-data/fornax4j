@@ -42,9 +42,9 @@ public interface Transcriber extends Model {
      * request refused up front is thrown here, before a future is made. Cancelling the future stops the
      * transcription, in-process.
      *
-     * <p>This default runs {@link #transcribe(float[], int, String)} on a virtual thread and tells nothing, nor stops
-     * when cancelled (the future is cancelled, the transcription runs to its end): Fornax4j's own transcribers tell
-     * their progress and stop.
+     * <p>This default runs {@link #transcribe(float[], int, String)} on a virtual thread and tells nothing, refuses
+     * nothing up front (a refusal fails the future), nor stops when cancelled (the future is cancelled, the
+     * transcription runs to its end): Fornax4j's own transcribers check first, tell their progress and stop.
      *
      * @throws NullPointerException for a null {@code progress}
      */

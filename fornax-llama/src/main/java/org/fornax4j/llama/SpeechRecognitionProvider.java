@@ -20,6 +20,7 @@ import java.util.EnumSet;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.function.ToLongBiFunction;
@@ -116,20 +117,18 @@ public final class SpeechRecognitionProvider extends InProcessProvider {
             String name = spoken(samples, sampleRate, language);
             Audio audio = Audio.ofMono(samples, sampleRate);
             var told = new AudioProgress((double) samples.length / sampleRate, progress);
-            var timing = new LoadListener.Timing();
             SpeechRecognition.Listener each = pieces(id());
-            CompletableFuture<Transcription> heard = callAsyncStopping(id(), Capability.TRANSCRIPTION,
-                    LoadListener.also(told, timing::timed), (LlamaModel m) -> {
+            return callAsyncStopping(id(), Capability.TRANSCRIPTION, told,
+                    (LlamaModel m, CompletableFuture<Transcription> out) -> {
                         told.began();
                         return new Transcription(SpeechRecognition.transcribe(m, recogniser, audio, name,
                                 (piece, pieces, r) -> {
+                                    // the stop ends only the piece under way, which returns what it had
+                                    if (out.isDone()) throw new CancellationException("cancelled");
                                     each.piece(piece, pieces, r);
                                     told.heard((double) piece / pieces);
                                 }).text(), null);
-                    });
-            CompletableFuture<Transcription> out = heard.thenApply(t -> t.withTiming(timing.get()));
-            out.whenComplete((x, e) -> { if (out.isCancelled()) heard.cancel(true); });
-            return out;
+                    }, Transcription::withTiming);
         }
 
         /**

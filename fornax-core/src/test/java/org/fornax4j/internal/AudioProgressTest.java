@@ -51,4 +51,22 @@ class AudioProgressTest {
         p.heard(0.5);
         assertEquals(Duration.ZERO, heard.getLast().remaining());
     }
+
+    /** Whisper's 100 % and the whole told once it is done are the same progress: told once. */
+    @Test
+    void theSameShareAgainGoesUntold() {
+        var p = new AudioProgress(10, heard::add, now::get);
+        p.waiting();
+        p.loading();
+        p.heard(1);
+        p.heard(1);
+        assertEquals(3, heard.size(), heard.toString());
+    }
+
+    /** An exception the listener throws reaches the engine's callback, which fails the call with it. */
+    @Test
+    void anExceptionTheListenerThrowsIsThrown() {
+        var p = new AudioProgress(10, x -> { throw new IllegalStateException("enough"); }, now::get);
+        assertEquals("enough", assertThrows(IllegalStateException.class, () -> p.heard(0.5)).getMessage());
+    }
 }

@@ -24,6 +24,7 @@ import java.nio.file.Path;
 import java.util.EnumSet;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
@@ -134,17 +135,6 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
         return (pcm16k, prompt, language) -> decoded(m.transcribe(pcm16k, windowOptions(language, prompt), null));
     }
 
-    /**
-     * {@code heard}'s transcript as a {@link Transcription}, with where its time went; cancelling the future returned
-     * cancels {@code heard}, which stops whisper.
-     */
-    private static CompletableFuture<Transcription> transcription(CompletableFuture<Transcript> heard,
-                                                                  LoadListener.Timing timing) {
-        CompletableFuture<Transcription> out = heard.thenApply(t -> Transcripts.transcription(t).withTiming(timing.get()));
-        out.whenComplete((x, e) -> { if (out.isCancelled()) heard.cancel(true); });
-        return out;
-    }
-
     /** A Whisper model as a {@link Transcriber}. */
     final class Handle extends InProcessProvider.Handle implements Transcriber {
         Handle(String id, Set<Capability> traits) { super(id, traits); }
@@ -171,18 +161,18 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
             var options = WhisperModel.Options.DEFAULT.withLanguage(Requests.language(language));
             Audio audio = Audio.ofMono(samples, sampleRate);
             var told = new AudioProgress((double) samples.length / sampleRate, progress);
-            var timing = new LoadListener.Timing();
             WhisperModel.Listener listener = new WhisperModel.Listener() {
                 @Override public void progress(int percent) { told.heard(percent / 100.0); }
             };
-            CompletableFuture<Transcript> heard = callAsyncStopping(id(), Capability.TRANSCRIPTION,
-                    LoadListener.also(told, timing::timed), (WhisperModel m) -> {
+            return callAsyncStopping(id(), Capability.TRANSCRIPTION, told,
+                    (WhisperModel m, CompletableFuture<Transcription> out) -> {
                         told.began();
                         Transcript t = heard(id(), m, audio, options, listener);
+                        // cancelled as whisper ended: nothing more told after the future is
+                        if (out.isDone()) throw new CancellationException("cancelled");
                         told.heard(1);   // whisper tells its percent in steps, the last perhaps short of 100
-                        return t;
-                    });
-            return transcription(heard, timing);
+                        return Transcripts.transcription(t);
+                    }, Transcription::withTiming);
         }
 
         /**

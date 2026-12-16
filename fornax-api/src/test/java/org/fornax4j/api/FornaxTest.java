@@ -440,6 +440,27 @@ class FornaxTest {
         }
     }
 
+    /**
+     * Async, the same request as {@link #transcribesOnAServerAsAWav}, telling no progress (the reply isn't streamed);
+     * bad audio and a null listener refused here, with nothing sent.
+     */
+    @Test
+    void transcribesAsyncOnAServerAsTheSameRequest() throws Exception {
+        try (Fornax fornax = remote()) {
+            Transcriber t = fornax.transcriber("whisper-base.en");
+            List<Progress> told = new java.util.concurrent.CopyOnWriteArrayList<>();
+            assertEquals(new Transcription("hello", "en"), t.transcribeAsync(new float[] {0, 0.5f, -1}, 16000, "en",
+                    told::add).get(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(List.of(), told);
+            String body = seen.remove("/v1/audio/transcriptions");
+            assertTrue(body.contains("name=\"language\"\r\n\r\nen\r\n"), body);
+            assertTrue(body.contains("RIFF"), body);
+            assertThrows(IllegalArgumentException.class, () -> t.transcribeAsync(new float[0], 16000, null, p -> {}));
+            assertThrows(NullPointerException.class, () -> t.transcribeAsync(new float[] {0}, 16000, null, null));
+            assertFalse(seen.containsKey("/v1/audio/transcriptions"), "nothing sent");
+        }
+    }
+
     @Test
     void aModelWithoutTheTraitIsRefusedBeforeAnyCall() {
         try (Fornax fornax = remote()) {

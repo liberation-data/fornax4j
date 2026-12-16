@@ -13,7 +13,8 @@ import java.util.function.LongSupplier;
  * from what share of it the engine says it has heard (whisper's percent, Qwen3-ASR's pieces). Before the engine says
  * anything it is told what the call waits on, at 0 of the total. The time left is the call's own pace: the time since
  * the engine began, over the share heard, for the share left; none before it has heard any. Progress only rises: a
- * share told below one told already goes untold.
+ * share told below one told already goes untold, as does the same one again (whisper's 100 % and the whole told once
+ * it is done).
  *
  * <p><b>Not API.</b> Internal plumbing between Fornax4j's own modules, public only because they are several modules.
  * Don't build on it: it may change or go in any release.
@@ -23,6 +24,7 @@ public final class AudioProgress implements LoadListener {
     private final double seconds;
     private final LongSupplier clock;
     private double told = -1;
+    private String toldMessage;
     /** When the engine began, in the clock's nanoseconds: 0 until then. */
     private long began;
 
@@ -64,8 +66,9 @@ public final class AudioProgress implements LoadListener {
     }
 
     private synchronized void tell(double progress, String message, Duration remaining) {
-        if (progress < told) return;
+        if (progress < told || progress == told && message.equals(toldMessage)) return;
         told = progress;
+        toldMessage = message;
         to.accept(new Progress(progress, seconds, message, remaining));
     }
 }
