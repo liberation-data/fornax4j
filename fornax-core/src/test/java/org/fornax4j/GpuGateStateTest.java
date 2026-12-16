@@ -13,6 +13,7 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -48,7 +49,7 @@ class GpuGateStateTest {
                 State.QUEUED, EnumSet.of(State.PARKED_AT_START, State.RUNNING, State.CLOSED),
                 State.PARKED_AT_START, EnumSet.of(State.RUNNING, State.CLOSED),
                 State.RUNNING, EnumSet.of(State.RUNNING, State.PARKED, State.CLOSED),
-                State.PARKED, EnumSet.of(State.PARKED, State.RUNNING, State.CLOSED),
+                State.PARKED, EnumSet.of(State.RUNNING, State.CLOSED),
                 State.CLOSED, EnumSet.noneOf(State.class)), GpuGate.MOVES);
         assertEquals(Map.of(
                 State.NEW, EnumSet.of(State.RUNNING, State.CLOSED),
@@ -70,6 +71,7 @@ class GpuGateStateTest {
         final List<GpuGate.Turn> after = new ArrayList<>();
         final List<CompletableFuture<?>> background = new ArrayList<>();
         final AtomicBoolean ending = new AtomicBoolean();
+        private final AtomicLong threads = new AtomicLong();
         private volatile boolean listening;
         private final java.util.logging.Logger log = java.util.logging.Logger.getLogger(GpuGate.class.getName());
         private final java.util.logging.Level level = log.getLevel();
@@ -105,10 +107,13 @@ class GpuGateStateTest {
             return t;
         }
 
-        /** The turn's yield point, on a thread of its own; it gives up once the row is done. */
+        /**
+         * The turn's yield point, on a thread of its own, {@code yielding-1}, {@code yielding-2} and so on in the rig;
+         * it gives up once the row is done.
+         */
         Parked yielding(GpuGate.Turn t, BooleanSupplier stop) {
             var done = new CompletableFuture<Boolean>();
-            Thread th = Thread.ofPlatform().start(() -> {
+            Thread th = Thread.ofPlatform().name("yielding-" + threads.incrementAndGet()).start(() -> {
                 t.yieldPoint(() -> ending.get() || stop.getAsBoolean());
                 done.complete(Thread.currentThread().isInterrupted());
             });
@@ -201,6 +206,12 @@ class GpuGateStateTest {
 
     static final String YIELDED = "FINE an image yielded at step 1 for live work, waited \\d+ ms";
     static final String SUMMARY = "(FINE|INFO) an image: .*";
+
+    /** The line a foreign thread's yield point says, once per turn: the rig's {@code yielding-n} threads by number. */
+    static String foreign(int thread, int model) {
+        return "WARNING an image: a yield point from thread yielding-" + thread + ", not its model's thread yielding-"
+                + model + "; it waits for a park to end but doesn't count";
+    }
 
     static List<Row> rows() {
         return List.of(
@@ -366,50 +377,96 @@ class GpuGateStateTest {
                             assertSame(t, r.parked());
                             return t;
                         }),
-                row(State.PARKED, "a yield point from another thread of the call", State.PARKED,
+                row(State.RUNNING, "a yield point from a foreign thread, twice: no move", State.RUNNING,
+                        "live=1 interactive=0 batchTurns=1 waiting=0 parks=0 yields=0 maxParkSteps=0"
+                                + " | points=1 yielded=0 steps=0 | lastJob=none",
+                        List.of(foreign(2, 1)), r -> {
+                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
+                            r.yielding(t, () -> false).await();   // yielding-1, its model's thread
+                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            r.at(State.RUNNING, t);
+                            // yielding-2: it doesn't park, though live work runs, and its second says nothing more
+                            var twice = new CompletableFuture<Void>();
+                            Thread.ofPlatform().name("yielding-2").start(() -> {
+                                t.yieldPoint(() -> false);
+                                t.yieldPoint(() -> false);
+                                twice.complete(null);
+                            });
+                            twice.get(10, TimeUnit.SECONDS);
+                            return t;
+                        }),
+                row(State.PARKED, "a yield point from a foreign thread, twice, and its stop: no move", State.PARKED,
                         "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
-                                + " | points=2 yielded=1 steps=0 | lastJob=none",
-                        List.of(), r -> {
+                                + " | points=1 yielded=1 steps=0 | lastJob=none",
+                        List.of(foreign(2, 1)), r -> {
                             var t = r.later(r.g.enter(Priority.BATCH, "an image"));
                             r.later(r.g.enter(Priority.LIVE, "a decode"));
-                            r.yielding(t, () -> false);
+                            var model = r.yielding(t, () -> false);   // yielding-1, its model's thread, parks
                             r.at(State.PARKED, r.parked());
                             var stop = new AtomicBoolean();
-                            var second = r.yielding(t, stop::get);
-                            r.until(() -> t.job().yieldPoints() == 2, "the second never came");
+                            var first = new CountDownLatch(1);
+                            var twice = new CompletableFuture<Void>();
+                            Thread.ofPlatform().name("yielding-2").start(() -> {
+                                t.yieldPoint(stop::get);   // waits for the park to end, without joining it
+                                first.countDown();
+                                t.yieldPoint(stop::get);   // stopped: returns at once, and says nothing more
+                                twice.complete(null);
+                            });
+                            r.until(() -> r.said.size() == 1, "the foreign yield point never said so");
+                            assertFalse(first.await(50, TimeUnit.MILLISECONDS), "it ran a step while live work runs");
                             stop.set(true);   // its stop ends its own wait only, not the park
                             t.wake();
-                            second.await();
-                            return t;
-                        }),
-                row(State.PARKED, "an interrupt of another thread of the call", State.PARKED,
-                        "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
-                                + " | points=2 yielded=1 steps=0 | lastJob=none",
-                        List.of(), r -> {
-                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
-                            r.later(r.g.enter(Priority.LIVE, "a decode"));
-                            r.yielding(t, () -> false);
-                            r.at(State.PARKED, r.parked());
-                            var second = r.yielding(t, () -> false);
-                            r.until(() -> t.job().yieldPoints() == 2, "the second never came");
-                            second.thread().interrupt();   // ends its own wait only, not the park
-                            assertTrue(second.done().get(10, TimeUnit.SECONDS), "the interrupt kept");
-                            return t;
-                        }),
-                row(State.PARKED, "an interrupt of the thread that parked, another waiting", State.PARKED,
-                        "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
-                                + " | points=2 yielded=1 steps=0 | lastJob=none",
-                        List.of(), r -> {
-                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
-                            r.later(r.g.enter(Priority.LIVE, "a decode"));
-                            var first = r.yielding(t, () -> false);
-                            r.at(State.PARKED, r.parked());
-                            var second = r.yielding(t, () -> false);
-                            r.until(() -> t.job().yieldPoints() == 2, "the second never came");
-                            first.thread().interrupt();   // ends its own wait only: the other still waits
-                            assertTrue(first.done().get(10, TimeUnit.SECONDS), "the interrupt kept");
+                            twice.get(10, TimeUnit.SECONDS);
                             Thread.sleep(50);
-                            assertFalse(second.done().isDone(), "the other thread ran a step while live work runs");
+                            assertFalse(model.done().isDone(), "the model's thread ran a step while live work runs");
+                            return t;
+                        }),
+                row(State.PARKED, "an interrupt of a foreign thread: no move", State.PARKED,
+                        "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=none",
+                        List.of(foreign(2, 1)), r -> {
+                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
+                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            var model = r.yielding(t, () -> false);
+                            r.at(State.PARKED, r.parked());
+                            var other = r.yielding(t, () -> false);
+                            r.until(() -> r.said.size() == 1, "the foreign yield point never said so");
+                            other.thread().interrupt();   // ends its own wait only, not the park
+                            assertTrue(other.done().get(10, TimeUnit.SECONDS), "the interrupt kept");
+                            Thread.sleep(50);
+                            assertFalse(model.done().isDone(), "the model's thread ran a step while live work runs");
+                            return t;
+                        }),
+                row(State.PARKED, "a stop of its model's thread, a foreign one waiting", State.RUNNING,
+                        "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=none",
+                        List.of(foreign(2, 1), YIELDED), r -> {
+                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
+                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            var stop = new AtomicBoolean();
+                            var model = r.yielding(t, stop::get);
+                            r.at(State.PARKED, r.parked());
+                            var other = r.yielding(t, () -> false);
+                            r.until(() -> r.said.size() == 1, "the foreign yield point never said so");
+                            stop.set(true);   // the park's own thread: its stop ends the park
+                            t.wake();
+                            model.await();
+                            other.await();   // its wait ends with the park
+                            return t;
+                        }),
+                row(State.PARKED, "an interrupt of its model's thread, a foreign one waiting", State.RUNNING,
+                        "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=none",
+                        List.of(foreign(2, 1), YIELDED), r -> {
+                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
+                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            var model = r.yielding(t, () -> false);
+                            r.at(State.PARKED, r.parked());
+                            var other = r.yielding(t, () -> false);
+                            r.until(() -> r.said.size() == 1, "the foreign yield point never said so");
+                            model.thread().interrupt();
+                            assertTrue(model.done().get(10, TimeUnit.SECONDS), "the interrupt kept");
+                            assertFalse(other.done().get(10, TimeUnit.SECONDS), "its wait ends with the park");
                             return t;
                         }),
                 row(State.PARKED, "higher work done", State.RUNNING,
@@ -554,42 +611,6 @@ class GpuGateStateTest {
         }));
     }
 
-    /**
-     * A thread whose wait in a park is over, but which hasn't run again yet, waits in no park: so a stop of the one
-     * thread waiting in the next park ends that park, rather than leave the turn parked with no one waiting in it while
-     * its engine steps. The other thread's lag is the machine's, so this runs the race many times.
-     */
-    @Test
-    void aStopEndsTheNextParkWhileAThreadOfTheLastOneLags() throws Exception {
-        int raced = 0;
-        for (int i = 0; i < 100; i++) {
-            var stop = new AtomicBoolean();
-            Thread a = null, b = null;
-            try (var r = new Rig("lag-" + i, Duration.ofMillis(20))) {
-                var t = r.later(r.g.enter(Priority.BATCH, "an image"));
-                r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));   // a maxPark step ends each park; the next parks
-                var first = new CompletableFuture<State>();
-                a = Thread.ofPlatform().start(() -> {
-                    t.yieldPoint(stop::get);
-                    stop.set(true);
-                    t.yieldPoint(stop::get);   // parks again, and its stop ends that park: it is the only thread in it
-                    first.complete(t.state());
-                });
-                r.parked();
-                b = Thread.ofPlatform().start(() -> t.yieldPoint(() -> false));   // waits in the same park
-                r.until(() -> t.job().yieldPoints() == 2, "the second never came");
-                if (t.job().yields() != 1) continue;   // it came after the park: a park of its own, not this race
-                raced++;
-                assertEquals(State.RUNNING, first.get(10, TimeUnit.SECONDS), "run " + i + ": " + r.g.stats());
-            } finally {
-                stop.set(true);
-                if (a != null) a.join(10_000);
-                if (b != null) b.join(10_000);
-            }
-        }
-        assertTrue(raced >= 50, "the second thread joined the park in only " + raced + " of 100 runs");
-    }
-
     // ---- random interleavings ----
 
     /** The first seed and how many runs: to rerun a failing one alone, set FIRST_SEED to its seed and RUNS to 1. */
@@ -605,6 +626,7 @@ class GpuGateStateTest {
     static final class Book {
         final List<String> lines = Collections.synchronizedList(new ArrayList<>());
         final List<String> errors = Collections.synchronizedList(new ArrayList<>());
+        final List<String> warnings = Collections.synchronizedList(new ArrayList<>());
         private final Random r;
 
         Book(long seed) { this.r = new Random(seed); }
@@ -613,6 +635,7 @@ class GpuGateStateTest {
         void publish(java.util.logging.LogRecord rec) {
             lines.add(rec.getMessage());
             if (rec.getLevel().intValue() >= java.util.logging.Level.SEVERE.intValue()) errors.add(rec.getMessage());
+            else if (rec.getLevel() == java.util.logging.Level.WARNING) warnings.add(rec.getMessage());
             int what;
             synchronized (r) { what = r.nextInt(8); }
             if (what == 0) throw new IllegalStateException("a broken handler");
@@ -628,7 +651,9 @@ class GpuGateStateTest {
      * closing, from their own thread or another (a cancel, while the engine winds down), nested calls, stops, and live
      * and interactive work coming and going, while the log handler throws or dawdles. After each run the books must add
      * up: the gate's totals are the sums of the jobs said at their closes, each turn closed once, the last job is the
-     * last call's, nothing is left parked, and nothing escaped a yield point. Each run's script comes from its seed, so
+     * last call's, nothing is left parked, and nothing escaped a yield point. The scripts keep the rule that a turn's
+     * yield points come from its model's thread only, as {@link ModelThread#checkpoint} does, which each run checks: so
+     * no line warns of a foreign one. Each run's script comes from its seed, so
      * a failure names its seed and reruns the same calls; the threads' timing is the machine's, so a rerun may need a
      * few tries to interleave the same way.
      */
@@ -670,6 +695,59 @@ class GpuGateStateTest {
         System.out.printf("GpuGateStateTest: %d random interleavings in %.1f s%n", RUNS, (System.nanoTime() - t0) / 1e9);
     }
 
+    /**
+     * A run that breaks the rule: half its calls have a second thread stepping beside their model's, while live and
+     * interactive work comes and goes. Each of those turns says one WARN line, naming both threads, however many
+     * foreign yield points it had; each counts only its model's thread's yield points; and the gate's books still add
+     * up.
+     */
+    @Test
+    void aRunBreakingTheRuleWarnsOncePerOffendingTurn() throws Exception {
+        var stopHigher = new AtomicBoolean();
+        Thread higher = null;
+        try (var r = new Rig("broken", Duration.ofMillis(2))) {
+            r.listen();
+            higher = Thread.ofPlatform().start(() -> {
+                for (int i = 0; !stopHigher.get(); i++) {
+                    try (var h = r.g.enter(i % 2 == 0 ? Priority.LIVE : Priority.INTERACTIVE, "higher")) {
+                        busy(300);
+                    }
+                    busy(100);
+                }
+            });
+            String model = Thread.currentThread().getName();
+            List<String> expected = new ArrayList<>();
+            long yields = 0;
+            for (int j = 0; j < 20; j++) {
+                var t = r.g.enter(Priority.BATCH, "job-" + j);
+                t.yieldPoint(() -> false);   // the first: this thread is its model's
+                Thread second = null;
+                if (j % 2 == 0) {
+                    expected.add("WARNING job-" + j + ": a yield point from thread second-" + j
+                            + ", not its model's thread " + model + "; it waits for a park to end but doesn't count");
+                    second = Thread.ofPlatform().name("second-" + j).start(() -> {
+                        for (int k = 0; k < 3; k++) t.yieldPoint(() -> false);
+                    });
+                }
+                for (int k = 0; k < 4; k++) t.yieldPoint(() -> false);
+                if (second != null) {
+                    second.join(10_000);
+                    assertFalse(second.isAlive(), "the foreign thread left waiting: " + stack(second));
+                }
+                var job = t.job();
+                t.close();
+                assertEquals(5, job.yieldPoints(), "only its model's thread's yield points count: " + job);
+                yields += job.yields();
+            }
+            assertEquals(expected, r.said.stream().filter(l -> l.startsWith("WARNING")).toList());
+            assertEquals(yields, r.g.stats().yields(), r.g.stats().toString());
+            assertEquals(20, r.g.stats().batchTurns());
+        } finally {
+            stopHigher.set(true);
+            if (higher != null) higher.join(10_000);
+        }
+    }
+
     static void run(long seed) throws Exception {
         var r = new Random(seed);
         String device = "prop-" + seed;
@@ -687,6 +765,7 @@ class GpuGateStateTest {
         var ownTurns = new CopyOnWriteArrayList<GpuGate.Turn>();       // those known to hold a batch turn of their own
         var liveEnters = new AtomicLong();
         var interactiveEnters = new AtomicLong();
+        var yieldThreads = new ConcurrentHashMap<GpuGate.Turn, Set<Thread>>();   // each turn's yield points' threads
         int batchWorkers = 1 + r.nextInt(3), higherWorkers = 1 + r.nextInt(3);
         var go = new CountDownLatch(1);
         List<Thread> threads = new ArrayList<>();
@@ -696,7 +775,7 @@ class GpuGateStateTest {
             threads.add(Thread.ofPlatform().unstarted(() -> {
                 try {
                     go.await();
-                    batchWorker(g, worker, script, turns, ownTurns, liveEnters, escaped);
+                    batchWorker(g, worker, script, turns, ownTurns, liveEnters, yieldThreads, escaped);
                 } catch (Throwable e) {
                     escaped.add(e);
                 }
@@ -750,6 +829,8 @@ class GpuGateStateTest {
             }
         }
         assertEquals(List.of(), book.errors, "a move the table doesn't have");
+        yieldThreads.forEach((t, on) -> assertEquals(1, on.size(), t + "'s yield points came from " + on));
+        assertEquals(List.of(), book.warnings, "a foreign yield point in a run that keeps the rule");
         assertEquals(s.batchTurns(), summaries.size(), "a job said for each batch turn, once: " + summaries);
         assertEquals(s.yields(), yields, "yields");
         assertEquals(s.maxParkSteps(), maxParkSteps, "maxPark steps");
@@ -777,12 +858,13 @@ class GpuGateStateTest {
 
     /**
      * One batch worker's script: jobs, some entered already stopped (so they give up queued, or parked at their start,
-     * or just after taking the turn), each holding the device's batch turn alone once entered, stepping a few times,
-     * some with a second thread of the call stepping beside it (interrupted at some step), with nested calls and live calls of its own between
-     * steps, stopped at some step, and closed by itself or, mid-run, by a canceller on another thread.
+     * or just after taking the turn), each holding the device's batch turn alone once entered, stepping a few times
+     * on the worker's thread, its model's, with nested calls and live calls of its own between steps, stopped at some
+     * step, and closed by itself or, mid-run, by a canceller on another thread, which never steps.
      */
     static void batchWorker(GpuGate g, int worker, Random script, List<GpuGate.Turn> turns,
-                            List<GpuGate.Turn> ownTurns, AtomicLong liveEnters, List<Throwable> escaped)
+                            List<GpuGate.Turn> ownTurns, AtomicLong liveEnters,
+                            Map<GpuGate.Turn, Set<Thread>> yieldThreads, List<Throwable> escaped)
             throws InterruptedException {
         for (int j = 0, jobs = 1 + script.nextInt(4); j < jobs; j++) {
             var stop = new AtomicBoolean(script.nextInt(5) == 0);
@@ -799,18 +881,6 @@ class GpuGateStateTest {
             int steps = 1 + script.nextInt(6);
             int cancelAt = script.nextInt(3) == 0 ? script.nextInt(steps) : -1;
             Thread canceller = null;
-            Thread second = null;   // another thread of the call, at yield points of its own (it parks with the first)
-            if (script.nextInt(3) == 0) {
-                var shared = t;
-                int points = 1 + script.nextInt(4);
-                int interruptAt = script.nextInt(4) == 0 ? script.nextInt(points) : -1;
-                second = Thread.ofPlatform().start(() -> {
-                    for (int k = 0; k < points; k++) {
-                        if (k == interruptAt) Thread.currentThread().interrupt();   // its yield points return at once
-                        try { shared.yieldPoint(stop::get); } catch (Throwable e) { escaped.add(e); }
-                    }
-                });
-            }
             for (int k = 0; k < steps; k++) {
                 if (k == cancelAt) {
                     var closeIt = t;
@@ -825,7 +895,7 @@ class GpuGateStateTest {
                     case 0 -> {   // a nested batch call: shares the turn, or, if a cancel closed it, takes one of its own
                         try (var nested = g.enter(Priority.BATCH, "nested-" + worker + "-" + j)) {
                             turns.add(nested);
-                            nested.yieldPoint(stop::get);
+                            step(nested, stop::get, yieldThreads);
                         } catch (CancellationException e) {
                             // gave up at its start
                         }
@@ -839,7 +909,7 @@ class GpuGateStateTest {
                     default -> {}
                 }
                 try {
-                    t.yieldPoint(stop::get);
+                    step(t, stop::get, yieldThreads);
                 } catch (Throwable e) {
                     escaped.add(e);
                 }
@@ -852,8 +922,13 @@ class GpuGateStateTest {
                 escaped.add(e);
             }
             if (canceller != null) canceller.join();
-            if (second != null) second.join();
         }
+    }
+
+    /** The turn's yield point, on this thread, which it notes as one of the turn's yield points' threads. */
+    static void step(GpuGate.Turn t, BooleanSupplier stop, Map<GpuGate.Turn, Set<Thread>> yieldThreads) {
+        yieldThreads.computeIfAbsent(t, x -> ConcurrentHashMap.newKeySet()).add(Thread.currentThread());
+        t.yieldPoint(stop);
     }
 
     /** Holds the thread busy, as a decode holds the GPU, for about this many microseconds. */

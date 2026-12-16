@@ -8,11 +8,15 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -36,15 +40,33 @@ class GpuGateTest {
         return c;
     }
 
-    /** Runs a batch call's yield point off this thread, telling when it has returned. */
-    static CompletableFuture<Long> yieldingAt(GpuGate.Turn batch, java.util.function.BooleanSupplier stop) {
-        var done = new CompletableFuture<Long>();
-        Thread.ofPlatform().start(() -> {
+    /** Each turn's stand-in model thread: a turn's yield points come from its model's thread only. */
+    final Map<GpuGate.Turn, ExecutorService> models = new ConcurrentHashMap<>();
+
+    /**
+     * Runs a batch call's yield point off this thread, on the turn's model's thread, one of its own, telling when it
+     * has returned and how long it took.
+     */
+    CompletableFuture<Long> yieldingAt(GpuGate.Turn batch, java.util.function.BooleanSupplier stop) {
+        var model = models.computeIfAbsent(batch, t -> {
+            var e = Executors.newSingleThreadExecutor();
+            closing.add(e::shutdownNow);   // a yield point still parked is interrupted
+            return e;
+        });
+        return CompletableFuture.supplyAsync(() -> {
             long t0 = System.nanoTime();
             batch.yieldPoint(stop);
-            done.complete(System.nanoTime() - t0);
-        });
-        return done;
+            return System.nanoTime() - t0;
+        }, model);
+    }
+
+    /** A step of the batch call: its yield point on its model's thread, waited for. */
+    void step(GpuGate.Turn batch) {
+        try {
+            yieldingAt(batch, () -> false).get(5, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
     }
 
     static void awaitParked(GpuGate g) throws InterruptedException {
@@ -517,7 +539,7 @@ class GpuGateTest {
         GpuGate g = new GpuGate("counted", LINGER, Duration.ZERO);
         var said = logged(() -> {
             try (var batch = g.enter(Priority.BATCH, "IMAGE:a test's")) {
-                batch.yieldPoint(() -> false);
+                step(batch);
                 try (var live = g.enter(Priority.LIVE, "a decode")) {
                     var resumed = yieldingAt(batch, () -> false);
                     awaitParked(g);
@@ -526,7 +548,7 @@ class GpuGateTest {
                 } catch (Exception e) {
                     throw new AssertionError(e);
                 }
-                batch.yieldPoint(() -> false);
+                step(batch);
                 var job = batch.job();
                 assertEquals(3, job.yieldPoints());
                 assertEquals(1, job.yields());
@@ -663,7 +685,7 @@ class GpuGateTest {
         GpuGate g = new GpuGate("counted", Duration.ZERO, Duration.ZERO);
         var said = logged(() -> {
             try (var batch = g.enter(Priority.BATCH, "IMAGE:a test's")) {
-                batch.yieldPoint(() -> false);
+                step(batch);
                 var live = g.enter(Priority.LIVE, "a decode");
                 var resumed = yieldingAt(batch, () -> false);
                 awaitParked(g);
