@@ -62,6 +62,9 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
         }
     }
 
+    /** The pace each image set has kept in this process, from which a call's time left is estimated. */
+    private final Pace pace = new Pace();
+
     /** What loads a request's prompt upsampler: llama.cpp's vision chat, but a test's stand-in. */
     private final PromptUpsampler.Loader upsamplers;
 
@@ -245,7 +248,7 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
      */
     private CompletableFuture<List<Image>> drawAsync(String id, ImageRequest request, Upsampling up,
                                                      Consumer<Progress> progress) {
-        ImageProgress told = new ImageProgress(up.requests(), progress);
+        ImageProgress told = new ImageProgress(up.requests(), id, pace, progress);
         LoadListener loads = new LoadListener() {
             @Override public void waiting() { told.waiting(); }
 

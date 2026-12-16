@@ -226,7 +226,8 @@ class StubEngines implements Engines {
 
     private void tell(ImageJob job, Consumer<org.fornax4j.api.Progress> progress, Stopper stop) {
         for (int i = 1; i <= job.n(); i++) {
-            progress.accept(new org.fornax4j.api.Progress(i, job.n(), "Image " + i + " of " + job.n()));
+            progress.accept(new org.fornax4j.api.Progress(i, job.n(), "Image " + i + " of " + job.n(),
+                    i == 1 ? java.time.Duration.ofMillis(2500) : null));   // an estimate with the first only
             CountDownLatch held = progressHeld;
             if (i == 1 && held != null) {
                 try { while (!held.await(10, java.util.concurrent.TimeUnit.MILLISECONDS) && !stop.requested()) { } }
