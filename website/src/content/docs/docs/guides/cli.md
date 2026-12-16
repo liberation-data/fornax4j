@@ -326,6 +326,12 @@ transcript or the answer, for scripts.
 
 Set `FORNAX_VERBOSE=1` to see the engines' own logs.
 
+At a terminal, fornax marks its lines so they're easier to scan: `✓` (green) for a thing done, `⚠` (yellow) for a
+warning, `✗` (red) for a refusal or failure, and the command to run next in bold. Piped or redirected output stays
+plain, exactly as without them (also when only stderr is redirected, as in `fornax image ... 2>log`), and so does a terminal under `NO_COLOR` (see [no-color.org](https://no-color.org)),
+`TERM=dumb` or with `--no-color` on the command line (before any `--`). A terminal whose characters aren't UTF-8 gets `ok`, `!`, `x`
+and `->` in place of the symbols. On Windows, colour is shown in Windows Terminal, or where `TERM` is set; the older console stays plain.
+
 ## Serving models
 
 ```sh

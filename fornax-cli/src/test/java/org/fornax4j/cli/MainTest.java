@@ -50,6 +50,68 @@ class MainTest {
         assertFalse(err.toString(StandardCharsets.UTF_8).contains("\u001b"), err.toString());
     }
 
+    /** --no-color is taken by any command, anywhere on its line (#929). */
+    @Test
+    void noColorIsTakenAnywhere() {
+        assertEquals(0, run("--no-color", "--version"));
+        assertEquals(0, run("chat", "--help", "--no-color"));
+        assertTrue(out.toString().contains("--max-tokens"));
+        assertEquals(0, run("help", "--no-color", "pull"));
+        assertTrue(out.toString().contains("usage: fornax pull"));
+        assertEquals(0, run("server", "keys", "--help", "--no-color"));
+        out.reset();
+        assertEquals(0, run("server", "--no-color", "keys", "--help"));
+        assertTrue(out.toString().startsWith("usage: fornax server keys"), out.toString());
+    }
+
+    /** An option's value may be --no-color: it is that value, not the option (#929). */
+    @Test
+    void noColorAsAnOptionsValueIsThatValue() {
+        assertEquals(2, run("chat", "m", "--effort", "--no-color"));
+        assertTrue(err.toString().contains("--effort is low, medium or high, not --no-color"), err.toString());
+    }
+
+    /**
+     * --no-color is taken out of the line in one place, as an option only: after a --, or as an option's value, it
+     * stays; before the command, after server, before keys (#929).
+     */
+    @Test
+    void noColorIsTakenOutAsAnOptionOnly() {
+        assertArrayEquals(new String[] {"chat", "--", "hi"}, Main.withoutNoColor(new String[] {"chat", "--no-color", "--", "hi"}));
+        assertArrayEquals(new String[] {"chat", "--", "--no-color"}, Main.withoutNoColor(new String[] {"chat", "--", "--no-color"}));
+        assertArrayEquals(new String[] {"chat", "m", "--system", "--no-color", "hi"},
+                Main.withoutNoColor(new String[] {"chat", "m", "--system", "--no-color", "hi"}));
+        assertArrayEquals(new String[] {"chat", "m", "--system=x", "hi"},
+                Main.withoutNoColor(new String[] {"chat", "m", "--system=x", "--no-color", "hi"}));
+        // the server is told by its name after a leading --no-color, so its core dumps go off (main reads line[0])
+        assertArrayEquals(new String[] {"server", "-m", "--no-color"}, Main.withoutNoColor(new String[] {"--no-color", "server", "-m", "--no-color"}));
+        assertArrayEquals(new String[] {"server", "keys", "list"}, Main.withoutNoColor(new String[] {"server", "--no-color", "keys", "list"}));
+        assertArrayEquals(new String[] {"video", "-o", "--no-color"}, Main.withoutNoColor(new String[] {"video", "-o", "--no-color"}));
+        assertArrayEquals(new String[] {}, Main.withoutNoColor(new String[] {"--no-color"}));
+    }
+
+    /** Whether a descriptor is a terminal is asked of the C library; one that isn't open is not (#929). */
+    @Test
+    void anUnopenDescriptorIsNotATerminal() {
+        assertFalse(Main.isatty(9999));
+    }
+
+    /** At a terminal, a refusal is marked, and the only escapes are fornax's own colours (#929). */
+    @Test
+    void aTerminalsRefusalIsMarkedAndStillPrintsNothingATerminalActsOn() {
+        Style was = Main.style;
+        Main.style = Style.of(true, java.util.Map.of(), false, StandardCharsets.UTF_8);
+        try {
+            assertEquals(2, run("pull", "no\u001b[2J\u009bmodel"));
+        } finally {
+            Main.style = was;
+        }
+        String e = err.toString(StandardCharsets.UTF_8);
+        assertTrue(e.startsWith("\u001b[31m✗\u001b[0m fornax pull: "), e);
+        assertTrue(e.contains("no?[2J?model"), e);
+        assertFalse(e.replaceAll("\u001b\\[[0-9]+m", "").contains("\u001b"), e);
+    }
+
     @Test
     void mistakesExitWithTwo() {
         assertEquals(2, run("frobnicate"));

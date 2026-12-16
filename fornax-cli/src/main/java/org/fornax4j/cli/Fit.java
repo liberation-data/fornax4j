@@ -55,7 +55,9 @@ final class Fit {
     }
 
     /** A notice names a model's files, which someone else chose: printed as {@link Fmt#message} prints them. */
-    static java.util.function.Consumer<String> notice(PrintStream err) { return s -> err.println("[fornax] " + Fmt.message(s)); }
+    static java.util.function.Consumer<String> notice(PrintStream err) {
+        return s -> err.println(Main.style.warning("[fornax] " + Fmt.message(s)));
+    }
 
     /** The KV cache's size; 0 for a GGUF that can't be read. Without the engine's library, its error, which Main explains. */
     static long kv(java.util.function.LongSupplier bytes) {

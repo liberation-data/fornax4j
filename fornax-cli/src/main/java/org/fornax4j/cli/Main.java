@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.io.UncheckedIOException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
@@ -48,7 +49,8 @@ public final class Main {
 
             <model> is an alias, org/name[:TAG|:file.gguf], or a .gguf path. Aliases (Fornax's model catalogue):
             %s
-            fornax <command> --help for more. Set FORNAX_VERBOSE=1 to see the engines' logs.""";
+            fornax <command> --help for more. Set FORNAX_VERBOSE=1 to see the engines' logs. --no-color, or NO_COLOR=1,
+            keeps a terminal's output plain.""";
 
     private static final Map<String, String> COMMAND_USAGE = Map.ofEntries(
             Map.entry("pull", Pull.USAGE), Map.entry("list", Listing.USAGE), Map.entry("rm", Remove.USAGE),
@@ -61,9 +63,54 @@ public final class Main {
         // fornax server loads models in this process, so an engine's abort() would leave a core holding the prompts, the
         // models and the API key: off before any engine loads. The other commands run in the user's own terminal, at
         // the user's limit.
-        if (argv.length > 0 && argv[0].equals("server")) CoreDumps.offForThisServer("fornax server");
-        System.exit(run(argv, System.out, System.err));
+        String[] line = withoutNoColor(argv);   // every step after this reads the line without it
+        if (line.length > 0 && line[0].equals("server")) CoreDumps.offForThisServer("fornax server");
+        var c = System.console();
+        // colour goes to stderr as well as stdout: `fornax x 2>log` at a terminal keeps the log plain
+        style = Style.of(terminal() && isatty(2), System.getenv(), line.length != argv.length,
+                c != null ? c.charset() : Charset.defaultCharset());
+        System.exit(run(line, System.out, System.err));
     }
+
+    /** Turns {@link #style} off: taken by every command, anywhere on its line before a {@code --}. */
+    static final String NO_COLOR = "--no-color";
+
+    /**
+     * The command line without its {@link #NO_COLOR}s, taken out here and nowhere else, so that no later step reads it:
+     * each where it is an option, anywhere before a {@code --}, but not as the value of an option that takes one
+     * ({@code fornax chat m --system --no-color}), which stays that value, nor after the {@code --}. Whether the line
+     * had one is whether this is shorter.
+     */
+    static String[] withoutNoColor(String[] argv) {
+        List<String> out = new java.util.ArrayList<>();
+        String cmd = null;
+        Set<String> values = Set.of();
+        Map<String, String> shorts = Map.of();
+        boolean ended = false, value = false;
+        for (String a : argv) {
+            if (ended || value) { out.add(a); value = false; continue; }
+            if (a.equals("--")) { ended = true; out.add(a); continue; }
+            if (a.equals(NO_COLOR)) continue;
+            out.add(a);
+            if (cmd == null) { cmd = a; values = valueOptions(cmd); shorts = shortNames(cmd); continue; }
+            if (cmd.equals("server") && out.size() == 2 && a.equals("keys")) { values = Keys.OPTIONS; shorts = Map.of(); continue; }
+            String name = a.startsWith("--") ? a.substring(2)
+                    : a.length() == 2 && a.charAt(0) == '-' ? shorts.get(a.substring(1)) : null;
+            value = name != null && values.contains(name);   // --name=value carries its own
+        }
+        return out.toArray(String[]::new);
+    }
+
+    /** A command's one-letter option names ({@code -m} for {@code --model}). */
+    static Map<String, String> shortNames(String cmd) {
+        return cmd.equals("server") ? Server.SHORT : cmd.equals("video") ? Video.SHORT : Map.of();
+    }
+
+    /**
+     * How fornax's lines are dressed: {@link Style#PLAIN} but at a terminal, set once by {@link #main}, so that a test
+     * running {@link #run} gets plain lines unless it sets one.
+     */
+    static Style style = Style.PLAIN;
 
     static int run(String[] argv, PrintStream out, PrintStream err) { return run(argv, FornaxHub::standard, out, err); }
 
@@ -73,6 +120,7 @@ public final class Main {
      * a command it takes goes as far as the download and no further.
      */
     static int run(String[] argv, java.util.function.Supplier<FornaxHub> hubs, PrintStream out, PrintStream err) {
+        argv = withoutNoColor(argv);   // as main has: a test's line may have it
         if (argv.length == 0) { err.println(usage()); return 2; }
         String cmd = argv[0];
         List<String> rest = Arrays.asList(argv).subList(1, argv.length);
@@ -93,7 +141,7 @@ public final class Main {
         if (help == null) { err.println("fornax: unknown command " + cmd + "\n\n" + usage()); return 2; }
         try {
             Args a = keys ? Args.parse(rest, Keys.OPTIONS, Set.of())
-                    : Args.parse(rest, valueOptions(cmd), flags(cmd), cmd.equals("server") ? Server.SHORT : cmd.equals("video") ? Video.SHORT : Map.of());
+                    : Args.parse(rest, valueOptions(cmd), flags(cmd), shortNames(cmd));
             if (a.has("help")) { out.println(help); return 0; }
             if (keys) return Keys.run(a, System.getenv(Keys.ENV), out, err);
             FornaxHub hub = hubs.get();
@@ -115,25 +163,25 @@ public final class Main {
                 default -> throw new IllegalStateException(cmd);
             };
         } catch (UsageException e) {
-            err.println("fornax " + cmd + ": " + Fmt.message(e.getMessage()) + "\n\n" + help);
+            err.println(style.refusal("fornax " + cmd + ": " + Fmt.message(e.getMessage())) + "\n\n" + help);
             return 2;
         } catch (Failure | HubException | IllegalArgumentException e) {   // IAE: a bad --revision, say
-            err.println("fornax " + cmd + ": " + Fmt.message(e.getMessage()));
+            err.println(style.refusal("fornax " + cmd + ": " + Fmt.message(e.getMessage())));
             return 1;
         } catch (LinkageError e) {   // the engine's native library is missing or wouldn't load
             Throwable root = e;
             while (root.getCause() != null) root = root.getCause();
-            err.println("fornax " + cmd + ": couldn't load the native engine: " + Fmt.message(root.getMessage())
-                    + "\n  run fornax info to see where Fornax looks for " + Info.names());
+            err.println(style.refusal("fornax " + cmd + ": couldn't load the native engine: " + Fmt.message(root.getMessage())
+                    + "\n  run fornax info to see where Fornax looks for " + Info.names()));
             return 1;
         } catch (IOException e) {
-            err.println("fornax " + cmd + ": " + Fmt.name(describe(e)));   // its message may be a path in the cache
+            err.println(style.refusal("fornax " + cmd + ": " + Fmt.name(describe(e))));   // its message may be a path in the cache
             return 1;
         } catch (UncheckedIOException e) {   // reading the cache, say: uncaught, the JVM would print it as it is
-            err.println("fornax " + cmd + ": " + Fmt.name(e.getMessage()));
+            err.println(style.refusal("fornax " + cmd + ": " + Fmt.name(e.getMessage())));
             return 1;
         } catch (IllegalStateException e) {   // an engine reporting a failure (load or generate)
-            err.println("fornax " + cmd + ": " + Fmt.message(e.getMessage()));
+            err.println(style.refusal("fornax " + cmd + ": " + Fmt.message(e.getMessage())));
             return 1;
         } catch (RuntimeException e) {   // a mistake here or in a library: its trace, whose messages the JVM would print as they are
             var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());
@@ -202,5 +250,21 @@ public final class Main {
     static boolean terminal() {
         var c = System.console();
         return c != null && c.isTerminal();
+    }
+
+    /**
+     * Whether a file descriptor ({@code 1} stdout, {@code 2} stderr) is a terminal, which {@link #terminal} can't say of
+     * stderr: {@code false} when the C library can't be asked.
+     */
+    static boolean isatty(int fd) {
+        try {
+            var linker = java.lang.foreign.Linker.nativeLinker();
+            var symbol = linker.defaultLookup().find("isatty").or(() -> linker.defaultLookup().find("_isatty")).orElseThrow();
+            var handle = linker.downcallHandle(symbol, java.lang.foreign.FunctionDescriptor.of(
+                    java.lang.foreign.ValueLayout.JAVA_INT, java.lang.foreign.ValueLayout.JAVA_INT));
+            return (int) handle.invokeExact(fd) != 0;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 }
