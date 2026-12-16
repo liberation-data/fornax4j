@@ -30,7 +30,9 @@ import java.util.TreeMap;
  * configuration); and a packed 4-bit weight, two values to a byte, is its unpacked shape (stable-diffusion.cpp's
  * {@code safetensors_io.cpp} reads all of these so). A text encoder is held to its base's by {@link TextEncoders.Shape}
  * instead (#758): a GGUF of a language model names its tensors as llama.cpp does, not as the safetensors file it stands
- * in for.
+ * in for; one that names them as the safetensors file does, without llama.cpp's metadata, has its shape from its tensors
+ * ({@link TextEncoders#namedShape}, #968). An {@code I8} weight without a {@code .comfy_quant} config is refused, as
+ * stable-diffusion.cpp reads one as int8 only with its config, and would read it without its scales.
  */
 final class PartHeader {
     /** The prefix ComfyUI's checkpoints give a diffusion model's tensors, which ComfyUI-GGUF's files don't. */
@@ -64,32 +66,45 @@ final class PartHeader {
     final Optional<TextEncoders.Shape> encoder;
     /** A GGUF's longest tensor name, in bytes, as its table says ({@link GgufHeader.Table#longestName}); 0 for safetensors. */
     final int longestName;
+    /** The first {@code I8} weight with no {@code .comfy_quant} config, by name, which the engine can't read as int8; else empty. */
+    final Optional<String> unconfiguredInt8;
 
-    private PartHeader(boolean gguf, Map<String, Tensor> tensors, Optional<TextEncoders.Shape> encoder, int longestName) {
+    private PartHeader(boolean gguf, Map<String, Tensor> tensors, Optional<TextEncoders.Shape> encoder, int longestName,
+            Optional<String> unconfiguredInt8) {
         this.gguf = gguf;
         this.tensors = tensors;
         this.encoder = encoder;
         this.longestName = longestName;
+        this.unconfiguredInt8 = unconfiguredInt8;
     }
 
-    /** A GGUF's header, from its tensor table and metadata. */
+    /**
+     * A GGUF's header, from its tensor table and metadata. Its shape as a text encoder is its metadata's, else its
+     * tensors' where it names them as a safetensors file does.
+     */
     static PartHeader of(GgufHeader.Table table) {
         Map<String, Tensor> tensors = new TreeMap<>();
+        Map<String, long[]> named = new java.util.LinkedHashMap<>();   // the table's order, as a safetensors header's
         table.shapes().forEach((name, ne) -> {
             long[] shape = ne.clone();
             for (int i = 0, j = shape.length - 1; i < j; i++, j--) { long t = shape[i]; shape[i] = shape[j]; shape[j] = t; }
             tensors.put(name(name), new Tensor(shape, false));
+            named.put(name, shape);
         });
-        return new PartHeader(true, tensors, TextEncoders.shape(table.metadata()), table.longestName());
+        Optional<TextEncoders.Shape> encoder = TextEncoders.shape(table.metadata()).or(() -> TextEncoders.namedShape(named));
+        return new PartHeader(true, tensors, encoder, table.longestName(), Optional.empty());
     }
 
     /** A safetensors file's header, from its JSON ({@link #safetensors}). */
     static PartHeader of(Map<String, Object> json) {
         Map<String, Tensor> tensors = new TreeMap<>();
-        Set<String> quantized = new java.util.HashSet<>();
-        for (String key : json.keySet())
+        Set<String> quantized = new java.util.HashSet<>(), configured = new java.util.HashSet<>();
+        for (String key : json.keySet()) {
             if (key.endsWith(".comfy_quant") || key.endsWith(".weight_codebook"))
                 quantized.add(key.substring(0, key.lastIndexOf('.')));
+            if (key.endsWith(".comfy_quant")) configured.add(key.substring(0, key.lastIndexOf('.')));
+        }
+        String unconfiguredInt8 = null;
         for (var e : json.entrySet()) {
             String key = e.getKey();
             if (key.equals("__metadata__") || MARKERS.contains(key) || AUXILIARY.stream().anyMatch(key::endsWith)) continue;
@@ -101,8 +116,11 @@ final class PartHeader {
             for (int i = 0; i < shape.length; i++) shape[i] = dims.get(i) instanceof Long n && n >= 0 ? n : -1;
             String module = key.endsWith(".weight") ? key.substring(0, key.length() - ".weight".length()) : null;
             tensors.put(name(key), new Tensor(shape, module != null && quantized.contains(module)));
+            if (module != null && "I8".equals(t.get("dtype")) && !configured.contains(module)
+                    && (unconfiguredInt8 == null || key.compareTo(unconfiguredInt8) < 0))
+                unconfiguredInt8 = key;   // the first by name, so a refusal names the same one each time
         }
-        return new PartHeader(false, tensors, TextEncoders.safetensorsShape(json), 0);
+        return new PartHeader(false, tensors, TextEncoders.safetensorsShape(json), 0, Optional.ofNullable(unconfiguredInt8));
     }
 
     private static String name(String tensor) {
@@ -168,6 +186,9 @@ final class PartHeader {
      * encoder's, held to its base's by its {@link TextEncoders.Shape} where both can be read.
      */
     Optional<String> mismatch(PartHeader base, boolean textEncoder) {
+        if (unconfiguredInt8.isPresent())
+            return Optional.of("its int8 weight " + unconfiguredInt8.get() + " has no .comfy_quant config, without which "
+                    + "stable-diffusion.cpp reads int8 weights without their scales");
         if (textEncoder && encoder.isPresent() && base.encoder.isPresent()) {
             if (TextEncoders.fits(base.encoder.get(), encoder.get())) return Optional.empty();
             return Optional.of("it is a text encoder of " + encoder.get().words() + ", and the base's is of "

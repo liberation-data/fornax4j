@@ -6,6 +6,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -186,23 +187,38 @@ public final class TextEncoders {
     }
 
     /**
-     * The shape a safetensors header (its JSON, {@link PartHeader#safetensors}) gives its text encoder: the embedding
-     * table's width and the count of the language model's {@code layers.N} blocks; empty for a header without them.
+     * The shape a safetensors header (its JSON, {@link PartHeader#safetensors}) gives its text encoder, by
+     * {@link #namedShape}; empty for a header without the embedding table or the blocks.
      */
     static Optional<Shape> safetensorsShape(Map<String, Object> header) {
+        Map<String, long[]> tensors = new LinkedHashMap<>();
+        for (var e : header.entrySet())
+            if (e.getValue() instanceof Map<?, ?> t && t.get("shape") instanceof List<?> dims)
+                tensors.put(e.getKey(), dims.stream().mapToLong(TextEncoders::positive).toArray());
+        return namedShape(tensors);
+    }
+
+    /**
+     * The shape a text encoder's tensors give it, named as Hugging Face's safetensors files name them, with their shapes
+     * in safetensors' order (the slowest-varying first): the embedding table's width ({@code ...embed_tokens.weight}, its
+     * second dimension) and the count of the language model's {@code layers.N} blocks. No architecture, as the names
+     * give none. A safetensors file's shape, and a GGUF's that names its tensors so rather than as llama.cpp does and
+     * whose metadata doesn't give its shape (#968). Empty without the embedding table or the blocks.
+     */
+    static Optional<Shape> namedShape(Map<String, long[]> tensors) {
         int width = 0;
         String prefix = null;
-        for (var e : header.entrySet()) {
-            if (!e.getKey().endsWith("embed_tokens.weight") || !(e.getValue() instanceof Map<?, ?> t)) continue;
-            if (t.get("shape") instanceof List<?> shape && shape.size() == 2) {
-                width = positive(shape.get(1));
+        for (var e : tensors.entrySet()) {
+            if (!e.getKey().endsWith("embed_tokens.weight")) continue;
+            if (e.getValue().length == 2) {
+                width = positive(e.getValue()[1]);
                 prefix = e.getKey().substring(0, e.getKey().length() - "embed_tokens.weight".length());
                 break;
             }
         }
         if (width <= 0) return Optional.empty();
         Set<String> blocks = new HashSet<>();
-        for (String key : header.keySet()) {
+        for (String key : tensors.keySet()) {
             if (!key.startsWith(prefix)) continue;   // the language model's own blocks, not a vision tower's
             Matcher m = LAYER.matcher(key.substring(prefix.length()));
             if (m.find()) blocks.add(m.group(1));

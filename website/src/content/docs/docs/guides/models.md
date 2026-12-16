@@ -379,7 +379,9 @@ The set is put together from the repo's file list and the files' headers, before
   CDN it redirects to) and held to the base's part, read from disk when the base is there: the same tensors, of the
   same shapes, whatever their precision or format (a GGUF's names without ComfyUI's `model.diffusion_model.` prefix,
   its dimensions in ggml's order, and ComfyUI's quantization scales are allowed for). A text encoder is held to the
-  base's by its width and layers, as [another text encoder](/docs/guides/images/#another-text-encoder) is. A part of
+  base's by its width and layers, as [another text encoder](/docs/guides/images/#another-text-encoder) is; a GGUF
+  one that names its tensors as a safetensors file does, without llama.cpp's metadata, gives them by its tensors. An
+  int8 part whose weights have no ComfyUI `.comfy_quant` config is refused, as the engine would read them unscaled. A part of
   another shape fails the whole set, naming the file, the part and the first tensor that differs; nothing is
   downloaded until every part fits. A GGUF part's tensor names are held to what the set's engine takes (159 bytes for
   stable-diffusion.cpp, which LTX-2.5's 78-byte names fit), and one with a longer name is refused as too long.
