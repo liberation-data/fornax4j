@@ -803,6 +803,11 @@ class FineTunesTest {
         assertEquals("upscaler", FineTunes.roleNouns(List.of("upscaler")));
         assertEquals("VAE and text encoder", FineTunes.roleNouns(List.of("vae", "llm")));
         assertEquals("text encoder, VAE and audio VAE", FineTunes.roleNouns(List.of("llm", "vae", "audio_vae")));
+        // the words a refusal and an offer say alike: those not kept already, in the order given
+        assertEquals("VAE and audio VAE", FineTunes.insteadWords(List.of("vae", "audio_vae"), List.of()));
+        assertEquals("audio VAE", FineTunes.insteadWords(List.of("vae", "audio_vae"), List.of("vae", "llm")));
+        assertEquals("", FineTunes.insteadWords(List.of("vae", "audio_vae"), List.of("audio_vae", "vae")));
+        assertEquals("upscaler and text encoder", FineTunes.insteadWords(List.of("upscaler", "vae", "llm"), List.of("vae")));
     }
 
     // ---- every command a refusal suggests settles what it was refused for (#898) ----
@@ -1019,6 +1024,12 @@ class FineTunesTest {
             }
             assertTrue(r.message().contains("would leave nothing of " + repo + " to run.\n"), r.message());
         }
+        // the VAE kept already, the VAE that fits neither is still refused alone, its words naming only the audio VAE
+        FineTunePlan.Refusal kept = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Vae"), List.of("vae")).refusal();
+        assertEquals(FineTunePlan.Refusal.MISFIT, kept.reason());
+        assertEquals(List.of(), kept.keep());
+        assertTrue(kept.message().endsWith("Taking the base's audio VAE instead would leave nothing of acme/Vae to run.\n"
+                + "Nothing was downloaded."), kept.message());
         assertNothingDownloaded();
     }
 
