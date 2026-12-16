@@ -239,14 +239,15 @@ batch work's bound on how long it can be held off: in any window of maxPark plus
 step, unless live work runs throughout, and that step runs only while no live call does. There is no cap on how often
 it yields, which would make live work wait just when there is most of it.
 
-Background work has no such bound: it stays parked for as long as live or interactive work keeps coming. And it
-gives way to batch work too: a background call holding the turn parks at its next step while a batch call waits, and,
-parked, hands the turn to it. So a batch call waits for one step of a background call at most, never for the whole of
-it, nor for as long as live work keeps a background call parked. The batch call then runs as batch work does: it parks
-for live work, with maxPark as its bound. The background call stays parked, and takes the turn back once no batch call
-holds it or waits for it and no live or interactive work is pending; cancelled meanwhile, or its thread interrupted,
-it stops there instead, without taking the turn back or running another step. A park keeps its memory, so meanwhile
-both calls' models are on the device; a parked call's memory isn't given back to make room yet.
+Background work has no such bound: it stays parked for as long as live or interactive work keeps coming. And it gives
+way to batch work too: a background call holding the turn parks at its next step while a batch call waits, and, parked,
+hands the turn to it. So a batch call waits for one step of a background call at most, never for the whole of it, nor
+for as long as live work keeps a background call parked; that is, where the background call's engine has steps (below):
+one with none, an embedding or a chat, holds the turn for its whole call. The batch call then runs as batch work does:
+it parks for live work, with maxPark as its bound. The background call stays parked, and takes the turn back once no
+batch call holds it or waits for it and no live or interactive work is pending; cancelled meanwhile, or its thread
+interrupted, it stops there instead, without taking the turn back or running another step. A park keeps its memory, so
+meanwhile both calls' models are on the device; a parked call's memory isn't given back to make room yet.
 
 A step is the unit: stable-diffusion.cpp's engine yields between steps, tiles and stages, so images, edits, video and
 the upscale in a two-stage clip park; ACE-Step and YuE2 songs park between language-model tokens, diffusion (ACE-Step)

@@ -37,10 +37,11 @@ public final class Call {
      * A yield point, for an engine's upcall between two GPU graphs (a step done): a batch call parks here while more
      * urgent GPU work runs ({@link GpuGate}), if its model has a turn bound ({@link ModelThread#bindTurn}); returns at
      * once otherwise, and as soon as this call is cancelled, with the engine asked to stop by then, so a cancel poll
-     * right after sees it. Keeps nothing from the engine: its memory stays as it is. Never throws. Only from the thread
-     * running the call, in the engine's upcall on it: a yield point from another thread is no step of the call: it
-     * doesn't park the call or count, only waits for a park under way to end, and is logged
-     * ({@link GpuGate.Turn#yieldPoint}).
+     * right after sees it. A background call interrupted while it had handed its turn to a batch call is cancelled here
+     * too, as it may run no step beside that call ({@link ModelThread#checkpoint}). Keeps nothing from the engine: its
+     * memory stays as it is. Never throws. Only from the thread running the call, in the engine's upcall on it: a yield
+     * point from another thread is no step of the call: it doesn't park the call or count, only waits for a park under
+     * way to end, and is logged ({@link GpuGate.Turn#yieldPoint}).
      */
     public void checkpoint() { owner.checkpoint(this); }
 

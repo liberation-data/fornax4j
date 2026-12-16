@@ -47,11 +47,12 @@ import java.util.function.BooleanSupplier;
  *       work, and parked, at its start or at a yield point, it hands the batch turn to the batch call waiting. It
  *       stays parked, and takes the batch turn back only once no batch call holds it or waits for it and no live or
  *       interactive work is pending; a background call waiting for the turn meanwhile waits behind it. So a batch
- *       call waits for one step of a background call at most, never for the whole of it: without this, a background
- *       call that live work kept parked would hold the batch turn throughout, and a batch call behind it would wait as
- *       long, with no bound (a priority inversion), as maxPark bounds only the park of the call holding the turn.
- *       The batch call then runs as any batch call does: it parks for live work, and maxPark bounds its parks. A park
- *       keeps a call's memory, so while a background call is handed over its model and buffers stay on the device
+ *       call waits for one step of a background call at most, never for the whole of it, where the background call's
+ *       engine has yield points: one with none (an embedding, a chat) holds the batch turn for its whole call, until
+ *       #975's part 7 splits such calls into small batches. Without this, a background call that live work kept parked
+ *       would hold the batch turn throughout, and a batch call behind it would wait as long, with no bound (a priority
+ *       inversion), as maxPark bounds only the park of the call holding the turn. The batch call then runs as any
+ *       batch call does: it parks for live work, and maxPark bounds its parks. A park keeps a call's memory, so while a background call is handed over its model and buffers stay on the device
  *       beside the batch call's: two jobs' memory at once. That is the price of the bound; the memory-pressure part of
  *       #975's design (its section 3.5) is where a parked call's memory is to be given back when the device needs it.
  *       Parking at a yield point for a batch call waiting, rather than only handing over when live work has parked it
