@@ -244,8 +244,9 @@ gives way to batch work too: a background call holding the turn parks at its nex
 parked, hands the turn to it. So a batch call waits for one step of a background call at most, never for the whole of
 it, nor for as long as live work keeps a background call parked. The batch call then runs as batch work does: it parks
 for live work, with maxPark as its bound. The background call stays parked, and takes the turn back once no batch call
-holds it or waits for it and no live or interactive work is pending. A park keeps its memory, so meanwhile both calls'
-models are on the device; a parked call's memory isn't given back to make room yet.
+holds it or waits for it and no live or interactive work is pending; cancelled meanwhile, or its thread interrupted,
+it stops there instead, without taking the turn back or running another step. A park keeps its memory, so meanwhile
+both calls' models are on the device; a parked call's memory isn't given back to make room yet.
 
 A step is the unit: stable-diffusion.cpp's engine yields between steps, tiles and stages, so images, edits, video and
 the upscale in a two-stage clip park; ACE-Step and YuE2 songs park between language-model tokens, diffusion (ACE-Step)

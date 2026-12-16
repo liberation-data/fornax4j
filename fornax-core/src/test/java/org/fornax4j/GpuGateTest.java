@@ -716,6 +716,44 @@ class GpuGateTest {
     }
 
     /**
+     * A background call interrupted, not stopped, while it had handed the batch turn to a batch call winds down as a
+     * stopped one does: its engine is asked to cancel before its checkpoint returns, so it starts no step beside the
+     * batch call, which holds the turn; and its interrupt is kept (#975).
+     */
+    @Test
+    void anInterruptedBackgroundCallHandedOverRunsNoStepBesideTheBatchCall() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        var cancelled = new AtomicBoolean();
+        var m = closed(new ModelThread("indexing", () -> {}, () -> cancelled.set(true), () -> cancelled.set(false)));
+        var index = closed(g.enter(Priority.BACKGROUND, "an index"));
+        m.bindTurn(index);
+        var image = CompletableFuture.supplyAsync(() -> g.enter(Priority.BATCH, "an image"));
+        awaitQueued(g, 1);
+        var modelThread = new CompletableFuture<Thread>();
+        var steps = new CopyOnWriteArrayList<Integer>();
+        var interrupted = new AtomicBoolean();
+        var indexed = m.submit(call -> {
+            modelThread.complete(Thread.currentThread());
+            for (int i = 1; i <= 3 && !call.stopRequested() && !cancelled.get(); i++) {   // the engine's own poll
+                steps.add(i);
+                call.checkpoint();
+            }
+            interrupted.set(Thread.interrupted());   // cleared: the model's thread runs its next call
+            return call.stopRequested();
+        });
+        var t = closed(image.get(5, TimeUnit.SECONDS));   // handed over at its first step, the index parked
+        assertEquals(GpuGate.State.HANDED_OVER, index.state());
+        modelThread.get(5, TimeUnit.SECONDS).interrupt();
+        assertTrue(indexed.get(5, TimeUnit.SECONDS), "the call stopped, as for a stop");
+        assertTrue(cancelled.get(), "its engine asked to cancel");
+        assertEquals(List.of(1), steps, "a step ran beside the image");
+        assertTrue(interrupted.get(), "the interrupt kept");
+        assertEquals(GpuGate.State.WINDING_DOWN, index.state());
+        assertSame(t, g.batchTurn());
+        m.bindTurn(null);
+    }
+
+    /**
      * No deadlock: a batch call parked on its model's thread, and live calls running meanwhile on other models' threads,
      * on the threads that entered the gate, and on as many threads as there are models. Each live call finishes, and
      * then the batch call does.

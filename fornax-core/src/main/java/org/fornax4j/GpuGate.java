@@ -56,7 +56,9 @@ import java.util.function.BooleanSupplier;
  *       #975's design (its section 3.5) is where a parked call's memory is to be given back when the device needs it.
  *       Parking at a yield point for a batch call waiting, rather than only handing over when live work has parked it
  *       already, is what makes the bound one step whether or not live work comes, and keeps the rule one rule: a
- *       background call never runs a step while any higher class waits.</li>
+ *       background call never runs a step while any higher class waits. Stopped or interrupted while handed over, it
+ *       doesn't take the turn back: it winds down without it, its engine asked to cancel before its yield point
+ *       returns ({@link ModelThread#checkpoint}), so it starts no step beside the batch call's.</li>
  * </ul>
  * A batch or background call that enters a gate on a thread that holds a turn of it already (a provider's work calling
  * another model) shares that turn, and its class, rather than wait for itself; but not a turn closed, or winding down
@@ -409,7 +411,9 @@ public final class GpuGate {
      *   <li>{@code HANDED_OVER → WINDING_DOWN}: a stop or an interrupt of the thread parked. The park ends, counted and
      *       said as from PARKED; the call goes on, to wind down, without the batch turn, which the batch call has. A
      *       background call waiting may take the turn from here, and a call entering on its thread takes a turn of its
-     *       own rather than share this one. Parked at its start, {@code enter} then gives up
+     *       own rather than share this one. An interrupt counts as a stop here: {@link ModelThread#checkpoint} stops a
+     *       call whose turn winds down, and so asks its engine to cancel, before it returns to the engine, the interrupt
+     *       kept, so no step of its runs beside the batch call's. Parked at its start, {@code enter} then gives up
      *       (WINDING_DOWN then CLOSED), as from PARKED_AT_START.</li>
      *   <li>{@code WINDING_DOWN → WINDING_DOWN}: a yield point from its model's thread. One more yield point; it never
      *       parks, as it holds no turn to park in, and its call was told to stop.</li>
@@ -457,7 +461,10 @@ public final class GpuGate {
         NEW, QUEUED, PARKED_AT_START, RUNNING, PARKED,
         /** A background turn parked, at its start or at a yield point, that handed the batch turn to a batch call. */
         HANDED_OVER,
-        /** A background turn stopped while handed over: its call winds down without the batch turn. */
+        /**
+         * A background turn stopped or interrupted while handed over: its call winds down without the batch turn, its
+         * engine asked to cancel ({@link ModelThread#checkpoint}).
+         */
         WINDING_DOWN,
         CLOSED;
 
