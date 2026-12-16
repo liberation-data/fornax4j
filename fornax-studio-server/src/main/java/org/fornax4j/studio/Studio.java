@@ -46,6 +46,11 @@ final class Studio implements AutoCloseable, ModelListing {
      * by id: the pool may hold them too.
      */
     private final Map<String, Catalog.Model> variants = new ConcurrentHashMap<>();
+    /**
+     * The GGUF of each chat and vision model leased, by id: a vision model's load answers chat too, so a chat model of
+     * the same GGUF uses it while it is loaded rather than loading the weights again (#991).
+     */
+    private final Map<String, Catalog.Model> languageModels = new ConcurrentHashMap<>();
     /** Each GGUF's trained window ({@link ModelFacts}), by path, size and time, so a listing reads a header once. */
     private final Map<String, Integer> windows = new ConcurrentHashMap<>();
     /** Each GGUF's KV cache at a context, by path, size, time and tokens, as the engine reads it from the header. */
@@ -176,14 +181,36 @@ final class Studio implements AutoCloseable, ModelListing {
         return out;
     }
 
-    /** Whether using the model now would load it first (so a request can say it is loading). */
+    /** Whether the pool holds the model {@code id} loaded: a chat model a vision model answers for isn't, itself. */
     boolean isLoaded(String id) {
         return pool.entries().stream().anyMatch(e -> e.key().equals(id) && e.loaded());
     }
 
     /**
+     * Whether using the model now would load it first (so a request can say it is loading): not for a chat model a loaded
+     * vision model answers for (#991).
+     */
+    boolean isLoaded(Catalog.Model m) {
+        return isLoaded(m.id()) || answered(m);
+    }
+
+    /** Whether {@code m} is a chat model a loaded vision model of its GGUF answers for (#991). */
+    private boolean answered(Catalog.Model m) {
+        return m.kind() == Catalog.Kind.chat && m.path("gguf") != null && !sharers(m.id(), m.path("gguf"), Catalog.Kind.chat).isEmpty();
+    }
+
+    /** The context the model is loaded with in the pool, or 0 when it isn't loaded (or takes none). */
+    private int heldContext(String id) {
+        for (var e : pool.entries())
+            if (e.key().equals(id) && e.loaded() && e.variant() instanceof Integer n) return n;
+        return 0;
+    }
+
+    /**
      * Borrows the model, loading it first if it isn't loaded, a language model with the context a load without a size
-     * gives it ({@link #defaultContext}). Close the lease to give it back; it stays loaded.
+     * gives it ({@link #defaultContext}). Close the lease to give it back; it stays loaded. A chat model is lent the
+     * loaded vision model of its GGUF, if there is one of the context its own copy has (or any, with no copy), so the
+     * weights aren't loaded twice (#991); the lease is then that vision model's.
      */
     <M extends AutoCloseable> ModelPool.Lease<M> lease(Catalog.Model m, Class<M> type) { return lease(m, type, 0); }
 
@@ -194,12 +221,65 @@ final class Studio implements AutoCloseable, ModelListing {
      * ({@link VariantMismatchException}); without one, it is lent with whatever it has.
      */
     private <M extends AutoCloseable> ModelPool.Lease<M> lease(Catalog.Model m, Class<M> type, int contextLength) {
+        Path gguf = m.kind() == Catalog.Kind.chat || m.kind() == Catalog.Kind.vision ? m.path("gguf") : null;
+        if (gguf != null) languageModels.put(m.id(), m);
+        if (m.kind() == Catalog.Kind.chat && gguf != null) {
+            // a chat copy loaded with another context than the vision model's was asked for so: it is used, and kept
+            var shared = visionLoad(m, gguf, contextLength > 0 ? contextLength : heldContext(m.id()));
+            if (shared != null) {
+                @SuppressWarnings("unchecked") ModelPool.Lease<M> lent = (ModelPool.Lease<M>) shared;
+                unloadIdle(m.id());   // its own copy, if one was loaded before the vision model was
+                return lent;
+            }
+        }
         // A stub loads nothing, so it holds nothing of the budget; a language model holds its KV cache besides its weights.
         int context = takesContext(m) ? (contextLength > 0 ? contextLength : defaultContext(m)) : 0;
         // a header that can't be read for it counts no KV cache, as before sizes: the engine's load then says what is wrong
         long size = stubbed(m.kind()) ? 0 : m.sizeBytes() + (context > 0 ? Math.max(0, kvOrNone(m, context)) : 0);
-        return pool.acquire(m.id(), size, 1, ModelPool.Admission.ON_DEMAND, context > 0 ? context : null,
+        var lease = pool.acquire(m.id(), size, 1, ModelPool.Admission.ON_DEMAND, context > 0 ? context : null,
                 contextLength > 0, () -> type.cast(load(m, context)));
+        // the vision model answers chat now, so a chat model's copy of the same weights is let go once it is idle; not
+        // one loaded with another context, which a chat request then still uses (visionLoad)
+        if (m.kind() == Catalog.Kind.vision && gguf != null)
+            for (String chat : sharers(m.id(), gguf, Catalog.Kind.vision))
+                if (heldContext(chat) == heldContext(m.id())) unloadIdle(chat);
+        return lease;
+    }
+
+    /**
+     * A lease of the loaded vision model of {@code chat}'s GGUF, which answers chat too (#991); null when none is loaded,
+     * it is stubbed and the chat model isn't (or the other way round), or it has another context than {@code contextLength}
+     * (0: any).
+     * Loads nothing: a chat model alone loads without the vision model's projector.
+     */
+    private ModelPool.Lease<Engines.Chat> visionLoad(Catalog.Model chat, Path gguf, int contextLength) {
+        for (String vision : sharers(chat.id(), gguf, Catalog.Kind.chat)) {
+            try {
+                return pool.acquire(vision, 0, 1, ModelPool.Admission.EXISTING, contextLength > 0 ? contextLength : null,
+                        contextLength > 0, () -> { throw new IllegalStateException("not loaded"); });
+            } catch (org.fornax4j.NotLoadedException | VariantMismatchException e) {
+                // unloaded since, or of another context than the one asked for: the chat model loads its own
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The other models leased of the same GGUF as {@code id}: the vision ones, for a chat model ({@code kind} chat), or
+     * the chat ones, for a vision model; of those the pool holds loaded, stubbed as {@code id}'s kind is or isn't.
+     */
+    private List<String> sharers(String id, Path gguf, Catalog.Kind kind) {
+        Catalog.Kind other = kind == Catalog.Kind.chat ? Catalog.Kind.vision : Catalog.Kind.chat;
+        if (stubbed(kind) != stubbed(other)) return List.of();
+        Set<String> loaded = pool.entries().stream().filter(ModelPool.Entry::loaded).map(ModelPool.Entry::key).collect(Collectors.toSet());
+        return languageModels.values().stream()
+                .filter(m -> !m.id().equals(id) && m.kind() == other && gguf.equals(m.path("gguf")) && loaded.contains(m.id()))
+                .map(Catalog.Model::id).sorted().toList();
+    }
+
+    /** Unloads the model if it is loaded and not in use; one in use stays until it is idle, and the pool's reaper unloads it. */
+    private void unloadIdle(String id) {
+        if (pool.entries().stream().anyMatch(e -> e.key().equals(id) && e.loaded() && !e.inUse())) pool.unload(id);
     }
 
     /** Seconds the model's last load took, or null if this run hasn't loaded it. */
@@ -216,12 +296,19 @@ final class Studio implements AutoCloseable, ModelListing {
     /**
      * Unloads the model, and its variants with another text encoder ({@link #withTextEncoder}), which no listing names
      * and so nothing else unloads: an unload is how the person gets the model's memory back. A variant made otherwise
-     * (LTX without its audio) is listed, and unloaded, by its own id.
+     * (LTX without its audio) is listed, and unloaded, by its own id. A chat model a loaded vision model answers for is
+     * listed as loaded in that model's memory (#991), so its unload unloads that vision model too; not one of another
+     * context than the chat model's own copy, which answers no chat request while that copy is loaded.
      */
     boolean unload(String id) {
+        int had = heldContext(id);   // its own copy's, before it goes: 0 when the row is the vision model's alone
         boolean unloaded = pool.unload(id);
         for (var e : pool.entries())
             if (!e.key().equals(id) && LocalModels.variantOf(e.key()).equals(id)) unloaded |= pool.unload(e.key());
+        Catalog.Model chat = languageModels.containsKey(id) ? languageModels.get(id) : catalog.find(id).orElse(null);
+        if (chat != null && answered(chat))
+            for (String vision : sharers(id, chat.path("gguf"), Catalog.Kind.chat))
+                if (had == 0 || heldContext(vision) == had) unloaded |= pool.unload(vision);
         return unloaded;
     }
 
@@ -408,9 +495,21 @@ final class Studio implements AutoCloseable, ModelListing {
             if (e.loaded() || e.loading()) resident.merge(LocalModels.variantOf(e.key()), e.sizeBytes(), Long::sum);
         for (var v : variants.values())
             if (!v.id().contains(LocalModels.VARIANT) && entries.containsKey(v.id()) && entries.get(v.id()).loaded()) all.add(v);
+        // a chat model whose GGUF a loaded vision model answers for is loaded too, in that model's memory (#991)
+        // in the context that model has (#991), unless the chat model is loaded on its own too
+        Map<String, Object> sharedLoad = new java.util.HashMap<>();
+        for (Catalog.Model m : all)
+            if (m.kind() == Catalog.Kind.chat && m.path("gguf") != null) {
+                var by = sharers(m.id(), m.path("gguf"), Catalog.Kind.chat);
+                if (!by.isEmpty()) {   // loaded since the snapshot above: its context, then, is the default's
+                    var v = entries.get(by.getFirst());
+                    sharedLoad.put(m.id(), v == null ? null : v.variant());
+                }
+            }
         for (Catalog.Model m : all) {
             var e = entries.get(m.id());
-            boolean loaded = e != null && e.loaded() || variantLoaded.contains(m.id());
+            boolean loaded = e != null && e.loaded() || variantLoaded.contains(m.id()) || sharedLoad.containsKey(m.id());
+            Object held = e != null && e.loaded() ? e.variant() : sharedLoad.containsKey(m.id()) ? sharedLoad.get(m.id()) : e != null ? e.variant() : null;
             List<Object> parts = new ArrayList<>();
             for (var p : m.parts()) parts.add(Json.obj("role", p.role(), "repo", p.repo(), "file", p.file(), "present", p.present()));
             models.add(Json.obj(
@@ -422,7 +521,7 @@ final class Studio implements AutoCloseable, ModelListing {
                     // a chat model whose card says it is a text encoder for image models: which presets take it (#758)
                     "textEncoderFor", catalog.textEncoderFor(m),
                     "capabilities", Catalog.wire(Catalog.traits(m, templates)), "takesContext", takesContext(m),
-                    "contextLength", takesContext(m) ? (e != null && e.variant() instanceof Integer n ? n : defaultContext(m)) : null,
+                    "contextLength", takesContext(m) ? (held instanceof Integer n ? n : defaultContext(m)) : null,
                     "maxContextLength", takesContext(m) && window(m) > 0 ? window(m) : null));
         }
         var status = memory();

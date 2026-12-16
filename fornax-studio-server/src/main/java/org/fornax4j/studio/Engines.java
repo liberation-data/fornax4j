@@ -85,6 +85,14 @@ final class Engines {
     }
 
     /**
+     * A vision model loaded with its projector, which answers chat as well as images: a chat model of the same GGUF is
+     * lent it while it is loaded, rather than loading the weights a second time (#991).
+     */
+    interface SeerAndChat extends Seer, Chat {
+        @Override void close();
+    }
+
+    /**
      * A loaded speech-to-text model: Whisper, which times each word, or Qwen3-ASR or LFM3-Audio, which give text alone
      * (words null). language is the one spoken, or null to detect it (Whisper's, and LFM3-Audio's by its name; Qwen3-ASR
      * always detects it). onProgress gets the
@@ -130,12 +138,23 @@ final class Engines {
         };
     }
 
-    /** A vision model with its mmproj, as {@code new LlamaModel(gguf, mmproj)} loads it. */
-    static Seer vision(Catalog.Model m, int contextSize) {
+    /** A vision model with its mmproj, as {@code new LlamaModel(gguf, mmproj)} loads it; it answers chat too, as {@link #llama} does. */
+    static SeerAndChat vision(Catalog.Model m, int contextSize) {
         var llm = new LlamaModel(m.path("gguf").toString(), m.path("mmproj").toString(), -1, contextSize);
-        return new Seer() {
+        return new SeerAndChat() {
             @Override public String look(String requestJson, List<LlamaModel.Image> images, Consumer<String> onContent) {
                 try { return llm.chatJson(requestJson, images, onContent); }
+                catch (IllegalStateException e) { throw EngineFailure.typed(e); }
+            }
+
+            @Override public LlamaModel.Result chat(List<LlamaModel.Message> messages, LlamaModel.Options o, Consumer<String> onPiece,
+                                                    Consumer<String> onReasoning) {
+                try { return llm.chat(messages, o, onPiece, onReasoning); }
+                catch (IllegalStateException e) { throw EngineFailure.typed(e); }
+            }
+
+            @Override public String chatJson(String requestJson, Consumer<String> onContent) {
+                try { return llm.chatJson(requestJson, onContent); }
                 catch (IllegalStateException e) { throw EngineFailure.typed(e); }
             }
 
@@ -308,8 +327,16 @@ final class Engines {
      * placeholders (a box of four numbers where a schema asks for one); asked with thinking off, it says so, in its text
      * placeholders too; asked with a frequency penalty, its text says which.
      */
-    static Seer stubSeer() {
-        return new Seer() {
+    static SeerAndChat stubSeer() {
+        Chat chat = stubChat();
+        return new SeerAndChat() {
+            @Override public LlamaModel.Result chat(List<LlamaModel.Message> messages, LlamaModel.Options o, Consumer<String> onPiece,
+                                                    Consumer<String> onReasoning) {
+                return chat.chat(messages, o, onPiece, onReasoning);
+            }
+
+            @Override public String chatJson(String requestJson, Consumer<String> onContent) { return chat.chatJson(requestJson, onContent); }
+
             @Override public String look(String requestJson, List<LlamaModel.Image> images, Consumer<String> onContent) {
                 Map<String, Object> req = Json.object(requestJson);
                 boolean off = Boolean.FALSE.equals(req.get("enable_thinking"));
