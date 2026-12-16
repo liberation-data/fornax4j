@@ -322,8 +322,7 @@ public final class FornaxHub {
         if (plan.refusal() != null) return new FineTuneOffer.Option(variant, plan, null, 0, MemoryCheck.Fit.UNKNOWN);
         PullPlan pull = plan(plan.set());
         long bytes = 0;
-        for (PullPlan.Item i : pull.items())
-            bytes += i.present() != null ? Files.size(i.present()) : Math.max(0, i.size());
+        for (PullPlan.Item i : pull.items()) bytes += i.bytes();
         return new FineTuneOffer.Option(variant, plan, pull, bytes, fit.apply(bytes));
     }
 

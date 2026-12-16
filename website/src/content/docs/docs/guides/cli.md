@@ -196,8 +196,8 @@ role and where it comes from). The pull pins the repo's commit and each file's s
 reference names it from then on, offline too: `fornax list` shows it under its kind, `fornax image`, `fornax video` or
 `fornax server -m` runs it with the base's defaults, and `fornax rm <reference>` removes it.
 
-Without a variant, the pull offers the diffusion model's: each with its size, what the whole set takes, and whether
-that fits this machine's memory now (with a video set's working memory), `✓` fitting, `⚠` with little room left, `✗`
+Without a variant, the pull offers the diffusion model's: each with its size and whether the whole set
+fits this machine's memory now (with a video set's working memory), `✓` fitting, `⚠` with little room left, `✗`
 too large or not loadable for this model, and which are downloaded already. At a terminal, Enter takes the largest
 that fits, or type another; then the plan (each part, its precision and size, the fine-tune's or the base's, and what
 is already downloaded), two notes, and `Download 8.9 GB? [Y/n]`. Piped, or with `--yes`, it takes the largest that

@@ -562,6 +562,7 @@ class FineTunesTest {
         assertEquals("diffusion_model", all.role());
         assertEquals(List.of("q4_k_m", "q8_0", "fp8_e4m3fn"), all.options().stream().map(FineTuneOffer.Option::variant).toList());
         var q8 = all.option("q8_0").orElseThrow();
+        assertSame(q8, all.option("Q8_0").orElseThrow(), "in any case, as a reference takes it");
         assertNull(q8.plan().refusal());
         assertEquals("split/diffusion_models/tune-Q8_0.gguf", q8.plan().role("diffusion_model").orElseThrow().chosen());
         assertTrue(q8.setBytes() > q8.partBytes("diffusion_model"), "the whole set, not the part alone");
@@ -633,6 +634,23 @@ class FineTunesTest {
                 b -> org.fornax4j.MemoryCheck.Fit.FITS);
         assertEquals(1, offer.options().size());
         assertTrue(offer.licenseNote().endsWith(BASE_REPO + " (its base): " + FineTuneOffer.UNREAD + "."), offer.licenseNote());
+    }
+
+    /**
+     * A repo named alone is a fine-tune where its files are a set's parts and its card names the set's model, among
+     * others too; not without a base_model, nor with another's, nor where its files aren't in a set's folders.
+     */
+    @Test void aRepoNamedAloneIsAFineTuneByItsCardsBaseModel() throws Exception {
+        RepoIndex index = new RepoIndex(fake.endpoint(), null);
+        assertTrue(hub(false).fineTuneOf(index.info(TUNE, "main"), null, null).isEmpty(), "no base_model");
+        fake.cardData(TUNE, "{\"base_model\":\"someone/Elsewhere\"}");
+        assertTrue(hub(false).fineTuneOf(index.info(TUNE, "main"), null, null).isEmpty(), "another's");
+        fake.cardData(TUNE, "{\"base_model\":[\"someone/Other\",\"" + BASE_REPO + "\"]}");
+        assertEquals(java.util.Optional.of(new FineTuneRef("tiny-distilled", TUNE, "v2", "q8_0")),
+                hub(false).fineTuneOf(index.info(TUNE, "main"), "v2", "Q8_0"));
+        fake.cardData(FLAT, "{\"base_model\":\"" + BASE_REPO + "\"}");
+        assertTrue(hub(false).fineTuneOf(index.info(FLAT, "main"), null, null).isEmpty(), "files in no set's folders");
+        assertNothingDownloaded();
     }
 
     /** One line by kind: a language model's, an image, video or sound model's; none for a kind neither is true of. */

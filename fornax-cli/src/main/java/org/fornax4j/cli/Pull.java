@@ -78,7 +78,7 @@ final class Pull {
             vae/, latent_upscale_models/, at any depth, or told by their headers), the set's own for the rest and for
             each role --keep names. A repo whose card's base_model is a set's model is pulled so by its name alone.
             Where the repo has its diffusion model in several precisions, VARIANT picks one (q8_0, q4_k_m, fp8, int8,
-            bf16...); without it, the pull lists them, each with what the whole set takes and whether it fits this
+            bf16...); without it, the pull lists them, each with its size and whether the whole set fits this
             machine's memory (✓, ⚠ little room, ✗ won't run here), and at a terminal asks which, Enter taking the
             largest that fits; elsewhere, or with --yes, it takes that one and says so. Before downloading it shows the
             plan (each part, its precision and size, the fine-tune's or the set's) and, at a terminal, asks to go on
@@ -327,10 +327,14 @@ final class Pull {
             String cached = o.downloaded() ? "already downloaded" : null;
             String words = java.util.stream.Stream.of(note, cached).filter(java.util.Objects::nonNull)
                     .collect(java.util.stream.Collectors.joining(", "));
-            out.println("  " + mark + " " + String.format(Locale.ROOT, "%-" + vw + "s  %" + sw + "s", o.variant(), Main.style.dim(sizes.get(i)))
-                    + (Main.style.on() ? " ".repeat(Math.max(0, sw - sizes.get(i).length())) : "")
+            // padded before it is dimmed: the colour codes would count as width
+            out.println("  " + mark + " " + String.format(Locale.ROOT, "%-" + vw + "s  ", o.variant())
+                    + Main.style.dim(String.format(Locale.ROOT, "%" + sw + "s", sizes.get(i)))
                     + (words.isEmpty() ? "" : "  " + words) + (rec.filter(r -> r == o).isPresent() ? "   ← recommended" : ""));
         }
+        // none can be pulled, by any name: why, as the plan of the first says, not an offer to name one
+        if (offer.options().stream().allMatch(o -> o.plan().refusal() != null))
+            throw new Main.Failure(offer.options().get(0).plan().refusal().message());
         if (!ask) {
             var o = rec.orElseThrow(() -> new Main.Failure("None of " + offer.plan().ref().repo() + "'s variants can be run here; "
                     + "name one to pull it anyway: " + offer.plan().ref().withVariant("<variant>")));
@@ -365,7 +369,7 @@ final class Pull {
             var item = plan == null ? null : plan.items().stream().filter(i -> i.part().role().equals(p.role())).findFirst().orElse(null);
             String precision = own ? "" : java.util.Objects.requireNonNullElse(org.fornax4j.hub.PartFacts.named(p.primary().file()).precision(), "")
                     .toLowerCase(Locale.ROOT);
-            String size = item == null ? "" : Fmt.bytes(item.present() != null ? java.nio.file.Files.size(item.present()) : Math.max(0, item.size()));
+            String size = item == null ? "" : Fmt.bytes(item.bytes());
             String from = own ? "base" + (m.fineTune().kept().contains(p.role()) ? " (kept)" : "") : "fine-tune";
             String done = item != null && !item.needed() ? Main.style.done("already downloaded") : "";
             out.println(String.format(Locale.ROOT, "  %-" + w + "s  %-10s %9s  %-12s %s", p.role(), precision, size, from, done).stripTrailing());

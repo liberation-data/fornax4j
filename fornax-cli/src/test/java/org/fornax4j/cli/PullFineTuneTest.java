@@ -40,6 +40,8 @@ class PullFineTuneTest {
     String home, memoryCheck;
     ByteArrayOutputStream out, err;
     boolean offline;
+    /** This machine's fit for {@link #pull}, a set's bytes in; null for the check's own (off in these tests). */
+    java.util.function.LongFunction<org.fornax4j.MemoryCheck.Fit> fit;
 
     @BeforeEach
     void start() throws Exception {
@@ -134,6 +136,70 @@ class PullFineTuneTest {
         assertTrue(o.contains("z-image-turbo+acme/Turbo:q8_0: Z-Image Turbo, acme/Turbo Q8_0 (fine-tune)"), o);
     }
 
+    /** A variant typed in another case is the one listed; one not listed is a usage error, nothing downloaded. */
+    @Test void aVariantTypedAtTheTerminalIsTakenInAnyCase() throws Exception {
+        assertTrue(pull("Q4_K_M\ny\n", "z-image-turbo", "--from", TUNE).contains("z-image-turbo+acme/Turbo:q4_k_m is ready"));
+        assertThrows(Args.UsageException.class, () -> pull("q5_k\n", "z-image-turbo", "--from", TUNE));
+    }
+
+    /**
+     * Where no variant fits this machine: piped, the pull fails naming how to take one anyway; at a terminal, Enter
+     * cancels and a variant typed is pulled all the same. A variant named that doesn't fit is pulled with a warning.
+     */
+    @Test void whereNoVariantFitsNoneIsTakenUnasked() throws Exception {
+        fit = b -> org.fornax4j.MemoryCheck.Fit.TOO_LARGE;
+        var e = assertThrows(Main.Failure.class, () -> pull(false, "", "z-image-turbo", "--from", TUNE));
+        assertEquals("None of acme/Turbo's variants can be run here; name one to pull it anyway: z-image-turbo+acme/Turbo:<variant>",
+                e.getMessage());
+        assertThrows(Main.Failure.class, () -> pull("", "z-image-turbo", "--from", TUNE, "--yes"));
+
+        String o = pull("\n", "z-image-turbo", "--from", TUNE);
+        assertTrue(o.matches("(?s).*\n  x q8_0 +\\d+ B  more than this machine has for it\n.*"), o);
+        assertTrue(o.endsWith("None fits here. Type one to pull it anyway, or Enter to cancel: Nothing was downloaded.\n"), o);
+        assertFalse(Files.exists(root.resolve("home/sets")), "nothing kept");
+
+        o = pull("q4_k_m\ny\n", "z-image-turbo", "--from", TUNE);
+        assertTrue(o.contains("z-image-turbo+acme/Turbo:q4_k_m is ready"), o);
+        o = pull(false, "", "z-image-turbo", "--from", TUNE, "--variant", "q8_0");
+        assertTrue(o.contains("\nq8_0: more than this machine has for it\n") && o.contains(REF + " is ready"), o);
+    }
+
+    /**
+     * Where no variant can be pulled by any name (its text encoder comes in other precisions, which no diffusion model
+     * variant settles), the pull says why, as the plan does, and offers no name to type.
+     */
+    @Test void whereNoVariantCanBePulledThePlanSaysWhy() throws Exception {
+        byte[] encoder = safetensors("model.embed_tokens.weight", "BF16", shape(64, 32), "model.layers.0.mlp.weight", "BF16", shape(32, 32));
+        fake.add(TUNE, "split/text_encoders/turbo-enc-bf16.safetensors", encoder, true);
+        fake.add(TUNE, "split/text_encoders/turbo-enc-fp8.safetensors", java.util.Arrays.copyOf(encoder, encoder.length), true);
+        for (boolean terminal : new boolean[] {false, true}) {
+            var e = assertThrows(Main.Failure.class, () -> pull(terminal, "q8_0\ny\n", "z-image-turbo", "--from", TUNE));
+            assertFalse(e.getMessage().contains("pull it anyway"), e.getMessage());
+            assertTrue(e.getMessage().contains("llm"), e.getMessage());
+        }
+        assertFalse(Files.exists(root.resolve("home/sets")), "nothing kept");
+    }
+
+    /** Where only the smaller variant fits, it is recommended; with little room, the largest of those, said so. */
+    @Test void theLargestThatFitsIsRecommended() throws Exception {
+        long q8 = hub().offerFineTune(org.fornax4j.hub.FineTuneRef.parse(REF), List.of(), b -> org.fornax4j.MemoryCheck.Fit.FITS)
+                .options().get(0).setBytes();
+        fit = b -> b >= q8 ? org.fornax4j.MemoryCheck.Fit.NOT_NOW : org.fornax4j.MemoryCheck.Fit.FITS;
+        String o = pull(false, "", "z-image-turbo", "--from", TUNE);
+        assertTrue(o.matches("(?s).*\n    q4_k_m +\\d+ B  best quality that fits   ← recommended\n  x q8_0 +\\d+ B  more than is free now\n.*"), o);
+        assertTrue(o.contains("Taking q4_k_m, the largest that fits;"), o);
+        fit = b -> org.fornax4j.MemoryCheck.Fit.LITTLE_ROOM;
+        o = pull(false, "", "z-image-turbo", "--from", TUNE);
+        assertTrue(o.matches("(?s).*\n  ! q8_0 +\\d+ B  best quality that fits   ← recommended\n.*"), o);
+    }
+
+    /** {@code --variant} on a repo pulled by name that isn't a fine-tune of a set: a usage error, nothing downloaded. */
+    @Test void aVariantForARepoThatIsntAFineTuneIsMisused() {
+        var e = assertThrows(Args.UsageException.class, () -> pull(false, "", TUNE, "--variant", "q8_0"));   // no base_model
+        assertTrue(e.getMessage().contains("--variant is for a fine-tune of a set, and acme/Turbo isn't one"), e.getMessage());
+        assertFalse(Files.exists(root.resolve("hub")), "nothing downloaded");
+    }
+
     /** The pull as a person at a terminal runs it, {@code input} typed: what it printed. */
     private String pull(String input, String... argv) throws Exception { return pull(true, input, argv); }
 
@@ -141,9 +207,10 @@ class PullFineTuneTest {
     private String pull(boolean terminal, String input, String... argv) throws Exception {
         var bytes = new ByteArrayOutputStream();
         var ps = new PrintStream(bytes, true, StandardCharsets.UTF_8);
-        new Pull(hub(), new org.fornax4j.hub.RepoIndex(fake.endpoint(), null), ps, ps,
-                new java.io.BufferedReader(new java.io.StringReader(input)), terminal)
-                .run(Args.parse(List.of(argv), Pull.OPTIONS, Pull.FLAGS));
+        var p = new Pull(hub(), new org.fornax4j.hub.RepoIndex(fake.endpoint(), null), ps, ps,
+                new java.io.BufferedReader(new java.io.StringReader(input)), terminal);
+        if (fit != null) p.fit = fit;
+        p.run(Args.parse(List.of(argv), Pull.OPTIONS, Pull.FLAGS));
         return bytes.toString(StandardCharsets.UTF_8);
     }
 

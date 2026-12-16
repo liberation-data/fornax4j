@@ -222,6 +222,7 @@ class MemoryCheckTest {
         try {
             MemoryCheck.languageModel("fornax_no_such", none, List.of(), -1, () -> { throw new AssertionError("read"); }, said::add);
             MemoryCheck.files("fornax_no_such", "x", List.of(none), said::add);
+            assertEquals(MemoryCheck.Fit.UNKNOWN, MemoryCheck.fit("fornax_no_such", 1));   // a variant's fit, not read either
             assertTrue(MemoryCheck.most().isEmpty());
         } finally {
             System.clearProperty(MemoryCheck.PROPERTY);

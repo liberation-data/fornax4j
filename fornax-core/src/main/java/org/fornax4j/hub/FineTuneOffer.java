@@ -61,6 +61,7 @@ public record FineTuneOffer(FineTunePlan plan, String role, List<Option> options
         /** Whether everything it needs is on disk already. */
         public boolean downloaded() { return pull != null && pull.complete(); }
 
+        /** How it stands here: refused, or not fitting now or ever, is {@link Mark#NO}; a fit not known counts as fitting. */
         public Mark mark() {
             if (plan.refusal() != null || fit == MemoryCheck.Fit.TOO_LARGE || fit == MemoryCheck.Fit.NOT_NOW) return Mark.NO;
             return fit == MemoryCheck.Fit.LITTLE_ROOM ? Mark.LITTLE_ROOM : Mark.FITS;
@@ -136,9 +137,9 @@ public record FineTuneOffer(FineTunePlan plan, String role, List<Option> options
                 .or(() -> options.stream().filter(o -> o.mark() == Mark.LITTLE_ROOM).max(larger));
     }
 
-    /** The option of a variant. */
+    /** The option of a variant, in any case, as a reference takes it ({@code Q8_0} is {@code q8_0}). */
     public Optional<Option> option(String variant) {
-        return options.stream().filter(o -> Objects.equals(o.variant(), variant)).findFirst();
+        return options.stream().filter(o -> o.variant() == null ? variant == null : o.variant().equalsIgnoreCase(variant)).findFirst();
     }
 
     /**

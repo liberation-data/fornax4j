@@ -360,7 +360,7 @@ The set is put together from the repo's file list and the files' headers, before
 - **Choosing a variant.** `hub.offerFineTune(ref, keep, fit)` gives the diffusion model's variants as options, each
   with its plan, what pulling it would download, the whole set's bytes, and whether it fits as `fit` says (for this
   machine, `bytes -> MemoryCheck.fit("stable-diffusion", bytes + working)`), and recommends the largest that fits:
-  what `fornax pull` lists and Fornax4j Studio shows. `hub.fineTuneOf(info, revision, variant)` tells a repo named
+  what `fornax pull` lists. `hub.fineTuneOf(info, revision, variant)` tells a repo named
   alone as a fine-tune of the set whose diffusion model its card's `base_model` names.
 - **Notes before the download.** `offer.notes()` gives the lines to show before a fine-tune is downloaded: the
   licence its card declares beside its base's ("not stated" where a card names none), and what a community fine-tune of
