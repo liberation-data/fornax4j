@@ -121,7 +121,17 @@ class FornaxTest {
             }
             case "/v1/embeddings" -> send(ex, 200, "{\"data\":[{\"index\":1,\"embedding\":[0,1]},{\"index\":0,\"embedding\":[1,0.5]}],"
                     + "\"usage\":{\"prompt_tokens\":4}}");
-            case "/v1/audio/transcriptions" -> send(ex, 200, "{\"task\":\"transcribe\",\"text\":\" hello \",\"language\":\"english\"}");
+            case "/v1/audio/transcriptions" -> {
+                String body = seen.get(path);
+                if (body.contains("name=\"model\"\r\n\r\nwhisper-slow\r\n")) slow(ex);
+                // as Fornax4j Server streams one when asked; as an older server, which ignores stream, answers otherwise
+                else if (body.contains("name=\"stream\"\r\n\r\ntrue\r\n") && !body.contains("whisper-old"))
+                    transcriptionStream(ex, body.contains("whisper-midstream")
+                            ? "data: {\"error\":{\"message\":\"out of memory\",\"type\":\"server_error\"}}\n\n" : "");
+                else send(ex, 200, "{\"task\":\"transcribe\",\"text\":\" hello \",\"language\":\"english\"}");
+            }
+            case "/v1/models/whisper-old", "/v1/models/whisper-slow", "/v1/models/whisper-midstream" ->
+                    send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"transcription\"]}");
             case "/v1/images/generations" -> {
                 String body = seen.get(path);
                 if (body.contains("\"model\":\"slow\"")) slow(ex);
@@ -250,6 +260,25 @@ class FornaxTest {
             b.append("data: {\"type\":\"").append(type).append(".completed\",").append(png.substring(1)).append("\n\n");
         if (end != null) b.append(end).append("data: [DONE]\n\n");
         byte[] bytes = b.toString().getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "text/event-stream");
+        ex.sendResponseHeaders(200, bytes.length);
+        try (var out = ex.getResponseBody()) { out.write(bytes); }
+    }
+
+    /**
+     * A transcription as Fornax4j Server streams one: a keep-alive, the seconds heard as progress comments, an event of
+     * another type, which is passed over, then {@code end} (an error event, say), the transcript.text.done event with
+     * verbose_json's fields, and [DONE].
+     */
+    private static void transcriptionStream(HttpExchange ex, String end) throws IOException {
+        String b = ": keep-alive\n\n"
+                + ": fornax progress {\"progress\":0,\"total\":2,\"message\":\"Loading the model\"}\n\n"
+                + ": fornax progress {\"progress\":1,\"total\":2,\"message\":\"1 s of 2 s\",\"remaining\":1.5}\n\n"
+                + "data: {\"type\":\"transcript.text.delta\",\"delta\":\"hel\"}\n\n" + end
+                + "data: {\"type\":\"transcript.text.done\",\"task\":\"transcribe\",\"language\":\"english\","
+                + "\"duration\":2,\"text\":\" hello \",\"words\":[{\"word\":\"hello\",\"start\":0.5,\"end\":1}]}\n\n"
+                + "data: [DONE]\n\n";
+        byte[] bytes = b.getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().set("Content-Type", "text/event-stream");
         ex.sendResponseHeaders(200, bytes.length);
         try (var out = ex.getResponseBody()) { out.write(bytes); }
@@ -441,23 +470,60 @@ class FornaxTest {
     }
 
     /**
-     * Async, the same request as {@link #transcribesOnAServerAsAWav}, telling no progress (the reply isn't streamed);
-     * bad audio and a null listener refused here, with nothing sent.
+     * Async, the same request as {@link #transcribesOnAServerAsAWav} with {@code stream} true: the seconds heard told
+     * from the server's progress comments, other comments and events passed over, and the transcription its
+     * transcript.text.done event's, words and all; bad audio and a null listener refused here, with nothing sent. The
+     * call that waits isn't streamed.
      */
     @Test
-    void transcribesAsyncOnAServerAsTheSameRequest() throws Exception {
+    void transcribesAsyncOnAServerStreamed() throws Exception {
         try (Fornax fornax = remote()) {
             Transcriber t = fornax.transcriber("whisper-base.en");
             List<Progress> told = new java.util.concurrent.CopyOnWriteArrayList<>();
-            assertEquals(new Transcription("hello", "en"), t.transcribeAsync(new float[] {0, 0.5f, -1}, 16000, "en",
-                    told::add).get(10, java.util.concurrent.TimeUnit.SECONDS));
-            assertEquals(List.of(), told);
+            assertEquals(new Transcription("hello", "en", List.of(new Transcription.Word("hello", 0.5, 1))),
+                    t.transcribeAsync(new float[] {0, 0.5f, -1}, 16000, "en", told::add).get(10, TimeUnit.SECONDS));
+            assertEquals(List.of(new Progress(0, 2, "Loading the model"),
+                    new Progress(1, 2, "1 s of 2 s", java.time.Duration.ofMillis(1500))), told);
             String body = seen.remove("/v1/audio/transcriptions");
+            assertTrue(body.contains("name=\"stream\"\r\n\r\ntrue\r\n"), body);
+            assertTrue(body.contains("name=\"response_format\"\r\n\r\nverbose_json\r\n"), body);
             assertTrue(body.contains("name=\"language\"\r\n\r\nen\r\n"), body);
             assertTrue(body.contains("RIFF"), body);
+            t.transcribe(new float[] {0}, 16000);
+            assertFalse(seen.remove("/v1/audio/transcriptions").contains("name=\"stream\""), "a call that waits isn't streamed");
             assertThrows(IllegalArgumentException.class, () -> t.transcribeAsync(new float[0], 16000, null, p -> {}));
             assertThrows(NullPointerException.class, () -> t.transcribeAsync(new float[] {0}, 16000, null, null));
             assertFalse(seen.containsKey("/v1/audio/transcriptions"), "nothing sent");
+        }
+    }
+
+    /**
+     * A server from before streamed transcriptions ignores stream and answers whole: the transcription is its reply,
+     * and progress is told nothing. A stream that fails part-way fails with its error event's exception.
+     */
+    @Test
+    void anOlderServersTranscriptionIsReadWhole() throws Exception {
+        try (Fornax fornax = remote()) {
+            List<Progress> told = new java.util.concurrent.CopyOnWriteArrayList<>();
+            assertEquals(new Transcription("hello", "en"), fornax.transcriber("whisper-old")
+                    .transcribeAsync(new float[] {0}, 16000, null, told::add).get(10, TimeUnit.SECONDS));
+            assertEquals(List.of(), told);
+            var midstream = assertThrows(ExecutionException.class, () -> fornax.transcriber("whisper-midstream")
+                    .transcribeAsync(new float[] {0}, 16000, null, p -> {}).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(ServerFailedException.class, midstream.getCause());
+            assertTrue(midstream.getCause().getMessage().contains("out of memory"), midstream.getCause().getMessage());
+        }
+    }
+
+    /** Cancelling a server's transcription hangs up, which stops the server's work at its next write. */
+    @Test
+    void cancellingATranscriptionHangsUp() throws Exception {
+        try (Fornax fornax = remote()) {
+            var heard = fornax.transcriber("whisper-slow").transcribeAsync(new float[] {0}, 16000, null, p -> {});
+            assertTrue(slowArrived.await(10, TimeUnit.SECONDS));
+            assertTrue(heard.cancel(true));
+            assertThrows(CancellationException.class, heard::join);
+            assertTrue(slowAborted.await(10, TimeUnit.SECONDS), "the request went on after the future was cancelled");
         }
     }
 

@@ -57,7 +57,8 @@ final class NoEngines implements Engines {
 
     @Override public Speech speak(String model, String text, String voice, float speed) { throw none(model); }
 
-    @Override public Transcript transcribe(String model, Audio audio, String language, String prompt) { throw none(model); }
+    @Override public Transcript transcribe(String model, Audio audio, String language, String prompt,
+                                           Consumer<Progress> progress, Stopper stop) { throw none(model); }
 
     @Override public boolean textOnly(String model) { throw none(model); }
 

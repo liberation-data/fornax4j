@@ -1964,6 +1964,110 @@ class FornaxServerTest {
         }
     }
 
+    /**
+     * {@code stream} {@code true}: server-sent events, the seconds heard as progress comments that OpenAI's clients
+     * skip, then one transcript.text.done event with the fields of the response_format asked for (json's text alone,
+     * verbose_json's language, duration, segments and words; no segments or words from a model that gives text alone),
+     * then [DONE]. {@code false} answers as before.
+     */
+    @Test void transcriptionsStreamed() throws Exception {
+        byte[] audio = Audio.ofMono(new float[32000], 16000).wav();
+        var r = multipart(Map.of("model", "whisper-base.en", "stream", "true"), audio);
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.headers().firstValue("Content-Type").orElseThrow().startsWith("text/event-stream"));
+        assertTrue(r.body().contains(": fornax progress {\"progress\":1.0,\"total\":2.0,\"message\":\"half of it\"}\n\n"), r.body());
+        assertTrue(r.body().indexOf("all of it") < r.body().indexOf("data: "), "progress before the transcript: " + r.body());
+        List<Object> events = events(r.body());
+        assertEquals(List.of(Map.of("type", "transcript.text.done", "text", "Hello there.")), events);
+
+        var verbose = multipart(Map.of("model", "whisper-base.en", "stream", " true ", "response_format", "verbose_json"), audio);
+        Object done = events(verbose.body()).getFirst();
+        assertEquals("transcript.text.done", get(done, "type"));
+        assertEquals("transcribe", get(done, "task"));
+        assertEquals("english", get(done, "language"));
+        assertEquals(2.0, get(done, "duration"));
+        assertEquals("Hello there.", get(done, "text"));
+        assertEquals(" Hello there.", get(done, "segments", 0, "text"));
+        assertEquals("there.", get(done, "words", 1, "word"));
+        assertEquals((double) 0.9f, get(done, "words", 0, "probability"));
+
+        var textOnly = multipart(Map.of("model", "qwen3-asr-0.6b", "stream", "true", "response_format", "verbose_json"), audio);
+        Object heard = events(textOnly.body()).getFirst();
+        assertEquals("Hello there.", get(heard, "text"));
+        assertFalse(((Map<?, ?>) heard).containsKey("segments") || ((Map<?, ?>) heard).containsKey("words"), heard.toString());
+
+        var plain = multipart(Map.of("model", "whisper-base.en", "stream", "false"), audio);
+        assertEquals("application/json", plain.headers().firstValue("Content-Type").orElseThrow());
+        assertEquals("Hello there.", get(json(plain), "text"));
+    }
+
+    /**
+     * A streamed transcription refused before it streams keeps its status: a stream that isn't true or false is a 400
+     * on stream; text, srt and vtt, which a stream's JSON event can't carry, a 400 on response_format; a file that isn't
+     * a WAV, and a language whisper refuses before it hears anything, theirs. Nothing is transcribed for any of them.
+     */
+    @Test void aStreamedTranscriptionRefusedBeforeItStreamsKeepsItsStatus() throws Exception {
+        byte[] audio = Audio.ofMono(new float[1600], 16000).wav();
+        var maybe = multipart(Map.of("model", "whisper-base.en", "stream", "maybe"), audio);
+        assertEquals(400, maybe.statusCode(), maybe.body());
+        assertEquals("stream", get(json(maybe), "error", "param"));
+        for (String format : List.of("text", "srt", "vtt")) {
+            var r = multipart(Map.of("model", "whisper-base.en", "stream", "true", "response_format", format), audio);
+            assertEquals(400, r.statusCode(), format + ": " + r.body());
+            assertEquals("response_format", get(json(r), "error", "param"));
+            assertEquals("response_format must be json or verbose_json with stream true: the stream's last event carries "
+                    + "the transcript as JSON", get(json(r), "error", "message"));
+        }
+        var notAWav = multipart(Map.of("model", "whisper-base.en", "stream", "true"), "not a wav".getBytes(StandardCharsets.UTF_8));
+        assertEquals(400, notAWav.statusCode(), notAWav.body());
+        assertEquals("file", get(json(notAWav), "error", "param"));
+        engines.transcribeFailure = new IllegalArgumentException("unknown language: xx");
+        var language = multipart(Map.of("model", "whisper-base.en", "stream", "true", "language", "xx"), audio);
+        assertEquals(400, language.statusCode(), language.body());
+        assertEquals("language", get(json(language), "error", "param"));
+        assertEquals(List.of(), engines.requests, "nothing transcribed");
+    }
+
+    /** A streamed transcription that fails once its progress has gone out ends in an error event, and no [DONE]. */
+    @Test void aStreamedTranscriptionThatFailsPartWayEndsInAnErrorEvent() throws Exception {
+        engines.heardFailure = new org.fornax4j.ModelFailedException("a computation failed in /home/someone/models/w.bin");
+        var r = multipart(Map.of("model", "whisper-base.en", "stream", "true"), Audio.ofMono(new float[1600], 16000).wav());
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().contains(": fornax progress "), r.body());
+        assertFalse(r.body().contains("[DONE]") || r.body().contains("w.bin"), r.body());
+        String[] blocks = r.body().strip().split("\n\n");
+        Object last = org.fornax4j.Json.parse(blocks[blocks.length - 1].substring(6));
+        assertEquals("model_failed", get(last, "error", "code"), r.body());
+        engines.heardFailure = null;
+        assertEquals(1, events(multipart(Map.of("model", "whisper-base.en", "stream", "true"),
+                Audio.ofMono(new float[1600], 16000).wav()).body()).size(), "the next one runs: its turn was given back");
+    }
+
+    /** A client that hangs up on a streamed transcription stops it: the engines are told to stop. */
+    @Test void aClientThatHangsUpOnAStreamedTranscriptionStopsIt() throws Exception {
+        Sse.keepAliveMillis = 50;
+        engines.heardHeld = new CountDownLatch(1);
+        try {
+            byte[] body = multipart("gone", List.of(FormPart.field("model", "whisper-base.en"), FormPart.field("stream", "true"),
+                    FormPart.file("file", Audio.ofMono(new float[1600], 16000).wav())));
+            try (Socket s = new Socket(InetAddress.getLoopbackAddress(), server.port())) {
+                OutputStream out = s.getOutputStream();
+                out.write(("POST /v1/audio/transcriptions HTTP/1.1\r\nHost: 127.0.0.1:" + server.port()
+                        + "\r\nContent-Type: multipart/form-data; boundary=gone\r\nContent-Length: " + body.length
+                        + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                out.write(body);
+                out.flush();
+                assertTrue(s.getInputStream().read(new byte[200]) > 0, "the stream started");
+            }   // and the client hangs up after the first progress
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (!engines.transcribeStopped && System.nanoTime() < until) Thread.sleep(10);
+            assertTrue(engines.transcribeStopped, "the server stopped the transcription");
+        } finally {
+            engines.heardHeld = null;
+            Sse.keepAliveMillis = 3_000;
+        }
+    }
+
     /** A small request that would make the server allocate or compute without bound is a 400 before any engine runs. */
     @Test void oneRequestCantExhaustTheServer() throws Exception {
         // 2049 one-letter inputs: within the body limit, but a 64 MB body of them would be 16M vectors

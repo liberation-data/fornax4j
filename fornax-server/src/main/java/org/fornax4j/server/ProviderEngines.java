@@ -693,17 +693,25 @@ final class ProviderEngines implements Engines {
      * alone (Qwen3-ASR), the provider that opens it, through fornax-api's {@link Transcriber}, as an in-process caller
      * transcribes with it: the audio mixed down to mono, and a transcript with no segments, nor a language. Either way the
      * model is found and leased as every route's is ({@link #find}), so one not loaded where models load only when told
-     * to is a 409. The engines' own refusals (a language, audio that is no sound) are thrown as they are, for the route
-     * to place.
+     * to is a 409; its progress is told as the provider tells it, and the run waited for as a draw's ({@link #awaited}),
+     * so a stop cancels it. The engines' own refusals (a language, audio that is no sound) are thrown as they are, for
+     * the route to place.
      */
-    @Override public Transcript transcribe(String model, Audio audio, String language, String prompt) {
+    @Override public Transcript transcribe(String model, Audio audio, String language, String prompt,
+                                           Consumer<Progress> progress, Stopper stop) {
         Found f = find(model, Capability.TRANSCRIPTION, true);
+        // stopped as its model was found: not transcribed for a client that has gone, as a draw isn't
+        if (stop.requested()) throw new CancellationException("stopped before the transcription began");
+        String what = "the audio was transcribed";
         try {
-            if (f.set() == null || !LocalModels.textOnly(f.set())) return transcripts.transcript(f.id(), audio, language, prompt);
+            if (f.set() == null || !LocalModels.textOnly(f.set()))
+                return awaited(transcripts.transcriptAsync(f.id(), audio, language, prompt, progress), stop, what,
+                        e -> e);
             Transcriber t = transcribers.stream().map(p -> p.open(f.id())).filter(java.util.Objects::nonNull).findFirst()
                     .map(Transcriber.class::cast).orElseThrow(() -> new IllegalStateException(
                             f.id() + " runs on " + f.set().engine() + ", which no transcription provider here has"));
-            var heard = t.transcribe(audio.mono(), audio.sampleRate(), language);
+            var heard = awaited(t.transcribeAsync(audio.mono(), audio.sampleRate(), language, progress), stop, what,
+                    e -> e);
             return new Transcript(heard.text(), heard.language(), List.of());
         }
         catch (RuntimeException e) { throw provided(e, null); }

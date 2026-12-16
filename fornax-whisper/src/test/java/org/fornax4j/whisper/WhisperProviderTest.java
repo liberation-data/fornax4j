@@ -176,8 +176,9 @@ class WhisperProviderTest {
 
     /**
      * The server's whole transcripts (Transcripts) find the model for transcription by name, whatever the name says: a
-     * whisper file whose name doesn't say whisper, which open() takes for a chat model, still gets as far as loading;
-     * the lookup's refusals are the provider's, and a closed provider refuses the call.
+     * whisper file whose name doesn't say whisper, which open() takes for a chat model, still gets as far as loading,
+     * told as the load's progress; the lookup's refusals are the provider's, each failing the future; a closed provider
+     * refuses the call, and a null listener is refused before a future is made.
      */
     @Test
     void transcriptFindsTheModelForTranscriptionWhateverItsName() throws Exception {
@@ -185,13 +186,22 @@ class WhisperProviderTest {
         Path file = Files.writeString(dir.resolve("ggml-base.en.bin"), "not a model");
         var p = provider();
         assertNull(p.open(file.toString()), "its name says chat");
-        Throwable loading = assertThrows(Throwable.class, () -> p.transcript(file.toString(), audio, null, null));
+        List<org.fornax4j.api.Progress> told = new java.util.concurrent.CopyOnWriteArrayList<>();
+        Throwable loading = failure(p.transcriptAsync(file.toString(), audio, null, null, told::add));
         assertFalse(loading instanceof IllegalArgumentException, "found, and refused only by whisper as it loads: " + loading);
-        assertThrows(ModelRefusedException.class, () -> p.transcript("kokoro", audio, null, null));
-        assertThrows(UnknownModelException.class, () -> p.transcript("no such model", audio, null, null));
+        assertTrue(told.contains(new org.fornax4j.api.Progress(0, 0.1, "Loading the model")), told.toString());
+        assertInstanceOf(ModelRefusedException.class, failure(p.transcriptAsync("kokoro", audio, null, null, x -> {})));
+        assertInstanceOf(UnknownModelException.class, failure(p.transcriptAsync("no such model", audio, null, null, x -> {})));
+        assertThrows(NullPointerException.class, () -> p.transcriptAsync("whisper-base.en", audio, null, null, null));
         p.close();
-        assertEquals("this Fornax is closed",
-                assertThrows(IllegalStateException.class, () -> p.transcript("whisper-base.en", audio, "en", "a prompt")).getMessage());
+        assertEquals("this Fornax is closed", assertThrows(IllegalStateException.class,
+                () -> p.transcriptAsync("whisper-base.en", audio, "en", "a prompt", x -> {})).getMessage());
+    }
+
+    /** What {@code call} failed with, waited for at most 10 seconds. */
+    private static Throwable failure(java.util.concurrent.CompletableFuture<?> call) {
+        return assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> call.get(10, java.util.concurrent.TimeUnit.SECONDS)).getCause();
     }
 
     /** The route's language and prompt reach whisper's options; left out, they are whisper's defaults. */

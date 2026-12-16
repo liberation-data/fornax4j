@@ -58,7 +58,7 @@ its `close()` does nothing, and the server's `close` ends it.
 | `POST /v1/images/generations` | images, as base64 PNGs (`b64_json`) |
 | `POST /v1/images/edits` | images edited as a prompt says, from PNGs or JPEGs (multipart), as base64 PNGs ([below](#image-edits)) |
 | `POST /v1/audio/speech` | text to speech, as a WAV, or streamed a sentence at a time (`stream_format`) |
-| `POST /v1/audio/transcriptions` | speech to text, from a WAV file |
+| `POST /v1/audio/transcriptions` | speech to text, from a WAV file, streamed with its progress if asked (`stream`) |
 | `POST /v1/audio/stems` | a song split into stems (vocals, drums, bass, other), each a base64 WAV ([below](#stems)) |
 | `POST /v1/audio/songs` | a song from a style and lyrics, by ACE-Step or YuE2, as a base64 WAV ([below](#songs)) |
 | `POST /v1/videos`, `GET /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content`, `DELETE /v1/videos/{id}` | a clip with sound by LTX-2.5, as a job: asked for, polled, its mp4 fetched, deleted ([below](#video)) |
@@ -555,6 +555,32 @@ languages), and `language` and `prompt`. `response_format` is `json` (the defaul
 `verbose_json`, which has the segments, each word's start and end, and the language spoken by its English name
 (`english`), as OpenAI gives it. A `language` whisper doesn't know is a 400 naming `language`, and audio too long to
 resample to whisper's 16 kHz a 400 naming `file`, as fornax-api's in-process transcriber refuses them.
+
+#### Streamed transcriptions
+
+`stream` (the form's text `true`; anything but `true` or `false` is a `400` on `stream`) answers with server-sent
+events, as [streamed images](#streamed-images) do. As the audio is heard, the server sends comments that say how far it
+has got, in seconds of the audio:
+
+```
+: fornax progress {"progress":34.0,"total":120.0,"message":"34 s of 120 s","remaining":41.2}
+```
+
+`total` is the audio's length, `progress` never goes down, and before the model hears anything the message says what it
+waits on ("Waiting for the model", "Loading the model"). `remaining` is about how many seconds the rest will take at the
+request's own pace, left out until it has heard some. Whisper tells it as its percent rises, Qwen3-ASR and LFM3-Audio
+after each piece of the audio they hear. OpenAI's clients skip comments. Then one event,
+`transcript.text.done` (the name of OpenAI's last event of a streamed transcription), carries `text` and the rest of what
+the `response_format` asked for would: `json`'s `text` alone, or `verbose_json`'s `task`, `language`, `duration`,
+`segments` and `words`; then `data: [DONE]`. `text`, `srt` and `vtt` can't be streamed, as the event is JSON: with
+`stream` they are a `400` on `response_format`.
+
+A request refused before anything is sent is refused with its status, as one that isn't streamed is; a failure after,
+with an error event. The status goes out with the first comment, so a file that waited its turn behind another
+transcription long enough for a keep-alive, and then turns out not to be a WAV, is refused in an error event. A client
+that hangs up stops the transcription: Whisper at its next progress, Qwen3-ASR and LFM3-Audio before their next piece.
+fornax-api's `transcribeAsync` streams, and gives the progress to its caller
+([Progress and streaming](/docs/guides/speech-to-text/#progress-and-streaming)).
 
 `qwen3-asr-0.6b`, `qwen3-asr-1.7b` and `lfm3-audio-asr` transcribe too, through llama.cpp, as [text alone](/docs/guides/speech-to-text/#qwen3-asr-through-llamacpp):
 faster, but with no times, and the language detected but not said. They are listed with `kind: transcription` and

@@ -857,6 +857,49 @@ class ProviderEnginesTest {
     }
 
     /**
+     * A transcription tells its progress as the provider tells it, in seconds of the audio heard: Whisper's through its
+     * whole transcripts, a text-only set's (Qwen3-ASR) through fornax-api's transcribeAsync. A stop asked for before it
+     * begins (a client that has gone) begins neither, and the wait ends in a CancellationException; one asked for while
+     * it runs stops the engine.
+     */
+    @Test void aTranscriptionTellsItsProgressAndStops() throws Exception {
+        try (var e = faked(List.of(), s -> {}, true)) {
+            downloaded("qwen3-asr-0.6b");
+            Audio twoSeconds = Audio.ofMono(new float[32000], 16000);
+            for (String model : List.of("whisper-base.en", "qwen3-asr-0.6b")) {
+                List<org.fornax4j.api.Progress> told = new CopyOnWriteArrayList<>();
+                assertEquals("Hi.", e.transcribe(model, twoSeconds, null, null, told::add, new Stopper()).text().strip());
+                assertEquals(List.of(1.0, 2.0), told.stream().filter(p -> p.progress() > 0)
+                        .map(org.fornax4j.api.Progress::progress).toList(), model + ": " + told);
+                assertTrue(told.stream().allMatch(p -> p.total() == 2.0), told.toString());
+            }
+            assertEquals(List.of("qwen3-asr-0.6b|32000|16000|null"), fake.heard, "mixed down to mono, as before");
+
+            Stopper stopped = new Stopper();
+            stopped.stop();
+            int begun = fake.transcripts.get();
+            for (String model : List.of("whisper-base.en", "qwen3-asr-0.6b"))
+                assertThrows(CancellationException.class, () -> e.transcribe(model, twoSeconds, null, null, p -> {}, stopped));
+            assertEquals(begun, fake.transcripts.get(), "neither begun");
+
+            fake.block = true;
+            try {
+                Stopper stop = new Stopper();
+                var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+                try {
+                    var running = pool.submit(() -> e.transcribe("whisper-base.en", twoSeconds, null, null, p -> {}, stop));
+                    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+                    while (fake.transcripts.get() == begun && System.nanoTime() < until) Thread.sleep(5);
+                    stop.stop();   // once the engine has begun
+                    var x = assertThrows(ExecutionException.class, () -> running.get(10, TimeUnit.SECONDS));
+                    assertInstanceOf(CancellationException.class, x.getCause());
+                    assertTrue(fake.engines.stream().anyMatch(en -> en.stopped), "the engine was stopped");
+                } finally { pool.shutdownNow(); }
+            } finally { fake.block = false; }
+        }
+    }
+
+    /**
      * Where models load only when told to, a set with another text encoder can't be: its 409 names it with the encoder's
      * file name, says to leave text_encoder out, and gives the set's own id, not the variant's key with its path (#758).
      */
@@ -1464,9 +1507,35 @@ class ProviderEnginesTest {
          * only nearly and its text with whisper's space before it, so that a server's verbose_json and its client have to
          * carry them as they are.
          */
-        @Override public Transcript transcript(String model, Audio audio, String language, String prompt) {
-            return call(model, Capability.TRANSCRIPTION, (Engine e) -> run(e, new Transcript(" Hi.", language, List.of(
-                    new Transcript.Segment(0.1, 0.7, " Hi.", List.of(new Transcript.Word(0.1, 0.7, " Hi.", 0.9f)))))));
+        Transcript hi(Engine e, String language) {
+            return run(e, new Transcript(" Hi.", language, List.of(
+                    new Transcript.Segment(0.1, 0.7, " Hi.", List.of(new Transcript.Word(0.1, 0.7, " Hi.", 0.9f))))));
+        }
+
+        /** The transcripts begun: none for a request stopped before it began. */
+        final java.util.concurrent.atomic.AtomicInteger transcripts = new java.util.concurrent.atomic.AtomicInteger();
+
+        /** {@link #hi}, off the caller's thread as fornax-whisper's provider runs it ({@link #heardAsync}). */
+        @Override public CompletableFuture<Transcript> transcriptAsync(String model, Audio audio, String language,
+                String prompt, Consumer<org.fornax4j.api.Progress> progress) {
+            return heardAsync(model, audio.seconds(), progress, e -> hi(e, language));
+        }
+
+        /**
+         * What {@code work} hears on the model, off the caller's thread as the engines' providers run a transcription:
+         * {@code seconds} of audio, half of it told heard before the engine runs and the whole after, as whisper's
+         * percent and Qwen3-ASR's pieces are ({@code AudioProgress}); cancelling stops the engine.
+         */
+        <R> CompletableFuture<R> heardAsync(String model, double seconds, Consumer<org.fornax4j.api.Progress> progress,
+                java.util.function.Function<Engine, R> work) {
+            var told = new org.fornax4j.internal.AudioProgress(seconds, progress);
+            return callAsyncStopping(model, Capability.TRANSCRIPTION, told, (Engine e, CompletableFuture<R> out) -> {
+                transcripts.incrementAndGet();
+                told.heard(0.5);
+                R r = work.apply(e);
+                told.heardAll(out);
+                return r;
+            }, (r, timing) -> r);
         }
 
         /** Two stems, "a" the input and "b" silence, at its rate and length; empty audio refused as stems.cpp's model does. */
@@ -1717,15 +1786,31 @@ class ProviderEnginesTest {
 
             /**
              * A Qwen3-ASR or LFM3-Audio set's "Hi.", with no language, as fornax-llama's handle gives it (the model
-             * doesn't say what it heard): what it was given in {@link #heard}, the language asked for included. Any other model's is its {@link #transcript} as fornax-whisper's handle
+             * doesn't say what it heard): what it was given in {@link #heard}, the language asked for included. Any other model's is its {@link #hi} as fornax-whisper's handle
              * gives it, words and all ({@link Transcripts#transcription}).
              */
             @Override public org.fornax4j.api.Transcription transcribe(float[] samples, int sampleRate,
                     String language) {
                 need(Capability.TRANSCRIPTION);
                 if (!ModelCatalog.byName(id()).map(LocalModels::textOnly).orElse(false))
-                    return Transcripts.transcription(transcript(id(), Audio.ofMono(samples, sampleRate), language, null));
+                    return Transcripts.transcription(call(id(), Capability.TRANSCRIPTION, (Engine e) -> hi(e, language)));
                 return call(id(), Capability.TRANSCRIPTION, (Engine e) -> {
+                    heard.add(id() + "|" + samples.length + "|" + sampleRate + "|" + language);
+                    return run(e, new org.fornax4j.api.Transcription("Hi.", null));
+                });
+            }
+
+            /**
+             * {@link #transcribe}, off the caller's thread as the engines' handles run it ({@link #heardAsync}). The
+             * server runs text-only sets through this.
+             */
+            @Override public CompletableFuture<org.fornax4j.api.Transcription> transcribeAsync(float[] samples,
+                    int sampleRate, String language, Consumer<org.fornax4j.api.Progress> progress) {
+                need(Capability.TRANSCRIPTION);
+                double seconds = (double) samples.length / sampleRate;
+                if (!ModelCatalog.byName(id()).map(LocalModels::textOnly).orElse(false))
+                    return heardAsync(id(), seconds, progress, e -> Transcripts.transcription(hi(e, language)));
+                return heardAsync(id(), seconds, progress, e -> {
                     heard.add(id() + "|" + samples.length + "|" + sampleRate + "|" + language);
                     return run(e, new org.fornax4j.api.Transcription("Hi.", null));
                 });

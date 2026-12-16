@@ -126,7 +126,8 @@ import java.util.function.Function;
  *       time with {@code stream_format}, as server-sent events or raw audio: {@link #speechStream}) and
  *       {@code POST /v1/audio/transcriptions} (a WAV file, multipart): by a Whisper model, with times (verbose_json's
  *       segments and words, srt, vtt), or a Qwen3-ASR or LFM3-Audio set, as text alone, LFM3-Audio's with a language if
- *       asked ({@code refuseTimes})</li>
+ *       asked ({@code refuseTimes}); {@code stream} {@code true} for server-sent events, with progress comments in
+ *       seconds of the audio heard ({@link #transcriptions})</li>
  *   <li>{@code POST /v1/audio/stems}: a song (a WAV file, multipart, at most {@link #MAX_STEMS_SECONDS} long) split into
  *       its stems by a stems.cpp model such as HTDemucs, each a base64 WAV, in the model's order</li>
  *   <li>{@code POST /v1/audio/songs}: a song from a prompt (its style) and lyrics, by a catalogue song set
@@ -1436,38 +1437,55 @@ public final class FornaxServer implements AutoCloseable {
         return Boolean.TRUE.equals(stream);
     }
 
-    /** What a streamed image route draws: told how far it has got, and stopped when its client has gone. */
-    private interface Drawing {
-        List<Image> draw(Consumer<org.fornax4j.api.Progress> progress, Stopper stop);
+    /** A form's {@code stream} field (null for none), checked as {@link #streamed} checks a JSON body's. */
+    static boolean formStreamed(Multipart.Part stream) {
+        return streamed(stream == null ? null : field("stream", stream.text()));
+    }
+
+    /** What a streamed route runs: told how far it has got, and stopped when its client has gone. */
+    private interface Streamed<T> {
+        T run(Consumer<org.fornax4j.api.Progress> progress, Stopper stop);
     }
 
     /**
-     * {@code stream: true} on either image route: server-sent events, as OpenAI streams images. How far it has got as it
-     * goes, in comments, which OpenAI's clients skip ({@link ProgressComments}: {@code : fornax progress {...}}, the
-     * shape of an MCP progress notification); then each image, in order of its seed, as an event of its own of type
-     * {@code <type>.completed} ({@code image_generation.completed}, {@code image_edit.completed}) with its PNG as
-     * {@code b64_json}, the prompt it was drawn from as {@code revised_prompt} where that isn't the request's, and
-     * {@code created}, {@code size} and {@code output_format}, as OpenAI's has them; then {@code [DONE]}. A request
-     * refused before anything is streamed is refused with its status; a failure after, with an error event, as a
-     * streamed chat's. A client that hangs up stops the drawing at its next step: a reply that isn't streamed writes
-     * nothing until it is done, so the server can't tell.
+     * {@code stream: true} on either image route: server-sent events, as OpenAI streams images
+     * ({@link #progressStream}), each image, in order of its seed, an event of its own of type {@code <type>.completed}
+     * ({@code image_generation.completed}, {@code image_edit.completed}) with its PNG as {@code b64_json}, the prompt it
+     * was drawn from as {@code revised_prompt} where that isn't the request's, and {@code created}, {@code size} and
+     * {@code output_format}, as OpenAI's has them.
      */
-    private void streamImages(HttpExchange ex, ImageJob job, String type, Drawing drawing) {
-        Stopper stopper = new Stopper();
-        generating.add(stopper);
-        Sse sse = new Sse(ex, stopper::stop);
-        try {
-            List<Image> images = drawing.draw(p -> sse.comment(ProgressComments.comment(p)), stopper);
-            if (stopper.requested()) throw new CancellationException("the client has gone");
-            release(ex);   // an edit's files, held while they were drawn from: free before the images go out
+    private void streamImages(HttpExchange ex, ImageJob job, String type, Streamed<List<Image>> drawing) {
+        progressStream(ex, drawing, images -> {
             long created = System.currentTimeMillis() / 1000;
+            List<Object> events = new ArrayList<>();
             for (Image img : images) {
                 Map<String, Object> event = Json.obj("type", type + ".completed",
                         "b64_json", java.util.Base64.getEncoder().encodeToString(img.png()), "created", created,
                         "size", job.width() + "x" + job.height(), "output_format", "png");
                 if (img.revisedPrompt() != null) event.put("revised_prompt", img.revisedPrompt());
-                sse.data(event);
+                events.add(event);
             }
+            return events;
+        });
+    }
+
+    /**
+     * A streamed reply of work that tells its progress, the image routes' and a transcription's: server-sent events. How
+     * far it has got as it goes, in comments, which OpenAI's clients skip ({@link ProgressComments}:
+     * {@code : fornax progress {...}}, the shape of an MCP progress notification); then the events {@code events} makes
+     * of what it gave; then {@code [DONE]}. A request refused before anything is streamed is refused with its status; a
+     * failure after, with an error event, as a streamed chat's. A client that hangs up stops the work ({@code stop}): a
+     * reply that isn't streamed writes nothing until it is done, so the server can't tell.
+     */
+    private <T> void progressStream(HttpExchange ex, Streamed<T> work, Function<T, List<Object>> events) {
+        Stopper stopper = new Stopper();
+        generating.add(stopper);
+        Sse sse = new Sse(ex, stopper::stop);
+        try {
+            T done = work.run(p -> sse.comment(ProgressComments.comment(p)), stopper);
+            if (stopper.requested()) throw new CancellationException("the client has gone");
+            release(ex);   // an edit's files, held while they were drawn from: free before the events go out
+            for (Object event : events.apply(done)) sse.data(event);
             sse.done();
         } catch (RuntimeException e) {
             if (!sse.abandon()) streamError(sse, e);
@@ -1606,8 +1624,7 @@ public final class FornaxServer implements AutoCloseable {
         var parts = Multipart.all(ex.getRequestHeaders().getFirst("Content-Type"), bytes(ex));
         EditJob job = editJob(parts);
         String model = Multipart.model(Multipart.byName(parts), engines.defaultModel(Capability.IMAGE_EDIT));
-        Multipart.Part streamPart = Multipart.byName(parts).get("stream");
-        boolean stream = streamed(streamPart == null ? null : field("stream", streamPart.text()));
+        boolean stream = formStreamed(Multipart.byName(parts).get("stream"));
         engines.checkEdit(model, job);   // refused before it waits for another edit, or its set downloads
         if (stream) {
             streamImages(ex, job.image(), "image_edit", (progress, stop) -> {
@@ -1760,6 +1777,13 @@ public final class FornaxServer implements AutoCloseable {
         }
     }
 
+    /**
+     * The audio in a multipart form ({@link AudioForm}) transcribed, as OpenAI's route does: {@code response_format}
+     * {@code json} (the default), {@code text}, {@code verbose_json}, {@code srt} or {@code vtt}. With {@code stream}
+     * {@code true} ({@link #progressStream}) the progress goes out as it is heard, then one {@code transcript.text.done}
+     * event ({@link #transcriptJson}); that event is JSON, so {@code text}, {@code srt} and {@code vtt} are a 400 on
+     * {@code response_format} with it, as speech's {@code stream_format} refuses a format it can't stream.
+     */
     private void transcriptions(HttpExchange ex) throws IOException {
         var form = AudioForm.parse(ex.getRequestHeaders().getFirst("Content-Type"), bytes(ex),
                 engines.defaultModel(Capability.TRANSCRIPTION));
@@ -1767,50 +1791,86 @@ public final class FornaxServer implements AutoCloseable {
         String format = form.field("response_format", "json");
         if (!Set.of("json", "text", "verbose_json", "srt", "vtt").contains(format))
             throw ApiError.badRequest("response_format must be json, text, verbose_json, srt or vtt", "response_format");
+        boolean stream = formStreamed(form.parts().get("stream"));
+        if (stream && !format.equals("json") && !format.equals("verbose_json"))
+            throw ApiError.badRequest("response_format must be json or verbose_json with stream true: the stream's last "
+                    + "event carries the transcript as JSON", "response_format");
         String language = form.given("language") == null ? null : form.given("language").strip();
         String prompt = form.given("prompt");
         boolean textOnly = engines.textOnly(model);
         if (textOnly) refuseTimes(model, format, form);
-        // Decoded, a WAV is floats for two channels: an 8-bit mono file is 8 times its size, more again resampled and
-        // mixed down, which {@link #buffering} doesn't count. So one is decoded at a time, and held only while it is
-        // transcribed (as each whisper model takes one request at a time anyway); others wait with just their bytes.
-        enter(transcribing);
-        Audio audio;
-        Transcript t;
-        try {
-            audio = form.audio();
-            Texts.noNul(language, "language");
-            Texts.noNul(prompt, "prompt");
-            try { t = engines.transcribe(model, audio, language, prompt); }
-            catch (IllegalArgumentException e) { throw transcriptionError(e); }
-        } finally { transcribing.release(); }
-        String text = t.text().strip();
+        if (stream) {
+            progressStream(ex, (progress, stop) -> transcribed(form, model, language, prompt, progress, stop),
+                    heard -> List.of(transcriptJson(heard, format, textOnly, "transcript.text.done")));
+            return;
+        }
+        Heard heard = transcribed(form, model, language, prompt, p -> {}, new Stopper());
+        Transcript t = heard.transcript();
         switch (format) {
-            case "text" -> send(ex, 200, "text/plain; charset=utf-8", (text + "\n").getBytes(StandardCharsets.UTF_8));
+            case "text" -> send(ex, 200, "text/plain; charset=utf-8", (t.text().strip() + "\n").getBytes(StandardCharsets.UTF_8));
             case "srt" -> send(ex, 200, "text/plain; charset=utf-8", t.srt().getBytes(StandardCharsets.UTF_8));
             case "vtt" -> send(ex, 200, "text/vtt; charset=utf-8", t.vtt().getBytes(StandardCharsets.UTF_8));
-            case "verbose_json" -> {
-                Map<String, Object> reply = new LinkedHashMap<>(Json.obj("task", "transcribe", "language",
-                        languageName(t.language()), "duration", audio.seconds(), "text", text));
-                if (!textOnly) {   // a model that gives text alone has no times: no segments or words, rather than none heard
-                    List<Object> segments = new ArrayList<>(), words = new ArrayList<>();
-                    for (int i = 0; i < t.segments().size(); i++) {
-                        var s = t.segments().get(i);
-                        segments.add(Json.obj("id", i, "start", s.start(), "end", s.end(), "text", s.text()));
-                    }
-                    // the words as fornax-api's Transcription has them in-process, which its client reads back
-                    for (var w : Transcripts.words(t)) {
-                        var word = Json.obj("word", w.text(), "start", w.start(), "end", w.end());
-                        if (w.probability() != null) word.put("probability", w.probability());
-                        words.add(word);
-                    }
-                    reply.put("segments", segments);
-                    reply.put("words", words);
-                }
-                json(ex, 200, reply);
-            }
-            default -> json(ex, 200, Json.obj("text", text));
+            default -> json(ex, 200, transcriptJson(heard, format, textOnly, null));
         }
+    }
+
+    /** A transcript, and the length in seconds of the audio it was heard from: verbose_json's {@code duration}. */
+    private record Heard(Transcript transcript, double seconds) {}
+
+    /**
+     * The form's audio decoded and transcribed, in its turn. Decoded, a WAV is floats for two channels: an 8-bit mono
+     * file is 8 times its size, more again resampled and mixed down, which {@link #buffering} doesn't count. So one is
+     * decoded at a time, and held only while it is transcribed (as each whisper model takes one request at a time
+     * anyway); others wait with just their bytes. A streamed request whose client has gone while it waited its turn
+     * isn't decoded or run.
+     */
+    private Heard transcribed(AudioForm form, String model, String language, String prompt,
+                              Consumer<org.fornax4j.api.Progress> progress, Stopper stop) {
+        enter(transcribing);
+        try {
+            if (stop.requested()) throw new CancellationException("the client has gone");
+            Audio audio = form.audio();
+            Texts.noNul(language, "language");
+            Texts.noNul(prompt, "prompt");
+            try {
+                return new Heard(engines.transcribe(model, audio, language, prompt, progress, stop), audio.seconds());
+            } catch (IllegalArgumentException e) { throw transcriptionError(e); }
+        } finally { transcribing.release(); }
+    }
+
+    /**
+     * A transcript as {@code json} ({@code text} alone) or {@code verbose_json} has it, OpenAI's shape: the task, the
+     * language by its English name, the audio's duration, the text, and, from a model that times what it hears (not
+     * one that gives text alone), the segments and words. {@code type}, where not null, goes first: a streamed
+     * transcription's last event ({@code transcript.text.done}, OpenAI's name for it) carries the same fields.
+     */
+    private static Map<String, Object> transcriptJson(Heard heard, String format, boolean textOnly, String type) {
+        Transcript t = heard.transcript();
+        String text = t.text().strip();
+        Map<String, Object> reply = new LinkedHashMap<>();
+        if (type != null) reply.put("type", type);
+        if (!format.equals("verbose_json")) {
+            reply.put("text", text);
+            return reply;
+        }
+        reply.putAll(Json.obj("task", "transcribe", "language", languageName(t.language()), "duration", heard.seconds(),
+                "text", text));
+        if (!textOnly) {   // a model that gives text alone has no times: no segments or words, rather than none heard
+            List<Object> segments = new ArrayList<>(), words = new ArrayList<>();
+            for (int i = 0; i < t.segments().size(); i++) {
+                var s = t.segments().get(i);
+                segments.add(Json.obj("id", i, "start", s.start(), "end", s.end(), "text", s.text()));
+            }
+            // the words as fornax-api's Transcription has them in-process, which its client reads back
+            for (var w : Transcripts.words(t)) {
+                var word = Json.obj("word", w.text(), "start", w.start(), "end", w.end());
+                if (w.probability() != null) word.put("probability", w.probability());
+                words.add(word);
+            }
+            reply.put("segments", segments);
+            reply.put("words", words);
+        }
+        return reply;
     }
 
     /**

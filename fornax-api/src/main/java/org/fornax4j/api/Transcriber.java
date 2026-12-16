@@ -40,7 +40,7 @@ public interface Transcriber extends Model {
      * {@code progress} is called on a thread of Fornax4j's, so it should return quickly; an exception it throws fails
      * the call. The future fails as {@link #transcribe(float[], int, String)} does, with the exception itself; a
      * request refused up front is thrown here, before a future is made. Cancelling the future stops the
-     * transcription, in-process.
+     * transcription, in-process and on a Fornax4j Server, which streams it to tell its progress.
      *
      * <p>This default runs {@link #transcribe(float[], int, String)} on a virtual thread and tells nothing, refuses
      * nothing up front (a refusal fails the future), nor stops when cancelled (the future is cancelled, the

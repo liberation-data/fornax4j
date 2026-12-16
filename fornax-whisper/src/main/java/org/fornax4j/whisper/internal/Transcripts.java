@@ -1,11 +1,14 @@
 package org.fornax4j.whisper.internal;
 
 import org.fornax4j.Audio;
+import org.fornax4j.api.Progress;
 import org.fornax4j.api.Transcription;
 import org.fornax4j.api.internal.Languages;
 import org.fornax4j.whisper.Transcript;
 
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /**
  * A whisper transcription whole, for Fornax4j Server's {@code /v1/audio/transcriptions}: its segments and word times
@@ -24,18 +27,24 @@ import java.util.List;
 public interface Transcripts {
 
     /**
-     * The model by this name transcribing the audio. The model is found for transcription whatever its name says, as
-     * the server finds it: a whisper model's path or reference needn't have "whisper" in it, which {@code open} would
-     * need to know it as one.
+     * The model by this name transcribing the audio, off the calling thread, telling {@code progress} how far it has got
+     * in seconds of the audio heard, as fornax-api's {@code Transcriber.transcribeAsync} tells it: while the call waits
+     * for the model, as it loads it, and from whisper's percent. The model is found for transcription whatever its name
+     * says, as the server finds it: a whisper model's path or reference needn't have "whisper" in it, which
+     * {@code open} would need to know it as one. Cancelling the future stops whisper at its next progress callback,
+     * so a streamed reply whose client hangs up frees the model.
+     *
+     * <p>The future fails with the exception itself, as the provider's calls do: {@code ModelRefusedException} for a
+     * model the lookup refuses, {@code UnknownModelException} for one not here, a plain IllegalArgumentException from
+     * whisper, for a language it doesn't know or audio that is no sound, and IllegalStateException "this Fornax is
+     * closed" once the provider cut the call off.
      *
      * @param language a language whisper knows ({@code en}), or null to detect it
      * @param prompt   text that comes before the audio, to steer spelling and style, or null for none
-     * @throws IllegalArgumentException as the provider's calls throw: {@code ModelRefusedException} for a model the
-     *                                  lookup refuses, {@code UnknownModelException} for one not here, and a plain one
-     *                                  from whisper, for a language it doesn't know or audio that is no sound
-     * @throws IllegalStateException    "this Fornax is closed", once the provider is closed or it cut the call off
+     * @throws IllegalStateException "this Fornax is closed", once the provider is closed
      */
-    Transcript transcript(String model, Audio audio, String language, String prompt);
+    CompletableFuture<Transcript> transcriptAsync(String model, Audio audio, String language, String prompt,
+                                                  Consumer<Progress> progress);
 
     /**
      * What a hold on the budget while transcribing {@code audio} is called, after the model's key, for a refusal to name

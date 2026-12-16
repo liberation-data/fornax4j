@@ -211,7 +211,18 @@ interface Engines extends AutoCloseable {
      * transcript with no segments and no language, and takes no prompt (the route refuses one); a language only for one
      * whose prompt names it (LFM3-Audio), the route refusing it for Qwen3-ASR and one LFM3-Audio doesn't know.
      */
-    Transcript transcribe(String model, Audio audio, String language, String prompt);
+    default Transcript transcribe(String model, Audio audio, String language, String prompt) {
+        return transcribe(model, audio, language, prompt, p -> {}, new Stopper());
+    }
+
+    /**
+     * {@link #transcribe(String, Audio, String, String)}, telling {@code progress} how far it has got in seconds of the
+     * audio heard, as fornax-api's {@code Transcriber.transcribeAsync} tells it; {@code stop} stops the transcription
+     * (a streamed reply's client that has gone): Whisper at its next progress, Qwen3-ASR and LFM3-Audio between their
+     * pieces. It then ends in a CancellationException.
+     */
+    Transcript transcribe(String model, Audio audio, String language, String prompt, Consumer<Progress> progress,
+                          Stopper stop);
 
     /**
      * Whether the transcription model gives text alone, with no times (Qwen3-ASR and LFM3-Audio, through
