@@ -351,9 +351,22 @@ class DiffusionProviderTest {
             assertTrue(model.closed);
 
             model.caption = "a".repeat(org.fornax4j.api.internal.Requests.MAX_IMAGE_PROMPT + 1);
-            var async = flux3.generateAsync(ImageRequest.of("a fox").withSize(64, 64).withUpsample(true));
+            var heard = new java.util.concurrent.CopyOnWriteArrayList<org.fornax4j.api.Progress>();
+            var async = flux3.generateAsync(ImageRequest.of("a fox").withSize(64, 64).withSteps(3).withN(2)
+                    .withUpsample(true), heard::add);
             var failed = assertThrows(java.util.concurrent.ExecutionException.class, () -> async.get(30, java.util.concurrent.TimeUnit.SECONDS));
             assertInstanceOf(PromptUpsampler.TooLongException.class, failed.getCause());
+            assertEquals(List.of(new org.fornax4j.api.Progress(0, 6, "Rewriting the prompt")), heard,
+                    "told of the rewriting, of two images' three steps each");
+
+            // a listener that throws fails the call, before the upsampler loads
+            int loads = model.loads;
+            var listenerFailed = new IllegalStateException("the listener failed");
+            var refused = flux3.generateAsync(ImageRequest.of("a fox").withSize(64, 64).withUpsample(true),
+                    p2 -> { throw listenerFailed; });
+            assertSame(listenerFailed, assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> refused.get(30, java.util.concurrent.TimeUnit.SECONDS)).getCause());
+            assertEquals(loads, model.loads, "the upsampler wasn't loaded");
             ImageEditor editor = p.open("flux3-klein").as(ImageEditor.class);
             var png = org.fornax4j.api.Image.of(ImageGeneration.png(image));
             var asyncEdit = editor.editAsync(org.fornax4j.api.ImageEditRequest.of("make it night", List.of(png))

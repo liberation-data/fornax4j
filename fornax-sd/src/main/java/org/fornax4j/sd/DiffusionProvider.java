@@ -10,9 +10,11 @@ import org.fornax4j.api.ImageEditor;
 import org.fornax4j.api.ImageMaker;
 import org.fornax4j.api.ImageRequest;
 import org.fornax4j.api.Model;
+import org.fornax4j.api.Progress;
 import org.fornax4j.api.internal.Requests;
 import org.fornax4j.api.spi.LocalProvider;
 import org.fornax4j.hub.ModelCatalog;
+import org.fornax4j.internal.LoadListener;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.sd.internal.ImageEdits;
 
@@ -24,10 +26,12 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 
 /**
@@ -99,9 +103,12 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
     }
 
     /** The set as a request loads it ({@link #encoder}), its prompt upsampled first once it is found if it asks. */
-    private UnaryOperator<Found> loaded(ImageRequest request, Upsampling up) {
+    private UnaryOperator<Found> loaded(ImageRequest request, Upsampling up) { return loaded(request, up, () -> {}); }
+
+    /** {@link #loaded(ImageRequest, Upsampling)}, running {@code upsampling} as the upsampling begins, if it does. */
+    private UnaryOperator<Found> loaded(ImageRequest request, Upsampling up, Runnable upsampling) {
         UnaryOperator<Found> encoder = encoder(request);
-        return f -> up.upsampled(encoder.apply(f));
+        return f -> up.upsampled(encoder.apply(f), upsampling);
     }
 
     /**
@@ -143,7 +150,8 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
         }
 
         /**
-         * The set found, as it is, once the upsampler has written the caption: loaded, asked and freed here, holding
+         * The set found, as it is, once the upsampler has written the caption ({@code starting} run first): loaded,
+         * asked and freed here, holding
          * the pool's budget for its memory meanwhile ({@link #holding}: idle models unloaded to make room, as for a
          * load), so that it never shares memory the pool doesn't know of. A caption longer than an image prompt may be
          * fails the call ({@link PromptUpsampler#drawable}), as one the model left empty does: the model's answer, not
@@ -153,9 +161,10 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
          * @throws IllegalStateException        for an empty or too long caption, or system prompts not the model's
          * @throws java.io.UncheckedIOException for its files failing to read
          */
-        Found upsampled(Found f) {
+        Found upsampled(Found f, Runnable starting) {
             if (files == null) return f;
             checkOpen();
+            starting.run();
             long bytes = PromptUpsampler.bytes(files, upsamplers);
             String c = holding(id, Capability.IMAGE, "upsampling its prompt", bytes, () -> {
                 try {
@@ -225,16 +234,26 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
     /**
      * The images, one after another, as PNGs, off the calling thread: each image is the engine's own future, which
      * cancelling the returned one cancels: the run stops at its next step, or never starts if it is still waiting for the
-     * model's thread; the images not yet begun aren't.
+     * model's thread; the images not yet begun aren't. {@code progress} is told as {@link ImageProgress} counts.
      */
-    private CompletableFuture<List<Image>> drawAsync(String id, ImageRequest request, Upsampling up) {
-        return callAsync(id, Capability.IMAGE, loaded(request, up), (DiffusionModel m,
+    private CompletableFuture<List<Image>> drawAsync(String id, ImageRequest request, Upsampling up,
+                                                     Consumer<Progress> progress) {
+        ImageProgress told = new ImageProgress(up.requests(), progress);
+        LoadListener loads = new LoadListener() {
+            @Override public void waiting() { told.waiting(); }
+
+            @Override public void loading() { told.loading(); }
+
+            @Override public void loaded(java.time.Duration took) {}
+        };
+        return callAsync(id, Capability.IMAGE, loaded(request, up, told::upsampling), loads, (DiffusionModel m,
                                                                       CompletableFuture<List<Image>> out) -> {
             List<Image> images = new ArrayList<>();
-            for (var r : up.requests()) {
+            List<DiffusionModel.Request> requests = up.requests();
+            for (int i = 0; i < requests.size(); i++) {
                 if (out.isDone()) throw new CancellationException("cancelled");
                 checkOpen();   // closed between images: close() stopped only the one under way
-                CompletableFuture<List<BufferedImage>> engine = m.generateAsync(r);
+                CompletableFuture<List<BufferedImage>> engine = m.generateAsync(requests.get(i), told.image(i));
                 out.whenComplete((x, e) -> { if (out.isCancelled()) engine.cancel(true); });
                 try { images.addAll(images(engine.join())); }
                 catch (CompletionException e) {
@@ -263,9 +282,10 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
          * Cancelling the future stops the drawing ({@link #drawAsync}); an upsampling under way runs to its end, but
          * nothing is drawn after it.
          */
-        @Override public CompletableFuture<List<Image>> generateAsync(ImageRequest request) {
+        @Override public CompletableFuture<List<Image>> generateAsync(ImageRequest request, Consumer<Progress> progress) {
             need(Capability.IMAGE);
-            return drawAsync(id(), request, upsampling(id(), request, List.of(), requests(id(), request)));
+            Objects.requireNonNull(progress, "progress");
+            return drawAsync(id(), request, upsampling(id(), request, List.of(), requests(id(), request)), progress);
         }
 
         @Override public List<Image> edit(ImageEditRequest request) {
@@ -274,12 +294,13 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
         }
 
         /** Checked and decoded as {@link #edit(ImageEditRequest)} is; cancelling the future stops the drawing. */
-        @Override public CompletableFuture<List<Image>> editAsync(ImageEditRequest request) {
+        @Override public CompletableFuture<List<Image>> editAsync(ImageEditRequest request, Consumer<Progress> progress) {
             need(Capability.IMAGE_EDIT);
+            Objects.requireNonNull(progress, "progress");
             Requests.imageEdit(request);
             List<BufferedImage> images = ImageEdits.decode(request.images());
             ImageRequest drawn = ImageEdits.request(request, images);
-            return drawAsync(id(), drawn, upsampling(id(), drawn, images, editRequests(id(), drawn, images)));
+            return drawAsync(id(), drawn, upsampling(id(), drawn, images, editRequests(id(), drawn, images)), progress);
         }
     }
 }

@@ -55,6 +55,27 @@ class DiffusionProgressIT {
         assertEquals(everyStep(4), heard);
     }
 
+    /** A run's own sink hears its steps as the process-wide one does, and is let go of when the run is done. */
+    @Test
+    void anImageRunsOwnSinkHearsEachStep() {
+        var dit = HfCache.find("black-forest-labs/FLUX.2-klein-base-4b-fp8", "flux-2-klein-base-4b-fp8.safetensors");
+        var vae = HfCache.find("Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors");
+        var llm = HfCache.find("Comfy-Org/z_image_turbo", "split_files/text_encoders/qwen_3_4b.safetensors");
+        assumeTrue(dit.isPresent() && vae.isPresent() && llm.isPresent(), "FLUX.2 klein not downloaded");
+        List<Step> own = new CopyOnWriteArrayList<>();
+        try (var model = new DiffusionModel(DiffusionModel.Config.builder()
+                .diffusionModel(dit.get().toString()).vae(vae.get().toString()).llm(llm.get().toString()).build())) {
+            listen();
+            model.generateAsync(new DiffusionModel.Request("a fornax at dusk", 256, 256, 3, 4.0, 7),
+                    (step, steps, seconds) -> own.add(new Step(step, steps))).join();
+            model.generate(new DiffusionModel.Request("a fornax at dawn", 256, 256, 2, 4.0, 7));
+        }
+        assertEquals(everyStep(3), own, "the second run, without a sink of its own, told it nothing");
+        var both = new java.util.ArrayList<>(everyStep(3));
+        both.addAll(everyStep(2));
+        assertEquals(both, heard);
+    }
+
     @Test
     void aVideoReportsEachStep() {
         String ltx = "Lightricks/LTX-2.5";

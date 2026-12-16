@@ -2,6 +2,7 @@ package org.fornax4j.api;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /**
  * A model that edits the images it is given, as its prompt says ({@link Capability#IMAGE_EDIT}): an image set that
@@ -38,5 +39,11 @@ public interface ImageEditor extends Model {
      * future stops the drawing in-process, at its next step; on a Fornax4j Server it hangs up, but the server draws on
      * (its reply isn't streamed, so it can't tell).
      */
-    CompletableFuture<List<Image>> editAsync(ImageEditRequest request);
+    default CompletableFuture<List<Image>> editAsync(ImageEditRequest request) { return editAsync(request, p -> {}); }
+
+    /**
+     * {@link #editAsync(ImageEditRequest)}, telling {@code progress} how far it has got, as
+     * {@link ImageMaker#generateAsync(ImageRequest, Consumer)} tells it.
+     */
+    CompletableFuture<List<Image>> editAsync(ImageEditRequest request, Consumer<Progress> progress);
 }

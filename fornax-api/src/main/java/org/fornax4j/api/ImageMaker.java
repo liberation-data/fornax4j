@@ -2,6 +2,7 @@ package org.fornax4j.api;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /**
  * A model that draws images from a prompt ({@link Capability#IMAGE}). Thread-safe; one image at a time per model, so
@@ -39,5 +40,16 @@ public interface ImageMaker extends Model {
      * hangs up, but the server goes on drawing the image under way (and the others asked for) until it is done: a reply
      * that isn't streamed writes nothing until then, so the server can't tell that its client has gone.
      */
-    CompletableFuture<List<Image>> generateAsync(ImageRequest request);
+    default CompletableFuture<List<Image>> generateAsync(ImageRequest request) { return generateAsync(request, p -> {}); }
+
+    /**
+     * {@link #generateAsync(ImageRequest)}, telling {@code progress} how far it has got: while it waits its turn for the
+     * model, as it loads the model (if it has to), as the model rewrites the prompt ({@link ImageRequest#upsample}), and
+     * after each sampling step, counted across every image asked for ({@link Progress#total}: the images times the
+     * steps; 0 while the steps aren't known). Take each as where the drawing is now, not as one call per step: a step
+     * may go untold. {@code progress} is called on a thread of Fornax4j's, not the caller's, so it should return
+     * quickly; an exception it throws fails the call. A request refused up front is thrown here, before a future is
+     * made.
+     */
+    CompletableFuture<List<Image>> generateAsync(ImageRequest request, Consumer<Progress> progress);
 }
