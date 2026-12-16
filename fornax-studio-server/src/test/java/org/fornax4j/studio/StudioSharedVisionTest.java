@@ -1,0 +1,111 @@
+package org.fornax4j.studio;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Path;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Chat and Vision of one GGUF share one loaded model (#991, from fornax-studio#297): a vision load answers chat too, so
+ * a chat request while it is loaded is lent it rather than loading the weights a second time, and a vision load after
+ * a chat one lets the chat copy go. Stubbed engines, so nothing real loads; which object is lent tells the sharing.
+ */
+class StudioSharedVisionTest {
+    static final String CHAT = "chat:unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf", VISION = "vision:qwen3.5-4b";
+
+    @TempDir Path dir;
+    private Studio studio;
+
+    @BeforeEach void start() throws Exception {
+        start(EnumSet.allOf(Catalog.Kind.class));
+    }
+
+    private void start(Set<Catalog.Kind> stubs) throws Exception {
+        stop();
+        Path cache = dir.resolve("hub");
+        ModelFiles.put(cache, "unsloth/Qwen3.5-4B-GGUF", "Qwen3.5-4B-Q4_K_M.gguf", ModelFiles.chat());
+        ModelFiles.put(cache, "unsloth/Qwen3.5-4B-GGUF", "mmproj-F16.gguf", new byte[100]);
+        studio = new Studio(new Catalog(cache), 1L << 30, null, stubs, dir.resolve("outputs"), (gguf, tokens) -> 1024L * tokens);
+    }
+
+    @AfterEach void stop() {
+        if (studio != null) studio.close();
+        studio = null;
+    }
+
+    private Catalog.Model model(String id) {
+        return studio.known(id, id.startsWith("vision:") ? Catalog.Kind.vision : Catalog.Kind.chat);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> listed(String id) {
+        return ((List<Map<String, Object>>) studio.status().get("models")).stream()
+                .filter(m -> m.get("id").equals(id)).findFirst().orElseThrow(() -> new AssertionError("no " + id));
+    }
+
+    private boolean pooled(String id) { return studio.isLoaded(id); }
+
+    @Test void aChatRequestWhileTheVisionModelIsLoadedIsLentIt() throws Exception {
+        Object seer;
+        try (var vision = studio.lease(model(VISION), Engines.Seer.class)) { seer = vision.model(); }
+        try (var chat = studio.lease(model(CHAT), Engines.Chat.class)) {
+            assertSame(seer, chat.model());
+            assertFalse(pooled(CHAT), "the chat model loads no copy of its own");
+        }
+        assertEquals(true, listed(CHAT).get("loaded"));
+        assertEquals(0L, ((Number) listed(CHAT).get("residentBytes")).longValue());
+        assertEquals(true, listed(VISION).get("loaded"));
+    }
+
+    @Test void aVisionLoadAfterAChatOneLetsTheChatCopyGo() throws Exception {
+        Object own;
+        try (var chat = studio.lease(model(CHAT), Engines.Chat.class)) { own = chat.model(); }
+        assertTrue(pooled(CHAT));
+        Object seer;
+        try (var vision = studio.lease(model(VISION), Engines.Seer.class)) { seer = vision.model(); }
+        assertFalse(pooled(CHAT), "the chat copy is unloaded once the vision model answers for it");
+        try (var chat = studio.lease(model(CHAT), Engines.Chat.class)) {
+            assertSame(seer, chat.model());
+            assertNotSame(own, chat.model());
+        }
+        assertEquals(true, listed(CHAT).get("loaded"));
+    }
+
+    @Test void aChatCopyInUseIsKeptUntilItIsDone() throws Exception {
+        try (var chat = studio.lease(model(CHAT), Engines.Chat.class)) {
+            try (var vision = studio.lease(model(VISION), Engines.Seer.class)) {
+                assertNotSame(chat.model(), vision.model());
+            }
+            assertTrue(pooled(CHAT), "a chat in progress keeps its model");
+        }
+    }
+
+    @Test void aChatModelAloneLoadsWithoutTheProjector() throws Exception {
+        try (var chat = studio.lease(model(CHAT), Engines.Chat.class)) {
+            assertFalse(chat.model() instanceof Engines.Seer, "a chat load is the chat engine alone");
+        }
+        assertFalse(pooled(VISION));
+        assertEquals(false, listed(VISION).get("loaded"));
+    }
+
+    @Test void aChatLoadOfAnotherContextThanTheVisionModelsLoadsItsOwn() throws Exception {
+        try (var vision = studio.lease(model(VISION), Engines.Seer.class)) { vision.model(); }
+        studio.load(CHAT, 4096);
+        assertTrue(pooled(CHAT), "a size asked for that the vision model hasn't is the chat model's own load");
+        assertEquals(4096, listed(CHAT).get("contextLength"));
+    }
+
+    @Test void aStubbedVisionModelIsntLentToARealChatModel() throws Exception {
+        start(EnumSet.of(Catalog.Kind.vision));
+        try (var vision = studio.lease(model(VISION), Engines.Seer.class)) { vision.model(); }
+        assertEquals(false, listed(CHAT).get("loaded"), "a stub answers for no real model");
+    }
+}

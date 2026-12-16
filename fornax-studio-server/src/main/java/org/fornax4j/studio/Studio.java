@@ -46,6 +46,11 @@ final class Studio implements AutoCloseable, ModelListing {
      * by id: the pool may hold them too.
      */
     private final Map<String, Catalog.Model> variants = new ConcurrentHashMap<>();
+    /**
+     * The GGUF of each chat and vision model leased, by id: a vision model's load answers chat too, so a chat model of
+     * the same GGUF uses it while it is loaded rather than loading the weights again (#991).
+     */
+    private final Map<String, Catalog.Model> languageModels = new ConcurrentHashMap<>();
     /** Each GGUF's trained window ({@link ModelFacts}), by path, size and time, so a listing reads a header once. */
     private final Map<String, Integer> windows = new ConcurrentHashMap<>();
     /** Each GGUF's KV cache at a context, by path, size, time and tokens, as the engine reads it from the header. */
@@ -194,12 +199,61 @@ final class Studio implements AutoCloseable, ModelListing {
      * ({@link VariantMismatchException}); without one, it is lent with whatever it has.
      */
     private <M extends AutoCloseable> ModelPool.Lease<M> lease(Catalog.Model m, Class<M> type, int contextLength) {
+        Path gguf = m.kind() == Catalog.Kind.chat || m.kind() == Catalog.Kind.vision ? m.path("gguf") : null;
+        if (gguf != null) languageModels.put(m.id(), m);
+        if (m.kind() == Catalog.Kind.chat && gguf != null) {
+            var shared = visionLoad(m, gguf, contextLength);
+            if (shared != null) {
+                @SuppressWarnings("unchecked") ModelPool.Lease<M> lent = (ModelPool.Lease<M>) shared;
+                unloadIdle(m.id());   // its own copy, if one was loaded before the vision model was
+                return lent;
+            }
+        }
         // A stub loads nothing, so it holds nothing of the budget; a language model holds its KV cache besides its weights.
         int context = takesContext(m) ? (contextLength > 0 ? contextLength : defaultContext(m)) : 0;
         // a header that can't be read for it counts no KV cache, as before sizes: the engine's load then says what is wrong
         long size = stubbed(m.kind()) ? 0 : m.sizeBytes() + (context > 0 ? Math.max(0, kvOrNone(m, context)) : 0);
-        return pool.acquire(m.id(), size, 1, ModelPool.Admission.ON_DEMAND, context > 0 ? context : null,
+        var lease = pool.acquire(m.id(), size, 1, ModelPool.Admission.ON_DEMAND, context > 0 ? context : null,
                 contextLength > 0, () -> type.cast(load(m, context)));
+        // the vision model answers chat now, so a chat model's copy of the same weights is let go once it is idle
+        if (m.kind() == Catalog.Kind.vision && gguf != null)
+            for (String chat : sharers(m.id(), gguf, Catalog.Kind.vision)) unloadIdle(chat);
+        return lease;
+    }
+
+    /**
+     * A lease of the loaded vision model of {@code chat}'s GGUF, which answers chat too (#991); null when none is loaded,
+     * it is stubbed and the chat model isn't (or the other way round), or it has another context than one asked for.
+     * Loads nothing: a chat model alone loads without the vision model's projector.
+     */
+    private ModelPool.Lease<Engines.Chat> visionLoad(Catalog.Model chat, Path gguf, int contextLength) {
+        for (String vision : sharers(chat.id(), gguf, Catalog.Kind.chat)) {
+            try {
+                return pool.acquire(vision, 0, 1, ModelPool.Admission.EXISTING, contextLength > 0 ? contextLength : null,
+                        contextLength > 0, () -> { throw new IllegalStateException("not loaded"); });
+            } catch (org.fornax4j.NotLoadedException | VariantMismatchException e) {
+                // unloaded since, or of another context than the one asked for: the chat model loads its own
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The other models leased of the same GGUF as {@code id}: the vision ones, for a chat model ({@code kind} chat), or
+     * the chat ones, for a vision model; of those the pool holds loaded, stubbed as {@code id}'s kind is or isn't.
+     */
+    private List<String> sharers(String id, Path gguf, Catalog.Kind kind) {
+        Catalog.Kind other = kind == Catalog.Kind.chat ? Catalog.Kind.vision : Catalog.Kind.chat;
+        if (stubbed(kind) != stubbed(other)) return List.of();
+        Set<String> loaded = pool.entries().stream().filter(ModelPool.Entry::loaded).map(ModelPool.Entry::key).collect(Collectors.toSet());
+        return languageModels.values().stream()
+                .filter(m -> !m.id().equals(id) && m.kind() == other && gguf.equals(m.path("gguf")) && loaded.contains(m.id()))
+                .map(Catalog.Model::id).sorted().toList();
+    }
+
+    /** Unloads the model if it is loaded and not in use; one in use stays until it is idle, and the pool's reaper unloads it. */
+    private void unloadIdle(String id) {
+        if (pool.entries().stream().anyMatch(e -> e.key().equals(id) && e.loaded() && !e.inUse())) pool.unload(id);
     }
 
     /** Seconds the model's last load took, or null if this run hasn't loaded it. */
@@ -408,9 +462,13 @@ final class Studio implements AutoCloseable, ModelListing {
             if (e.loaded() || e.loading()) resident.merge(LocalModels.variantOf(e.key()), e.sizeBytes(), Long::sum);
         for (var v : variants.values())
             if (!v.id().contains(LocalModels.VARIANT) && entries.containsKey(v.id()) && entries.get(v.id()).loaded()) all.add(v);
+        // a chat model whose GGUF a loaded vision model answers for is loaded too, in that model's memory (#991)
+        Set<String> sharedLoad = all.stream().filter(m -> m.kind() == Catalog.Kind.chat && m.path("gguf") != null)
+                .filter(m -> !sharers(m.id(), m.path("gguf"), Catalog.Kind.chat).isEmpty())
+                .map(Catalog.Model::id).collect(Collectors.toSet());
         for (Catalog.Model m : all) {
             var e = entries.get(m.id());
-            boolean loaded = e != null && e.loaded() || variantLoaded.contains(m.id());
+            boolean loaded = e != null && e.loaded() || variantLoaded.contains(m.id()) || sharedLoad.contains(m.id());
             List<Object> parts = new ArrayList<>();
             for (var p : m.parts()) parts.add(Json.obj("role", p.role(), "repo", p.repo(), "file", p.file(), "present", p.present()));
             models.add(Json.obj(
