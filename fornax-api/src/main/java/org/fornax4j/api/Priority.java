@@ -25,7 +25,8 @@ public enum Priority {
     BATCH,
     /**
      * Work nobody waits for: as batch work, but after it. A background job waits for the batch jobs queued before or
-     * after it, and has no bound: it stays parked as long as live or interactive work keeps coming.
+     * after it, and one already running parks at its next step for a batch job that comes, handing it the device's
+     * turn. It has no bound: it stays parked as long as live or interactive work keeps coming.
      */
     BACKGROUND;
 
@@ -107,11 +108,14 @@ public enum Priority {
 
     /**
      * The class {@code name} is on the wire, in any case; empty for a name that is none. Its letters are ASCII's: a
-     * dotless {@code ı}, which {@code equalsIgnoreCase} would take for an {@code i}, is none of them.
+     * dotless {@code ı}, which {@code equalsIgnoreCase} would take for an {@code i}, is none of them, nor a Kelvin sign,
+     * which {@code toLowerCase} makes a {@code k}.
      */
     public static Optional<Priority> fromWire(String name) {
         if (name == null) return Optional.empty();
-        String asked = name.strip().toLowerCase(Locale.ROOT);
+        String stripped = name.strip();
+        if (!stripped.chars().allMatch(c -> c < 0x80)) return Optional.empty();
+        String asked = stripped.toLowerCase(Locale.ROOT);
         for (Priority p : values())
             if (p.wire().equals(asked)) return Optional.of(p);
         return Optional.empty();

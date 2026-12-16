@@ -100,6 +100,7 @@ class PriorityTest {
         assertEquals(Optional.empty(), fromWire("urgent"));
         assertEquals(Optional.empty(), fromWire("ınteractıve"), "a dotless i is no i");
         assertEquals(Optional.empty(), fromWire("lİve"), "nor a dotted capital one");
+        assertEquals(Optional.empty(), fromWire("bacKground"), "nor a Kelvin sign a k, though it lowercases to one");
         assertEquals(Optional.empty(), fromWire(""));
         assertEquals(Optional.empty(), fromWire(null));
         assertEquals("X-Fornax-Priority", HEADER);
