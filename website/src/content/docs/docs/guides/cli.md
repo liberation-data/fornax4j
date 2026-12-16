@@ -213,6 +213,7 @@ with `--yes` or piped they are printed once and the pull goes on.
 - **What a community fine-tune may do**, by the base's kind. Language models: "Community fine-tunes can follow
   instructions hidden in web pages, files or tool output more readily than the original. If it uses tools, keep its
   permissions narrow." Image, video and audio models: "Community fine-tunes can make content the original wouldn't."
+
 [Fine-tunes of a set](/docs/guides/models/#fine-tunes-of-a-set) has the details.
 
 A gated repo (`ltx-2.5-distilled`, for one) needs its terms accepted on its huggingface.co page and a token in

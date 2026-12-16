@@ -128,6 +128,14 @@ class PullFineTuneTest {
         assertEquals(1, o.split("Community fine-tunes can ", -1).length - 1, o);
     }
 
+    /** A variant named at a terminal is still asked to download; end of input at that question is no. */
+    @Test void aNamedVariantAtATerminalIsAskedToDownloadAndEndOfInputIsNo() throws Exception {
+        String o = pull("", "z-image-turbo", "--from", TUNE, "--variant", "q4_k_m");
+        assertFalse(o.contains("Which precision?"), o);
+        assertTrue(o.contains("Download ") && o.endsWith("[Y/n] Nothing was downloaded.\n"), o);
+        assertFalse(o.contains("is ready"), o);
+    }
+
     /** {@code fornax pull org/repo} of a repo whose card names a catalogue set's model: that set's fine-tune (#931). */
     @Test void aRepoWhoseCardNamesASetsModelIsPulledAsItsFineTune() throws Exception {
         fake.cardData(TUNE, "{\"base_model\": \"" + ModelCatalog.require("z-image-turbo").parts().get(0).primary().repo() + "\"}");
