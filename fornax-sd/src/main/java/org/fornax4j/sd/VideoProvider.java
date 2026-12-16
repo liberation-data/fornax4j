@@ -53,13 +53,8 @@ public final class VideoProvider extends InProcessProvider {
         @Override public LocalProvider create(FornaxConfig config, Shared shared) { return new VideoProvider(shared); }
     }
 
-    /**
-     * What a clip takes besides the set's files, counted in its size in the pool's budget: the most memory (the GPU's
-     * and the process's, at one instant) that LTX-2.5 distilled's default clip took above the files' size, measured on
-     * Vulkan on a Strix Halo (a 672x448 draft refined at 1344x896, 49 frames, with sound: 45.4 GB, less the set's
-     * 39.7 GB). A larger clip takes more.
-     */
-    static final long ACTIVATION_BYTES = 45_420_232_704L - 39_689_918_812L;
+    /** What a clip takes besides the set's files, counted in its size in the pool's budget ({@link VideoGeneration#ACTIVATION_BYTES}). */
+    static final long ACTIVATION_BYTES = VideoGeneration.ACTIVATION_BYTES;
 
     /**
      * A loaded set, as the provider calls it: stable-diffusion.cpp's model ({@link #engine}), or a test's stand-in, so
@@ -168,8 +163,7 @@ public final class VideoProvider extends InProcessProvider {
         VideoGeneration.check(set.title(), d.twoStage(), d.cfgFixed(), d.twoStage(), cfg);
         String ff = ffmpeg.get();
         if (ff == null)
-            throw new IllegalStateException("making a video needs ffmpeg, which writes its mp4, and none was found: install "
-                    + "ffmpeg (on the PATH, or where Homebrew puts it)");
+            throw new IllegalStateException(Mp4.NO_FFMPEG);
         long seed = r.seed() != null ? r.seed() : ImageGeneration.randomSeed();
         // the engine's own check of the prompt, before anything loads
         VideoGeneration.request(r.prompt(), r.width(), r.height(), r.frames(), r.fps(), steps, cfg, seed, false, d.strength(), null);

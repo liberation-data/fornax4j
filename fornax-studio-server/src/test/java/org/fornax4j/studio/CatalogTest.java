@@ -308,7 +308,7 @@ class CatalogTest {
         bytes("acme/LTX-GGUF", "a", "ltx-Q8_0.gguf", longTensorName(GgufHeaderTest.gguf("general.architecture", "ltxv")));
         var catalog = new Catalog(root);
         assertEquals(List.of(), catalog.chatModels());
-        assertEquals(List.of("acme/Long-GGUF its GGUF header can't be read: a tensor name of 70 bytes"),
+        assertEquals(List.of("acme/Long-GGUF its GGUF header can't be read: a tensor name of 70 bytes, longer than llama.cpp takes (63 at most)"),
                 catalog.unreadable().stream().map(u -> u.repo() + " " + u.reason()).toList());
     }
 

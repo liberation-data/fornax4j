@@ -9,16 +9,26 @@
     <properties>
         <fornax.version>0.4.3</fornax.version>
     </properties>
+    <!-- The BOM names the natives jar at its own version (#795), which may be an earlier release's. -->
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.fornax4j</groupId>
+                <artifactId>fornax-bom</artifactId>
+                <version>${fornax.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
     <dependencies>
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-llama</artifactId>
-            <version>${fornax.version}</version>
         </dependency>
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-natives-macos-aarch64-metal</artifactId>
-            <version>${fornax.version}</version>
         </dependency>
     </dependencies>
 </project>

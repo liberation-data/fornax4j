@@ -120,11 +120,14 @@ jobs:
           mkdir -p build/native/linux-x86_64-vulkan
           ./gradlew --no-daemon publishToMavenLocal -Pversion="$VERSION" -Dmaven.repo.local="$RUNNER_TEMP/m2"
           repo="$RUNNER_TEMP/m2/org/fornax4j"
-          for a in fornax fornax-api fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-server fornax-cli \
-                   fornax-natives-linux-x86_64-vulkan; do
-            for f in "$a-$VERSION.pom" "$a-$VERSION.jar" "$a-$VERSION-sources.jar" "$a-$VERSION-javadoc.jar"; do
-              [ -f "$repo/$a/$VERSION/$f" ] || { echo "::error::$f was not built"; exit 1; }
-              [ -f "$repo/$a/$VERSION/$f.asc" ] || { echo "::error::$f was not signed"; exit 1; }
+          # the natives jar at natives.properties' artifact.version, not this build's (#795)
+          nat=$(sed -n 's/^artifact\.version=//p' native/natives.properties)
+          for av in fornax fornax-api fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-server fornax-cli \
+                    "fornax-natives-linux-x86_64-vulkan@$nat"; do
+            a=${av%@*} v=$VERSION; [ "$av" = "$a" ] || v=${av#*@}
+            for f in "$a-$v.pom" "$a-$v.jar" "$a-$v-sources.jar" "$a-$v-javadoc.jar"; do
+              [ -f "$repo/$a/$v/$f" ] || { echo "::error::$f was not built"; exit 1; }
+              [ -f "$repo/$a/$v/$f.asc" ] || { echo "::error::$f was not signed"; exit 1; }
             done
           done
           for a in fornax-bom fornax-natives; do   # POMs only

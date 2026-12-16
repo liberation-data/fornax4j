@@ -61,9 +61,12 @@ final class BundledNatives {
             Path versioned = root.toRealPath().resolve(version());
             ours &= makeOurs(versioned);
             URL archive = loader.getResource(ROOT + dir + "/" + NativesArchive.ARCHIVE);
+            URL from = archive != null ? archive : loader.getResource(ROOT + dir + "/" + file);
+            // the engines' natives, built per backend (not ONNX Runtime's, under <os>-<arch>/ alone): the ones this build binds to
+            if (!dir.equals(platform)) checkStamp(from, dir, expected());
             Path lib = archive != null
                     ? unpacked(archive, loader.getResource(ROOT + dir + "/" + NativesArchive.LIST), versioned, dir, ours).resolve(file)
-                    : extract(loader.getResource(ROOT + dir + "/" + file), versioned.resolve(dir), file, ours);
+                    : extract(from, versioned.resolve(dir), file, ours);
             if (verbose()) System.err.println("fornax: " + name + " from " + dir + " natives, at " + lib);
             return Optional.of(lib);
         } catch (IOException e) {
@@ -72,6 +75,70 @@ final class BundledNatives {
             err.initCause(e);
             throw err;
         }
+    }
+
+    /** Beside an engines' natives jar's libraries: the jar's version and the hash of the native sources they were built from. */
+    static final String STAMP = "SOURCE.txt";
+
+    /**
+     * The natives this fornax-core binds to: the fornax-natives version its build named, and the hash of the native
+     * sources those are built from ({@code org/fornax4j/natives-expected.properties}, which Fornax4j's build writes).
+     *
+     * @param version the fornax-natives version
+     * @param inputs  the hash, as native/natives.properties' {@code artifact.inputs} pins it
+     */
+    record Expected(String version, String inputs) {}
+
+    private static volatile Expected expected;
+
+    /** {@link Expected}, read once; null for a fornax-core built without it (not by Fornax4j's build), which checks nothing. */
+    static Expected expected() {
+        Expected e = expected;
+        if (e != null) return e;
+        try (InputStream in = BundledNatives.class.getResourceAsStream("natives-expected.properties")) {
+            if (in == null) return null;
+            var p = new java.util.Properties();
+            p.load(in);
+            return expected = new Expected(p.getProperty("version", "?"), p.getProperty("inputs", ""));
+        } catch (IOException e2) {
+            throw new UnsatisfiedLinkError("Fornax could not read fornax-core's natives-expected.properties: " + e2.getMessage());
+        }
+    }
+
+    /**
+     * Refuses the natives jar that {@code library} (a resource in its {@code dir}) is in, unless its {@link #STAMP} says
+     * it was built from the native sources this fornax-core binds to ({@code expected}; null checks nothing). Its
+     * functions are called by name and signature with nothing to check them by, so one built from other sources (an
+     * older or newer fornax-natives than the one the BOM names, pinned by hand) could crash the JVM or compute wrong. A
+     * jar without a stamp is refused too: every natives jar since 0.4.4 has one, so one without is from 0.4.3 or before.
+     * A library folder given by {@code fornax.library.path} or {@code FORNAX_LIBRARY_PATH} is the user's to vouch for,
+     * and isn't checked.
+     */
+    static void checkStamp(URL library, String dir, Expected expected) {
+        if (expected == null || library == null) return;
+        String u = library.toExternalForm();
+        String jar = u.startsWith("jar:") && u.contains("!/") ? u.substring(u.lastIndexOf('/', u.indexOf("!/")) + 1, u.indexOf("!/")) : u;
+        String text;
+        try {
+            URL stamp = java.net.URI.create(u.substring(0, u.lastIndexOf('/') + 1) + STAMP).toURL();
+            text = read(stamp);
+        } catch (IOException | IllegalArgumentException e) {
+            text = null;   // no stamp
+        }
+        String needs = " This fornax-core needs fornax-natives " + expected.version() + ": import org.fornax4j:fornax-bom and give"
+                + " the natives jar no version of its own (Gradle: runtimeOnly(\"org.fornax4j:fornax-natives-" + dir + "\")), or pin"
+                + " fornax-natives-" + dir + " at " + expected.version() + ".";
+        if (text == null)
+            throw new UnsatisfiedLinkError("The " + dir + " natives in " + jar + " don't say what they were built from, as natives jars"
+                    + " before 0.4.4 don't, so Fornax can't tell they match the functions this fornax-core calls." + needs);
+        String version = "?", inputs = null;
+        for (String line : text.split("\\R")) {
+            if (line.startsWith("Fornax4j natives ")) version = line.substring("Fornax4j natives ".length()).split("[:, ]", 2)[0];
+            if (line.startsWith("inputs: ")) inputs = line.substring("inputs: ".length()).strip();
+        }
+        if (!expected.inputs().equals(inputs))
+            throw new UnsatisfiedLinkError("The " + dir + " natives in " + jar + " (fornax-natives " + version + ") were built from other"
+                    + " native sources than this fornax-core binds to, so their functions may not be the ones it calls." + needs);
     }
 
     /** {@link NativeLibrary#bundledSet}: the folder every library {@code list} names was extracted to, or empty. */

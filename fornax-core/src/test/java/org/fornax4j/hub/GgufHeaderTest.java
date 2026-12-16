@@ -473,4 +473,56 @@ public class GgufHeaderTest {
         assertEquals(List.of("text-generation"), h.get(GgufHeader.TAGS));
         assertFalse(GgufHeader.speech(h));
     }
+
+    /** A header of one tensor of one dimension, named {@code name}. */
+    private static byte[] oneTensor(String name) { return gguf(List.of(name), "general.architecture", "ltxv"); }
+
+    /** Each engine's GGML_MAX_NAME, as Fornax4j builds it (#930). */
+    @Test void eachEnginesNameLimitIsAsItIsBuilt() {
+        assertEquals(160, GgufHeader.nameLimit("stable-diffusion.cpp"));
+        assertEquals(128, GgufHeader.nameLimit("acestep.cpp"));
+        assertEquals(128, GgufHeader.nameLimit("yue2.cpp"));
+        assertEquals(64, GgufHeader.nameLimit("llama.cpp"));
+        assertEquals(64, GgufHeader.nameLimit("whisper.cpp"));
+        assertEquals(64, GgufHeader.nameLimit(null));
+        assertEquals(java.util.Optional.empty(), GgufHeader.nameTooLong(159, "stable-diffusion.cpp"));
+        assertEquals(java.util.Optional.of("a tensor name of 160 bytes, longer than stable-diffusion.cpp takes (159 at most)"),
+                GgufHeader.nameTooLong(160, "stable-diffusion.cpp"));
+        assertEquals(java.util.Optional.of("a tensor name of 64 bytes, longer than llama.cpp takes (63 at most)"),
+                GgufHeader.nameTooLong(64, null));
+    }
+
+    /** A table is read for any engine: its longest name is kept for the one that loads it to hold it to. */
+    @Test void aTableKeepsItsLongestNameRatherThanRefusingPastGgmlsDefault() {
+        String name = "video_embeddings_connector.transformer_1d_blocks.0.attn1.to_gate_logits.weight";   // 78 bytes
+        var t = GgufHeader.table(new java.io.ByteArrayInputStream(gguf(List.of("w", name, "b"), "general.architecture", "ltxv")))
+                .orElseThrow();
+        assertEquals(name.length(), t.longestName());
+        assertEquals(java.util.Set.of("w", name, "b"), t.shapes().keySet());
+        assertEquals(1023, GgufHeader.table(new java.io.ByteArrayInputStream(oneTensor("x".repeat(1023)))).orElseThrow().longestName());
+        // past any engine's: a damaged header
+        assertTrue(GgufHeader.table(new java.io.ByteArrayInputStream(oneTensor("x".repeat(1024)))).isEmpty());
+    }
+
+    @Test void contentsHoldsNamesToTheEngineThatLoadsTheFile() throws Exception {
+        Path file = write("long.gguf", oneTensor("t".repeat(70)));
+        var e = assertThrows(java.io.IOException.class, () -> GgufHeader.contents(file));
+        assertEquals("a tensor name of 70 bytes, longer than llama.cpp takes (63 at most)", e.getMessage());
+        assertEquals("t".repeat(70), GgufHeader.contents(file, "acestep.cpp").tensors().get(0).name());
+        var past = assertThrows(java.io.IOException.class,
+                () -> GgufHeader.contents(write("longer.gguf", oneTensor("t".repeat(130))), "acestep.cpp"));
+        assertEquals("a tensor name of 130 bytes, longer than acestep.cpp takes (127 at most)", past.getMessage());
+    }
+
+    /** A name is counted in its UTF-8 bytes, as ggml counts it, not in characters: by the reader and a table built alike. */
+    @Test void aNamesLengthIsItsUtf8BytesNotItsCharacters() throws Exception {
+        String name = "é".repeat(35);   // 35 characters, 70 bytes
+        var read = GgufHeader.table(new java.io.ByteArrayInputStream(oneTensor(name))).orElseThrow();
+        assertEquals(70, read.longestName());
+        assertEquals(70, new GgufHeader.Table(read.metadata(), read.shapes()).longestName());
+        Path file = write("utf8.gguf", oneTensor(name));
+        assertEquals("a tensor name of 70 bytes, longer than llama.cpp takes (63 at most)",
+                assertThrows(java.io.IOException.class, () -> GgufHeader.contents(file)).getMessage());
+        assertEquals(name, GgufHeader.contents(file, "stable-diffusion.cpp").tensors().get(0).name());
+    }
 }

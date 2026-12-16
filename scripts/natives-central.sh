@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# The natives jars built outside the release's own natives, ONNX Runtime's org.fornax4j:fornax-onnxruntime-<platform>
-# and ffmpeg's org.fornax4j:fornax-ffmpeg-<platform>, are each published at a version of their own, artifact.version in
-# native/onnxruntime/onnxruntime.properties or native/ffmpeg/ffmpeg.properties, and only when Maven Central hasn't got
-# it (#793, #894). <natives> below is onnxruntime or ffmpeg.
+# The natives jars are each published at a version of their own, and only when Maven Central hasn't got it: ONNX
+# Runtime's org.fornax4j:fornax-onnxruntime-<platform> (#793), ffmpeg's org.fornax4j:fornax-ffmpeg-<platform> (#894) and
+# the engines' org.fornax4j:fornax-natives-<platform> (#795), at artifact.version in native/onnxruntime/onnxruntime.properties,
+# native/ffmpeg/ffmpeg.properties or native/natives.properties. <natives> below is onnxruntime, ffmpeg or natives.
 #
 # natives-central.sh <natives> check
 #   Whether the release builds and publishes them, or takes the ones Central has. Exit 0 with on_central=false when
@@ -24,7 +24,8 @@
 # A pin is the SHA-256 of the jar's libraries, the files under org/fornax4j/natives/<platform>/: of the library itself
 # when there is one (ONNX Runtime's), and of the list sha256sum makes of them, sorted by name, when there are several
 # (ffmpeg's four, fornax-av's shim and on Linux fornax-av-sandbox, and their ffmpeg.sha256). The jar must hold its one library that is always there
-# (libonnxruntime; the shim, libfornax_av).
+# (libonnxruntime; the shim, libfornax_av). The engines' jars hold their libraries packed (natives.tar.xz), with the list
+# of their SHA-256s that unpacking checks them by (natives.sha256): their pin is that list's SHA-256.
 #
 # Asks Central as little as it can: when every platform is pinned, a release published them, so it downloads each jar
 # with one GET and asks whether it is there only when that fails; else one HEAD each (on-central.sh). Its probes and
@@ -39,11 +40,13 @@ natives=${1:-}
 case $natives in
   onnxruntime) title="ONNX Runtime" ;;
   ffmpeg) title=FFmpeg ;;
-  *) echo "usage: natives-central.sh onnxruntime|ffmpeg check | inputs | pins <maven repository>"; exit 2 ;;
+  natives) title="Fornax4j natives" ;;
+  *) echo "usage: natives-central.sh onnxruntime|ffmpeg|natives check | inputs | pins <maven repository>"; exit 2 ;;
 esac
 shift
 artifact=fornax-$natives
-props=${NATIVES_PROPERTIES:-$here/../native/$natives/$natives.properties}
+if [ "$natives" = natives ]; then props=${NATIVES_PROPERTIES:-$here/../native/natives.properties}
+else props=${NATIVES_PROPERTIES:-$here/../native/$natives/$natives.properties}; fi
 on_central=${ON_CENTRAL:-$here/../.github/scripts/on-central.sh}
 repo=${CENTRAL_REPO:-https://repo1.maven.org/maven2}
 deadline=$(( $(date +%s) + ${CENTRAL_BUDGET:-1200} ))
@@ -56,12 +59,14 @@ lib_of() {
   case $natives in
     onnxruntime) echo "org/fornax4j/natives/$1/libonnxruntime.$ext" ;;
     ffmpeg) if [ "$ext" = dll ]; then echo "org/fornax4j/natives/$1/fornax_av.dll"; else echo "org/fornax4j/natives/$1/libfornax_av.$ext"; fi ;;
+    natives) echo "org/fornax4j/natives/$1/natives.sha256" ;;
   esac
 }
 # the SHA-256 of a jar's libraries (above); fails when the jar hasn't got the one it always has
 lib_sha() {
   local jar=$1 dir="org/fornax4j/natives/$2/" files f
   unzip -Z1 "$jar" "$(lib_of "$2")" > /dev/null 2>&1 || return 1
+  if [ "$natives" = natives ]; then unzip -p "$jar" "$(lib_of "$2")" | sha256; return; fi
   files=$(unzip -Z1 "$jar" 2> /dev/null | grep "^${dir}[^/]\{1,\}\$" | LC_ALL=C sort)
   if [ "$(wc -l <<< "$files")" = 1 ]; then unzip -p "$jar" "$files" | sha256; return; fi
   for f in $files; do printf '%s  %s\n' "$(unzip -p "$jar" "$f" | sha256)" "${f#"$dir"}"; done | sha256
@@ -84,7 +89,7 @@ case ${1:-} in
     done
     exit 0 ;;
   check | inputs) mode=$1 ;;
-  *) echo "usage: natives-central.sh onnxruntime|ffmpeg check | inputs | pins <maven repository>"; exit 2 ;;
+  *) echo "usage: natives-central.sh onnxruntime|ffmpeg|natives check | inputs | pins <maven repository>"; exit 2 ;;
 esac
 
 tmp=$(mktemp -d) || exit 2; trap 'rm -rf "${tmp:?}"' EXIT
@@ -119,11 +124,16 @@ fetch() {
 # as fetch, but exits 2 when it couldn't
 download() { fetch || { echo "::error::couldn't download $artifact-$p $v; run it again"; exit 2; }; }
 # a problem for each line of $tmp/$p.jar's SOURCE.txt that isn't the pinned version, repository, commit and inputs
+# (the engines' jars: the stamp beside their libraries, naming artifact.version and the inputs hash)
 check_source() {
-  local source line k
-  source=$(unzip -p "$tmp/$p.jar" "META-INF/$natives/SOURCE.txt" 2> /dev/null)
-  [[ $(head -1 <<< "$source") == "$title $(get version)"[,:]* ]] || problem "isn't $title $(get version): its SOURCE.txt starts '$(head -1 <<< "$source")'"
-  for k in repository:source.repository commit:source.commit inputs:artifact.inputs; do
+  local source line k keys=(repository:source.repository commit:source.commit inputs:artifact.inputs) first
+  if [ "$natives" = natives ]; then
+    source=$(unzip -p "$tmp/$p.jar" "org/fornax4j/natives/$p/SOURCE.txt" 2> /dev/null); first="$title $v"; keys=(inputs:artifact.inputs)
+  else
+    source=$(unzip -p "$tmp/$p.jar" "META-INF/$natives/SOURCE.txt" 2> /dev/null); first="$title $(get version)"
+  fi
+  [[ $(head -1 <<< "$source") == "$first"[,:]* ]] || problem "isn't $first: its SOURCE.txt starts '$(head -1 <<< "$source")'"
+  for k in "${keys[@]}"; do
     line="${k%%:*}: $(get "${k#*:}")"
     grep -qxF "$line" <<< "$source" || problem "wasn't built from these inputs: its SOURCE.txt has no '$line' (raise artifact.version)"
   done

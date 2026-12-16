@@ -248,6 +248,14 @@ class MemoryCheckTest {
             try (var f = new java.io.RandomAccessFile(large.toFile(), "rw")) { f.setLength(1L << 43); }   // sparse: more than a machine has
             MemoryCheck.files("fornax_fake", "x", List.of(large), said::add, machine);
             assertTrue(said.get(0).startsWith("x may not fit: it needs about 8796.1 GB of memory (its files: some may be freed"), said.toString());
+            // a video clip's working memory is counted with its files (#947): over what is free, said as both
+            said.clear();
+            MemoryCheck.files("fornax_fake", "x", List.of(gguf), 62 * GB, said::add, machine);
+            assertTrue(said.get(0).startsWith("x may not fit: it needs about 62.0 GB of memory (its files 0.0 GB, working memory 62.0 GB, measured), and 60.0 GB is free"),
+                    said.toString());
+            said.clear();
+            MemoryCheck.files("fornax_fake", "x", List.of(gguf), 1, said::add, machine);
+            assertTrue(said.isEmpty(), said.toString());
             java.nio.file.Files.writeString(lib, "libvulkan.so.1");
             System.setProperty(GpuCheck.ALLOW_CPU, "true");
             said.clear();

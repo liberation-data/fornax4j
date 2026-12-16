@@ -48,7 +48,7 @@ class CommandsTest {
 
     @Test
     void eachCommandHasHelp() {
-        for (var c : List.of(List.of("image", "--width"), List.of("song", "--lyrics"), List.of("speak", "--list-voices"),
+        for (var c : List.of(List.of("image", "--width"), List.of("video", "--size"), List.of("song", "--lyrics"), List.of("speak", "--list-voices"),
                 List.of("transcribe", "--words"), List.of("see", "--mmproj"), List.of("server", "--api-key"))) {
             assertEquals(0, run(c.get(0), "--help"), c.get(0));
             assertTrue(out.toString().startsWith("usage: fornax " + c.get(0)), out.toString());
@@ -288,8 +288,8 @@ class CommandsTest {
         assertEquals("Try it: fornax image flux2-klein \"a brick kiln at dusk\"", Pull.tryIt(ModelCatalog.require("flux2-klein")));
         assertTrue(Pull.tryIt(ModelCatalog.require("qwen-image-edit")).contains("--ref"));   // it refuses to run without one
         assertEquals("Try it: fornax song yue2 \"acoustic folk, warm male vocal\"", Pull.tryIt(ModelCatalog.require("yue2")));
-        assertTrue(Pull.tryIt(ModelCatalog.require("ltx-2.5-distilled"))
-                .startsWith("Try it: fornax server -m ltx-2.5-distilled --budget-gb 64, then POST /v1/videos"));   // #554
+        assertEquals("Try it: fornax video ltx-2.5-distilled \"a fox in the snow at dusk\"",
+                Pull.tryIt(ModelCatalog.require("ltx-2.5-distilled")));   // #554, in this process since #947
         // the server detects (#751); segmentation still runs from Java alone
         assertEquals("Try it: fornax server -m grounding-dino-tiny, then POST /v1/detections",
                 Pull.tryIt(ModelCatalog.require("grounding-dino-tiny")));
@@ -321,7 +321,7 @@ class CommandsTest {
         Map<Kind, String> runs = Map.ofEntries(Map.entry(Kind.CHAT, "chat"), Map.entry(Kind.VISION, "see"),
                 Map.entry(Kind.EMBEDDING, "server"), Map.entry(Kind.RERANK, "server"), Map.entry(Kind.SPEECH, "speak"),
                 Map.entry(Kind.TRANSCRIPTION, "transcribe"), Map.entry(Kind.IMAGE, "image"), Map.entry(Kind.SONG, "song"),
-                Map.entry(Kind.VIDEO, "server"), Map.entry(Kind.VAD, "transcribe"), Map.entry(Kind.DETECTION, "server"));
+                Map.entry(Kind.VIDEO, "video"), Map.entry(Kind.VAD, "transcribe"), Map.entry(Kind.DETECTION, "server"));
         var kinds = java.util.EnumSet.noneOf(Kind.class);
         int asked = 0, ran = 0;   // the supplied hub is the one each command is run with
         for (ModelSet m : ModelCatalog.all()) {
@@ -351,6 +351,8 @@ class CommandsTest {
             // it is downloaded, saying why, as the server's route refuses a detection
             if (m.kind() == Kind.DETECTION && said.contains("this server can't detect objects: detection runs on ONNX Runtime"))
                 continue;
+            // video needs ffmpeg, looked for before its set (tens of GB) is downloaded
+            if (m.kind() == Kind.VIDEO && said.contains("making a video needs ffmpeg")) continue;
             // --vad fetches the Whisper model it runs with first
             String fetched = m.kind() == Kind.VAD ? Transcribe.MODEL : m.id();
             assertTrue(said.contains("[fornax] downloading " + fetched + ": "), m.id() + ": " + said);

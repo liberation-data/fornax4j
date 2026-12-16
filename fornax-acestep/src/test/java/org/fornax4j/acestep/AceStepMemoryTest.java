@@ -235,6 +235,18 @@ class AceStepMemoryTest {
         }
     }
 
+    /** An LM is read for acestep.cpp, built for names past ggml's default of 64 bytes, not refused as llama.cpp would (#930). */
+    @Test void anLmsNamesAreHeldToAcestepCppsLimit() throws Exception {
+        Path dit = Files.write(dir.resolve("dit.gguf"), GgufHeaderTest.gguf("acestep-dit.embedding_length", 2048L,
+                "acestep-dit.feed_forward_length", 6144L, "acestep-dit.block_count", 24L, "acestep.patch_size", 2L));
+        Path lm = dir.resolve("lm.gguf");
+        String config = "{\"num_hidden_layers\": 36, \"num_key_value_heads\": 8, \"head_dim\": 128, \"hidden_size\": 2560,"
+                + " \"intermediate_size\": 9728, \"vocab_size\": 217204}";
+        gguf(lm, GgufHeaderTest.gguf("general.architecture", "acestep-lm", "acestep.config_json", config),
+                Map.of("model.embed_tokens.weight", 0L, "model.layers.0." + "x".repeat(100) + ".weight", 1024L), 1L << 20);
+        assertEquals(1024, AceStepMemory.shape(Map.of("dit", dit, "lm", lm)).lmHeadBytes());
+    }
+
     /**
      * A GGUF of this header with these tensors (one dimension each, Q8_0, at these offsets into the data), the file
      * made {@code length} long without writing it (sparse).

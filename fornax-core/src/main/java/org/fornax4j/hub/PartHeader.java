@@ -62,11 +62,14 @@ final class PartHeader {
     final Map<String, Tensor> tensors;
     /** Its shape as a text encoder, where it is one Fornax4j can read. */
     final Optional<TextEncoders.Shape> encoder;
+    /** A GGUF's longest tensor name, in bytes, as its table says ({@link GgufHeader.Table#longestName}); 0 for safetensors. */
+    final int longestName;
 
-    private PartHeader(boolean gguf, Map<String, Tensor> tensors, Optional<TextEncoders.Shape> encoder) {
+    private PartHeader(boolean gguf, Map<String, Tensor> tensors, Optional<TextEncoders.Shape> encoder, int longestName) {
         this.gguf = gguf;
         this.tensors = tensors;
         this.encoder = encoder;
+        this.longestName = longestName;
     }
 
     /** A GGUF's header, from its tensor table and metadata. */
@@ -77,7 +80,7 @@ final class PartHeader {
             for (int i = 0, j = shape.length - 1; i < j; i++, j--) { long t = shape[i]; shape[i] = shape[j]; shape[j] = t; }
             tensors.put(name(name), new Tensor(shape, false));
         });
-        return new PartHeader(true, tensors, TextEncoders.shape(table.metadata()));
+        return new PartHeader(true, tensors, TextEncoders.shape(table.metadata()), table.longestName());
     }
 
     /** A safetensors file's header, from its JSON ({@link #safetensors}). */
@@ -99,7 +102,7 @@ final class PartHeader {
             String module = key.endsWith(".weight") ? key.substring(0, key.length() - ".weight".length()) : null;
             tensors.put(name(key), new Tensor(shape, module != null && quantized.contains(module)));
         }
-        return new PartHeader(false, tensors, TextEncoders.safetensorsShape(json));
+        return new PartHeader(false, tensors, TextEncoders.safetensorsShape(json), 0);
     }
 
     private static String name(String tensor) {

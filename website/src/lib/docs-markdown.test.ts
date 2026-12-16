@@ -403,12 +403,13 @@ test('the docs\' version: a pre-release counts, a code block\'s other numbers do
         doc('a.md', '```kotlin\nimplementation(platform("org.fornax4j:fornax-bom:0.5.0-rc1"))\njvmTarget = "21.0.1"\n```'),
         doc('b.md', 'org.fornax4j:fornax-cli:0.5.0-rc1, as `java -version` 25.0.1 says.'),
     ]), '0.5.0-rc1');
-    // A platform's natives jar (x86_64) is a module too: its version counts like any other's.
+    // The selector POM fornax-natives is at the release's version, like any module.
     assert.throws(() => releasedVersionOf([
-        doc('a.md', 'org.fornax4j:fornax-bom:0.4.2'), doc('b.md', 'org.fornax4j:fornax-natives-linux-x86_64-vulkan:0.4.1'),
+        doc('a.md', 'org.fornax4j:fornax-bom:0.4.2'), doc('b.md', 'org.fornax4j:fornax-natives:0.4.1'),
     ]), /more than one Fornax4j version: 0\.4\.2 \(a\.md\); 0\.4\.1 \(b\.md\)/);
-    // ONNX Runtime's and ffmpeg's platform jars have a version of their own (RELEASING.md), not the release's.
+    // The platform natives jars (the engines', ONNX Runtime's, ffmpeg's) have a version of their own (RELEASING.md), not the release's.
     assert.equal(releasedVersionOf([
+        doc('n.md', 'org.fornax4j:fornax-natives-linux-x86_64-vulkan:0.4.1'),
         doc('a.md', 'org.fornax4j:fornax-bom:0.4.2 and org.fornax4j:fornax-onnxruntime:0.4.2'),
         doc('b.md', 'org.fornax4j:fornax-onnxruntime-linux-aarch64:1.29.0-1, org.fornax4j:fornax-onnxruntime-linux-x86_64:1.29.0-1'),
         doc('c.md', 'org.fornax4j:fornax-ffmpeg-macos-aarch64:9.1-1'),

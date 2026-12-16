@@ -34,15 +34,67 @@ include 'fornax-examples' // runnable demos (not published)
 include 'fornax-bench'    // A/B against ComfyUI's HTTP API (not published)
 include 'fornax-studio-server' // the local HTTP backend Fornax Studio (the desktop app) starts (not published)
 
+// The natives jars published at a version of their own (ONNX Runtime's, ffmpeg's and the engines'): what goes into
+// them is hashed and pinned as artifact.inputs, each named key's line of the properties file (key=value), then each
+// file's bytes, after its path relative to this directory when named is true. A change to any of it without a new
+// artifact.version would make jars unlike the ones already on Maven Central at that version, so every build fails
+// until the pin is changed (below), and the release then finds the new version missing from Central and builds it.
+def inputsHash = { Properties props, List<String> keys, List<File> files, boolean named ->
+    java.security.MessageDigest.getInstance('SHA-256').with { md ->
+        keys.each { k -> md.update("$k=${props.getProperty(k, '')}\n".getBytes('UTF-8')) }
+        files.each { f ->
+            if (named) md.update((rootDir.toPath().relativize(f.toPath()).toString().replace(File.separatorChar, (char) '/') + '\n').getBytes('UTF-8'))
+            md.update(f.bytes)
+        }
+        md.digest().encodeHex().toString()
+    }
+}
+
+// The engines' natives jars, org.fornax4j:fornax-natives-<os>-<arch>-<backend> (#795): published at
+// native/natives.properties' artifact.version, the release that first published these natives, and only when Maven
+// Central hasn't got it. Their inputs are what native/build.sh builds the libraries from: build.sh itself, the engines'
+// pins (engines.properties), the patches to them (native/patches/**), the headers beside build.sh (native/*.h), the
+// symbols each library exports (exports.map), and each engine module's shim (<module>/native/**). Not native/ffmpeg/ or
+// native/onnxruntime/, whose jars are versioned apart (below), nor native/test/, which no library holds.
+def natives = new Properties()
+file('native/natives.properties').withInputStream { natives.load(it) }
+gradle.ext.natives = natives
+def filesUnder = { File dir -> java.nio.file.Files.walk(dir.toPath()).withCloseable { w -> w.filter { java.nio.file.Files.isRegularFile(it) }.map { it.toFile() }.toList() } }
+def nativeInputFiles = (['native/build.sh', 'native/engines.properties', 'native/exports.map'].collect { file(it) }
+        + file('native').listFiles().findAll { it.isFile() && it.name.endsWith('.h') }
+        + filesUnder(file('native/patches'))
+        + rootDir.listFiles().findAll { it.isDirectory() && it.name.startsWith('fornax-') && new File(it, 'native').isDirectory() }
+                .collectMany { filesUnder(new File(it, 'native')) })
+        .unique().sort { rootDir.toPath().relativize(it.toPath()).toString().replace(File.separatorChar, (char) '/') }
+def nativeInputs = inputsHash(natives, ['platforms'], nativeInputFiles, true)
+gradle.ext.nativeInputs = nativeInputs
+if (nativeInputs != natives.getProperty('artifact.inputs')) {
+    // The first change in a release's cycle moves artifact.version to that release; later ones only change the hash.
+    def developing = providers.gradleProperty('version').getOrElse('') - '-SNAPSHOT'
+    def nativesVersion = natives.getProperty('artifact.version', '')
+    def raise = developing && developing != nativesVersion
+            ? "set artifact.version=$developing (from $nativesVersion, which a release has published or will), " : ''
+    throw new GradleException("The engines' native sources changed (native/build.sh, engines.properties, exports.map, " +
+            "native/*.h, native/patches/ or a module's native/): their hash is $nativeInputs, not the pinned " +
+            "${natives.getProperty('artifact.inputs')}. In native/natives.properties, ${raise}set artifact.inputs=$nativeInputs " +
+            "and delete any artifact.sha256 lines (RELEASING.md)")
+}
+// -Pfornax.natives.central=true (the release, when scripts/natives-central.sh natives check found artifact.version on
+// Maven Central and checked it there): no projects for the jars, so nothing builds or publishes them again; fornax-cli
+// takes them from Central at artifact.version.
+def nativesFromCentral = providers.gradleProperty('fornax.natives.central').getOrElse('false').toBoolean()
+gradle.ext.nativesFromCentral = nativesFromCentral
+
 // Natives jars, org.fornax4j:fornax-natives-<os>-<arch>-<backend>: the engines' libraries from build/native/ (see
 // native/build.sh), one jar per platform and backend. A platform is included only when its libraries have been built,
-// unless -Pfornax.natives.require=true (the release build), which fails on a missing one. -Pfornax.natives=... lists others.
+// unless -Pfornax.natives.require=true (the release build), which fails on a missing one. -Pfornax.natives=... lists
+// others; by default, natives.properties' platforms.
 def nativePlatforms = providers.gradleProperty('fornax.natives')
-        .getOrElse('linux-x86_64-vulkan,macos-aarch64-metal').split(',')*.trim()
+        .getOrElse(natives.getProperty('platforms')).split(',')*.trim()
 def requireNatives = providers.gradleProperty('fornax.natives.require').getOrElse('false').toBoolean()
 gradle.ext.nativePlatforms = nativePlatforms  // every platform a release publishes a natives jar for
 gradle.ext.nativesDirs = [:]  // platform -> its build/native/ directory, for the natives jars in build.gradle
-nativePlatforms.each { platform ->
+if (!nativesFromCentral) nativePlatforms.each { platform ->
     // native/build.sh names a directory by `uname -m`, which is arm64 on macOS
     def built = file("build/native/${platform.startsWith('macos-aarch64-') ? platform.replace('aarch64', 'arm64') : platform}")
     if (!built.isDirectory()) {
@@ -76,13 +128,8 @@ def ortArtifactVersion = ort.getProperty('artifact.version', '')
 if (!(ortArtifactVersion ==~ /${java.util.regex.Pattern.quote(ortVersion)}-[0-9]+/)) {
     throw new GradleException("onnxruntime.properties: artifact.version is ONNX Runtime's version and a build number, such as $ortVersion-1, not '$ortArtifactVersion'")
 }
-def ortInputs = java.security.MessageDigest.getInstance('SHA-256').with { md ->
-    ['version', 'source.repository', 'source.commit', 'platforms', 'flags', 'flags.macos'].each { k ->
-        md.update("$k=${ort.getProperty(k, '')}\n".getBytes('UTF-8'))
-    }
-    md.update(file('native/onnxruntime/LICENSE').bytes)
-    md.digest().encodeHex().toString()
-}
+def ortInputs = inputsHash(ort, ['version', 'source.repository', 'source.commit', 'platforms', 'flags', 'flags.macos'],
+        [file('native/onnxruntime/LICENSE')], false)
 if (ortInputs != ort.getProperty('artifact.inputs')) {
     throw new GradleException("ONNX Runtime's inputs in native/onnxruntime/ changed: their hash is $ortInputs, not the pinned " +
             "${ort.getProperty('artifact.inputs')}. Raise artifact.version's build number (from $ortArtifactVersion), set " +
@@ -128,13 +175,8 @@ def ffmpegArtifactVersion = ffmpeg.getProperty('artifact.version', '')
 if (!(ffmpegArtifactVersion ==~ /${java.util.regex.Pattern.quote(ffmpegVersion)}-[0-9]+/)) {
     throw new GradleException("ffmpeg.properties: artifact.version is ffmpeg's version and a build number, such as $ffmpegVersion-1, not '$ffmpegArtifactVersion'")
 }
-def ffmpegInputs = java.security.MessageDigest.getInstance('SHA-256').with { md ->
-    ['version', 'source.repository', 'source.tag', 'source.commit', 'source.url', 'source.sha256', 'platforms', 'configure'].each { k ->
-        md.update("$k=${ffmpeg.getProperty(k, '')}\n".getBytes('UTF-8'))
-    }
-    ['allowlist.properties', 'build.sh', 'probe.c', 'COPYING.LGPLv2.1', 'NOTICE', 'fornax_av.c', 'fornax_av.h', 'shim_test.c', 'fornax_av_sandbox.c'].each { md.update(file("native/ffmpeg/$it").bytes) }
-    md.digest().encodeHex().toString()
-}
+def ffmpegInputs = inputsHash(ffmpeg, ['version', 'source.repository', 'source.tag', 'source.commit', 'source.url', 'source.sha256', 'platforms', 'configure'],
+        ['allowlist.properties', 'build.sh', 'probe.c', 'COPYING.LGPLv2.1', 'NOTICE', 'fornax_av.c', 'fornax_av.h', 'shim_test.c', 'fornax_av_sandbox.c'].collect { file("native/ffmpeg/$it") }, false)
 if (ffmpegInputs != ffmpeg.getProperty('artifact.inputs')) {
     throw new GradleException("ffmpeg's inputs in native/ffmpeg/ changed: their hash is $ffmpegInputs, not the pinned " +
             "${ffmpeg.getProperty('artifact.inputs')}. Raise artifact.version's build number (from $ffmpegArtifactVersion) and set " +

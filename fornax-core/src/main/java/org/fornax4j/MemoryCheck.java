@@ -93,6 +93,25 @@ public final class MemoryCheck {
                 gpu(library).flatMap(reader::room), notice);
     }
 
+    /**
+     * {@link #files(String, String, Collection, Consumer)} with the working memory a run takes besides the files, as
+     * measured for the engine and counted in the figure: a video clip's, which is several GB.
+     *
+     * @throws ModelTooLargeException   when the files and working memory are more than this machine has
+     * @throws NotEnoughMemoryException when they are more than is free now
+     */
+    public static void files(String library, String name, Collection<Path> files, long working, Consumer<String> notice) {
+        files(library, name, files, working, notice, MemoryReader.thisMachine());
+    }
+
+    static void files(String library, String name, Collection<Path> files, long working, Consumer<String> notice,
+                      MemoryReader reader) {
+        if (off()) return;
+        long weights = sizes(files);
+        check(name, need(weights + working), new Parts("its files " + gb(weights) + ", working memory " + gb(working)
+                + ", measured", 0), gpu(library).flatMap(reader::room), notice);
+    }
+
     /** What a language model's figure is made of. */
     static Parts parts(long files, long others, long kv) {
         return new Parts("weights " + gb(files) + (others > 0 ? ", with it " + gb(others) : "") + (kv > 0 ? ", KV cache " + gb(kv) + ", estimated" : "")

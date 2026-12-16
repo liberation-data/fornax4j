@@ -41,6 +41,14 @@ class ModelFactsTest {
         assertEquals("x".repeat(256), facts(false, "general.architecture", "qwen3", "general.name", "x".repeat(256)).name());
     }
 
+    /** Names are held to the engine that loads the file: a stable-diffusion.cpp model's 78-byte ones hide nothing (#930). */
+    @Test void aNamePastLlamaCppsLimitIsHeldToTheEnginesInstead() throws Exception {
+        Path f = Files.write(dir.resolve("video.gguf"), GgufHeaderTest.gguf(java.util.List.of("t".repeat(78)),
+                "general.architecture", "ltxv", "general.name", "Video"));
+        assertEquals(ModelFacts.NONE, ModelFacts.of(f, false));
+        assertEquals("Video", ModelFacts.of(f, false, "stable-diffusion.cpp").name());
+    }
+
     @Test void aChatModelHasNoDimensions() throws Exception {
         assertEquals(new ModelFacts(null, 4096), facts(false, "general.architecture", "qwen3",
                 "qwen3.embedding_length", 1024, "qwen3.context_length", 4096));

@@ -665,6 +665,15 @@ class FornaxServerTest {
     }
 
     /** A directory with a space in it (a Windows user name, macOS's Application Support) is a directory all the same. */
+    @Test void notLoadedCutsPathsWhetherOrNotTheProviderToldItAlready() {
+        var e = new org.fornax4j.NotLoadedException("CHAT:/home/u/models/m.gguf", 5);
+        for (var refused : new org.fornax4j.NotLoadedException[] {e, e.told()}) {
+            var error = ApiError.notLoaded(refused);
+            assertTrue(error.getMessage().contains("m.gguf is not loaded"), error.getMessage());
+            assertFalse(error.getMessage().contains("/home/u"), error.getMessage());
+        }
+    }
+
     @Test void withoutPathsCutsDirectoriesWithSpacesAndDriveLetterSlashes() {
         assertEquals("open model.gguf failed", ApiError.withoutPaths("open C:\\Users\\John Smith\\.cache\\model.gguf failed"));
         assertEquals("model.gguf: bad magic", ApiError.withoutPaths("/Users/jb/Library/Application Support/fornax/model.gguf: bad magic"));

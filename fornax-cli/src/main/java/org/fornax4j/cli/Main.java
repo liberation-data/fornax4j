@@ -36,6 +36,7 @@ public final class Main {
               rm <alias|org/name>      delete a model's files from the cache
               chat <model> ["prompt"]  chat with a GGUF language model (interactive without a prompt)
               image <model> "prompt"   draw an image (flux2-klein, ...)
+              video <model> "prompt"   make a video clip with sound (ltx-2.5-distilled, ...)
               song <model> "about"     make a song (ace-step-turbo, ...)
               speak ["text"]           text to speech (kokoro)
               transcribe <audio.wav>   speech to text (whisper-base.en)
@@ -51,7 +52,7 @@ public final class Main {
 
     private static final Map<String, String> COMMAND_USAGE = Map.ofEntries(
             Map.entry("pull", Pull.USAGE), Map.entry("list", Listing.USAGE), Map.entry("rm", Remove.USAGE),
-            Map.entry("chat", Chat.USAGE), Map.entry("image", Image.USAGE), Map.entry("song", Song.USAGE),
+            Map.entry("chat", Chat.USAGE), Map.entry("image", Image.USAGE), Map.entry("video", Video.USAGE), Map.entry("song", Song.USAGE),
             Map.entry("speak", Speak.USAGE), Map.entry("transcribe", Transcribe.USAGE), Map.entry("see", See.USAGE),
             Map.entry("server", Server.USAGE), Map.entry("test", SmokeTest.USAGE), Map.entry("info", Info.USAGE));
 
@@ -92,7 +93,7 @@ public final class Main {
         if (help == null) { err.println("fornax: unknown command " + cmd + "\n\n" + usage()); return 2; }
         try {
             Args a = keys ? Args.parse(rest, Keys.OPTIONS, Set.of())
-                    : Args.parse(rest, valueOptions(cmd), flags(cmd), cmd.equals("server") ? Server.SHORT : Map.of());
+                    : Args.parse(rest, valueOptions(cmd), flags(cmd), cmd.equals("server") ? Server.SHORT : cmd.equals("video") ? Video.SHORT : Map.of());
             if (a.has("help")) { out.println(help); return 0; }
             if (keys) return Keys.run(a, System.getenv(Keys.ENV), out, err);
             FornaxHub hub = hubs.get();
@@ -103,6 +104,7 @@ public final class Main {
                 case "rm" -> Remove.run(a, hub, out, in, terminal());
                 case "chat" -> Chat.run(a, hub, in, out, err);
                 case "image" -> Image.run(a, hub, out, err);
+                case "video" -> Video.run(a, hub, out, err);
                 case "song" -> Song.run(a, hub, in, out, err);
                 case "speak" -> Speak.run(a, hub, in, out, err);
                 case "transcribe" -> Transcribe.run(a, hub, out, err);
@@ -158,6 +160,7 @@ public final class Main {
             case "pull" -> Pull.OPTIONS;
             case "chat" -> Chat.OPTIONS;
             case "image" -> Image.OPTIONS;
+            case "video" -> Video.OPTIONS;
             case "song" -> Song.OPTIONS;
             case "speak" -> Speak.OPTIONS;
             case "transcribe" -> Transcribe.OPTIONS;
@@ -172,6 +175,7 @@ public final class Main {
         return switch (cmd) {
             case "chat" -> Chat.FLAGS;
             case "image" -> Image.FLAGS;
+            case "video" -> Video.FLAGS;
             case "song" -> Song.FLAGS;
             case "test" -> SmokeTest.FLAGS;
             case "speak" -> Speak.FLAGS;
