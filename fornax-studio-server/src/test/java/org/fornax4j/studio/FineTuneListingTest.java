@@ -26,29 +26,38 @@ class FineTuneListingTest {
     @TempDir Path root;
 
     /** The file a pull keeps {@link #REF}'s manifest in, as {@code FineTunes.manifest} names it: the reference made safe, and a hash. */
-    static String manifestFile() throws Exception {
-        byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(REF.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        return REF.replace("/", "--").replaceAll("[^A-Za-z0-9._+@-]", "_") + "." + java.util.HexFormat.of().formatHex(h, 0, 4) + ".json";
+    static String manifestFile() throws Exception { return manifestFile(REF); }
+
+    /** The file a pull keeps {@code ref}'s manifest in. */
+    static String manifestFile(String ref) throws Exception {
+        byte[] h = java.security.MessageDigest.getInstance("SHA-256").digest(ref.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return ref.replace("/", "--").replaceAll("[^A-Za-z0-9._+@-]", "_") + "." + java.util.HexFormat.of().formatHex(h, 0, 4) + ".json";
     }
 
     /** A kept fine-tune of LTX-2.5 distilled: its own diffusion model, the rest the base's. */
     private Path keep(Path sets, String name) throws Exception {
+        return keep(sets, REF, "ltx-2.5-distilled", "q8_0", "ink-tune-Q8_0.gguf", name);
+    }
+
+    /** A kept fine-tune {@code ref} of {@code base}: its own diffusion model, {@code file} of acme/ink-tune, the rest the base's. */
+    private Path keep(Path sets, String ref, String base, String variant, String file, String name) throws Exception {
         Files.createDirectories(sets);
-        Path manifest = sets.resolve(manifestFile());
+        Path manifest = sets.resolve(manifestFile(ref));
         Files.writeString(manifest, """
                 {
                   "reference": "%s",%s
-                  "base": "ltx-2.5-distilled",
+                  "base": "%s",
                   "repo": "acme/ink-tune",
                   "revision": null,
                   "commit": "%s",
-                  "variant": "q8_0",
+                  "variant": %s,
                   "kept": [],
                   "parts": {
-                    "diffusion_model": {"repo": "acme/ink-tune", "path": "ink-tune-Q8_0.gguf", "revision": "%s", "sha256": null}
+                    "diffusion_model": {"repo": "acme/ink-tune", "path": "%s", "revision": "%s", "sha256": null}
                   }
                 }
-                """.formatted(REF, name == null ? "" : "\n  \"name\": \"" + name + "\",", COMMIT, COMMIT));
+                """.formatted(ref, name == null ? "" : "\n  \"name\": \"" + name + "\",", base, COMMIT,
+                variant == null ? "null" : "\"" + variant + "\"", file, COMMIT));
         return manifest;
     }
 
@@ -68,6 +77,43 @@ class FineTuneListingTest {
         assertEquals(base.parts().stream().filter(p -> p.role().equals("vae")).findFirst().orElseThrow(),
                 tune.parts().stream().filter(p -> p.role().equals("vae")).findFirst().orElseThrow(), "a part it hasn't is the base's");
         assertEquals(tune, catalog.find("video:" + REF).orElseThrow(), "found by the id it is listed by");
+    }
+
+    @Test void itsOwnPartIsTheFileOfTheCommitItsPullPinnedNotRefsMains() throws Exception {
+        keep(root.resolve("sets"), "ink-tune");
+        Path cache = root.resolve("hub");
+        String newer = "fedcba9876543210fedcba9876543210fedcba98";
+        Path repo = cache.resolve("models--acme--ink-tune");
+        Path pinned = Files.createDirectories(repo.resolve("snapshots").resolve(COMMIT)).resolve("ink-tune-Q8_0.gguf");
+        Files.write(pinned, new byte[] {1});
+        Files.write(Files.createDirectories(repo.resolve("snapshots").resolve(newer)).resolve("ink-tune-Q8_0.gguf"), new byte[] {2, 2});
+        Files.createDirectories(repo.resolve("refs"));
+        Files.writeString(repo.resolve("refs").resolve("main"), newer);
+        var tune = new Catalog(cache, List.of(), new FineTunes(root.resolve("sets"))).find("video:" + REF).orElseThrow();
+        assertEquals(pinned, tune.path("diffusion_model"), "the file its manifest pins, as the hub's pull and status have it");
+    }
+
+    @Test void aPartItTakesFromItsBaseIsFoundWhereTheBasesPresetFindsIt() throws Exception {
+        // Qwen-Image's text encoder is in either of two repos (anyPart): here only in the second
+        String ref = "qwen-image+acme/ink-tune";
+        keep(root.resolve("sets"), ref, "qwen-image", null, "qi-tune.safetensors", "qi-tune");
+        Path cache = root.resolve("hub");
+        ModelFiles.put(cache, "Comfy-Org/HunyuanVideo_1.5_repackaged", "split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors",
+                new byte[] {1});
+        var models = new Catalog(cache, List.of(), new FineTunes(root.resolve("sets"))).models();
+        var base = models.stream().filter(m -> m.id().equals("image:qwen-image-2512")).findFirst().orElseThrow();
+        var tune = models.stream().filter(m -> m.id().equals("image:" + ref)).findFirst().orElseThrow();
+        assertEquals("qi-tune", tune.name());
+        assertEquals("Comfy-Org/HunyuanVideo_1.5_repackaged", base.parts().stream().filter(p -> p.role().equals("llm")).findFirst().orElseThrow().repo());
+        assertEquals(base.path("llm"), tune.path("llm"), "the base preset's text encoder, wherever it found it");
+        assertEquals("acme/ink-tune", tune.parts().stream().filter(p -> p.role().equals("diffusion_model")).findFirst().orElseThrow().repo());
+    }
+
+    @Test void itCarriesTheFineTunesLicenceAndIsntListedWithoutItsBasesPreset() throws Exception {
+        keep(root.resolve("sets"), "ink-tune");
+        var catalog = new Catalog(root.resolve("hub"), List.of(), new FineTunes(root.resolve("sets")));
+        assertTrue(catalog.find("video:" + REF).orElseThrow().license().contains("acme/ink-tune"), "the fine-tune's own licence");
+        assertTrue(catalog.fineTunePresets(catalog.imagePresets()).isEmpty(), "no image preset runs LTX-2.5");
     }
 
     @Test void oneWithNoShortNameIsListedByItsReference() throws Exception {

@@ -303,6 +303,15 @@ class AnatomyTest {
         assertEquals(asked, fake.requests(), "a pulled fine-tune's anatomy asked the Hub");
     }
 
+    @Test void aFineTunesPullSaysTheShortNameItGaveItAndACatalogueSetsNone() throws Exception {
+        String stream = call("POST", "/api/models/pull", "{\"id\": \"ltx-2.5-distilled+" + TUNE + ":q8_0\"}").body();
+        String done = java.util.Arrays.stream(stream.split("\n\n")).filter(b -> b.startsWith("event: done\n")).findFirst()
+                .orElseThrow(() -> new AssertionError("no done event in:\n" + stream));
+        assertEquals("tune", Json.object(done.substring(done.indexOf("data: ") + 6)).get("name"), "derived from acme/Tune, as fornax pull names it");
+        String set = call("POST", "/api/models/pull", "{\"id\": \"ltx-2.5-distilled\"}").body();
+        assertTrue(set.contains("event: done") && !set.contains("\"name\""), set);
+    }
+
     @Test void anUnknownIdIs404AndOneThatIsNoReferenceIs400() throws Exception {
         for (String id : List.of("nonesuch", "video:nonesuch", "acme/Nothing:Q4_K_M", "chat:acme/Nothing/x.gguf",
                 "nonesuch+acme/Tune:q8_0", "video:ltx-2.5-distilled+acme/Other:q8_0")) {

@@ -446,22 +446,34 @@ final class Catalog {
      * The fine-tunes a pull has kept (fornax4j#931, #980) of a set one of {@code presets} runs, each as that preset with the
      * fine-tune's own parts: {@code <kind>:<reference>}, named by the short name its pull gave it (else its reference),
      * with its base's defaults and the fine-tune's licence. A preset is the base's where it takes the base's diffusion
-     * model from one of that part's sources, as preset ids aren't all catalogue names. A fine-tune whose manifest can't
-     * be read, or of a set no preset runs, isn't listed.
+     * model from one of that part's sources, as preset ids aren't all catalogue names. A part it takes from its base is
+     * the preset's, found where the preset found it (either of two repos, as {@link #anyPart} has it); its own is the
+     * file of the commit its pull pinned, as the hub's status has it, not another snapshot's at that path. A fine-tune
+     * whose manifest can't be read, or of a set no preset runs, isn't listed.
      */
     List<Model> fineTunePresets(List<Model> presets) {
         if (fineTunes == null) return List.of();
         List<ModelSet> catalogue = ModelCatalog.all();
         List<Model> out = new ArrayList<>();
         for (ModelSet set : fineTunes.saved(catalogue)) {
-            Optional<ModelSet> base = ModelCatalog.byName(set.fineTune().base()).filter(b -> b.fineTune() == null);
-            Optional<Model> preset = base.flatMap(b -> presets.stream().filter(p -> runs(p, b)).findFirst());
+            ModelSet base = ModelCatalog.base(set);
+            Optional<Model> preset = presets.stream().filter(p -> runs(p, base)).findFirst();
             if (preset.isEmpty()) continue;
             Model p = preset.get();
+            List<Part> parts = p.parts().stream().map(pp -> set.part(pp.role())
+                    .filter(own -> !base.part(pp.role()).equals(Optional.of(own)))
+                    .map(own -> pinned(pp.role(), own.primary())).orElse(pp)).toList();
             out.add(new Model(p.kind() + ":" + set.id(), p.kind(), fineTunes.nameOf(set, catalogue).orElse(set.id()), p.engine(),
-                    parts(set), p.defaults(), set.license()));
+                    parts, p.defaults(), set.license()));
         }
         return out;
+    }
+
+    /** A part by its source, at the revision it names, else in the model folders. */
+    private Part pinned(String role, ModelSet.Source source) {
+        Path p = HfCache.find(root, source).orElse(null);
+        if (p == null) p = inFolders(source.repo(), source.file());
+        return new Part(role, source.repo(), source.file(), p);
     }
 
     /** Whether the preset takes the set's diffusion model from one of that part's sources. */
