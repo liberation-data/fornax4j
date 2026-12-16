@@ -100,7 +100,7 @@ class PullFineTuneTest {
         assertTrue(o.matches("(?s).*\n    q4_k_m +\\d+ B\n.*"), o);
         assertTrue(o.matches("(?s).*\n    q8_0 +\\d+ B  the largest; free memory isn't known here   ← recommended\n.*"), o);
         assertTrue(o.contains("Taking q8_0, the largest; name another with :VARIANT or --variant.\n"), o);
-        assertTrue(o.contains(REF + " is ready\n"), o);
+        assertTrue(o.contains("\nready as \""), o);
     }
 
     /** At a terminal, the variant is asked, then the download, Enter taking the recommended one; --yes asks neither. */
@@ -112,18 +112,18 @@ class PullFineTuneTest {
         // the notes: after the plan, before the download is asked, once, and nothing to accept
         assertTrue(o.matches("(?s).*\nPlan\n.*\nCheck the licence: [^\n]*acme/Turbo: not stated; [^\n]*\n"
                 + "Community fine-tunes can make content the original wouldn't\\.\nDownload .*"), o);
-        assertTrue(o.contains("z-image-turbo+acme/Turbo:q4_k_m is ready"), o);
+        assertTrue(o.contains("\nready as \""), o);
 
         o = pull("", "z-image-turbo", "--from", TUNE);   // end of input at the variant's prompt
         assertTrue(o.endsWith("or type one: \nNothing was downloaded.\n"), o);
 
         o = pull("\nn\n", "z-image-turbo", "--from", TUNE);   // Enter for q8_0, then no
         assertTrue(o.contains("Download ") && o.endsWith("Nothing was downloaded.\n"), o);
-        assertFalse(o.contains("is ready"), o);
+        assertFalse(o.contains("ready as"), o);
 
         o = pull("", "z-image-turbo", "--from", TUNE, "--yes");
         assertFalse(o.contains("[Y/n]") || o.contains("Enter for"), o);
-        assertTrue(o.contains("Taking q8_0") && o.contains(REF + " is ready"), o);
+        assertTrue(o.contains("Taking q8_0") && o.contains("\nready as \""), o);
         assertEquals(1, o.split("Check the licence: ", -1).length - 1, o);   // printed once, and the pull goes on
         assertEquals(1, o.split("Community fine-tunes can ", -1).length - 1, o);
     }
@@ -133,7 +133,7 @@ class PullFineTuneTest {
         String o = pull("", "z-image-turbo", "--from", TUNE, "--variant", "q4_k_m");
         assertFalse(o.contains("Which precision?"), o);
         assertTrue(o.contains("Download ") && o.endsWith("[Y/n] Nothing was downloaded.\n"), o);
-        assertFalse(o.contains("is ready"), o);
+        assertFalse(o.contains("ready as"), o);
     }
 
     /** {@code fornax pull org/repo} of a repo whose card names a catalogue set's model: that set's fine-tune (#931). */
@@ -141,7 +141,7 @@ class PullFineTuneTest {
         fake.cardData(TUNE, "{\"base_model\": \"" + ModelCatalog.require("z-image-turbo").parts().get(0).primary().repo() + "\"}");
         String o = pull(false, "", TUNE + ":q8_0");
         assertTrue(o.startsWith("acme/Turbo is a fine-tune of z-image-turbo's model: pulled as a set beside it\n"), o);
-        assertTrue(o.contains(REF + " is ready"), o);
+        assertTrue(o.contains("\nready as \""), o);
         // --keep is a fine-tune's: taken here as it is after --from
         o = pull(false, "", TUNE, "--variant", "q8_0", "--keep", "llm");
         assertTrue(o.contains("z-image-turbo+acme/Turbo:q8_0: Z-Image Turbo, acme/Turbo Q8_0 (fine-tune)"), o);
@@ -160,7 +160,7 @@ class PullFineTuneTest {
         String o = pull(false, "", "z-image-turbo", "--from", "acme/One");
         assertFalse(o.contains("Which precision?"), o);
         assertTrue(o.contains("\nz-image-turbo+acme/One: more than this machine has for it\n"), o);
-        assertTrue(o.contains("z-image-turbo+acme/One is ready"), o);
+        assertTrue(o.contains("\nready as \""), o);
     }
 
     /**
@@ -197,12 +197,12 @@ class PullFineTuneTest {
         String o = pull("\n", "z-image-turbo", "--from", TUNE);   // Enter for q8_0
         assertTrue(o.matches("(?s).*\n    q8_0 +\\d+ B  [^\n]*already downloaded[^\n]*\n.*"), o);
         assertFalse(o.contains("[Y/n]"), o);
-        assertTrue(o.contains(REF + " is ready"), o);
+        assertTrue(o.contains("\nready as \""), o);
     }
 
     /** A variant typed in another case is the one listed; one not listed is a usage error, nothing downloaded. */
     @Test void aVariantTypedAtTheTerminalIsTakenInAnyCase() throws Exception {
-        assertTrue(pull("Q4_K_M\ny\n", "z-image-turbo", "--from", TUNE).contains("z-image-turbo+acme/Turbo:q4_k_m is ready"));
+        assertTrue(pull("Q4_K_M\ny\n", "z-image-turbo", "--from", TUNE).contains("\nready as \""));
         assertThrows(Args.UsageException.class, () -> pull("q5_k\n", "z-image-turbo", "--from", TUNE));
     }
 
@@ -223,9 +223,9 @@ class PullFineTuneTest {
         assertFalse(Files.exists(root.resolve("home/sets")), "nothing kept");
 
         o = pull("q4_k_m\ny\n", "z-image-turbo", "--from", TUNE);
-        assertTrue(o.contains("z-image-turbo+acme/Turbo:q4_k_m is ready"), o);
+        assertTrue(o.contains("\nready as \""), o);
         o = pull(false, "", "z-image-turbo", "--from", TUNE, "--variant", "q8_0");
-        assertTrue(o.contains("\nq8_0: more than this machine has for it\n") && o.contains(REF + " is ready"), o);
+        assertTrue(o.contains("\nq8_0: more than this machine has for it\n") && o.contains("\nready as \""), o);
     }
 
     /**
@@ -262,7 +262,7 @@ class PullFineTuneTest {
 
         // the pull offered takes the base's, and is ready
         assertEquals(0, run("pull", "z-image-turbo+acme/Turbo:q8_0", "--keep", "llm"), err());
-        assertTrue(out().contains(REF + " is ready"), out());
+        assertTrue(out().contains("\nready as \""), out());
     }
 
     /** Where only the smaller variant fits, it is recommended; with little room, the largest of those, said so. */
@@ -300,6 +300,8 @@ class PullFineTuneTest {
     @Test void aVariantForARepoThatIsntAFineTuneIsMisused() {
         var e = assertThrows(Args.UsageException.class, () -> pull(false, "", TUNE, "--variant", "q8_0"));   // no base_model
         assertTrue(e.getMessage().contains("--variant is for a fine-tune of a set, and acme/Turbo isn't one"), e.getMessage());
+        e = assertThrows(Args.UsageException.class, () -> pull(false, "", TUNE, "--as", "fox"));   // a name is a fine-tune's too
+        assertTrue(e.getMessage().contains("--as is for a fine-tune of a set, and acme/Turbo isn't one"), e.getMessage());
         assertFalse(Files.exists(root.resolve("hub")), "nothing downloaded");
     }
 
@@ -317,19 +319,101 @@ class PullFineTuneTest {
         return bytes.toString(StandardCharsets.UTF_8);
     }
 
+    /**
+     * A pull gives the fine-tune a short name to run it by (#931): its repo's name, made unique with its variant; the
+     * same set pulled again keeps it; --as picks another, checked before anything is downloaded; the name works where
+     * the reference does, fornax list shows it beside the reference, and fornax rm by it removes the set and the name.
+     */
+    @Test void aPulledFineTuneIsNamedShortAndGoesByIt() throws Exception {
+        assertEquals(0, run("pull", REF), err());
+        assertTrue(out().endsWith("\nready as \"turbo\"\n→ fornax image turbo \"a brick kiln at dusk\"\n"), out());
+        assertEquals(REF, ModelCatalog.byName("turbo").orElseThrow().id());
+        assertEquals(REF, ModelCatalog.byName("Turbo").orElseThrow().id());   // as any name: case ignored
+        assertEquals(REF, hub().named("turbo").orElseThrow().id());
+
+        // another variant of the same repo: the name made unique with its variant
+        assertEquals(0, run("pull", "z-image-turbo+acme/Turbo:q4_k_m"), err());
+        assertTrue(out().contains("\nready as \"turbo-q4_k_m\"\n"), out());
+        // the same set pulled again keeps its name
+        assertEquals(0, run("pull", REF), err());
+        assertTrue(out().contains("\nready as \"turbo\"\n"), out());
+
+        // --as: another name for it, in place of the one it had
+        assertEquals(0, run("pull", REF, "--as", "fox"), err());
+        assertTrue(out().endsWith("\nready as \"fox\"\n→ fornax image fox \"a brick kiln at dusk\"\n"), out());
+        assertTrue(ModelCatalog.byName("turbo").isEmpty(), "one name a set");
+        // refused before anything is downloaded: taken, a catalogue set's, not a name's shape, not a fine-tune
+        assertEquals(2, run("pull", "z-image-turbo+acme/Turbo:q4_k_m", "--as", "fox"));
+        assertTrue(err().contains("fox names " + REF + " already"), err());
+        assertEquals(2, run("pull", "z-image-turbo+acme/Turbo:q4_k_m", "--as", "qwen3-4b"));
+        assertTrue(err().contains("qwen3-4b is a catalogue set's name"), err());
+        assertEquals(2, run("pull", "z-image-turbo+acme/Turbo:q4_k_m", "--as", "Fox Den"));
+        assertTrue(err().contains("can't be a name"), err());
+        assertEquals(2, run("pull", "qwen3-4b", "--as", "q"));
+        assertTrue(err().contains("--as is for a fine-tune"), err());
+
+        assertEquals(0, run("list"), err());
+        assertTrue(out().contains("  fox (" + REF + ")  "), out());
+        assertTrue(out().contains("  turbo-q4_k_m (z-image-turbo+acme/Turbo:q4_k_m)  "), out());
+
+        assertEquals(0, run("rm", "fox", "--dry-run"), err());
+        assertTrue(out().startsWith("fox (" + REF + "): would free "), out());
+        assertEquals(0, run("rm", "fox"), err());
+        assertTrue(out().startsWith("fox (" + REF + "): freed "), out());
+        assertTrue(ModelCatalog.byName("fox").isEmpty() && ModelCatalog.byName(REF).isEmpty(), "the set and its name gone");
+        assertTrue(ModelCatalog.byName("turbo-q4_k_m").isPresent(), "the other kept");
+        assertEquals(1, run("rm", "fox"));   // its name gone with it, and what rm takes said
+        assertTrue(err().contains("No alias fox; fornax rm takes ") && err().contains("a fine-tune by its reference or short name"), err());
+        // the reference still pulls it, named again
+        assertEquals(0, run("pull", REF), err());
+        assertTrue(out().contains("\nready as \"turbo\"\n"), out());
+    }
+
+    /** {@code fornax pull NAME} pulls the fine-tune its short name names again, as its reference would; --as renames it. */
+    @Test void aFineTuneIsPulledAgainByItsShortName() throws Exception {
+        assertEquals(0, run("pull", REF), err());
+        assertEquals(0, run("pull", "turbo"), err());
+        assertTrue(out().endsWith("\nready as \"turbo\"\n→ fornax image turbo \"a brick kiln at dusk\"\n"), out());
+        assertEquals(0, run("pull", "turbo", "--as", "fox"), err());
+        assertTrue(out().contains("\nready as \"fox\"\n"), out());
+        assertEquals(REF, ModelCatalog.byName("fox").orElseThrow().id());
+    }
+
+    /**
+     * A set kept unnamed (by an older Fornax4j) pulled again in a home that can't be written now: the pull, its files all
+     * there, still succeeds, by its reference, saying it couldn't be named.
+     */
+    @Test void aPullThatCantNameTheSetEndsReadyByItsReference() throws Exception {
+        assertEquals(0, run("pull", REF), err());
+        Path sets = root.resolve("home/sets");
+        Path manifest;
+        try (Stream<Path> l = Files.list(sets)) { manifest = l.filter(f -> f.toString().endsWith(".json")).findFirst().orElseThrow(); }
+        Files.writeString(manifest, Files.readString(manifest).replace("  \"name\": \"turbo\",\n", ""));
+        Files.delete(sets.resolve(".names.lock"));
+        assertTrue(sets.toFile().setWritable(false));
+        try {
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(sets), "a user who can write anywhere");
+            assertEquals(0, run("pull", REF), err());
+            assertTrue(out().contains("\n" + REF + " couldn't be given a short name ("), out());
+            assertTrue(out().endsWith("\nready as \"" + REF + "\"\n→ fornax image " + REF + " \"a brick kiln at dusk\"\n"), out());
+        } finally {
+            sets.toFile().setWritable(true);
+        }
+    }
+
     @Test void aFineTuneIsPulledKeptListedAndRemovedByItsReference() throws Exception {
         assertEquals(0, run("pull", "z-image-turbo", "--from", TUNE, "--variant", "Q8_0", "--keep", "llm"), err());
         String o = out();
         assertTrue(o.startsWith("acme/Turbo\n" + REF + ": Z-Image Turbo, acme/Turbo Q8_0 (fine-tune) (stable-diffusion.cpp)"), o);
         assertTrue(o.matches("(?s).*\n  diffusion_model  q8_0 +\\d+ B  fine-tune\n.*"), o);
         assertTrue(o.matches("(?s).*\n  llm  +[0-9.]+ kB  base \\(kept\\)  already downloaded\n.*"), o);
-        assertTrue(o.contains(REF + " is ready\n"), o);
+        assertTrue(o.contains("\nready as \""), o);
         assertTrue(o.contains("Check the licence: a fine-tune can carry different terms from its base (for example, no "
                 + "commercial use). acme/Turbo: not stated; "), o);
-        assertTrue(o.contains("Try it: fornax image " + REF + " \"a brick kiln at dusk\""), o);
+        assertTrue(o.endsWith("\nready as \"turbo\"\n→ fornax image turbo \"a brick kiln at dusk\"\n"), o);
 
         Path manifest;
-        try (Stream<Path> l = Files.list(root.resolve("home/sets"))) { manifest = l.findFirst().orElseThrow(); }
+        try (Stream<Path> l = Files.list(root.resolve("home/sets"))) { manifest = l.filter(f -> f.toString().endsWith(".json")).findFirst().orElseThrow(); }
         String json = Files.readString(manifest);
         assertTrue(json.contains("\"kept\": [\"llm\"]"), json);
         assertTrue(json.contains("\"commit\": \"" + FakeHub.commit(TUNE) + "\""), json);
@@ -338,8 +422,8 @@ class PullFineTuneTest {
         assertEquals(8, ModelCatalog.imageSteps(ModelCatalog.byName(REF).orElseThrow()));
 
         assertEquals(0, run("list"), err());
-        assertTrue(out().matches("(?s).*Image \\(fornax image <alias>\\):.*" + java.util.regex.Pattern.quote(REF)
-                + " .*Z-Image Turbo, acme/Turbo Q8_0 \\(fine-tune\\).*"), out());
+        assertTrue(out().matches("(?s).*Image \\(fornax image <alias>\\):.*turbo \\(" + java.util.regex.Pattern.quote(REF)
+                + "\\) .*Z-Image Turbo, acme/Turbo Q8_0 \\(fine-tune\\).*"), out());
 
         // its own file gone, the listing says how to pull it again as it was kept
         try (Stream<Path> w = Files.walk(root.resolve("hub"))) {
@@ -349,8 +433,8 @@ class PullFineTuneTest {
         assertTrue(out().contains("partly downloaded (fornax pull " + REF + " --keep llm finishes it)"), out());
 
         assertEquals(0, run("rm", REF), err());
-        assertTrue(out().startsWith(REF + ": freed "), out());
-        assertTrue(ModelCatalog.byName(REF).isEmpty());
+        assertTrue(out().startsWith("turbo (" + REF + "): freed "), out());   // by its reference, said with its name
+        assertTrue(ModelCatalog.byName(REF).isEmpty() && ModelCatalog.byName("turbo").isEmpty());
         assertTrue(Files.exists(root.resolve("models").resolve(ModelCatalog.require("z-image-turbo").part("vae").orElseThrow().primary().file())),
                 "a model folder's files are never touched");
     }

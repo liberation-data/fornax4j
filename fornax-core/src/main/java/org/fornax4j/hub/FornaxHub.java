@@ -425,6 +425,31 @@ public final class FornaxHub {
         }
     }
 
+    /**
+     * Gives a fine-tune a pull has kept a short name to run it by, in place of its long reference (#931): {@code asked}
+     * ({@code --as}), else the one it has, else one made from its repo's name and made unique
+     * ({@link FineTunes#name(ModelSet, String, Collection)}). The name names it wherever a model's name is taken (a
+     * command, the server's {@code -m}, the API's {@code model}, Studio), until the set is removed.
+     *
+     * @return the name it has now
+     * @throws IllegalArgumentException for a name asked for that can't be one ({@link #fineTuneNameRefusal})
+     * @throws IOException where its manifest can't be read or written (a home that can't be written): its reference
+     *         still names it
+     */
+    public String nameFineTune(ModelSet fineTune, String asked) throws IOException { return fineTunes.name(fineTune, asked, catalogue); }
+
+    /** The short name a pull gave a fine-tune kept here; empty for none. */
+    public Optional<String> fineTuneName(ModelSet fineTune) { return fineTunes.nameOf(fineTune, catalogue); }
+
+    /**
+     * Why {@code asked} can't name the fine-tune {@code reference}, as {@link #nameFineTune} would refuse it; null where
+     * it can. For checking a name before anything is downloaded.
+     */
+    public String fineTuneNameRefusal(String asked, FineTuneRef reference) {
+        String id = FineTunes.base(reference, catalogue).map(b -> reference.withBase(b.id()).toString()).orElse(reference.toString());
+        return fineTunes.nameRefusal(asked, id, catalogue);
+    }
+
     /** The fine-tunes pulls have kept, by reference, from the disk alone; each in its base's place in a listing. */
     public List<ModelSet> savedSets() { return fineTunes.saved(catalogue); }
 
@@ -555,7 +580,10 @@ public final class FornaxHub {
     /** The sets this hub knows by name. */
     List<ModelSet> catalogue() { return catalogue; }
 
-    /** The set in this hub's catalogue with this id or alias, else the fine-tune of that reference a pull has kept. */
+    /**
+     * The set in this hub's catalogue with this id or alias, else the fine-tune a pull has kept, by its reference or its
+     * short name ({@link #nameFineTune}).
+     */
     Optional<ModelSet> alias(String name) {
         Optional<ModelSet> own = catalogue.stream().filter(m -> m.isNamed(name.strip())).findFirst();
         return own.isPresent() ? own : fineTunes.saved(name, catalogue);

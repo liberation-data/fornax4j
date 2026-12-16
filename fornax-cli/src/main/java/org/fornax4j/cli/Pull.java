@@ -41,14 +41,14 @@ import java.util.Optional;
  * into the Hugging Face cache. A repo's files become an ad hoc {@link ModelSet}, one part per file.
  */
 final class Pull {
-    static final java.util.Set<String> OPTIONS = java.util.Set.of("revision", "kind", "with", "from", "variant", "keep");
+    static final java.util.Set<String> OPTIONS = java.util.Set.of("revision", "kind", "with", "from", "variant", "keep", "as");
     /** {@code --yes}: a fine-tune's pull takes the recommended variant and downloads without asking (#931). */
     static final java.util.Set<String> FLAGS = java.util.Set.of("yes");
 
     static final String USAGE = """
             usage: fornax pull <alias> [--with GROUP] | <org/name>[@REV][:TAG] [file|glob...] [--revision REV] [--kind KIND]
-                   fornax pull <set>+<org/name>[@REV][:VARIANT] [--keep ROLE,...] [--yes]
-                   fornax pull <set> --from <org/name> [--variant VARIANT] [--revision REV] [--keep ROLE,...] [--yes]
+                   fornax pull <set>+<org/name>[@REV][:VARIANT] [--keep ROLE,...] [--as NAME] [--yes]
+                   fornax pull <set> --from <org/name> [--variant VARIANT] [--revision REV] [--keep ROLE,...] [--as NAME] [--yes]
 
               fornax pull qwen3-4b                                  an alias: every file it needs
               fornax pull flux3-klein --with pup                    and an optional part too (FLUX 3 Image Klein's
@@ -63,6 +63,7 @@ final class Pull {
                                                                     the rest from the set
               fornax pull ltx-2.5-distilled --from some/fine-tune --variant q8_0 --keep llm
                                                                     the same, keeping the set's own text encoder
+              fornax pull some/fine-tune --as fox                   named fox, to run as fornax video fox ...
 
             Files go to the Hugging Face cache (HF_HUB_CACHE, HF_HOME/hub or ~/.cache/huggingface/hub), the one
             `hf download` uses, so each sees the other's files. Files already there (or in FORNAX_MODEL_DIRS) are
@@ -85,7 +86,11 @@ final class Pull {
             (--yes doesn't). Each part's header is checked
             against the set's before anything is downloaded, and one of another shape is refused by name. The pull
             pins the repo's commit and each file's sha256 and keeps the set, so the reference names it in every
-            command, and in fornax server -m, from then on, offline too; fornax list shows it, fornax rm removes it.""".formatted(kindNames());
+            command, and in fornax server -m, from then on, offline too; fornax list shows it, fornax rm removes it.
+            It also gets a short name to type in place of the reference: --as NAME (lower-case letters, digits, '.',
+            '_', '-'), else the one it had, else the repo's name (some/fine-tune is fine-tune), made unique with its
+            variant or a number where another set has it. The name works wherever the reference does, until
+            fornax rm NAME removes the set.""".formatted(kindNames());
 
     private final FornaxHub hub;
     private final RepoIndex index;
@@ -109,7 +114,8 @@ final class Pull {
         if (fineTune.isPresent()) return pullFineTune(a, fineTune.get());
         if (a.options().containsKey("from"))
             throw new UsageException("--from is for a fine-tune of a set: fornax pull <set> --from <org/name>");
-        String fineTuneOption = a.options().containsKey("variant") ? "variant" : a.options().containsKey("keep") ? "keep" : null;
+        String fineTuneOption = a.options().containsKey("variant") ? "variant" : a.options().containsKey("keep") ? "keep"
+                : a.options().containsKey("as") ? "as" : null;
         if (fineTuneOption != null && ModelCatalog.byName(target).isPresent())
             throw new UsageException("--" + fineTuneOption + " is for a fine-tune of a set: fornax pull <set> --from <org/name>");
         String revision = a.option("revision", "main");
@@ -175,7 +181,8 @@ final class Pull {
 
     /**
      * The fine-tune the arguments name, if they name one: {@code <set>+<org/name>[@REV][:VARIANT]}, or a set with
-     * {@code --from <org/name>}, {@code --variant} and {@code --revision} (the one string's parts, given apart).
+     * {@code --from <org/name>}, {@code --variant} and {@code --revision} (the one string's parts, given apart), or the
+     * short name of one a pull has kept.
      *
      * @throws UsageException for {@code --from} after a name that isn't a catalogue set, or a part given twice
      */
@@ -191,7 +198,9 @@ final class Pull {
             try { return Optional.of(new FineTuneRef(base.id(), repo.repo(), repo.revision() != null ? repo.revision() : revision, variant)); }
             catch (IllegalArgumentException e) { throw new UsageException(e.getMessage()); }
         }
-        Optional<FineTuneRef> ref = FineTuneRef.tryParse(target);
+        // a kept fine-tune by its short name (#931) is pulled as its reference would be, not as a catalogue alias
+        Optional<FineTuneRef> ref = FineTuneRef.tryParse(target)
+                .or(() -> ModelCatalog.byName(target).map(ModelSet::fineTune).map(ModelSet.FineTune::reference));
         if (ref.isEmpty()) return ref;
         if (variant != null && ref.get().variant() != null) throw new UsageException("give the variant once: " + target + " or --variant");
         if (revision != null && ref.get().revision() != null) throw new UsageException("give the revision once: " + target + " or --revision");
@@ -261,6 +270,11 @@ final class Pull {
             if (e.reason() != HubException.Reason.OFFLINE || kept.isEmpty() || !java.util.Set.copyOf(kept.get().fineTune().kept()).equals(java.util.Set.copyOf(keep))) throw e;   // --keep in any order
             m = kept.get();
         }
+        String as = a.option("as", null);
+        if (as != null) {   // checked before anything is downloaded
+            String why = hub.fineTuneNameRefusal(as, m.fineTune().reference());
+            if (why != null) throw new UsageException(why);
+        }
         out.println(m.id() + ": " + m.title() + " (" + m.engine() + ")");
         planTable(m, plan);
         if (offer == null) notes(m, out);   // a set kept before, offline: its licence as it was saved
@@ -280,9 +294,16 @@ final class Pull {
         }
         pull(m);
         out.println(m.fineTune().repo() + " @ " + m.fineTune().commit().substring(0, 12) + ", kept in " + hub.setsFolder());
-        out.println(Main.style.fire(m.id() + " is ready"));
-        String hint = tryIt(m);
-        if (hint != null) out.println(hint);
+        // a short name to run it by (#931); the reference keeps naming it too
+        String name;
+        try { name = hub.nameFineTune(m, as); }
+        catch (IllegalArgumentException e) { throw new UsageException(e.getMessage()); }   // taken since it was checked
+        catch (IOException e) {   // kept, but a name couldn't be written (a home that can't be written): the reference names it
+            out.println(Main.style.warning(m.id() + " couldn't be given a short name (" + Main.describe(e) + "): run it by its reference"));
+            name = m.id();
+        }
+        out.println(Main.style.fire("ready as \"" + name + "\""));
+        command(m, name).ifPresent(h -> out.println(Main.style.next(h.command()) + h.then()));
         return 0;
     }
 
@@ -458,9 +479,12 @@ final class Pull {
      */
     record Hint(List<String> argv, String then) {
         /** The line printed after a pull: "Try it: fornax chat qwen3-4b", an argument with a space in quotes. */
-        String line() {
+        String line() { return "Try it: " + Main.style.command(command()) + then; }
+
+        /** The command alone, as typed: "fornax chat qwen3-4b", an argument with a space in quotes. */
+        String command() {
             var words = argv.stream().map(x -> x.matches("[-\\w.,/:@+=]+") ? x : "\"" + x + "\"").toList();
-            return "Try it: " + Main.style.command("fornax " + String.join(" ", words)) + then;
+            return "fornax " + String.join(" ", words);
         }
     }
 
@@ -469,8 +493,10 @@ final class Pull {
      * a segmentation model, which only Java code loads), and for a voice activity detector other than the one
      * {@code transcribe --vad} takes.
      */
-    static Optional<Hint> command(ModelSet m) {
-        String id = m.id();
+    static Optional<Hint> command(ModelSet m) { return command(m, m.id()); }
+
+    /** {@link #command(ModelSet)} with the set named {@code id}: a fine-tune by the short name its pull gave it. */
+    static Optional<Hint> command(ModelSet m, String id) {
         return Optional.ofNullable(switch (m.kind()) {
             case CHAT -> new Hint(List.of("chat", id), "");
             case VISION -> new Hint(List.of("see", id, See.isOcria(id) ? "page.png" : "picture.png"), "");

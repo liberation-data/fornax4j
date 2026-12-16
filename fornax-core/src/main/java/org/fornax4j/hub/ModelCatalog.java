@@ -256,12 +256,13 @@ public final class ModelCatalog {
 
     /**
      * The set with this id or alias, ignoring case; else the fine-tune of a catalogue set this reference names, if a pull
-     * has kept it in Fornax4j's own folder ({@link FineTunes#standard()}): read from its manifest, never the Hub, so that
-     * whatever takes a catalogue set's name takes a fine-tune's ({@code ltx-2.5-distilled+owner/repo:q8_0}) too.
+     * has kept it in Fornax4j's own folder ({@link FineTunes#standard()}), by its reference or the short name its pull
+     * gave it: read from its manifest, never the Hub, so that whatever takes a catalogue set's name takes a fine-tune's
+     * ({@code ltx-2.5-distilled+owner/repo:q8_0}, {@code ltx-2.5-finetune}) too.
      */
     public static Optional<ModelSet> byName(String name) {
         Optional<ModelSet> own = ALL.stream().filter(m -> m.isNamed(name)).findFirst();
-        return own.isPresent() || !FineTuneRef.looksLike(name) ? own : FineTunes.standard().saved(name, ALL);
+        return own.isPresent() ? own : FineTunes.standard().saved(name, ALL);
     }
 
     /**

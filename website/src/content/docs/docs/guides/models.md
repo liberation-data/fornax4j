@@ -387,6 +387,11 @@ list it beside the catalogue's sets, titled after its base, repo and variant ("L
 Q8_0 (fine-tune)"), and `fornax rm` or `hub.evict` removes its files and its manifest, keeping the base's files while the
 base has files of its own on disk. A pull of the same reference again resolves the revision again, and replaces it,
 with the roles that pull keeps: give `--keep` again to keep them (`fornax list` shows the pull to repeat).
+A pulled fine-tune can also have a short name, recorded in its manifest: `hub.nameFineTune(set, asked)` gives it the
+name asked for, else the one it has, else its repo's name made unique (`fornax pull` names every fine-tune it pulls,
+`--as` asking for one). `ModelCatalog.byName` and `hub.named` find the set by it, as by its reference;
+`hub.fineTuneName(set)` says it; `hub.fineTuneNameRefusal(name, ref)` says why a name can't be one before anything is
+downloaded. Evicting the set drops the name with its manifest.
 A pull that can't save the set there (a read-only `FORNAX_HOME`) fails, saying so; running a fine-tune whose files are
 on disk never needs to write there: a manifest already as it is isn't written again, and one that can't be written is
 only logged.
