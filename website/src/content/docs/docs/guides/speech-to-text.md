@@ -219,6 +219,11 @@ The last word of a streamed segment may end a little later in the returned trans
 next segment. `cancel()`, from another thread (or from the listener), stops a call, which then throws
 `CancellationException`. An exception thrown by the listener stops the call too, and comes back as the cause.
 
+With fornax-api, `transcribeAsync(samples, sampleRate, language, progress)` tells a `Progress` in seconds of the audio
+heard, of its whole length ("34 s of 120 s"), with the time left at the call's own pace, from Whisper's percent or
+the pieces Qwen3-ASR and LFM3-Audio hear; before that, while it waits for the model or loads it. Cancelling the future
+stops the transcription. From a Fornax4j Server it tells nothing yet, and a cancel only hangs up.
+
 ## Live transcription
 
 `Transcriber.listen` writes down speech as it arrives, from a microphone or a call, for captions, dictation and voice

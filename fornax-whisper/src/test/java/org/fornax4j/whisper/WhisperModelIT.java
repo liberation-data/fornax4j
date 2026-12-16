@@ -89,6 +89,28 @@ class WhisperModelIT {
         }
     }
 
+    /**
+     * Async, a transcription tells its progress in seconds of the audio, rising, the last the whole of it, with a time
+     * left once it has heard some; its words are the sync call's.
+     */
+    @Test
+    void fornaxApiTellsATranscriptionsProgressInSeconds() throws Exception {
+        assumeTrue(WhisperModel.Weights.BASE_EN.downloaded(), "whisper base.en not downloaded");
+        double seconds = (double) audio.mono().length / audio.sampleRate();
+        try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+            var t = fornax.transcriber("whisper-base.en");
+            var heard = new java.util.concurrent.CopyOnWriteArrayList<org.fornax4j.api.Progress>();
+            var async = t.transcribeAsync(audio.mono(), audio.sampleRate(), null, heard::add).get(5, java.util.concurrent.TimeUnit.MINUTES);
+            assertEquals(t.transcribe(audio.mono(), audio.sampleRate()).text(), async.text());
+            assertFalse(heard.isEmpty());
+            for (int i = 1; i < heard.size(); i++)
+                assertTrue(heard.get(i).progress() >= heard.get(i - 1).progress(), heard.toString());
+            assertTrue(heard.stream().allMatch(p -> Math.abs(p.total() - seconds) < 1e-9), heard.toString());
+            assertEquals(seconds, heard.getLast().progress(), 1e-9, "the whole of it, at the end: " + heard);
+            assertTrue(heard.stream().anyMatch(p -> p.progress() > 0 && p.remaining() != null), heard.toString());
+        }
+    }
+
     /** The first sample of a 10 ms window louder than -40 dBFS. */
     static int onset(float[] x) {
         for (int i = 0; i + 240 <= x.length; i += 240) {

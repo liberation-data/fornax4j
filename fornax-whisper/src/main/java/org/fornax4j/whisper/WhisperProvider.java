@@ -5,12 +5,14 @@ import org.fornax4j.InProcessProvider;
 import org.fornax4j.LocalModels.Found;
 import org.fornax4j.WindowDecoder;
 import org.fornax4j.hub.ModelSet;
+import org.fornax4j.internal.AudioProgress;
 import org.fornax4j.internal.LoadListener;
 import org.fornax4j.api.Capability;
 import org.fornax4j.api.FornaxConfig;
 import org.fornax4j.api.ListenEvent;
 import org.fornax4j.api.ListenOptions;
 import org.fornax4j.api.Model;
+import org.fornax4j.api.Progress;
 import org.fornax4j.api.Transcriber;
 import org.fornax4j.api.Transcription;
 import org.fornax4j.api.TranscriptionStream;
@@ -22,6 +24,7 @@ import java.nio.file.Path;
 import java.util.EnumSet;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
 /**
@@ -78,8 +81,14 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
      */
     private Transcript transcribed(String model, Audio audio, WhisperModel.Options options, LoadListener loads) {
         // its own memory held against the budget too (#460)
-        return call(model, Capability.TRANSCRIPTION, loads, (WhisperModel m) -> holding(model, Capability.TRANSCRIPTION,
-                Transcripts.transcribing(audio), Transcripts.workingBytes(audio), () -> m.transcribe(audio, options)));
+        return call(model, Capability.TRANSCRIPTION, loads, (WhisperModel m) -> heard(model, m, audio, options, null));
+    }
+
+    /** The model's transcript of {@code audio} on {@code m}, its working memory held meanwhile; {@code listener} may be null. */
+    private Transcript heard(String model, WhisperModel m, Audio audio, WhisperModel.Options options,
+                             WhisperModel.Listener listener) {
+        return holding(model, Capability.TRANSCRIPTION, Transcripts.transcribing(audio), Transcripts.workingBytes(audio),
+                () -> m.transcribe(audio, options, listener));
     }
 
     /** whisper's defaults with the route's language and prompt (null for none): apart, to be checked without a model. */
@@ -137,6 +146,30 @@ public final class WhisperProvider extends InProcessProvider implements Transcri
             var timing = new LoadListener.Timing();
             Transcript t = transcribed(id(), audio, options, timing);
             return Transcripts.transcription(t).withTiming(timing.get());
+        }
+
+        /**
+         * Checked as {@link #transcribe(float[], int, String)} is, before a future is made; whisper's percent told as
+         * seconds of the audio heard ({@link AudioProgress}). Cancelling the future stops whisper.
+         */
+        @Override public CompletableFuture<Transcription> transcribeAsync(float[] samples, int sampleRate,
+                                                                         String language, Consumer<Progress> progress) {
+            need(Capability.TRANSCRIPTION);
+            Objects.requireNonNull(progress, "progress");
+            Requests.audio(samples, sampleRate);
+            var options = WhisperModel.Options.DEFAULT.withLanguage(Requests.language(language));
+            Audio audio = Audio.ofMono(samples, sampleRate);
+            var told = new AudioProgress((double) samples.length / sampleRate, progress);
+            WhisperModel.Listener listener = new WhisperModel.Listener() {
+                @Override public void progress(int percent) { told.heard(percent / 100.0); }
+            };
+            return callAsyncStopping(id(), Capability.TRANSCRIPTION, told,
+                    (WhisperModel m, CompletableFuture<Transcription> out) -> {
+                        told.began();
+                        Transcript t = heard(id(), m, audio, options, listener);
+                        told.heardAll(out);
+                        return Transcripts.transcription(t);
+                    }, Transcription::withTiming);
         }
 
         /**

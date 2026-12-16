@@ -714,6 +714,20 @@ public abstract class InProcessProvider implements LocalProvider {
     }
 
     /**
+     * {@link #callAsyncStopping(String, Capability, Function)}, telling {@code loads} when the call waits its turn for
+     * its model and loads it, its answer completed with where the call's time went ({@code stamp}), as
+     * {@link #callAsync(String, Capability, LoadListener, BiFunction, BiFunction)} has them. {@code work} gets the
+     * future too: work of several engine calls (a transcription's pieces) checks it between them, as the stop reaches
+     * only the engine call under way.
+     */
+    protected final <M extends AutoCloseable, R> CompletableFuture<R> callAsyncStopping(String id, Capability use,
+            LoadListener loads, BiFunction<? super M, CompletableFuture<R>, ? extends R> work,
+            BiFunction<? super R, CallTiming, ? extends R> stamp) {
+        return callAsync(id, use, loads, (M m, CompletableFuture<R> out) -> stopping(m, out, x -> work.apply(x, out)),
+                stamp);
+    }
+
+    /**
      * {@code work} on {@code m}, stopped ({@link #stop}) if {@code cancel} is cancelled while it runs, and only then;
      * not started if it was cancelled before: {@link #callAsyncStopping}'s guard, and a live transcription's for each
      * of its decodes.

@@ -1176,6 +1176,39 @@ class InProcessProviderTest {
     }
 
     /**
+     * A stopping call told of its load, its answer stamped with its timing; and, of several engine calls (a
+     * transcription's pieces), given the caller's future to check between them: cancelled during one, the engine is
+     * stopped and no other begins, though the stopped one returns what it had.
+     */
+    @Test
+    void aStoppingCallOfSeveralStepsBeginsNoneAfterACancel() throws Exception {
+        try (var p = new Echo(shared, hub())) {
+            String id = chatGguf("model.gguf").toString();
+            List<Duration> loads = new CopyOnWriteArrayList<>();
+            assertEquals("done, timed", p.callAsyncStopping(id, Capability.CHAT, LoadListener.of(() -> {}, loads::add),
+                    (Engine e, CompletableFuture<String> out) -> "done",
+                    (r, timing) -> r + (timing != null ? ", timed" : "")).get(10, TimeUnit.SECONDS));
+            assertEquals(1, loads.size(), "told of the load");
+            var started = new CountDownLatch(1);
+            var steps = new java.util.concurrent.atomic.AtomicInteger();
+            CompletableFuture<String> f = p.callAsyncStopping(id, Capability.CHAT, LoadListener.NONE,
+                    (Engine e, CompletableFuture<String> out) -> {
+                        for (int i = 0; i < 3; i++) {
+                            if (out.isDone()) throw new java.util.concurrent.CancellationException("cancelled");
+                            steps.incrementAndGet();
+                            started.countDown();
+                            while (!e.stopped) LockSupport.parkNanos(1_000_000);
+                        }
+                        return "all";
+                    }, (r, timing) -> r);
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+            assertTrue(f.cancel(true));
+            assertEquals("next", p.call(id, Capability.CHAT, (Engine e) -> "next"), "its lease given back");
+            assertEquals(1, steps.get(), "no step begun after the cancel");
+        }
+    }
+
+    /**
      * A cancel that comes as a stopping call ends, or after, never stops the next call on the model: tried many times,
      * the cancel racing each call's end, the next call never finds its engine stopped while it runs.
      */

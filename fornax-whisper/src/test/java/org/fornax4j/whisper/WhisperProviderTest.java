@@ -167,6 +167,10 @@ class WhisperProviderTest {
             assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[0], 16000));
             assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[] {0}, 4000));
             assertThrows(IllegalArgumentException.class, () -> t.transcribe(new float[] {0}, 16000, "en\0"));
+            // async alike: thrown before a future is made
+            assertThrows(IllegalArgumentException.class, () -> t.transcribeAsync(new float[0], 16000, null, x -> {}));
+            assertThrows(IllegalArgumentException.class, () -> t.transcribeAsync(new float[] {0}, 16000, "en\0", x -> {}));
+            assertThrows(NullPointerException.class, () -> t.transcribeAsync(new float[] {0}, 16000, null, null));
         }
     }
 
