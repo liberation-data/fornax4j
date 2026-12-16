@@ -240,18 +240,20 @@ class FineTunesTest {
     }
 
     /**
-     * A variant is a choice's only where it picks that file alone out of its role's: {@code fp8} is in
-     * {@code fp8_e4m3fn}'s name too, so that file has none, while {@code fp8_e4m3fn} still picks its own. A kept role's
-     * files say their variants, but planned again the role stays the base's.
+     * A variant picks the files whose precision it is, exactly: {@code fp8} is a word of {@code fp8_e4m3fn}'s name too,
+     * but picks the fp8 file alone, so each file's variant is its own precision. A kept role's files say their variants,
+     * but planned again the role stays the base's.
      */
-    @Test void aVariantThatPicksSeveralOfARolesFilesIsNone() throws Exception {
+    @Test void aVariantPicksTheFilesOfItsPrecisionExactly() throws Exception {
         fake.add("acme/Fp8", "split/diffusion_models/tune-fp8.safetensors", java.util.Arrays.copyOf(fp8.content(), fp8.content().length + 1), true);
         fake.add("acme/Fp8", "split/diffusion_models/tune-fp8_e4m3fn.safetensors", fp8.content(), true);
         fake.add("acme/Fp8", "split/vae/tune-video-vae-bf16.safetensors", VIDEO_VAE, true);
         FineTunePlan plan = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Fp8"), List.of("vae"));
         assertEquals(FineTunePlan.Refusal.SEVERAL_VARIANTS, plan.refusal().reason());
         var diffusion = plan.role("diffusion_model").orElseThrow().choices();
-        assertEquals(java.util.Arrays.asList(null, "fp8_e4m3fn"), diffusion.stream().map(FineTunePlan.Choice::variant).toList());
+        assertEquals(List.of("fp8", "fp8_e4m3fn"), diffusion.stream().map(FineTunePlan.Choice::variant).toList());
+        assertEquals("split/diffusion_models/tune-fp8.safetensors", hub(false).planFineTune(plan.ref().withVariant("fp8"),
+                List.of("vae")).role("diffusion_model").orElseThrow().chosen());
         assertEquals("bf16", plan.role("vae").orElseThrow().choices().get(0).variant());
         FineTunePlan again = hub(false).planFineTune(plan.ref().withVariant("fp8_e4m3fn"), List.of("vae"));
         assertNull(again.refusal());
@@ -533,6 +535,74 @@ class FineTunesTest {
         return out;
     }
 
+    // ---- every command a refusal suggests settles what it was refused for (#898) ----
+
+    /**
+     * The invariant the refusals are built to: each command a refusal suggests ({@code → fornax pull ...}, its
+     * {@code <variant>} as each variant the refusal lists), run, resolves, or is refused with commands of its own that
+     * do in turn, and never comes back to a command already run. Over every shape of repo these tests make.
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"tune", "tune-keep-vae", "tune-bad-variant", "up-two-same",
+            "up-spatial-temporal", "up-none-fit", "up-named-other", "fp8-word", "mix", "mix2", "bad"})
+    void everySuggestedCommandSettlesThePart(String shape) throws Exception {
+        String start = switch (shape) {
+            case "tune", "tune-keep-vae" -> "tiny-distilled+acme/Tune";
+            case "tune-bad-variant" -> "tiny-distilled+acme/Tune:iq2_xs";
+            case "up-two-same" -> { up(true, UPSCALER, another(UPSCALER, 1)); yield "tiny-distilled+acme/Up"; }
+            case "up-spatial-temporal" -> { up(true, UPSCALER, TEMPORAL); yield "tiny-distilled+acme/Up"; }
+            case "up-none-fit" -> { up(false, TEMPORAL, another(TEMPORAL, 1)); yield "tiny-distilled+acme/Up:q8_0"; }
+            case "up-named-other" -> { up(true, UPSCALER); yield "tiny-distilled+acme/Up:bf16"; }
+            case "fp8-word" -> {
+                fake.add("acme/Fp8", "split/diffusion_models/tune-fp8.safetensors", java.util.Arrays.copyOf(fp8.content(), fp8.content().length + 1), true);
+                fake.add("acme/Fp8", "split/diffusion_models/tune-fp8_e4m3fn.safetensors", fp8.content(), true);
+                yield "tiny-distilled+acme/Fp8";
+            }
+            case "mix", "mix2" -> {
+                byte[] dm = gguf(Map.of(), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
+                for (String f : shape.equals("mix") ? List.of("mix-Q8_0.gguf", "mix-fp8.gguf", "mix-fp8_scaled.gguf")
+                        : List.of("mix-fp8_e4m3fn.gguf", "mix-fp8_scaled.gguf"))
+                    fake.add("acme/M", "split/diffusion_models/" + f, dm, true);
+                yield shape.equals("mix") ? "tiny-distilled+acme/M" : "tiny-distilled+acme/M:fp8";
+            }
+            case "bad" -> "tiny-distilled+acme/Bad";
+            default -> throw new IllegalArgumentException(shape);
+        };
+        List<String> keep = shape.equals("tune-keep-vae") ? List.of("vae") : List.of();
+        java.util.Set<String> ran = new java.util.HashSet<>();
+        int settled = settle(hub(false), start, keep, ran, 0);
+        assertTrue(settled > 0, shape + ": no command it suggests resolves");
+        assertNothingDownloaded();
+    }
+
+    /** {@link #everySuggestedCommandSettlesThePart}'s walk: how many of the commands followed from it resolve. */
+    private int settle(FornaxHub hub, String ref, List<String> keep, java.util.Set<String> ran, int depth) throws Exception {
+        String command = ref + (keep.isEmpty() ? "" : " --keep " + String.join(",", keep));
+        assertTrue(ran.add(command), "a refusal led back to " + command);
+        assertTrue(depth < 4, "no end to the commands after " + command);
+        String m;
+        try {
+            hub.fineTune(FineTuneRef.parse(ref), keep);
+            return 1;
+        } catch (IllegalArgumentException e) {
+            m = e.getMessage();
+        }
+        List<String> suggested = m.lines().filter(l -> l.startsWith(FineTuneResolver.ARROW + "fornax pull "))
+                .map(l -> l.substring((FineTuneResolver.ARROW + "fornax pull ").length())).toList();
+        assertFalse(suggested.isEmpty(), command + " is refused with nothing to run:\n" + m);
+        List<String> variants = m.lines().filter(l -> l.startsWith("  Variants: ")).findFirst()
+                .map(l -> List.of(l.substring("  Variants: ".length()).split(", "))).orElse(List.of());
+        int settled = 0;
+        for (String s : suggested) {
+            String[] words = s.split(" --keep ");
+            List<String> k = words.length > 1 ? List.of(words[1].split(",")) : List.of();
+            if (!words[0].contains("<variant>")) { settled += settle(hub, words[0], k, ran, depth + 1); continue; }
+            assertFalse(variants.isEmpty(), command + " asks for a variant and lists none:\n" + m);
+            for (String v : variants) settled += settle(hub, words[0].replace("<variant>", v), k, ran, depth + 1);
+        }
+        return settled;
+    }
+
     /** {@code b} with {@code n} bytes more past its header: the same header, another file. */
     private static byte[] another(byte[] b, int n) { return java.util.Arrays.copyOf(b, b.length + n); }
 
@@ -569,11 +639,13 @@ class FineTunesTest {
         assertNothingDownloaded();
     }
 
-    @Test void twoFilesOfAPartThatNeitherFitsAreRefusedAsSeveralEachSayingWhy() throws Exception {
+    /** Files of one precision that none fits: the part doesn't fit, and the base's is offered; each choice says why. */
+    @Test void twoFilesOfAPartThatNeitherFitsAreRefusedAsAMisfitEachSayingWhy() throws Exception {
         up(false, TEMPORAL, another(TEMPORAL, 1));
         FineTunePlan plan = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Up:q8_0"), List.of());
-        assertEquals(FineTunePlan.Refusal.SEVERAL_VARIANTS, plan.refusal().reason());
-        assertTrue(plan.refusal().message().startsWith("acme/Up has 2 upscaler files, all bf16, and none is q8_0 alone:"), plan.refusal().message());
+        assertEquals(FineTunePlan.Refusal.MISFIT, plan.refusal().reason());
+        assertTrue(plan.refusal().message().contains(" doesn't fit in place of tiny-distilled's upscaler.\n"), plan.refusal().message());
+        assertTrue(plan.refusal().message().contains("\n→ fornax pull tiny-distilled+acme/Up:q8_0 --keep upscaler\n"), plan.refusal().message());
         var up = plan.role("upscaler").orElseThrow();
         assertNull(up.chosen());
         assertEquals(List.of(false, false), up.choices().stream().map(FineTunePlan.Choice::fits).toList());
@@ -623,22 +695,31 @@ class FineTunesTest {
     }
 
     /**
-     * The variant a listing offers, fp8, is two of the files (fp8 and fp8_scaled): named, the refusal asks for one that
-     * tells them apart, listed, rather than offering the base's diffusion model, which would drop the fine-tune.
+     * fp8 is a word of fp8_scaled's name too, but as a variant it picks the fp8 file alone, and fp8_scaled is a variant
+     * of its own: each the refusal lists settles the part, and none offers the base's diffusion model, which would drop
+     * the fine-tune. Where no file is fp8 exactly, fp8 picks those with it in their names, and asks for one of theirs.
      */
     @Test void aVariantTwoPrecisionsShareAsksForOneThatTellsThemApartNotForTheBasesPart() throws Exception {
         byte[] dm = gguf(Map.of(), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
         for (String f : List.of("mix-Q8_0.gguf", "mix-fp8.gguf", "mix-fp8_scaled.gguf"))
             fake.add("acme/Mix", "split/diffusion_models/" + f, dm, true);
         String m = assertThrows(IllegalArgumentException.class,
-                () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Mix:fp8"), List.of())).getMessage();
-        assertTrue(m.startsWith("acme/Mix has its diffusion_model in several variants, more than one of them fp8: name one."), m);
+                () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Mix"), List.of())).getMessage();
         assertTrue(m.contains("\n  Variants: q8_0, fp8, fp8_scaled\n→ fornax pull tiny-distilled+acme/Mix:<variant>\n"), m);
         assertFalse(m.contains("--keep"), m);
+        // as listed, each settles it
+        for (String v : List.of("q8_0", "fp8", "fp8_scaled"))
+            assertEquals("split/diffusion_models/mix-" + (v.equals("q8_0") ? "Q8_0" : v) + ".gguf", hub(false)
+                    .fineTune(FineTuneRef.parse("tiny-distilled+acme/Mix:" + v), List.of()).part("diffusion_model").orElseThrow().primary().file());
+        // no file fp8 exactly: fp8 picks the two with it in their names, and asks for one of those
+        byte[] dm2 = gguf(Map.of(), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
+        for (String f : List.of("mix-fp8_e4m3fn.gguf", "mix-fp8_scaled.gguf"))
+            fake.add("acme/Mix2", "split/diffusion_models/" + f, dm2, true);
+        m = assertThrows(IllegalArgumentException.class,
+                () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Mix2:fp8"), List.of())).getMessage();
+        assertTrue(m.startsWith("acme/Mix2 has its diffusion_model in several variants, more than one of them fp8: name one."), m);
+        assertFalse(m.contains("--keep"), m);
         assertNothingDownloaded();
-        // as listed, it settles it
-        ModelSet scaled = hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Mix:fp8_scaled"), List.of());
-        assertEquals("split/diffusion_models/mix-fp8_scaled.gguf", scaled.part("diffusion_model").orElseThrow().primary().file());
     }
 
     @Test void aVariantNamedThatAPartHasntAsksForOneOfItsOwnNotForTheBasesPart() throws Exception {
@@ -665,7 +746,7 @@ class FineTunesTest {
     }
 
     @Test void manyFilesOfAPartAreNotEachReadToChooseOne() throws Exception {
-        byte[][] many = new byte[FineTuneResolver.MAX_FITTING + 1][];
+        byte[][] many = new byte[PartFiles.MAX_FITTING + 1][];
         for (int i = 0; i < many.length; i++) many[i] = another(UPSCALER, i);
         List<FakeHub.File> files = up(false, many);
         var e = assertThrows(IllegalArgumentException.class, () -> hub(false).fineTune(FineTuneRef.parse("tiny-distilled+acme/Up:q8_0"), List.of()));

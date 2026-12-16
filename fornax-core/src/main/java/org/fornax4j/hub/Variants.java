@@ -42,12 +42,4 @@ final class Variants {
         return false;
     }
 
-    /**
-     * Whether naming a variant narrows {@code files}: they are in two precisions or more between them (a name with none
-     * counts as one more), as a fine-tune's diffusion models at Q4_K_M, Q8_0 and two fp8 are, even where two share one.
-     * Files all in one precision, such as a spatial and a temporal upscaler both bf16, no variant tells apart.
-     */
-    static boolean narrows(java.util.List<RepoIndex.RepoFile> files) {
-        return files.stream().map(f -> of(f.path()).orElse("")).distinct().limit(2).count() > 1;
-    }
 }
