@@ -12,6 +12,7 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.PrintStream;
 import java.io.UncheckedIOException;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
@@ -48,7 +49,8 @@ public final class Main {
 
             <model> is an alias, org/name[:TAG|:file.gguf], or a .gguf path. Aliases (Fornax's model catalogue):
             %s
-            fornax <command> --help for more. Set FORNAX_VERBOSE=1 to see the engines' logs.""";
+            fornax <command> --help for more. Set FORNAX_VERBOSE=1 to see the engines' logs. --no-color, or NO_COLOR=1,
+            keeps a terminal's output plain.""";
 
     private static final Map<String, String> COMMAND_USAGE = Map.ofEntries(
             Map.entry("pull", Pull.USAGE), Map.entry("list", Listing.USAGE), Map.entry("rm", Remove.USAGE),
@@ -62,8 +64,20 @@ public final class Main {
         // models and the API key: off before any engine loads. The other commands run in the user's own terminal, at
         // the user's limit.
         if (argv.length > 0 && argv[0].equals("server")) CoreDumps.offForThisServer("fornax server");
+        var c = System.console();
+        style = Style.of(terminal(), System.getenv(), Arrays.asList(argv).contains(NO_COLOR),
+                c != null ? c.charset() : Charset.defaultCharset());
         System.exit(run(argv, System.out, System.err));
     }
+
+    /** Turns {@link #style} off: taken by every command, anywhere on its line. */
+    static final String NO_COLOR = "--no-color";
+
+    /**
+     * How fornax's lines are dressed: {@link Style#PLAIN} but at a terminal, set once by {@link #main}, so that a test
+     * running {@link #run} gets plain lines unless it sets one.
+     */
+    static Style style = Style.PLAIN;
 
     static int run(String[] argv, PrintStream out, PrintStream err) { return run(argv, FornaxHub::standard, out, err); }
 
@@ -73,6 +87,7 @@ public final class Main {
      * a command it takes goes as far as the download and no further.
      */
     static int run(String[] argv, java.util.function.Supplier<FornaxHub> hubs, PrintStream out, PrintStream err) {
+        argv = Arrays.stream(argv).filter(s -> !s.equals(NO_COLOR)).toArray(String[]::new);   // read by main
         if (argv.length == 0) { err.println(usage()); return 2; }
         String cmd = argv[0];
         List<String> rest = Arrays.asList(argv).subList(1, argv.length);
@@ -115,25 +130,25 @@ public final class Main {
                 default -> throw new IllegalStateException(cmd);
             };
         } catch (UsageException e) {
-            err.println("fornax " + cmd + ": " + Fmt.message(e.getMessage()) + "\n\n" + help);
+            err.println(style.refusal("fornax " + cmd + ": " + Fmt.message(e.getMessage())) + "\n\n" + help);
             return 2;
         } catch (Failure | HubException | IllegalArgumentException e) {   // IAE: a bad --revision, say
-            err.println("fornax " + cmd + ": " + Fmt.message(e.getMessage()));
+            err.println(style.refusal("fornax " + cmd + ": " + Fmt.message(e.getMessage())));
             return 1;
         } catch (LinkageError e) {   // the engine's native library is missing or wouldn't load
             Throwable root = e;
             while (root.getCause() != null) root = root.getCause();
-            err.println("fornax " + cmd + ": couldn't load the native engine: " + Fmt.message(root.getMessage())
-                    + "\n  run fornax info to see where Fornax looks for " + Info.names());
+            err.println(style.refusal("fornax " + cmd + ": couldn't load the native engine: " + Fmt.message(root.getMessage())
+                    + "\n  run fornax info to see where Fornax looks for " + Info.names()));
             return 1;
         } catch (IOException e) {
-            err.println("fornax " + cmd + ": " + Fmt.name(describe(e)));   // its message may be a path in the cache
+            err.println(style.refusal("fornax " + cmd + ": " + Fmt.name(describe(e))));   // its message may be a path in the cache
             return 1;
         } catch (UncheckedIOException e) {   // reading the cache, say: uncaught, the JVM would print it as it is
-            err.println("fornax " + cmd + ": " + Fmt.name(e.getMessage()));
+            err.println(style.refusal("fornax " + cmd + ": " + Fmt.name(e.getMessage())));
             return 1;
         } catch (IllegalStateException e) {   // an engine reporting a failure (load or generate)
-            err.println("fornax " + cmd + ": " + Fmt.message(e.getMessage()));
+            err.println(style.refusal("fornax " + cmd + ": " + Fmt.message(e.getMessage())));
             return 1;
         } catch (RuntimeException e) {   // a mistake here or in a library: its trace, whose messages the JVM would print as they are
             var seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable, Boolean>());

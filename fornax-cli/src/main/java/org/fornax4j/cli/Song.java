@@ -1,5 +1,6 @@
 package org.fornax4j.cli;
 
+import java.util.Locale;
 import org.fornax4j.Audio;
 import org.fornax4j.acestep.AceStepModel;
 import org.fornax4j.acestep.AceStepProvider;
@@ -77,7 +78,7 @@ final class Song {
             long g0 = System.nanoTime();
             Audio audio = model.sing(request);
             audio.writeWav(file.toFile());
-            err.printf("[fornax] %s of audio in %s, seed %d%n", Fmt.seconds(audio.seconds()), Fmt.seconds(secs(g0)), seed);
+            err.println(Main.style.done(String.format(Locale.ROOT, "[fornax] %s of audio in %s, seed %d", Fmt.seconds(audio.seconds()), Fmt.seconds(secs(g0)), seed)));
         }
         out.println(file);
         return 0;

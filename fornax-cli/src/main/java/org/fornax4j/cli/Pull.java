@@ -294,7 +294,7 @@ final class Pull {
         /** The line printed after a pull: "Try it: fornax chat qwen3-4b", an argument with a space in quotes. */
         String line() {
             var words = argv.stream().map(x -> x.matches("[-\\w.,/:@+=]+") ? x : "\"" + x + "\"").toList();
-            return "Try it: fornax " + String.join(" ", words) + then;
+            return "Try it: " + Main.style.command("fornax " + String.join(" ", words)) + then;
         }
     }
 

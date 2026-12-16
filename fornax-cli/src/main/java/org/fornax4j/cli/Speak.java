@@ -64,8 +64,8 @@ final class Speak {
             var audio = tts.speak(text, voice);
             double s = secs(g0);
             audio.writeWav(file.toFile());
-            err.printf(Locale.ROOT, "[fornax] %s of audio in %s (%.1fx real time)%s%n", Fmt.seconds(audio.seconds()), Fmt.seconds(s),
-                    audio.seconds() / s, voice == null ? "" : ", voice " + Fmt.name(voice));
+            err.println(Main.style.done(String.format(Locale.ROOT, "[fornax] %s of audio in %s (%.1fx real time)%s", Fmt.seconds(audio.seconds()), Fmt.seconds(s),
+                    audio.seconds() / s, voice == null ? "" : ", voice " + Fmt.name(voice))));
         }
         out.println(file);
         return 0;

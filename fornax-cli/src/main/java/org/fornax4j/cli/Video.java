@@ -120,8 +120,8 @@ final class Video {
         try { Mp4.write(clip, file, ffmpeg); }
         catch (IllegalStateException e) { throw new Main.Failure(e.getMessage()); }
         BufferedImage f0 = clip.frames().getFirst();
-        err.printf(Locale.ROOT, "[fornax] saved %s (%dx%d, %s%s) in %s%n", file, f0.getWidth(), f0.getHeight(),
-                Fmt.seconds(clip.seconds()), clip.audio() != null ? ", with audio" : "", Fmt.seconds(secs(t0)));
+        err.println(Main.style.done(String.format(Locale.ROOT, "[fornax] saved %s (%dx%d, %s%s) in %s", file, f0.getWidth(), f0.getHeight(),
+                Fmt.seconds(clip.seconds()), clip.audio() != null ? ", with audio" : "", Fmt.seconds(secs(t0)))));
         out.println(file);
         return 0;
     }

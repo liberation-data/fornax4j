@@ -50,6 +50,30 @@ class MainTest {
         assertFalse(err.toString(StandardCharsets.UTF_8).contains("\u001b"), err.toString());
     }
 
+    /** --no-color is taken by any command, anywhere on its line (#929). */
+    @Test
+    void noColorIsTakenAnywhere() {
+        assertEquals(0, run("--no-color", "--version"));
+        assertEquals(0, run("chat", "--help", "--no-color"));
+        assertTrue(out.toString().contains("--max-tokens"));
+    }
+
+    /** At a terminal, a refusal is marked, and the only escapes are fornax's own colours (#929). */
+    @Test
+    void aTerminalsRefusalIsMarkedAndStillPrintsNothingATerminalActsOn() {
+        Style was = Main.style;
+        Main.style = Style.of(true, java.util.Map.of(), false, StandardCharsets.UTF_8);
+        try {
+            assertEquals(2, run("pull", "no\u001b[2J\u009bmodel"));
+        } finally {
+            Main.style = was;
+        }
+        String e = err.toString(StandardCharsets.UTF_8);
+        assertTrue(e.startsWith("\u001b[31m✗\u001b[0m fornax pull: "), e);
+        assertTrue(e.contains("no?[2J?model"), e);
+        assertFalse(e.replaceAll("\u001b\\[[0-9]+m", "").contains("\u001b"), e);
+    }
+
     @Test
     void mistakesExitWithTwo() {
         assertEquals(2, run("frobnicate"));

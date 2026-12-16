@@ -103,8 +103,8 @@ final class Transcribe {
             double s = secs(g0);
             out.print(a.has("words") ? t.wordsTsv() : t.text().strip() + "\n");
             out.flush();
-            err.printf(Locale.ROOT, "[fornax] %s: %s of audio in %s (%.1fx real time), %d words%n", t.language(),
-                    Fmt.seconds(audio.seconds()), Fmt.seconds(s), audio.seconds() / s, t.words().size());
+            err.println(Main.style.done(String.format(Locale.ROOT, "[fornax] %s: %s of audio in %s (%.1fx real time), %d words", t.language(),
+                    Fmt.seconds(audio.seconds()), Fmt.seconds(s), audio.seconds() / s, t.words().size())));
         }
         return 0;
     }
@@ -122,16 +122,16 @@ final class Transcribe {
             long g0 = System.nanoTime();
             SpeechRecognition.Listener told = (piece, pieces, r) -> {
                 if (SpeechRecognition.cutShort(r))
-                    err.printf("[fornax] warning: the transcript of piece %d of %d may be cut short (%d tokens)%n", piece,
-                            pieces, r.generatedTokens());
+                    err.println(Main.style.warning(String.format(Locale.ROOT, "[fornax] warning: the transcript of piece %d of %d may be cut short (%d tokens)", piece,
+                            pieces, r.generatedTokens())));
             };
             var t = SpeechRecognition.transcribe(asr, SpeechRecognition.Recogniser.of(m.set()), audio, a.option("language", null), told);
             double s = secs(g0);
             out.print(t.text() + "\n");
             out.flush();
             int words = t.text().isEmpty() ? 0 : t.text().split("\\s+").length;
-            err.printf(Locale.ROOT, "[fornax] %s of audio in %s (%.1fx real time), %d words%s%n", Fmt.seconds(audio.seconds()),
-                    Fmt.seconds(s), audio.seconds() / s, words, t.pieces() > 1 ? ", in " + t.pieces() + " pieces" : "");
+            err.println(Main.style.done(String.format(Locale.ROOT, "[fornax] %s of audio in %s (%.1fx real time), %d words%s", Fmt.seconds(audio.seconds()),
+                    Fmt.seconds(s), audio.seconds() / s, words, t.pieces() > 1 ? ", in " + t.pieces() + " pieces" : "")));
         }
         return 0;
     }

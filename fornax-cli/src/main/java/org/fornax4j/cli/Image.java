@@ -140,8 +140,8 @@ final class Image {
             double s = secs(g0);
             if (terminal) err.print("\r\033[K");
             ImageIO.write(img, "png", file.toFile());
-            err.printf(Locale.ROOT, "[fornax] %dx%d, %d steps in %s (%.2fs/step), seed %d%n", job.width(), job.height(),
-                    job.steps(), Fmt.seconds(s), s / job.steps(), job.seed());
+            err.println(Main.style.done(String.format(Locale.ROOT, "[fornax] %dx%d, %d steps in %s (%.2fs/step), seed %d", job.width(), job.height(),
+                    job.steps(), Fmt.seconds(s), s / job.steps(), job.seed())));
         } finally {
             DiffusionModel.onProgress((s, n, t) -> {});
         }
