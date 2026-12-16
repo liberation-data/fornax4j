@@ -9,7 +9,7 @@ import java.util.Set;
 
 /**
  * Command-line arguments: positionals plus {@code --name value}, {@code --name=value} and boolean {@code --flag}s.
- * {@code --} ends the options. {@code -h}/{@code --help} is always accepted, and {@code --no-color} always ignored. A command may give an option a one-letter
+ * {@code --} ends the options. {@code -h}/{@code --help} is always accepted. A command may give an option a one-letter
  * name too ({@code -m} for {@code --model}). An option given more than once has its last value in {@link #options},
  * and every value, in order, in {@link #all}.
  */
@@ -35,7 +35,6 @@ record Args(List<String> positional, Map<String, String> options, Set<String> fl
             String a = argv.get(i);
             if (a.equals("--")) { pos.addAll(argv.subList(i + 1, argv.size())); break; }
             if (a.equals("-h") || a.equals("--help")) { flags.add("help"); continue; }
-            if (a.equals(Main.NO_COLOR)) continue;   // read by Main.main; as an option's value it stays one
             if (a.length() == 2 && a.charAt(0) == '-' && shortNames.containsKey(a.substring(1))) a = "--" + shortNames.get(a.substring(1));
             if (!a.startsWith("--") || a.length() == 2) { pos.add(a); continue; }
             String name = a.substring(2), value = null;

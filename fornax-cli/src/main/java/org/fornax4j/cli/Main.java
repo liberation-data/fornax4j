@@ -63,21 +63,47 @@ public final class Main {
         // fornax server loads models in this process, so an engine's abort() would leave a core holding the prompts, the
         // models and the API key: off before any engine loads. The other commands run in the user's own terminal, at
         // the user's limit.
-        if (argv.length > 0 && argv[0].equals("server")) CoreDumps.offForThisServer("fornax server");
+        String[] line = withoutNoColor(argv);   // every step after this reads the line without it
+        if (line.length > 0 && line[0].equals("server")) CoreDumps.offForThisServer("fornax server");
         var c = System.console();
         // colour goes to stderr as well as stdout: `fornax x 2>log` at a terminal keeps the log plain
-        style = Style.of(terminal() && isatty(2), System.getenv(), noColor(argv),
+        style = Style.of(terminal() && isatty(2), System.getenv(), line.length != argv.length,
                 c != null ? c.charset() : Charset.defaultCharset());
-        System.exit(run(argv, System.out, System.err));
+        System.exit(run(line, System.out, System.err));
     }
 
     /** Turns {@link #style} off: taken by every command, anywhere on its line before a {@code --}. */
     static final String NO_COLOR = "--no-color";
 
-    /** Whether {@link #NO_COLOR} was given: after a {@code --} it is an argument, such as a prompt, not an option. */
-    static boolean noColor(String[] argv) {
-        int end = Arrays.asList(argv).indexOf("--");
-        return Arrays.asList(argv).subList(0, end < 0 ? argv.length : end).contains(NO_COLOR);
+    /**
+     * The command line without its {@link #NO_COLOR}s, taken out here and nowhere else, so that no later step reads it:
+     * each where it is an option, anywhere before a {@code --}, but not as the value of an option that takes one
+     * ({@code fornax chat m --system --no-color}), which stays that value, nor after the {@code --}. Whether the line
+     * had one is whether this is shorter.
+     */
+    static String[] withoutNoColor(String[] argv) {
+        List<String> out = new java.util.ArrayList<>();
+        String cmd = null;
+        Set<String> values = Set.of();
+        Map<String, String> shorts = Map.of();
+        boolean ended = false, value = false;
+        for (String a : argv) {
+            if (ended || value) { out.add(a); value = false; continue; }
+            if (a.equals("--")) { ended = true; out.add(a); continue; }
+            if (a.equals(NO_COLOR)) continue;
+            out.add(a);
+            if (cmd == null) { cmd = a; values = valueOptions(cmd); shorts = shortNames(cmd); continue; }
+            if (cmd.equals("server") && out.size() == 2 && a.equals("keys")) { values = Keys.OPTIONS; shorts = Map.of(); continue; }
+            String name = a.startsWith("--") ? a.substring(2)
+                    : a.length() == 2 && a.charAt(0) == '-' ? shorts.get(a.substring(1)) : null;
+            value = name != null && values.contains(name);   // --name=value carries its own
+        }
+        return out.toArray(String[]::new);
+    }
+
+    /** A command's one-letter option names ({@code -m} for {@code --model}). */
+    static Map<String, String> shortNames(String cmd) {
+        return cmd.equals("server") ? Server.SHORT : cmd.equals("video") ? Video.SHORT : Map.of();
     }
 
     /**
@@ -94,14 +120,12 @@ public final class Main {
      * a command it takes goes as far as the download and no further.
      */
     static int run(String[] argv, java.util.function.Supplier<FornaxHub> hubs, PrintStream out, PrintStream err) {
-        // read by main: before the command here, after it by Args, which leaves an option's value as it is
-        while (argv.length > 0 && argv[0].equals(NO_COLOR)) argv = Arrays.copyOfRange(argv, 1, argv.length);
+        argv = withoutNoColor(argv);   // as main has: a test's line may have it
         if (argv.length == 0) { err.println(usage()); return 2; }
         String cmd = argv[0];
         List<String> rest = Arrays.asList(argv).subList(1, argv.length);
         if (cmd.equals("-h") || cmd.equals("--help") || cmd.equals("help")) {
-            var topic = rest.stream().filter(x -> !x.equals(NO_COLOR)).toList();
-            String sub = topic.isEmpty() ? null : topic.equals(List.of("server", "keys")) ? Keys.USAGE : COMMAND_USAGE.get(topic.get(0));
+            String sub = rest.isEmpty() ? null : rest.equals(List.of("server", "keys")) ? Keys.USAGE : COMMAND_USAGE.get(rest.get(0));
             out.println(sub != null ? sub : usage());
             return 0;
         }
@@ -117,7 +141,7 @@ public final class Main {
         if (help == null) { err.println("fornax: unknown command " + cmd + "\n\n" + usage()); return 2; }
         try {
             Args a = keys ? Args.parse(rest, Keys.OPTIONS, Set.of())
-                    : Args.parse(rest, valueOptions(cmd), flags(cmd), cmd.equals("server") ? Server.SHORT : cmd.equals("video") ? Video.SHORT : Map.of());
+                    : Args.parse(rest, valueOptions(cmd), flags(cmd), shortNames(cmd));
             if (a.has("help")) { out.println(help); return 0; }
             if (keys) return Keys.run(a, System.getenv(Keys.ENV), out, err);
             FornaxHub hub = hubs.get();

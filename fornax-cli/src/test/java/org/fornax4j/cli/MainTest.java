@@ -59,6 +59,9 @@ class MainTest {
         assertEquals(0, run("help", "--no-color", "pull"));
         assertTrue(out.toString().contains("usage: fornax pull"));
         assertEquals(0, run("server", "keys", "--help", "--no-color"));
+        out.reset();
+        assertEquals(0, run("server", "--no-color", "keys", "--help"));
+        assertTrue(out.toString().startsWith("usage: fornax server keys"), out.toString());
     }
 
     /** An option's value may be --no-color: it is that value, not the option (#929). */
@@ -68,13 +71,23 @@ class MainTest {
         assertTrue(err.toString().contains("--effort is low, medium or high, not --no-color"), err.toString());
     }
 
-    /** After a --, --no-color is an argument (a prompt, say), not the option (#929). */
+    /**
+     * --no-color is taken out of the line in one place, as an option only: after a --, or as an option's value, it
+     * stays; before the command, after server, before keys (#929).
+     */
     @Test
-    void noColorAfterTheEndOfOptionsIsAnArgument() {
-        assertTrue(Main.noColor(new String[] {"chat", "--no-color", "--", "hi"}));
-        assertFalse(Main.noColor(new String[] {"chat", "--", "--no-color"}));
-        assertEquals(java.util.List.of("--no-color"), Args.parse(java.util.List.of("--no-color", "--", "--no-color"), java.util.Set.of(),
-                java.util.Set.of()).positional());
+    void noColorIsTakenOutAsAnOptionOnly() {
+        assertArrayEquals(new String[] {"chat", "--", "hi"}, Main.withoutNoColor(new String[] {"chat", "--no-color", "--", "hi"}));
+        assertArrayEquals(new String[] {"chat", "--", "--no-color"}, Main.withoutNoColor(new String[] {"chat", "--", "--no-color"}));
+        assertArrayEquals(new String[] {"chat", "m", "--system", "--no-color", "hi"},
+                Main.withoutNoColor(new String[] {"chat", "m", "--system", "--no-color", "hi"}));
+        assertArrayEquals(new String[] {"chat", "m", "--system=x", "hi"},
+                Main.withoutNoColor(new String[] {"chat", "m", "--system=x", "--no-color", "hi"}));
+        // the server is told by its name after a leading --no-color, so its core dumps go off (main reads line[0])
+        assertArrayEquals(new String[] {"server", "-m", "--no-color"}, Main.withoutNoColor(new String[] {"--no-color", "server", "-m", "--no-color"}));
+        assertArrayEquals(new String[] {"server", "keys", "list"}, Main.withoutNoColor(new String[] {"server", "--no-color", "keys", "list"}));
+        assertArrayEquals(new String[] {"video", "-o", "--no-color"}, Main.withoutNoColor(new String[] {"video", "-o", "--no-color"}));
+        assertArrayEquals(new String[] {}, Main.withoutNoColor(new String[] {"--no-color"}));
     }
 
     /** Whether a descriptor is a terminal is asked of the C library; one that isn't open is not (#929). */
