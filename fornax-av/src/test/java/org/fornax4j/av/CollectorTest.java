@@ -50,4 +50,37 @@ class CollectorTest {
         c.accept(pcm(0, 16));
         assertArrayEquals(new float[] {0, 1, 2, 3}, java.util.Arrays.copyOf(c.audio().left(), 4));
     }
+
+    @Test void aLimitPastWhatAnArrayHoldsIsTooLargeNotAnIndexError() throws Exception {
+        var c = new AudioDecoder.Collector(Decode.DEFAULT.withMaxDecodedBytes(Long.MAX_VALUE));
+        var n = AudioDecoder.Collector.class.getDeclaredField("n");
+        n.setAccessible(true);
+        n.setInt(c, Integer.MAX_VALUE - 10);   // as if that much had come: n + floats would overflow an int
+        var e = assertThrows(AvException.class, () -> c.accept(pcm(0, 16)));
+        assertEquals(AvException.Reason.TOO_LARGE, e.reason());
+    }
+
+    @Test void tinyLimitsAndEmptyFrames() {
+        var one = new AudioDecoder.Collector(Decode.DEFAULT.withMaxDecodedBytes(1));
+        assertEquals(0, one.capacity());
+        one.accept(pcm(0, 0));   // a frame of no floats is no sample
+        assertEquals(AvException.Reason.TOO_LARGE, assertThrows(AvException.class, () -> one.accept(pcm(0, 1))).reason());
+        var odd = new AudioDecoder.Collector(Decode.DEFAULT.withMaxDecodedBytes(3 * Float.BYTES + 3));   // 3 floats and a bit
+        assertEquals(3, odd.capacity());
+        odd.accept(pcm(0, 3));
+        assertEquals(AvException.Reason.TOO_LARGE, assertThrows(AvException.class, () -> odd.accept(pcm(3, 1))).reason());
+    }
+
+    @Test void stereoSplitsAndTheCollectorStartsOverAfterAudio() {
+        var c = new AudioDecoder.Collector(Decode.DEFAULT.withMaxDecodedBytes(8 * Float.BYTES));
+        c.channels = 2;
+        c.accept(pcm(0, 8));
+        Audio a = c.audio();
+        assertArrayEquals(new float[] {0, 2, 4, 6}, a.left());
+        assertArrayEquals(new float[] {1, 3, 5, 7}, a.right());
+        c.accept(pcm(10, 2));   // used again: it grows from nothing, within the limit
+        Audio b = c.audio();
+        assertArrayEquals(new float[] {10}, b.left());
+        assertArrayEquals(new float[] {11}, b.right());
+    }
 }
