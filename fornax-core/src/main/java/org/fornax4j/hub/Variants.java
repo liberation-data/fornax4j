@@ -8,7 +8,7 @@ import java.util.regex.Pattern;
 /**
  * The precision a weights file's name says it is in, as a fine-tune's repo ships each part in several
  * ({@link FineTunes}): GGUF quants ({@code Q4_K_M}, {@code Q8_0}, {@code IQ4_XS}) and safetensors' precision words
- * ({@code fp8}, {@code fp8_e4m3fn}, {@code int8}, {@code bf16}, {@code fp16}, {@code nvfp4}). A variant is matched in a
+ * ({@code fp8}, {@code fp8_e4m3fn}, {@code fp8_scaled}, {@code int8}, {@code bf16}, {@code fp16}, {@code nvfp4}). A variant is matched in a
  * name ignoring case, as {@link GgufFiles#match} matches a GGUF tag, but as a word of the name, not anywhere in it:
  * {@code f16} isn't in {@code bf16}, nor {@code int8} in {@code uint8}.
  */
@@ -17,7 +17,7 @@ final class Variants {
 
     /** A precision word, between characters that aren't letters or digits. */
     private static final Pattern PRECISION = Pattern.compile("(?<![a-z0-9])(i?q\\d+(?:_[a-z0-9]+)*|b?f16|fp16|f32|fp32|"
-            + "f8(?:_e\\d+m\\d+(?:fn)?)?|fp8(?:_e\\d+m\\d+(?:fn)?)?|int[48]|nvfp4|mxfp4|fp4)(?![a-z0-9])");
+            + "f8(?:_e\\d+m\\d+(?:fn)?)?(?:_scaled)?|fp8(?:_e\\d+m\\d+(?:fn)?)?(?:_scaled)?|int[48]|nvfp4|mxfp4|fp4)(?![a-z0-9])");
 
     /** The precision word in a path's file name, in lower case ({@code q8_0}, {@code fp8_e4m3fn}); empty for none. */
     static Optional<String> of(String path) {

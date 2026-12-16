@@ -311,21 +311,24 @@ final class FineTuneResolver {
     }
 
     /**
-     * Why a plan can't choose: the parts a variant would narrow (files in several precisions, none of them the
-     * variant named, if one is), with every part and the pull to name one; then each part a variant doesn't settle, with its files, and the
+     * Why a plan can't choose: the parts a variant would narrow (files in several precisions, none or several of them
+     * the variant named, if one is), with every part and the pull to name one; then each part a variant doesn't settle, with its files, and the
      * pull that takes the base's instead.
      */
     private static String several(FineTuneRef ref, FineTuneRef named, ModelSet base, Collection<String> keep,
                                   Map<String, List<RepoFile>> byRole, Map<String, List<RepoFile>> ambiguous) {
         StringBuilder b = new StringBuilder();
         Map<String, List<RepoFile>> untold = new LinkedHashMap<>(ambiguous);
-        // a variant would narrow a part whose files are in several precisions, none of them the variant named
-        untold.values().removeIf(fs -> Variants.narrows(fs)
-                && (ref.variant() == null || fs.stream().noneMatch(f -> Variants.has(f.path(), ref.variant()))));
+        // a variant would narrow a part whose files are in several precisions: none of them the variant named, or
+        // several (fp8 and fp8_scaled, named fp8)
+        untold.values().removeIf(Variants::narrows);
         List<String> told = ambiguous.keySet().stream().filter(r -> !untold.containsKey(r)).toList();
         if (!told.isEmpty()) {
+            boolean noneOfIt = ref.variant() == null || told.stream().flatMap(r -> ambiguous.get(r).stream())
+                    .noneMatch(f -> Variants.has(f.path(), ref.variant()));
             b.append(ref.repo()).append(" has ").append(String.join(" and ", told.stream().map(r -> "its " + r).toList()))
-                    .append(" in several variants").append(ref.variant() == null ? "" : ", none of them " + ref.variant())
+                    .append(" in several variants").append(ref.variant() == null ? ""
+                            : noneOfIt ? ", none of them " + ref.variant() : ", more than one of them " + ref.variant())
                     .append(": name one.\n").append(listing(ref, base, byRole)).append('\n');
             if (untold.isEmpty()) b.append(ARROW).append("fornax pull ").append(named.withVariant("<variant>"))
                     .append(keep.isEmpty() ? "" : " --keep " + String.join(",", keep)).append('\n');
