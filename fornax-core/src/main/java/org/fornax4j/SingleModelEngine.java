@@ -210,7 +210,8 @@ public final class SingleModelEngine implements FailableModel, GpuWork {
 
     /**
      * Binds the turn of the call now using this model to its thread, where the run's checkpoints park: the engine calls
-     * back on the thread that runs it, which is the model's ({@link ModelThread#bindTurn}).
+     * back on the thread that runs it, the caller's for {@link #run} and the model's own for {@link #runAsync}, so the
+     * turn is the model's, not a thread's ({@link ModelThread#bindTurn}).
      */
     @Override public void bindTurn(GpuGate.Turn turn) { thread.bindTurn(turn); }
 

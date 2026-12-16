@@ -119,6 +119,38 @@ class SingleModelEngineTest {
     }
 
     /**
+     * A run on the thread that entered the gate, as a provider makes it (the model's generate, inside the turn it took),
+     * parks at a tick too: the turn is bound to the model, whichever thread runs its call.
+     */
+    @Test void aRunOnTheCallersThreadParksAtATickToo() throws Exception {
+        GpuGate g = new GpuGate("test", Duration.ZERO, Duration.ZERO);
+        var running = new CompletableFuture<Void>();
+        var tick = new CompletableFuture<Void>();
+        try (var m = new ModelThread("song", () -> {})) {
+            var ran = CompletableFuture.supplyAsync(() -> {
+                try (var batch = g.enter(Priority.BATCH, "a song")) {
+                    m.bindTurn(batch);
+                    try {
+                        return m.run(call -> {
+                            running.complete(null);
+                            tick.join();
+                            SingleModelEngine.onProgress(new SingleModelEngine.Sink(call, null), -1, 1, MemorySegment.NULL);
+                            return Thread.currentThread();
+                        });
+                    } finally { m.bindTurn(null); }
+                }
+            }, r -> Thread.ofPlatform().name("caller").start(r));
+            running.get(5, TimeUnit.SECONDS);
+            try (var live = g.enter(Priority.LIVE, "a decode")) {
+                tick.complete(null);
+                GpuGateTest.awaitParked(g);
+            }
+            assertEquals("caller", ran.get(5, TimeUnit.SECONDS).getName(), "parked on the caller's thread, then went on");
+            assertEquals(1, g.stats().parks());
+        }
+    }
+
+    /**
      * A unit done (done >= 0: a pass, a step) is a checkpoint first, then the listener's: it hears of the unit once the
      * run goes on, not while it is parked.
      */
