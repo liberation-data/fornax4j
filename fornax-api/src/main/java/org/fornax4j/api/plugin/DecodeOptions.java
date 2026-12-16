@@ -22,8 +22,8 @@ import java.util.Set;
  *                        anything is decoded
  * @param maxDecodedBytes the most PCM out, as 32-bit floats, every channel counted
  *                        ({@link AudioDecodeException.Reason#TOO_LARGE}): what the call's result holds in the server's
- *                        heap. While it decodes, the server briefly holds up to about four times this (the samples
- *                        as they arrive, and their copies), one call at a time
+ *                        heap. While it decodes, the server briefly holds up to about twice this (the samples
+ *                        as they arrive, and their copy), one call at a time
  * @param containers      the containers accepted, from {@link AudioDecoder#containers()}; empty: all of the build's
  * @param codecs          the codecs accepted, from {@link AudioDecoder#codecs()}; empty: all of the build's
  */

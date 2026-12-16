@@ -546,10 +546,20 @@ public final class AudioDecoder implements AutoCloseable {
         private final Decode options;
         int rate, channels;
         AudioInfo info;
-        private float[] pcm = new float[1 << 16];
+        private float[] pcm;
         private int n;
 
-        Collector(Decode options) { this.options = options; }
+        Collector(Decode options) {
+            this.options = options;
+            this.pcm = new float[(int) Math.min(1 << 16, limit())];
+        }
+
+        /**
+         * The most floats a decode may give: {@link Decode#maxDecodedBytes()}, and no more than an array holds. The buffer
+         * never grows past it, so a decode holds about twice the limit at most, never more (#937): while the buffer grows,
+         * the old one and the new (each at most the limit), and as {@link #audio} splits it, the buffer and the result.
+         */
+        private long limit() { return Math.min(options.maxDecodedBytes() / Float.BYTES, Integer.MAX_VALUE - 8); }
 
         @Override public void accept(byte[] e) {
             if (e[0] == AvService.INFO) {
@@ -560,14 +570,19 @@ public final class AudioDecoder implements AutoCloseable {
                 return;
             }
             int floats = (e.length - 1) / Float.BYTES;
-            if (((long) n + floats) * Float.BYTES > options.maxDecodedBytes())   // the worker holds to it too
-                throw new AvException(AvException.Reason.TOO_LARGE, "its decoded audio is over the limit of " + options.maxDecodedBytes() + " bytes");
-            if (n + floats > pcm.length) pcm = java.util.Arrays.copyOf(pcm, Math.max(n + floats, (int) Math.min(Integer.MAX_VALUE - 8, 2L * pcm.length)));
+            if ((long) n + floats > limit())   // the worker holds to maxDecodedBytes too
+                throw new AvException(AvException.Reason.TOO_LARGE, "its decoded audio is over the limit of " + (limit() < options.maxDecodedBytes() / Float.BYTES
+                        ? limit() * Float.BYTES + " bytes, what one array holds" : options.maxDecodedBytes() + " bytes"));
+            // doubling, as a buffer does, but never past the limit, which the check above holds n + floats to
+            if (n + floats > pcm.length) pcm = java.util.Arrays.copyOf(pcm, (int) Math.min(Math.max(n + floats, 2L * pcm.length), limit()));
             ByteBuffer.wrap(e, 1, floats * Float.BYTES).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(pcm, n, floats);
             n += floats;
         }
 
-        /** What was gathered, and forgets it: an empty Audio when nothing was. */
+        /** For tests: the floats the buffer holds room for now. */
+        int capacity() { return pcm.length; }
+
+        /** What was gathered, and forgets it (the buffer too, so only the result is held): an empty Audio when nothing was. */
         Audio audio() {
             int r = rate != 0 ? rate : options.sampleRate();
             Audio a;
@@ -576,9 +591,12 @@ public final class AudioDecoder implements AutoCloseable {
                 for (int i = 0; i < left.length; i++) { left[i] = pcm[2 * i]; right[i] = pcm[2 * i + 1]; }
                 a = new Audio(left, right, r);
             } else {
-                a = Audio.ofMono(java.util.Arrays.copyOf(pcm, n), r);
+                float[] mono = java.util.Arrays.copyOf(pcm, n);
+                pcm = new float[0];   // before ofMono's copy, so the buffer and two copies are never held at once
+                a = Audio.ofMono(mono, r);
             }
             n = 0;
+            pcm = new float[0];
             return a;
         }
     }
