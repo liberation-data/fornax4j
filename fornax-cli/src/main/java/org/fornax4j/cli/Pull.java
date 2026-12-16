@@ -331,7 +331,13 @@ final class Pull {
             out.println("  " + mark + " " + String.format(Locale.ROOT, "%-" + vw + "s  ", o.variant())
                     + Main.style.dim(String.format(Locale.ROOT, "%" + sw + "s", sizes.get(i)))
                     + (words.isEmpty() ? "" : "  " + words) + (rec.filter(r -> r == o).isPresent() ? "   ← recommended" : ""));
+            // a part of its own that doesn't load: the base's is offered, never taken unasked (#898)
+            if (o.keepInstead() != null)
+                out.println("      " + Main.style.arrow() + " use the base's " + o.keptInsteadWords()
+                        + " instead: " + Main.style.command(o.keepInstead()));
         }
+        if (offer.options().stream().anyMatch(o -> o.keepInstead() != null))
+            out.println("  With the base's part, " + org.fornax4j.hub.FineTunes.MAY_DIFFER + ".");
         // none can be pulled, by any name: why, as the plan of the first says, not an offer to name one
         if (offer.options().stream().allMatch(o -> o.plan().refusal() != null))
             throw new Main.Failure(offer.options().get(0).plan().refusal().message());

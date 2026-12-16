@@ -58,6 +58,27 @@ public record FineTuneOffer(FineTunePlan plan, String role, List<Option> options
                     .map(FineTunePlan.Choice::sizeBytes).orElse(null);
         }
 
+        /**
+         * The pull that takes the base's part in place of each of this variant's own that doesn't load for this model
+         * (its text encoder, a VAE): {@code fornax pull <reference> --keep llm}, those kept already included. Only ever
+         * offered, never taken unasked: the fine-tune may have retrained that part, so results may differ from it as
+         * published ({@link FineTunes#MAY_DIFFER}). Null where this variant isn't refused so, where its own diffusion
+         * model doesn't load (taking the base's would be no fine-tune), or where it would leave nothing of the repo.
+         */
+        public String keepInstead() {
+            var r = plan.refusal();
+            if (r == null || !FineTunePlan.Refusal.MISFIT.equals(r.reason()) || r.keep().isEmpty()
+                    || r.keep().contains(plan.base().parts().get(0).role())) return null;
+            return "fornax pull " + plan.ref() + " --keep " + String.join(",", r.keep());
+        }
+
+        /** The parts {@link #keepInstead} takes the base's for, in words: "text encoder", "text encoder and VAE". */
+        public String keptInsteadWords() {
+            if (keepInstead() == null) return null;
+            var kept = plan.roles().stream().filter(FineTunePlan.RoleChoices::kept).map(FineTunePlan.RoleChoices::role).toList();
+            return String.join(" and ", plan.refusal().keep().stream().filter(k -> !kept.contains(k)).map(FineTunes::roleNoun).toList());
+        }
+
         /** Whether everything it needs is on disk already. */
         public boolean downloaded() { return pull != null && pull.complete(); }
 
@@ -143,12 +164,12 @@ public record FineTuneOffer(FineTunePlan plan, String role, List<Option> options
     }
 
     /**
-     * A refusal in a few words, for a list: a part that doesn't fit, by its role ("its llm doesn't fit this model");
+     * A refusal in a few words, for a list: a part that doesn't fit, by its role ("its text encoder doesn't fit this model");
      * else the refusal's first line. (A file that fits none of its roles refuses the whole offer, never one option.)
      */
     private static String refusedWhy(String message) {
         var misfit = java.util.regex.Pattern.compile(" doesn't fit in place of [^']+'s ([a-z_]+)\\.").matcher(message);
-        if (misfit.find()) return "its " + misfit.group(1).replace('_', ' ') + " doesn't fit this model";
+        if (misfit.find()) return "its " + FineTunes.roleNoun(misfit.group(1)) + " doesn't fit this model";
         int nl = message.indexOf('\n');
         return nl < 0 ? message : message.substring(0, nl);
     }

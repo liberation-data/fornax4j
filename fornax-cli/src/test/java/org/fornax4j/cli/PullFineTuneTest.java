@@ -244,6 +244,27 @@ class PullFineTuneTest {
         assertFalse(Files.exists(root.resolve("home/sets")), "nothing kept");
     }
 
+    /**
+     * Where the repo's own text encoder doesn't load for the base, each variant is marked so, with the pull that takes
+     * the base's instead and what that means; none is taken unasked (#898).
+     */
+    @Test void aTextEncoderThatDoesntLoadIsOfferedTheBasesNotGivenIt() {
+        fake.add(TUNE, "split/text_encoders/turbo-encoder.safetensors", safetensors("model.embed_tokens.weight", "BF16", shape(64, 40),
+                "model.layers.0.mlp.weight", "BF16", shape(40, 40)), true);
+        assertEquals(1, run("pull", "z-image-turbo", "--from", TUNE));
+        String o = out();
+        assertTrue(o.matches("(?s).*\n  x q8_0 +\\d+ B  its text encoder doesn't fit this model\n"
+                + "      → use the base's text encoder instead: fornax pull z-image-turbo\\+acme/Turbo:q8_0 --keep llm\n.*"), o);
+        assertTrue(o.contains("\n  With the base's part, results may differ from the fine-tune as published.\n"), o);
+        assertFalse(o.contains("Taking "), o);
+        assertTrue(err().contains("→ fornax pull z-image-turbo+acme/Turbo:q4_k_m --keep llm"), err());
+        assertFalse(Files.exists(root.resolve("home/sets")), "nothing kept");
+
+        // the pull offered takes the base's, and is ready
+        assertEquals(0, run("pull", "z-image-turbo+acme/Turbo:q8_0", "--keep", "llm"), err());
+        assertTrue(out().contains(REF + " is ready"), out());
+    }
+
     /** Where only the smaller variant fits, it is recommended; with little room, the largest of those, said so. */
     @Test void theLargestThatFitsIsRecommended() throws Exception {
         long q8 = hub().offerFineTune(org.fornax4j.hub.FineTuneRef.parse(REF), List.of(), b -> org.fornax4j.MemoryCheck.Fit.FITS)

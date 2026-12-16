@@ -130,7 +130,7 @@ final class FineTuneResolver {
         if (unfit != null) refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT, ref.repo() + " " + unfit.path()
                 + " fits none of " + base.id() + "'s " + String.join(", ", unfitRoles) + ".\n"
                 + "Against its " + unfitRoles.get(0) + ": " + fit.get(key(unfitRoles.get(0), unfit)) + ".\n"
-                + keepBase(ref, keep, unfitRoles, present) + "Nothing was downloaded.");
+                + keepBase(ref, keep, unfitRoles, present) + "Nothing was downloaded.", keeping(keep, unfitRoles, present));
         for (String k : keep) byRole.get(k).clear();
 
         if (refusal == null && byRole.values().stream().allMatch(List::isEmpty))
@@ -151,7 +151,7 @@ final class FineTuneResolver {
                     + namePull(named, keep, present, asked(tables, Map.of())) + "Nothing was downloaded.");
         Map<String, RepoFile> chosen = new LinkedHashMap<>();
         Map<String, PartFiles.Decision> unsettled = new LinkedHashMap<>();
-        String noneFits = null;
+        String noneFits = null, noneFitsRole = null;
         for (PartFiles t : tables.values()) {
             if (t.rows().isEmpty()) continue;
             Part own = base.part(t.role()).orElseThrow();
@@ -159,7 +159,10 @@ final class FineTuneResolver {
             switch (d.kind()) {
                 case CHOSEN -> chosen.put(t.role(), d.files().get(0));
                 case NONE_FITS -> {
-                    if (noneFits == null) noneFits = misfit(ref, base, keep, present, t.role(), d.files().get(0), d.why());
+                    if (noneFits == null) {
+                        noneFits = misfit(ref, base, keep, present, t.role(), d.files().get(0), d.why());
+                        noneFitsRole = t.role();
+                    }
                 }
                 case ASK_VARIANT, UNTELLABLE -> unsettled.put(t.role(), d);
             }
@@ -167,16 +170,24 @@ final class FineTuneResolver {
         if (refusal == null && !unsettled.isEmpty())
             refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.SEVERAL_VARIANTS, several(ref, named, base, keep, present, tables, unsettled));
         if (refusal == null && noneFits != null)
-            refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT, noneFits);
+            refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT, noneFits, keeping(keep, List.of(noneFitsRole), present));
 
-        if (refusal == null)
-            for (var e : chosen.entrySet()) {   // nothing is downloaded until every part is checked
+        if (refusal == null) {
+            // nothing is downloaded until every part is checked; each that doesn't fit is said, and one pull takes the
+            // base's for all of them
+            Map<String, String> misfits = new LinkedHashMap<>();
+            for (var e : chosen.entrySet()) {
                 String why = check(ref.repo(), commit, e.getValue(), base.part(e.getKey()).orElseThrow(), base.engine(), fit);
-                if (!why.isEmpty()) {
-                    refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT, misfit(ref, base, keep, present, e.getKey(), e.getValue(), why));
-                    break;
-                }
+                if (!why.isEmpty()) misfits.put(e.getKey(), why);
             }
+            if (!misfits.isEmpty()) {
+                StringBuilder m = new StringBuilder();
+                misfits.forEach((role, why) -> m.append(misfitLines(ref, base, role, chosen.get(role), why)));
+                refusal = new FineTunePlan.Refusal(FineTunePlan.Refusal.MISFIT,
+                        m + keepBase(ref, keep, misfits.keySet(), present) + "Nothing was downloaded.",
+                        keeping(keep, misfits.keySet(), present));
+            }
+        }
         if (checkAll)
             for (var e : listed.entrySet())
                 for (RepoFile f : e.getValue()) check(ref.repo(), commit, f, base.part(e.getKey()).orElseThrow(), base.engine(), fit);
@@ -278,8 +289,13 @@ final class FineTuneResolver {
 
     private static String misfit(FineTuneRef ref, ModelSet base, Collection<String> keep, Collection<String> present,
                                  String role, RepoFile f, String why) {
+        return misfitLines(ref, base, role, f, why) + keepBase(ref, keep, List.of(role), present) + "Nothing was downloaded.";
+    }
+
+    /** That the repo's file doesn't fit in place of the base's part, and why, as its header says. */
+    private static String misfitLines(FineTuneRef ref, ModelSet base, String role, RepoFile f, String why) {
         return ref.repo() + " " + f.path() + " doesn't fit in place of " + base.id() + "'s " + role + ".\n"
-                + "Its header: " + why + ".\n" + keepBase(ref, keep, List.of(role), present) + "Nothing was downloaded.";
+                + "Its header: " + why + ".\n";
     }
 
     /**
@@ -289,12 +305,21 @@ final class FineTuneResolver {
      * instead that nothing of the repo would be left.
      */
     private static String keepBase(FineTuneRef ref, Collection<String> kept, Collection<String> roles, Collection<String> present) {
+        List<String> all = keeping(kept, roles, present);
+        String words = String.join(" and ", roles.stream().map(FineTunes::roleNoun).toList());
+        if (all.isEmpty()) return "Taking the base's " + words + " instead would leave nothing of " + ref.repo() + " to run.\n";
+        return "To use the base's " + words + " instead (" + FineTunes.MAY_DIFFER + "):\n"
+                + ARROW + "fornax pull " + ref + " --keep " + String.join(",", all) + "\n";
+    }
+
+    /**
+     * The roles of the pull that takes the base's {@code roles} as well as those {@code kept} keeps already
+     * ({@link FineTunePlan.Refusal#keep}); empty where they are every role the repo has a part for ({@code present}).
+     */
+    private static List<String> keeping(Collection<String> kept, Collection<String> roles, Collection<String> present) {
         Set<String> all = new LinkedHashSet<>(kept);
         all.addAll(roles);
-        if (all.containsAll(present)) return "Taking the base's " + String.join(" and ", roles) + " instead would leave nothing of "
-                + ref.repo() + " to run.\n";
-        return "To take the base's " + String.join(" and ", roles) + " instead:\n"
-                + ARROW + "fornax pull " + ref + " --keep " + String.join(",", all) + "\n";
+        return all.containsAll(present) ? List.of() : List.copyOf(all);
     }
 
     /** What starts the line of a command to run, in a refusal. */

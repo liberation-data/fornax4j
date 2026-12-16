@@ -204,6 +204,12 @@ is already downloaded), two notes, and `Download 8.9 GB? [Y/n]`. Piped, or with 
 fits and says so, and downloads without asking. Where none fits, Enter cancels at a terminal; piped or with `--yes`,
 the pull fails, naming the pull that takes one anyway. `:VARIANT` or `--variant` skips the choice.
 
+A variant whose own text encoder or VAE doesn't load for the base is marked `✗` with the reason. The base's part is
+never taken in its place unasked: some fine-tunes retrain their text encoder, so it wouldn't be the fine-tune as
+published. Below it is the one pull that takes the base's instead, such as
+`→ use the base's text encoder instead: fornax pull ltx-2.5-distilled+some-org/ltx-2.5-finetune:q8_0 --keep llm`,
+with a note that results may differ from the fine-tune as published.
+
 The two notes come before every fine-tune's download, `⚠` in front at a terminal. They are information, not a question:
 with `--yes` or piped they are printed once and the pull goes on.
 

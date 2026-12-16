@@ -249,4 +249,20 @@ public final class FineTunes {
         return (base.license() == null ? "" : base.license() + "; ") + "the fine-tune's own license, on " + ft.repo()
                 + "'s model card, applies to its parts too";
     }
+
+    /** What is said wherever the base's part is offered in place of a fine-tune's own that doesn't load. */
+    public static final String MAY_DIFFER = "results may differ from the fine-tune as published";
+
+    /**
+     * A fine-tunable set's part in words, for a person: "text encoder" for its {@code llm} or {@code text_encoder},
+     * "VAE", "audio VAE", "diffusion model"; any other role as its name, spaced.
+     */
+    public static String roleNoun(String role) {
+        return switch (role) {
+            case "llm", "text_encoder" -> "text encoder";
+            case "vae" -> "VAE";
+            case "audio_vae" -> "audio VAE";
+            default -> role.replace('_', ' ');
+        };
+    }
 }

@@ -367,6 +367,9 @@ The set is put together from the repo's file list and the files' headers, before
   the base's kind may do (`FineTuneOffer.riskNote(kind)`). Show them; they ask for nothing.
 - **The rest is the base's.** A part the repo hasn't got comes from the base set. Every part the repo has replaces the
   base's, its text encoder too; `fornax pull ... --keep llm` (or `fineTune(ref, List.of("llm"))`) keeps the base's.
+  A part of the repo's own that doesn't load for the base is never swapped for the base's unasked (the fine-tune may
+  have retrained it): the refusal names the pull that keeps the base's for each such part, and says results may differ
+  from the fine-tune as published. An offer's option gives it as `keepInstead()` (`Refusal.keep()` lists its roles).
 - **Each part is checked.** Its header is read with an HTTP `Range` request (the token goes to the Hub, never to the
   CDN it redirects to) and held to the base's part, read from disk when the base is there: the same tensors, of the
   same shapes, whatever their precision or format (a GGUF's names without ComfyUI's `model.diffusion_model.` prefix,

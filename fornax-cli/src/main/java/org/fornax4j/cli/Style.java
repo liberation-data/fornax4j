@@ -91,10 +91,10 @@ final class Style {
     }
 
     /** A command to run next: "→ fornax video ...", the command bold. Plain: "→ " and the command, as before. */
-    String next(String command) {
-        if (!on) return "→ " + command;
-        return (unicode ? "→" : "->") + " " + paint(BOLD, command);
-    }
+    String next(String command) { return arrow() + " " + (on ? paint(BOLD, command) : command); }
+
+    /** The arrow before a thing to do: {@code →}, or {@code ->} at a terminal that can't show it. */
+    String arrow() { return on && !unicode ? "->" : "→"; }
 
     /**
      * A line that opens a pull or says what it made is ready: a 🔥 before it, at a terminal that shows symbols, used
