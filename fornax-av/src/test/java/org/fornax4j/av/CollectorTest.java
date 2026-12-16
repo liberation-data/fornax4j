@@ -58,6 +58,7 @@ class CollectorTest {
         n.setInt(c, Integer.MAX_VALUE - 10);   // as if that much had come: n + floats would overflow an int
         var e = assertThrows(AvException.class, () -> c.accept(pcm(0, 16)));
         assertEquals(AvException.Reason.TOO_LARGE, e.reason());
+        assertTrue(e.getMessage().contains((Integer.MAX_VALUE - 8L) * Float.BYTES + " bytes, what one array holds"), e.getMessage());
     }
 
     @Test void tinyLimitsAndEmptyFrames() {

@@ -571,7 +571,8 @@ public final class AudioDecoder implements AutoCloseable {
             }
             int floats = (e.length - 1) / Float.BYTES;
             if ((long) n + floats > limit())   // the worker holds to maxDecodedBytes too
-                throw new AvException(AvException.Reason.TOO_LARGE, "its decoded audio is over the limit of " + options.maxDecodedBytes() + " bytes");
+                throw new AvException(AvException.Reason.TOO_LARGE, "its decoded audio is over the limit of " + (limit() < options.maxDecodedBytes() / Float.BYTES
+                        ? limit() * Float.BYTES + " bytes, what one array holds" : options.maxDecodedBytes() + " bytes"));
             // doubling, as a buffer does, but never past the limit, which the check above holds n + floats to
             if (n + floats > pcm.length) pcm = java.util.Arrays.copyOf(pcm, (int) Math.min(Math.max(n + floats, 2L * pcm.length), limit()));
             ByteBuffer.wrap(e, 1, floats * Float.BYTES).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(pcm, n, floats);
