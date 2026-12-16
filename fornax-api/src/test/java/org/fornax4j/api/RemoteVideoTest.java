@@ -142,7 +142,10 @@ class RemoteVideoTest {
         poll("\"status\":\"in_progress\",\"phase\":\"loading\",\"progress\":0,\"step\":0,\"steps\":0,\"stage\":1");
         poll("\"status\":\"in_progress\",\"phase\":\"generating\",\"progress\":25,\"step\":1,\"steps\":2,\"stage\":1");
         poll("\"status\":\"in_progress\",\"phase\":\"generating\",\"progress\":25,\"step\":1,\"steps\":2,\"stage\":1");
-        poll("\"status\":\"in_progress\",\"phase\":\"encoding\",\"progress\":99,\"step\":2,\"steps\":2,\"stage\":2");
+        poll("\"status\":\"in_progress\",\"phase\":\"generating\",\"progress\":25,\"step\":1,\"steps\":2,\"stage\":1,"
+                + "\"remaining_seconds\":42.5");
+        poll("\"status\":\"in_progress\",\"phase\":\"encoding\",\"progress\":99,\"step\":2,\"steps\":2,\"stage\":2,"
+                + "\"remaining_seconds\":\"soon\"");
         poll("\"status\":\"completed\",\"progress\":100");
         List<VideoProgress> heard = new CopyOnWriteArrayList<>();
         byte[] first = FornaxTest.png(672, 448);
@@ -158,7 +161,9 @@ class RemoteVideoTest {
                 new VideoProgress(VideoProgress.Phase.QUEUED, 1, 0, 0, 1, 2, 0),
                 new VideoProgress(VideoProgress.Phase.LOADING, 0, 0, 0, 1, 2, 0),
                 new VideoProgress(VideoProgress.Phase.GENERATING, 0, 1, 2, 1, 2, 0.25),
-                new VideoProgress(VideoProgress.Phase.ENCODING, 0, 2, 2, 2, 2, 1)), heard, "each change once");
+                new VideoProgress(VideoProgress.Phase.GENERATING, 0, 1, 2, 1, 2, 0.25, java.time.Duration.ofMillis(42_500)),
+                new VideoProgress(VideoProgress.Phase.ENCODING, 0, 2, 2, 2, 2, 1)), heard,
+                "each change once, the time left among them; one that isn't a number of seconds is none");
 
         Map<String, Object> body = Json.map(Json.parse(posted));
         assertEquals(MODEL, body.get("model"));

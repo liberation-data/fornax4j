@@ -80,7 +80,10 @@ try (Fornax fornax = Fornax.open()) {
 - **Progress.** `videoAsync` tells you where the clip is as it goes: `QUEUED` while it waits its turn for the model
   (one clip at a time; its `queuePosition()` is its place in the line where that is known, -1 where it isn't, as
   in-process, and 0 once it runs), then `LOADING`, `GENERATING` and `ENCODING`, the step of each stage (the two-stage
-  recipe's draft is stage 1 and its refine stage 2, each counting from 1), and the `fraction()` of all the steps done.
+  recipe's draft is stage 1 and its refine stage 2, each counting from 1), the `fraction()` of all the steps done, and
+  `remaining()`, about how long the clip will take from there (null where there is nothing to go by: each stage's
+  steps at the clip's own pace in it once it has timed one, else at the pace the model kept in its earlier clips in this
+  process, with the decode and encoding at the pace they kept in its earlier clips).
   Take each as where the clip is now: a step may be skipped or told twice, so don't count calls. Cancelling the future
   stops the clip between steps.
 

@@ -92,6 +92,8 @@ public final class VideoProvider extends InProcessProvider {
     private final Function<Found, Engine> engines;
     /** The ffmpeg to make the mp4 with, looked for at each call ({@link Mp4#find}): null for none. */
     private final Supplier<String> ffmpeg;
+    /** The pace each video set has kept in this process, by stage and for its decode and encode ({@link VideoEstimate}). */
+    private final Pace pace = new Pace();
 
     VideoProvider(Shared shared) { this(shared, VideoProvider::engine, () -> Mp4.find(null)); }
 
@@ -187,9 +189,15 @@ public final class VideoProvider extends InProcessProvider {
         if (out != null && out.isDone()) throw new CancellationException("cancelled before it started");
         DiffusionModel.VideoRequest request = plan.request(m.found());
         var stages = new VideoGeneration.Stages(request);
+        int[] stageSteps = new int[stages.stages()];
+        for (int i = 0; i < stageSteps.length; i++) stageSteps[i] = stages.steps(i + 1);
+        var estimate = new VideoEstimate(stageSteps, plan.width(), plan.height(), plan.frames(), m.found().id(), pace,
+                System::nanoTime);
         CompletableFuture<DiffusionModel.Video> engine = m.engine().film(request, (s, n, secs) -> {
             int stage = stages.stage(s);
-            progress.accept(new VideoProgress(Phase.GENERATING, 0, s, n, stage, stages.stages(), stages.fraction(stage, s)));
+            estimate.step(stage, secs);
+            progress.accept(new VideoProgress(Phase.GENERATING, 0, s, n, stage, stages.stages(), stages.fraction(stage, s),
+                    estimate.remaining(stage, s)));
         });
         if (out != null) out.whenComplete((x, e) -> { if (out.isCancelled()) engine.cancel(true); });
         DiffusionModel.Video clip;
@@ -203,10 +211,12 @@ public final class VideoProvider extends InProcessProvider {
         if (out != null && out.isCancelled()) throw new CancellationException("cancelled");
         if (clip.frames().isEmpty()) throw new IllegalStateException("the model made no frames");
         int last = stages.stages();
-        progress.accept(new VideoProgress(Phase.ENCODING, 0, stages.steps(last), stages.steps(last), last, last, 1));
+        progress.accept(new VideoProgress(Phase.ENCODING, 0, stages.steps(last), stages.steps(last), last, last, 1,
+                estimate.encoding()));
         byte[] mp4;
         try { mp4 = Mp4.encode(clip, plan.ffmpeg(), plan.audio()); }
         catch (IOException e) { throw new UncheckedIOException(e); }
+        estimate.done();
         BufferedImage f0 = clip.frames().getFirst();
         return new Video(mp4, f0.getWidth(), f0.getHeight(), clip.frames().size(), clip.fps(), clip.seconds(),
                 request.seed(), plan.audio() && clip.audio() != null);

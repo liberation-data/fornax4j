@@ -2080,6 +2080,7 @@ class ModelRoutesTest {
         assertEquals(List.of(1L, 2L, 1L, 2L, 0L), List.of(sampling.get("step"), sampling.get("steps"), sampling.get("stage"),
                 sampling.get("stages"), sampling.get("queue_position")));
         assertEquals(25, ((Number) sampling.get("progress")).intValue(), "a step of four");
+        assertEquals(30.0, ((Number) sampling.get("remaining_seconds")).doubleValue(), "three steps left, of 10 s each");
         var early = send("GET", "/v1/videos/" + id + "/content");
         assertEquals(409, early.statusCode(), early.body());
         assertEquals("video_not_ready", get(json(early), "error", "code"));
@@ -2089,6 +2090,7 @@ class ModelRoutesTest {
         assertEquals(100, ((Number) done.get("progress")).intValue());
         assertNull(done.get("phase"));
         assertNull(done.get("error"));
+        assertNull(done.get("remaining_seconds"), "done: no time left to say");
         assertEquals("1344x896", done.get("size"));
         assertEquals(List.of(9L, 24L, true), List.of(done.get("frames"), done.get("fps"), done.get("audio")));
         assertEquals(now.get().plus(VideoJobs.KEPT).getEpochSecond(), ((Number) done.get("expires_at")).longValue());
