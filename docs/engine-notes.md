@@ -197,7 +197,8 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
 
 - **It can stop mid-run.** At the pinned commit, `ace_lm_generate`, `ace_synth_job_run_dit` and
   `ace_synth_job_run_vae` take a `bool (*cancel)(void *)` polled between LM tokens, DiT steps and VAE tiles. The shim
-  passes one that reads a flag `fornax_acestep_cancel` sets. yue2.cpp's `pipeline_generate` takes the same kind of
+  passes one that ticks the run's progress callback, its yield point, then reads a flag `fornax_acestep_cancel` sets
+  (`native/fornax_poll.h`). yue2.cpp's `pipeline_generate` takes the same kind of
   callback (AR tokens, NAR steps, VAE tiles), and its shim does the same.
 - **Decode in 512-frame VAE tiles.** The default 1024-frame tiles hung the GPU on battery (the same compute
   timeout). The shim defaults to 512 and reads `FORNAX_ACESTEP_VAE_CHUNK`.

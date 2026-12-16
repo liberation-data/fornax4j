@@ -11,6 +11,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.invoke.MethodHandle;
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 
@@ -136,6 +137,31 @@ class SingleModelEngineTest {
             live.close();
             assertTrue(passed.get(5, TimeUnit.SECONDS));
             assertEquals(List.of(List.of(3, 8)), heard);
+            m.bindTurn(null);
+        }
+    }
+
+    /**
+     * A run cancelled while parked at a unit done goes on to stop at its engine's next poll: the listener hears nothing
+     * more of it, not even the unit it was parked at.
+     */
+    @Test void aRunStoppedWhileParkedTellsTheListenerNothing() throws Exception {
+        var heard = new CopyOnWriteArrayList<List<Integer>>();
+        GpuGate g = new GpuGate("test", Duration.ZERO, Duration.ZERO);
+        try (var m = new ModelThread("stems", () -> {}); var batch = g.enter(Priority.BATCH, "stems");
+             var live = g.enter(Priority.LIVE, "a decode")) {
+            m.bindTurn(batch);
+            var returned = new CompletableFuture<Boolean>();
+            m.submit(call -> {
+                SingleModelEngine.onProgress(new SingleModelEngine.Sink(call, (d, t) -> heard.add(List.of(d, t))), 3, 8,
+                        MemorySegment.NULL);
+                returned.complete(call.stopRequested());
+                return null;
+            });
+            GpuGateTest.awaitParked(g);
+            m.cancel();
+            assertTrue(returned.get(5, TimeUnit.SECONDS), "woken by the cancel, while live work still has the GPU");
+            assertEquals(List.of(), heard);
             m.bindTurn(null);
         }
     }
