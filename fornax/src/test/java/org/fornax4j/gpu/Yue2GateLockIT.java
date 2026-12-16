@@ -1,0 +1,39 @@
+package org.fornax4j.gpu;
+
+import org.fornax4j.api.Fornax;
+import org.fornax4j.api.FornaxConfig;
+import org.fornax4j.api.Song;
+import org.fornax4j.api.SongRequest;
+import org.fornax4j.hub.FornaxHub;
+import org.fornax4j.hub.ModelCatalog;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+/**
+ * A YuE2 song parked at a yield point holds no ggml or backend lock (#949): while yue2 (the one catalogue YuE2 set) is
+ * parked at a tick of its shim's cancel poll, a whisper transcription in the same process runs to its end, and the song
+ * goes on once the live work is done ({@link BatchParkLock}).
+ *
+ * <p>On a GPU backend only, with yue2, whisper-base.en and Kokoro in the Hugging Face cache; skipped otherwise. A
+ * 10-second song.
+ */
+class Yue2GateLockIT {
+    static final String SONG = "yue2";
+
+    @Test
+    void aTranscriptionRunsToItsEndWhileASongIsParkedAtATick() throws Exception {
+        BatchParkLock.assumeReady();
+        assumeTrue(FornaxHub.standard().status(ModelCatalog.require(SONG)).available(), "not downloaded: " + SONG);
+        var said = BatchParkLock.said();
+        try (Fornax fornax = Fornax.open(FornaxConfig.local())) {
+            var transcriber = fornax.transcriber(BatchParkLock.TRANSCRIPTION);
+            var maker = fornax.songMaker(SONG);
+            Song song = BatchParkLock.check("the song", transcriber, said, () -> maker.songAsync(
+                    SongRequest.of("folk, acoustic guitar").withLyrics("[verse]\nrain on the window").withSeconds(10)
+                            .withSeed(7)));
+            assertTrue(song.track().seconds() > 5, "a song: " + song.track().seconds() + " s");
+        }
+    }
+}
