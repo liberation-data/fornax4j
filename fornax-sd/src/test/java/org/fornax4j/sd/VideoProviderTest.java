@@ -439,6 +439,58 @@ class VideoProviderTest {
         }
     }
 
+    /**
+     * The time left, from the engine's timed steps: none in the model's first clip until each stage still to come has a
+     * pace, and from the paces the first clip kept in the next. A clip whose mp4 fails feeds no decode and encode, so
+     * the next one's encoding still has nothing to go by.
+     */
+    @Test
+    void eachStepTellsTheTimeLeftOnceEachStageHasAPace() throws Exception {
+        downloaded(DISTILLED);
+        try (var p = provider(() -> "/usr/bin/false")) {   // each mp4 fails
+            VideoMaker m = p.open(DISTILLED).as(VideoMaker.class);
+            var request = VideoRequest.of("a kiln").withSize(128, 128).withFrames(9);
+            List<List<VideoProgress>> clips = new ArrayList<>();
+            for (int seed = 1; seed <= 2; seed++) {
+                List<VideoProgress> told = new CopyOnWriteArrayList<>();
+                var f = m.videoAsync(request.withSeed(seed), told::add);
+                var e = assertThrows(java.util.concurrent.ExecutionException.class, () -> f.get(30, TimeUnit.SECONDS));
+                assertTrue(e.getCause().getMessage().contains("ffmpeg"), "it got as far as the mp4: " + e.getCause());
+                clips.add(told);
+            }
+            var first = clips.getFirst().stream().filter(t -> t.phase() == Phase.GENERATING).toList();
+            assertTrue(first.stream().filter(t -> t.stage() == 1).allMatch(t -> t.remaining() == null),
+                    "the refine has no pace yet: " + first);
+            assertTrue(first.stream().filter(t -> t.stage() == 2).allMatch(t -> t.remaining() != null), first.toString());
+            assertEquals(java.time.Duration.ZERO, first.getLast().remaining(), "steps done, and no tail known");
+            var next = clips.get(1).stream().filter(t -> t.phase() == Phase.GENERATING).toList();
+            assertTrue(next.stream().allMatch(t -> t.remaining() != null), "the paces the first kept: " + next);
+            for (var told : clips) {
+                assertEquals(Phase.ENCODING, told.getLast().phase());
+                assertNull(told.getLast().remaining(), "no clip made: no decode and encode to go by");
+            }
+        }
+    }
+
+    /** A clip made keeps its decode and encode: the next clip's encoding says about how long it has left. */
+    @Test
+    void aClipMadeGivesTheNextItsEncodingTimeLeft() throws Exception {
+        assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");
+        downloaded(DEV);
+        try (var p = provider()) {
+            VideoMaker m = p.open(DEV).as(VideoMaker.class);
+            var request = VideoRequest.of("rain").withSize(128, 128).withFrames(9).withFps(8).withSteps(2);
+            List<VideoProgress> first = new CopyOnWriteArrayList<>(), next = new CopyOnWriteArrayList<>();
+            m.videoAsync(request.withSeed(1), first::add).get(60, TimeUnit.SECONDS);
+            m.videoAsync(request.withSeed(2), next::add).get(60, TimeUnit.SECONDS);
+            assertNull(first.getLast().remaining(), "the model's first clip: no tail yet");
+            assertEquals(Phase.ENCODING, next.getLast().phase());
+            assertNotNull(next.getLast().remaining(), next.toString());
+            var lastStep = next.stream().filter(t -> t.phase() == Phase.GENERATING).toList().getLast();
+            assertTrue(lastStep.remaining().compareTo(java.time.Duration.ZERO) > 0, "the tail, after the last step");
+        }
+    }
+
     /** A progress listener that throws fails the clip with its own exception, unwrapped, and the set is free after. */
     @Test
     void aProgressListenerThatThrowsFailsTheClipWithItsException() throws Exception {

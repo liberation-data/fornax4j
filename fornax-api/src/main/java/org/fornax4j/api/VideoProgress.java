@@ -22,8 +22,9 @@ import java.util.Objects;
  * @param remaining     about how long the clip will take from here, or null where there is nothing to go by: each
  *                      stage's steps left at the clip's own pace in that stage once it has timed one, else at the pace
  *                      the model kept in that stage in its earlier clips in this process; with the decode and the mp4's
- *                      encoding as long as they took the model's last clips, once it has made one. The time to wait for
- *                      the model or load it isn't counted. An estimate, not a promise: it can go up as well as down
+ *                      encoding at the pace they kept in the model's earlier clips, once it has made one. The time to
+ *                      wait for the model or load it isn't counted. An estimate, not a promise: it can go up as well as
+ *                      down
  */
 public record VideoProgress(Phase phase, int queuePosition, int step, int steps, int stage, int stages, double fraction,
                             Duration remaining) {

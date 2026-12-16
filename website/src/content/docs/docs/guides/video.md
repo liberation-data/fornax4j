@@ -83,7 +83,7 @@ try (Fornax fornax = Fornax.open()) {
   recipe's draft is stage 1 and its refine stage 2, each counting from 1), the `fraction()` of all the steps done, and
   `remaining()`, about how long the clip will take from there (null where there is nothing to go by: each stage's
   steps at the clip's own pace in it once it has timed one, else at the pace the model kept in its earlier clips in this
-  process, with the decode and encoding as long as they took its last clip).
+  process, with the decode and encoding at the pace they kept in its earlier clips).
   Take each as where the clip is now: a step may be skipped or told twice, so don't count calls. Cancelling the future
   stops the clip between steps.
 

@@ -68,6 +68,20 @@ class VideoEstimateTest {
         assertNull(other.remaining(1, 0));
     }
 
+    /** An engine that told no step: encoding has the whole tail left, and the clip's tail, unmeasured, feeds none. */
+    @Test
+    void aClipWithNoStepToldHasTheWholeTailLeftAndKeepsNone() {
+        var first = clip(1);
+        first.step(1, 2f);
+        after(30);
+        first.done();
+        var e = clip(1);
+        after(100);
+        assertEquals(Duration.ofSeconds(30), e.encoding(), "no step to count from");
+        e.done();
+        assertEquals(3.0, pace.of("ltx|decode and encode"), 1e-9, "30 s over 10 megapixel-frames, as it was");
+    }
+
     @Test
     void aStepPastTheStageOrOfAStageNotThereCountsAsItsLast() {
         var e = clip(2);
