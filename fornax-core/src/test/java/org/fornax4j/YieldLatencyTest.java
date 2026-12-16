@@ -27,6 +27,11 @@ class YieldLatencyTest {
     static final Duration STEP = Duration.ofMillis(50), DECODE = Duration.ofMillis(8), PERIOD = Duration.ofMillis(25);
     /** For a loaded machine's scheduling: a sleep that overshoots, a thread woken late. */
     static final Duration SLACK = Duration.ofMillis(100);
+    /**
+     * A decode's time, as against the steps it waited for, which is the promise and is counted: a machine loaded by
+     * other jobs can wake a thread late, so its time is only bounded loosely.
+     */
+    static final Duration LATE = Duration.ofMillis(500);
     final List<AutoCloseable> closing = new ArrayList<>();
 
     @AfterEach
@@ -60,6 +65,14 @@ class YieldLatencyTest {
             }
         }
 
+        /** The decodes, in the order they ran. */
+        List<Held> decodes() { return held.stream().filter(h -> h.what.equals("decode")).toList(); }
+
+        /** The steps that ran for some of the time from {@code from} to {@code to}, whole or in part. */
+        long stepsDuring(long from, long to) {
+            return held.stream().filter(h -> h.what.equals("step") && h.to > from && h.from < to).count();
+        }
+
         /** The steps that started at or after {@code from} and ended by {@code to}. */
         long steps(long from, long to) {
             return held.stream().filter(h -> h.what.equals("step") && h.from >= from && h.to <= to).count();
@@ -89,15 +102,17 @@ class YieldLatencyTest {
     /**
      * Live decodes, one every {@code period} from its last request (at once if that is past) until {@code stop}, each
      * its own live turn holding the device for a decode; each one's latency, request to done, is added to
-     * {@code latencies}. {@code started} counts down once the first decode holds its turn.
+     * {@code latencies}, and the time it held its live turn to {@code turns}. {@code started} counts down once the first
+     * decode holds its turn.
      */
     static Thread liveStream(GpuGate g, FakeDevice gpu, Duration period, AtomicBoolean stop, List<Long> latencies,
-                             CountDownLatch started) {
+                             List<Long> turns, CountDownLatch started) {
         return Thread.ofPlatform().name("live-stream").start(() -> {
             while (!stop.get()) {
                 long asked = System.nanoTime();
                 var live = g.enter(Priority.LIVE, "a decode");
                 try {
+                    turns.add(System.nanoTime());
                     started.countDown();
                     gpu.run("decode", DECODE);
                 } finally {
@@ -136,8 +151,9 @@ class YieldLatencyTest {
             m.bindTurn(batch);
             var stop = new AtomicBoolean();
             var latencies = new CopyOnWriteArrayList<Long>();
+            var turns = new CopyOnWriteArrayList<Long>();
             var started = new CountDownLatch(1);
-            Thread stream = liveStream(g, gpu, PERIOD, stop, latencies, started);
+            Thread stream = liveStream(g, gpu, PERIOD, stop, latencies, turns, started);
             assertTrue(started.await(10, TimeUnit.SECONDS));
             int done;
             try {
@@ -152,7 +168,14 @@ class YieldLatencyTest {
 
             assertEquals(40, done, "the render finished");
             assertTrue(latencies.size() >= 40, "decodes all through the render: " + latencies.size());
-            long bound = STEP.toNanos() + DECODE.toNanos() + SLACK.toNanos();
+            // the promise, counted rather than timed: from its live turn to its start on the device, a decode waits
+            // for one step at most, the one running then (or one whose yield point had passed just before)
+            var decodes = gpu.decodes();
+            assertEquals(turns.size(), decodes.size());
+            for (int i = 0; i < decodes.size(); i++)
+                assertTrue(gpu.stepsDuring(turns.get(i), decodes.get(i).from()) <= 1,
+                        "decode " + i + " waited for more than one step: " + gpu.held);
+            long bound = STEP.toNanos() + DECODE.toNanos() + LATE.toNanos();
             for (long l : latencies)
                 assertTrue(l <= bound, "a decode took " + l / 1e6 + " ms, more than a step and a decode (" + bound / 1e6
                         + " ms with slack): " + latencies.stream().map(x -> x / 1_000_000).toList());
@@ -190,7 +213,8 @@ class YieldLatencyTest {
         var stop = new AtomicBoolean();
         var started = new CountDownLatch(1);
         // a decode each DECODE + 5 ms: the gap between two is far inside the linger, so the render never goes on for it
-        Thread stream = liveStream(g, gpu, DECODE.plusMillis(5), stop, new CopyOnWriteArrayList<>(), started);
+        Thread stream = liveStream(g, gpu, DECODE.plusMillis(5), stop, new CopyOnWriteArrayList<>(),
+                new CopyOnWriteArrayList<>(), started);
         assertTrue(started.await(10, TimeUnit.SECONDS));
         long from = System.nanoTime();
         var rendered = render(m, gpu, 20);

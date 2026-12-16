@@ -260,6 +260,14 @@ public final class GpuGate {
     private static final System.Logger LOG = System.getLogger(GpuGate.class.getName());
 
     /**
+     * Logs, never throwing: a yield point is an engine's upcall, whose engine would fail the call on a throw, and a turn's
+     * close must still give its thread's turn back. So a log handler that throws costs the line, not the call.
+     */
+    private static void say(System.Logger.Level level, String line) {
+        try { LOG.log(level, line); } catch (RuntimeException ignored) {}  // the line lost, as the call mustn't be
+    }
+
+    /**
      * One call's turn. Its methods may be called from any thread: the call's work often runs on its model's own thread
      * ({@link ModelThread#bindTurn}), not on the one that entered the gate.
      */
@@ -377,10 +385,10 @@ public final class GpuGate {
                     // a long park at INFO, as a slow render's reason; each shorter yield at DEBUG: they come per step
                     String work = forLive ? "live" : "interactive";
                     if (took >= LOGGED_NANOS)
-                        LOG.log(System.Logger.Level.INFO, "GPU " + device + ": " + what + " parked " + seconds(took)
+                        say(System.Logger.Level.INFO, "GPU " + device + ": " + what + " parked " + seconds(took)
                                 + " s" + (atYield ? " at step " + yieldPoints : "") + " for " + work + " work");
                     else if (atYield && LOG.isLoggable(System.Logger.Level.DEBUG))
-                        LOG.log(System.Logger.Level.DEBUG, "GPU " + device + ": " + what + " yielded at step "
+                        say(System.Logger.Level.DEBUG, "GPU " + device + ": " + what + " yielded at step "
                                 + yieldPoints + " for " + work + " work, waited " + took / 1_000_000 + " ms");
                 }
             }
@@ -410,13 +418,13 @@ public final class GpuGate {
                 }
                 GpuGate.this.notifyAll();
             }
-            // outside the gate: a slow log handler mustn't hold up live calls entering it
-            if (job != null) LOG.log(job.yields() > 0 ? System.Logger.Level.INFO : System.Logger.Level.DEBUG,
-                    "GPU " + device + ": " + job.summary());
             if (held.get() == this) {
                 if (previous != null) held.set(previous);
                 else held.remove();
             }
+            // outside the gate: a slow log handler mustn't hold up live calls entering it
+            if (job != null) say(job.yields() > 0 ? System.Logger.Level.INFO : System.Logger.Level.DEBUG,
+                    "GPU " + device + ": " + job.summary());
         }
 
         @Override public String toString() { return "Turn[" + device + ", " + priority + ", " + what + "]"; }

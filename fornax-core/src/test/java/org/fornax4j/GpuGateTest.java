@@ -618,6 +618,84 @@ class GpuGateTest {
                 new GpuGate.Job("VIDEO:ltx", 1, 1, Duration.ofSeconds(61), Duration.ofSeconds(61), 1).summary());
     }
 
+    /** A park of a second or more is logged at INFO, with the step it parked after, as a slow render's reason. */
+    @Test
+    void aLongParkIsLoggedWithItsStep() {
+        GpuGate g = new GpuGate("counted", Duration.ZERO, Duration.ZERO);
+        var said = logged(() -> {
+            try (var batch = g.enter(Priority.BATCH, "IMAGE:a test's")) {
+                batch.yieldPoint(() -> false);
+                var live = g.enter(Priority.LIVE, "a decode");
+                var resumed = yieldingAt(batch, () -> false);
+                awaitParked(g);
+                Thread.sleep(1100);
+                live.close();
+                resumed.get(5, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        assertEquals(2, said.size(), said.toString());
+        assertTrue(said.get(0).matches("INFO GPU counted: IMAGE:a test's parked \\d+\\.\\d s at step 2 for live work"),
+                said.get(0));
+    }
+
+    /**
+     * A call stopped while parked at a yield point counts that yield, and its turn's close still gives its summary as
+     * the last job.
+     */
+    @Test
+    void aCallStoppedAtAYieldPointCountsIt() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        var stop = new AtomicBoolean();
+        try (var batch = g.enter(Priority.BATCH, "an image"); var live = g.enter(Priority.LIVE, "a decode")) {
+            var resumed = yieldingAt(batch, stop::get);
+            awaitParked(g);
+            stop.set(true);
+            batch.wake();
+            resumed.get(5, TimeUnit.SECONDS);
+            assertEquals(1, batch.job().yields());
+        }
+        assertEquals(1, g.stats().lastJob().yieldPoints());
+        assertEquals(1, g.stats().lastJob().yields());
+        assertEquals(1, g.stats().yields());
+    }
+
+    /**
+     * A log handler that throws costs the line, not the call: a yield point never throws (it is an engine's upcall,
+     * which would fail the call), and a turn's close still gives the turn back.
+     */
+    @Test
+    void aThrowingLogHandlerCostsOnlyTheLine() throws Exception {
+        GpuGate g = new GpuGate("throwing", Duration.ZERO, Duration.ZERO);
+        var log = java.util.logging.Logger.getLogger(GpuGate.class.getName());
+        var h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord rec) {
+                if (rec.getMessage().startsWith("GPU throwing:")) throw new IllegalStateException("a broken handler");
+            }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        var level = log.getLevel();
+        log.setLevel(java.util.logging.Level.ALL);
+        log.addHandler(h);
+        try {
+            var batch = g.enter(Priority.BATCH, "an image");
+            try (var live = g.enter(Priority.LIVE, "a decode")) {
+                var resumed = yieldingAt(batch, () -> false);
+                awaitParked(g);
+                live.close();
+                resumed.get(5, TimeUnit.SECONDS);   // its DEBUG line threw, and it returned all the same
+            }
+            assertDoesNotThrow(batch::close);       // its summary at INFO threw too
+            assertEquals("idle", g.stats().state());
+            assertEquals(1, g.stats().lastJob().yields());
+        } finally {
+            log.removeHandler(h);
+            log.setLevel(level);
+        }
+    }
+
     /**
      * A linger or maxPark that isn't a number of milliseconds, 0 or more, falls back to the default, with a warning,
      * rather than making {@link GpuGate#of}, and with it every engine call, throw.
