@@ -439,7 +439,7 @@ public final class FornaxHub {
     public String nameFineTune(ModelSet fineTune, String asked) throws IOException { return fineTunes.name(fineTune, asked, catalogue); }
 
     /** The short name a pull gave a fine-tune kept here; empty for none. */
-    public Optional<String> fineTuneName(ModelSet fineTune) { return fineTunes.nameOf(fineTune); }
+    public Optional<String> fineTuneName(ModelSet fineTune) { return fineTunes.nameOf(fineTune, catalogue); }
 
     /**
      * Why {@code asked} can't name the fine-tune {@code reference}, as {@link #nameFineTune} would refuse it; null where

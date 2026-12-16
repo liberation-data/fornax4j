@@ -1512,6 +1512,83 @@ class FineTunesTest {
         assertEquals(q4.id(), hub.named("tune").orElseThrow().id());
     }
 
+    /**
+     * A manifest no set can be read from (its base gone from the catalogue, say) holds no name: what no lookup, listing
+     * or rm can find doesn't keep a name from another set.
+     */
+    @Test void aManifestNoSetIsReadFromHoldsNoName() throws Exception {
+        FornaxHub hub = hub(false);
+        ModelSet q4 = hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q4_k_m"), List.of());
+        ModelSet q8 = hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of());
+        hub.pull(q4, PullListener.NONE);
+        hub.pull(q8, PullListener.NONE);
+        assertEquals("tune", hub.nameFineTune(q4, null));
+        Path manifest = new FineTunes(hub.setsFolder()).manifest(q4.fineTune().reference());
+        Files.writeString(manifest, Files.readString(manifest).replace("\"base\": \"tiny-distilled\"", "\"base\": \"gone\""));
+
+        assertTrue(hub.named("tune").isEmpty());
+        assertNull(hub.fineTuneNameRefusal("tune", q8.fineTune().reference()));
+        assertEquals("tune", hub.nameFineTune(q8, null));
+        assertEquals(q8.id(), hub.named("tune").orElseThrow().id());
+    }
+
+    /**
+     * The one rule for who a short name names, held over every shape of manifests a home can have (a name claimed
+     * twice, claimed by one no set is read from, malformed, missing): each set listed has at most one name; the name a
+     * set is listed with finds that set and no other; every name a lookup finds is the one its set is listed with; and
+     * naming any set gives a name that finds it.
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"plain", "claimed-twice", "claimed-by-unreadable", "malformed",
+            "none"})
+    void aNameNamesTheSetItIsListedWithAndNoOther(String shape) throws Exception {
+        FornaxHub hub = hub(false);
+        List<ModelSet> sets = new java.util.ArrayList<>();
+        for (String v : List.of("q4_k_m", "q8_0", "fp8_e4m3fn")) {
+            ModelSet m = hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:" + v), List.of());
+            hub.pull(m, PullListener.NONE);
+            sets.add(m);
+        }
+        FineTunes kept = new FineTunes(hub.setsFolder());
+        java.util.function.BiConsumer<ModelSet, String> claim = (m, json) -> {
+            try {
+                Path f = kept.manifest(m.fineTune().reference());
+                Files.writeString(f, Files.readString(f).replaceFirst("\\{\n", "{\n  \"name\": " + json + ",\n"));
+            } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+        };
+        switch (shape) {
+            case "plain" -> { for (ModelSet m : sets) hub.nameFineTune(m, null); }
+            case "claimed-twice" -> { claim.accept(sets.get(0), "\"tune\""); claim.accept(sets.get(1), "\"tune\""); }
+            case "claimed-by-unreadable" -> {
+                claim.accept(sets.get(0), "\"tune\"");
+                Path f = kept.manifest(sets.get(0).fineTune().reference());
+                Files.writeString(f, Files.readString(f).replace("\"base\": \"tiny-distilled\"", "\"base\": \"gone\""));
+                claim.accept(sets.get(1), "\"tune\"");
+            }
+            case "malformed" -> { claim.accept(sets.get(0), "\"Tune Den\""); claim.accept(sets.get(1), "42"); }
+            default -> { }
+        }
+        java.util.function.Consumer<String> holds = when -> {
+            Map<String, String> listed = new java.util.HashMap<>();
+            for (ModelSet m : hub.savedSets()) {
+                java.util.Optional<String> n = hub.fineTuneName(m);
+                if (n.isEmpty()) continue;
+                assertNull(listed.put(n.get(), m.id()), when + ": " + n.get() + " is listed with two sets");
+                assertEquals(m.id(), hub.named(n.get()).orElseThrow().id(), when + ": " + n.get());
+                assertEquals(m.id(), ModelCatalog.byName(n.get()).map(ModelSet::id).orElse(m.id()), when);   // the standard home isn't this
+            }
+            for (String n : List.of("tune", "tune-q4_k_m", "tune-q8_0", "tune-fp8_e4m3fn", "tune-den"))
+                hub.named(n).ifPresent(m -> assertEquals(m.id(), listed.get(n), when + ": " + n + " finds " + m.id() + " but isn't listed with it"));
+        };
+        holds.accept(shape);
+        for (ModelSet m : sets) {
+            if (hub.named(m.id()).isEmpty()) continue;   // its manifest no longer reads as a set: pulled again first
+            String n = hub.nameFineTune(m, null);
+            assertEquals(m.id(), hub.named(n).orElseThrow().id(), shape + ": naming " + m.id());
+        }
+        holds.accept(shape + ", each named");
+    }
+
     @Test void evictingTheBaseKeepsWhatAFineTuneOnDiskUses() throws Exception {
         FornaxHub hub = hub(false);
         hub.pull(base, PullListener.NONE);
