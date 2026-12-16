@@ -469,6 +469,22 @@ class GpuGateStateTest {
                             assertFalse(other.done().get(10, TimeUnit.SECONDS), "its wait ends with the park");
                             return t;
                         }),
+                row(State.PARKED, "a close from another thread, a foreign one waiting", State.CLOSED,
+                        "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=its",
+                        List.of(foreign(2, 1), YIELDED, "INFO an image: 1 yield point, yielded 1×, .*"), r -> {
+                            var t = r.g.enter(Priority.BATCH, "an image");
+                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            var model = r.yielding(t, () -> false);
+                            r.at(State.PARKED, r.parked());
+                            var other = r.yielding(t, () -> false);
+                            r.until(() -> r.said.size() == 1, "the foreign yield point never said so");
+                            t.close();
+                            assertFalse(other.done().get(10, TimeUnit.SECONDS), "its wait ends with the close");
+                            Thread.sleep(50);
+                            assertFalse(model.done().isDone(), "the model's thread waits on, as live work runs");
+                            return t;
+                        }),
                 row(State.PARKED, "higher work done", State.RUNNING,
                         "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=none",
@@ -651,7 +667,8 @@ class GpuGateStateTest {
      * closing, from their own thread or another (a cancel, while the engine winds down), nested calls, stops, and live
      * and interactive work coming and going, while the log handler throws or dawdles. After each run the books must add
      * up: the gate's totals are the sums of the jobs said at their closes, each turn closed once, the last job is the
-     * last call's, nothing is left parked, and nothing escaped a yield point. The scripts keep the rule that a turn's
+     * last call's, a call no cancel closed counts each of its yield points once, nothing is left parked, and nothing
+     * escaped a yield point. The scripts keep the rule that a turn's
      * yield points come from its model's thread only, as {@link ModelThread#checkpoint} does, which each run checks: so
      * no line warns of a foreign one. Each run's script comes from its seed, so
      * a failure names its seed and reruns the same calls; the threads' timing is the machine's, so a rerun may need a
@@ -881,6 +898,7 @@ class GpuGateStateTest {
             int steps = 1 + script.nextInt(6);
             int cancelAt = script.nextInt(3) == 0 ? script.nextInt(steps) : -1;
             Thread canceller = null;
+            int stepped = 0;   // its yield points, its nested calls' too: all counted while no cancel closes it
             for (int k = 0; k < steps; k++) {
                 if (k == cancelAt) {
                     var closeIt = t;
@@ -896,6 +914,7 @@ class GpuGateStateTest {
                         try (var nested = g.enter(Priority.BATCH, "nested-" + worker + "-" + j)) {
                             turns.add(nested);
                             step(nested, stop::get, yieldThreads);
+                            stepped++;
                         } catch (CancellationException e) {
                             // gave up at its start
                         }
@@ -910,6 +929,7 @@ class GpuGateStateTest {
                 }
                 try {
                     step(t, stop::get, yieldThreads);
+                    stepped++;
                 } catch (Throwable e) {
                     escaped.add(e);
                 }
@@ -922,6 +942,8 @@ class GpuGateStateTest {
                 escaped.add(e);
             }
             if (canceller != null) canceller.join();
+            else if (t.job().yieldPoints() != stepped)   // none lost, none doubled, a stopped one's too
+                escaped.add(new AssertionError(t.job() + " for " + stepped + " yield points"));
         }
     }
 
