@@ -698,6 +698,27 @@ class PullTest {
         }
     }
 
+    /**
+     * A fine-tune whose card names a repo catalogue sets take only a VAE or a text encoder from, and no set its diffusion
+     * model: none of those sets is its base, so no pull is named (#898).
+     */
+    @Test
+    void aRepoNoSetsDiffusionModelIsFromNamesNoBase() throws Exception {
+        List<ModelSet> sets = ModelCatalog.all().stream().filter(m -> (m.kind() == ModelSet.Kind.IMAGE || m.kind() == ModelSet.Kind.VIDEO)
+                && m.parts().size() > 1).toList();
+        String named = sets.stream().flatMap(m -> m.parts().stream().skip(1)).map(p -> p.primary().repo())
+                .filter(r -> sets.stream().noneMatch(m -> m.parts().get(0).primary().repo().equals(r))).findFirst().orElse(null);
+        org.junit.jupiter.api.Assumptions.assumeTrue(named != null, "a repo only a set's other parts come from");
+        HttpServer hub = repoHub("acme/Tune", comfySplit(), new CopyOnWriteArrayList<>(), "{\"base_model\":\"" + named + "\"}");
+        try {
+            var e = assertThrows(Main.Failure.class, () -> pullFrom(hub, "acme/Tune"));
+            assertFalse(e.getMessage().contains("→ fornax pull "), e.getMessage());
+            assertFalse(e.getMessage().contains("It is a fine-tune of"), e.getMessage());
+        } finally {
+            hub.stop(0);
+        }
+    }
+
     /** A repo with a whole model beside a set's parts (#889): the chooser offers the model, never a part. */
     @Test
     void theChooserLeavesOutASetsPartsAndOffersTheRest() throws Exception {

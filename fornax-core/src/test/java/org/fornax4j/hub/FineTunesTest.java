@@ -545,9 +545,39 @@ class FineTunesTest {
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(strings = {"tune", "tune-keep-vae", "tune-bad-variant", "up-two-same",
             "up-spatial-temporal", "up-none-fit", "up-named-other", "fp8-word", "mix", "mix2", "bad", "two-parts", "two-parts-q8",
-            "two-parts-shared"})
+            "two-parts-shared", "plain-bad-variant", "two-parts-up"})
     void everySuggestedCommandSettlesThePart(String shape) throws Exception {
-        String start = switch (shape) {
+        String start = repoShape(shape);
+        List<String> keep = shape.equals("tune-keep-vae") ? List.of("vae") : List.of();
+        java.util.Set<String> ran = new java.util.HashSet<>();
+        int settled = settle(hub(false), start, keep, ran, 0);
+        assertTrue(settled > 0, shape + ": no command it suggests resolves");
+        assertNothingDownloaded();
+    }
+
+    /**
+     * The same invariant for the other source of suggested commands: a pull of the repo by its name alone, refused as a
+     * set's part, with the pulls its card's base_model names ({@link FornaxHub#refuseSetParts}), over every shape.
+     */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"tune", "tune-bad-variant", "up-two-same",
+            "up-spatial-temporal", "up-none-fit", "up-named-other", "fp8-word", "mix", "mix2", "bad", "two-parts", "two-parts-q8",
+            "two-parts-shared", "plain-bad-variant", "two-parts-up"})
+    void everyHintedCommandSettlesThePart(String shape) throws Exception {
+        String repo = FineTuneRef.parse(repoShape(shape)).repo();
+        fake.cardData(repo, "{\"base_model\": \"" + BASE_REPO + "\"}");
+        FornaxHub hub = hub(false);
+        RepoIndex.RepoInfo info = new RepoIndex(fake.endpoint(), null).info(repo, "main");
+        String m = assertThrows(IllegalArgumentException.class, () -> hub.refuseSetParts(info, null,
+                info.files().stream().map(RepoIndex.RepoFile::path).toList())).getMessage();
+        java.util.Set<String> ran = new java.util.HashSet<>();
+        assertTrue(walk(hub, "pull " + repo, m, ran, 0) > 0, shape + ": no command the hint suggests resolves:\n" + m);
+        assertNothingDownloaded();
+    }
+
+    /** The repo a shape is, set up on the fake Hub, and the reference its test starts from. */
+    private String repoShape(String shape) {
+        return switch (shape) {
             case "tune", "tune-keep-vae" -> "tiny-distilled+acme/Tune";
             case "tune-bad-variant" -> "tiny-distilled+acme/Tune:iq2_xs";
             case "up-two-same" -> { up(true, UPSCALER, another(UPSCALER, 1)); yield "tiny-distilled+acme/Up"; }
@@ -567,6 +597,19 @@ class FineTunesTest {
                 yield shape.equals("mix") ? "tiny-distilled+acme/M" : "tiny-distilled+acme/M:fp8";
             }
             case "bad" -> "tiny-distilled+acme/Bad";
+            case "two-parts-up" -> {
+                // the diffusion model and the text encoder in precisions none of which they share, beside two upscalers
+                // no variant tells apart
+                up(true, UPSCALER, another(UPSCALER, 1));
+                fake.add(UP, "split/text_encoders/up-encoder-bf16.safetensors", ENCODER, true);
+                fake.add(UP, "split/text_encoders/up-encoder-fp8.safetensors", another(ENCODER, 1), true);
+                yield "tiny-distilled+acme/Up";
+            }
+            case "plain-bad-variant" -> {
+                // no file names a precision: a variant named is none of them, and the pull to run names none
+                fake.add("acme/Plain", "split/diffusion_models/tune.safetensors", fp8.content(), true);
+                yield "tiny-distilled+acme/Plain:q8_0";
+            }
             case "two-parts", "two-parts-q8", "two-parts-shared" -> {
                 // the diffusion model and the text encoder each in several precisions: q8_0 and q4_k_m (or fp8) against
                 // fp8 and bf16, so no one variant (or only fp8) is both's
@@ -582,30 +625,37 @@ class FineTunesTest {
             }
             default -> throw new IllegalArgumentException(shape);
         };
-        List<String> keep = shape.equals("tune-keep-vae") ? List.of("vae") : List.of();
-        java.util.Set<String> ran = new java.util.HashSet<>();
-        int settled = settle(hub(false), start, keep, ran, 0);
-        assertTrue(settled > 0, shape + ": no command it suggests resolves");
-        assertNothingDownloaded();
     }
 
     /** {@link #everySuggestedCommandSettlesThePart}'s walk: how many of the commands followed from it resolve. */
     private int settle(FornaxHub hub, String ref, List<String> keep, java.util.Set<String> ran, int depth) throws Exception {
+        // ran: the commands on the way here, which a refusal must never lead back to; one reached by two ways isn't a loop
         String command = ref + (keep.isEmpty() ? "" : " --keep " + String.join(",", keep));
         assertTrue(ran.add(command), "a refusal led back to " + command);
-        assertTrue(depth < 4, "no end to the commands after " + command);
-        String m;
         try {
-            hub.fineTune(FineTuneRef.parse(ref), keep);
-            return 1;
-        } catch (IllegalArgumentException e) {
-            m = e.getMessage();
+            assertTrue(depth < 4, "no end to the commands after " + command);
+            String m;
+            try {
+                hub.fineTune(FineTuneRef.parse(ref), keep);
+                return 1;
+            } catch (IllegalArgumentException e) {
+                m = e.getMessage();
+            }
+            return walk(hub, command, m, ran, depth);
+        } finally {
+            ran.remove(command);
         }
+    }
+
+    /** Each command refusal {@code m} of {@code command} suggests, followed by {@link #settle}. */
+    private int walk(FornaxHub hub, String command, String m, java.util.Set<String> ran, int depth) throws Exception {
         List<String> suggested = m.lines().filter(l -> l.startsWith(FineTuneResolver.ARROW + "fornax pull "))
                 .map(l -> l.substring((FineTuneResolver.ARROW + "fornax pull ").length())).toList();
         assertFalse(suggested.isEmpty(), command + " is refused with nothing to run:\n" + m);
-        List<String> variants = m.lines().filter(l -> l.startsWith("  Variants: ")).findFirst()
-                .map(l -> List.of(l.substring("  Variants: ".length()).split(", "))).orElse(List.of());
+        // a refusal's "  Variants: a, b", or a hint's "Its variants: a (22 GB), b (14 GB)"
+        List<String> variants = m.lines().filter(l -> l.startsWith("  Variants: ") || l.startsWith("Its variants: ")).findFirst()
+                .map(l -> java.util.Arrays.stream(l.substring(l.indexOf(": ") + 2).split(", "))
+                        .map(v -> v.replaceAll(" \\(.*\\)$", "")).toList()).orElse(List.of());
         int settled = 0;
         for (String s : suggested) {
             String[] words = s.split(" --keep ");

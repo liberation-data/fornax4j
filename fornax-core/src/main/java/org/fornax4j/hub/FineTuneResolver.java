@@ -330,11 +330,13 @@ final class FineTuneResolver {
 
     /**
      * The pull that names a variant, on a line of its own, with the roles {@code keep} keeps; where no one variant
-     * settles every part that asks for one, it says so and takes the base's of the rest ({@link Asked#keepToo}).
+     * settles every part that asks for one, it says so and takes the base's of the rest ({@link Asked#keepToo}); where
+     * no file names a variant, the pull names none.
      */
     private static String namePull(FineTuneRef named, Collection<String> keep, Asked asked) {
         if (!asked.keepToo().isEmpty()) return asked.why() + keepBase(named.withVariant("<variant>"), keep, asked.keepToo());
-        return ARROW + "fornax pull " + named.withVariant("<variant>") + (keep.isEmpty() ? "" : " --keep " + String.join(",", keep)) + "\n";
+        return ARROW + "fornax pull " + named.withVariant(asked.variants().isEmpty() ? null : "<variant>")
+                + (keep.isEmpty() ? "" : " --keep " + String.join(",", keep)) + "\n";
     }
 
     /**

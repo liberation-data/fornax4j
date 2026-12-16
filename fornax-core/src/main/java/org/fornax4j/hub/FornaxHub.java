@@ -292,7 +292,7 @@ public final class FornaxHub {
     /**
      * Refuses {@code files} of the repo {@code info} lists at {@code revision} (null for the default branch) when one is a
      * part of a ComfyUI model set, as {@link ModelFolders#refuseSetParts} does, before anything is downloaded; and where
-     * the repo's {@code base_model} ({@link RepoIndex.RepoInfo#baseModels}) is the repo a catalogue set's parts come from
+     * the repo's {@code base_model} ({@link RepoIndex.RepoInfo#baseModels}) is the repo a catalogue set's diffusion model comes from
      * (in any case, as the Hub takes a repo's name), the refusal names, a line each, the pull that runs it as a fine-tune of that set,
      * at that revision, for each such set, with the variants of the part that makes it and their sizes (#898). Those are
      * read from the Hub as {@link #planFineTune} reads them, file headers only; where that fails the command is named
@@ -313,12 +313,10 @@ public final class FornaxHub {
      */
     private String fineTuneHint(RepoIndex.RepoInfo info, String revision) {
         java.util.function.Predicate<String> named = r -> info.baseModels().stream().anyMatch(r::equalsIgnoreCase);
-        // the sets whose diffusion model is the named repo's: one that only shares a text encoder with it is no base
+        // the sets whose diffusion model is the named repo's: one that only shares a text encoder or a VAE with it is no base
         List<ModelSet> sets = fineTunable().stream().filter(m -> named.test(m.parts().get(0).primary().repo())).toList();
-        if (sets.isEmpty())
-            sets = fineTunable().stream().filter(m -> m.parts().stream().anyMatch(p -> named.test(p.primary().repo()))).toList();
         if (sets.isEmpty()) return "";
-        String base = sets.get(0).parts().stream().map(p -> p.primary().repo()).filter(named).findFirst().orElseThrow();
+        String base = sets.get(0).parts().get(0).primary().repo();
         StringBuilder out = new StringBuilder("\nIt is a fine-tune of " + base + ", which runs as a set of its own:\n");
         String variants = variants(sets.get(0), new FineTuneRef(sets.get(0).id(), info.repo(), revision, null));
         // a diffusion model whose files name no variant is pulled without one
