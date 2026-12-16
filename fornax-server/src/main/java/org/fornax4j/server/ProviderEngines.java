@@ -29,6 +29,7 @@ import org.fornax4j.api.Speech;
 import org.fornax4j.api.Transcriber;
 import org.fornax4j.api.Video;
 import org.fornax4j.api.VideoMaker;
+import org.fornax4j.api.Progress;
 import org.fornax4j.api.VideoProgress;
 import org.fornax4j.api.VideoRequest;
 import org.fornax4j.api.internal.Requests;
@@ -468,7 +469,7 @@ final class ProviderEngines implements Engines {
      * ({@link #checkUpsampler}), its refusals on {@code upsample}; the maker loads it once the set is here, asks it,
      * and frees it before the set loads, and each image carries its caption ({@link Image#revisedPrompt}).
      */
-    @Override public List<Image> images(String model, ImageJob job) {
+    @Override public List<Image> images(String model, ImageJob job, Consumer<Progress> progress, Stopper stop) {
         Path encoder = null;
         if (job.textEncoder() != null || job.upsample()) {   // the set's name first, then the rest: nothing downloads
             Found named = checkImage(find(model, Capability.IMAGE, false));
@@ -479,8 +480,39 @@ final class ProviderEngines implements Engines {
         if (encoder != null) withTextEncoder(f, encoder);
         var request = new ImageRequest(job.prompt(), job.width(), job.height(), job.n(), job.steps(), job.cfg(), job.seed(),
                 encoder == null ? null : encoder.toString(), job.upsample());
-        try { return opened(imageProvider, f.id(), ImageMaker.class).generate(request); }
+        // stopped as its set was found: not drawn for a client that has gone (a stop before stop.during isn't heard)
+        if (stop.requested()) throw new CancellationException("stopped before the drawing began");
+        CompletableFuture<List<Image>> run;
+        try { run = opened(imageProvider, f.id(), ImageMaker.class).generateAsync(request, progress); }
         catch (RuntimeException e) { throw upsampled(e); }
+        return drawn(run, stop);
+    }
+
+    /** The images {@code run} draws, waited for as {@link #awaited} waits, its failures as {@link #upsampled} has them. */
+    private static List<Image> drawn(CompletableFuture<List<Image>> run, Stopper stop) {
+        return awaited(run, stop, "the images were drawn", ProviderEngines::upsampled);
+    }
+
+    /**
+     * What {@code run} gives, a draw's or a clip's, waited for with {@code stop} attached: a stop cancels it, which stops
+     * the engine at its next step, and the wait ends in a CancellationException, as an interrupt's does ({@code what}
+     * is what was under way). What it fails with is thrown as {@code failed} has it, as a call on this thread would
+     * throw it.
+     */
+    private static <T> T awaited(CompletableFuture<T> run, Stopper stop, String what,
+                                 java.util.function.UnaryOperator<RuntimeException> failed) {
+        return stop.during(() -> run.cancel(true), () -> {
+            try { return run.get(); }
+            catch (InterruptedException x) {
+                Thread.currentThread().interrupt();
+                run.cancel(true);
+                throw new CancellationException("interrupted while " + what);
+            } catch (ExecutionException x) {
+                if (x.getCause() instanceof RuntimeException r) throw failed.apply(r);
+                if (x.getCause() instanceof Error err) throw err;
+                throw new IllegalStateException(x.getCause());
+            }
+        });
     }
 
     /**
@@ -561,7 +593,7 @@ final class ProviderEngines implements Engines {
      * ({@link #images}); a prompt upsampler it asks for is looked up on disk in {@link #checkEdit}, and asked with the
      * images as its references.
      */
-    @Override public List<Image> edit(String model, EditJob job) {
+    @Override public List<Image> edit(String model, EditJob job, Consumer<Progress> progress, Stopper stop) {
         checkEdit(model, job);
         List<BufferedImage> images = new ArrayList<>();
         for (ImageFile i : job.images()) images.add(i.decode());   // before the set is fetched: a 400 needs no download
@@ -571,8 +603,11 @@ final class ProviderEngines implements Engines {
         ImageJob j = job.image();
         var request = new ImageRequest(j.prompt(), j.width(), j.height(), j.n(), j.steps(), j.cfg(), j.seed(),
                 encoder == null ? null : encoder.toString(), j.upsample());
-        try { return edits.edit(f.id(), request, images); }
+        if (stop.requested()) throw new CancellationException("stopped before the edit began");   // as a draw's
+        CompletableFuture<List<Image>> run;
+        try { run = edits.editAsync(f.id(), request, images, progress); }
         catch (RuntimeException e) { throw upsampled(e); }
+        return drawn(run, stop);
     }
 
     /**
@@ -882,18 +917,7 @@ final class ProviderEngines implements Engines {
         try { run = opened(videoProvider, f.id(), VideoMaker.class).videoAsync(job.request(), progress); }
         catch (RuntimeException x) { throw provided(x, null); }
         try {
-            return stop.during(() -> run.cancel(true), () -> {
-                try { return run.get(); }
-                catch (InterruptedException x) {
-                    Thread.currentThread().interrupt();
-                    run.cancel(true);
-                    throw new CancellationException("interrupted while the clip was made");
-                } catch (ExecutionException x) {
-                    if (x.getCause() instanceof RuntimeException r) throw provided(r, null);
-                    if (x.getCause() instanceof Error err) throw err;
-                    throw new IllegalStateException(x.getCause());
-                }
-            });
+            return awaited(run, stop, "the clip was made", r -> provided(r, null));
         } finally {
             if (run.isCancelled()) givenBack(key);
         }

@@ -102,6 +102,13 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
         return call(model, Capability.IMAGE, loaded(request, up), (DiffusionModel m) -> draw(m, up));
     }
 
+    /** Checked as {@link #edit(String, ImageRequest, List)} checks it, before a future is made. */
+    @Override public CompletableFuture<List<Image>> editAsync(String model, ImageRequest request,
+                                                              List<BufferedImage> images, Consumer<Progress> progress) {
+        Objects.requireNonNull(progress, "progress");
+        return drawAsync(model, request, upsampling(model, request, images, editRequests(model, request, images)), progress);
+    }
+
     /** The set as a request loads it ({@link #encoder}), its prompt upsampled first once it is found if it asks. */
     private UnaryOperator<Found> loaded(ImageRequest request, Upsampling up) { return loaded(request, up, () -> {}); }
 
@@ -299,8 +306,7 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
             Objects.requireNonNull(progress, "progress");
             Requests.imageEdit(request);
             List<BufferedImage> images = ImageEdits.decode(request.images());
-            ImageRequest drawn = ImageEdits.request(request, images);
-            return drawAsync(id(), drawn, upsampling(id(), drawn, images, editRequests(id(), drawn, images)), progress);
+            return DiffusionProvider.this.editAsync(id(), ImageEdits.request(request, images), images, progress);
         }
     }
 }

@@ -129,6 +129,12 @@ class DiffusionProviderTest {
                     () -> p.edit("flux2-klein", request, List.of(image, image, image, image, image))).getMessage());
             var unknown = assertThrows(IllegalArgumentException.class, () -> p.edit("no-such-model", request, List.of(image)));
             assertTrue(unknown.getMessage().startsWith("No model set named no-such-model"), unknown.getMessage());
+            // the provider's async edit (what Fornax4j Server streams an edit with) refuses as the blocking one does, here
+            assertEquals("qwen-image-edit edits an image: give it at least one", assertThrows(IllegalArgumentException.class,
+                    () -> p.editAsync("qwen-image-edit", request, List.of(), x -> {})).getMessage());
+            assertEquals("qwen-image-edit takes at most 3 reference images, not 4", assertThrows(IllegalArgumentException.class,
+                    () -> p.editAsync("qwen-image-edit", request, List.of(image, image, image, image), x -> {})).getMessage());
+            assertThrows(NullPointerException.class, () -> p.editAsync("qwen-image-edit", request, List.of(image), null));
             // at each set's most, taken (ModelCatalog.maxRefImages)
             ImageGeneration.checkRefImages(ModelCatalog.require("qwen-image-edit"), 3);
             ImageGeneration.checkRefImages(ModelCatalog.require("flux2-klein"), 4);

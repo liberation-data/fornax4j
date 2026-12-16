@@ -75,7 +75,8 @@ class FornaxTest {
         if (!path.startsWith("/v1/models") && seen.get(path).contains("gpu-")) {
             String message = seen.get(path).contains("gpu-lost")
                     ? ModelFailedException.DEVICE_LOST : ModelFailedException.FAILED;
-            if (!seen.get(path).contains("\"stream\":true")) {
+            // a stream refused before it starts is refused with its status too, as an image stream's is
+            if (!seen.get(path).contains("\"stream\":true") || path.startsWith("/v1/images")) {
                 send(ex, 503, "{\"error\":{\"message\":\"" + message + "\",\"type\":\"server_error\",\"param\":null,"
                         + "\"code\":\"model_failed\"}}");
                 return;
@@ -96,14 +97,18 @@ class FornaxTest {
                     send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"chat\"]}");
             case "/v1/models/flux2-klein", "/v1/models/refused", "/v1/models/garbled-image", "/v1/models/url-image",
                  "/v1/models/bad-base64", "/v1/models/no-images", "/v1/models/not-an-object", "/v1/models/images-not-a-list",
-                 "/v1/models/short-images", "/v1/models/extra-images", "/v1/models/bad-revised" ->
+                 "/v1/models/short-images", "/v1/models/extra-images", "/v1/models/bad-revised", "/v1/models/old-server",
+                 "/v1/models/image-midstream", "/v1/models/image-cut", "/v1/models/busy-image" ->
                     send(ex, 200, "{\"id\":\"" + path.substring(11) + "\",\"capabilities\":[\"image\",\"speech\"]}");
             case "/v1/models/kokoro" -> send(ex, 200, "{\"id\":\"kokoro\",\"capabilities\":[\"speech\"]}");
             case "/v1/models/editor" -> send(ex, 200, "{\"id\":\"editor\",\"capabilities\":[\"image_edit\"]}");
-            case "/v1/images/edits" -> send(ex, 200, "{\"created\":1,\"data\":[{\"b64_json\":\""
-                    + java.util.Base64.getEncoder().encodeToString(png(32, 16)) + "\""
-                    + (seen.get(path).contains("name=\"upsample\"\r\n\r\ntrue\r\n") ? ",\"revised_prompt\":\"upsampled\"" : "")
-                    + "}],\"output_format\":\"png\",\"size\":\"32x16\"}");
+            case "/v1/images/edits" -> {
+                String png = "{\"b64_json\":\"" + java.util.Base64.getEncoder().encodeToString(png(32, 16)) + "\""
+                        + (seen.get(path).contains("name=\"upsample\"\r\n\r\ntrue\r\n") ? ",\"revised_prompt\":\"upsampled\"" : "")
+                        + "}";
+                if (seen.get(path).contains("name=\"stream\"\r\n\r\ntrue\r\n")) imageStream(ex, "image_edit", List.of(png), "");
+                else send(ex, 200, "{\"created\":1,\"data\":[" + png + "],\"output_format\":\"png\",\"size\":\"32x16\"}");
+            }
             case "/v1/models/ltx-2.5-distilled" -> send(ex, 200, "{\"id\":\"ltx-2.5-distilled\",\"capabilities\":[\"video\"]}");
             case "/v1/models/broken" -> send(ex, 500, "oops");
             case "/v1/models/garbled" -> send(ex, 200, "<html>");
@@ -121,6 +126,10 @@ class FornaxTest {
                 String body = seen.get(path);
                 if (body.contains("\"model\":\"slow\"")) slow(ex);
                 else if (body.contains("\"model\":\"refused\"")) send(ex, 400, REFUSED);
+                else if (body.contains("\"model\":\"busy-image\"")) {   // a server (or a proxy) with no room now
+                    ex.getResponseHeaders().set("Retry-After", "7");
+                    send(ex, 429, "{\"error\":{\"message\":\"busy\",\"type\":\"rate_limit_error\",\"code\":\"busy\"}}");
+                }
                 else if (body.contains("\"model\":\"garbled-image\"")) send(ex, 200, "{\"data\":[{\"b64_json\":\"aGVsbG8=\"}]}");
                 else if (body.contains("\"model\":\"url-image\"")) send(ex, 200, "{\"data\":[{\"url\":\"https://x/1.png\"}]}");
                 else if (body.contains("\"model\":\"bad-base64\"")) send(ex, 200, "{\"data\":[{\"b64_json\":\"not base64!\"}]}");
@@ -134,6 +143,14 @@ class FornaxTest {
                     if (body.contains("\"model\":\"images-not-a-list\"")) { send(ex, 200, "{\"data\":" + png + "}"); return; }
                     int n = ((Number) Json.map(Json.parse(body)).get("n")).intValue();
                     n += body.contains("\"model\":\"short-images\"") ? -1 : body.contains("\"model\":\"extra-images\"") ? 1 : 0;
+                    // as Fornax4j Server streams them when asked; as an older server, which ignores stream, answers otherwise
+                    if (body.contains("\"stream\":true") && !body.contains("\"model\":\"old-server\"")) {
+                        String end = body.contains("\"model\":\"image-midstream\"")
+                                ? "data: {\"error\":{\"message\":\"out of memory\",\"type\":\"server_error\"}}\n\n"
+                                : body.contains("\"model\":\"image-cut\"") ? null : "";
+                        imageStream(ex, "image_generation", java.util.Collections.nCopies(n, png), end);
+                        return;
+                    }
                     send(ex, 200, "{\"created\":1,\"data\":[" + String.join(",", java.util.Collections.nCopies(n, png)) + "],"
                             + "\"output_format\":\"png\",\"size\":\"32x16\"}");
                 }
@@ -217,6 +234,26 @@ class FornaxTest {
     static final String CHAT = "{\"id\":\"qwen3-4b\",\"object\":\"model\",\"capabilities\":[\"chat\"]}";
     static final String EMBED = "{\"id\":\"qwen3-embedding-0.6b\",\"capabilities\":[\"embedding\"]}";
     static final String WHISPER = "{\"id\":\"whisper-base.en\",\"capabilities\":[\"transcription\"]}";
+
+    /**
+     * Images as Fornax4j Server streams them: a progress comment for each (and one that isn't progress, a keep-alive, and
+     * one that doesn't read), an event of another type, which is passed over, each image as {@code <type>.completed},
+     * then {@code end} (an error event, say) and [DONE]; or no [DONE] where {@code end} is null, a stream cut short.
+     */
+    private static void imageStream(HttpExchange ex, String type, List<String> pngs, String end) throws IOException {
+        StringBuilder b = new StringBuilder(": keep-alive\n\n: fornax progress {not json}\n\n");
+        for (int i = 1; i <= pngs.size(); i++)
+            b.append(": fornax progress {\"progress\":").append(i).append(",\"total\":").append(pngs.size())
+                    .append(",\"message\":\"Image ").append(i).append(" of ").append(pngs.size()).append("\"}\n\n");
+        b.append("data: {\"type\":\"").append(type).append(".partial_image\",\"b64_json\":\"\"}\n\n");
+        for (String png : pngs)
+            b.append("data: {\"type\":\"").append(type).append(".completed\",").append(png.substring(1)).append("\n\n");
+        if (end != null) b.append(end).append("data: [DONE]\n\n");
+        byte[] bytes = b.toString().getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "text/event-stream");
+        ex.sendResponseHeaders(200, bytes.length);
+        try (var out = ex.getResponseBody()) { out.write(bytes); }
+    }
 
     private static void send(HttpExchange ex, int status, String body) throws IOException {
         byte[] b = body.getBytes(StandardCharsets.UTF_8);
@@ -1542,19 +1579,61 @@ class FornaxTest {
         }
     }
 
-    /** An images reply isn't streamed, so a server's draw or edit tells its progress nothing; a null one is refused. */
+    /**
+     * A server's draw or edit, async, is streamed: its progress comments are told, other comments and events passed
+     * over, and its images are the completed events'. An older server answers whole: progress is told nothing. A null
+     * listener is refused.
+     */
     @Test
-    void aServersImageTellsItsProgressNothing() throws Exception {
+    void aServersImageTellsItsProgress() throws Exception {
         try (Fornax fornax = remote()) {
             List<Progress> heard = new java.util.concurrent.CopyOnWriteArrayList<>();
             ImageMaker maker = fornax.imageMaker("flux2-klein");
-            assertEquals(2, maker.generateAsync(ImageRequest.of("a kiln").withN(2), heard::add).get(10, TimeUnit.SECONDS).size());
+            var drawn = maker.generateAsync(ImageRequest.of("a kiln").withN(2).withUpsample(true), heard::add)
+                    .get(10, TimeUnit.SECONDS);
+            assertEquals(2, drawn.size());
+            assertEquals("upsampled \u00e9", drawn.getFirst().revisedPrompt());
+            assertEquals(Boolean.TRUE, Json.map(Json.parse(seen.get("/v1/images/generations"))).get("stream"));
+            assertEquals(List.of(new Progress(1, 2, "Image 1 of 2"), new Progress(2, 2, "Image 2 of 2")), heard);
+            heard.clear();
             var edit = ImageEditRequest.of("a kiln", List.of(Image.of(png(32, 16))));
             ImageEditor editor = fornax.imageEditor("editor");
             assertEquals(1, editor.editAsync(edit, heard::add).get(10, TimeUnit.SECONDS).size());
+            assertEquals(List.of(new Progress(1, 1, "Image 1 of 1")), heard);
+            assertFalse(editor.edit(edit).isEmpty());
+            assertFalse(seen.get("/v1/images/edits").contains("name=\"stream\""), "a call that waits isn't streamed");
+            heard.clear();
+            assertEquals(2, fornax.imageMaker("old-server").generateAsync(ImageRequest.of("a kiln").withN(2), heard::add)
+                    .get(10, TimeUnit.SECONDS).size());
             assertEquals(List.of(), heard);
             assertThrows(NullPointerException.class, () -> maker.generateAsync(ImageRequest.of("a kiln"), null));
             assertThrows(NullPointerException.class, () -> editor.editAsync(edit, null));
+        }
+    }
+
+    /**
+     * A streamed draw that fails part-way fails with the error event's exception; one cut short before [DONE] lost its
+     * connection; one whose listener throws fails with that; and one refused with a status before the stream began
+     * fails as an unstreamed one would, a 429 with its Retry-After.
+     */
+    @Test
+    void aStreamedImageThatFailsFailsTheFuture() throws Exception {
+        try (Fornax fornax = remote()) {
+            var midstream = assertThrows(ExecutionException.class, () -> fornax.imageMaker("image-midstream")
+                    .generateAsync(ImageRequest.of("a kiln"), p -> {}).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(ServerFailedException.class, midstream.getCause());
+            assertTrue(midstream.getCause().getMessage().contains("out of memory"), midstream.getCause().getMessage());
+            var cut = assertThrows(ExecutionException.class, () -> fornax.imageMaker("image-cut")
+                    .generateAsync(ImageRequest.of("a kiln"), p -> {}).get(10, TimeUnit.SECONDS));
+            assertInstanceOf(ServerUnreachableException.class, cut.getCause());
+            var listenerFailed = new IllegalStateException("the listener failed");
+            var thrown = assertThrows(ExecutionException.class, () -> fornax.imageMaker("flux2-klein")
+                    .generateAsync(ImageRequest.of("a kiln"), p -> { throw listenerFailed; }).get(10, TimeUnit.SECONDS));
+            assertSame(listenerFailed, thrown.getCause());
+            var busy = assertThrows(ExecutionException.class, () -> fornax.imageMaker("busy-image")
+                    .generateAsync(ImageRequest.of("a kiln"), p -> {}).get(10, TimeUnit.SECONDS));
+            assertEquals(java.time.Duration.ofSeconds(7), assertInstanceOf(ServerBusyException.class, busy.getCause()).retryAfter(),
+                    "a status before the stream is read as a whole reply's, its Retry-After too");
         }
     }
 

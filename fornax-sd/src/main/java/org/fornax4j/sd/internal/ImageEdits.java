@@ -3,6 +3,7 @@ package org.fornax4j.sd.internal;
 import org.fornax4j.api.Image;
 import org.fornax4j.api.ImageEditRequest;
 import org.fornax4j.api.ImageRequest;
+import org.fornax4j.api.Progress;
 import org.fornax4j.api.internal.Requests;
 import org.fornax4j.sd.ImageGeneration;
 
@@ -12,6 +13,8 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 /**
  * Images edited by fornax-sd's in-process provider ({@link org.fornax4j.sd.DiffusionProvider}), for
@@ -47,6 +50,14 @@ public interface ImageEdits {
      * @throws IllegalStateException    "this Fornax is closed", once the provider is closed or it cut the call off
      */
     List<Image> edit(String model, ImageRequest request, List<BufferedImage> images);
+
+    /**
+     * {@link #edit(String, ImageRequest, List)}, off the calling thread, telling {@code progress} how far it has got as
+     * fornax-api's {@code ImageEditor.editAsync(request, progress)} tells it: what is refused up front is thrown here,
+     * the rest fails the future. Cancelling the future stops the drawing at its next step.
+     */
+    CompletableFuture<List<Image>> editAsync(String model, ImageRequest request, List<BufferedImage> images,
+                                             Consumer<Progress> progress);
 
     /**
      * fornax-api's edit in-process: the request checked as a server checks it ({@link Requests#imageEdit}), its PNGs

@@ -37,7 +37,7 @@ import java.util.regex.Pattern;
  * {@link ServerUnreachableException}, its message naming the bound. An app that calls a server while a person waits
  * sets them shorter.
  *
- * <p>The most a server may send in one event of a stream, or one line, a chat's or speech's, is 64 MiB unless
+ * <p>The most a server may send in one event of a stream, or one line, a chat's, speech's or images', is 64 MiB unless
  * {@code fornax.stream.max.event.mb} says otherwise ({@link Builder#maxStreamEvent}): one larger fails the call with an
  * {@link UnexpectedReplyException}. It holds the largest a Fornax4j Server sends, a piece of streamed speech, with room
  * to spare; it is there so that a server, or something at its address, can't make this client hold without end.

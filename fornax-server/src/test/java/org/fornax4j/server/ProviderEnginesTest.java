@@ -832,6 +832,31 @@ class ProviderEnginesTest {
     }
 
     /**
+     * A draw and an edit tell their progress as the provider tells it; a stop asked for before the drawing begins (a
+     * client that has gone) cancels it, and the wait ends in a CancellationException, which the route answers with 499.
+     */
+    @Test void aDrawAndAnEditTellTheirProgressAndStop() throws Exception {
+        try (var e = faked(List.of(), s -> {}, true)) {
+            downloaded("flux2-klein");
+            var job = new Engines.ImageJob("a fox", 64, 64, 1, null, 0, 1);
+            var edit = new Engines.EditJob(job, List.of(png(64, 64)), null);
+            List<org.fornax4j.api.Progress> told = new CopyOnWriteArrayList<>();
+            assertEquals(1, e.images("flux2-klein", job, told::add, new Stopper()).size());
+            assertEquals(1, e.edit("flux2-klein", edit, told::add, new Stopper()).size());
+            var step = new org.fornax4j.api.Progress(1, 1, "Step 1 of 1");
+            assertEquals(List.of(step, step), told);
+
+            // a stop asked for before the drawing: nothing is drawn or edited, however quick the drawing would be
+            Stopper stopped = new Stopper();
+            stopped.stop();
+            int drawn = fake.generated.size(), edited = fake.editRequests.size();
+            assertThrows(CancellationException.class, () -> e.images("flux2-klein", job, p -> {}, stopped));
+            assertThrows(CancellationException.class, () -> e.edit("flux2-klein", edit, p -> {}, stopped));
+            assertEquals(List.of(drawn, edited), List.of(fake.generated.size(), fake.editRequests.size()));
+        }
+    }
+
+    /**
      * Where models load only when told to, a set with another text encoder can't be: its 409 names it with the encoder's
      * file name, says to leave text_encoder out, and gives the set's own id, not the variant's key with its path (#758).
      */
@@ -1603,6 +1628,16 @@ class ProviderEnginesTest {
             });
         }
 
+        /** {@link #edit(String, ImageRequest, List)}, off the calling thread, telling {@code progress} "Step 1 of 1" once drawn. */
+        @Override public CompletableFuture<List<Image>> editAsync(String model, ImageRequest request,
+                List<java.awt.image.BufferedImage> images, java.util.function.Consumer<org.fornax4j.api.Progress> progress) {
+            return CompletableFuture.supplyAsync(() -> {
+                List<Image> drawn = edit(model, request, images);
+                progress.accept(new org.fornax4j.api.Progress(1, 1, "Step 1 of 1"));
+                return drawn;
+            });
+        }
+
         @Override public void check(Found f, boolean images) { if (refusal != null) throw refusal; }
 
         @Override public void checkTools(Found f) { if (toolsRefusal != null) throw toolsRefusal; }
@@ -1708,7 +1743,7 @@ class ProviderEnginesTest {
             @Override public CompletableFuture<List<Image>> editAsync(
                     org.fornax4j.api.ImageEditRequest request,
                     java.util.function.Consumer<org.fornax4j.api.Progress> progress) {
-                throw new UnsupportedOperationException("the server edits on its own thread");
+                throw new UnsupportedOperationException("the server edits through ImageEdits");
             }
 
             @Override public org.fornax4j.api.Song song(org.fornax4j.api.SongRequest request) {
@@ -1735,9 +1770,17 @@ class ProviderEnginesTest {
                 });
             }
 
+            /**
+             * {@link #generate}, off the calling thread, telling {@code progress} "Step 1 of 1" once drawn: never before
+             * the lease, which refuses a model not loaded as the provider's does, before anything is told.
+             */
             @Override public CompletableFuture<List<Image>> generateAsync(ImageRequest request,
                     java.util.function.Consumer<org.fornax4j.api.Progress> progress) {
-                throw new UnsupportedOperationException("the server draws on its own thread");
+                return CompletableFuture.supplyAsync(() -> {
+                    List<Image> drawn = generate(request);
+                    progress.accept(new org.fornax4j.api.Progress(1, 1, "Step 1 of 1"));
+                    return drawn;
+                });
             }
 
             @Override public Speech speak(String text, String voice, float speed) {

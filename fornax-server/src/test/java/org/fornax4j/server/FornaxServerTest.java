@@ -36,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -1319,6 +1320,143 @@ class FornaxServerTest {
         assertEquals("prompt is required", get(json(blank), "error", "message"));
     }
 
+    /**
+     * {@code stream: true}: server-sent events, each image's progress a comment that OpenAI's clients skip, each image an
+     * {@code image_generation.completed} event with its PNG, then [DONE]. A stream that isn't true or false is a 400 on
+     * it, and a model the server hasn't is still an error status, not a stream.
+     */
+    @Test void imagesStreamed() throws Exception {
+        var r = post("/v1/images/generations", "{\"model\": \"flux2-klein\", \"prompt\": \"a kiln\", \"size\": \"128x64\", "
+                + "\"n\": 2, \"upsample\": true, \"stream\": true}");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.headers().firstValue("Content-Type").orElseThrow().startsWith("text/event-stream"));
+        assertTrue(r.body().contains(": fornax progress {\"progress\":1.0,\"total\":2.0,\"message\":\"Image 1 of 2\"}\n\n"), r.body());
+        assertTrue(r.body().indexOf("Image 2 of 2") < r.body().indexOf("data: "), "progress before the images: " + r.body());
+        assertTrue(r.body().endsWith("data: [DONE]\n\n"), r.body());
+        List<Object> images = events(r.body());
+        assertEquals(2, images.size());
+        for (Object e : images) {
+            assertEquals("image_generation.completed", get(e, "type"));
+            assertEquals("128x64", get(e, "size"));
+            assertEquals("png", get(e, "output_format"));
+            assertEquals("upsampled: a kiln", get(e, "revised_prompt"));
+            var img = ImageIO.read(new ByteArrayInputStream(Base64.getDecoder().decode((String) get(e, "b64_json"))));
+            assertEquals(128, img.getWidth());
+        }
+        var notABoolean = post("/v1/images/generations", "{\"model\": \"flux2-klein\", \"prompt\": \"p\", \"stream\": \"yes\"}");
+        assertEquals(400, notABoolean.statusCode());
+        assertEquals("stream", get(json(notABoolean), "error", "param"));
+        var plain = post("/v1/images/generations", "{\"model\": \"flux2-klein\", \"prompt\": \"p\", \"size\": \"64x64\", \"stream\": false}");
+        assertEquals("application/json", plain.headers().firstValue("Content-Type").orElseThrow());
+        var missing = edit(FormPart.field("model", "missing"), FormPart.field("prompt", "p"), FormPart.field("stream", "true"),
+                FormPart.file("image", picture("png", 64, 64)));
+        assertEquals(404, missing.statusCode(), "refused before the stream began: " + missing.body());
+    }
+
+    /** An edit streamed as a draw is, its form's {@code stream} field {@code true}, each image an image_edit.completed. */
+    @Test void anEditStreamed() throws Exception {
+        var r = edit(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "make it night"),
+                FormPart.file("image", picture("png", 64, 64)), FormPart.field("stream", "true"));
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().contains(": fornax progress {\"progress\":1.0,\"total\":1.0,\"message\":\"Image 1 of 1\"}"), r.body());
+        List<Object> images = events(r.body());
+        assertEquals(1, images.size());
+        assertEquals("image_edit.completed", get(images.getFirst(), "type"));
+        assertEquals(400, edit(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "p"),
+                FormPart.file("image", picture("png", 64, 64)), FormPart.field("stream", "maybe")).statusCode());
+    }
+
+    /** A client that hangs up on a streamed draw stops it: the engines are told to stop. */
+    @Test void aClientThatHangsUpOnStreamedImagesStopsThem() throws Exception {
+        Sse.keepAliveMillis = 50;
+        engines.progressHeld = new CountDownLatch(1);
+        try {
+            try (Socket s = new Socket(InetAddress.getLoopbackAddress(), server.port())) {
+                byte[] body = "{\"model\": \"flux2-klein\", \"prompt\": \"p\", \"size\": \"64x64\", \"n\": 2, \"stream\": true}"
+                        .getBytes(StandardCharsets.UTF_8);
+                OutputStream out = s.getOutputStream();
+                out.write(("POST /v1/images/generations HTTP/1.1\r\nHost: 127.0.0.1:" + server.port()
+                        + "\r\nContent-Type: application/json\r\nContent-Length: " + body.length + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                out.write(body);
+                out.flush();
+                assertTrue(s.getInputStream().read(new byte[200]) > 0, "the stream started");
+            }   // and the client hangs up after the first image's progress
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
+            while (!engines.imagesStopped && System.nanoTime() < until) Thread.sleep(10);
+            assertTrue(engines.imagesStopped, "the server stopped the drawing");
+        } finally {
+            engines.progressHeld = null;
+            Sse.keepAliveMillis = 3_000;
+        }
+    }
+
+    /**
+     * A streamed draw or edit that fails once its progress has gone out (and so its status) ends in an error event, as a
+     * streamed chat's, and no [DONE]; a streamed edit's turn is given back all the same, so the next edit runs.
+     */
+    @Test void streamedImagesThatFailPartWayEndInAnErrorEvent() throws Exception {
+        engines.imageFailure = new org.fornax4j.ModelFailedException("a computation failed in /home/someone/models/m.gguf");
+        var drawn = post("/v1/images/generations", "{\"model\": \"flux2-klein\", \"prompt\": \"p\", \"size\": \"64x64\", "
+                + "\"stream\": true}");
+        var edited = edit(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "p"),
+                FormPart.file("image", picture("png", 64, 64)), FormPart.field("stream", "true"));
+        for (var r : List.of(drawn, edited)) {
+            assertEquals(200, r.statusCode(), r.body());
+            assertTrue(r.body().contains(": fornax progress "), r.body());
+            assertFalse(r.body().contains("[DONE]") || r.body().contains("m.gguf"), r.body());
+            String[] blocks = r.body().strip().split("\n\n");
+            Object last = org.fornax4j.Json.parse(blocks[blocks.length - 1].substring(6));
+            assertEquals("model_failed", get(last, "error", "code"), r.body());
+        }
+        engines.imageFailure = null;
+        var next = pool(() -> edit(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "p"),
+                FormPart.file("image", picture("png", 64, 64)), FormPart.field("stream", "true")));
+        assertEquals(1, events(next.body()).size(), "the edit's turn was given back: " + next.body());
+    }
+
+    /** {@code call} on a thread of its own, waited for at most 10 seconds: a call that would hang fails the test. */
+    private static <T> T pool(java.util.concurrent.Callable<T> call) throws Exception {
+        var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try { return pool.submit(call).get(10, TimeUnit.SECONDS); }
+        finally { pool.shutdownNow(); }
+    }
+
+    /**
+     * A streamed edit whose client hangs up while it waits its turn behind another isn't run once its turn comes: nothing
+     * decoded, downloaded or loaded for no one.
+     */
+    @Test void aStreamedEditWhoseClientHasGoneIsntRunInItsTurn() throws Exception {
+        Sse.keepAliveMillis = 50;
+        engines.editHeld = new CountDownLatch(1);
+        var pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var first = pool.submit(() -> edit(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "p"),
+                    FormPart.file("image", picture("png", 64, 64))));
+            assertTrue(engines.editStarted.await(10, TimeUnit.SECONDS), "the first edit is running");
+            byte[] body = multipart("gone", List.of(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "gone"),
+                    FormPart.file("image", picture("png", 64, 64)), FormPart.field("stream", "true")));
+            try (Socket s = new Socket(InetAddress.getLoopbackAddress(), server.port())) {
+                OutputStream out = s.getOutputStream();
+                out.write(("POST /v1/images/edits HTTP/1.1\r\nHost: 127.0.0.1:" + server.port()
+                        + "\r\nContent-Type: multipart/form-data; boundary=gone\r\nContent-Length: " + body.length
+                        + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                out.write(body);
+                out.flush();
+                assertTrue(s.getInputStream().read(new byte[200]) > 0, "the stream started: a keep-alive as it waits");
+            }   // and the client hangs up while it waits its turn
+            Thread.sleep(500);   // ten keep-alives: the server has found it gone
+            engines.editHeld.countDown();
+            assertEquals(200, first.get(10, TimeUnit.SECONDS).statusCode());
+            Thread.sleep(300);
+            assertEquals(1, engines.edited.size(), "only the first was edited: " + engines.edited);
+            assertFalse(engines.imagesStopped, "the gone one wasn't started to be stopped");
+        } finally {
+            engines.editHeld.countDown();
+            pool.shutdownNow();
+            Sse.keepAliveMillis = 3_000;
+        }
+    }
+
     // ---- /v1/images/edits ----
 
     /** A multipart request to /v1/images/edits of these parts. */
@@ -2214,6 +2352,12 @@ class FornaxServerTest {
     /** A multipart request of these parts, in order, as OpenAI's clients send one. */
     static HttpRequest multipartRequest(String url, List<FormPart> parts) throws Exception {
         String boundary = "----fornax" + System.nanoTime();
+        return HttpRequest.newBuilder(URI.create(url)).header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .POST(HttpRequest.BodyPublishers.ofByteArray(multipart(boundary, parts))).build();
+    }
+
+    /** The body of a multipart request of these parts, in order, between these boundaries. */
+    static byte[] multipart(String boundary, List<FormPart> parts) throws Exception {
         var out = new java.io.ByteArrayOutputStream();
         for (var p : parts) {
             out.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"" + p.name() + "\""
@@ -2223,8 +2367,7 @@ class FornaxServerTest {
             out.write("\r\n".getBytes(StandardCharsets.UTF_8));
         }
         out.write(("--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-        return HttpRequest.newBuilder(URI.create(url)).header("Content-Type", "multipart/form-data; boundary=" + boundary)
-                .POST(HttpRequest.BodyPublishers.ofByteArray(out.toByteArray())).build();
+        return out.toByteArray();
     }
 
     /** An image of this size in this format ({@code png} or {@code jpeg}), as a client sends one to edit. */

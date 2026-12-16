@@ -215,8 +215,9 @@ The kinds a Fornax4j Server runs beside chat have their interfaces too, in-proce
 `fornax-acestep` or `fornax-yue2`, and `fornax-demucs`) or on a server alike: a `Reranker` scores documents against a
 query, best first; an `ImageEditor` makes new images of the PNGs it is given, as its prompt says (the first image's
 size by default); a `SongMaker` makes a song from a style and lyrics, handed back with its seed; and a `StemSeparator`
-splits a song into its stems. A song takes minutes, so `songAsync` (as `editAsync`) doesn't hold the calling thread:
-cancelling it stops the engine in-process, but on a server only hangs up, as the server's reply isn't streamed. The
+splits a song into its stems. A song takes minutes, so `songAsync` doesn't hold the calling thread: cancelling it stops
+the engine in-process, but on a server only hangs up, as the server's reply isn't streamed. (`editAsync`'s is, so
+cancelling it stops a server's drawing too.) The
 audio is a `Track`, stereo samples with `wav()`, on the 16-bit grid of a server's WAV either way.
 
 <!-- snippet: FornaxApi#others -->
@@ -536,7 +537,7 @@ The same exceptions in-process and from a server, with the same messages:
   and `code()`; its message is the server and then those words, or the status.
 - `UnexpectedReplyException` (an `IllegalStateException`): a server that answers with something that isn't what was
   asked for (not JSON, not a model, a chat completion, embeddings or a transcription, not the images or the speech
-  asked for), or more of it than this client takes (an event of a streamed chat or speech past
+  asked for), or more of it than this client takes (an event of a streamed chat, speech or image past
   `fornax.stream.max.event.mb`, 64 MiB by default), in fornax-api's words, naming `server()`.
 - `ServerUnreachableException` (an `UncheckedIOException`): a server that can't be reached, or is lost during a call
   (a streamed chat that ends before its end, or a wait past one of [the bounds](#how-long-a-server-is-waited-for)),

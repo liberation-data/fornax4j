@@ -122,8 +122,8 @@ class ServerRunsTest {
         String s = post("/api/image", Json.obj("model", "image:qwen-image-2512", "prompt", "a fox", "width", 512, "height", 256,
                 "steps", 3, "seed", 7)).body();
         assertEquals(Json.obj("path", "/v1/images/generations", "model", "qwen-image", "prompt", "a fox", "n", 1L,
-                "size", "512x256", "response_format", "b64_json", "steps", 3L, "cfg_scale", 2.5, "seed", 7L), remote.work.getFirst(),
-                "the preset's guidance, the request's steps and seed");
+                "size", "512x256", "response_format", "b64_json", "steps", 3L, "cfg_scale", 2.5, "seed", 7L, "stream", true),
+                remote.work.getFirst(), "the preset's guidance, the request's steps and seed; streamed, as fornax-api's async draws are");
         var done = event(s, "done");
         assertEquals(512L, done.get("width"));
         assertEquals(256L, done.get("height"));
