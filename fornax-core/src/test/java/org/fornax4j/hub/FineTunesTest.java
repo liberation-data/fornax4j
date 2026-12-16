@@ -1278,6 +1278,28 @@ class FineTunesTest {
         assertNothingDownloaded();
     }
 
+    /**
+     * One int8 weight without its config among configured ones is refused, and the refusal names the first such weight
+     * by name, not by the header's order, so it says the same whichever order the file lists them in.
+     */
+    @Test void anInt8FileMissingOneConfigIsRefusedNamingTheFirstByName() throws Exception {
+        fake.add("acme/Mix", "split/diffusion_models/mix-Q8_0.gguf", q8.content(), true);
+        fake.add("acme/Mix", "split/text_encoders/mix-encoder-int8.safetensors", safetensors(
+                "model.embed_tokens.weight", "BF16", shape(32, 16),
+                "model.layers.1.mlp.weight", "I8", shape(16, 16),
+                "model.layers.1.mlp.weight_scale", "F32", shape(16, 1),
+                "model.layers.0.mlp.weight", "I8", shape(16, 16),
+                "model.layers.0.mlp.weight_scale", "F32", shape(16, 1),
+                "model.layers.0.attn.weight", "I8", shape(16, 16),
+                "model.layers.0.attn.weight_scale", "F32", shape(16, 1),
+                "model.layers.0.attn.comfy_quant", "U8", shape(24)), true);
+        FineTunePlan.Refusal r = hub(false).planFineTune(FineTuneRef.parse("tiny-distilled+acme/Mix:q8_0"), List.of()).refusal();
+        assertEquals(FineTunePlan.Refusal.MISFIT, r.reason());
+        assertEquals(List.of("llm"), r.keep());
+        assertTrue(r.message().contains("its int8 weight model.layers.0.mlp.weight has no .comfy_quant config"), r.message());
+        assertNothingDownloaded();
+    }
+
     // ---- untrusted headers ----
 
     @Test void aShapeOfDimensionsThatArentCountsFitsNoBase() throws Exception {

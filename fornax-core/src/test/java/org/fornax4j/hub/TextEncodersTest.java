@@ -67,6 +67,17 @@ class TextEncodersTest {
         assertEquals(Optional.of(new TextEncoders.Shape(null, 3584, 28)), TextEncoders.shape(safetensors("vl.safetensors", sb.append('}').toString())));
     }
 
+    @Test void anEmbeddingWidthThatIsntACountIsNoShape() throws Exception {
+        for (String width : List.of("-8", "0", "1e30", "2147483648", "\"16\"", "null")) {
+            String json = "{\"model.embed_tokens.weight\": {\"shape\": [32, " + width + "]}, \"model.layers.0.mlp.weight\": {\"shape\": [1, 1]}}";
+            assertEquals(Optional.empty(), TextEncoders.shape(safetensors("w.safetensors", json)), "width " + width);
+        }
+        // the header's first embedding table is the one read, and its own blocks counted
+        String later = "{\"a.embed_tokens.weight\": {\"shape\": [32, 16]}, \"a.layers.0.w\": {\"shape\": [1]}, "
+                + "\"b.embed_tokens.weight\": {\"shape\": [32, 8]}, \"b.layers.0.w\": {\"shape\": [1]}, \"b.layers.1.w\": {\"shape\": [1]}}";
+        assertEquals(Optional.of(new TextEncoders.Shape(null, 16, 1)), TextEncoders.shape(safetensors("later.safetensors", later)));
+    }
+
     @Test void aSafetensorsHeaderLengthOutOfRangeIsNoShape() throws Exception {
         for (long n : new long[] {-1, 0, TextEncoders.MAX_SAFETENSORS_HEADER + 1, Long.MAX_VALUE}) {
             byte[] b = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putLong(n).putLong(0).array();
