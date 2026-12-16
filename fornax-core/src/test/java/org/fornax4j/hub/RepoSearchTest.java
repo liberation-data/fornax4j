@@ -65,4 +65,20 @@ class RepoSearchTest {
         hub.searchAnswer = "{\"error\":\"no\"}";
         assertEquals(HubException.Reason.PROTOCOL, assertThrows(HubException.class, () -> index().derived("Base/Model", null, 5)).reason());
     }
+
+    @Test void sendsTheTokenAndSaysARefusedOneIsTheTokensNotARepos() throws IOException {
+        new RepoIndex(hub.endpoint(), hub.token).derived("Base/Model", null, 5);
+        index().derived("Base/Model", null, 5);
+        assertEquals(List.of("Bearer " + hub.token, "null"), hub.searchAuth);
+        hub.searchStatus = 401;
+        var e = assertThrows(HubException.class, () -> new RepoIndex(hub.endpoint(), "hf_old").derived("Base/Model", null, 5));
+        assertEquals(HubException.Reason.ACCESS_DENIED, e.reason());
+        assertTrue(e.getMessage().contains("token") && !e.getMessage().contains("terms"), e.getMessage());
+    }
+
+    @Test void aSearchsCharactersAreEncodedSoNoneEndsOrSplitsTheQuery() throws IOException {
+        index().derived("Base/Model", "a&limit=1 #x+y", 10);
+        String q = hub.searches.get(0);
+        assertTrue(q.contains("search=a&limit=1 #x+y&sort=downloads&direction=-1&limit=10&"), q);
+    }
 }

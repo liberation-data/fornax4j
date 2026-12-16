@@ -342,6 +342,8 @@ class AnatomyTest {
         assertEquals(400, call("GET", "/api/models/finetune/browse?base=qwen3-4b", null).statusCode());
         fake.searchStatus = 429;
         assertEquals(502, call("GET", "/api/models/finetune/browse?base=ltx-2.5-distilled", null).statusCode());
+        fake.searchStatus = 403;
+        assertEquals(403, call("GET", "/api/models/finetune/browse?base=ltx-2.5-distilled", null).statusCode());
     }
 
     @Test void aPlanListsTheRepoFilesForEachPartAndRefusesSeveralVariantsWithNothingDownloaded() throws Exception {

@@ -143,9 +143,12 @@ public final class FakeHub implements AutoCloseable {
     /** The search's answer: its status and body; 200 with no repos until set. */
     public volatile int searchStatus = 200;
     public volatile String searchAnswer = "[]";
+    /** Each search's Authorization header, "null" for none, in order. */
+    public final List<String> searchAuth = new CopyOnWriteArrayList<>();
 
     // /api/models?filter=…: the Hub's model search, answered as set
     private void search(HttpExchange x) throws IOException {
+        searchAuth.add(String.valueOf(x.getRequestHeaders().getFirst("Authorization")));
         searches.add(java.net.URLDecoder.decode(x.getRequestURI().getRawQuery() == null ? "" : x.getRequestURI().getRawQuery(), StandardCharsets.UTF_8));
         send(x, searchStatus, searchAnswer);
     }
