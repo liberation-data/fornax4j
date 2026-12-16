@@ -60,6 +60,7 @@ public final class FineTunes {
      * neither, one whose base isn't in {@code catalogue}, or one not kept here.
      */
     public Optional<ModelSet> saved(String name, Collection<ModelSet> catalogue) {
+        if (name == null) return Optional.empty();
         Optional<FineTuneRef> ref = FineTuneRef.tryParse(name);
         if (ref.isEmpty()) return byName(name, catalogue);
         Optional<ModelSet> base = base(ref.get(), catalogue);
@@ -95,15 +96,11 @@ public final class FineTunes {
             if (json.equals(Files.readString(target, StandardCharsets.UTF_8))) return;
         } catch (IOException | RuntimeException absentOrDamaged) { /* written below */ }
         try {
-            Files.createDirectories(dir);
-            // a temporary file of its own: two pulls of one reference at once each move a whole manifest into place
-            Path tmp = Files.createTempFile(dir, target.getFileName().toString(), ".tmp");
-            try {
-                Files.writeString(tmp, json, StandardCharsets.UTF_8);
-                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-            } finally {
-                Files.deleteIfExists(tmp);
-            }
+            // under the names' lock, the name read again: one given since (another pull's) is kept, not written over
+            locked(() -> {
+                write(target, json(set, ft, sha256s, nameIn(target).orElse(null)));
+                return null;
+            });
         } catch (IOException e) {
             throw new HubException(HubException.Reason.CACHE_NOT_WRITABLE, null, set.id() + " couldn't be saved under " + dir
                     + " (" + CacheLayout.why(e) + "), so its reference doesn't name it: make that folder writable, or set "
@@ -123,6 +120,33 @@ public final class FineTunes {
                     + ". Running it as assembled now");
         }
     }
+
+    /**
+     * A manifest written whole and then moved into place, so a reader never sees half of one; a temporary file of its
+     * own, so two pulls of one reference at once each move a whole manifest into place.
+     */
+    private void write(Path target, String json) throws IOException {
+        Path tmp = Files.createTempFile(dir, target.getFileName().toString(), ".tmp");
+        try {
+            Files.writeString(tmp, json, StandardCharsets.UTF_8);
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    /** What changes a manifest's name, or writes one that may have a name: never two at once, in this JVM or another. */
+    private <T> T locked(Locked<T> work) throws IOException {
+        synchronized (NAMING) {   // a file lock is the process's: the JVM's threads are kept apart first
+            Files.createDirectories(dir);
+            try (var ch = java.nio.channels.FileChannel.open(dir.resolve(".names.lock"), java.nio.file.StandardOpenOption.CREATE,
+                    java.nio.file.StandardOpenOption.WRITE); var lock = ch.lock()) {
+                return work.run();
+            }
+        }
+    }
+
+    private interface Locked<T> { T run() throws IOException; }
 
     /** The manifest {@link #save} writes. */
     private static String json(ModelSet set, FineTune ft, Map<String, String> sha256s, String name) {
@@ -208,7 +232,7 @@ public final class FineTunes {
      */
     static final java.util.regex.Pattern NAME = java.util.regex.Pattern.compile("[a-z0-9][a-z0-9._-]{0,63}");
 
-    /** Names given while this JVM holds the names' lock, one thread at a time (a file lock is the process's). */
+    /** The names' lock held by one thread of this JVM at a time (a file lock is the process's): {@link #locked}. */
     private static final Object NAMING = new Object();
 
     /** The short name a pull gave the fine-tune kept as {@code set}; empty for none, or one not kept here. */
@@ -230,36 +254,27 @@ public final class FineTunes {
         FineTune ft = set.fineTune();
         if (ft == null) throw new IllegalArgumentException(set.id() + " isn't a fine-tune");
         Path target = manifest(ft.reference());
-        synchronized (NAMING) {
-            Files.createDirectories(dir);
-            try (var ch = java.nio.channels.FileChannel.open(dir.resolve(".names.lock"), java.nio.file.StandardOpenOption.CREATE,
-                    java.nio.file.StandardOpenOption.WRITE); var lock = ch.lock()) {
-                Optional<String> had = nameIn(target);
-                if (asked == null && had.isPresent()) return had.get();
-                Map<String, String> taken = names(catalogue);
-                String name;
-                if (asked != null) {
-                    String why = nameRefusal(asked, set.id(), taken, catalogue);
-                    if (why != null) throw new IllegalArgumentException(why);
-                    name = asked;
-                } else {
-                    name = unique(derived(ft), ft.variant(), set.id(), taken, catalogue);
-                }
-                if (had.isPresent() && had.get().equals(name)) return name;
-                // the manifest as kept, written again with the name: its parts' sha256s are in its sources
-                ModelSet kept = read(target, catalogue).orElseThrow(() -> new IOException(set.id() + " isn't kept in " + dir
-                        + ", so it can't be named: pull it first"));
-                String renamed = json(kept, kept.fineTune(), Map.of(), name);
-                Path tmp = Files.createTempFile(dir, target.getFileName().toString(), ".tmp");
-                try {
-                    Files.writeString(tmp, renamed, StandardCharsets.UTF_8);
-                    Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-                } finally {
-                    Files.deleteIfExists(tmp);
-                }
-                return name;
+        Optional<String> has = nameIn(target);   // named as asked already: nothing to write, so no lock (a read-only home)
+        if (has.isPresent() && (asked == null || asked.equals(has.get()))) return has.get();
+        return locked(() -> {
+            Optional<String> had = nameIn(target);
+            if (asked == null && had.isPresent()) return had.get();
+            Map<String, String> taken = names(catalogue);
+            String name;
+            if (asked != null) {
+                String why = nameRefusal(asked, set.id(), taken, catalogue);
+                if (why != null) throw new IllegalArgumentException(why);
+                name = asked;
+            } else {
+                name = unique(derived(ft), ft.variant(), set.id(), taken, catalogue);
             }
-        }
+            if (had.isPresent() && had.get().equals(name)) return name;
+            // the manifest as kept, written again with the name: its parts' sha256s are in its sources
+            ModelSet kept = read(target, catalogue).orElseThrow(() -> new IOException(set.id() + " isn't kept in " + dir
+                    + ", so it can't be named: pull it first"));
+            write(target, json(kept, kept.fineTune(), Map.of(), name));
+            return name;
+        });
     }
 
     /**
@@ -307,11 +322,10 @@ public final class FineTunes {
     private Map<String, String> names(Collection<ModelSet> catalogue) {
         Map<String, String> out = new java.util.TreeMap<>();
         for (Path p : manifests()) {
-            Optional<String> n = nameIn(p);
-            if (n.isEmpty()) continue;
             try {
-                if (Json.parse(Files.readString(p, StandardCharsets.UTF_8)) instanceof Map<?, ?> m && m.get("reference") instanceof String r)
-                    out.putIfAbsent(n.get(), r);
+                if (Json.parse(Files.readString(p, StandardCharsets.UTF_8)) instanceof Map<?, ?> m && m.get("name") instanceof String n
+                        && NAME.matcher(n).matches() && m.get("reference") instanceof String r)
+                    out.putIfAbsent(n, r);
             } catch (IOException | RuntimeException damaged) { /* names nothing */ }
         }
         return out;

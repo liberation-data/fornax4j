@@ -1334,7 +1334,7 @@ class FineTunesTest {
         assertArrayEquals(UPSCALER, Files.readAllBytes(files.get("upscaler")));
 
         Path manifest;
-        try (Stream<Path> l = Files.list(dir.resolve("home/sets"))) { manifest = l.findFirst().orElseThrow(); }
+        try (Stream<Path> l = Files.list(dir.resolve("home/sets"))) { manifest = l.filter(f -> f.toString().endsWith(".json")).findFirst().orElseThrow(); }
         Object json = Json.parse(Files.readString(manifest));
         String commit = FakeHub.commit(TUNE);
         assertEquals("tiny-distilled+acme/Tune:q8_0", Json.get(json, "reference"));
@@ -1398,7 +1398,7 @@ class FineTunesTest {
         assertEquals(java.util.Optional.of("tune"), hub.fineTuneName(q8));
         assertEquals(q8.id(), hub.named("TUNE").orElseThrow().id());
 
-        // another set of the same repo without a variant (another revision) is numbered
+        // another set of the same repo (another revision): named with its variant
         ModelSet atMain = hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune@main:q8_0"), List.of());
         hub.pull(atMain, PullListener.NONE);
         assertEquals("tune-q8_0", hub.nameFineTune(atMain, null));
@@ -1417,6 +1417,45 @@ class FineTunesTest {
         // evicted, its name goes with it
         hub.evict(q8);
         assertTrue(hub.named("tune").isEmpty());
+    }
+
+    /** Its name and its name with the variant both another's: numbered. */
+    @Test void aFineTuneWhoseNameAndVariantAreTakenIsNumbered() throws Exception {
+        FornaxHub hub = hub(false);
+        ModelSet q8 = hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of());
+        hub.pull(q8, PullListener.NONE);
+        assertEquals("tune", hub.nameFineTune(q8, null));
+        ModelSet q4 = hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q4_k_m"), List.of());
+        hub.pull(q4, PullListener.NONE);
+        assertEquals("tune-q8_0", hub.nameFineTune(q4, "tune-q8_0"));
+        ModelSet atMain = hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune@main:q8_0"), List.of());
+        hub.pull(atMain, PullListener.NONE);
+        assertEquals("tune-q8_0-2", hub.nameFineTune(atMain, null));
+        assertEquals(atMain.id(), hub.named("tune-q8_0-2").orElseThrow().id());
+    }
+
+    /** A set named already needs nothing written, so a home that can't be written still says its name. */
+    @Test void aNamedFineTuneIsNamedAgainInAHomeThatCantBeWritten() throws Exception {
+        FornaxHub hub = hub(false);
+        ModelSet q8 = hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0"), List.of());
+        hub.pull(q8, PullListener.NONE);
+        assertEquals("tune", hub.nameFineTune(q8, null));
+        Path sets = hub.setsFolder();
+        Files.delete(sets.resolve(".names.lock"));
+        assertTrue(sets.toFile().setWritable(false));
+        try {
+            org.junit.jupiter.api.Assumptions.assumeFalse(Files.isWritable(sets), "a user who can write anywhere");
+            assertEquals("tune", hub.nameFineTune(q8, null));
+            assertEquals("tune", hub.nameFineTune(q8, "tune"));
+        } finally {
+            sets.toFile().setWritable(true);
+        }
+    }
+
+    /** No name names nothing, as before names were looked up in the manifests. */
+    @Test void noNameNamesNoFineTune() {
+        assertTrue(new FineTunes(dir.resolve("sets")).saved(null, List.of(base)).isEmpty());
+        assertTrue(ModelCatalog.byName(null).isEmpty());
     }
 
     @Test void evictingTheBaseKeepsWhatAFineTuneOnDiskUses() throws Exception {
@@ -1498,7 +1537,10 @@ class FineTunesTest {
             pool.shutdownNow();
         }
         assertEquals(List.of(tuned), kept.saved(List.of(base)));
-        try (Stream<Path> l = Files.list(kept.dir())) { assertEquals(1, l.count(), "no temporary file is left"); }
+        try (Stream<Path> l = Files.list(kept.dir())) {   // the manifest, and the names' lock its writers took
+            assertEquals(List.of(".names.lock", kept.manifest(tuned.fineTune().reference()).getFileName().toString()),
+                    l.map(f -> f.getFileName().toString()).sorted().toList(), "no temporary file is left");
+        }
         // a missing part's message names the pull that brings the set back as it was kept
         var e = assertThrows(IllegalStateException.class, () -> hub(true).require(tuned));
         assertTrue(e.getMessage().contains("`fornax pull tiny-distilled+acme/Tune:q8_0 --keep llm`"), e.getMessage());

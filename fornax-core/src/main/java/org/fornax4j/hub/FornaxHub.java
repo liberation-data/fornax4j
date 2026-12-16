@@ -578,7 +578,10 @@ public final class FornaxHub {
     /** The sets this hub knows by name. */
     List<ModelSet> catalogue() { return catalogue; }
 
-    /** The set in this hub's catalogue with this id or alias, else the fine-tune of that reference a pull has kept. */
+    /**
+     * The set in this hub's catalogue with this id or alias, else the fine-tune a pull has kept, by its reference or its
+     * short name ({@link #nameFineTune}).
+     */
     Optional<ModelSet> alias(String name) {
         Optional<ModelSet> own = catalogue.stream().filter(m -> m.isNamed(name.strip())).findFirst();
         return own.isPresent() ? own : fineTunes.saved(name, catalogue);
