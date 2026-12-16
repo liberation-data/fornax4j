@@ -184,9 +184,10 @@ final class ApiError extends RuntimeException {
      * named so in the message, which says so, and by its model's id in the body.
      */
     static ApiError notLoaded(NotLoadedException e) {
-        String key = e.key(), id = key.substring(key.indexOf(':') + 1);
+        var told = e.told();   // by id, as the provider tells it: the same whether it did or not
+        String id = told.model();
         boolean variant = id.contains(org.fornax4j.LocalModels.VARIANT);
-        String message = e.getMessage().replace(key, withoutPaths(id)) + (!variant
+        String message = told.getMessage().replace(id, withoutPaths(id)) + (!variant
                 ? ". This server loads a model only when told to: POST /v1/models/{id}/load or /pin"
                 : ". This server loads a model only when told to, and a model with another text encoder can't be: leave"
                 + " text_encoder out");

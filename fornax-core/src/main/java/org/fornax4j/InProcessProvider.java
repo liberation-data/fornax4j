@@ -723,11 +723,13 @@ public abstract class InProcessProvider implements LocalProvider {
     /**
      * A failed model as fornax-api's callers are told it, in-process as by a server: the short fixed message of
      * {@link org.fornax4j.api.ModelFailedException#of}, with the engine's (which may name a path or a
-     * worker's pid) as its cause; a refusal for want of memory with the models named by id ({@link NoRoomException#told}),
-     * fornax-core's and fornax-api's type still. Any other failure as it is.
+     * worker's pid) as its cause; a refusal for want of memory, or of a model not loaded, with the models named by id
+     * ({@link NoRoomException#told}, {@link NotLoadedException#told}), fornax-core's and fornax-api's type still. Any
+     * other failure as it is.
      */
     static RuntimeException told(RuntimeException e) {
         if (e instanceof NoRoomException n) return n.told();
+        if (e instanceof NotLoadedException n) return n.told();
         return e instanceof ModelFailedException ? org.fornax4j.api.ModelFailedException.of(e) : e;
     }
 

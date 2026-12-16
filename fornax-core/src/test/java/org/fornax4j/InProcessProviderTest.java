@@ -710,10 +710,18 @@ class InProcessProviderTest {
             assertEquals("CHAT:" + path, refused.key());
             assertEquals(Files.size(Path.of(path)), refused.sizeBytes(), "its size: its file");
             assertTrue(refused.getMessage().contains("is not loaded; load it first"), refused.getMessage());
+            // fornax-api's type, named by id as a server's 409 names it (#952): its message and model() say the path,
+            // not the pool key
+            org.fornax4j.api.NotLoadedException api = refused;
+            assertEquals(path, api.model());
+            assertEquals(Files.size(Path.of(path)), api.sizeBytes());
+            assertTrue(api.getMessage().startsWith(path + " is not loaded"), api.getMessage());
+            assertFalse(api.getMessage().contains("CHAT:"), api.getMessage());
             assertEquals(List.of(), p.loaded, "nothing loaded for it");
             var async = assertThrows(ExecutionException.class, () -> chat.chatAsync(List.of(Message.user("hi")))
                     .get(10, TimeUnit.SECONDS));
-            assertInstanceOf(NotLoadedException.class, async.getCause(), "async too");
+            assertInstanceOf(org.fornax4j.api.NotLoadedException.class, async.getCause(), "async too");
+            assertEquals(path, ((org.fornax4j.api.NotLoadedException) async.getCause()).model());
             assertEquals(List.of(), p.loaded);
 
             runtime.load(runtime.models().findDownloaded(path, Capability.CHAT));
