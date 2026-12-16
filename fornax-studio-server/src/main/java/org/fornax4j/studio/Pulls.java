@@ -329,7 +329,10 @@ final class Pulls implements ModelDownloads {
             Map<String, Path> files = pull.task.result().join();
             Map<String, Object> byRole = new LinkedHashMap<>();
             files.forEach((role, path) -> byRole.put(role, path.toString()));
-            sse.send("done", Json.obj("id", id, "files", byRole));
+            Map<String, Object> done = Json.obj("id", id, "files", byRole);
+            String shortName = named(pull.set, hub);
+            if (shortName != null) done.put("name", shortName);
+            sse.send("done", done);
         } catch (CancellationException e) {
             sse.send("cancelled", Json.obj("id", id));
         } catch (CompletionException e) {
@@ -347,6 +350,21 @@ final class Pulls implements ModelDownloads {
      * work elsewhere; whatever it throws is warned about, and never fails the download.
      */
     void onPulled(Consumer<ModelSet> listener) { pulled = listener; }
+
+    /**
+     * The short name a fine-tune pulled here runs by, as the CLI's pull gives it (#980, {@link FornaxHub#nameFineTune}):
+     * the one it has, else one made from its repo's name. Null for a catalogue set, and where its manifest can't be
+     * written (a home that can't be written), as its reference still names it then. Naming one named already writes
+     * nothing, so each watcher of the same download may ask.
+     */
+    static String named(ModelSet set, FornaxHub hub) {
+        if (set.fineTune() == null) return null;
+        try { return hub.nameFineTune(set, null); }
+        catch (IOException | RuntimeException e) {
+            System.err.println("[fornax-studio] WARN: " + set.id() + " couldn't be given a short name: " + e.getMessage());
+            return null;
+        }
+    }
 
     private void completed(ModelSet set) {
         try { pulled.accept(set); }
