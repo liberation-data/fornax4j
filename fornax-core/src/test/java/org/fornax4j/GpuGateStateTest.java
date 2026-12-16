@@ -149,7 +149,7 @@ class GpuGateStateTest {
 
         /** A call of this class entering on a thread of its own: batch or background, which may wait. */
         CompletableFuture<GpuGate.Turn> entering(Priority priority, String what, BooleanSupplier stop) {
-            var f = CompletableFuture.supplyAsync(() -> g.enter(priority, what,
+            var f = GpuGateTest.supplyOnItsOwn(() -> g.enter(priority, what,
                     () -> ending.get() || stop.getAsBoolean()));
             background.add(f);
             return f;

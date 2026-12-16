@@ -281,7 +281,7 @@ class YieldLatencyTest {
             asked = System.nanoTime();
             // on a thread of its own, as this one holds the index's turn, which a call entering here would share; it
             // gets the turn at once, parked at its start for the live work
-            var image = java.util.concurrent.CompletableFuture.supplyAsync(() -> g.enter(Priority.BATCH,
+            var image = GpuGateTest.supplyOnItsOwn(() -> g.enter(Priority.BATCH,
                     "IMAGE:a test's")).get(10, TimeUnit.SECONDS);
             try {
                 drawing.bindTurn(image);
