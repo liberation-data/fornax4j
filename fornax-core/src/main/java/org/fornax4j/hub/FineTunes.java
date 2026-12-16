@@ -237,8 +237,8 @@ public final class FineTunes {
 
     /**
      * The short name a pull gave the fine-tune kept as {@code set}; empty for none, one not kept here as a set of
-     * {@code catalogue}, or a name another manifest claims first (two given one by hand, say): the name says the set it
-     * finds, in a listing as in a lookup.
+     * {@code catalogue}, a name another manifest claims first (two given one by hand, say), or a catalogue set's: the name
+     * says the set it finds, in a listing as in a lookup.
      */
     public Optional<String> nameOf(ModelSet set, Collection<ModelSet> catalogue) {
         if (set.fineTune() == null) return Optional.empty();
@@ -328,13 +328,14 @@ public final class FineTunes {
 
     /**
      * Every short name given here, to the reference it names; a manifest no set of {@code catalogue} is read from names
-     * nothing (what no lookup, listing or rm finds keeps no name from another), and a name two claim is the first's in
-     * order, as {@link #byName} finds it.
+     * nothing (what no lookup, listing or rm finds keeps no name from another), a name two claim is the first's in
+     * order, as {@link #byName} finds it, and a catalogue set's name (one a later release added) is that set's, as a
+     * lookup takes the catalogue's first.
      */
     private Map<String, String> names(Collection<ModelSet> catalogue) {
         Map<String, String> out = new java.util.TreeMap<>();
         for (Path p : manifests()) {
-            Optional<String> n = nameIn(p);
+            Optional<String> n = nameIn(p).filter(x -> catalogue.stream().noneMatch(m -> m.isNamed(x)));
             if (n.isPresent()) read(p, catalogue).ifPresent(m -> out.putIfAbsent(n.get(), m.id()));
         }
         return out;
