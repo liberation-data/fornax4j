@@ -136,7 +136,7 @@ import java.util.regex.Pattern;
  * GET  /api/models/finetune/browse?base=<set>&q=<words>   the Hub's repos whose card names the set's diffusion model as their base_model, whose name holds the words
  *                                  where given, most downloaded first, 30 at most, LoRAs and the catalogue's own repos passed over ({@link FornaxHub#fineTunesOf}): {base, repos: [{repo,
  *                                  downloads, likes, gated, license}]}; the Hub's word only, no repo read. 400 no base, or one no fine-tune can be of; 404 (field base) no such set;
- *                                  403 (reason ACCESS_DENIED) the token sent refused; 503 (reason OFFLINE) under HF_HUB_OFFLINE, the Hub not asked; 502 another refusal of the Hub's
+ *                                  403 (reason ACCESS_DENIED) the token sent refused, or none sent where one is wanted; 503 (reason OFFLINE) under HF_HUB_OFFLINE, the Hub not asked; 502 another refusal of the Hub's
  * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume (on a server, it is deleted there)
  * GET  /api/models/files    this computer's cache ({@link CachedFiles}): {onServer, files: [{repo, file, size, state (ready or unreadable), reason}], partials: [{repo, file, etag, bytesSoFar, size, downloading, resume (the id a pull resumes it with)}]}; with a server, onServer true and nothing listed
  * POST /api/models/files/delete {repo, file} | {repo, etag}  deletes a cached file, or discards an interrupted download: {bytesFreed, removed}; 409 (code DOWNLOADING) while a download holds it, (IN_USE) for a loaded model's file, 404 when nothing was there, 400 with a server or for a bad repo or path
@@ -2033,7 +2033,7 @@ public final class StudioServer {
             json(ex, 200, Json.obj("base", base.strip(), "repos", repos));
         } catch (HubException e) {
             json(ex, switch (e.reason()) {
-                case ACCESS_DENIED -> 403;   // the token sent refused
+                case ACCESS_DENIED -> 403;   // the token refused, or none sent where the Hub wants one
                 case OFFLINE -> 503;
                 default -> 502;
             }, hubFailure(base.strip(), e));

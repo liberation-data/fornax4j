@@ -266,7 +266,7 @@ public final class RepoIndex {
      * is found by searching, not by paging through every repo made from a popular model.
      *
      * @throws HubException             offline, or as the Hub refuses the search ({@code ACCESS_DENIED} for the token
-     *                                  sent, {@code RATE_LIMITED}, ...)
+     *                                  sent, or for none where one is wanted, {@code RATE_LIMITED}, ...)
      * @throws IllegalArgumentException when the endpoint is one {@link #endpoint(URI)} refuses, with its message
      */
     public List<Derived> derived(String base, String search, int limit) throws IOException {
@@ -280,10 +280,11 @@ public final class RepoIndex {
         HttpResponse<InputStream> r = get(URI.create(this.endpoint.get() + "/api/models?" + q), base, null, null, token);
         byte[] body;
         try (InputStream in = r.body()) {
-            // a search reads no repo: a 401 or 403 is the token refused, never a gated repo's terms to accept
-            if ((r.statusCode() == 401 || r.statusCode() == 403) && token != null)
+            // a search reads no repo: a 401 or 403 is the token refused (or one wanted), never a gated repo's terms to accept
+            if (r.statusCode() == 401 || r.statusCode() == 403)
                 throw new HubException(Reason.ACCESS_DENIED, base, "The Hub refused its search for what is made from " + base
-                        + " (HTTP " + r.statusCode() + "). " + HubHttp.theToken(token.from()) + " was sent: check that it is current, or unset it.");
+                        + " (HTTP " + r.statusCode() + "). " + (token == null ? "It may want a token: set HF_TOKEN (or run `hf auth login`)."
+                        : HubHttp.theToken(token.from()) + " was sent: check that it is current, or unset it."));
             if (r.statusCode() != 200) throw failure(r.statusCode(), base, "main", token);
             body = in.readNBytes(MAX_LISTING_BYTES + 1);
         }

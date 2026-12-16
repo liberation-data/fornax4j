@@ -20,7 +20,7 @@ class RepoSearchTest {
 
     RepoIndex index() { return new RepoIndex(hub.endpoint(), null); }
 
-    @Test void asksTheHubForWhatNamesTheModelMostDownloadedFirstAndReadsEachRepo() throws IOException {
+    @Test void asksTheHubForWhatNamesTheModelMostDownloadedFirstAndKeepsWhatItSaysOfEach() throws IOException {
         hub.searchAnswer = """
             [{"id":"acme/tune","downloads":120,"likes":7,"gated":"manual","cardData":{"license":"other","license_name":"acme-licence"},
               "tags":["base_model:finetune:Base/Model","base_model:Base/Model"]},
@@ -74,6 +74,13 @@ class RepoSearchTest {
         var e = assertThrows(HubException.class, () -> new RepoIndex(hub.endpoint(), "hf_old").derived("Base/Model", null, 5));
         assertEquals(HubException.Reason.ACCESS_DENIED, e.reason());
         assertTrue(e.getMessage().contains("token") && !e.getMessage().contains("terms"), e.getMessage());
+    }
+
+    @Test void aSearchRefusedWithNoTokenSentAsksForOneNotForTermsToBeAccepted() {
+        hub.searchStatus = 401;
+        var e = assertThrows(HubException.class, () -> index().derived("Base/Model", null, 5));
+        assertEquals(HubException.Reason.ACCESS_DENIED, e.reason());
+        assertTrue(e.getMessage().contains("HF_TOKEN") && !e.getMessage().contains("terms"), e.getMessage());
     }
 
     @Test void aSearchsCharactersAreEncodedSoNoneEndsOrSplitsTheQuery() throws IOException {
