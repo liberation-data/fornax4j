@@ -6,6 +6,7 @@
 #include "fornax_log.h"
 #include "ggml.h"
 #include "fornax_failed.h"
+#include "fornax_poll.h"
 
 #include "model-store.h"
 #include "pipeline-lm.h"
@@ -15,7 +16,6 @@
 #include "request.h"
 #include "task-types.h"
 
-#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -30,7 +30,8 @@ struct fornax_acestep {
     AceSynth *   synth = nullptr;
     // acestep keeps these const char* in its params and reads them lazily, so the handle owns copies
     std::string  lm_path, text_enc_path, dit_path, vae_path;
-    std::atomic<bool> cancel{false};
+    // P_cancel's flag, and the run's progress callback, ticked from acestep.cpp's cancel polls with the stage (STAGE_*)
+    fornax_poll::poll poll;
     fornax_failed::breaker failed;  // open once a run failed part-way: every later one is refused (fornax_failed.h)
 };
 
@@ -42,7 +43,8 @@ void release(fornax_acestep * h) {
     if (h->store) store_free(h->store);
 }
 
-bool cancelled(void * h) { return static_cast<fornax_acestep *>(h)->cancel.load(std::memory_order_relaxed); }
+// The stages a tick names (fornax_engine.h): acestep.cpp polls its cancel callback at each LM token, DiT step and VAE tile
+enum : int32_t { STAGE_LM = 1, STAGE_DIT = 2, STAGE_VAE = 3 };
 // Why acestep.cpp can't take these numbers, or "": it checks none of them. It turns the duration into an int (25 frames a
 // second), and 600 s is the most its latents hold; under a frame of time there is nothing to diffuse. The audio codes are
 // 5 a second of that song, counted by the engine's own reader (ops_count_audio_codes, native/patches/acestep.cpp/0030).
@@ -59,7 +61,7 @@ std::string bad_request(const AceRequest & r) {
 }
 
 int  stopped_or(fornax_acestep * h, int rc, const char * what) {
-    if (h->cancel.load()) return fail("cancelled", FORNAX_ENGINE_CANCELLED);
+    if (h->poll.cancel.load()) return fail("cancelled", FORNAX_ENGINE_CANCELLED);
     return fail(what, rc);
 }
 }  // namespace
@@ -118,9 +120,11 @@ void * fornax_acestep_open(const char * config_json) {
 const char * fornax_acestep_info(void *) { return "{\"engine\": \"acestep.cpp\", \"sample_rate\": 48000, \"channels\": 2}"; }
 
 int fornax_acestep_run(void * handle, const char * request_json, const fornax_engine_input *, fornax_engine_output * out,
-                       fornax_engine_progress_cb, void *) {
+                       fornax_engine_progress_cb progress, void * user) {
     auto * h = static_cast<fornax_acestep *>(handle);
     clear_output(out);
+    // Its progress is ticks alone: acestep.cpp counts no units a caller could show, but each poll is a step boundary
+    const auto polling = h->poll.run(progress, user);
     // A computation that fails part-way fails the run and every later one (FORNAX_ENGINE_DEAD, fornax_failed.h), whatever
     // it returns; any other exception fails the run alone (1).
     // Every graph of the LM, the DiT and the VAE is waited for as it is computed (ggml_backend_sched_graph_compute, or
@@ -145,19 +149,24 @@ int fornax_acestep_run(void * handle, const char * request_json, const fornax_en
                                                        : LM_MODE_GENERATE;
         AceRequest written;
         request_init(&written);
-        if (ace_lm_generate(h->lm, &req, 1, &written, nullptr, nullptr, cancelled, h, mode) != 0)
+        h->poll.stage = STAGE_LM;
+        if (ace_lm_generate(h->lm, &req, 1, &written, nullptr, nullptr, fornax_poll::poll::cancelled, &h->poll, mode) != 0)
             return stopped_or(h, 2, "ace_lm_generate failed");
         req = written;
     }
 
     // Stage 2: DiT (flow matching over latents), then VAE decode to 48 kHz stereo.
     // the job and the audio are freed however the call ends: the VAE's load, or memory that can't be had, throws from inside
+    h->poll.stage = STAGE_DIT;
     std::unique_ptr<AceSynthJob, void (*)(AceSynthJob *)> job(
-        ace_synth_job_run_dit(h->synth, &req, nullptr, 0, nullptr, 0, nullptr, 0, nullptr, 0, 1, cancelled, h), ace_synth_job_free);
+        ace_synth_job_run_dit(h->synth, &req, nullptr, 0, nullptr, 0, nullptr, 0, nullptr, 0, 1, fornax_poll::poll::cancelled,
+                              &h->poll),
+        ace_synth_job_free);
     if (!job) return stopped_or(h, 3, "ace_synth_job_run_dit failed");
     AceAudio audio{};
     std::unique_ptr<AceAudio, void (*)(AceAudio *)> audio_freed(&audio, ace_audio_free);
-    int rc = ace_synth_job_run_vae(h->synth, job.get(), &audio, cancelled, h);
+    h->poll.stage = STAGE_VAE;
+    int rc = ace_synth_job_run_vae(h->synth, job.get(), &audio, fornax_poll::poll::cancelled, &h->poll);
     job.reset();
     if (rc != 0 || !audio.samples) return stopped_or(h, 4, "ace_synth_job_run_vae failed");
 
@@ -172,7 +181,7 @@ int fornax_acestep_run(void * handle, const char * request_json, const fornax_en
     return rc;
 }
 
-void fornax_acestep_cancel(void * h, int on) { if (h) static_cast<fornax_acestep *>(h)->cancel.store(on != 0); }
+void fornax_acestep_cancel(void * h, int on) { if (h) static_cast<fornax_acestep *>(h)->poll.cancel.store(on != 0); }
 
 void fornax_acestep_free(void * p) { free(p); }
 

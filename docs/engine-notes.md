@@ -43,6 +43,15 @@ inside `guarded_close`), with
 `native/fornax_engine_support.h` for the error text, the config's JSON (with the yyjson each engine vendors) and the
 output.
 
+The progress callback is also where a run yields the GPU (#949): the engine calls it at each step boundary, between
+graphs and on the run's thread, and `SingleModelEngine` makes each call the run's `Call.checkpoint()`, passing the
+callback on the GPU whether a listener is given or not. A boundary that isn't a unit a caller could show is a tick,
+`progress(-1, stage, user)`. acestep.cpp and yue2.cpp poll a cancel callback at each LM token, diffusion step and VAE tile
+and call no progress callback, so their shims tick from that poll (`native/fornax_poll.h`), ACE-Step with its stage (1
+the LM, 2 the DiT, 3 the VAE), YuE2 with 0, as one call of yue2.cpp runs all three. stems.cpp's poll can't tick: HTDemucs
+makes it its backend's abort callback too (patch 0014), asked inside a graph. Its passes, sent between graphs, are its
+yield points instead.
+
 To add an engine: write `fornax-<name>/native/fornax_<name>.{h,cpp}` (its header documents the config, info, request
 and output keys), a `build_<name>` function in `native/build.sh` that fetches the engine and calls `engine`, and a Java
 class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("fornax_<name>", "fornax_<name>")`.

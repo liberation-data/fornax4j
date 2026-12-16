@@ -4,11 +4,11 @@
 #include "fornax_log.h"
 #include "ggml.h"
 #include "fornax_failed.h"
+#include "fornax_poll.h"
 
 #include "pipeline.h"
 #include "request.h"
 
-#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <string>
@@ -20,13 +20,13 @@ struct fornax_yue2 {
     ModelStore * store = nullptr;
     Yue2Pipeline pipeline;
     std::string  model_path, vae_path;  // owned: the pipeline and store key off these
-    std::atomic<bool> cancel{false};
+    // P_cancel's flag, and the run's progress callback, ticked from yue2.cpp's cancel polls (at each LM token, NAR step and
+    // VAE tile) with stage 0: pipeline_generate runs all three in one call, so the shim can't say which it is in
+    fornax_poll::poll poll;
     fornax_failed::breaker failed;  // open once a run failed part-way: every later one is refused (fornax_failed.h)
 };
 
 namespace {
-bool cancelled(void * h) { return static_cast<fornax_yue2 *>(h)->cancel.load(std::memory_order_relaxed); }
-
 // A token list of more values than the context, as yue2.cpp's own parser reads it, allowed one value more: it has read
 // more than the context's values only when there are. The context's values and then one it refuses (x, -1) aren't too
 // long: pipeline_generate refuses them as it does any list with such a value.
@@ -75,9 +75,11 @@ void * fornax_yue2_open(const char * config_json) {
 const char * fornax_yue2_info(void *) { return "{\"engine\": \"yue2.cpp\", \"sample_rate\": 48000, \"channels\": 2}"; }
 
 int fornax_yue2_run(void * handle, const char * request_json, const fornax_engine_input *, fornax_engine_output * out,
-                    fornax_engine_progress_cb, void *) {
+                    fornax_engine_progress_cb progress, void * user) {
     auto * h = static_cast<fornax_yue2 *>(handle);
     clear_output(out);
+    // Its progress is ticks alone: yue2.cpp counts no units a caller could show, but each poll is a step boundary
+    const auto polling = h->poll.run(progress, user);
     // A computation that fails part-way fails the run and every later one (FORNAX_ENGINE_DEAD, fornax_failed.h), whatever
     // it returns; any other exception fails the run alone (1).
     // Every graph of the LM, the NAR stage and the VAE is waited for as it is computed (ggml_backend_sched_graph_compute, or
@@ -106,8 +108,8 @@ int fornax_yue2_run(void * handle, const char * request_json, const fornax_engin
     r.synth_batch_size = 1;
 
     std::vector<Yue2Song> songs;
-    if (!pipeline_generate(&h->pipeline, r, &songs, cancelled, h) || songs.empty()) {
-        if (h->cancel.load()) return fail("cancelled", FORNAX_ENGINE_CANCELLED);
+    if (!pipeline_generate(&h->pipeline, r, &songs, fornax_poll::poll::cancelled, &h->poll) || songs.empty()) {
+        if (h->poll.cancel.load()) return fail("cancelled", FORNAX_ENGINE_CANCELLED);
         return fail("pipeline_generate failed (see stderr)", 2);
     }
     Yue2Song & s = songs[0];
@@ -125,7 +127,7 @@ int fornax_yue2_run(void * handle, const char * request_json, const fornax_engin
     return rc;
 }
 
-void fornax_yue2_cancel(void * h, int on) { if (h) static_cast<fornax_yue2 *>(h)->cancel.store(on != 0); }
+void fornax_yue2_cancel(void * h, int on) { if (h) static_cast<fornax_yue2 *>(h)->poll.cancel.store(on != 0); }
 
 void fornax_yue2_free(void * p) { free(p); }
 

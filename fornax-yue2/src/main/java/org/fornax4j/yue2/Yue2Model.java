@@ -3,6 +3,7 @@ package org.fornax4j.yue2;
 import org.fornax4j.Audio;
 import org.fornax4j.ContextFullException;
 import org.fornax4j.FailableModel;
+import org.fornax4j.GpuGate;
 import org.fornax4j.GpuWork;
 import org.fornax4j.Json;
 import org.fornax4j.SingleModelEngine;
@@ -225,6 +226,12 @@ public final class Yue2Model implements FailableModel, GpuWork {
 
     /** False for a CPU build: its runs take no turn of the GPU's gate ({@link SingleModelEngine#onGpu}). */
     @Override public boolean onGpu() { return engine.onGpu(); }
+
+    /**
+     * Its runs yield to more urgent GPU work at each LM token, NAR step and VAE tile: the provider binds its call's
+     * turn here, for the engine's checkpoints ({@link SingleModelEngine#bindTurn}).
+     */
+    @Override public void bindTurn(GpuGate.Turn turn) { engine.bindTurn(turn); }
 
     /**
      * Frees the model. Idempotent, and safe while a call is in flight on another thread: it cancels that call, fails

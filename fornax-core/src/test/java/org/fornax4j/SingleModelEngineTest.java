@@ -1,12 +1,27 @@
 package org.fornax4j;
 
+import org.fornax4j.GpuGate.Priority;
 import org.junit.jupiter.api.Test;
 
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
 import java.lang.foreign.MemoryLayout.PathElement;
+import java.lang.foreign.MemorySegment;
+import java.lang.invoke.MethodHandle;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
 import static org.junit.jupiter.api.Assertions.*;
 
-/** SingleModelEngine's side of native/fornax_engine.h, which needs no engine: the structs' layout and the output. */
+/**
+ * SingleModelEngine's side of native/fornax_engine.h, which needs no engine: the structs' layout, the output, and the
+ * progress callback, through which a run yields the GPU.
+ */
 class SingleModelEngineTest {
     @Test void theStructsAreLaidOutAsTheContractsCHeaderHasThem() {
         // fornax_engine_input {const float * samples; int64_t frames; int32_t channels; int32_t sample_rate;}
@@ -76,5 +91,77 @@ class SingleModelEngineTest {
 
     @Test void aLibraryThatIsntThereIsAnUnsatisfiedLinkError() {
         assertThrows(UnsatisfiedLinkError.class, () -> SingleModelEngine.bind("fornax_no_such_engine", "fornax_no_such_engine"));
+    }
+
+    /**
+     * An engine's tick (done -1: an LM token, a VAE tile) is the run's checkpoint and nothing more: a batch run parks
+     * there, on its model's thread, while live work has the GPU, and the listener hears nothing of it.
+     */
+    @Test void aTickIsTheRunsCheckpointAlone() throws Exception {
+        var heard = new CopyOnWriteArrayList<List<Integer>>();
+        GpuGate g = new GpuGate("test", Duration.ZERO, Duration.ZERO);
+        try (var m = new ModelThread("song", () -> {}); var batch = g.enter(Priority.BATCH, "a song")) {
+            m.bindTurn(batch);
+            var live = g.enter(Priority.LIVE, "a decode");
+            var ticked = m.submit(call -> {
+                SingleModelEngine.onProgress(new SingleModelEngine.Sink(call, (d, t) -> heard.add(List.of(d, t))), -1, 2,
+                        MemorySegment.NULL);
+                return Thread.currentThread().getName();
+            });
+            GpuGateTest.awaitParked(g);
+            live.close();
+            assertEquals("fornax-song", ticked.get(5, TimeUnit.SECONDS), "parked on the model's thread, then went on");
+            assertEquals(List.of(), heard, "a tick isn't progress a listener hears");
+            m.bindTurn(null);
+        }
+    }
+
+    /**
+     * A unit done (done >= 0: a pass, a step) is a checkpoint first, then the listener's: it hears of the unit once the
+     * run goes on, not while it is parked.
+     */
+    @Test void aUnitDoneIsTheCheckpointThenTheListeners() throws Exception {
+        var heard = new CopyOnWriteArrayList<List<Integer>>();
+        GpuGate g = new GpuGate("test", Duration.ZERO, Duration.ZERO);
+        try (var m = new ModelThread("stems", () -> {}); var batch = g.enter(Priority.BATCH, "stems")) {
+            m.bindTurn(batch);
+            var live = g.enter(Priority.LIVE, "a decode");
+            var passed = m.submit(call -> {
+                SingleModelEngine.onProgress(new SingleModelEngine.Sink(call, (d, t) -> heard.add(List.of(d, t))), 3, 8,
+                        MemorySegment.NULL);
+                return true;
+            });
+            GpuGateTest.awaitParked(g);
+            assertEquals(List.of(), heard, "not while parked");
+            live.close();
+            assertTrue(passed.get(5, TimeUnit.SECONDS));
+            assertEquals(List.of(List.of(3, 8)), heard);
+            m.bindTurn(null);
+        }
+    }
+
+    /**
+     * On the GPU a run always passes its engine the progress callback, listener or not, as each call of it is the run's
+     * yield point; on the CPU only for a listener. The stub works with no listener, for a tick and for a unit done.
+     */
+    @Test void onTheGpuARunPassesItsCallbackWithNoListener() throws Throwable {
+        MethodHandle engineCalls = Linker.nativeLinker().downcallHandle(FunctionDescriptor.ofVoid(JAVA_INT, JAVA_INT, ADDRESS));
+        try (var m = new ModelThread("song", () -> {}); var a = Arena.ofShared()) {
+            SingleModelEngine.Progress listener = (d, t) -> {};
+            boolean[] stubs = m.submit(call -> {
+                MemorySegment gpu = SingleModelEngine.progressStub(true, call, null, a);
+                try {
+                    engineCalls.invokeExact(gpu, -1, 1, MemorySegment.NULL);
+                    engineCalls.invokeExact(gpu, 2, 5, MemorySegment.NULL);
+                } catch (Throwable t) { throw new AssertionError(t); }
+                call.rethrow();   // nothing the stub caught
+                return new boolean[] {gpu.equals(MemorySegment.NULL),
+                        SingleModelEngine.progressStub(false, call, null, a).equals(MemorySegment.NULL),
+                        SingleModelEngine.progressStub(false, call, listener, a).equals(MemorySegment.NULL)};
+            }).get(5, TimeUnit.SECONDS);
+            assertFalse(stubs[0], "on the GPU with no listener: a stub");
+            assertTrue(stubs[1], "on the CPU with no listener: none");
+            assertFalse(stubs[2], "on the CPU with a listener: a stub");
+        }
     }
 }

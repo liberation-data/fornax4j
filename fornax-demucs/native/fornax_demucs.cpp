@@ -121,6 +121,9 @@ int fornax_demucs_run(void * handle, const char * request_json, const fornax_eng
     h->progress = progress;
     h->user = user;
     req.callback_user = h;
+    // The poll only reads the flag, and ticks nothing (fornax_engine.h): HTDemucs makes it its backend's abort callback too
+    // (native/patches/stems.cpp/0014), asked inside a chunk's graph, where the caller must not hold the run. Each pass's
+    // progress, sent between graphs on this thread, is the run's step boundary instead.
     req.should_cancel = [](void * u) -> int32_t { return static_cast<fornax_demucs *>(u)->cancel.load() ? 1 : 0; };
     if (progress) {
         req.on_progress = [](void * u, const stems_progress_v1 * p) {
