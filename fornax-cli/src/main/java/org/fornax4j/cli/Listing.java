@@ -116,7 +116,10 @@ final class Listing {
             List<ModelSet> sets = new ArrayList<>(ModelCatalog.of(kind));
             saved.stream().filter(m -> m.kind() == kind).forEach(sets::add);   // a pulled fine-tune, by its reference
             List<String> lines = new ArrayList<>();
-            int w = sets.stream().mapToInt(m -> m.id().length()).max().orElse(0);
+            // a fine-tune by the short name its pull gave it, beside its reference (#931)
+            Map<ModelSet, String> label = new java.util.IdentityHashMap<>();
+            for (ModelSet m : sets) label.put(m, hub.fineTuneName(m).map(n -> n + " (" + m.id() + ")").orElse(m.id()));
+            int w = sets.stream().mapToInt(m -> label.get(m).length()).max().orElse(0);
             for (ModelSet m : sets) {
                 ModelStatus s = hub.status(m);
                 List<String> groups = m.optional().stream().map(g -> group(hub, m, g)).toList();
@@ -128,7 +131,7 @@ final class Listing {
                     case PARTIAL -> "  partly downloaded (" + pull + " finishes it)";
                     case MISSING -> "  not downloaded (" + pull + ")";
                 };
-                lines.add(String.format("  %-" + w + "s  %9s  %s%s", m.id(), Fmt.bytes(s.bytesOnDisk()), m.title(), state));
+                lines.add(String.format("  %-" + w + "s  %9s  %s%s", label.get(m), Fmt.bytes(s.bytesOnDisk()), m.title(), state));
                 for (String g : groups) lines.add("  " + " ".repeat(w) + "  " + g);
             }
             if (lines.isEmpty()) continue;

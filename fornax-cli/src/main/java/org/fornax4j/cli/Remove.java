@@ -36,8 +36,8 @@ final class Remove {
             parts' too (fornax pull <alias> --with ...: FLUX 3 Image Klein's prompt upsampler). A model pulled by
             reference goes the same way: org/name[:TAG] removes the files that reference names
             (unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M, or a file by its path), and org/name alone every file of that
-            repo in the cache. A fine-tune pulled as <set>+<org/name>[:VARIANT] goes by that reference, its files
-            and its saved set too; the base's files it uses stay while the base has files of its own there. A file
+            repo in the cache. A fine-tune pulled as <set>+<org/name>[:VARIANT] goes by that reference or its short
+            name, its files, its saved set and its name too; the base's files it uses stay while the base has files of its own there. A file
             another downloaded model also uses is kept (ACE-Step's VAE, say) while that model
             has files of its own there. A model all of whose files this one shares (ace-step-turbo, removing ace-step)
             would lose them: rm names it and asks first, or without a terminal refuses unless given --yes. Files in
@@ -70,8 +70,9 @@ final class Remove {
                 return 1;
             }
         }
+        String name = hub.fineTuneName(m).map(n -> n + " (" + m.id() + ")").orElse(m.id());   // before its manifest goes
         Eviction e = hub.evict(m);
-        out.println(m.id() + ": freed " + Fmt.bytes(e.bytesFreed()) + " (" + e.removed().size() + " files and links)");
+        out.println(name + ": freed " + Fmt.bytes(e.bytesFreed()) + " (" + e.removed().size() + " files and links)");
         if (!breaks.isEmpty()) out.println("  " + breaks + " will need pulling again");
         kept(e.kept(), out);
         return 0;

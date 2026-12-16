@@ -196,6 +196,21 @@ role and where it comes from). The pull pins the repo's commit and each file's s
 reference names it from then on, offline too: `fornax list` shows it under its kind, `fornax image`, `fornax video` or
 `fornax server -m` runs it with the base's defaults, and `fornax rm <reference>` removes it.
 
+The pull also gives the set a short name to type in place of its reference, and its last lines say so:
+
+```
+🔥 ready as "ltx-2.5-finetune"
+→ fornax video ltx-2.5-finetune "a fox in the snow at dusk"
+```
+
+The name is the repo's (`some-org/ltx-2.5-finetune` is `ltx-2.5-finetune`), made unique with the variant, then a
+number, where another set has it; the same set pulled again keeps its name; `--as NAME` picks your own (lower-case
+letters, digits, `.`, `_` and `-`), checked before anything is downloaded. A set has one name: `--as` replaces the one
+it had. The name works wherever the reference does (every command, `fornax server -m`, the API's `model`, Fornax4j
+Studio), `fornax list` shows it beside the reference, and `fornax rm <name>` removes the set as `fornax rm <reference>`
+does: its files, except those the base or another set on disk still uses, and its name. The reference still pulls it
+again.
+
 Without a variant, the pull offers the diffusion model's: each with its size and whether the whole set
 fits this machine's memory now (with a video set's working memory), `✓` fitting, `⚠` with little room left, `✗`
 too large or not loadable for this model, and which are downloaded already. At a terminal, Enter takes the largest

@@ -1380,6 +1380,45 @@ class FineTunesTest {
         assertThrows(org.fornax4j.UnknownModelException.class, () -> models.downloadable("tiny-distilled+acme/Missing:q8_0"));
     }
 
+    /** A short name: made from the repo's, as a name may be; a pull's later save keeps it; another revision is numbered. */
+    @Test void aFineTuneIsNamedFromItsRepoAndKeepsItsName() throws Exception {
+        java.util.function.Function<String, String> derived = repo -> FineTunes.derived(
+                new ModelSet.FineTune("tiny-distilled", repo, null, "0".repeat(40), null, List.of()));
+        assertEquals("ltx-2.5_fine-tune", derived.apply("Some-Org/LTX 2.5_Fine+Tune"));
+        assertEquals("fine-tune", derived.apply("acme/---"));
+        assertEquals(64, derived.apply("acme/" + "x".repeat(90)).length());
+
+        FornaxHub hub = hub(false);
+        hub.fetch("tiny-distilled+acme/Tune:q8_0", PullListener.NONE);   // a run keeps it, unnamed
+        ModelSet q8 = hub.named("tiny-distilled+acme/Tune:q8_0").orElseThrow();
+        assertTrue(hub.fineTuneName(q8).isEmpty());
+        assertEquals("tune", hub.nameFineTune(q8, null));
+        assertEquals("tune", hub.nameFineTune(q8, null), "the name it has");
+        hub.pull(q8, PullListener.NONE);   // saved again: the name stays
+        assertEquals(java.util.Optional.of("tune"), hub.fineTuneName(q8));
+        assertEquals(q8.id(), hub.named("TUNE").orElseThrow().id());
+
+        // another set of the same repo without a variant (another revision) is numbered
+        ModelSet atMain = hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune@main:q8_0"), List.of());
+        hub.pull(atMain, PullListener.NONE);
+        assertEquals("tune-q8_0", hub.nameFineTune(atMain, null));
+        ModelSet q4 = hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune@main:q4_k_m"), List.of());
+        hub.pull(q4, PullListener.NONE);
+        assertEquals("tune-q4_k_m", hub.nameFineTune(q4, null));
+
+        // asked names: refused for the shape, the catalogue's, another's; never one that isn't kept
+        assertThrows(IllegalArgumentException.class, () -> hub.nameFineTune(q4, "tune"));
+        assertThrows(IllegalArgumentException.class, () -> hub.nameFineTune(q4, "tiny-distilled"));
+        assertThrows(IllegalArgumentException.class, () -> hub.nameFineTune(q4, "a/b"));
+        assertNull(hub.fineTuneNameRefusal("tune", FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0")), "its own");
+        ModelSet notKept = hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:fp8_e4m3fn"), List.of());
+        assertThrows(java.io.IOException.class, () -> hub.nameFineTune(notKept, "fp"));
+
+        // evicted, its name goes with it
+        hub.evict(q8);
+        assertTrue(hub.named("tune").isEmpty());
+    }
+
     @Test void evictingTheBaseKeepsWhatAFineTuneOnDiskUses() throws Exception {
         FornaxHub hub = hub(false);
         hub.pull(base, PullListener.NONE);
