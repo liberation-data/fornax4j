@@ -623,6 +623,30 @@ class GpuGateTest {
         assertEquals(batch.job(), g.stats().lastJob());
     }
 
+    /**
+     * A turn closed from another thread while its call is parked at a yield point (its engine still winding down): its
+     * job is summed at the close, the park so far in it, and the rest of the park doesn't change it after.
+     */
+    @Test
+    void aTurnClosedWhileParkedKeepsItsJob() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        var batch = g.enter(Priority.BATCH, "an image");
+        try (var live = g.enter(Priority.LIVE, "a decode")) {
+            var resumed = yieldingAt(batch, () -> false);
+            awaitParked(g);
+            Thread.sleep(20);
+            batch.close();
+            var atClose = g.stats().lastJob();
+            assertEquals(1, atClose.yields());
+            assertTrue(atClose.longestPark().toMillis() >= 20, atClose.toString());
+            assertEquals(atClose.waited(), atClose.longestPark(), "its one park");
+            live.close();
+            resumed.get(5, TimeUnit.SECONDS);
+            assertEquals(atClose, batch.job());
+            assertEquals(atClose, g.stats().lastJob());
+        }
+    }
+
     /** The summary says the figures, in seconds to a tenth, one of a kind singular. */
     @Test
     void aJobsSummary() {
@@ -653,6 +677,28 @@ class GpuGateTest {
         assertEquals(2, said.size(), said.toString());
         assertTrue(said.get(0).matches("INFO GPU counted: IMAGE:a test's parked \\d+\\.\\d s at step 2 for live work"),
                 said.get(0));
+    }
+
+    /** A long park at a call's start is logged at INFO too, with no step: none of the call's has run. */
+    @Test
+    void aLongParkAtTheStartIsLoggedWithNoStep() {
+        GpuGate g = new GpuGate("counted", Duration.ZERO, Duration.ZERO);
+        var said = logged(() -> {
+            try {
+                var live = g.enter(Priority.LIVE, "a decode");
+                var started = CompletableFuture.supplyAsync(() -> g.enter(Priority.BATCH, "IMAGE:a test's"));
+                awaitParked(g);
+                Thread.sleep(1100);
+                live.close();
+                started.get(5, TimeUnit.SECONDS).close();
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        assertEquals(2, said.size(), said.toString());
+        assertTrue(said.get(0).matches("INFO GPU counted: IMAGE:a test's parked \\d+\\.\\d s for live work"),
+                said.get(0));
+        assertEquals("FINE GPU counted: " + g.stats().lastJob().summary(), said.get(1), "it never yielded");
     }
 
     /**
@@ -706,6 +752,49 @@ class GpuGateTest {
             assertEquals("idle", g.stats().state());
             assertEquals(1, g.stats().lastJob().yields());
         } finally {
+            log.removeHandler(h);
+            log.setLevel(level);
+        }
+    }
+
+    /**
+     * A park's line is logged outside the gate: a log handler that is slow (here, stuck) while it writes it doesn't hold
+     * up a live call entering the gate meanwhile, which is the latency the yields are there to remove.
+     */
+    @Test
+    void aSlowLogHandlerDoesNotHoldUpLiveWork() throws Exception {
+        GpuGate g = new GpuGate("blocking", Duration.ZERO, Duration.ZERO);
+        var log = java.util.logging.Logger.getLogger(GpuGate.class.getName());
+        var writing = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord rec) {
+                if (!rec.getMessage().startsWith("GPU blocking: an image yielded")) return;
+                writing.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        var level = log.getLevel();
+        log.setLevel(java.util.logging.Level.ALL);
+        log.addHandler(h);
+        try (var batch = g.enter(Priority.BATCH, "an image")) {
+            var live = g.enter(Priority.LIVE, "a decode");
+            var resumed = yieldingAt(batch, () -> false);
+            awaitParked(g);
+            live.close();
+            assertTrue(writing.await(5, TimeUnit.SECONDS), "the yield's line never came");
+            // the next decode enters and is done while the yield's line is still being written
+            CompletableFuture.runAsync(() -> g.enter(Priority.LIVE, "the next decode").close()).get(5, TimeUnit.SECONDS);
+            release.countDown();
+            resumed.get(5, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
             log.removeHandler(h);
             log.setLevel(level);
         }

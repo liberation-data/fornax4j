@@ -42,8 +42,9 @@ import java.util.function.BooleanSupplier;
  *
  * <h2>The log</h2>
  * So that a slow render can be told from a busy GPU, each batch call's yields are counted ({@link Turn#job}): a park at
- * a yield point is logged at DEBUG, one of a second or more at INFO, and the call's summary when its turn closes, at
- * INFO if it yielded at all ({@link Job#summary}). The last one is in {@link Stats#lastJob}.
+ * a yield point is logged at DEBUG, any park of a second or more (at its start too) at INFO, and the call's summary
+ * when its turn closes, at INFO if it yielded at all ({@link Job#summary}). The last one is in {@link Stats#lastJob}.
+ * Each line is logged outside the gate's lock, so a slow log handler doesn't hold up live work entering it.
  */
 public final class GpuGate {
     /** The classes, most urgent first. */
@@ -281,6 +282,7 @@ public final class GpuGate {
         private Turn previous;       // the turn its thread held when it entered, held again once it closes
         private long waited;         // guarded by the gate
         private boolean closed;      // guarded by the gate
+        private long parkedSince;    // guarded by the gate: when its park now began (nanoTime), while batchParked
         // its yields, guarded by the gate as waited is: yield points so far, the ones it parked at, its longest park,
         // and the steps maxPark let it run
         private long yieldPoints, ownYields, ownLongestNanos, ownMaxParkSteps;
@@ -354,46 +356,60 @@ public final class GpuGate {
          */
         private boolean park(BooleanSupplier stop, boolean atYield) {
             if (priority != Priority.BATCH) return true;
-            synchronized (GpuGate.this) {
-                if (atYield && !closed) yieldPoints++;
-                if (closed || batch != this || !higherPending(System.nanoTime())) return true;
-                long start = System.nanoTime();
-                boolean forLive = live > 0;
-                parks++;
-                if (atYield) { ownYields++; yields++; }
-                batchParked = true;
-                try {
-                    while (true) {
-                        if (safely(stop)) break;
-                        long now = System.nanoTime();
-                        if (!higherPending(now)) break;
-                        if (maxParkNanos > 0 && now - start >= maxParkNanos && live == 0) {
-                            maxParkSteps++;
-                            ownMaxParkSteps++;
-                            break;
+            System.Logger.Level level = null;
+            String line = null;
+            try {
+                synchronized (GpuGate.this) {
+                    if (atYield && !closed) yieldPoints++;
+                    if (closed || batch != this || !higherPending(System.nanoTime())) return true;
+                    long start = System.nanoTime();
+                    boolean forLive = live > 0;
+                    parks++;
+                    if (atYield) { ownYields++; yields++; }
+                    batchParked = true;
+                    parkedSince = start;
+                    try {
+                        while (true) {
+                            if (safely(stop)) break;
+                            long now = System.nanoTime();
+                            if (!higherPending(now)) break;
+                            if (maxParkNanos > 0 && now - start >= maxParkNanos && live == 0) {
+                                maxParkSteps++;
+                                ownMaxParkSteps++;
+                                break;
+                            }
+                            forLive |= live > 0;
+                            long wait = live > 0 || interactive > 0 ? POLL_NANOS : higherDoneAt + lingerNanos - now;
+                            if (maxParkNanos > 0) wait = Math.min(wait, Math.max(1, start + maxParkNanos - now));
+                            if (!waitNanos(Math.min(wait, POLL_NANOS))) return false;
                         }
-                        forLive |= live > 0;
-                        long wait = live > 0 || interactive > 0 ? POLL_NANOS : higherDoneAt + lingerNanos - now;
-                        if (maxParkNanos > 0) wait = Math.min(wait, Math.max(1, start + maxParkNanos - now));
-                        if (!waitNanos(Math.min(wait, POLL_NANOS))) return false;
+                        return true;
+                    } finally {
+                        long took = System.nanoTime() - start;
+                        batchParked = false;
+                        parkedNanos += took;
+                        longestParkNanos = Math.max(longestParkNanos, took);
+                        if (!closed) {   // else its job was summed at the close, this park so far in it
+                            ownLongestNanos = Math.max(ownLongestNanos, took);
+                            waited += took;
+                        }
+                        // a long park at INFO, as a slow render's reason; each shorter yield at DEBUG: they come per
+                        // step; said once out of the gate, below
+                        String work = forLive ? "live" : "interactive";
+                        if (took >= LOGGED_NANOS) {
+                            level = System.Logger.Level.INFO;
+                            line = "GPU " + device + ": " + what + " parked " + seconds(took) + " s"
+                                    + (atYield ? " at step " + yieldPoints : "") + " for " + work + " work";
+                        } else if (atYield) {
+                            level = System.Logger.Level.DEBUG;
+                            line = "GPU " + device + ": " + what + " yielded at step " + yieldPoints + " for " + work
+                                    + " work, waited " + took / 1_000_000 + " ms";
+                        }
                     }
-                    return true;
-                } finally {
-                    long took = System.nanoTime() - start;
-                    batchParked = false;
-                    parkedNanos += took;
-                    longestParkNanos = Math.max(longestParkNanos, took);
-                    ownLongestNanos = Math.max(ownLongestNanos, took);
-                    waited += took;
-                    // a long park at INFO, as a slow render's reason; each shorter yield at DEBUG: they come per step
-                    String work = forLive ? "live" : "interactive";
-                    if (took >= LOGGED_NANOS)
-                        say(System.Logger.Level.INFO, "GPU " + device + ": " + what + " parked " + seconds(took)
-                                + " s" + (atYield ? " at step " + yieldPoints : "") + " for " + work + " work");
-                    else if (atYield)
-                        say(System.Logger.Level.DEBUG, "GPU " + device + ": " + what + " yielded at step "
-                                + yieldPoints + " for " + work + " work, waited " + took / 1_000_000 + " ms");
                 }
+            } finally {
+                // outside the gate, as the summary is: a slow log handler mustn't hold up live calls entering it
+                if (line != null) say(level, line);
             }
         }
 
@@ -415,6 +431,11 @@ public final class GpuGate {
                     case BATCH -> {
                         if (batch == this) {
                             batch = null;
+                            if (batchParked) {   // parked on another thread: its job has the park so far, and stays so
+                                long took = System.nanoTime() - parkedSince;
+                                ownLongestNanos = Math.max(ownLongestNanos, took);
+                                waited += took;
+                            }
                             job = lastJob = jobNow();
                         } else batchQueue.remove(this);   // gave up waiting for it: no job ran
                     }
