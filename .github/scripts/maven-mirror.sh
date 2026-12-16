@@ -19,7 +19,7 @@
 # - A version is published once. Run again with the same bytes (a re-run of the release), it publishes nothing; with
 #   other bytes under a version already there, it fails and changes nothing.
 # - Only a release version, x.y.z, is published. Another, such as a pre-release, is passed over, not failed, so its
-#   release goes on to Central.
+#   release goes on to Central. So is a release older than the one there (a late re-run, or a fix to an earlier line).
 # - The site GitHub Pages serves is capped at 1 GB: a commit that would take the whole repository past MIRROR_MAX_MB
 #   (900 by default) fails before it is pushed.
 # - FORNAX_MAVEN_TOKEN, a token that may write liberation-data/maven's contents and nothing else, is read from the
@@ -119,6 +119,13 @@ for attempt in 1 2 3; do
     rm -rf "$work/site"
     git_ clone -q --depth 1 --branch main "$repository" "$work/site"
     site="$work/site/$group"
+    # The latest release only: an older one (a late re-run, or a fix to an earlier line) is passed over, not published
+    # in the newer one's place.
+    newest=$( { [[ ! -d "$site/$bom_id" ]] || ls "$site/$bom_id"; echo "$version"; } | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+    if [[ "$newest" != "$version" ]]; then
+        echo "::warning::$name $version is older than the $newest there, so it isn't published to maven.liberation-data.com."
+        exit 0
+    fi
     changed=()
     while IFS= read -r av; do
         from="$work/bundle/$group/$av" dest="$site/$av"

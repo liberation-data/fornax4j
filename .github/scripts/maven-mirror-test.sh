@@ -69,8 +69,28 @@ bundle r111 1.1.1 - 1.1.0
 expect 0 "fornax-gone/0.1.0" r111 1.1.1
 look; [ ! -e "$d/look/org/fornax4j/fornax-gone" ] || { echo "FAILED: fornax-gone is still there"; exit 1; }
 
+# another release (Drivine's) pushes between the clone and the push: published again on its new head, keeping both
+mkdir -p "$d/shim"; real_git=$(command -v git)
+cat > "$d/shim/git" <<EOF
+#!/usr/bin/env bash
+if [[ " \$* " == *" push -q origin HEAD:main "* && ! -e "$d/raced" ]]; then
+  touch "$d/raced"; rm -rf "$d/race"; "$real_git" clone -q "$d/maven.git" "$d/race" 2> /dev/null
+  mkdir -p "$d/race/org/drivine/drivine4j/1.0.1"; echo drivine > "$d/race/org/drivine/drivine4j/1.0.1/drivine4j-1.0.1.jar"
+  "$real_git" -C "$d/race" add -A; "$real_git" -C "$d/race" commit -q -m race; "$real_git" -C "$d/race" push -q origin HEAD:main
+fi
+exec "$real_git" "\$@"
+EOF
+chmod +x "$d/shim/git"
+bundle r112 1.1.2 - 1.1.0
+PATH="$d/shim:$PATH" expect 0 "moved on before the push (try 1 of 3)" r112 1.1.2
+look
+[ -f "$d/look/org/drivine/drivine4j/1.0.1/drivine4j-1.0.1.jar" ] && [ "$(versions fornax-core)" = "1.1.2 " ] && [ "$(versions fornax-natives-linux)" = "1.1.0 " ] \
+    && grep -q '<release>1.1.2</release>' "$d/look/org/fornax4j/fornax-core/maven-metadata.xml" || { echo "FAILED: after the race: $(versions fornax-core)"; exit 1; }
+
 # refusals
 before=$(heads)
+# an older release (a late re-run, or a fix to an earlier line) doesn't take the place of the latest
+expect 0 "older than the 1.1.2 there" r101 1.0.1
 expect 0 "is no release version" r111 1.1.2-rc.1
 bundle unnamed 1.2.0 0.8.0 1.2.0; expect 1 "holds org/fornax4j/fornax-natives-linux/0.8.0, which the fornax-bom 1.2.0 names at no such version" unnamed 1.2.0
 expect 1 "holds no fornax-bom 1.3.0" r111 1.3.0

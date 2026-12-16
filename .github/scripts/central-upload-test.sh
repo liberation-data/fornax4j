@@ -42,7 +42,7 @@ id=0123abcd-4567-89ef-0123-456789abcdef
 st() { printf '{"code": 200, "body": {"deploymentId": "%s", "deploymentState": "%s"%s}}\n' "$id" "$1" "${2:-}"; }
 up() { printf '{"code": 201, "body": "%s"}\n' "$id"; }
 expect() {   # <exit> <text> [id file]
-  local want=$1 text=$2 got=0 out
+  local want=$1 text=$2 got=0   # $out stays for a closer look
   : > "$d/log"
   out=$("$here/central-upload.sh" "$d/bundle.zip" 1.2.3 ${3:+"$3"} 2>&1) || got=$?
   [ "$got" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: expected $want and '$text', got $got: $out"; exit 1; }
@@ -60,6 +60,14 @@ head -1 "$d/log" | grep -q "^/api/v1/publisher/upload?name=fornax4j-1.2.3&publis
 expect 0 "answered 503 to /api/v1/publisher/status?id=$id (try 1 of 7) with retry-after 0"
 { printf '{"code": 429, "body": "slow down", "retry": 1}\n'; up; st PUBLISHED; } > "$d/script"
 expect 0 "answered 429 to /api/v1/publisher/upload?name=fornax4j-1.2.3&publishingType=AUTOMATIC (try 1 of 7) with retry-after 1"
+# a Retry-After of "01" is 1 s in base 10 (not octal "08"'s error); one past the budget, or past bash's arithmetic, gives up at once
+{ printf '{"code": 429, "body": "slow down", "retry": "08"}\n'; up; st PUBLISHED; } > "$d/script"
+CENTRAL_UPLOAD_BUDGET=1 expect 2 "answered 429 to /api/v1/publisher/upload"
+grep -q "value too great" <<< "$out" && { echo "FAILED: Retry-After 08 read as octal: $out"; exit 1; }
+{ printf '{"code": 429, "body": "slow down", "retry": "01"}\n'; up; st PUBLISHED; } > "$d/script"
+expect 0 "with retry-after 01: waiting 1 s"
+{ printf '{"code": 429, "body": "slow down", "retry": "99999999999999999999"}\n'; up; st PUBLISHED; } > "$d/script"
+expect 2 "kept on; run the job again"
 
 # the Portal fails it: its errors are printed
 { up; st FAILED ', "errors": {"pkg:maven/org.fornax4j/fornax-core@1.2.3": ["Missing signature for file: fornax-core-1.2.3.jar"]}'; } > "$d/script"
@@ -74,11 +82,19 @@ expect 0 "waiting on it, not uploading again" "$d/id"
 ! grep -q bundle "$d/log" || { echo "FAILED: a re-run uploaded again: $(cat "$d/log")"; exit 1; }
 { st FAILED; up; st PUBLISHING; } > "$d/script"; expect 0 "FAILED: uploading the bundle again" "$d/id"
 grep -q bundle "$d/log" || { echo "FAILED: no upload after a FAILED deployment"; exit 1; }
+# an id the Portal doesn't know, or an answer without a state: failed, not uploaded again; a state it doesn't know is waited on
+echo "$id" > "$d/id"; printf '{"code": 404, "body": "no such deployment"}\n' > "$d/script"; expect 1 "answered 404 for deployment $id: no such deployment" "$d/id"
+! grep -q bundle "$d/log" || { echo "FAILED: uploaded after a 404: $(cat "$d/log")"; exit 1; }
+printf '{"code": 200, "body": {"deploymentId": "x"}}\n' > "$d/script"; expect 1 "has no deploymentState" "$d/id"
+{ st SOMETHING_NEW; st SOMETHING_NEW; st PUBLISHED; } > "$d/script"; expect 0 "is SOMETHING_NEW, which this script doesn't know" "$d/id"
 
 # the budget: a Portal that keeps answering 429, or a deployment that stays VALIDATING
 for _ in 1 2 3 4 5 6 7; do printf '{"code": 429, "body": "no", "retry": 0}\n'; done > "$d/script"; expect 2 "kept on; run the job again"
 { up; for _ in $(seq 20); do st VALIDATING; done; } > "$d/script"
 CENTRAL_UPLOAD_BUDGET=1 CENTRAL_POLL=1 expect 2 "still VALIDATING past this step's budget"
 
+# a 5xx to the upload itself isn't asked again: the Portal may have taken it
+printf '{"code": 502, "body": "bad gateway"}\n' > "$d/script"; expect 2 "may or may not have taken the bundle"
+[ "$(grep -c bundle "$d/log")" = 1 ] || { echo "FAILED: the upload was sent again after a 502: $(cat "$d/log")"; exit 1; }
 CENTRAL_PORTAL_PASSWORD='' expect 1 "must be set"
 echo "central-upload.sh: all pass"

@@ -764,6 +764,8 @@ jobs:
           bundle="$RUNNER_TEMP/bundle/fornax4j-$VERSION-bundle.zip"
           .github/scripts/maven-mirror.sh "$bundle" "$VERSION"
           .github/scripts/maven-mirror.sh "$bundle" "$VERSION"
+          # a pre-release is passed over (maven-mirror.sh): nothing on the stand-in to check
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 0
           out="$RUNNER_TEMP/maven-out"; git clone -q "$RUNNER_TEMP/maven.git" "$out"
           rm -rf "$RUNNER_TEMP/bundle-check"; mkdir "$RUNNER_TEMP/bundle-check"; unzip -q "$bundle" -d "$RUNNER_TEMP/bundle-check"
           for v in "$RUNNER_TEMP"/bundle-check/org/fornax4j/*/*/; do
@@ -862,6 +864,7 @@ jobs:
           name: central-deployment-${{ env.VERSION }}
           path: ${{ runner.temp }}/deployment
       - name: Publish to Maven Central
+        id: central
         if: env.DRY_RUN != 'true'
         env:
           CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
@@ -879,12 +882,15 @@ jobs:
           esac
           mkdir -p "$RUNNER_TEMP/deployment"
           .github/scripts/central-upload.sh "$RUNNER_TEMP/bundle/fornax4j-$VERSION-bundle.zip" "$VERSION" "$RUNNER_TEMP/deployment/id"
+      # Whenever that step ran, passed or failed: the id is there once the Portal gave one (hashFiles can't tell, as it
+      # sees only the workspace, not runner.temp).
       - name: Keep the deployment's id
-        if: always() && env.DRY_RUN != 'true' && hashFiles(format('{0}/deployment/id', runner.temp)) != ''
+        if: always() && env.DRY_RUN != 'true' && steps.central.outcome != 'skipped'
         uses: actions/upload-artifact@v7
         with:
           name: central-deployment-${{ env.VERSION }}
           path: ${{ runner.temp }}/deployment/id
+          if-no-files-found: ignore
           overwrite: true
 
   # After the upload to Maven Central: the fornax-cli downloads and their SHA256SUMS, which install.sh fetches, and the
