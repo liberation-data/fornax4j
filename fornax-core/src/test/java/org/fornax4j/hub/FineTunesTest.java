@@ -1413,6 +1413,9 @@ class FineTunesTest {
         assertNull(hub.fineTuneNameRefusal("tune", FineTuneRef.parse("tiny-distilled+acme/Tune:q8_0")), "its own");
         ModelSet notKept = hub.fineTune(FineTuneRef.parse("tiny-distilled+acme/Tune:fp8_e4m3fn"), List.of());
         assertThrows(java.io.IOException.class, () -> hub.nameFineTune(notKept, "fp"));
+        ModelSet base = hub.named("tiny-distilled").orElseThrow();   // a catalogue set has no short name to give
+        assertThrows(IllegalArgumentException.class, () -> hub.nameFineTune(base, null));
+        assertTrue(hub.fineTuneName(base).isEmpty());
 
         // evicted, its name goes with it
         hub.evict(q8);

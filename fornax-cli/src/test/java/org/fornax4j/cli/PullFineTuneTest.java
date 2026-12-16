@@ -300,6 +300,8 @@ class PullFineTuneTest {
     @Test void aVariantForARepoThatIsntAFineTuneIsMisused() {
         var e = assertThrows(Args.UsageException.class, () -> pull(false, "", TUNE, "--variant", "q8_0"));   // no base_model
         assertTrue(e.getMessage().contains("--variant is for a fine-tune of a set, and acme/Turbo isn't one"), e.getMessage());
+        e = assertThrows(Args.UsageException.class, () -> pull(false, "", TUNE, "--as", "fox"));   // a name is a fine-tune's too
+        assertTrue(e.getMessage().contains("--as is for a fine-tune of a set, and acme/Turbo isn't one"), e.getMessage());
         assertFalse(Files.exists(root.resolve("hub")), "nothing downloaded");
     }
 
@@ -360,6 +362,8 @@ class PullFineTuneTest {
         assertTrue(out().startsWith("fox (" + REF + "): freed "), out());
         assertTrue(ModelCatalog.byName("fox").isEmpty() && ModelCatalog.byName(REF).isEmpty(), "the set and its name gone");
         assertTrue(ModelCatalog.byName("turbo-q4_k_m").isPresent(), "the other kept");
+        assertEquals(1, run("rm", "fox"));   // its name gone with it, and what rm takes said
+        assertTrue(err().contains("No alias fox; fornax rm takes ") && err().contains("a fine-tune by its reference or short name"), err());
         // the reference still pulls it, named again
         assertEquals(0, run("pull", REF), err());
         assertTrue(out().contains("\nready as \"turbo\"\n"), out());

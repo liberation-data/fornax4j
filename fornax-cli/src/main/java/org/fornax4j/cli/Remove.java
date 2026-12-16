@@ -86,7 +86,8 @@ final class Remove {
         var alias = hub.named(name);   // a catalogue set, or a fine-tune a pull kept
         if (alias.isPresent()) return alias.get().includingAll();
         var ref = ModelRef.tryParse(name).orElseThrow(() -> new Main.Failure("No alias " + name + "; fornax rm takes "
-                + Models.aliases() + ", or a model pulled by reference, as org/name[:file]."));
+                + Models.aliases() + ", a fine-tune by its reference or short name (see fornax list), or a model pulled by reference, "
+                + "as org/name[:file]."));
         try {
             return hub.cachedSet(ref).orElseThrow(() -> new Main.Failure(ref + " isn't in the Hugging Face cache (see fornax list)."));
         } catch (IllegalArgumentException e) { throw new Main.Failure(e.getMessage()); }
