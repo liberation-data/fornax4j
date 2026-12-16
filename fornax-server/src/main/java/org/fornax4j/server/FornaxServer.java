@@ -1458,17 +1458,15 @@ public final class FornaxServer implements AutoCloseable {
      * {@code output_format}, as OpenAI's has them.
      */
     private void streamImages(HttpExchange ex, ImageJob job, String type, Streamed<List<Image>> drawing) {
-        progressStream(ex, drawing, images -> {
+        progressStream(ex, drawing, (images, send) -> {
             long created = System.currentTimeMillis() / 1000;
-            List<Object> events = new ArrayList<>();
-            for (Image img : images) {
+            for (Image img : images) {   // each encoded as it goes out: n of them aren't held in base64 at once
                 Map<String, Object> event = Json.obj("type", type + ".completed",
                         "b64_json", java.util.Base64.getEncoder().encodeToString(img.png()), "created", created,
                         "size", job.width() + "x" + job.height(), "output_format", "png");
                 if (img.revisedPrompt() != null) event.put("revised_prompt", img.revisedPrompt());
-                events.add(event);
+                send.accept(event);
             }
-            return events;
         });
     }
 
@@ -1476,11 +1474,12 @@ public final class FornaxServer implements AutoCloseable {
      * A streamed reply of work that tells its progress, the image routes' and a transcription's: server-sent events. How
      * far it has got as it goes, in comments, which OpenAI's clients skip ({@link ProgressComments}:
      * {@code : fornax progress {...}}, the shape of an MCP progress notification); then the events {@code events} makes
-     * of what it gave; then {@code [DONE]}. A request refused before anything is streamed is refused with its status; a
+     * of what it gave, each sent as it is made; then {@code [DONE]}. A request refused before anything is streamed is refused with its status; a
      * failure after, with an error event, as a streamed chat's. A client that hangs up stops the work ({@code stop}): a
      * reply that isn't streamed writes nothing until it is done, so the server can't tell.
      */
-    private <T> void progressStream(HttpExchange ex, Streamed<T> work, Function<T, List<Object>> events) {
+    private <T> void progressStream(HttpExchange ex, Streamed<T> work,
+                                    java.util.function.BiConsumer<T, Consumer<Object>> events) {
         Stopper stopper = new Stopper();
         generating.add(stopper);
         Sse sse = new Sse(ex, stopper::stop);
@@ -1488,7 +1487,7 @@ public final class FornaxServer implements AutoCloseable {
             T done = work.run(p -> sse.comment(ProgressComments.comment(p)), stopper);
             if (stopper.requested()) throw new CancellationException("the client has gone");
             release(ex);   // an edit's files, held while they were drawn from: free before the events go out
-            for (Object event : events.apply(done)) sse.data(event);
+            events.accept(done, sse::data);
             sse.done();
         } catch (RuntimeException e) {
             if (!sse.abandon()) streamError(sse, e);
@@ -1804,7 +1803,7 @@ public final class FornaxServer implements AutoCloseable {
         if (textOnly) refuseTimes(model, format, form);
         if (stream) {
             progressStream(ex, (progress, stop) -> transcribed(form, model, language, prompt, progress, stop),
-                    heard -> List.of(transcriptJson(heard, format, textOnly, "transcript.text.done")));
+                    (heard, send) -> send.accept(transcriptJson(heard, format, textOnly, "transcript.text.done")));
             return;
         }
         Heard heard = transcribed(form, model, language, prompt, p -> {}, new Stopper());
