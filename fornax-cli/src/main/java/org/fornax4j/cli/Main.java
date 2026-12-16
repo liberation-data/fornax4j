@@ -65,13 +65,26 @@ public final class Main {
         // the user's limit.
         if (argv.length > 0 && argv[0].equals("server")) CoreDumps.offForThisServer("fornax server");
         var c = System.console();
-        style = Style.of(terminal(), System.getenv(), Arrays.asList(argv).contains(NO_COLOR),
+        // colour goes to stderr as well as stdout: `fornax x 2>log` at a terminal keeps the log plain
+        style = Style.of(terminal() && isatty(2), System.getenv(), noColor(argv),
                 c != null ? c.charset() : Charset.defaultCharset());
         System.exit(run(argv, System.out, System.err));
     }
 
-    /** Turns {@link #style} off: taken by every command, anywhere on its line. */
+    /** Turns {@link #style} off: taken by every command, anywhere on its line before a {@code --}. */
     static final String NO_COLOR = "--no-color";
+
+    /** Whether {@link #NO_COLOR} was given: after a {@code --} it is an argument, such as a prompt, not an option. */
+    static boolean noColor(String[] argv) { return withoutNoColor(argv).length != argv.length; }
+
+    /** The line without its {@link #NO_COLOR}s: those before a {@code --}, which and what follows stay as they are. */
+    static String[] withoutNoColor(String[] argv) {
+        int end = Arrays.asList(argv).indexOf("--");
+        if (end < 0) end = argv.length;
+        int stop = end;
+        return java.util.stream.IntStream.range(0, argv.length).filter(i -> i >= stop || !argv[i].equals(NO_COLOR))
+                .mapToObj(i -> argv[i]).toArray(String[]::new);
+    }
 
     /**
      * How fornax's lines are dressed: {@link Style#PLAIN} but at a terminal, set once by {@link #main}, so that a test
@@ -87,7 +100,7 @@ public final class Main {
      * a command it takes goes as far as the download and no further.
      */
     static int run(String[] argv, java.util.function.Supplier<FornaxHub> hubs, PrintStream out, PrintStream err) {
-        argv = Arrays.stream(argv).filter(s -> !s.equals(NO_COLOR)).toArray(String[]::new);   // read by main
+        argv = withoutNoColor(argv);   // read by main
         if (argv.length == 0) { err.println(usage()); return 2; }
         String cmd = argv[0];
         List<String> rest = Arrays.asList(argv).subList(1, argv.length);
@@ -217,5 +230,21 @@ public final class Main {
     static boolean terminal() {
         var c = System.console();
         return c != null && c.isTerminal();
+    }
+
+    /**
+     * Whether a file descriptor ({@code 1} stdout, {@code 2} stderr) is a terminal, which {@link #terminal} can't say of
+     * stderr: {@code false} when the C library can't be asked.
+     */
+    static boolean isatty(int fd) {
+        try {
+            var linker = java.lang.foreign.Linker.nativeLinker();
+            var symbol = linker.defaultLookup().find("isatty").or(() -> linker.defaultLookup().find("_isatty")).orElseThrow();
+            var handle = linker.downcallHandle(symbol, java.lang.foreign.FunctionDescriptor.of(
+                    java.lang.foreign.ValueLayout.JAVA_INT, java.lang.foreign.ValueLayout.JAVA_INT));
+            return (int) handle.invokeExact(fd) != 0;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 }

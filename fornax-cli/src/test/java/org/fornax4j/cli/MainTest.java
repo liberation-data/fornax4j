@@ -58,6 +58,21 @@ class MainTest {
         assertTrue(out.toString().contains("--max-tokens"));
     }
 
+    /** After a --, --no-color is an argument (a prompt, say), not the option (#929). */
+    @Test
+    void noColorAfterTheEndOfOptionsIsAnArgument() {
+        assertTrue(Main.noColor(new String[] {"chat", "--no-color", "--", "hi"}));
+        assertFalse(Main.noColor(new String[] {"chat", "--", "--no-color"}));
+        assertEquals(java.util.List.of("chat", "--", "--no-color"),
+                java.util.List.of(Main.withoutNoColor(new String[] {"--no-color", "chat", "--", "--no-color"})));
+    }
+
+    /** Whether a descriptor is a terminal is asked of the C library; one that isn't open is not (#929). */
+    @Test
+    void anUnopenDescriptorIsNotATerminal() {
+        assertFalse(Main.isatty(9999));
+    }
+
     /** At a terminal, a refusal is marked, and the only escapes are fornax's own colours (#929). */
     @Test
     void aTerminalsRefusalIsMarkedAndStillPrintsNothingATerminalActsOn() {
