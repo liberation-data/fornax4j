@@ -295,8 +295,8 @@ public final class FornaxHub {
      * the repo's {@code base_model} ({@link RepoIndex.RepoInfo#baseModels}) is the repo a catalogue set's diffusion model comes from
      * (in any case, as the Hub takes a repo's name), the refusal names, a line each, the pull that runs it as a fine-tune of that set,
      * at that revision, for each such set, with the variants of the part that makes it and their sizes (#898). Those are
-     * read from the Hub as {@link #planFineTune} reads them, file headers only; where that fails the command is named
-     * without them.
+     * read from the Hub as {@link #planFineTune} reads them, file headers only; where that fails the command names no
+     * variant, as that pull lists them.
      *
      * @throws IllegalArgumentException naming the first such file, why, and what to run instead
      */
@@ -319,8 +319,9 @@ public final class FornaxHub {
         String base = sets.get(0).parts().get(0).primary().repo();
         StringBuilder out = new StringBuilder("\nIt is a fine-tune of " + base + ", which runs as a set of its own:\n");
         String variants = variants(sets.get(0), new FineTuneRef(sets.get(0).id(), info.repo(), revision, null));
-        // a diffusion model whose files name no variant is pulled without one
-        String variant = "".equals(variants) ? null : "<variant>";
+        // a diffusion model whose files name no variant is pulled without one, as is one whose variants can't be read:
+        // that pull lists them
+        String variant = variants == null || variants.isEmpty() ? null : "<variant>";
         for (ModelSet m : sets)
             out.append(FineTuneResolver.ARROW).append("fornax pull ").append(new FineTuneRef(m.id(), info.repo(), revision, variant))
                     .append('\n');

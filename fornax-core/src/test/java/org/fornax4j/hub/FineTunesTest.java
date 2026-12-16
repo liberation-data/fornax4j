@@ -509,6 +509,19 @@ class FineTunesTest {
         assertNothingDownloaded();
     }
 
+    @Test void whereTheVariantsCantBeReadTheHintedPullNamesNoneAsThatPullListsThem() throws Exception {
+        fake.cardData(TUNE, "{\"base_model\":\"" + BASE_REPO + "\"}");
+        RepoIndex.RepoInfo info = new RepoIndex(fake.endpoint(), null).info(TUNE, "main");
+        // a hub that reaches no Hub: the plan that reads the variants fails
+        FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hub")).home(dir.resolve("home"))
+                .endpoint(java.net.URI.create("http://127.0.0.1:1")).token((String) null).modelFolders(ModelFolders.none())
+                .reserveBytes(0).retryDelay(Duration.ofMillis(10)).catalogue(List.of(base)).offline(false).build();
+        String m = assertThrows(IllegalArgumentException.class, () -> hub.refuseSetParts(info, null,
+                List.of("split/diffusion_models/tune-Q8_0.gguf"))).getMessage();
+        assertTrue(m.contains("\n→ fornax pull tiny-distilled+" + TUNE + "\nNothing was downloaded."), m);
+        assertFalse(m.contains("<variant>") || m.contains("Its variants"), m);
+    }
+
     @Test void aRevisionNamedIsTheOneThePullNamesAndTheVariantsAreOf() throws Exception {
         fake.cardData(TUNE, "{\"base_model\":\"" + BASE_REPO.toLowerCase(java.util.Locale.ROOT) + "\"}");
         String commit = FakeHub.commit(TUNE);
@@ -662,7 +675,14 @@ class FineTunesTest {
             List<String> k = words.length > 1 ? List.of(words[1].split(",")) : List.of();
             if (!words[0].contains("<variant>")) { settled += settle(hub, words[0], k, ran, depth + 1); continue; }
             assertFalse(variants.isEmpty(), command + " asks for a variant and lists none:\n" + m);
-            for (String v : variants) settled += settle(hub, words[0].replace("<variant>", v), k, ran, depth + 1);
+            for (String v : variants) {
+                // a variant listed is one of the repo's: else its pull would only be refused as none, then led on
+                String ref = words[0].replace("<variant>", v);
+                FineTunePlan.Refusal r = hub.planFineTune(FineTuneRef.parse(ref), k).refusal();
+                assertFalse(r != null && r.reason().equals(FineTunePlan.Refusal.NO_VARIANT), command + " lists " + v
+                        + ", which no part of the repo is:\n" + m);
+                settled += settle(hub, ref, k, ran, depth + 1);
+            }
         }
         return settled;
     }
