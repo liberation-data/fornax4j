@@ -1,6 +1,6 @@
 package org.fornax4j;
 
-import org.fornax4j.GpuGate.Priority;
+import org.fornax4j.api.Priority;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -73,6 +73,9 @@ class YieldLatencyTest {
             return held.stream().filter(h -> h.what.equals("step") && h.to > from && h.from < to).count();
         }
 
+        /** What ran as {@code what}, in the order it ran. */
+        List<Held> of(String what) { return held.stream().filter(h -> h.what.equals(what)).toList(); }
+
         /** The steps that started at or after {@code from} and ended by {@code to}. */
         long steps(long from, long to) {
             return held.stream().filter(h -> h.what.equals("step") && h.from >= from && h.to <= to).count();
@@ -88,10 +91,16 @@ class YieldLatencyTest {
 
     /** A render of {@code steps} steps on its model's thread, its batch turn bound, each step checkpointing after. */
     static java.util.concurrent.CompletableFuture<Integer> render(ModelThread m, FakeDevice gpu, int steps) {
+        return render(m, gpu, steps, "step");
+    }
+
+    /** {@link #render}, its steps held on the device as {@code what}, to tell two jobs' steps apart. */
+    static java.util.concurrent.CompletableFuture<Integer> render(ModelThread m, FakeDevice gpu, int steps,
+                                                                  String what) {
         return m.submit(call -> {
             int done = 0;
             for (int i = 0; i < steps && !call.stopRequested(); i++) {
-                gpu.run("step", STEP);
+                gpu.run(what, STEP);
                 done++;
                 call.checkpoint();
             }
@@ -237,5 +246,84 @@ class YieldLatencyTest {
         assertTrue(batch.job().maxParkSteps() >= expected - 1, batch.job().toString());
         assertEquals(batch.job().maxParkSteps(), g.stats().maxParkSteps());
         gpu.assertNothingOverlapped();
+    }
+
+    /**
+     * A batch call queued behind a background call that live work keeps parked waits for no step of it (#975): the
+     * background call hands it the batch turn at once, the batch call runs as batch work does under live work (a step
+     * per maxPark), and the background call, parked throughout, goes on only once the batch call is done and the live
+     * work gone. Without the hand-over the batch call would wait for as long as the live work went on.
+     */
+    @Test
+    void aBatchCallQueuedBehindAParkedBackgroundCallRunsWithinOneStep() throws Exception {
+        Duration maxPark = Duration.ofMillis(150), linger = Duration.ofMillis(100);
+        GpuGate g = new GpuGate("handover", linger, maxPark);
+        var gpu = new FakeDevice();
+        var indexing = closed(new ModelThread("indexing", () -> {}));
+        var drawing = closed(new ModelThread("drawing", () -> {}));
+        var index = closed(g.enter(Priority.BACKGROUND, "EMBEDDING:an index"));
+        indexing.bindTurn(index);
+        var stop = new AtomicBoolean();
+        var started = new CountDownLatch(1);
+        // a decode each DECODE + 5 ms: the gap between two is far inside the linger, so the index never goes on for it
+        Thread stream = liveStream(g, gpu, DECODE.plusMillis(5), stop, new CopyOnWriteArrayList<>(),
+                new CopyOnWriteArrayList<>(), started);
+        int indexed, drawn;
+        long asked, drawnAt;
+        try {
+            assertTrue(started.await(10, TimeUnit.SECONDS));
+            var indexRun = render(indexing, gpu, 10, "index step");
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!g.stats().backgroundParked()) {   // its first step ran, and it parked for the live work
+                assertTrue(System.nanoTime() < deadline, "never parked: " + g.stats());
+                Thread.sleep(1);
+            }
+            asked = System.nanoTime();
+            // on a thread of its own, as this one holds the index's turn, which a call entering here would share; it
+            // gets the turn at once, parked at its start for the live work
+            var image = GpuGateTest.supplyOnItsOwn(() -> g.enter(Priority.BATCH,
+                    "IMAGE:a test's")).get(10, TimeUnit.SECONDS);
+            try {
+                drawing.bindTurn(image);
+                drawn = render(drawing, gpu, 3).get(30, TimeUnit.SECONDS);
+                drawing.bindTurn(null);
+                var s = g.stats();
+                assertTrue(s.backgroundParked() && !s.backgroundRunning(), "the index still parked: " + s);
+            } finally {
+                image.close();
+            }
+            drawnAt = System.nanoTime();
+            assertFalse(indexRun.isDone(), "the index ran while live work went on");
+            stop.set(true);
+            stream.join(10_000);
+            indexed = indexRun.get(30, TimeUnit.SECONDS);
+        } finally {
+            stop.set(true);
+            stream.join(10_000);
+            indexing.bindTurn(null);
+        }
+
+        assertEquals(3, drawn);
+        assertEquals(10, indexed, "the index finished once the batch call and the live work were done");
+        var indexSteps = gpu.of("index step");
+        var steps = gpu.of("step");
+        // the promise: the batch call waited for no step of the index, only for the live work, as any batch call does
+        assertEquals(1, indexSteps.stream().filter(h -> h.from() < asked).count(), "one index step before it asked");
+        long firstStep = steps.getFirst().from();
+        assertEquals(0, indexSteps.stream().filter(h -> h.to() > asked && h.from() < firstStep).count(),
+                "an index step between the batch call's ask and its first step: " + gpu.held);
+        assertTrue(firstStep - asked <= maxPark.plus(STEP).plus(LATE).toNanos(),
+                "its first step " + (firstStep - asked) / 1e6 + " ms after it asked: a maxPark, as batch work's bound");
+        // the index went on only after the batch call was done and the live work gone
+        long lastDecode = gpu.decodes().getLast().to();
+        for (var h : indexSteps.subList(1, indexSteps.size()))
+            assertTrue(h.from() >= drawnAt && h.from() >= lastDecode, h + " ran before the batch call or the live work"
+                    + " was done: " + gpu.held);
+        gpu.assertNothingOverlapped();
+        var job = index.job();
+        assertEquals(10, job.yieldPoints());
+        assertEquals(0, job.maxParkSteps(), "background work has no maxPark step");
+        assertEquals(1, g.stats().backgroundTurns(), "the same turn, handed over and taken back");
+        assertEquals(1, g.stats().batchTurns());
     }
 }

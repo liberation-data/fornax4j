@@ -42,9 +42,10 @@ public interface Transcriber extends Model {
      * request refused up front is thrown here, before a future is made. Cancelling the future stops the
      * transcription, in-process and on a Fornax4j Server, which streams it to tell its progress.
      *
-     * <p>This default runs {@link #transcribe(float[], int, String)} on a virtual thread and tells nothing, refuses
-     * nothing up front (a refusal fails the future), nor stops when cancelled (the future is cancelled, the
-     * transcription runs to its end): Fornax4j's own transcribers check first, tell their progress and stop.
+     * <p>This default runs {@link #transcribe(float[], int, String)} on a virtual thread, at the class asked for as it is
+     * called ({@link Priority#where}), and tells nothing, refuses nothing up front (a refusal fails the future), nor
+     * stops when cancelled (the future is cancelled, the transcription runs to its end): Fornax4j's own transcribers
+     * check first, tell their progress and stop.
      *
      * @throws NullPointerException for a null {@code progress}
      */
@@ -52,8 +53,12 @@ public interface Transcriber extends Model {
             String language, Consumer<Progress> progress) {
         Objects.requireNonNull(progress, "progress");
         var out = new CompletableFuture<Transcription>();
+        Priority asked = Priority.requested().orElse(null);   // as it is made: the thread below has none (Priority#where)
         Thread.ofVirtual().name("fornax-transcribe").start(() -> {
-            try { out.complete(transcribe(samples, sampleRate, language)); }
+            try {
+                out.complete(asked == null ? transcribe(samples, sampleRate, language)
+                        : Priority.where(asked, () -> transcribe(samples, sampleRate, language)));
+            }
             catch (Throwable t) { out.completeExceptionally(t); }
         });
         return out;

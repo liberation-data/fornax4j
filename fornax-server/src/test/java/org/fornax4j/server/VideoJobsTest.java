@@ -60,6 +60,30 @@ class VideoJobsTest {
     }
 
     /**
+     * A clip is made at the class its request asked for ({@code X-Fornax-Priority}), though the maker's thread that
+     * makes it has none of its own: the job takes it as it is asked for, on the request's thread (#975).
+     */
+    @Test void aJobIsMadeAtTheClassItsRequestAskedFor() throws Exception {
+        var classes = new java.util.concurrent.CopyOnWriteArrayList<java.util.Optional<org.fornax4j.api.Priority>>();
+        var engines = new StubEngines() {
+            @Override public Video video(VideoJob job, Consumer<VideoProgress> progress, Stopper stop) {
+                classes.add(org.fornax4j.api.Priority.requested());
+                throw new IllegalStateException("not made");
+            }
+        };
+        try (var jobs = new VideoJobs(engines, null, InstantSource.system(), 1L << 20, m -> {})) {
+            var request = VideoRequest.of("a kiln").withFrames(9);
+            var background = org.fornax4j.api.Priority.where(org.fornax4j.api.Priority.BACKGROUND, () -> jobs.submit(
+                    new Engines.VideoJob("ltx-2.5-distilled", request.withSeed(1), 1344, 896, 2)));
+            await(background, "failed");
+            var plain = jobs.submit(new Engines.VideoJob("ltx-2.5-distilled", request.withSeed(2), 1344, 896, 2));
+            await(plain, "failed");
+            assertEquals(List.of(java.util.Optional.of(org.fornax4j.api.Priority.BACKGROUND),
+                    java.util.Optional.empty()), classes, "the second asked for none, and the maker's thread kept none from the first");
+        }
+    }
+
+    /**
      * A job holds its first frame, which may be 50 MB, only while it waits: the maker takes it as the job starts, so the
      * jobs of an hour, done or being made, hold none of them. What the job says of itself stays.
      */

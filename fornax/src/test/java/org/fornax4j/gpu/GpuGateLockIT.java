@@ -66,7 +66,7 @@ class GpuGateLockIT {
             DiffusionModel.onProgress((step, of, seconds) -> {
                 if (of != STEPS) return;
                 steps.set(step);
-                if (step == 1) live.set(gate.enter(GpuGate.Priority.LIVE, "the test's live work"));
+                if (step == 1) live.set(gate.enter(org.fornax4j.api.Priority.LIVE, "the test's live work"));
             });
             long parksBefore = gate.stats().parks();
             CompletableFuture<List<Image>> drawn = fornax.imageMaker(IMAGE).generateAsync(

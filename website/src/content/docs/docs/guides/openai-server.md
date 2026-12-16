@@ -168,11 +168,13 @@ read) and `reason`, the figures it came from, as the server's first lines say it
 `{"bytes": 69515984896, "source": "machine", "reason": "the GPU's share of it (VRAM and GTT), 64.7 GB, within this
 machine's 121.5 GB less the 16 GB floor"}`.
 `gpu` is each device's [GPU gate](/docs/guides/model-pool/#sharing-the-gpu), by its key (`"0"`): `state`, what runs on
-it now (`idle`, `live`, `interactive`, `batch` or `batch parked`), `live_running`, `interactive_running`,
-`batch_running`, `batch_parked` and `batch_waiting`, the turns of each class so far (`live_turns`, `interactive_turns`,
-`batch_turns`), batch work's parks: `parks`, `yields` (those of them between two steps of a call, not at its start),
-`parked_ms` in all, `longest_park_ms`, and `max_park_steps`, the steps a long park let run, and `last_job`, the last
-batch call's yields, once it is done: `{"what": "IMAGE:flux2-klein", "yield_points": 16, "yields": 5, "waited_ms":
+it now (`idle`, `live`, `interactive`, `batch`, `batch parked`, `background` or `background parked`), `live_running`,
+`interactive_running`, `batch_running`, `batch_parked`, `batch_waiting`, `background_running`, `background_parked` (a
+background call that handed the turn to a batch call is parked but not running) and `background_waiting`, the turns
+of each class so far (`live_turns`, `interactive_turns`, `batch_turns`, `background_turns`), batch and background
+work's parks: `parks`, `yields` (those of them between two steps of a call,
+not at its start), `parked_ms` in all, `longest_park_ms`, and `max_park_steps`, the steps a long park let a batch call
+run, and `last_job`, the last batch or background call's yields, once it is done: `{"what": "IMAGE:flux2-klein", "yield_points": 16, "yields": 5, "waited_ms":
 3200.0, "longest_park_ms": 1100.0, "max_park_steps": 0}` (`null` before the first).
 `plugins` lists the [plugins](/docs/guides/server-plugins/) it runs, each `{"name", "version", "url"}` (`url` where
 its own listener serves, `null` for none; `version` `null` where it doesn't say), `[]` for none.
@@ -195,6 +197,19 @@ server from before each field leaves it out. Errors are OpenAI's: the HTTP statu
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work
 (`openai.NotFoundError` for a model that isn't there, for one). A prompt longer than the context (`--ctx`) is a 400
 with OpenAI's code, `context_length_exceeded`.
+
+### Background work: `X-Fornax-Priority`
+
+Each request's work on the GPU has a [class](/docs/guides/model-pool/#sharing-the-gpu), from what it does: speech is
+live, images, video, songs and stems are batch, the rest interactive. A request can lower its own with the header
+`X-Fornax-Priority: live`, `interactive`, `batch` or `background` (in any case), on any route that runs a model: an
+index's `POST /v1/embeddings` with `X-Fornax-Priority: background` makes way for anyone's chat or dictation, and waits
+for images being drawn. A video job keeps its request's class while it is made. The header only ever lowers: each engine
+call runs at the lower of its own class and the header's, so a header asking for more is no error but changes nothing
+(`live` on an image request leaves it batch), and a client can send one header on every request it makes. Sent more
+than once, or as a list, it is the lowest of its values, so a proxy can add `background` after a client's own. Any other
+value, on any route, is a `400` whose `param` is `X-Fornax-Priority`. A server from before the header ignores it. fornax-api's
+`RemoteServer` sends it for calls made inside `Priority.where(...)`.
 
 ### Chat completions
 

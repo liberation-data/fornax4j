@@ -1,6 +1,6 @@
 package org.fornax4j;
 
-import org.fornax4j.GpuGate.Priority;
+import org.fornax4j.api.Priority;
 import org.fornax4j.GpuGate.State;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
@@ -50,14 +50,35 @@ class GpuGateStateTest {
                 State.PARKED_AT_START, EnumSet.of(State.RUNNING, State.CLOSED),
                 State.RUNNING, EnumSet.of(State.RUNNING, State.PARKED, State.CLOSED),
                 State.PARKED, EnumSet.of(State.RUNNING, State.CLOSED),
+                State.HANDED_OVER, EnumSet.noneOf(State.class),
+                State.WINDING_DOWN, EnumSet.noneOf(State.class),
                 State.CLOSED, EnumSet.noneOf(State.class)), GpuGate.MOVES);
+        // a background turn makes a batch turn's moves, and hands the batch turn to batch work and back
+        assertEquals(Map.of(
+                State.NEW, EnumSet.of(State.QUEUED, State.PARKED_AT_START, State.RUNNING, State.CLOSED),
+                State.QUEUED, EnumSet.of(State.PARKED_AT_START, State.RUNNING, State.CLOSED),
+                State.PARKED_AT_START, EnumSet.of(State.RUNNING, State.HANDED_OVER, State.CLOSED),
+                State.RUNNING, EnumSet.of(State.RUNNING, State.PARKED, State.HANDED_OVER, State.CLOSED),
+                State.PARKED, EnumSet.of(State.RUNNING, State.HANDED_OVER, State.CLOSED),
+                State.HANDED_OVER, EnumSet.of(State.RUNNING, State.WINDING_DOWN, State.CLOSED),
+                State.WINDING_DOWN, EnumSet.of(State.WINDING_DOWN, State.CLOSED),
+                State.CLOSED, EnumSet.noneOf(State.class)), GpuGate.BACKGROUND_MOVES);
+        for (State from : State.values()) {   // all a batch turn's, and more
+            assertTrue(GpuGate.BACKGROUND_MOVES.get(from).containsAll(GpuGate.MOVES.get(from)), from.name());
+        }
         assertEquals(Map.of(
                 State.NEW, EnumSet.of(State.RUNNING, State.CLOSED),
                 State.QUEUED, EnumSet.noneOf(State.class),
                 State.PARKED_AT_START, EnumSet.noneOf(State.class),
                 State.RUNNING, EnumSet.of(State.CLOSED),
                 State.PARKED, EnumSet.noneOf(State.class),
+                State.HANDED_OVER, EnumSet.noneOf(State.class),
+                State.WINDING_DOWN, EnumSet.noneOf(State.class),
                 State.CLOSED, EnumSet.noneOf(State.class)), GpuGate.HIGHER_MOVES);
+        assertSame(GpuGate.MOVES, GpuGate.moves(Priority.BATCH));
+        assertSame(GpuGate.BACKGROUND_MOVES, GpuGate.moves(Priority.BACKGROUND));
+        assertSame(GpuGate.HIGHER_MOVES, GpuGate.moves(Priority.LIVE));
+        assertSame(GpuGate.HIGHER_MOVES, GpuGate.moves(Priority.INTERACTIVE));
     }
 
     /**
@@ -123,7 +144,12 @@ class GpuGateStateTest {
 
         /** A batch call entering on a thread of its own, as {@link #yielding} for its park at its start. */
         CompletableFuture<GpuGate.Turn> entering(String what, BooleanSupplier stop) {
-            var f = CompletableFuture.supplyAsync(() -> g.enter(Priority.BATCH, what,
+            return entering(Priority.BATCH, what, stop);
+        }
+
+        /** A call of this class entering on a thread of its own: batch or background, which may wait. */
+        CompletableFuture<GpuGate.Turn> entering(Priority priority, String what, BooleanSupplier stop) {
+            var f = GpuGateTest.supplyOnItsOwn(() -> g.enter(priority, what,
                     () -> ending.get() || stop.getAsBoolean()));
             background.add(f);
             return f;
@@ -137,9 +163,9 @@ class GpuGateStateTest {
             }
         }
 
-        /** The batch turn, once it is parked (at its start or a yield point). */
+        /** The batch turn, batch or background, once it is parked (at its start or a yield point). */
         GpuGate.Turn parked() throws InterruptedException {
-            until(() -> g.stats().batchParked(), "never parked");
+            until(() -> g.stats().batchParked() || g.stats().backgroundParked(), "never parked");
             return g.batchTurn();
         }
 
@@ -193,7 +219,10 @@ class GpuGateStateTest {
         return new Row(from, by, to, figures, lines, MAX_PARK, e);
     }
 
-    /** The figures a row checks, in one line: the gate's, then the turn's job's, then whose the last job is. */
+    /**
+     * The figures a row checks, in one line: the gate's, then the turn's job's, then whose the last job is, then, once
+     * a background call came, background's own (so the rows with none say nothing of it).
+     */
     static String figures(GpuGate g, GpuGate.Turn t) {
         var s = g.stats();
         var j = t == null ? null : t.job();
@@ -201,7 +230,10 @@ class GpuGateStateTest {
         return "live=" + s.liveRunning() + " interactive=" + s.interactiveRunning() + " batchTurns=" + s.batchTurns()
                 + " waiting=" + s.batchWaiting() + " parks=" + s.parks() + " yields=" + s.yields() + " maxParkSteps="
                 + s.maxParkSteps() + (j == null ? "" : " | points=" + j.yieldPoints() + " yielded=" + j.yields()
-                + " steps=" + j.maxParkSteps()) + " | lastJob=" + last;
+                + " steps=" + j.maxParkSteps()) + " | lastJob=" + last
+                + (s.backgroundTurns() == 0 && s.backgroundWaiting() == 0 ? ""
+                        : " | background turns=" + s.backgroundTurns() + " waiting=" + s.backgroundWaiting()
+                        + " queue=" + g.queued());
     }
 
     static final String YIELDED = "FINE an image yielded at step 1 for live work, waited \\d+ ms";
@@ -607,7 +639,436 @@ class GpuGateStateTest {
                             t.close();
                             t.yieldPoint(() -> false);
                             return t;
+                        }),
+
+                // ---- background (#975): a batch turn's moves, but queued after batch calls, and no maxPark ----
+
+                row(State.NEW, "enter, background, the turn free", State.RUNNING,
+                        "live=0 interactive=0 batchTurns=0 waiting=0 parks=0 yields=0 maxParkSteps=0"
+                                + " | points=0 yielded=0 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
+                        List.of(), r -> {
+                            r.listen();
+                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            assertEquals("background", r.g.stats().state());
+                            return t;
+                        }),
+                row(State.NEW, "enter, background, higher work pending", State.PARKED_AT_START,
+                        "live=0 interactive=1 batchTurns=0 waiting=0 parks=1 yields=0 maxParkSteps=0"
+                                + " | points=0 yielded=0 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
+                        List.of(), r -> {
+                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
+                            r.listen();
+                            r.entering(Priority.BACKGROUND, "an index", () -> false);
+                            return r.parked();
+                        }),
+                row(State.NEW, "enter, background, a batch call waiting: behind it", State.QUEUED,
+                        "live=0 interactive=0 batchTurns=1 waiting=1 parks=0 yields=0 maxParkSteps=0 | lastJob=none"
+                                + " | background turns=0 waiting=1 queue=[BATCH, BACKGROUND]",
+                        List.of(), r -> {
+                            r.later(r.g.enter(Priority.BATCH, "another"));
+                            r.entering("an image", () -> false);
+                            r.until(() -> r.g.stats().batchWaiting() == 1, "never queued");
+                            r.listen();
+                            r.entering(Priority.BACKGROUND, "an index", () -> false);
+                            r.until(() -> r.g.stats().backgroundWaiting() == 1, "never queued");
+                            return null;
+                        }),
+                row(State.NEW, "enter, batch, a background call waiting: ahead of it", State.QUEUED,
+                        "live=0 interactive=0 batchTurns=1 waiting=1 parks=0 yields=0 maxParkSteps=0 | lastJob=none"
+                                + " | background turns=0 waiting=1 queue=[BATCH, BACKGROUND]",
+                        List.of(), r -> {
+                            r.later(r.g.enter(Priority.BATCH, "another"));
+                            r.entering(Priority.BACKGROUND, "an index", () -> false);
+                            r.until(() -> r.g.stats().backgroundWaiting() == 1, "never queued");
+                            r.listen();
+                            r.entering("an image", () -> false);
+                            r.until(() -> r.g.stats().batchWaiting() == 1, "never queued");
+                            return null;
+                        }),
+                row(State.QUEUED, "the turn freed, a batch call queued after it: no move", State.QUEUED,
+                        "live=0 interactive=0 batchTurns=2 waiting=0 parks=0 yields=0 maxParkSteps=0 | lastJob=another"
+                                + " | background turns=0 waiting=1 queue=[BACKGROUND]",
+                        List.of("FINE another: .*"), r -> {
+                            var first = r.g.enter(Priority.BATCH, "another");
+                            r.entering(Priority.BACKGROUND, "an index", () -> false);
+                            r.until(() -> r.g.stats().backgroundWaiting() == 1, "never queued");
+                            var image = r.entering("an image", () -> false);
+                            r.until(() -> r.g.stats().batchWaiting() == 1, "never queued");
+                            r.at(State.QUEUED, null);
+                            first.close();
+                            var t = image.get(10, TimeUnit.SECONDS);   // the batch call took the turn, not the index
+                            assertSame(t, r.g.batchTurn());
+                            assertEquals(State.RUNNING, t.state());
+                            return null;
+                        }),
+                row(State.QUEUED, "the turn freed, background, first in the queue", State.RUNNING,
+                        "live=0 interactive=0 batchTurns=1 waiting=0 parks=0 yields=0 maxParkSteps=0"
+                                + " | points=0 yielded=0 steps=0 | lastJob=another"
+                                + " | background turns=1 waiting=0 queue=[]",
+                        List.of("FINE another: .*"), r -> {
+                            var first = r.g.enter(Priority.BATCH, "another");
+                            var next = r.entering(Priority.BACKGROUND, "an index", () -> false);
+                            r.until(() -> r.g.stats().backgroundWaiting() == 1, "never queued");
+                            r.at(State.QUEUED, null);
+                            first.close();
+                            return next.get(10, TimeUnit.SECONDS);
+                        }),
+                row(State.PARKED_AT_START, "higher work done, background", State.RUNNING,
+                        "live=0 interactive=0 batchTurns=0 waiting=0 parks=1 yields=0 maxParkSteps=0"
+                                + " | points=0 yielded=0 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
+                        List.of(), r -> {
+                            var chat = r.g.enter(Priority.INTERACTIVE, "a chat");
+                            var next = r.entering(Priority.BACKGROUND, "an index", () -> false);
+                            r.at(State.PARKED_AT_START, r.parked());
+                            chat.close();
+                            return next.get(10, TimeUnit.SECONDS);
+                        }),
+                maxParkRow(State.PARKED_AT_START, "maxPark passed, background: no move", State.PARKED_AT_START,
+                        "live=0 interactive=1 batchTurns=0 waiting=0 parks=1 yields=0 maxParkSteps=0"
+                                + " | points=0 yielded=0 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
+                        List.of(), r -> {
+                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
+                            var next = r.entering(Priority.BACKGROUND, "an index", () -> false);
+                            var t = r.parked();
+                            r.at(State.PARKED_AT_START, t);
+                            Thread.sleep(MAX_PARK.toMillis() * 6);
+                            assertFalse(next.isDone(), "started past maxPark");
+                            return t;
+                        }),
+                row(State.RUNNING, "a yield point, background, a batch call waiting: it hands the turn over",
+                        State.HANDED_OVER,
+                        "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
+                        List.of(), r -> {
+                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            var image = r.entering("an image", () -> false);
+                            r.until(() -> r.g.stats().batchWaiting() == 1, "never queued");
+                            r.at(State.RUNNING, t);
+                            var p = r.yielding(t, () -> false);
+                            assertSame(image.get(10, TimeUnit.SECONDS), r.g.batchTurn(), "the batch call has it");
+                            assertHandedOver(r.g, "batch");
+                            assertFalse(p.done().isDone(), "the index ran on");
+                            return t;
+                        }),
+                row(State.PARKED, "a batch call queued, background: it hands the turn over", State.HANDED_OVER,
+                        "live=0 interactive=1 batchTurns=1 waiting=0 parks=2 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
+                        List.of(), r -> {
+                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
+                            r.yielding(t, () -> false);
+                            r.at(State.PARKED, r.parked());
+                            r.entering("an image", () -> false);   // parks at its start, for the chat
+                            r.until(() -> r.g.stats().batchParked(), "the batch call never took the turn");
+                            assertHandedOver(r.g, "interactive");
+                            return t;
+                        }),
+                row(State.PARKED_AT_START, "a batch call queued, background: it hands the turn over",
+                        State.HANDED_OVER,
+                        "live=0 interactive=1 batchTurns=1 waiting=0 parks=2 yields=0 maxParkSteps=0"
+                                + " | points=0 yielded=0 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
+                        List.of(), r -> {
+                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
+                            var next = r.entering(Priority.BACKGROUND, "an index", () -> false);
+                            var t = r.parked();
+                            r.at(State.PARKED_AT_START, t);
+                            r.entering("an image", () -> false);
+                            r.until(() -> r.g.stats().batchParked(), "the batch call never took the turn");
+                            assertHandedOver(r.g, "interactive");
+                            assertFalse(next.isDone(), "the index started");
+                            return t;
+                        }),
+                row(State.HANDED_OVER, "the batch call done, nothing higher: it takes the turn back", State.RUNNING,
+                        "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=another | background turns=1 waiting=0"
+                                + " queue=[]",
+                        List.of(SUMMARY, "FINE an index yielded at step 1 for batch work, waited \\d+ ms"), r -> {
+                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            var p = handedOver(r, t, () -> false);
+                            r.at(State.HANDED_OVER, t);
+                            // the gate held over the close, so its summary is said before the index wakes to its line
+                            synchronized (r.g) { r.g.batchTurn().close(); }
+                            p.await();
+                            assertSame(t, r.g.batchTurn());
+                            assertEquals("background", r.g.stats().state());
+                            assertTrue(r.g.stats().backgroundRunning());
+                            return t;
+                        }),
+                row(State.HANDED_OVER, "the batch call done, interactive work running: no move", State.HANDED_OVER,
+                        "live=0 interactive=1 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=another | background turns=1 waiting=1"
+                                + " queue=[BACKGROUND]",
+                        List.of(SUMMARY), r -> {
+                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            var p = handedOver(r, t, () -> false);
+                            var image = r.g.batchTurn();
+                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
+                            var other = r.entering(Priority.BACKGROUND, "another index", () -> false);
+                            r.until(() -> r.g.stats().backgroundWaiting() == 1, "never queued");
+                            r.at(State.HANDED_OVER, t);
+                            image.close();
+                            Thread.sleep(50);
+                            assertNull(r.g.batchTurn(), "the turn is free, but no one may take it");
+                            assertFalse(p.done().isDone() || other.isDone(), "ran past interactive work");
+                            assertEquals("interactive", r.g.stats().state());
+                            assertTrue(r.g.stats().backgroundParked());
+                            return t;
+                        }),
+                row(State.HANDED_OVER, "higher work done: it takes the turn back, ahead of a background call waiting",
+                        State.RUNNING,
+                        "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=another | background turns=1 waiting=1"
+                                + " queue=[BACKGROUND]",
+                        List.of("FINE an index yielded at step 1 for interactive work, waited \\d+ ms"), r -> {
+                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            var p = handedOver(r, t, () -> false);
+                            var image = r.g.batchTurn();
+                            var chat = r.g.enter(Priority.INTERACTIVE, "a chat");
+                            r.entering(Priority.BACKGROUND, "another index", () -> false);
+                            r.until(() -> r.g.stats().backgroundWaiting() == 1, "never queued");
+                            image.close();
+                            r.at(State.HANDED_OVER, t);
+                            chat.close();
+                            p.await();
+                            assertSame(t, r.g.batchTurn());
+                            return t;
+                        }),
+                row(State.HANDED_OVER, "live work came and went: it takes the turn back, its park for live work",
+                        State.RUNNING,
+                        "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=another | background turns=1 waiting=0"
+                                + " queue=[]",
+                        List.of("FINE an index yielded at step 1 for live work, waited \\d+ ms"), r -> {
+                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            var p = handedOver(r, t, () -> false);
+                            var image = r.g.batchTurn();
+                            var live = r.g.enter(Priority.LIVE, "a decode");
+                            image.close();
+                            r.at(State.HANDED_OVER, t);
+                            live.close();
+                            p.await();
+                            assertSame(t, r.g.batchTurn());
+                            return t;
+                        }),
+                row(State.NEW, "enter, background, the turn free but a handed-over call to take it back: behind it",
+                        State.QUEUED,
+                        "live=0 interactive=1 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0 | lastJob=another"
+                                + " | background turns=1 waiting=1 queue=[BACKGROUND]",
+                        List.of(), r -> {
+                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            handedOver(r, t, () -> false);
+                            var image = r.g.batchTurn();
+                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
+                            image.close();
+                            assertNull(r.g.batchTurn(), "the turn is free");
+                            r.listen();
+                            var other = r.entering(Priority.BACKGROUND, "another index", () -> false);
+                            r.until(() -> r.g.stats().backgroundWaiting() == 1, "never queued");
+                            assertNull(r.g.batchTurn(), "taken past the handed-over call");
+                            assertFalse(other.isDone());
+                            return null;
+                        }),
+                row(State.WINDING_DOWN, "the batch call done: a background call waiting takes the turn, no move",
+                        State.WINDING_DOWN,
+                        "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=another | background turns=2 waiting=0"
+                                + " queue=[]",
+                        List.of(SUMMARY), r -> {
+                            var t = r.later(windingDown(r));
+                            var image = r.g.batchTurn();
+                            var other = r.entering(Priority.BACKGROUND, "another index", () -> false);
+                            r.until(() -> r.g.stats().backgroundWaiting() == 1, "never queued");
+                            r.at(State.WINDING_DOWN, t);
+                            image.close();
+                            // it took the turn while the winding-down call, which holds none, isn't closed yet
+                            assertSame(other.get(10, TimeUnit.SECONDS), r.g.batchTurn());
+                            return t;
+                        }),
+                row(State.HANDED_OVER, "a stop", State.WINDING_DOWN,
+                        "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
+                        List.of("FINE an index yielded at step 1 for batch work, waited \\d+ ms"), r -> {
+                            var stop = new AtomicBoolean();
+                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            var p = handedOver(r, t, stop::get);
+                            var image = r.g.batchTurn();
+                            r.at(State.HANDED_OVER, t);
+                            stop.set(true);
+                            t.wake();
+                            p.await();
+                            assertSame(image, r.g.batchTurn(), "the batch call keeps the turn");
+                            assertWindingDown(r.g);
+                            return t;
+                        }),
+                row(State.HANDED_OVER, "an interrupt", State.WINDING_DOWN,
+                        "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
+                        List.of("FINE an index yielded at step 1 for batch work, waited \\d+ ms"), r -> {
+                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            var p = handedOver(r, t, () -> false);
+                            r.at(State.HANDED_OVER, t);
+                            p.thread().interrupt();
+                            assertTrue(p.done().get(10, TimeUnit.SECONDS), "the interrupt kept");
+                            assertWindingDown(r.g);
+                            return t;
+                        }),
+                row(State.HANDED_OVER, "a close from another thread", State.CLOSED,
+                        "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=its | background turns=1 waiting=0 queue=[]",
+                        List.of("FINE an index yielded at step 1 for batch work, waited \\d+ ms",
+                                "INFO an index: 1 yield point, yielded 1×, .*"), r -> {
+                            var t = r.g.enter(Priority.BACKGROUND, "an index");
+                            var p = handedOver(r, t, () -> false);
+                            var image = r.g.batchTurn();
+                            r.at(State.HANDED_OVER, t);
+                            t.close();
+                            p.await();
+                            assertSame(image, r.g.batchTurn(), "the batch call keeps the turn");
+                            assertFalse(r.g.stats().backgroundParked() || r.g.stats().backgroundRunning());
+                            return t;
+                        }),
+                row(State.HANDED_OVER, "a stop, at its start (and enter gives up)", State.CLOSED,
+                        "live=0 interactive=1 batchTurns=1 waiting=0 parks=2 yields=0 maxParkSteps=0"
+                                + " | points=0 yielded=0 steps=0 | lastJob=its | background turns=1 waiting=0 queue=[]",
+                        List.of("FINE an index: 0 yield points, .*"), r -> {
+                            var stop = new AtomicBoolean();
+                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
+                            var next = r.entering(Priority.BACKGROUND, "an index", stop::get);
+                            var t = r.parked();
+                            r.entering("an image", () -> false);
+                            r.until(() -> r.g.stats().batchParked(), "the batch call never took the turn");
+                            r.at(State.HANDED_OVER, t);
+                            stop.set(true);
+                            t.wake();
+                            var e = assertThrows(ExecutionException.class, () -> next.get(10, TimeUnit.SECONDS));
+                            assertInstanceOf(CancellationException.class, e.getCause());
+                            return t;
+                        }),
+                row(State.WINDING_DOWN, "a yield point: counted, and no park", State.WINDING_DOWN,
+                        "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=2 yielded=1 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
+                        List.of(), r -> {
+                            var t = r.later(windingDown(r));
+                            r.at(State.WINDING_DOWN, t);
+                            t.yieldPoint(() -> false);   // a batch call holds the turn and waits for none: no park
+                            return t;
+                        }),
+                row(State.WINDING_DOWN, "close", State.CLOSED,
+                        "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=its | background turns=1 waiting=0 queue=[]",
+                        List.of("INFO an index: 1 yield point, yielded 1×, .*"), r -> {
+                            var t = windingDown(r);
+                            var image = r.g.batchTurn();
+                            r.at(State.WINDING_DOWN, t);
+                            t.close();
+                            assertSame(image, r.g.batchTurn(), "it held no turn to free");
+                            return t;
+                        }),
+                row(State.RUNNING, "a yield point, background, higher work pending", State.PARKED,
+                        "live=0 interactive=1 batchTurns=0 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
+                        List.of(), r -> {
+                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
+                            r.at(State.RUNNING, t);
+                            r.yielding(t, () -> false);
+                            assertSame(t, r.parked());
+                            assertEquals("interactive", r.g.stats().state());
+                            return t;
+                        }),
+                maxParkRow(State.PARKED, "maxPark passed, background: no move", State.PARKED,
+                        "live=0 interactive=1 batchTurns=0 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
+                        List.of(), r -> {
+                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
+                            var p = r.yielding(t, () -> false);
+                            r.at(State.PARKED, r.parked());
+                            Thread.sleep(MAX_PARK.toMillis() * 6);
+                            assertFalse(p.done().isDone(), "ran a step past maxPark");
+                            return t;
+                        }),
+                row(State.PARKED, "higher work done, background", State.RUNNING,
+                        "live=0 interactive=0 batchTurns=0 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
+                        List.of("FINE an index yielded at step 1 for interactive work, waited \\d+ ms"), r -> {
+                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            var chat = r.g.enter(Priority.INTERACTIVE, "a chat");
+                            var p = r.yielding(t, () -> false);
+                            r.at(State.PARKED, r.parked());
+                            chat.close();
+                            p.await();
+                            return t;
+                        }),
+                row(State.RUNNING, "close, background, a batch call waiting: it takes the turn", State.CLOSED,
+                        "live=0 interactive=0 batchTurns=1 waiting=0 parks=0 yields=0 maxParkSteps=0"
+                                + " | points=1 yielded=0 steps=0 | lastJob=its | background turns=1 waiting=0 queue=[]",
+                        List.of("FINE an index: 1 yield point, yielded 0×, waited 0.0 s \\(longest park 0.0 s\\), "
+                                + "0 maxPark steps"),
+                        r -> {
+                            var t = r.g.enter(Priority.BACKGROUND, "an index");
+                            t.yieldPoint(() -> false);
+                            var image = r.entering("an image", () -> false);
+                            r.until(() -> r.g.stats().batchWaiting() == 1, "never queued");
+                            r.at(State.RUNNING, t);
+                            t.close();
+                            assertSame(image.get(10, TimeUnit.SECONDS), r.g.batchTurn());
+                            return t;
+                        }),
+                row(State.RUNNING, "a nested batch call in a background one: its outer's, and no move", State.RUNNING,
+                        "live=0 interactive=0 batchTurns=0 waiting=0 parks=0 yields=0 maxParkSteps=0"
+                                + " | points=1 yielded=0 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
+                        List.of(), r -> {
+                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            var nested = r.g.enter(Priority.BATCH, "its thumbnail");
+                            assertEquals(Priority.BACKGROUND, nested.priority(), "the outer's class");
+                            r.at(State.RUNNING, nested);
+                            nested.yieldPoint(() -> false);
+                            nested.close();
+                            assertEquals(State.RUNNING, t.state());
+                            return nested;
                         }));
+    }
+
+    /**
+     * Brings a running background turn to HANDED_OVER at a yield point on a thread of its own, a batch call taking the
+     * batch turn: the yielding thread, parked.
+     */
+    static Parked handedOver(Rig r, GpuGate.Turn t, BooleanSupplier stop) throws Exception {
+        var image = r.entering("an image", () -> false);
+        r.until(() -> r.g.stats().batchWaiting() == 1, "never queued");
+        var p = r.yielding(t, stop);
+        assertSame(image.get(10, TimeUnit.SECONDS), r.g.batchTurn(), "the batch call has it");
+        assertEquals(State.HANDED_OVER, t.state());
+        return p;
+    }
+
+    /**
+     * A background turn stopped at a yield point on this thread, its model's, a batch call waiting: handed over and
+     * then winding down at once, the batch call holding the batch turn.
+     */
+    static GpuGate.Turn windingDown(Rig r) throws Exception {
+        var t = r.g.enter(Priority.BACKGROUND, "an index");
+        var image = r.entering("an image", () -> false);
+        r.until(() -> r.g.stats().batchWaiting() == 1, "never queued");
+        t.yieldPoint(() -> true);
+        assertSame(image.get(10, TimeUnit.SECONDS), r.g.batchTurn(), "the batch call has it");
+        assertEquals(State.WINDING_DOWN, t.state());
+        return t;
+    }
+
+    /** A background call handed over is counted as background parked, holding no turn; a batch call holds it. */
+    static void assertHandedOver(GpuGate g, String state) {
+        var s = g.stats();
+        assertTrue(s.backgroundParked() && !s.backgroundRunning() && s.batchRunning(), s.toString());
+        assertEquals(state, s.state());
+    }
+
+    /** A background call winding down is counted nowhere: neither holding the batch turn nor parked. */
+    static void assertWindingDown(GpuGate g) {
+        var s = g.stats();
+        assertFalse(s.backgroundParked() || s.backgroundRunning(), s.toString());
+        assertTrue(s.batchRunning(), s.toString());
     }
 
     /** Each move of the table, as its row says: the state it ends in, the figures, and the lines said. */
@@ -663,12 +1124,16 @@ class GpuGateStateTest {
     }
 
     /**
-     * Random interleavings of everything that moves a turn: batch calls entering, waiting, parking, stepping and
-     * closing, from their own thread or another (a cancel, while the engine winds down), nested calls, stops, and live
-     * and interactive work coming and going, while the log handler throws or dawdles. After each run the books must add
-     * up: the gate's totals are the sums of the jobs said at their closes, each turn closed once, the last job is the
-     * last call's, a call no cancel closed counts each of its yield points once, nothing is left parked, and nothing
-     * escaped a yield point. The scripts keep the rule that a turn's
+     * Random interleavings of everything that moves a turn: batch and background calls entering, waiting, parking,
+     * stepping and closing, from their own thread or another (a cancel, while the engine winds down), nested calls,
+     * stops, and live and interactive work coming and going, while the log handler throws or dawdles. After each run the
+     * books must add up: the gate's totals are the sums of the jobs said at their closes, each turn closed once, the
+     * last job is the last call's, a call no cancel closed counts each of its yield points once, no background call
+     * took a maxPark step, nothing is left parked, and nothing escaped a yield point. Throughout, the queue for the
+     * batch turn has every batch call before every background one, so a batch call runs before a background call
+     * queued, whenever each came; at most one call runs with the batch turn, its holder; a background call handed
+     * over is never beside a background holder; and a background call no stop or cancel reached never runs a step
+     * while a batch call waits for the turn or live or interactive work runs. The scripts keep the rule that a turn's
      * yield points come from its model's thread only, as {@link ModelThread#checkpoint} does, which each run checks: so
      * no line warns of a foreign one. Each run's script comes from its seed, so
      * a failure names its seed and reruns the same calls; the threads' timing is the machine's, so a rerun may need a
@@ -817,18 +1282,46 @@ class GpuGateStateTest {
                 }
             }));
         }
+        // the gate looked at while the workers run, its lock held so that it holds still: no batch call behind a
+        // background one in the queue; at most one call running with the batch turn, and that one its holder; and a
+        // background call handed over beside a batch call holding the turn or none, never a background one
+        var running = new AtomicBoolean(true);
+        Thread sampler = Thread.ofPlatform().unstarted(() -> {
+            while (running.get()) {
+                synchronized (g) {
+                    var q = g.queued();
+                    int firstBackground = q.indexOf(Priority.BACKGROUND);
+                    if (firstBackground >= 0 && q.lastIndexOf(Priority.BATCH) > firstBackground)
+                        escaped.add(new AssertionError("a batch call queued behind a background one: " + q));
+                    var holder = g.batchTurn();
+                    var runningTurns = ownTurns.stream().filter(t -> t.state() == State.RUNNING).toList();
+                    if (runningTurns.size() > 1 || runningTurns.size() == 1 && runningTurns.getFirst() != holder)
+                        escaped.add(new AssertionError(runningTurns + " running, the batch turn " + holder + "'s"));
+                    if (holder != null && holder.priority() == Priority.BACKGROUND
+                            && ownTurns.stream().anyMatch(t -> t.state() == State.HANDED_OVER))
+                        escaped.add(new AssertionError("a background call handed over beside " + holder));
+                }
+                java.util.concurrent.locks.LockSupport.parkNanos(20_000);
+            }
+        });
+        sampler.start();
         threads.forEach(Thread::start);
         go.countDown();
-        for (Thread th : threads) {
-            th.join(10_000);
-            assertFalse(th.isAlive(), "a thread left waiting: " + g.stats() + "\n" + stack(th));
+        try {
+            for (Thread th : threads) {
+                th.join(10_000);
+                assertFalse(th.isAlive(), "a thread left waiting: " + g.stats() + "\n" + stack(th));
+            }
+        } finally {
+            running.set(false);
+            sampler.join(10_000);
         }
 
         assertEquals(List.of(), escaped, "escaped");
         var s = g.stats();
         assertEquals("idle", s.state(), s.toString());
-        assertFalse(s.batchParked(), s.toString());
-        assertEquals(0, s.batchWaiting(), s.toString());
+        assertFalse(s.batchParked() || s.backgroundParked(), s.toString());
+        assertEquals(0, s.batchWaiting() + s.backgroundWaiting(), s.toString());
         assertEquals(liveEnters.get(), s.liveTurns());
         assertEquals(interactiveEnters.get(), s.interactiveTurns());
         for (var t : turns) assertEquals(State.CLOSED, t.state(), t.toString());
@@ -848,10 +1341,11 @@ class GpuGateStateTest {
         assertEquals(List.of(), book.errors, "a move the table doesn't have");
         yieldThreads.forEach((t, on) -> assertEquals(1, on.size(), t + "'s yield points came from " + on));
         assertEquals(List.of(), book.warnings, "a foreign yield point in a run that keeps the rule");
-        assertEquals(s.batchTurns(), summaries.size(), "a job said for each batch turn, once: " + summaries);
+        assertEquals(s.batchTurns() + s.backgroundTurns(), summaries.size(),
+                "a job said for each batch or background turn, once: " + summaries);
         assertEquals(s.yields(), yields, "yields");
         assertEquals(s.maxParkSteps(), maxParkSteps, "maxPark steps");
-        assertTrue(s.parks() >= s.yields() && s.parks() <= s.yields() + s.batchTurns(),
+        assertTrue(s.parks() >= s.yields() && s.parks() <= s.yields() + s.batchTurns() + s.backgroundTurns(),
                 "parks: each a yield, or one at a call's start: " + s);
         assertTrue(s.maxParkSteps() <= s.parks() && s.longestPark().compareTo(s.parked()) <= 0,
                 "a maxPark step ends a park; the longest park is one of them: " + s);
@@ -861,6 +1355,10 @@ class GpuGateStateTest {
                     && j.longestPark().compareTo(j.waited()) <= 0 && j.longestPark().compareTo(s.longestPark()) <= 0,
                     j + " in " + s);
         }
+        // background work has no bound: none of its calls ran a step for maxPark; each one that started had a turn
+        var backgrounds = ownTurns.stream().filter(t -> t.priority() == Priority.BACKGROUND).toList();
+        for (var t : backgrounds) assertEquals(0, t.job().maxParkSteps(), t.job().toString());
+        assertTrue(s.backgroundTurns() >= backgrounds.size(), backgrounds.size() + " background calls ran in " + s);
         var unclaimed = new ArrayList<>(summaries);
         for (var t : ownTurns)
             assertTrue(unclaimed.remove(t.job().summary()), t.job() + " not said at its close, or changed after");
@@ -874,10 +1372,11 @@ class GpuGateStateTest {
     }
 
     /**
-     * One batch worker's script: jobs, some entered already stopped (so they give up queued, or parked at their start,
-     * or just after taking the turn), each holding the device's batch turn alone once entered, stepping a few times
-     * on the worker's thread, its model's, with nested calls and live calls of its own between steps, stopped at some
-     * step, and closed by itself or, mid-run, by a canceller on another thread, which never steps.
+     * One batch worker's script: jobs, batch or background, some entered already stopped (so they give up queued, or
+     * parked at their start, or just after taking the turn), each holding the device's batch turn alone once entered,
+     * stepping a few times on the worker's thread, its model's, with nested calls and live calls of its own between
+     * steps, stopped at some step, and closed by itself or, mid-run, by a canceller on another thread, which never
+     * steps.
      */
     static void batchWorker(GpuGate g, int worker, Random script, List<GpuGate.Turn> turns,
                             List<GpuGate.Turn> ownTurns, AtomicLong liveEnters,
@@ -885,9 +1384,10 @@ class GpuGateStateTest {
             throws InterruptedException {
         for (int j = 0, jobs = 1 + script.nextInt(4); j < jobs; j++) {
             var stop = new AtomicBoolean(script.nextInt(5) == 0);
+            Priority priority = script.nextInt(3) == 0 ? Priority.BACKGROUND : Priority.BATCH;
             GpuGate.Turn t;
             try {
-                t = g.enter(Priority.BATCH, "job-" + worker + "-" + j, stop::get);
+                t = g.enter(priority, "job-" + worker + "-" + j, stop::get);
             } catch (CancellationException e) {
                 continue;   // gave up at its start
             }
@@ -910,11 +1410,13 @@ class GpuGateStateTest {
                     });
                 }
                 switch (script.nextInt(6)) {
-                    case 0 -> {   // a nested batch call: shares the turn, or, if a cancel closed it, takes one of its own
+                    case 0 -> {   // a nested batch call: shares the turn and its class, or, if a cancel closed it or it
+                                  // winds down without the batch turn, takes one of its own
+                        boolean shares = t.state() != State.WINDING_DOWN;   // only this thread moves it from there
                         try (var nested = g.enter(Priority.BATCH, "nested-" + worker + "-" + j)) {
                             turns.add(nested);
                             step(nested, stop::get, yieldThreads);
-                            stepped++;
+                            if (shares) stepped++;
                         } catch (CancellationException e) {
                             // gave up at its start
                         }
@@ -928,7 +1430,18 @@ class GpuGateStateTest {
                     default -> {}
                 }
                 try {
-                    step(t, stop::get, yieldThreads);
+                    // the gate held from the step's move to the check (a park lets it go while it waits), so nothing
+                    // enters between: a background call no stop or cancel reached goes on only while no batch call
+                    // waits and no higher work runs
+                    synchronized (g) {
+                        step(t, stop::get, yieldThreads);
+                        if (t.priority() == Priority.BACKGROUND && canceller == null && !stop.get()
+                                && t.state() == State.RUNNING) {
+                            var s = g.stats();
+                            if (g.queued().contains(Priority.BATCH) || s.liveRunning() + s.interactiveRunning() > 0)
+                                escaped.add(new AssertionError(t + " ran a step while higher work waited: " + s));
+                        }
+                    }
                     stepped++;
                 } catch (Throwable e) {
                     escaped.add(e);

@@ -210,31 +210,52 @@ process, for each engine call, once its model is leased: memory first, then the 
 room holds no turn, and nor does a model on the CPU (a CPU build, `fornax.backend=cpu`, a transcription or stem model
 loaded to run on the CPU, or a detection, which ONNX Runtime runs on the CPU): it doesn't share the GPU. A chat or
 speech model with no GPU layers still takes one, as llama.cpp runs its prompt's batches on the GPU. Each call has a
-class, from what it does:
+class (`org.fornax4j.api.Priority`), from what it does:
 
 | Class | Calls |
 |---|---|
 | live | a live transcription's decodes (`listen`), speech |
 | interactive | chat, embeddings, reranking, a whole file's transcription, everything else |
 | batch | images, edits, video, songs, stems |
+| background | nothing by default: whatever a caller lowers to it |
 
-Only batch work ever waits. A live or interactive call starts at once, so it is never slower than it would be without
+A caller can lower its calls' class for a while, for work nobody waits for, such as an index built while you work:
+`Priority.where(Priority.BACKGROUND, () -> embedder.embed(texts))` runs every call made inside it, on that thread, at
+background, and an async call (`embedAsync`, a stream) made inside it keeps the class wherever it runs. A class is only
+ever lowered, never raised: a call runs at the lower of its own class and the one asked for, so
+`Priority.where(Priority.LIVE, ...)` doesn't put an image before live work, and a `where` inside another can only lower
+it further. A [`RemoteServer`](/docs/guides/fornax-api/) sends the class asked for as the `X-Fornax-Priority` header, for
+the server to do the same.
+
+Only batch and background work ever waits. A live or interactive call starts at once, so it is never slower than it would be without
 the gate. A batch call parks at its next step while a higher class runs, and goes on 300 ms after the last one is done
 (`-Dfornax.gpu.lingerMs`), so the gap between one decode and the next is no room for another step. It keeps its memory
 meanwhile. One batch call runs on a device at a time; the others wait their turn, in the order they came, before they
-start. So that a long chat or an hour of dictation can't freeze a render, a batch call parked for 60 s
+start. Background calls wait for the same turn, after every batch call waiting, so a batch call that comes later
+still goes first; and they park at their steps as batch work does. So that a long chat or an hour of dictation can't
+freeze a render, a batch call parked for 60 s
 (`-Dfornax.gpu.maxParkMs`, 0 for never) runs one step, and then parks again; but never while live work runs. That is
 batch work's bound on how long it can be held off: in any window of maxPark plus one step, it advances at least one
 step, unless live work runs throughout, and that step runs only while no live call does. There is no cap on how often
 it yields, which would make live work wait just when there is most of it.
+
+Background work has no such bound: it stays parked for as long as live or interactive work keeps coming. And it gives
+way to batch work too: a background call holding the turn parks at its next step while a batch call waits, and, parked,
+hands the turn to it. So a batch call waits for one step of a background call at most, never for the whole of it, nor
+for as long as live work keeps a background call parked; that is, where the background call's engine has steps (below):
+one with none, an embedding or a chat, holds the turn for its whole call. The batch call then runs as batch work does:
+it parks for live work, with maxPark as its bound. The background call stays parked, and takes the turn back once no
+batch call holds it or waits for it and no live or interactive work is pending; cancelled meanwhile, or its thread
+interrupted, it stops there instead, without taking the turn back or running another step. A park keeps its memory, so
+meanwhile both calls' models are on the device; a parked call's memory isn't given back to make room yet.
 
 A step is the unit: stable-diffusion.cpp's engine yields between steps, tiles and stages, so images, edits, video and
 the upscale in a two-stage clip park; ACE-Step and YuE2 songs park between language-model tokens, diffusion (ACE-Step)
 or NAR (YuE2) steps and decoder tiles, and stems between the segments they separate. A step already running finishes
 first: a decode that comes mid-step shares the GPU until the step ends, and runs alone after it.
 `CallTiming.gpuWaited()` is how long a call waited for the GPU, and the server's
-[`/health`](/docs/guides/openai-server/) says each gate's state, parks and the last batch call's yields (`gpu`). The log
-says a park of a second or more, and each batch call's yields when it is done, as
+[`/health`](/docs/guides/openai-server/) says each gate's state, parks and the last batch or background call's yields
+(`gpu`). The log says a park of a second or more, and each batch or background call's yields when it is done, as
 `GPU 0: IMAGE:flux2-klein: 16 yield points, yielded 5×, waited 3.2 s (longest park 1.1 s), 0 maxPark steps`; at DEBUG,
 each shorter yield as it happens, and the summary of a call that never yielded.
 

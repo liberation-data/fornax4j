@@ -615,10 +615,13 @@ final class RemoteServer {
     /**
      * A request to {@code uri} with this server's key, waited for as long as the config says
      * ({@link FornaxConfig#requestTimeout}): every request is built here, so every route is bounded alike. A key no
-     * header can carry is refused with a message of our own: the JDK's repeats the header's value.
+     * header can carry is refused with a message of our own: the JDK's repeats the header's value. The class asked for
+     * on this thread ({@link Priority#where}) goes as {@value Priority#HEADER}, for the server to run the request's work
+     * at, as an in-process call would; a server older than the header ignores it.
      */
     private HttpRequest.Builder request(URI uri) {
         var b = HttpRequest.newBuilder(uri).timeout(timeouts.request());
+        Priority.requested().ifPresent(p -> b.header(Priority.HEADER, p.wire()));
         if (apiKey != null) {
             try { b.header("Authorization", "Bearer " + apiKey.reveal()); }
             catch (IllegalArgumentException e) {   // not as the cause, which would print it too
