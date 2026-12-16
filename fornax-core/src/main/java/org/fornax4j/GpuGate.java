@@ -4,8 +4,12 @@ import org.fornax4j.api.Capability;
 
 import java.time.Duration;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.EnumSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -25,9 +29,12 @@ import java.util.function.BooleanSupplier;
  *       graphs, as {@link Call#checkpoint()} asks) while any higher class is running, and resumes once none has run for
  *       the linger ({@link #DEFAULT_LINGER}, 300 ms), so a step can't slip into the gap between one live decode and the
  *       next. It keeps its memory meanwhile: nothing is freed for a park.</li>
- *   <li><b>No starving:</b> a batch call parked for {@code maxPark} ({@link #DEFAULT_MAX_PARK}, 60 s) runs one step, and
- *       then parks again; but only at a moment no live call is running: live work is never made to share for it.
- *       Zero turns that off.</li>
+ *   <li><b>No starving, batch work's bound:</b> a batch call parked for {@code maxPark} ({@link #DEFAULT_MAX_PARK},
+ *       60 s) runs one step, and then parks again; but only at a moment no live call is running: live work is never
+ *       made to share for it. So in any window of maxPark plus one step, a batch call advances at least one step,
+ *       unless live work runs throughout; and that step runs only while no live call does. That is the whole bound: no
+ *       cap on yields per minute, which would make live work wait exactly when there is most of it. It is batch work's
+ *       rule, not every class's. Zero turns it off.</li>
  *   <li><b>One batch call per device at a time:</b> another waits, in arrival order, for its turn before it starts
  *       ({@link #enter}). Its start is a yield point too: it doesn't start while higher work runs.</li>
  * </ul>
@@ -36,6 +43,24 @@ import java.util.function.BooleanSupplier;
  *
  * <p>The linger and maxPark of the process's gates are {@code -Dfornax.gpu.lingerMs} and {@code -Dfornax.gpu.maxParkMs};
  * a value that isn't a number of milliseconds, 0 or more, is logged and the default used.
+ *
+ * <h2>The log</h2>
+ * So that a slow render can be told from a busy GPU, each batch call's yields are counted ({@link Turn#job}): a park at
+ * a yield point is logged at DEBUG, any park of a second or more (at its start too) at INFO, and the call's summary
+ * when its turn closes, at INFO if it yielded at all ({@link Job#summary}). The last one is in {@link Stats#lastJob}.
+ * A park cut short by a close from another thread (a cancel, its engine still winding down) is counted, and said, up
+ * to the close, and the job is final from then on.
+ *
+ * <p>Each turn's life is an explicit state machine, its moves listed with what each counts and says on
+ * {@code State}: one method makes every move, and with it every count and line, under the gate's lock, so that no path
+ * misses a count or doubles one, a turn closes once, and nothing changes a job after its close. The lines it builds are
+ * said once the lock is let go, on every way out, so a slow log handler doesn't hold up live work entering the gate, and
+ * a throwing one costs only its line.
+ *
+ * <p>A turn's yield points come from its model's thread only ({@link Turn#yieldPoint}), as
+ * {@link ModelThread#checkpoint} makes them: so one thread at most is ever parked in a turn, and a park is that thread's
+ * own. A yield point from any other thread is no step of the call: it is logged at WARN, once per turn, so that a
+ * caller breaking the rule shows up, and isn't counted.
  */
 public final class GpuGate {
     /** The classes, most urgent first. */
@@ -43,7 +68,7 @@ public final class GpuGate {
 
     /** How long batch work stays parked once the last higher call is done. */
     public static final Duration DEFAULT_LINGER = Duration.ofMillis(300);
-    /** How long a batch call stays parked before it may run one step. */
+    /** How long a batch call stays parked before it may run one step: batch work's bound (see the class doc). */
     public static final Duration DEFAULT_MAX_PARK = Duration.ofSeconds(60);
     /** How often a waiting call checks whether it was asked to stop, for a stop no one wakes it for. */
     private static final long POLL_NANOS = Duration.ofMillis(100).toNanos();
@@ -103,18 +128,19 @@ public final class GpuGate {
     private final long lingerNanos, maxParkNanos;
     private final ThreadLocal<Turn> held = new ThreadLocal<>();
 
-    // guarded by this
+    // guarded by this; the counts and the batch turn change only in moved
     private int live, interactive;               // turns of each running
     private long higherDoneAt;                   // when the last live or interactive turn closed (nanoTime)
     private Turn batch;                          // the batch turn running (or parked), if any
-    private boolean batchParked;
     private final ArrayDeque<Turn> batchQueue = new ArrayDeque<>();
-    private long liveTurns, interactiveTurns, batchTurns, parks, parkedNanos, longestParkNanos, maxParkSteps;
+    private long liveTurns, interactiveTurns, batchTurns, parks, yields, parkedNanos, longestParkNanos, maxParkSteps;
+    private Job lastJob;                         // the last batch call's, once its turn closed
 
     /**
      * A gate of its own, not the process's: for a test, or a host that schedules its own device.
      * @param linger  how long batch work stays parked after the last higher call
-     * @param maxPark how long a batch call stays parked before it may run one step; zero for never
+     * @param maxPark how long a batch call stays parked before it may run one step, the bound on how long it can be
+     *                held off (see the class doc); zero for never
      */
     public GpuGate(String device, Duration linger, Duration maxPark) {
         this.device = Objects.requireNonNull(device, "device");
@@ -137,7 +163,8 @@ public final class GpuGate {
      * @param what what the call is, for the log
      * @param stop polled while a batch call waits: true, or throwing, gives up
      * @throws CancellationException if {@code stop} said so (or threw), or the thread was interrupted (the interrupt kept), while it
-     *                               waited for the batch turn or parked at its start
+     *                               waited for the batch turn or parked at its start, or its turn was closed from
+     *                               another thread meanwhile
      */
     public Turn enter(Priority priority, String what, BooleanSupplier stop) {
         Objects.requireNonNull(priority, "priority");
@@ -145,7 +172,7 @@ public final class GpuGate {
         Turn outer = held.get();
         if (outer != null) {
             synchronized (this) {
-                if (outer.closed) outer = null;   // closed from another thread
+                if (outer.state == State.CLOSED) outer = null;   // closed from another thread
                 // a batch call nested in one on this thread shares its turn: waiting for it would wait for itself
                 else if (priority == Priority.BATCH) return new Turn(outer);
             }
@@ -157,13 +184,12 @@ public final class GpuGate {
             // it goes on, or it gives up (stopped, its stop check throwing, or interrupted), its place in the queue or its
             // turn given back (close), rather than run whole, as its engine hasn't started for a stop of the model to reach
             boolean go = false;
-            try { go = t.queue(stop) && t.park(stop) && !safely(stop); }
+            try { go = t.start(stop) && !safely(stop); }
             finally { if (!go) t.close(); }
             if (!go) throw new CancellationException((Thread.currentThread().isInterrupted() ? "interrupted" : "cancelled")
                     + " while waiting for the GPU");
         } else synchronized (this) {
-            if (priority == Priority.LIVE) { live++; liveTurns++; }
-            else { interactive++; interactiveTurns++; }
+            t.moved(State.RUNNING, false, System.nanoTime(), new ArrayList<>(0));   // says nothing
         }
         held.set(t);
         return t;
@@ -186,16 +212,22 @@ public final class GpuGate {
         }
     }
 
+    /** The batch turn running or parked, if any: for a test to see where it is. */
+    synchronized Turn batchTurn() { return batch; }
+
     /**
-     * What the gate has done and is doing: turns by class, the batch calls' parks (how many, for how long in all, the
-     * longest), the steps maxPark let run, and what runs now.
+     * What the gate has done and is doing: turns by class, the batch calls' parks (how many, how many of them at a
+     * yield point, for how long in all, the longest), the steps maxPark let run, what runs now, and the last batch
+     * call's summary.
      */
     public synchronized Stats stats() {
+        // parked is the batch turn's own state, not a flag a closed turn's park could clear for the next call (#982)
+        boolean parked = batch != null && batch.state.parked();
         String state = live > 0 ? "live" : interactive > 0 ? "interactive"
-                : batch == null ? "idle" : batchParked ? "batch parked" : "batch";
-        return new Stats(device, state, live, interactive, batch != null, batchParked, batchQueue.size(), liveTurns,
-                interactiveTurns, batchTurns, parks, Duration.ofNanos(parkedNanos), Duration.ofNanos(longestParkNanos),
-                maxParkSteps);
+                : batch == null ? "idle" : parked ? "batch parked" : "batch";
+        return new Stats(device, state, live, interactive, batch != null, parked, batchQueue.size(), liveTurns,
+                interactiveTurns, batchTurns, parks, yields, Duration.ofNanos(parkedNanos),
+                Duration.ofNanos(longestParkNanos), maxParkSteps, lastJob);
     }
 
     /**
@@ -207,26 +239,167 @@ public final class GpuGate {
      * @param batchRunning       whether a batch call holds the device's batch turn (running or parked)
      * @param batchParked        whether it is parked
      * @param batchWaiting       batch calls waiting for the batch turn
-     * @param parks              times a batch call parked
+     * @param parks              times a batch call parked, at its start or at a yield point
+     * @param yields             those of the parks at a yield point, between two of a call's steps
      * @param parked             the time batch calls spent parked, in all
      * @param longestPark        the longest park
      * @param maxParkSteps       steps run because a call had been parked for maxPark
+     * @param lastJob            the last batch call's summary, once its turn closed; null before
      */
     public record Stats(String device, String state, int liveRunning, int interactiveRunning, boolean batchRunning,
                         boolean batchParked, int batchWaiting, long liveTurns, long interactiveTurns, long batchTurns,
-                        long parks, Duration parked, Duration longestPark, long maxParkSteps) {}
+                        long parks, long yields, Duration parked, Duration longestPark, long maxParkSteps,
+                        Job lastJob) {}
 
     /**
-     * One call's turn. Its methods may be called from any thread: the call's work often runs on its model's own thread
-     * ({@link ModelThread#bindTurn}), not on the one that entered the gate.
+     * A batch call's yields so far, or in all once its turn closed: what tells a render slowed by live work from a slow
+     * render.
+     *
+     * @param what         what the call is, as it entered the gate
+     * @param yieldPoints  its yield points so far: its steps, as its engine counts them
+     * @param yields       the yield points it parked at
+     * @param waited       its whole wait for the GPU: for the batch turn, parked at its start, and at its yield points
+     * @param longestPark  its longest single park
+     * @param maxParkSteps the steps it ran because it had been parked for maxPark
+     */
+    public record Job(String what, long yieldPoints, long yields, Duration waited, Duration longestPark,
+                      long maxParkSteps) {
+        /**
+         * The line logged when its turn closes, after the device: {@code IMAGE:flux2-klein: 16 yield points,
+         * yielded 5×, waited 3.2 s (longest park 1.1 s), 0 maxPark steps}.
+         */
+        public String summary() {
+            return what + ": " + yieldPoints + (yieldPoints == 1 ? " yield point" : " yield points") + ", yielded "
+                    + yields + "×, waited " + seconds(waited.toNanos()) + " s (longest park "
+                    + seconds(longestPark.toNanos()) + " s), " + maxParkSteps
+                    + (maxParkSteps == 1 ? " maxPark step" : " maxPark steps");
+        }
+    }
+
+    private static String seconds(long nanos) { return String.format(java.util.Locale.ROOT, "%.1f", nanos / 1e9); }
+
+    private static final System.Logger LOG = System.getLogger(GpuGate.class.getName());
+
+    /** A line for the log, built under the gate's lock by {@link Turn#moved} and said once out of it. */
+    private record Line(System.Logger.Level level, String text) {}
+
+    /**
+     * Says each line, never throwing: a yield point is an engine's upcall, whose engine would fail the call on a throw,
+     * and a turn's close must still give its thread's turn back. So a log handler that throws costs its line, not the
+     * call or the lines after it; and a logger's own level check is inside, as a logger from another LoggerFinder may
+     * throw there too. Called only once the gate's lock is let go, so a slow log handler doesn't hold up live work
+     * entering the gate.
+     */
+    private static void say(List<Line> lines) {
+        for (Line l : lines) {
+            try {
+                if (LOG.isLoggable(l.level())) LOG.log(l.level(), l.text());
+            } catch (RuntimeException ignored) {}  // the line lost, as the call mustn't be
+        }
+    }
+
+    /**
+     * Where a turn is in its life. A turn's state, and every count and log line about it, change in one place,
+     * {@link Turn#moved}, under the gate's lock: so a count can't be missed on one path and doubled on another, a turn
+     * closes once, and its lines are said once the lock is let go, whatever way the call ends. (The one line that is no
+     * move's, a foreign thread's yield point's warning below, is built under the lock and said after it too.) These are
+     * the only moves ({@link GpuGate#MOVES}); {@code moved} throws {@link IllegalStateException} for any other, before
+     * it changes anything.
+     *
+     * <p>The moves, what makes each, and what it counts and says:
+     * <ul>
+     *   <li>{@code NEW → RUNNING}, live or interactive: {@link GpuGate#enter}. One more of its class running, and one
+     *       more turn of it; a live one makes the park of a parked batch call one "for live work".</li>
+     *   <li>{@code NEW → RUNNING}, batch: {@code enter}, with the batch turn free, no one waiting for it and no higher
+     *       work pending. One more batch turn.</li>
+     *   <li>{@code NEW → PARKED_AT_START}: {@code enter}, the batch turn free, no one waiting for it, but higher work
+     *       pending. One more batch turn, and a park starts (one more park; no yield: no step has run).</li>
+     *   <li>{@code NEW → QUEUED}: {@code enter}, the batch turn held or others waiting for it. It joins the queue.</li>
+     *   <li>{@code QUEUED → RUNNING} or {@code PARKED_AT_START}: the batch turn freed with it first in the queue. As
+     *       from NEW, and its time in the queue added to its wait.</li>
+     *   <li>{@code PARKED_AT_START → RUNNING}: its park ends, for one of: no higher work for the linger, maxPark passed
+     *       with no live call running (one more maxPark step), a stop, or an interrupt. The park's time is added to its
+     *       wait, the gate's parked time and both longest parks; a park of a second or more is said at INFO. A stop or
+     *       an interrupt then closes it (enter gives up).</li>
+     *   <li>{@code RUNNING → RUNNING}: a yield point from its model's thread with no higher work pending. One more yield
+     *       point. The turn's first yield point names its model's thread.</li>
+     *   <li>{@code RUNNING → PARKED}: a yield point from its model's thread with higher work pending. One more yield
+     *       point, park and yield; that thread waits out the park.</li>
+     *   <li>{@code PARKED → RUNNING}: the park ends, as from PARKED_AT_START (a stop or an interrupt of the model's
+     *       thread, the one parked). Counted as that is, and said at DEBUG with its step, or at INFO if a second or
+     *       more.</li>
+     *   <li>{@code RUNNING → CLOSED}: {@link Turn#close}, from any thread. Live or interactive: one fewer running, and
+     *       the linger starts. Batch: the batch turn is free, its job ({@link Turn#job}) is taken, as the gate's
+     *       {@link Stats#lastJob}, and its summary said: at INFO if it yielded, else at DEBUG.</li>
+     *   <li>{@code PARKED → CLOSED} or {@code PARKED_AT_START → CLOSED}: a close from another thread mid-park. The park
+     *       so far is counted and said as at its end, then as from RUNNING. The parked thread waits on as it would have
+     *       (a cancel's stop is what usually ends it), changing nothing more: its job is the one taken at the close.
+     *       Parked at its start, {@code enter} then gives up rather than start its engine without the turn.</li>
+     *   <li>{@code QUEUED → CLOSED}: it gave up waiting for the batch turn ({@code enter} closes it). It leaves the
+     *       queue; it ran no job, so there is none.</li>
+     *   <li>{@code NEW → CLOSED}: a turn given back before it entered. Nothing.</li>
+     * </ul>
+     *
+     * <p>Every event in every state makes one of those moves or none, so no other move is reachable: a close of a
+     * CLOSED turn, and a yield point or the end of a park of a CLOSED turn (one closed from another thread while its
+     * engine winds down), are no move; a live or interactive turn's yield point is none; a yield point in NEW, QUEUED
+     * or PARKED_AT_START can't come, as {@code enter} hasn't given the turn out, and would be none. A yield point from
+     * its model's thread in PARKED can't come either, as that thread is the one parked. A nested turn (a batch call in
+     * a call on the same thread) has no state of its own: its yield points are its outer turn's, from the same model's
+     * thread, and its close is none. {@link Turn#yieldPoint}, the engine's upcall, says an
+     * {@code IllegalStateException} at ERROR rather than throw it into the engine; but by the above, none comes.
+     *
+     * <p>A yield point from a <i>foreign</i> thread, any but its model's, is no move in any state, and counts nothing:
+     * it is no step of the call, as the rule on {@link Turn#yieldPoint} says. The first of a turn's is said at WARN,
+     * with both threads' names; later ones say nothing. In RUNNING it returns at once. In PARKED it waits for that park
+     * to end without joining it: its own stop or interrupt ends only its own wait, and the park goes on until the
+     * model's thread ends it (higher work done, maxPark, or that thread's own stop or interrupt), or a close.
+     */
+    enum State {
+        NEW, QUEUED, PARKED_AT_START, RUNNING, PARKED, CLOSED;
+
+        /** Whether a turn here is parked, at its start or at a yield point. */
+        boolean parked() { return this == PARKED_AT_START || this == PARKED; }
+    }
+
+    /** A batch turn's moves, from each state ({@link State}). */
+    static final Map<State, Set<State>> MOVES = Map.of(
+            State.NEW, EnumSet.of(State.QUEUED, State.PARKED_AT_START, State.RUNNING, State.CLOSED),
+            State.QUEUED, EnumSet.of(State.PARKED_AT_START, State.RUNNING, State.CLOSED),
+            State.PARKED_AT_START, EnumSet.of(State.RUNNING, State.CLOSED),
+            State.RUNNING, EnumSet.of(State.RUNNING, State.PARKED, State.CLOSED),
+            State.PARKED, EnumSet.of(State.RUNNING, State.CLOSED),
+            State.CLOSED, EnumSet.noneOf(State.class));
+
+    /** A live or interactive turn's moves: it never waits. */
+    static final Map<State, Set<State>> HIGHER_MOVES = Map.of(
+            State.NEW, EnumSet.of(State.RUNNING, State.CLOSED),
+            State.QUEUED, EnumSet.noneOf(State.class),
+            State.PARKED_AT_START, EnumSet.noneOf(State.class),
+            State.RUNNING, EnumSet.of(State.CLOSED),
+            State.PARKED, EnumSet.noneOf(State.class),
+            State.CLOSED, EnumSet.noneOf(State.class));
+
+    /**
+     * One call's turn. Its {@link #close} and {@link #wake} may be called from any thread. Its yield points come from
+     * its model's thread only: the call's work often runs on its model's own thread ({@link ModelThread#bindTurn}), not
+     * on the one that entered the gate, so the turn takes the thread of its first yield point as its model's (see
+     * {@link #yieldPoint}).
      */
     public final class Turn implements AutoCloseable {
         private final Priority priority;
         private final String what;
         private final Turn outer;    // a nested turn's: the turn it shares
         private Turn previous;       // the turn its thread held when it entered, held again once it closes
-        private long waited;         // guarded by the gate
-        private boolean closed;      // guarded by the gate
+        // the rest guarded by the gate, and changed only in moved, but for warnedForeign
+        private State state = State.NEW;
+        private long since;          // when it joined the queue, or when its park began (nanoTime)
+        private long park;           // its parks begun so far: a foreign thread waits only for the one it found to end
+        private Thread modelThread;  // the thread of its first yield point, the only one whose yield points count
+        private boolean warnedForeign;   // whether a foreign thread's yield point was said, as it is once per turn
+        private boolean forLive;     // whether live work ran during its park
+        private long yieldPoints, ownYields, waited, ownLongestNanos, ownMaxParkSteps;
+        private Job job;             // taken on the move to CLOSED, if it held the batch turn
 
         private Turn(Priority priority, String what) {
             this.priority = priority;
@@ -242,76 +415,270 @@ public final class GpuGate {
 
         public Priority priority() { return priority; }
 
+        /** Where it is in its life; a nested turn's is its outer turn's. */
+        State state() {
+            if (outer != null) return outer.state();
+            synchronized (GpuGate.this) { return state; }
+        }
+
         /** The time this call waited for the GPU so far: for its batch turn, and parked. */
         public Duration waited() {
             synchronized (GpuGate.this) { return Duration.ofNanos(outer != null ? 0 : waited); }
         }
 
-        /**
-         * A yield point: the engine is between two GPU graphs, with nothing of its own in flight. A batch call parks here
-         * while higher work runs (see the class doc), and returns once it may go on, or at once once {@code stop} says
-         * so; anything else returns at once. Never throws: it is called from engines' upcalls.
-         */
-        public void yieldPoint(BooleanSupplier stop) {
-            if (outer != null) outer.yieldPoint(stop);
-            else park(stop);
+        /** This call's yields so far; a nested call's are its outer call's, as its yield points are. */
+        public Job job() {
+            if (outer != null) return outer.job();
+            synchronized (GpuGate.this) { return job != null ? job : jobNow(); }
+        }
+
+        /** {@link #job}, of a turn that isn't nested. Caller holds the gate. */
+        private Job jobNow() {
+            return new Job(what, yieldPoints, ownYields, Duration.ofNanos(waited), Duration.ofNanos(ownLongestNanos),
+                    ownMaxParkSteps);
         }
 
         /**
-         * Waits for the device's batch turn, in arrival order, and takes it; false if stopped (its check throwing too) or
-         * interrupted (the interrupt kept) first, still in the queue for {@link #close} to take it out.
+         * Moves this turn to {@code to}, as {@link State} lists, counting and building the lines the move makes into
+         * {@code said}, for the caller to say once the gate's lock is let go. The only place a turn's state, its figures
+         * and the gate's change. Caller holds the gate.
+         *
+         * @param maxParkStep for the end of a park: it ends because the call had been parked for maxPark
+         * @throws IllegalStateException for a move {@code State} doesn't list, before anything changes: a bug in the gate
          */
-        private boolean queue(BooleanSupplier stop) {
-            synchronized (GpuGate.this) {
-                long start = System.nanoTime();
-                boolean wasWaiting = false;
-                batchQueue.add(this);
-                while (batch != null || batchQueue.peek() != this) {
-                    wasWaiting = true;
-                    if (safely(stop) || !waitNanos(POLL_NANOS)) return false;
+        private void moved(State to, boolean maxParkStep, long now, List<Line> said) {
+            State from = state;
+            if (!(priority == Priority.BATCH ? MOVES : HIGHER_MOVES).get(from).contains(to))
+                throw new IllegalStateException("GPU " + device + ": " + what + " can't move from " + from + " to " + to);
+            state = to;
+            if (from.parked()) parkEnded(from, to, maxParkStep, now, said);
+            if (priority != Priority.BATCH) {
+                switch (to) {
+                    case RUNNING -> {
+                        if (priority == Priority.LIVE) {
+                            live++;
+                            liveTurns++;
+                            if (batch != null && batch.state.parked()) batch.forLive = true;
+                        } else {
+                            interactive++;
+                            interactiveTurns++;
+                        }
+                    }
+                    case CLOSED -> {
+                        if (from == State.RUNNING) {
+                            if (priority == Priority.LIVE) live--;
+                            else interactive--;
+                            higherDoneAt = now;
+                        }
+                        GpuGate.this.notifyAll();
+                    }
+                    default -> {}
                 }
-                batchQueue.poll();
-                batch = this;
-                batchTurns++;
-                if (wasWaiting) waited += System.nanoTime() - start;
-                return true;
+                return;
+            }
+            switch (to) {
+                case QUEUED -> {
+                    batchQueue.add(this);
+                    since = now;
+                }
+                case PARKED_AT_START, RUNNING -> {
+                    if (from == State.NEW || from == State.QUEUED) {   // took the batch turn
+                        if (from == State.QUEUED) {
+                            batchQueue.remove(this);
+                            waited += now - since;
+                        }
+                        batch = this;
+                        batchTurns++;
+                    }
+                    if (from == State.RUNNING) stepped();   // a yield point: RUNNING → RUNNING
+                    if (to == State.PARKED_AT_START) parkStarted(now);
+                }
+                case PARKED -> {   // a yield point: from RUNNING, the only way here
+                    stepped();
+                    parkStarted(now);
+                    ownYields++;
+                    yields++;
+                }
+                case CLOSED -> {
+                    if (from == State.QUEUED) batchQueue.remove(this);   // gave up waiting for it: no job ran
+                    else if (from != State.NEW) {
+                        batch = null;
+                        job = lastJob = jobNow();
+                        said.add(new Line(job.yields() > 0 ? System.Logger.Level.INFO : System.Logger.Level.DEBUG,
+                                "GPU " + device + ": " + job.summary()));
+                    }
+                    GpuGate.this.notifyAll();
+                }
+                case NEW -> {}   // no move comes here
             }
         }
 
-        /** {@link #yieldPoint}; false if an interrupt ended the park (the interrupt kept). */
-        private boolean park(BooleanSupplier stop) {
-            if (priority != Priority.BATCH) return true;
-            synchronized (GpuGate.this) {
-                if (closed || batch != this || !higherPending(System.nanoTime())) return true;
-                long start = System.nanoTime();
-                boolean forLive = live > 0;
-                parks++;
-                batchParked = true;
-                try {
-                    while (true) {
-                        if (safely(stop)) break;
-                        long now = System.nanoTime();
-                        if (!higherPending(now)) break;
-                        if (maxParkNanos > 0 && now - start >= maxParkNanos && live == 0) {
-                            maxParkSteps++;
-                            break;
+        /**
+         * Counts a yield point of its model's thread, the first naming that thread: the one {@link #yieldPoint} runs on.
+         * Caller holds the gate, in {@link #moved}.
+         */
+        private void stepped() {
+            yieldPoints++;
+            if (modelThread == null) modelThread = Thread.currentThread();
+        }
+
+        /** Counts a park's start. Caller holds the gate, in {@link #moved}. */
+        private void parkStarted(long now) {
+            parks++;
+            since = now;
+            park++;
+            forLive = live > 0;
+        }
+
+        /**
+         * Counts a park's end, at the turn's close too, and builds its line: a long park at INFO, as a slow render's
+         * reason; each shorter yield at DEBUG, as they come per step. Caller holds the gate, in {@link #moved}.
+         */
+        private void parkEnded(State from, State to, boolean maxParkStep, long now, List<Line> said) {
+            long took = now - since;
+            parkedNanos += took;
+            longestParkNanos = Math.max(longestParkNanos, took);
+            ownLongestNanos = Math.max(ownLongestNanos, took);
+            waited += took;
+            if (maxParkStep) {
+                maxParkSteps++;
+                ownMaxParkSteps++;
+            }
+            boolean atYield = from == State.PARKED;
+            String work = forLive ? "live" : "interactive";
+            if (took >= LOGGED_NANOS)
+                said.add(new Line(System.Logger.Level.INFO, "GPU " + device + ": " + what + " parked " + seconds(took)
+                        + " s" + (atYield ? " at step " + yieldPoints : "") + " for " + work + " work"));
+            else if (atYield)
+                said.add(new Line(System.Logger.Level.DEBUG, "GPU " + device + ": " + what + " yielded at step "
+                        + yieldPoints + " for " + work + " work, waited " + took / 1_000_000 + " ms"));
+            GpuGate.this.notifyAll();   // a foreign thread waiting for the park to end
+        }
+
+        /**
+         * A yield point: the engine is between two GPU graphs, with nothing of its own in flight. A batch call parks here
+         * while higher work runs (see the class doc), and returns once it may go on, or at once once {@code stop} says
+         * so; anything else returns at once. Never throws: it is called from engines' upcalls. A batch call's yield
+         * points, and the ones it parked at, are counted in {@link #job}.
+         *
+         * <p><b>Only from its model's thread.</b> A turn's yield points are its engine's steps, and its engine runs on
+         * one thread: the one {@link ModelThread#checkpoint} calls this on, the model's own thread for an async call or
+         * the caller's for a blocking one, never both in one call. That is the thread of the turn's first yield point,
+         * which the turn takes as its model's. Not the thread that entered the gate: an async call enters on its caller's
+         * thread and steps on the model's. So one thread at most is parked in a turn, and its stop or interrupt is the
+         * park's. A yield point from any other thread counts nothing and never parks: it waits for a park under way to
+         * end, its own stop or interrupt ending only its own wait, and the first of the turn's is logged at WARN, with
+         * both threads' names, so a caller breaking the rule shows up.
+         */
+        public void yieldPoint(BooleanSupplier stop) {
+            if (outer != null) {
+                outer.yieldPoint(stop);
+                return;
+            }
+            if (priority != Priority.BATCH) return;
+            List<Line> said = new ArrayList<>(2);
+            long foreignPark = -1;   // the park a foreign thread found, which it waits for once its line is said
+            try {
+                synchronized (GpuGate.this) {
+                    Thread me = Thread.currentThread();
+                    if (modelThread != null && modelThread != me) {
+                        foreign(me, said);
+                        if (state == State.PARKED) foreignPark = park;
+                    } else switch (state) {
+                        case RUNNING -> {
+                            long now = System.nanoTime();
+                            moved(higherPending(now) ? State.PARKED : State.RUNNING, false, now, said);
+                            if (state == State.PARKED) waitOutPark(stop, said);
                         }
-                        forLive |= live > 0;
-                        long wait = live > 0 || interactive > 0 ? POLL_NANOS : higherDoneAt + lingerNanos - now;
-                        if (maxParkNanos > 0) wait = Math.min(wait, Math.max(1, start + maxParkNanos - now));
-                        if (!waitNanos(Math.min(wait, POLL_NANOS))) return false;
+                        // not given out yet, closed (from another thread, as its engine winds down), or parked, which
+                        // only its model's thread is, and that one is waiting there: no step of its
+                        case NEW, QUEUED, PARKED_AT_START, PARKED, CLOSED -> {}
                     }
+                }
+            } catch (IllegalStateException e) {   // a bug in the gate: said, not thrown into the engine
+                said.add(new Line(System.Logger.Level.ERROR, e.getMessage()));
+            } finally {
+                say(said);
+            }
+            if (foreignPark >= 0) {   // after its line is said, so a thread breaking the rule shows up while it waits
+                synchronized (GpuGate.this) { waitForPark(foreignPark, stop); }
+            }
+        }
+
+        /**
+         * A foreign thread's yield point: the first of the turn's is said at WARN, with both threads' names, and none
+         * counted. No move, so not in {@link #moved}. Caller holds the gate.
+         */
+        private void foreign(Thread me, List<Line> said) {
+            if (warnedForeign) return;
+            warnedForeign = true;
+            said.add(new Line(System.Logger.Level.WARNING, "GPU " + device + ": " + what + ": a yield point from thread "
+                    + me.getName() + ", not its model's thread " + modelThread.getName()
+                    + "; it waits for a park to end but doesn't count"));
+        }
+
+        /**
+         * A foreign thread's wait for the park it found, {@code mine}, to end, without joining it: it moves nothing, and
+         * its stop (its check throwing too) or interrupt (the interrupt kept) ends only its own wait. Over once the
+         * model's thread ends that park, or the turn is closed. Caller holds the gate.
+         */
+        private void waitForPark(long mine, BooleanSupplier stop) {
+            while (state == State.PARKED && park == mine && !safely(stop) && waitNanos(POLL_NANOS)) {
+                // woken by the park's end, a stop's wake, or the poll
+            }
+        }
+
+        /**
+         * Enter's wait: for the device's batch turn, in arrival order, and then parked while higher work runs; false if
+         * stopped (its check throwing too) or interrupted (the interrupt kept) while waiting for the batch turn, still
+         * in the queue for {@link #close} to take it out, or interrupted while parked, or closed from another thread.
+         */
+        private boolean start(BooleanSupplier stop) {
+            List<Line> said = new ArrayList<>(2);
+            try {
+                synchronized (GpuGate.this) {
+                    long now = System.nanoTime();
+                    moved(batch != null || !batchQueue.isEmpty() ? State.QUEUED
+                            : higherPending(now) ? State.PARKED_AT_START : State.RUNNING, false, now, said);
+                    while (state == State.QUEUED) {
+                        if (batch == null && batchQueue.peek() == this) {
+                            now = System.nanoTime();
+                            moved(higherPending(now) ? State.PARKED_AT_START : State.RUNNING, false, now, said);
+                        } else if (safely(stop) || !waitNanos(POLL_NANOS)) return false;
+                    }
+                    // a turn given back from another thread while it waited gives up rather than run without the turn
+                    return (state != State.PARKED_AT_START || waitOutPark(stop, said)) && state != State.CLOSED;
+                }
+            } finally {
+                say(said);
+            }
+        }
+
+        /**
+         * Waits out the park the turn is in, on the one thread parked in it (enter's, at its start, or its model's), and
+         * ends it (moves it to RUNNING) when it is over: higher work done, maxPark, a stop or an interrupt. Closed from
+         * another thread meanwhile, it waits as it would have and moves nothing. False if interrupted (the interrupt
+         * kept). Caller holds the gate.
+         */
+        private boolean waitOutPark(BooleanSupplier stop, List<Line> said) {
+            long start = since;
+            while (true) {
+                boolean ours = state != State.CLOSED;
+                if (safely(stop)) {
+                    if (ours) moved(State.RUNNING, false, System.nanoTime(), said);
                     return true;
-                } finally {
-                    long took = System.nanoTime() - start;
-                    batchParked = false;
-                    parkedNanos += took;
-                    longestParkNanos = Math.max(longestParkNanos, took);
-                    waited += took;
-                    if (took >= LOGGED_NANOS)
-                        System.getLogger(GpuGate.class.getName()).log(System.Logger.Level.INFO, "GPU " + device + ": "
-                                + what + " parked " + String.format(java.util.Locale.ROOT, "%.1f", took / 1e9) + " s for "
-                                + (forLive ? "live" : "interactive") + " work");
+                }
+                long now = System.nanoTime();
+                boolean maxed = maxParkNanos > 0 && now - start >= maxParkNanos && live == 0;
+                if (!higherPending(now) || maxed) {
+                    if (ours) moved(State.RUNNING, higherPending(now), now, said);
+                    return true;
+                }
+                long wait = live > 0 || interactive > 0 ? POLL_NANOS : higherDoneAt + lingerNanos - now;
+                if (maxParkNanos > 0) wait = Math.min(wait, Math.max(1, start + maxParkNanos - now));
+                if (!waitNanos(Math.min(wait, POLL_NANOS))) {
+                    if (state != State.CLOSED) moved(State.RUNNING, false, System.nanoTime(), said);
+                    return false;
                 }
             }
         }
@@ -324,22 +691,17 @@ public final class GpuGate {
         /** Gives the turn back, or its place in the batch queue. Idempotent; a nested turn's close does nothing. */
         @Override public void close() {
             if (outer != null) return;
-            synchronized (GpuGate.this) {
-                if (closed) return;
-                closed = true;
-                switch (priority) {
-                    case LIVE -> { live--; higherDoneAt = System.nanoTime(); }
-                    case INTERACTIVE -> { interactive--; higherDoneAt = System.nanoTime(); }
-                    case BATCH -> {
-                        if (batch == this) batch = null;
-                        else batchQueue.remove(this);   // gave up waiting for it
-                    }
+            List<Line> said = new ArrayList<>(2);
+            try {
+                synchronized (GpuGate.this) {
+                    if (state != State.CLOSED) moved(State.CLOSED, false, System.nanoTime(), said);
                 }
-                GpuGate.this.notifyAll();
-            }
-            if (held.get() == this) {
-                if (previous != null) held.set(previous);
-                else held.remove();
+                if (held.get() == this) {
+                    if (previous != null) held.set(previous);
+                    else held.remove();
+                }
+            } finally {
+                say(said);   // outside the gate: a slow log handler mustn't hold up live calls entering it
             }
         }
 

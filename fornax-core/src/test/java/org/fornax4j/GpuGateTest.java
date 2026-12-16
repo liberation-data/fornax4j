@@ -8,11 +8,15 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -36,15 +40,33 @@ class GpuGateTest {
         return c;
     }
 
-    /** Runs a batch call's yield point off this thread, telling when it has returned. */
-    static CompletableFuture<Long> yieldingAt(GpuGate.Turn batch, java.util.function.BooleanSupplier stop) {
-        var done = new CompletableFuture<Long>();
-        Thread.ofPlatform().start(() -> {
+    /** Each turn's stand-in model thread: a turn's yield points come from its model's thread only. */
+    final Map<GpuGate.Turn, ExecutorService> models = new ConcurrentHashMap<>();
+
+    /**
+     * Runs a batch call's yield point off this thread, on the turn's model's thread, one of its own, telling when it
+     * has returned and how long it took.
+     */
+    CompletableFuture<Long> yieldingAt(GpuGate.Turn batch, java.util.function.BooleanSupplier stop) {
+        var model = models.computeIfAbsent(batch, t -> {
+            var e = Executors.newSingleThreadExecutor();
+            closing.add(e::shutdownNow);   // a yield point still parked is interrupted
+            return e;
+        });
+        return CompletableFuture.supplyAsync(() -> {
             long t0 = System.nanoTime();
             batch.yieldPoint(stop);
-            done.complete(System.nanoTime() - t0);
-        });
-        return done;
+            return System.nanoTime() - t0;
+        }, model);
+    }
+
+    /** A step of the batch call: its yield point on its model's thread, waited for. */
+    void step(GpuGate.Turn batch) {
+        try {
+            yieldingAt(batch, () -> false).get(5, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
     }
 
     static void awaitParked(GpuGate g) throws InterruptedException {
@@ -83,8 +105,8 @@ class GpuGateTest {
         assertEquals("live", s.state());
         batch.close();
         assertEquals("idle", g.stats().state());
-        assertEquals(new GpuGate.Stats("test", "idle", 0, 0, false, false, 0, 2, 1, 1, 0, Duration.ZERO, Duration.ZERO, 0),
-                g.stats());
+        assertEquals(new GpuGate.Stats("test", "idle", 0, 0, false, false, 0, 2, 1, 1, 0, 0, Duration.ZERO,
+                Duration.ZERO, 0, new GpuGate.Job("an image", 0, 0, Duration.ZERO, Duration.ZERO, 0)), g.stats());
     }
 
     @Test
@@ -158,6 +180,7 @@ class GpuGateTest {
             assertTrue(second >= TimeUnit.MILLISECONDS.toNanos(400), "parked again, as long: " + second / 1e6 + " ms");
             assertEquals(2, g.stats().maxParkSteps());
             assertEquals(2, g.stats().parks());
+            assertEquals(2, batch.job().maxParkSteps(), "the call's own");
         }
     }
 
@@ -480,6 +503,356 @@ class GpuGateTest {
         assertThrows(TimeoutException.class, () -> drawn.get(300, TimeUnit.MILLISECONDS), "still parked for the first");
         firstLive.close();
         assertEquals("drawn", drawn.get(10, TimeUnit.SECONDS));
+    }
+
+    // ---- counting yields (#949) ----
+
+    /** Captures what the gate logs, at every level, while it runs. */
+    static List<String> logged(Runnable r) {
+        var said = new CopyOnWriteArrayList<String>();
+        var log = java.util.logging.Logger.getLogger(GpuGate.class.getName());
+        var h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord rec) {
+                if (rec.getMessage().startsWith("GPU counted:")) said.add(rec.getLevel() + " " + rec.getMessage());
+            }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        var level = log.getLevel();
+        log.setLevel(java.util.logging.Level.ALL);
+        log.addHandler(h);
+        try { r.run(); }
+        finally {
+            log.removeHandler(h);
+            log.setLevel(level);
+        }
+        return said;
+    }
+
+    /**
+     * A batch call counts its yield points, and the ones it parked at, with its longest park. Each yield is logged at
+     * DEBUG with its step, and the call's summary at INFO when its turn closes, as the gate's last
+     * job.
+     */
+    @Test
+    void aCallCountsItsYieldsAndSaysThemWhenDone() {
+        GpuGate g = new GpuGate("counted", LINGER, Duration.ZERO);
+        var said = logged(() -> {
+            try (var batch = g.enter(Priority.BATCH, "IMAGE:a test's")) {
+                step(batch);
+                try (var live = g.enter(Priority.LIVE, "a decode")) {
+                    var resumed = yieldingAt(batch, () -> false);
+                    awaitParked(g);
+                    live.close();
+                    resumed.get(5, TimeUnit.SECONDS);
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+                step(batch);
+                var job = batch.job();
+                assertEquals(3, job.yieldPoints());
+                assertEquals(1, job.yields());
+                assertTrue(job.longestPark().toMillis() >= LINGER.toMillis() - 5, job.toString());
+                assertEquals(job.waited(), job.longestPark(), "its one park");
+                assertNull(g.stats().lastJob(), "not done");
+            }
+        });
+        var last = g.stats().lastJob();
+        assertNotNull(last);
+        assertEquals(1, g.stats().yields());
+        assertEquals(1, g.stats().parks());
+        assertEquals(2, said.size(), said.toString());
+        assertTrue(said.get(0).matches(
+                "FINE GPU counted: IMAGE:a test's yielded at step 2 for live work, waited \\d+ ms"), said.get(0));
+        assertEquals("INFO GPU counted: " + last.summary(), said.get(1));
+    }
+
+    /** The yield points of a call nested in another on its thread are the outer call's: they are its steps. */
+    @Test
+    void aNestedCallsYieldPointsAreItsOuterCalls() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        CompletableFuture.runAsync(() -> {
+            try (var outer = g.enter(Priority.BATCH, "a clip")) {
+                outer.yieldPoint(() -> false);
+                try (var inner = g.enter(Priority.BATCH, "its upscale")) {
+                    inner.yieldPoint(() -> false);
+                    inner.yieldPoint(() -> false);
+                    assertEquals(outer.job(), inner.job());
+                }
+                assertEquals(3, outer.job().yieldPoints());
+            }
+        }).get(5, TimeUnit.SECONDS);
+        assertEquals("a clip", g.stats().lastJob().what(), "the outer's, closed once");
+        assertEquals(3, g.stats().lastJob().yieldPoints());
+    }
+
+    /**
+     * A park at a call's start isn't a yield: no step of it has run. It counts in the call's wait and longest park, and
+     * the summary of a call that never yielded is only at DEBUG.
+     */
+    @Test
+    void theParkAtACallsStartIsNoYield() throws Exception {
+        GpuGate g = new GpuGate("counted", LINGER, Duration.ZERO);
+        var said = logged(() -> {
+            try {
+                var live = g.enter(Priority.LIVE, "a decode");
+                var started = CompletableFuture.supplyAsync(() -> g.enter(Priority.BATCH, "IMAGE:a test's"));
+                awaitParked(g);
+                live.close();
+                try (var batch = started.get(5, TimeUnit.SECONDS)) {
+                    var job = batch.job();
+                    assertEquals(0, job.yieldPoints());
+                    assertEquals(0, job.yields());
+                    assertTrue(job.longestPark().compareTo(Duration.ZERO) > 0, job.toString());
+                    assertEquals(batch.waited(), job.waited());
+                }
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        assertEquals(1, g.stats().parks());
+        assertEquals(0, g.stats().yields());
+        assertEquals(List.of("FINE GPU counted: " + g.stats().lastJob().summary()), said);
+    }
+
+    /** A call that gave up waiting for the batch turn ran no job: the last job is still the one before. */
+    @Test
+    void aCallThatGaveUpWaitingIsNoJob() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        var first = g.enter(Priority.BATCH, "a");
+        var stop = new AtomicBoolean();
+        var waiting = CompletableFuture.supplyAsync(() -> g.enter(Priority.BATCH, "b", stop::get));
+        while (g.stats().batchWaiting() == 0) Thread.sleep(5);
+        stop.set(true);
+        assertThrows(ExecutionException.class, () -> waiting.get(5, TimeUnit.SECONDS));
+        assertNull(g.stats().lastJob());
+        first.close();
+        assertEquals("a", g.stats().lastJob().what());
+    }
+
+    /**
+     * A yield point after the turn closed, as when a cancel closes it from another thread while the engine winds down,
+     * isn't one of the job's steps: the job, and the gate's last job, stay as they were at the close.
+     */
+    @Test
+    void aYieldPointAfterTheCloseIsNotCounted() {
+        GpuGate g = gate(Duration.ZERO);
+        var batch = g.enter(Priority.BATCH, "an image");
+        batch.yieldPoint(() -> false);
+        batch.close();
+        batch.yieldPoint(() -> false);
+        assertEquals(1, batch.job().yieldPoints());
+        assertEquals(batch.job(), g.stats().lastJob());
+    }
+
+    /**
+     * A turn closed from another thread while its call is parked at a yield point (its engine still winding down): its
+     * job is summed at the close, the park so far in it, and the rest of the park doesn't change it after.
+     */
+    @Test
+    void aTurnClosedWhileParkedKeepsItsJob() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        var batch = g.enter(Priority.BATCH, "an image");
+        try (var live = g.enter(Priority.LIVE, "a decode")) {
+            var resumed = yieldingAt(batch, () -> false);
+            awaitParked(g);
+            Thread.sleep(20);
+            batch.close();
+            var atClose = g.stats().lastJob();
+            assertEquals(1, atClose.yields());
+            assertTrue(atClose.longestPark().toMillis() >= 20, atClose.toString());
+            assertEquals(atClose.waited(), atClose.longestPark(), "its one park");
+            live.close();
+            resumed.get(5, TimeUnit.SECONDS);
+            assertEquals(atClose, batch.job());
+            assertEquals(atClose, g.stats().lastJob());
+        }
+    }
+
+    /** The summary says the figures, in seconds to a tenth, one of a kind singular. */
+    @Test
+    void aJobsSummary() {
+        assertEquals("IMAGE:flux2-klein: 16 yield points, yielded 5×, waited 3.2 s (longest park 1.1 s), 0 maxPark "
+                + "steps", new GpuGate.Job("IMAGE:flux2-klein", 16, 5, Duration.ofMillis(3210), Duration.ofMillis(1090),
+                0).summary());
+        assertEquals("VIDEO:ltx: 1 yield point, yielded 1×, waited 61.0 s (longest park 61.0 s), 1 maxPark step",
+                new GpuGate.Job("VIDEO:ltx", 1, 1, Duration.ofSeconds(61), Duration.ofSeconds(61), 1).summary());
+    }
+
+    /** A park of a second or more is logged at INFO, with the step it parked after, as a slow render's reason. */
+    @Test
+    void aLongParkIsLoggedWithItsStep() {
+        GpuGate g = new GpuGate("counted", Duration.ZERO, Duration.ZERO);
+        var said = logged(() -> {
+            try (var batch = g.enter(Priority.BATCH, "IMAGE:a test's")) {
+                step(batch);
+                var live = g.enter(Priority.LIVE, "a decode");
+                var resumed = yieldingAt(batch, () -> false);
+                awaitParked(g);
+                Thread.sleep(1100);
+                live.close();
+                resumed.get(5, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        assertEquals(2, said.size(), said.toString());
+        assertTrue(said.get(0).matches("INFO GPU counted: IMAGE:a test's parked \\d+\\.\\d s at step 2 for live work"),
+                said.get(0));
+    }
+
+    /** A long park at a call's start is logged at INFO too, with no step: none of the call's has run. */
+    @Test
+    void aLongParkAtTheStartIsLoggedWithNoStep() {
+        GpuGate g = new GpuGate("counted", Duration.ZERO, Duration.ZERO);
+        var said = logged(() -> {
+            try {
+                var live = g.enter(Priority.LIVE, "a decode");
+                var started = CompletableFuture.supplyAsync(() -> g.enter(Priority.BATCH, "IMAGE:a test's"));
+                awaitParked(g);
+                Thread.sleep(1100);
+                live.close();
+                started.get(5, TimeUnit.SECONDS).close();
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        assertEquals(2, said.size(), said.toString());
+        assertTrue(said.get(0).matches("INFO GPU counted: IMAGE:a test's parked \\d+\\.\\d s for live work"),
+                said.get(0));
+        assertEquals("FINE GPU counted: " + g.stats().lastJob().summary(), said.get(1), "it never yielded");
+    }
+
+    /**
+     * A call stopped while parked at a yield point counts that yield, and its turn's close still gives its summary as
+     * the last job.
+     */
+    @Test
+    void aCallStoppedAtAYieldPointCountsIt() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        var stop = new AtomicBoolean();
+        try (var batch = g.enter(Priority.BATCH, "an image"); var live = g.enter(Priority.LIVE, "a decode")) {
+            var resumed = yieldingAt(batch, stop::get);
+            awaitParked(g);
+            stop.set(true);
+            batch.wake();
+            resumed.get(5, TimeUnit.SECONDS);
+            assertEquals(1, batch.job().yields());
+        }
+        assertEquals(1, g.stats().lastJob().yieldPoints());
+        assertEquals(1, g.stats().lastJob().yields());
+        assertEquals(1, g.stats().yields());
+    }
+
+    /**
+     * A log handler that throws costs the line, not the call: a yield point never throws (it is an engine's upcall,
+     * which would fail the call), and a turn's close still gives the turn back.
+     */
+    @Test
+    void aThrowingLogHandlerCostsOnlyTheLine() throws Exception {
+        GpuGate g = new GpuGate("throwing", Duration.ZERO, Duration.ZERO);
+        var log = java.util.logging.Logger.getLogger(GpuGate.class.getName());
+        var h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord rec) {
+                if (rec.getMessage().startsWith("GPU throwing:")) throw new IllegalStateException("a broken handler");
+            }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        var level = log.getLevel();
+        log.setLevel(java.util.logging.Level.ALL);
+        log.addHandler(h);
+        try {
+            var batch = g.enter(Priority.BATCH, "an image");
+            try (var live = g.enter(Priority.LIVE, "a decode")) {
+                var resumed = yieldingAt(batch, () -> false);
+                awaitParked(g);
+                live.close();
+                resumed.get(5, TimeUnit.SECONDS);   // its DEBUG line threw, and it returned all the same
+            }
+            assertDoesNotThrow(batch::close);       // its summary at INFO threw too
+            assertEquals("idle", g.stats().state());
+            assertEquals(1, g.stats().lastJob().yields());
+        } finally {
+            log.removeHandler(h);
+            log.setLevel(level);
+        }
+    }
+
+    /**
+     * A park's line is logged outside the gate: a log handler that is slow (here, stuck) while it writes it doesn't hold
+     * up a live call entering the gate meanwhile, which is the latency the yields are there to remove.
+     */
+    @Test
+    void aSlowLogHandlerDoesNotHoldUpLiveWork() throws Exception {
+        GpuGate g = new GpuGate("blocking", Duration.ZERO, Duration.ZERO);
+        var log = java.util.logging.Logger.getLogger(GpuGate.class.getName());
+        var writing = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var h = new java.util.logging.Handler() {
+            @Override public void publish(java.util.logging.LogRecord rec) {
+                if (!rec.getMessage().startsWith("GPU blocking: an image yielded")) return;
+                writing.countDown();
+                try {
+                    release.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        var level = log.getLevel();
+        log.setLevel(java.util.logging.Level.ALL);
+        log.addHandler(h);
+        try (var batch = g.enter(Priority.BATCH, "an image")) {
+            var live = g.enter(Priority.LIVE, "a decode");
+            var resumed = yieldingAt(batch, () -> false);
+            awaitParked(g);
+            live.close();
+            assertTrue(writing.await(5, TimeUnit.SECONDS), "the yield's line never came");
+            // the next decode enters and is done while the yield's line is still being written
+            CompletableFuture.runAsync(() -> g.enter(Priority.LIVE, "the next decode").close()).get(5, TimeUnit.SECONDS);
+            release.countDown();
+            resumed.get(5, TimeUnit.SECONDS);
+        } finally {
+            release.countDown();
+            log.removeHandler(h);
+            log.setLevel(level);
+        }
+    }
+
+    /**
+     * A turn closed from another thread while parked, whose engine stays parked until its stop, doesn't take the parked
+     * state with it when that park ends: the next call, parked at its start meanwhile, is still parked, and /health says
+     * so (#982).
+     */
+    @Test
+    void aClosedTurnsParkEndingLeavesTheNextCallParked() throws Exception {
+        GpuGate g = new GpuGate("test", Duration.ofSeconds(30), Duration.ZERO);   // a linger that keeps both parked
+        var first = g.enter(Priority.BATCH, "an image");
+        var live = g.enter(Priority.LIVE, "a decode");
+        var firstStop = new AtomicBoolean();
+        var firstResumed = yieldingAt(first, firstStop::get);
+        awaitParked(g);
+        first.close();   // from another thread than the parked one, as a cancel does
+        var nextStop = new AtomicBoolean();
+        var next = CompletableFuture.supplyAsync(() -> g.enter(Priority.BATCH, "the next image", nextStop::get));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (g.batchTurn() == null || !g.stats().batchParked()) {
+            assertTrue(System.nanoTime() < deadline, "the next call never parked: " + g.stats());
+            Thread.sleep(5);
+        }
+        live.close();
+        firstStop.set(true);
+        first.wake();
+        firstResumed.get(5, TimeUnit.SECONDS);   // the closed turn's park is over
+        assertTrue(g.stats().batchParked(), "the next call is still parked: " + g.stats());
+        assertEquals("batch parked", g.stats().state());
+        nextStop.set(true);
+        g.batchTurn().wake();
+        var e = assertThrows(ExecutionException.class, () -> next.get(5, TimeUnit.SECONDS));
+        assertInstanceOf(CancellationException.class, e.getCause());
     }
 
     /**

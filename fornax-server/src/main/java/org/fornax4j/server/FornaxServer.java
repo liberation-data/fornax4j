@@ -591,7 +591,8 @@ public final class FornaxServer implements AutoCloseable {
         // detection: whether a detection can run here, which takes ONNX Runtime's library (POST /v1/detections)
         // budget: the model pool's, and where it came from (set, worked out from the machine, or the default)
         // plugins: each one's name, version and the URL of its own listener (null for none)
-        // gpu: each device's GPU gate (GpuGate): what runs now, and how often and how long batch work parked for live work
+        // gpu: each device's GPU gate (GpuGate): what runs now, how often and how long batch work parked for live work,
+        // and the last batch call's yields
         if (path.equals("/health"))
             return get ? ex -> json(ex, 200, Json.obj("status", "ok", "load", loadWord(loading),
                     "downloads", downloadRoute, "context_sizes", true, "idle_minutes", idleMinutes(idleTimeout),
@@ -1302,7 +1303,8 @@ public final class FornaxServer implements AutoCloseable {
     /**
      * {@code /health}'s {@code gpu}: each device's GPU gate ({@link GpuGate}) by its key, with what runs on it now
      * ({@code state}: idle, live, interactive, batch or batch parked), the calls running and waiting, the turns of each
-     * class, and batch work's parks: how many, their time in all and the longest, and the steps a long park let run.
+     * class, batch work's parks: how many, how many of them at a yield point, their time in all and the longest, and
+     * the steps a long park let run, and the last batch call's summary ({@link #job}).
      */
     static Map<String, Object> gpuGates() {
         Map<String, Object> out = new java.util.TreeMap<>();
@@ -1310,9 +1312,21 @@ public final class FornaxServer implements AutoCloseable {
                 "live_running", g.liveRunning(), "interactive_running", g.interactiveRunning(),
                 "batch_running", g.batchRunning(), "batch_parked", g.batchParked(), "batch_waiting", g.batchWaiting(),
                 "live_turns", g.liveTurns(), "interactive_turns", g.interactiveTurns(), "batch_turns", g.batchTurns(),
-                "parks", g.parks(), "parked_ms", millis(g.parked()), "longest_park_ms", millis(g.longestPark()),
-                "max_park_steps", g.maxParkSteps())));
+                "parks", g.parks(), "yields", g.yields(), "parked_ms", millis(g.parked()),
+                "longest_park_ms", millis(g.longestPark()), "max_park_steps", g.maxParkSteps(),
+                "last_job", job(g.lastJob()))));
         return out;
+    }
+
+    /**
+     * {@code /health}'s {@code gpu.last_job}: a batch call's yields, as its summary line in the log has them, as an
+     * object so a client reads the figures rather than parse the line; null for none yet.
+     */
+    static Map<String, Object> job(GpuGate.Job j) {
+        if (j == null) return null;
+        return Json.obj("what", j.what(), "yield_points", j.yieldPoints(), "yields", j.yields(),
+                "waited_ms", millis(j.waited()), "longest_park_ms", millis(j.longestPark()),
+                "max_park_steps", j.maxParkSteps());
     }
 
     private static double millis(Duration d) { return d.toNanos() / 1e6; }
