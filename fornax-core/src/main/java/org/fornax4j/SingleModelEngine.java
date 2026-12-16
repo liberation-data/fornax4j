@@ -324,9 +324,9 @@ public final class SingleModelEngine implements FailableModel, GpuWork {
         if (call.stopRequested()) return;
         try {
             call.checkpoint();
-            // stopped while parked: the cancel wakes the park before it sets the engine's flag, so ask again, which waits
-            // for it (as Sd's progress does); the engine stops at its poll, and the listener hears nothing more of the run
-            if (call.stopRequested()) { call.cancel(); return; }
+            // stopped while parked: the checkpoint has asked the engine to stop by now, so it stops at its poll, and the
+            // listener hears nothing more of the run
+            if (call.stopRequested()) return;
             if (done < 0 || sink.progress() == null) return;
             sink.progress().update(done, total);
         } catch (Throwable t) {

@@ -170,7 +170,7 @@ class SingleModelEngineTest {
     /**
      * A run cancelled while parked has its engine's cancel flag set by the time the tick returns, so the engine's poll,
      * which reads it then, stops the run before its next graph. The cancel wakes the park before it sets the flag, so the
-     * tick asks again, as Sd's progress does, which waits for the first cancel to finish.
+     * checkpoint asks again, which waits for the first cancel to finish.
      */
     @Test void aRunStoppedWhileParkedIsCancelledInItsEngineBeforeTheTickReturns() throws Exception {
         var flag = new AtomicBoolean();

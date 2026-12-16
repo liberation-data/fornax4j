@@ -213,11 +213,14 @@ public final class ModelThread implements AutoCloseable {
      * {@link Call#checkpoint()}: parks on the bound turn, if any, until it may go on or the call is stopped. Always on
      * the thread running the call, this model's own for {@link #submit} or the caller's for {@link #run}, from the
      * engine's upcall: so a turn's yield points all come from its model's thread, as {@link GpuGate.Turn#yieldPoint}
-     * requires, and only that thread is ever parked in it.
+     * requires, and only that thread is ever parked in it. A stopped call asks its engine to cancel again before it
+     * returns: {@link #stop} wakes the park before its native cancel, so the engine's own poll, right after, could miss
+     * it; the ask waits for that stop to finish (it holds state).
      */
     void checkpoint(Call call) {
         GpuGate.Turn t = turn;
         if (t != null && !call.stopRequested()) t.yieldPoint(call::stopRequested);
+        if (call.stopRequested()) cancel(call);
     }
 
     /** Stops the calls in progress, if any (from any thread). Queued calls still run. */
