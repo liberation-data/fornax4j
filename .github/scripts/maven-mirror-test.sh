@@ -35,9 +35,9 @@ expect 0 "Published Fornax4j 1.0.0" r100 1.0.0
 look
 [ "$(versions fornax-core)" = "1.0.0 " ] && [ "$(versions fornax-natives-linux)" = "0.9.0 " ] || { echo "FAILED: 1.0.0's files: $(versions fornax-core) / $(versions fornax-natives-linux)"; exit 1; }
 cmp -s "$d/b/r100/org/fornax4j/fornax-core/1.0.0/fornax-core-1.0.0.jar.asc" "$d/look/org/fornax4j/fornax-core/1.0.0/fornax-core-1.0.0.jar.asc" || { echo "FAILED: not the bundle's bytes"; exit 1; }
-grep -q '<release>1.0.0</release>' "$d/look/org/fornax4j/fornax-core/maven-metadata.xml" && [ -s "$d/look/org/fornax4j/fornax-core/maven-metadata.xml.sha1" ] \
+grep -qF '<release>1.0.0</release>' "$d/look/org/fornax4j/fornax-core/maven-metadata.xml" && [ -s "$d/look/org/fornax4j/fornax-core/maven-metadata.xml.sha1" ] \
     || { echo "FAILED: fornax-core's maven-metadata.xml"; exit 1; }
-grep -q '<groupId>org.fornax4j</groupId>' "$d/look/org/fornax4j/fornax-core/maven-metadata.xml" || { echo "FAILED: the metadata's group"; exit 1; }
+grep -qF '<groupId>org.fornax4j</groupId>' "$d/look/org/fornax4j/fornax-core/maven-metadata.xml" || { echo "FAILED: the metadata's group"; exit 1; }
 [ "$(sha1sum < "$d/look/org/fornax4j/fornax-core/maven-metadata.xml" | cut -d' ' -f1)" = "$(cat "$d/look/org/fornax4j/fornax-core/maven-metadata.xml.sha1")" ] || { echo "FAILED: the metadata's sha1"; exit 1; }
 ! grep -rq test-token "$d/look/.git/config" || { echo "FAILED: the token is in the clone's config"; exit 1; }
 
@@ -53,7 +53,7 @@ expect 0 "pruned fornax-bom/1.0.0 fornax-core/1.0.0" r101 1.0.1
 look
 [ "$(versions fornax-core)" = "1.0.1 " ] && [ "$(versions fornax-bom)" = "1.0.1 " ] && [ "$(versions fornax-natives-linux)" = "0.9.0 " ] \
     || { echo "FAILED: after 1.0.1: $(versions fornax-core) / $(versions fornax-bom) / $(versions fornax-natives-linux)"; exit 1; }
-grep -q '<version>1.0.1</version>' "$d/look/org/fornax4j/fornax-core/maven-metadata.xml" && ! grep -q '1.0.0' "$d/look/org/fornax4j/fornax-core/maven-metadata.xml" \
+grep -qF '<version>1.0.1</version>' "$d/look/org/fornax4j/fornax-core/maven-metadata.xml" && ! grep -qF '<version>1.0.0</version>' "$d/look/org/fornax4j/fornax-core/maven-metadata.xml" \
     || { echo "FAILED: fornax-core's metadata after the prune"; exit 1; }
 [ -f "$d/look/org/drivine/drivine4j/1.0.0/drivine4j-1.0.0.jar" ] || { echo "FAILED: Drivine's files were touched"; exit 1; }
 
@@ -85,7 +85,7 @@ bundle r112 1.1.2 - 1.1.0
 PATH="$d/shim:$PATH" expect 0 "push to liberation-data/maven failed (try 1 of 3)" r112 1.1.2
 look
 [ -f "$d/look/org/drivine/drivine4j/1.0.1/drivine4j-1.0.1.jar" ] && [ "$(versions fornax-core)" = "1.1.2 " ] && [ "$(versions fornax-natives-linux)" = "1.1.0 " ] \
-    && grep -q '<release>1.1.2</release>' "$d/look/org/fornax4j/fornax-core/maven-metadata.xml" || { echo "FAILED: after the race: $(versions fornax-core)"; exit 1; }
+    && grep -qF '<release>1.1.2</release>' "$d/look/org/fornax4j/fornax-core/maven-metadata.xml" || { echo "FAILED: after the race: $(versions fornax-core)"; exit 1; }
 
 # refusals
 before=$(heads)
