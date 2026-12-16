@@ -1138,10 +1138,11 @@ public final class StudioServer {
     /**
      * The image drawn on the server ({@code /v1/images/generations}, or with reference images {@code /v1/images/edits},
      * each sent as a PNG), written to the outputs as one drawn here is. What a server run gives differently: no
-     * {@code progress} (the server's reply isn't streamed) and no load status (its model loads inside the call), so
-     * {@code seconds} counts its load and any wait for its turn there, and {@code secondsPerStep} with it; {@code steps}
-     * and {@code cfg} are null where the server chose them; {@code stub} is false. A page that leaves hangs up, but the
-     * server draws on to the end, as fornax-api says.
+     * {@code progress} (the server's progress is streamed, but not passed on here) and no load status (its model loads
+     * inside the call), so {@code seconds} counts its load and any wait for its turn there, and {@code secondsPerStep}
+     * with it; {@code steps} and {@code cfg} are null where the server chose them; {@code stub} is false. A page that
+     * leaves hangs up, which stops a server that streams images at its next step (an older one draws on to the end, as
+     * fornax-api says).
      */
     private void imageOnServer(HttpExchange ex, Catalog.Model m, Placement.Where where, ImageRequest request, List<BufferedImage> refs)
             throws IOException {
