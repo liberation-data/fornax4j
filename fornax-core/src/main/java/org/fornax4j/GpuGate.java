@@ -261,10 +261,13 @@ public final class GpuGate {
 
     /**
      * Logs, never throwing: a yield point is an engine's upcall, whose engine would fail the call on a throw, and a turn's
-     * close must still give its thread's turn back. So a log handler that throws costs the line, not the call.
+     * close must still give its thread's turn back. So a log handler that throws costs the line, not the call; and a
+     * logger's own level check is inside, as a logger from another LoggerFinder may throw there too.
      */
     private static void say(System.Logger.Level level, String line) {
-        try { LOG.log(level, line); } catch (RuntimeException ignored) {}  // the line lost, as the call mustn't be
+        try {
+            if (LOG.isLoggable(level)) LOG.log(level, line);
+        } catch (RuntimeException ignored) {}  // the line lost, as the call mustn't be
     }
 
     /**
@@ -387,7 +390,7 @@ public final class GpuGate {
                     if (took >= LOGGED_NANOS)
                         say(System.Logger.Level.INFO, "GPU " + device + ": " + what + " parked " + seconds(took)
                                 + " s" + (atYield ? " at step " + yieldPoints : "") + " for " + work + " work");
-                    else if (atYield && LOG.isLoggable(System.Logger.Level.DEBUG))
+                    else if (atYield)
                         say(System.Logger.Level.DEBUG, "GPU " + device + ": " + what + " yielded at step "
                                 + yieldPoints + " for " + work + " work, waited " + took / 1_000_000 + " ms");
                 }

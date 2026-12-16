@@ -608,6 +608,21 @@ class GpuGateTest {
         assertEquals("a", g.stats().lastJob().what());
     }
 
+    /**
+     * A yield point after the turn closed, as when a cancel closes it from another thread while the engine winds down,
+     * isn't one of the job's steps: the job, and the gate's last job, stay as they were at the close.
+     */
+    @Test
+    void aYieldPointAfterTheCloseIsNotCounted() {
+        GpuGate g = gate(Duration.ZERO);
+        var batch = g.enter(Priority.BATCH, "an image");
+        batch.yieldPoint(() -> false);
+        batch.close();
+        batch.yieldPoint(() -> false);
+        assertEquals(1, batch.job().yieldPoints());
+        assertEquals(batch.job(), g.stats().lastJob());
+    }
+
     /** The summary says the figures, in seconds to a tenth, one of a kind singular. */
     @Test
     void aJobsSummary() {
