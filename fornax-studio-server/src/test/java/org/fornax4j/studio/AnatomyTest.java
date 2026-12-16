@@ -1,6 +1,7 @@
 package org.fornax4j.studio;
 
 import org.fornax4j.hub.FakeHub;
+import org.fornax4j.hub.RepoIndex;
 import org.fornax4j.hub.FineTuneRef;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.GgufHeaderTest;
@@ -33,7 +34,8 @@ import static org.fornax4j.hub.WeightFiles.shape;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * {@code GET /api/models/anatomy} and {@code POST /api/models/finetune/plan} (#899) over HTTP: LTX-2.5 on disk as small
+ * {@code GET /api/models/anatomy}, {@code POST /api/models/finetune/plan} (#899) and {@code GET /api/models/finetune/browse}
+ * (#931) over HTTP: LTX-2.5 on disk as small
  * files with real headers, a fine-tune of it on a fake Hub on localhost, a chat GGUF in the cache. No network, no GPU,
  * no real weights; the engines are stubs.
  */
@@ -317,6 +319,51 @@ class AnatomyTest {
             assertNotNull(Json.object(r.body()).get("error"), id);
         }
         assertEquals(400, call("GET", "/api/models/anatomy", null).statusCode());
+    }
+
+    @Test void browsingASetListsWhatTheHubFindsForTheWordsSearchedAndReadsNoRepo() throws Exception {
+        fake.searchAnswer = "[{\"id\":\"acme/Tune\",\"downloads\":12,\"likes\":3,\"gated\":\"manual\",\"cardData\":{\"license\":\"mit\"}},"
+                + "{\"id\":\"acme/lora\",\"tags\":[\"base_model:adapter:" + LTX + "\"]}]";
+        var r = call("GET", "/api/models/finetune/browse?base=" + URLEncoder.encode("video:ltx-2.5-distilled", StandardCharsets.UTF_8) + "&q=tune%20v2", null);
+        assertEquals(200, r.statusCode(), r.body());
+        var doc = Json.object(r.body());
+        assertEquals("video:ltx-2.5-distilled", doc.get("base"));
+        Map<String, Object> tune = new java.util.LinkedHashMap<>();
+        tune.put("repo", "acme/Tune"); tune.put("downloads", 12L); tune.put("likes", 3L); tune.put("gated", true); tune.put("license", "mit");
+        assertEquals(List.of(tune), doc.get("repos"));
+        assertTrue(fake.searches.get(0).contains("filter=base_model:" + LTX), fake.searches.get(0));
+        assertTrue(fake.searches.get(0).contains("search=tune v2"), fake.searches.get(0));
+        assertTrue(fake.searches.get(0).contains("limit=" + RepoIndex.MAX_DERIVED), fake.searches.get(0));
+        assertEquals(1, fake.requests(), "the search alone: no repo listed or read");
+    }
+
+    @Test void browsingAsksForASetThatTakesAFineTunesParts() throws Exception {
+        assertEquals(400, call("GET", "/api/models/finetune/browse", null).statusCode());
+        assertEquals(404, call("GET", "/api/models/finetune/browse?base=no-such-set", null).statusCode());
+        assertEquals(400, call("GET", "/api/models/finetune/browse?base=qwen3-4b", null).statusCode());
+        fake.searchStatus = 429;
+        assertEquals(502, call("GET", "/api/models/finetune/browse?base=ltx-2.5-distilled", null).statusCode());
+        fake.searchStatus = 403;
+        assertEquals(403, call("GET", "/api/models/finetune/browse?base=ltx-2.5-distilled", null).statusCode());
+    }
+
+    /** Under HF_HUB_OFFLINE a browse is a 503 (reason OFFLINE), the Hub not asked: no gateway failed. */
+    @Test void browsingOfflineIs503AndAsksTheHubNothing() throws Exception {
+        URI endpoint = fake.endpoint();
+        var offline = new StudioServer(studio, 0, null, new Pulls(ModelCatalog.all(), token -> FornaxHub.builder().cacheRoot(cache)
+                .home(dir.resolve("home")).modelFolders(ModelFolders.none()).endpoint(endpoint).token(token).offline(true)
+                .catalogue(ModelCatalog.all()).build(), endpoint), null, Placement.here());
+        offline.start();
+        try {
+            var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + offline.port()
+                    + "/api/models/finetune/browse?base=ltx-2.5-distilled")).timeout(Duration.ofSeconds(20)).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(503, r.statusCode(), r.body());
+            assertEquals("OFFLINE", Json.object(r.body()).get("reason"), r.body());
+            assertTrue(fake.searches.isEmpty());
+        } finally {
+            offline.stop();
+        }
     }
 
     @Test void aPlanListsTheRepoFilesForEachPartAndRefusesSeveralVariantsWithNothingDownloaded() throws Exception {
