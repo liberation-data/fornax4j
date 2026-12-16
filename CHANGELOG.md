@@ -1,5 +1,214 @@
 # Changelog
 
+## 0.4.4 (2026-12-17)
+
+Image, edit, video, transcription and speech calls now say how far they have got (all but speech also about how long
+is left), and Fornax4j Server streams that progress. Live work comes before batch work on the GPU, songs and stems yield at their
+steps too, and a background class runs below batch. A fine-tune can be pulled by its name alone and run by a short
+name, `fornax video` makes a clip without a server, and server plugins can decode audio. Releases reach
+maven.liberation-data.com before Maven Central, and a release whose native sources didn't change reuses the last
+natives jars. Fornax4j Studio 0.4.4 ships on this release.
+
+### Behaviour changes
+
+- Batch work on a GPU (images, edits, video, songs and stems) now waits while live or interactive work (a live
+  transcription, speech, chat, embeddings) runs on the same device, parking between its steps; one batch call runs on a
+  device at a time. See GPU scheduling below ([#914](https://github.com/liberation-data/fornax4j/issues/914)).
+- A record pattern on `SpeechChunk` names five components now (`piece` and `pieces` added), and one on `VideoProgress`
+  eight (`remaining` added). Code that constructs them still compiles: the old constructors are kept
+  ([#912](https://github.com/liberation-data/fornax4j/issues/912)).
+- The engines' natives jars (`fornax-natives-<platform>`) now have a version of their own, the
+  release that first published them, and a release whose native sources didn't change reuses the last one's rather
+  than publishing them again. That makes such a release's Maven Central upload about 7 MB rather than 100. The BOM and
+  the `fornax-natives` selector POM name the jars at that version, so a build that imports the BOM and gives the natives
+  jar no version (as the docs and `samples/hello-fornax` do) needs no change, and Maven users see none. A build that pins
+  `fornax-natives-<platform>` at Fornax4j's version should drop the version and import the BOM. Each natives jar is now
+  stamped with what it was built from, and fornax-core refuses to load one built from other native sources (including
+  0.4.3's and earlier), naming the versions it needs; libraries given as a folder (`fornax.library.path`) are not
+  checked ([#795](https://github.com/liberation-data/fornax4j/issues/795)).
+
+### Progress
+
+- Progress for images and edits: `ImageMaker.generateAsync(request, progress)` and
+  `ImageEditor.editAsync(request, progress)` tell a `Progress`, shaped like MCP's progress notification (`progress`,
+  `total`, `message`). A call is told while it waits for the model, loads it, and rewrites the prompt, then after each
+  sampling step, counted across every image asked for. `DiffusionModel.generate(request, onStep)` and
+  `generateAsync(request, onStep)` give a run a step sink of its own. Fornax4j Server streams images with
+  `stream: true` on `/v1/images/generations` and `/v1/images/edits`: progress comments as it draws, then each image as
+  an `image_generation.completed` (or `image_edit.completed`) event, then `[DONE]`. A client that hangs up stops the
+  drawing. fornax-api's async image calls stream, so cancelling one stops a server's drawing too
+  ([#912](https://github.com/liberation-data/fornax4j/issues/912)).
+- `Progress.remaining()`: about how long a drawing's steps left will take. It comes from the call's own pace once it has
+  run a step, and before that from the pace the model kept in its earlier calls in this process. The total, the steps
+  of every image, comes from the first progress on. Fornax4j Server's progress comments carry it as `remaining`, in
+  seconds ([#912](https://github.com/liberation-data/fornax4j/issues/912)).
+- `VideoProgress.remaining()`: about how long a clip will take from where it is. Each stage's steps are counted at the
+  clip's own pace in that stage once it has timed one, and before that at the pace the model kept in that stage in this
+  process. The decode and the mp4's encoding are counted at the pace they kept in the model's earlier clips. Fornax4j
+  Server's video job says it as `remaining_seconds`, and fornax-api's client reads it. The old seven-argument
+  constructor stays ([#912](https://github.com/liberation-data/fornax4j/issues/912)).
+- `Transcriber.transcribeAsync(samples, sampleRate, language, progress)`: a transcription off the calling thread, its
+  `Progress` in seconds of the audio heard, of its whole length, with the time left at the call's own pace. In-process
+  it comes from Whisper's percent and from the pieces Qwen3-ASR and LFM3-Audio hear. Cancelling the future stops it
+  ([#912](https://github.com/liberation-data/fornax4j/issues/912)).
+- Streamed transcriptions: Fornax4j Server's `/v1/audio/transcriptions` takes `stream` (`true`, with `json` or
+  `verbose_json`) and answers with server-sent events: progress comments in seconds of the audio heard, then one
+  `transcript.text.done` event with the fields the `response_format` asked for, then `[DONE]`. A client that hangs up
+  stops the transcription. fornax-api's `Transcriber.transcribeAsync` streams from a server, so its `progress` is told
+  there too, and cancelling the future stops the server's work
+  ([#912](https://github.com/liberation-data/fornax4j/issues/912)).
+- Streamed speech says how far it has got: each `SpeechChunk` says which `piece` of the text it is, from 1, and of how
+  many `pieces`, and `progress()` gives that as a `Progress` ("Part 2 of 5"), as images tell theirs.
+  Fornax4j Server's `speech.audio.delta` events carry `piece` and `pieces` beside `text`; raw audio
+  (`stream_format: "audio"`) has nowhere to put them. Chunks from an older server say 0 for both, unknown, and its
+  whole WAV is piece 1 of 1. Code that makes its own chunks still compiles, as the three-argument constructor is kept
+  (0 of 0), but a record pattern on `SpeechChunk` names all five components now
+  ([#912](https://github.com/liberation-data/fornax4j/issues/912)).
+
+### GPU scheduling
+
+- Live work before batch work on the GPU: each in-process engine call takes a turn of a `GpuGate`, one per device, once
+  its model is leased (a model on the CPU takes none: a CPU build, transcription or stems loaded to run on the CPU, a
+  detection). A live transcription's decodes and speech are live, chat, embeddings and a whole file's transcription
+  interactive, images, edits, video, songs and stems batch. Only batch work waits: it parks between
+  stable-diffusion.cpp's steps while live or interactive work runs, and goes on 300 ms after it is done
+  (`-Dfornax.gpu.lingerMs`); one batch call runs on a device at a time; one parked for 60 s (`-Dfornax.gpu.maxParkMs`)
+  runs a step, but never while live work runs. `CallTiming.gpuWaited()` says a call's wait, and the server's `/health`
+  each gate's state and parks (`gpu`)
+  ([#914](https://github.com/liberation-data/fornax4j/issues/914)).
+- Batch work's yields on the GPU are counted and logged: each batch call (an image, a clip) counts its yield points,
+  the ones it parked at for live or interactive work, its longest park and the steps maxPark let it run, and logs a
+  summary when it is done (`GPU 0: IMAGE:flux2-klein: 16 yield points, yielded 5×, waited 3.2 s (longest park 1.1 s),
+  0 maxPark steps`; INFO if it yielded, DEBUG otherwise), with each yield under a second at DEBUG. The server's
+  `/health` gives `yields` beside `parks`, and the last batch call's figures as `last_job`. maxPark
+  (`-Dfornax.gpu.maxParkMs`) is documented as batch work's bound: in any window of maxPark plus one step, a batch call
+  advances at least one step ([#949](https://github.com/liberation-data/fornax4j/issues/949)).
+- Songs and stems yield the GPU at their steps too, as images and video do: an ACE-Step or YuE2 song parks between its
+  language model's tokens, its diffusion (ACE-Step) or NAR (YuE2) steps and its decoder's tiles while live or
+  interactive work runs, and a stem separation between its segments, instead of holding the GPU from start to end. The
+  engines' progress callback is the yield point (`native/fornax_engine.h`: a tick, `progress(-1, stage, user)`, at a
+  step that isn't a counted unit), and `SingleModelEngine` passes it on the GPU whether a listener is given or not
+  ([#949](https://github.com/liberation-data/fornax4j/issues/949)).
+- A fourth class of GPU work, background, after batch: `Priority` in fornax-api (`LIVE`, `INTERACTIVE`, `BATCH`,
+  `BACKGROUND`; `GpuGate` uses it, in place of its own enum). `Priority.where(Priority.BACKGROUND, () -> ...)` lowers
+  the calls made inside it, an async call keeping the class it was made with; a class is only ever lowered, never
+  raised. Background calls take the device's batch turn after every batch call waiting, park at their steps for live or
+  interactive work with no maxPark bound, and give way to batch work too: a background call parks at its next step for a
+  batch call waiting and hands it the turn, taking it back once no batch call holds it or waits and no higher work is
+  pending, so a batch call waits for one background step at most (a background call whose engine has no steps, an
+  embedding or a chat, holds the turn for its whole call). Fornax4j Server reads a request's class from
+  `X-Fornax-Priority: live`, `interactive`, `batch` or `background` (the lowest, sent more than once; a 400 for any
+  other value), `RemoteServer` sends it, and `/health`'s `gpu` says background turns running, parked and waiting. No
+  default class changes yet ([#975](https://github.com/liberation-data/fornax4j/issues/975)).
+
+### Fine-tunes and downloads
+
+- `fornax pull some-org/fine-tune` pulls a fine-tune by its name alone, as a fine-tune of the set whose model its card's
+  `base_model` names. Without a variant it lists them, each with its size and whether the whole set fits this
+  machine's memory (✓, ⚠, ✗), and takes the largest that fits: asked at a terminal, then a plan and `Download? [Y/n]`;
+  piped or with `--yes`, without asking. Before the download, two notes: the licence the fine-tune's card declares
+  beside its base's, and what a community fine-tune of its kind may do (`FineTuneOffer.notes()`).
+  `FornaxHub.offerFineTune`, `FineTuneOffer`, `FornaxHub.fineTuneOf`, `FornaxHub.fineTuneBases` and `MemoryCheck.fit` give the same to an app
+  ([#931](https://github.com/liberation-data/fornax4j/issues/931)).
+- A fine-tune variant whose own text encoder or VAE doesn't load is marked ✗ and never given the base's part unasked;
+  the pull that takes the base's for every such part is offered in one step (`--keep`), noting that results may
+  differ from the fine-tune as published (`FineTuneOffer.Option.keepInstead()`, `FineTunePlan.Refusal.keep()`)
+  ([#931](https://github.com/liberation-data/fornax4j/issues/931)).
+- A fine-tune pulled with `fornax pull` gets a short name to run it by in place of its long reference: its repo's
+  name, made unique, or `--as NAME`. It works wherever a model's name does (commands, `fornax server -m`, the API's
+  `model`), `fornax list` shows it beside the reference, and `fornax rm NAME` removes the set. The pull ends with
+  `ready as "NAME"` and the command to run it. `FornaxHub.nameFineTune`, `fineTuneName` and `fineTuneNameRefusal` give
+  the same to an app ([#931](https://github.com/liberation-data/fornax4j/issues/931)).
+- `FornaxHub.fineTunesOf(set, words, limit)` lists the Hub's repos whose card names a set's diffusion model as their
+  `base_model`, those whose name holds the words, most downloaded first, with their downloads, likes, licence and
+  whether they are gated; LoRAs and the catalogue's own repos are passed over, and no repo is read
+  (`RepoIndex.derived`). Studio's server gives it as `GET /api/models/finetune/browse?base=&q=`, for a set's
+  "Browse fine-tunes" ([#931](https://github.com/liberation-data/fornax4j/issues/931)).
+- Studio's pull of a fine-tune gives it a short name as `fornax pull` does (the pull's `done` event says it), and
+  Studio's Models lists the fine-tunes a pull has kept, by that name, ready to run in the Image or Video window with
+  their base's defaults ([#980](https://github.com/liberation-data/fornax4j/issues/980)).
+- `fornax pull` of a file that is one part of a ComfyUI model set, from a repo whose model card names the repo a
+  catalogue set's diffusion model comes from as its `base_model`, now says what runs it: the fine-tune pull for each such set
+  (`fornax pull ltx-2.5-distilled+some-org/ltx-2.5-finetune:<variant>`, at the revision named), with the variants of
+  its diffusion model and their sizes. A tag that matches several of a set's parts is refused the same way, rather
+  than asked to be narrowed to one that can't run alone. `FornaxHub.resolve`, the server's download route and Studio
+  say the same; `RepoIndex.RepoInfo` gains `baseModels`, and `FornaxHub.refuseSetParts` refuses a repo's files as
+  these do ([#898](https://github.com/liberation-data/fornax4j/issues/898)).
+- A fine-tune's refusals put what's wrong, why, and the pull to run (`→ fornax pull ... --keep ...`, with the roles
+  already kept) on lines of their own, and each command a refusal suggests settles the part it was refused for; where taking the base's
+  part would leave nothing of the repo, the refusal says so rather than suggest that pull. A
+  variant picks the files of its precision exactly (`fp8` isn't `fp8_scaled`, now a variant of its own), and a refusal
+  lists only the variants that settle every part that asks; where those parts share none (a diffusion model in GGUF
+  quants, a text encoder in fp8 and bf16), it lists the first part's and takes the base's for the rest with `--keep`.
+  Of several files of a part that the variant doesn't tell apart, such as a spatial and a temporal upscaler, both
+  bf16, the one whose header fits the base's part is taken; where none or more than one does, the refusal names the
+  part and its files rather than asking for a variant. A projector GGUF beside a text encoder is no longer taken for
+  the text encoder ([#898](https://github.com/liberation-data/fornax4j/issues/898)).
+- Fine-tunes: a GGUF text encoder that names its tensors as Hugging Face's safetensors files do, rather than as
+  llama.cpp does, and whose metadata doesn't give its shape (as some ComfyUI fine-tunes ship theirs) is now held to the
+  base's text encoder by the width and layers its tensors give. When those match, it loads as the fine-tune's own,
+  where before it was refused and the base's was offered instead. A safetensors part whose int8 weights have no
+  `.comfy_quant` config is now refused: stable-diffusion.cpp reads such weights without their scales, so the part would
+  have loaded and given wrong results
+  ([#968](https://github.com/liberation-data/fornax4j/issues/968)).
+- A fine-tune's GGUF with tensor names of 64 bytes or more, such as an LTX-2.5 diffusion model's, is no longer refused
+  as a header that can't be read. A name is held to the limit of the engine that loads the file: 159 bytes for
+  stable-diffusion.cpp, 127 for acestep.cpp and yue2.cpp, 63 for llama.cpp. A name over it is refused as too long,
+  saying which engine's limit it passes. Studio names an image or video GGUF found by reference by its header's own
+  name, rather than its file's, when its tensor names are past 63 bytes
+  ([#930](https://github.com/liberation-data/fornax4j/issues/930)).
+
+### The fornax command
+
+- `fornax video <model> "prompt"` makes a video clip with sound in its own process, without a server: a catalogue video
+  set (`ltx-2.5-distilled`, `ltx-2.5-dev`) or a fine-tune of one, rendered by the recipe a server and Studio use, and
+  written as an mp4 with ffmpeg. `--size`, `--frames`, `--fps`, `--steps`, `--cfg`, `--seed`, `--first` and `-o` are
+  checked as a server checks a request, before anything is downloaded; a terminal shows the stage, the step and about
+  how long is left, and Ctrl+C stops it between steps. Its memory check counts a clip's working memory
+  (`VideoGeneration.ACTIVATION_BYTES`, and `MemoryCheck.files` with a working size). `fornax pull` of a video set now
+  suggests it ([#947](https://github.com/liberation-data/fornax4j/issues/947)).
+- `fornax` marks its lines at a terminal: `✓` for a thing done, `⚠` for a warning, `✗` for a refusal, and the command
+  to run next in bold. Piped output, `NO_COLOR`, `TERM=dumb` and `--no-color` keep it plain, as before
+  ([#929](https://github.com/liberation-data/fornax4j/issues/929)).
+
+### Audio and plugins
+
+- Server plugins decode audio with the server's own decoder: `PluginContext.audioDecoder()` gives fornax-av's decoder
+  (MP3, Ogg Opus and Vorbis, FLAC, WebM, WAV) to 32-bit float samples, in one confined worker process the server's
+  plugins share, started on the first decode. Each call keeps to its `DecodeOptions` bounds (input size and length,
+  samples out, time, the wait for earlier calls included) and says why it didn't decode in `AudioDecodeException`'s
+  `reason()`. Empty where the server can't decode: not on Linux, no FFmpeg libraries, or no Landlock to confine the
+  worker. The `fornax` command's distribution has FFmpeg's libraries; fornax-av's `AudioDecoder.unavailable()` says
+  why it can't decode without starting its worker
+  ([#935](https://github.com/liberation-data/fornax4j/issues/935)).
+- A whole-input audio decode holds about twice `maxDecodedBytes` in the calling JVM at most, not four times: the buffer
+  it gathers into no longer grows past the limit, and is let go once the audio is taken
+  ([#937](https://github.com/liberation-data/fornax4j/issues/937)).
+
+### Studio
+
+- Studio: a model with both Chat and Vision roles (Qwen3.5 4B, Gemma 4 E4B and others) is now loaded once for both,
+  not once per role. A Vision load answers Chat requests too; a Chat request while it is loaded uses it; and a Vision
+  load after a Chat one unloads the Chat copy once it is idle. Chat alone still loads without the vision projector.
+  The Models panel lists the Chat model as loaded, with the Vision model's context, and its Unload unloads that Vision
+  model; a Chat load with another context than the Vision model's is a copy of its own, which Chat requests then use.
+  Using both roles of Qwen3.5 4B at an 8K context now takes about 4.8 GB rather than 9
+  ([#991](https://github.com/liberation-data/fornax4j/issues/991),
+  [fornax-studio#297](https://github.com/liberation-data/fornax-studio/issues/297)).
+
+### Releases and the API
+
+- Each release is published to Liberation Data's own Maven repository, https://maven.liberation-data.com, before Maven
+  Central, the same signed files, so a release can be used while Central syncs it. The repository holds the latest
+  release only; the docs show the repository line to add after Central
+  ([#923](https://github.com/liberation-data/fornax4j/issues/923)).
+- An in-process call to a model that isn't loaded (models loaded only when told to) is fornax-api's
+  `NotLoadedException`, as a server's 409 is, with `model()` the model's id and its `sizeBytes()`. fornax-core's type
+  now extends it, as fornax-core's `NoRoomException` extends fornax-api's, so a catch of fornax-api's type takes it
+  in-process too ([#952](https://github.com/liberation-data/fornax4j/issues/952)).
+- The skills plugin (0.2.20) runs Fornax4j 0.4.3 through JBang when there's no `fornax` 0.3.14 or newer on your
+  `PATH` ([#927](https://github.com/liberation-data/fornax4j/issues/927)).
+
 ## 0.4.3 (2026-12-15)
 
 Community fine-tunes of a catalogue set (LTX-2.5, FLUX, Qwen-Image, Z-Image, ...) now run as sets of their own,
