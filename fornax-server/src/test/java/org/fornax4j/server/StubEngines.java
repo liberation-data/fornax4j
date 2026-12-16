@@ -144,11 +144,14 @@ class StubEngines implements Engines {
      * as an in-process provider's call takes it ({@link org.fornax4j.api.Priority#forCall}).
      */
     final List<org.fornax4j.api.Priority> embedClasses = new CopyOnWriteArrayList<>();
+    /** The thread each embedding call ran on, beside {@link #embedClasses}: for a test of a pooled thread's reuse. */
+    final List<Thread> embedThreads = new CopyOnWriteArrayList<>();
 
     /** Each text takes its length in tokens, plus one. */
     @Override public Embeddings embed(String model, List<String> texts) {
         models.add(model);
         embedClasses.add(org.fornax4j.api.Priority.forCall(org.fornax4j.GpuGate.priority(Capability.EMBEDDING)));
+        embedThreads.add(Thread.currentThread());
         float[][] out = new float[texts.size()][];
         int tokens = 0;
         for (int i = 0; i < out.length; i++) { out[i] = new float[]{0.6f, 0.8f, 0f, i}; tokens += texts.get(i).length() + 1; }

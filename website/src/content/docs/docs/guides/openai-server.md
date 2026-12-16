@@ -205,7 +205,8 @@ live, images, video, songs and stems are batch, the rest interactive. A request 
 index's `POST /v1/embeddings` with `X-Fornax-Priority: background` makes way for anyone's chat or dictation, and waits
 for images being drawn. A video job keeps its request's class while it is made. The header only ever lowers: each engine
 call runs at the lower of its own class and the header's, so a header asking for more is no error but changes nothing
-(`live` on an image request leaves it batch), and a client can send one header on every request it makes. Any other
+(`live` on an image request leaves it batch), and a client can send one header on every request it makes. Sent more
+than once, or as a list, it is the lowest of its values, so a proxy can add `background` after a client's own. Any other
 value, on any route, is a `400` whose `param` is `X-Fornax-Priority`. A server from before the header ignores it. fornax-api's
 `RemoteServer` sends it for calls made inside `Priority.where(...)`.
 

@@ -47,7 +47,9 @@ import java.util.function.BooleanSupplier;
  *       it the device sooner would mean running it beside the parked background call, whose memory a park keeps: two
  *       long jobs' models and buffers on the device at once, which the one batch turn exists to prevent. Background
  *       work that should give way sooner is made of short calls (an index's embeddings, a few at a time), each a turn
- *       of its own, so a batch call waits for one of them at most.</li>
+ *       of its own, so a batch call waits for one of them at most. Meanwhile the batch call has no maxPark step:
+ *       maxPark bounds the park of the call holding the batch turn, and while live or interactive work keeps a
+ *       background holder parked, a batch call waiting behind it waits as long.</li>
  * </ul>
  * A batch or background call that enters a gate on a thread that holds a turn of it already (a provider's work calling
  * another model) shares that turn, and its class, rather than wait for itself.

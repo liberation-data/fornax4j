@@ -717,13 +717,21 @@ public final class FornaxServer implements AutoCloseable {
      * route runs at it ({@link Priority#where}), so each engine call it makes runs at its own kind's class, lowered to
      * this one where this one is lower ({@link Priority#forCall}), never raised: one header can go on every request a
      * client makes, and only lowers what it may. The one place a request's class is decided, so a key's own class,
-     * when keys carry one, lowers it here too.
+     * when keys carry one, lowers it here too. Sent more than once, or as a list ({@code live, background}), it is the
+     * lowest of them, not the first: a proxy that adds the header to lower a client's requests adds it after the
+     * client's own, which mustn't undo it.
      */
     static Priority requestedPriority(com.sun.net.httpserver.Headers h) {
-        String v = h.getFirst(Priority.HEADER);
-        if (v == null) return null;
-        return Priority.fromWire(v).orElseThrow(() -> ApiError.badRequest(Priority.HEADER + " is " + v.strip()
-                + ": it takes live, interactive, batch or background", Priority.HEADER));
+        List<String> sent = h.get(Priority.HEADER);
+        if (sent == null || sent.isEmpty()) return null;
+        Priority asked = null;
+        for (String line : sent)
+            for (String v : line.split(",", -1)) {
+                Priority p = Priority.fromWire(v).orElseThrow(() -> ApiError.badRequest(Priority.HEADER + " is "
+                        + v.strip() + ": it takes live, interactive, batch or background", Priority.HEADER));
+                asked = asked == null ? p : Priority.lower(asked, p);
+            }
+        return asked;
     }
 
     /** The app's route for {@code path}: the one whose path it is, or is under ({@code /api/voice/keys/k1} under {@code /api/voice/keys}); null for none. */

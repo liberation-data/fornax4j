@@ -105,11 +105,15 @@ public enum Priority {
      */
     public String wire() { return name().toLowerCase(Locale.ROOT); }
 
-    /** The class {@code name} is on the wire, in any case; empty for a name that is none. */
+    /**
+     * The class {@code name} is on the wire, in any case; empty for a name that is none. Its letters are ASCII's: a
+     * dotless {@code ı}, which {@code equalsIgnoreCase} would take for an {@code i}, is none of them.
+     */
     public static Optional<Priority> fromWire(String name) {
         if (name == null) return Optional.empty();
+        String asked = name.strip().toLowerCase(Locale.ROOT);
         for (Priority p : values())
-            if (p.name().equalsIgnoreCase(name.strip())) return Optional.of(p);
+            if (p.wire().equals(asked)) return Optional.of(p);
         return Optional.empty();
     }
 }
