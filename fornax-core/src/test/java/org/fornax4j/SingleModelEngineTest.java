@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static java.lang.foreign.ValueLayout.ADDRESS;
 import static java.lang.foreign.ValueLayout.JAVA_INT;
@@ -162,6 +163,34 @@ class SingleModelEngineTest {
             m.cancel();
             assertTrue(returned.get(5, TimeUnit.SECONDS), "woken by the cancel, while live work still has the GPU");
             assertEquals(List.of(), heard);
+            m.bindTurn(null);
+        }
+    }
+
+    /**
+     * A run cancelled while parked has its engine's cancel flag set by the time the tick returns, so the engine's poll,
+     * which reads it then, stops the run before its next graph. The cancel wakes the park before it sets the flag, so the
+     * tick asks again, as Sd's progress does, which waits for the first cancel to finish.
+     */
+    @Test void aRunStoppedWhileParkedIsCancelledInItsEngineBeforeTheTickReturns() throws Exception {
+        var flag = new AtomicBoolean();
+        Runnable slowCancel = () -> {
+            try { Thread.sleep(300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            flag.set(true);
+        };
+        GpuGate g = new GpuGate("test", Duration.ZERO, Duration.ZERO);
+        try (var m = new ModelThread("song", () -> {}, slowCancel, () -> flag.set(false));
+             var batch = g.enter(Priority.BATCH, "a song"); var live = g.enter(Priority.LIVE, "a decode")) {
+            m.bindTurn(batch);
+            var seen = new CompletableFuture<Boolean>();
+            m.submit(call -> {
+                SingleModelEngine.onProgress(new SingleModelEngine.Sink(call, null), -1, 1, MemorySegment.NULL);
+                seen.complete(flag.get());
+                return null;
+            });
+            GpuGateTest.awaitParked(g);
+            m.cancel();
+            assertTrue(seen.get(5, TimeUnit.SECONDS), "the engine's flag, read as the tick returns");
             m.bindTurn(null);
         }
     }
