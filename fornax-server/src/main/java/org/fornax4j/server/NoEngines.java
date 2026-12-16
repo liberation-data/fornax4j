@@ -5,6 +5,7 @@ import org.fornax4j.api.Capability;
 import org.fornax4j.api.ContextEstimate;
 import org.fornax4j.api.Embeddings;
 import org.fornax4j.api.Image;
+import org.fornax4j.api.Progress;
 import org.fornax4j.api.Speech;
 import org.fornax4j.api.spi.LocalProvider;
 import org.fornax4j.demucs.Stems;
@@ -46,9 +47,11 @@ final class NoEngines implements Engines {
 
     @Override public String decide(String model, String requestJson, boolean images) { throw none(model); }
 
-    @Override public List<Image> images(String model, ImageJob job) { throw none(model); }
+    @Override public List<Image> images(String model, ImageJob job, Consumer<Progress> progress,
+                                        Stopper stop) { throw none(model); }
 
-    @Override public List<Image> edit(String model, EditJob job) { throw none(model); }
+    @Override public List<Image> edit(String model, EditJob job, Consumer<Progress> progress,
+                                      Stopper stop) { throw none(model); }
 
     @Override public void checkEdit(String model, EditJob job) { throw none(model); }
 

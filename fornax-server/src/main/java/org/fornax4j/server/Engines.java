@@ -11,6 +11,7 @@ import org.fornax4j.api.Embeddings;
 import org.fornax4j.api.Image;
 import org.fornax4j.api.Speech;
 import org.fornax4j.api.Video;
+import org.fornax4j.api.Progress;
 import org.fornax4j.api.VideoProgress;
 import org.fornax4j.api.VideoRequest;
 import org.fornax4j.api.Voice;
@@ -174,14 +175,24 @@ interface Engines extends AutoCloseable {
     String decide(String model, String requestJson, boolean images);
 
     /** The images, as PNGs: the bytes the route sends as {@code b64_json}. */
-    List<Image> images(String model, ImageJob job);
+    default List<Image> images(String model, ImageJob job) { return images(model, job, p -> {}, new Stopper()); }
+
+    /**
+     * {@link #images(String, ImageJob)}, telling {@code progress} how far it has got, as fornax-api's
+     * {@code ImageMaker.generateAsync(request, progress)} tells it; {@code stop} stops the drawing at its next step (a
+     * streamed reply's client that has gone), which then ends in a CancellationException.
+     */
+    List<Image> images(String model, ImageJob job, Consumer<Progress> progress, Stopper stop);
 
     /**
      * The images the model makes of the job's images, as PNGs: the bytes the route sends as {@code b64_json}. A model
      * that edits nothing is a 400 on {@code model}; more images than it takes, or a file that doesn't decode, a 400 on
      * {@code image}; a mask for a model that takes none, a 400 on {@code mask}: each before anything is loaded.
      */
-    List<Image> edit(String model, EditJob job);
+    default List<Image> edit(String model, EditJob job) { return edit(model, job, p -> {}, new Stopper()); }
+
+    /** {@link #edit(String, EditJob)}, told and stopped as {@link #images(String, ImageJob, Consumer, Stopper)} is. */
+    List<Image> edit(String model, EditJob job, Consumer<Progress> progress, Stopper stop);
 
     /**
      * Throws as {@link #edit} would for the model's name and the job, with nothing downloaded, loaded or decoded: so

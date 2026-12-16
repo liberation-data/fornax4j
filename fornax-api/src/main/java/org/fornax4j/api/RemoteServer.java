@@ -6,6 +6,7 @@ import org.fornax4j.api.internal.Decisions;
 import org.fornax4j.api.internal.DownloadFailures;
 import org.fornax4j.api.internal.Json;
 import org.fornax4j.api.internal.Languages;
+import org.fornax4j.api.internal.ProgressComments;
 import org.fornax4j.api.internal.Requests;
 import org.fornax4j.api.internal.SpeechStream;
 import org.fornax4j.api.internal.Wav;
@@ -826,6 +827,36 @@ final class RemoteServer {
         return out;
     }
 
+    /**
+     * Images streamed by a Fornax4j Server ({@code stream: true} on an image route), read on a virtual thread of their
+     * own ({@link #streamed}): each progress comment ({@link ProgressComments}) told to {@code progress}, each event of
+     * type {@code <type>.completed} kept as an image, up to {@code data: [DONE]}; then checked as a whole reply's
+     * images are ({@link #images(Object, int)}: the {@code n} asked for, each a PNG). An error event is the exception it
+     * stands for, as a chat's; other events and comments (keep-alives) are passed over; and a stream that ends before
+     * {@code [DONE]} lost its connection. A server too old to stream images ignores {@code stream} and answers with
+     * JSON, read as a whole reply. An exception from {@code progress} fails the future and closes the stream, so the
+     * server stops at its next write.
+     */
+    private CompletableFuture<List<Image>> imagesStream(HttpRequest req, int n, String type, Consumer<Progress> progress) {
+        return streamed(req, new CompletableFuture<>(), "fornax-images-stream", () -> {}, (res, in) -> {
+            if (!res.headers().firstValue("Content-Type").orElse("").startsWith("text/event-stream"))
+                return images(reply(res.statusCode(), new String(whole(req, res), StandardCharsets.UTF_8),
+                        res.headers().firstValue("Retry-After").orElse(null)), n);
+            var events = sse(in);
+            List<Object> data = new ArrayList<>();
+            Consumer<String> comment = c -> {
+                Progress p = ProgressComments.parse(c);
+                if (p != null) progress.accept(p);
+            };
+            for (String d; (d = events.next(comment)) != null; ) {
+                if (d.equals("[DONE]")) return images(Json.obj("data", data), n);
+                Map<String, Object> event = eventJson(d);
+                if (event != null && (type + ".completed").equals(event.get("type"))) data.add(event);
+            }
+            throw new IOException("the reply ended before data: [DONE]");
+        });
+    }
+
     /** {@link #events(InputStream, ChatAssembly)}, as {@link Chat#chatAsync(List)} gives it: text, finish and tokens. */
     Reply events(InputStream in) throws IOException { return plain(events(in, new ChatAssembly(d -> {}))); }
 
@@ -1340,22 +1371,22 @@ final class RemoteServer {
 
         @Override public List<Image> edit(ImageEditRequest request) {
             need(Capability.IMAGE_EDIT);
-            return images(json(editForm(Requests.imageEdit(request))), request.n());
+            return images(json(editForm(Requests.imageEdit(request), false)), request.n());
         }
 
-        /** As {@link #generateAsync(ImageRequest, Consumer)}: {@code progress} is told nothing. */
+        /** Streamed, told and cancelled as {@link #generateAsync(ImageRequest, Consumer)} is. */
         @Override public CompletableFuture<List<Image>> editAsync(ImageEditRequest request,
                                                                   Consumer<Progress> progress) {
             need(Capability.IMAGE_EDIT);
             Objects.requireNonNull(progress, "progress");
-            return jsonAsync(editForm(Requests.imageEdit(request)), r -> images(r, request.n()));
+            return imagesStream(editForm(Requests.imageEdit(request), true), request.n(), "image_edit", progress);
         }
 
         /**
          * The request as {@code /v1/images/edits} takes it, OpenAI's multipart form: each image a PNG file under
          * {@code image}, and the fields as {@link #imageBody} sends a draw's, the size left out for the first image's.
          */
-        private HttpRequest editForm(ImageEditRequest r) {
+        private HttpRequest editForm(ImageEditRequest r, boolean stream) {
             Map<String, String> fields = new LinkedHashMap<>();
             fields.put("model", id);
             fields.put("prompt", r.prompt());
@@ -1367,6 +1398,7 @@ final class RemoteServer {
             if (r.seed() != null) fields.put("seed", String.valueOf(r.seed()));
             if (r.textEncoder() != null) fields.put("text_encoder", r.textEncoder());
             if (r.upsample()) fields.put("upsample", "true");
+            if (stream) fields.put("stream", "true");
             List<FilePart> images = new ArrayList<>();
             for (Image i : r.images()) images.add(new FilePart("image", "image.png", "image/png", i.png()));
             return form("images/edits", fields, images);
@@ -1484,14 +1516,17 @@ final class RemoteServer {
         }
 
         /**
-         * Hangs up when cancelled, but the server draws on: its reply isn't streamed ({@link #jsonAsync}), so nor is its
-         * progress, and {@code progress} is told nothing.
+         * Streamed ({@link #imagesStream}): {@code progress} is told what the server tells as it draws, and cancelling
+         * the future hangs up, which stops the drawing at its next step. A server too old to stream images answers
+         * whole: then {@code progress} is told nothing, and the server draws on after a cancel.
          */
         @Override public CompletableFuture<List<Image>> generateAsync(ImageRequest request,
                                                                       Consumer<Progress> progress) {
             need(Capability.IMAGE);
             Objects.requireNonNull(progress, "progress");
-            return jsonAsync(post("images/generations", imageBody(Requests.image(request))), r -> images(r, request.n()));
+            Map<String, Object> body = imageBody(Requests.image(request));
+            body.put("stream", true);
+            return imagesStream(post("images/generations", body), request.n(), "image_generation", progress);
         }
 
         /** The request as {@code /v1/images/generations} takes it: what is left out the server chooses, as in-process. */

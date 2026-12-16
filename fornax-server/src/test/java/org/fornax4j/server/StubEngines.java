@@ -206,12 +206,34 @@ class StubEngines implements Engines {
 
     /**
      * Black PNGs of the size asked for, encoded as fornax-sd's provider encodes them; an upsampled job's each with the
-     * caption "upsampled: " and its prompt, as its revised prompt.
+     * caption "upsampled: " and its prompt, as its revised prompt. Tells {@code progress} "Step 1 of 1" once an image,
+     * {@link #progressHeld} awaited after the first (a test's client hanging up meanwhile).
      */
-    @Override public List<Image> images(String model, ImageJob job) {
+    @Override public List<Image> images(String model, ImageJob job, Consumer<org.fornax4j.api.Progress> progress, Stopper stop) {
         models.add(model);
         requests.add(job.toString());
+        tell(job, progress, stop);
         return black(job);
+    }
+
+    /** Awaited, when set, after the first progress an image call tells, until a stop: which ends the call cancelled. */
+    volatile CountDownLatch progressHeld;
+    /** Whether an image call was stopped. */
+    volatile boolean imagesStopped;
+
+    private void tell(ImageJob job, Consumer<org.fornax4j.api.Progress> progress, Stopper stop) {
+        for (int i = 1; i <= job.n(); i++) {
+            progress.accept(new org.fornax4j.api.Progress(i, job.n(), "Image " + i + " of " + job.n()));
+            CountDownLatch held = progressHeld;
+            if (i == 1 && held != null) {
+                try { while (!held.await(10, java.util.concurrent.TimeUnit.MILLISECONDS) && !stop.requested()) { } }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            if (stop.requested()) {
+                imagesStopped = true;
+                throw new java.util.concurrent.CancellationException("stopped");
+            }
+        }
     }
 
     private static List<Image> black(ImageJob job) {
@@ -244,7 +266,7 @@ class StubEngines implements Engines {
      * here, takes up to 4 images and a mask; a catalogue set is checked as fornax-sd's provider checks it, and takes no
      * mask, as the server's engines refuse one.
      */
-    @Override public List<Image> edit(String model, EditJob job) {
+    @Override public List<Image> edit(String model, EditJob job, Consumer<org.fornax4j.api.Progress> progress, Stopper stop) {
         checkEdit(model, job);
         for (ImageFile f : job.images()) f.decode();
         if (job.mask() != null) job.mask().decode();
@@ -258,6 +280,7 @@ class StubEngines implements Engines {
         edited.add(model + "|" + job.image() + "|" + String.join(",", job.images().stream()
                 .map(f -> f.format() + " " + f.width() + "x" + f.height()).toList()) + "|"
                 + (job.mask() == null ? "no mask" : "mask " + job.mask().format() + " " + job.mask().width() + "x" + job.mask().height()));
+        tell(job.image(), progress, stop);
         return black(job.image());
     }
 

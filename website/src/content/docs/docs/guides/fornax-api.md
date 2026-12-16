@@ -215,8 +215,9 @@ The kinds a Fornax4j Server runs beside chat have their interfaces too, in-proce
 `fornax-acestep` or `fornax-yue2`, and `fornax-demucs`) or on a server alike: a `Reranker` scores documents against a
 query, best first; an `ImageEditor` makes new images of the PNGs it is given, as its prompt says (the first image's
 size by default); a `SongMaker` makes a song from a style and lyrics, handed back with its seed; and a `StemSeparator`
-splits a song into its stems. A song takes minutes, so `songAsync` (as `editAsync`) doesn't hold the calling thread:
-cancelling it stops the engine in-process, but on a server only hangs up, as the server's reply isn't streamed. The
+splits a song into its stems. A song takes minutes, so `songAsync` doesn't hold the calling thread: cancelling it stops
+the engine in-process, but on a server only hangs up, as the server's reply isn't streamed. (`editAsync`'s is, so
+cancelling it stops a server's drawing too.) The
 audio is a `Track`, stereo samples with `wav()`, on the 16-bit grid of a server's WAV either way.
 
 <!-- snippet: FornaxApi#others -->

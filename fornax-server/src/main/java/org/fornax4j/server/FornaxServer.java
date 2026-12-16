@@ -25,6 +25,7 @@ import org.fornax4j.api.internal.ContentTokens;
 import org.fornax4j.api.internal.Decisions;
 import org.fornax4j.api.internal.Hosting;
 import org.fornax4j.api.internal.Languages;
+import org.fornax4j.api.internal.ProgressComments;
 import org.fornax4j.api.internal.Requests;
 import org.fornax4j.api.internal.Resampling;
 import org.fornax4j.api.internal.SpeechPieces;
@@ -117,7 +118,8 @@ import java.util.function.Function;
  *   <li>{@code POST /v1/images/generations}: PNGs as {@code b64_json}; {@code size}, {@code n}, and {@code seed},
  *       {@code steps}, {@code cfg_scale}, {@code text_encoder} (another text encoder in the server's cache, in
  *       place of the model's own) and {@code upsample} (the prompt rewritten by the model's prompt upsampler first, as
- *       each image's {@code revised_prompt}) beyond OpenAI's</li>
+ *       each image's {@code revised_prompt}) beyond OpenAI's; {@code stream: true} for server-sent events, with
+ *       progress comments ({@link #streamImages})</li>
  *   <li>{@code POST /v1/images/edits}: the images sent (multipart, PNG or JPEG) edited as the prompt says by an image
  *       set that edits (Qwen-Image-Edit, FLUX.2 [klein], FLUX 3 Image Klein), answered as {@code /v1/images/generations} is</li>
  *   <li>{@code POST /v1/audio/speech} (WAV, at {@code sample_rate} beyond OpenAI's if asked; streamed a sentence at a
@@ -1421,8 +1423,60 @@ public final class FornaxServer implements AutoCloseable {
     private void images(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
         ImageJob job = imageJob(body);
+        boolean stream = streamed(body.get("stream"));
         String model = ChatRequest.model(body, engines.defaultModel(Capability.IMAGE));
-        sendImages(ex, engines.images(model, job), job);
+        if (stream) streamImages(ex, job, "image_generation", (progress, stop) -> engines.images(model, job, progress, stop));
+        else sendImages(ex, engines.images(model, job), job);
+    }
+
+    /** An image route's {@code stream}: true or false, or left out (false); anything else a 400 on it. */
+    static boolean streamed(Object stream) {
+        if (stream != null && !(stream instanceof Boolean))
+            throw ApiError.badRequest("stream must be true or false", "stream");
+        return Boolean.TRUE.equals(stream);
+    }
+
+    /** What a streamed image route draws: told how far it has got, and stopped when its client has gone. */
+    private interface Drawing {
+        List<Image> draw(Consumer<org.fornax4j.api.Progress> progress, Stopper stop);
+    }
+
+    /**
+     * {@code stream: true} on either image route: server-sent events, as OpenAI streams images. How far it has got as it
+     * goes, in comments, which OpenAI's clients skip ({@link ProgressComments}: {@code : fornax progress {...}}, the
+     * shape of an MCP progress notification); then each image, in order of its seed, as an event of its own of type
+     * {@code <type>.completed} ({@code image_generation.completed}, {@code image_edit.completed}) with its PNG as
+     * {@code b64_json}, the prompt it was drawn from as {@code revised_prompt} where that isn't the request's, and
+     * {@code created}, {@code size} and {@code output_format}, as OpenAI's has them; then {@code [DONE]}. A request
+     * refused before anything is streamed is refused with its status; a failure after, with an error event, as a
+     * streamed chat's. A client that hangs up stops the drawing at its next step: a reply that isn't streamed writes
+     * nothing until it is done, so the server can't tell.
+     */
+    private void streamImages(HttpExchange ex, ImageJob job, String type, Drawing drawing) {
+        Stopper stopper = new Stopper();
+        generating.add(stopper);
+        Sse sse = new Sse(ex, stopper::stop);
+        try {
+            List<Image> images = drawing.draw(p -> sse.comment(ProgressComments.comment(p)), stopper);
+            if (stopper.requested()) throw new CancellationException("the client has gone");
+            release(ex);   // an edit's files, held while they were drawn from: free before the images go out
+            long created = System.currentTimeMillis() / 1000;
+            for (Image img : images) {
+                Map<String, Object> event = Json.obj("type", type + ".completed",
+                        "b64_json", java.util.Base64.getEncoder().encodeToString(img.png()), "created", created,
+                        "size", job.width() + "x" + job.height(), "output_format", "png");
+                if (img.revisedPrompt() != null) event.put("revised_prompt", img.revisedPrompt());
+                sse.data(event);
+            }
+            sse.done();
+        } catch (RuntimeException e) {
+            if (!sse.abandon()) streamError(sse, e);
+            else throw e;
+        } finally {
+            generating.remove(stopper);
+            release(ex);
+            sse.close();
+        }
     }
 
     /**
@@ -1529,7 +1583,7 @@ public final class FornaxServer implements AutoCloseable {
     /** The form fields that are numbers, sent as text, read as JSON numbers: as {@link #imageJob} takes them. */
     private static final Set<String> NUMBER_FIELDS = Set.of("n", "steps", "seed", "cfg_scale");
     /** The form fields that are booleans, sent as the text {@code true} or {@code false}, read as JSON's. */
-    private static final Set<String> BOOLEAN_FIELDS = Set.of("upsample");
+    private static final Set<String> BOOLEAN_FIELDS = Set.of("upsample", "stream");
     /** The form's file fields, read as images ({@link ImageFile}): every other part without a file name is a field. */
     private static final Set<String> EDIT_FILES = Set.of("image", "image[]", "mask");
 
@@ -1552,7 +1606,17 @@ public final class FornaxServer implements AutoCloseable {
         var parts = Multipart.all(ex.getRequestHeaders().getFirst("Content-Type"), bytes(ex));
         EditJob job = editJob(parts);
         String model = Multipart.model(Multipart.byName(parts), engines.defaultModel(Capability.IMAGE_EDIT));
+        Multipart.Part streamPart = Multipart.byName(parts).get("stream");
+        boolean stream = streamed(streamPart == null ? null : field("stream", streamPart.text()));
         engines.checkEdit(model, job);   // refused before it waits for another edit, or its set downloads
+        if (stream) {
+            streamImages(ex, job.image(), "image_edit", (progress, stop) -> {
+                enter(editing);
+                try { return engines.edit(model, job, progress, stop); }
+                finally { editing.release(); }
+            });
+            return;
+        }
         List<Image> images;
         enter(editing);
         try { images = engines.edit(model, job); }

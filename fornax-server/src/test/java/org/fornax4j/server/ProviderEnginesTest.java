@@ -1603,6 +1603,16 @@ class ProviderEnginesTest {
             });
         }
 
+        /** {@link #edit(String, ImageRequest, List)}, off the calling thread, telling {@code progress} "Step 1 of 1" once drawn. */
+        @Override public CompletableFuture<List<Image>> editAsync(String model, ImageRequest request,
+                List<java.awt.image.BufferedImage> images, java.util.function.Consumer<org.fornax4j.api.Progress> progress) {
+            return CompletableFuture.supplyAsync(() -> {
+                List<Image> drawn = edit(model, request, images);
+                progress.accept(new org.fornax4j.api.Progress(1, 1, "Step 1 of 1"));
+                return drawn;
+            });
+        }
+
         @Override public void check(Found f, boolean images) { if (refusal != null) throw refusal; }
 
         @Override public void checkTools(Found f) { if (toolsRefusal != null) throw toolsRefusal; }
@@ -1708,7 +1718,7 @@ class ProviderEnginesTest {
             @Override public CompletableFuture<List<Image>> editAsync(
                     org.fornax4j.api.ImageEditRequest request,
                     java.util.function.Consumer<org.fornax4j.api.Progress> progress) {
-                throw new UnsupportedOperationException("the server edits on its own thread");
+                throw new UnsupportedOperationException("the server edits through ImageEdits");
             }
 
             @Override public org.fornax4j.api.Song song(org.fornax4j.api.SongRequest request) {
@@ -1735,9 +1745,17 @@ class ProviderEnginesTest {
                 });
             }
 
+            /**
+             * {@link #generate}, off the calling thread, telling {@code progress} "Step 1 of 1" once drawn: never before
+             * the lease, which refuses a model not loaded as the provider's does, before anything is told.
+             */
             @Override public CompletableFuture<List<Image>> generateAsync(ImageRequest request,
                     java.util.function.Consumer<org.fornax4j.api.Progress> progress) {
-                throw new UnsupportedOperationException("the server draws on its own thread");
+                return CompletableFuture.supplyAsync(() -> {
+                    List<Image> drawn = generate(request);
+                    progress.accept(new org.fornax4j.api.Progress(1, 1, "Step 1 of 1"));
+                    return drawn;
+                });
             }
 
             @Override public Speech speak(String text, String voice, float speed) {

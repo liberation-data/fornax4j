@@ -36,9 +36,9 @@ public interface ImageMaker extends Model {
      * {@link #generate(ImageRequest)}, off the calling thread: an image takes seconds on a GPU and minutes on a CPU. The
      * future fails as {@link #generate} does, with the exception itself rather than a wrapper.
      *
-     * <p>Cancelling the future stops the drawing in-process, at its next step. On a Fornax4j Server it stops the wait and
-     * hangs up, but the server goes on drawing the image under way (and the others asked for) until it is done: a reply
-     * that isn't streamed writes nothing until then, so the server can't tell that its client has gone.
+     * <p>Cancelling the future stops the drawing at its next step, in-process or on a Fornax4j Server: from a server the
+     * reply is streamed, and hanging up stops it. A server too old to stream images answers whole, and goes on drawing
+     * the image under way (and the others asked for) until it is done, as it can't tell that its client has gone.
      */
     default CompletableFuture<List<Image>> generateAsync(ImageRequest request) { return generateAsync(request, p -> {}); }
 
@@ -46,7 +46,8 @@ public interface ImageMaker extends Model {
      * {@link #generateAsync(ImageRequest)}, telling {@code progress} how far it has got: while it waits its turn for the
      * model, as it loads the model (if it has to), as the model rewrites the prompt ({@link ImageRequest#upsample}), and
      * after each sampling step, counted across every image asked for ({@link Progress#total}: the images times the
-     * steps; 0 while the steps aren't known). Take each as where the drawing is now, not as one call per step: a step
+     * steps; 0 while the steps aren't known). From a Fornax4j Server it is told what the server tells, streamed; a server
+     * too old to stream images tells nothing. Take each as where the drawing is now, not as one call per step: a step
      * may go untold. {@code progress} is called on a thread of Fornax4j's, not the caller's, so it should return
      * quickly; an exception it throws fails the call. A request refused up front is thrown here, before a future is
      * made.

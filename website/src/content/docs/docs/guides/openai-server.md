@@ -405,7 +405,8 @@ megapixels (2048x2048, or 4096x1024; default 1024x1024); `n` makes up to 8, with
 Beyond OpenAI's: `seed`, `steps` (default 20, 8 for the two Turbos, 16 for flux3-klein; at most 100)
 and `cfg_scale` (4.0 for flux2-klein, 2.5 for the Qwen-Image models, 1.0 for flux3-klein, z-image-turbo and ernie-image-turbo). Images come back as `b64_json` PNGs; the
 server keeps no files, so `response_format: "url"` is refused. The reply comes when every image is drawn, so a client
-that hangs up before then doesn't stop the drawing: the server can't tell it has gone until it writes.
+that hangs up before then doesn't stop the drawing: the server can't tell it has gone until it writes. With
+`stream: true` it can (see [below](#streamed-images)).
 `qwen-image-edit` needs a picture to edit, which this route doesn't take: it is refused here, and runs at
 [`/v1/images/edits`](#image-edits).
 
@@ -445,6 +446,25 @@ A caption longer than an image prompt may be (4000 characters) is a `500` on `up
 (`upsampled_prompt_too_long`): the request was valid and the model's answer wasn't, but the upsampler decodes
 greedily, so the same request gets the same caption again; leave `upsample` out for it.
 
+#### Streamed images
+
+`stream: true` (on `/v1/images/edits`, the form's text `true`; anything but `true` or `false` is a `400` on `stream`)
+answers with server-sent events, as OpenAI streams images. As the images are drawn, the server sends comments that say
+how far it has got, in the shape of an MCP progress notification:
+
+```
+: fornax progress {"progress":5.0,"total":16.0,"message":"Image 2 of 4, step 1 of 4"}
+```
+
+`total` is the steps of every image asked for (0 while it isn't known), `progress` never goes down, and before the first
+step the message says what it waits on ("Waiting for the model", "Loading the model", "Rewriting the prompt").
+OpenAI's clients skip comments. Then each image is an event of its own, in order of its seed, of type
+`image_generation.completed` (`image_edit.completed` for an edit) with its PNG as `b64_json`, `revised_prompt` where
+upsampled, `created`, `size` and `output_format`, and the stream ends with `data: [DONE]`. A request refused before
+anything is sent is refused with its status, as a reply that isn't streamed is; a failure after, with an error event.
+A client that hangs up stops the drawing at its next step. fornax-api's `generateAsync` and `editAsync` stream, and give
+the progress to their caller ([Progress and logs](/docs/guides/images/#progress-and-logs)).
+
 ### Image edits
 
 `POST /v1/images/edits` edits images as its prompt says, in OpenAI's multipart shape, so its clients' `images.edit`
@@ -478,7 +498,8 @@ curl http://127.0.0.1:54154/v1/images/edits -F model=qwen-image-edit -F prompt="
 - `mask`: none of these models takes one (they edit the whole picture as the prompt says, and stable-diffusion.cpp's
   mask marks what to repaint of a starting image, which they don't start from), so a mask is a `400` on `mask` rather
   than dropped: say in the prompt what to change.
-- `n`, `size`, `seed`, `steps`, `cfg_scale`, `text_encoder`, `upsample` (the form's text `true` or `false`) and
+- `n`, `size`, `seed`, `steps`, `cfg_scale`, `text_encoder`, `upsample` and `stream` (each the form's text `true` or
+  `false`; [streamed](#streamed-images) as a draw is) and
   `response_format` (`b64_json` only), as `/v1/images/generations` takes them and with its limits, each a `400` (a
   `404` for a text encoder or an upsampler not on disk) on its own name. An upsampled edit's prompt is rewritten around
   the images, which the upsampler is shown. `size` left out (or `auto`) is the first image's,

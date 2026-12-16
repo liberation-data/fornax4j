@@ -457,7 +457,9 @@ List<Image> images = fornax.imageMaker("flux2-klein")
         .join();
 ```
 
-From a Fornax4j Server it is told nothing yet: an images reply isn't streamed.
+From a Fornax4j Server the call is [streamed](/docs/guides/openai-server/#streamed-images), and the server's progress
+is told the same way; cancelling the future then stops the server's drawing too. A server too old to stream images
+answers whole, and tells nothing.
 
 On `DiffusionModel` itself, `generate(request, onStep)` and `generateAsync(request, onStep)` tell that run's own
 sink each step. `onProgress` and `onLog` are process-wide.

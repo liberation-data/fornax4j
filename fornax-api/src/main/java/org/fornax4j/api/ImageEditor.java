@@ -36,8 +36,8 @@ public interface ImageEditor extends Model {
 
     /**
      * {@link #edit(ImageEditRequest)}, off the calling thread, as {@link ImageMaker#generateAsync} is: cancelling the
-     * future stops the drawing in-process, at its next step; on a Fornax4j Server it hangs up, but the server draws on
-     * (its reply isn't streamed, so it can't tell).
+     * future stops the drawing at its next step, in-process or on a Fornax4j Server, whose reply is streamed (a server
+     * too old to stream images draws on).
      */
     default CompletableFuture<List<Image>> editAsync(ImageEditRequest request) { return editAsync(request, p -> {}); }
 
