@@ -1330,7 +1330,9 @@ class FornaxServerTest {
                 + "\"n\": 2, \"upsample\": true, \"stream\": true}");
         assertEquals(200, r.statusCode(), r.body());
         assertTrue(r.headers().firstValue("Content-Type").orElseThrow().startsWith("text/event-stream"));
-        assertTrue(r.body().contains(": fornax progress {\"progress\":1.0,\"total\":2.0,\"message\":\"Image 1 of 2\"}\n\n"), r.body());
+        assertTrue(r.body().contains(": fornax progress {\"progress\":1.0,\"total\":2.0,\"message\":\"Image 1 of 2\",\"remaining\":2.5}\n\n"), r.body());
+        assertTrue(r.body().contains(": fornax progress {\"progress\":2.0,\"total\":2.0,\"message\":\"Image 2 of 2\"}\n\n"),
+                "no estimate: no remaining: " + r.body());
         assertTrue(r.body().indexOf("Image 2 of 2") < r.body().indexOf("data: "), "progress before the images: " + r.body());
         assertTrue(r.body().endsWith("data: [DONE]\n\n"), r.body());
         List<Object> images = events(r.body());
@@ -1358,7 +1360,7 @@ class FornaxServerTest {
         var r = edit(FormPart.field("model", "qwen-image-edit"), FormPart.field("prompt", "make it night"),
                 FormPart.file("image", picture("png", 64, 64)), FormPart.field("stream", "true"));
         assertEquals(200, r.statusCode(), r.body());
-        assertTrue(r.body().contains(": fornax progress {\"progress\":1.0,\"total\":1.0,\"message\":\"Image 1 of 1\"}"), r.body());
+        assertTrue(r.body().contains(": fornax progress {\"progress\":1.0,\"total\":1.0,\"message\":\"Image 1 of 1\",\"remaining\":2.5}"), r.body());
         List<Object> images = events(r.body());
         assertEquals(1, images.size());
         assertEquals("image_edit.completed", get(images.getFirst(), "type"));
