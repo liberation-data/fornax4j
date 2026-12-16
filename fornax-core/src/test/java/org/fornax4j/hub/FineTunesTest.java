@@ -1704,6 +1704,30 @@ class FineTunesTest {
         assertEquals(Set.of(), ModelCatalog.declared(impostor));
     }
 
+    // ---- browsing the Hub for a set's fine-tunes ----
+
+    @Test void aSetsFineTunesAreAskedOfTheHubByItsDiffusionModelsRepoLorasAndItsOwnReposPassedOver() throws Exception {
+        fake.searchAnswer = "[{\"id\":\"acme/Tune\",\"downloads\":9,\"likes\":1,\"gated\":false},"
+                + "{\"id\":\"acme/style-lora\",\"downloads\":8,\"tags\":[\"base_model:adapter:" + BASE_REPO + "\"]},"
+                + "{\"id\":\"" + BASE_REPO.toUpperCase(java.util.Locale.ROOT) + "\",\"downloads\":7},"
+                + "{\"id\":\"acme/Other\",\"downloads\":6,\"gated\":\"auto\",\"cardData\":{\"license\":\"mit\"}}]";
+        var found = hub(false).fineTunesOf("tiny-distilled", "tune", 5);
+        assertEquals(List.of("acme/Tune", "acme/Other"), found.stream().map(RepoIndex.Derived::repo).toList());
+        assertTrue(found.get(1).gated());
+        assertEquals("mit", found.get(1).license());
+        assertTrue(fake.searches.get(0).contains("filter=base_model:" + BASE_REPO), fake.searches.get(0));
+        assertTrue(fake.searches.get(0).contains("search=tune"), fake.searches.get(0));
+        assertEquals(1, hub(false).fineTunesOf("tiny-distilled", null, 1).size());
+    }
+
+    @Test void onlyACatalogueSetThatTakesAFineTunesPartsIsBrowsed() {
+        var none = assertThrows(IllegalArgumentException.class, () -> hub(false).fineTunesOf("no-such-set", null, 5));
+        assertTrue(none.getMessage().contains("tiny-distilled"), none.getMessage());
+        assertTrue(fake.searches.isEmpty());
+        assertEquals(HubException.Reason.OFFLINE,
+                assertThrows(HubException.class, () -> hub(true).fineTunesOf("tiny-distilled", null, 5)).reason());
+    }
+
     @Test void theCataloguesLookupFindsAKeptFineTuneByItsReference() throws Exception {
         ModelSet turbo = ModelCatalog.require("z-image-turbo");
         String commit = "0123456789abcdef0123456789abcdef01234567";

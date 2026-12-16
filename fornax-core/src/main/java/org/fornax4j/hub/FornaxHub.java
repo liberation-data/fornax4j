@@ -340,6 +340,29 @@ public final class FornaxHub {
                 + String.join(", ", fineTunable().stream().map(ModelSet::id).toList())));
     }
 
+    /**
+     * The Hub's repos that may be fine-tunes of the catalogue set {@code base} (named as {@link #fineTuneBaseOf} names it),
+     * to choose one from before planning it (#931): those whose card names the repo the set's diffusion model (its first
+     * part) comes from as their {@code base_model} ({@link RepoIndex#derived}), whose name holds {@code search} where one
+     * is given, most downloaded first, {@code limit} at most. Passed over: an adapter alone (a LoRA, which no set takes in
+     * place of a part), and a repo a catalogue set's parts come from. What a repo really holds is for its plan to say;
+     * this is the Hub's word only, without reading any repo.
+     *
+     * @throws IllegalArgumentException for a base that isn't a multi-part image or video set of this hub's catalogue
+     * @throws HubException as the Hub refuses the search, and offline
+     */
+    public List<RepoIndex.Derived> fineTunesOf(String base, String search, int limit) throws IOException {
+        ModelSet set = fineTuneBase(new FineTuneRef(base, "none/none", null, null));
+        if (!fineTunable().contains(set)) throw new IllegalArgumentException(set.id() + " can't take a fine-tune's parts: "
+                + "only a multi-part image or video set can, such as " + String.join(", ", fineTunable().stream().map(ModelSet::id).toList()));
+        java.util.Set<String> ours = new java.util.HashSet<>();
+        for (ModelSet m : catalogue)
+            for (ModelSet.Part p : m.parts()) for (ModelSet.Source src : p.sources()) ours.add(src.repo().toLowerCase(java.util.Locale.ROOT));
+        int n = Math.max(1, Math.min(RepoIndex.MAX_DERIVED, limit));
+        return index.derived(set.parts().get(0).primary().repo(), search, RepoIndex.MAX_DERIVED).stream()
+                .filter(d -> !d.adapter() && !ours.contains(d.repo().toLowerCase(java.util.Locale.ROOT))).limit(n).toList();
+    }
+
     /** The catalogue's sets a fine-tune can be of: multi-part image and video sets. */
     private List<ModelSet> fineTunable() {
         return catalogue.stream().filter(m -> FineTunes.KINDS.contains(m.kind()) && m.parts().size() > 1).toList();

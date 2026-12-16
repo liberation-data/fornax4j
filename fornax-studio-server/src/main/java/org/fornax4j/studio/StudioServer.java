@@ -133,6 +133,10 @@ import java.util.regex.Pattern;
  *                                  in a 200, nothing downloaded. 400 for a missing base or repo, a repo, revision
  *                                  or variant that isn't one, a base no fine-tune can be of, or a role to keep the base hasn't; 404 (code model_not_found, field base) for a base that is no set; the Hub's
  *                                  refusals as for a lookup (403 gated or TOKEN_REFUSED, 404 no such repo or revision, 503 OFFLINE, 502 another)
+ * GET  /api/models/finetune/browse?base=<set>&q=<words>   the Hub's repos whose card names the set's diffusion model as their base_model, whose name holds the words
+ *                                  where given, most downloaded first, 30 at most, LoRAs and the catalogue's own repos passed over ({@link FornaxHub#fineTunesOf}): {base, repos: [{repo,
+ *                                  downloads, likes, gated, license}]}; the Hub's word only, no repo read. 400 no base, or one no fine-tune can be of; 404 (field base) no such set;
+ *                                  503 (reason OFFLINE) under HF_HUB_OFFLINE, the Hub not asked; 502 another refusal of the Hub's
  * POST /api/models/pull/cancel {id}     stops its download; what has arrived stays, for the next pull to resume (on a server, it is deleted there)
  * GET  /api/models/files    this computer's cache ({@link CachedFiles}): {onServer, files: [{repo, file, size, state (ready or unreadable), reason}], partials: [{repo, file, etag, bytesSoFar, size, downloading, resume (the id a pull resumes it with)}]}; with a server, onServer true and nothing listed
  * POST /api/models/files/delete {repo, file} | {repo, etag}  deletes a cached file, or discards an interrupted download: {bytesFreed, removed}; 409 (code DOWNLOADING) while a download holds it, (IN_USE) for a loaded model's file, 404 when nothing was there, 400 with a server or for a bad repo or path
@@ -374,6 +378,7 @@ public final class StudioServer {
         });
         route("/api/models/pull", "POST", Feature.PULL, this::pull);
         route("/api/models/finetune/plan", "POST", Feature.PULL, this::fineTunePlan);
+        route("/api/models/finetune/browse", "GET", Feature.PULL, this::fineTuneBrowse);
         route("/api/hub", "GET", ex -> json(ex, 200, Json.obj("tokenSet", pulls.hasToken())));
         route("/api/hub/token", "POST", Feature.HUB_TOKEN, ex -> {
             pulls.token(token(body(ex)));
@@ -2004,6 +2009,30 @@ public final class StudioServer {
                 case OFFLINE -> 503;
                 default -> 502;
             }, hubFailure(id, e));
+        }
+    }
+
+    /** How many repos {@link #fineTuneBrowse} lists: a page to search in, not the Hub's whole list. */
+    static final int BROWSE_LIMIT = 30;
+
+    /**
+     * The Hub's repos that may be fine-tunes of a set ({@code ?base=<set>&q=<words>}), for the person to search and open
+     * one's plan from ({@link FornaxHub#fineTunesOf}): only what the Hub lists for what is searched, no list of Studio's own.
+     * Asks the Hub's search with this computer's access, with or without a server; reads no repo.
+     */
+    private void fineTuneBrowse(HttpExchange ex) throws IOException {
+        String base = query(ex, "base"), q = query(ex, "q");
+        if (base == null || base.isBlank()) throw new IllegalArgumentException("base is required");
+        FornaxHub hub = pulls.hub(null);
+        if (hub.fineTuneBaseOf(new org.fornax4j.hub.FineTuneRef(base.strip(), "none/none", null, null)).isEmpty())
+            throw new NotFound("no model set named " + base.strip(), "base");
+        try {
+            List<Object> repos = new ArrayList<>();
+            for (var d : hub.fineTunesOf(base.strip(), q, BROWSE_LIMIT))
+                repos.add(Json.obj("repo", d.repo(), "downloads", d.downloads(), "likes", d.likes(), "gated", d.gated(), "license", d.license()));
+            json(ex, 200, Json.obj("base", base.strip(), "repos", repos));
+        } catch (HubException e) {
+            json(ex, e.reason() == HubException.Reason.OFFLINE ? 503 : 502, hubFailure(base.strip(), e));
         }
     }
 

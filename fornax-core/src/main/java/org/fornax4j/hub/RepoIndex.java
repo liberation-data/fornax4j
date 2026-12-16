@@ -248,6 +248,61 @@ public final class RepoIndex {
     }
 
     /**
+     * A repo the Hub lists as made from another ({@link #derived}): its {@code owner/name}, its downloads and likes as the
+     * Hub counts them, whether it is gated, and its licence as its card states it ({@link #license(Object)}), null where
+     * it states none. {@code adapter}: the Hub tags it an adapter of the model (a LoRA) and nothing else, which no
+     * catalogue set takes in place of a part.
+     */
+    public record Derived(String repo, long downloads, long likes, boolean gated, String license, boolean adapter) { }
+
+    /** The most repos {@link #derived} asks the Hub for at once. */
+    public static final int MAX_DERIVED = 100;
+
+    /**
+     * The repos whose model card names {@code base} as their {@code base_model}, as the Hub's model search lists them
+     * ({@code /api/models?filter=base_model:<base>}): with {@code search} (null or blank: none), only those whose name
+     * holds it, as the Hub matches it; most downloaded first, {@code limit} at most (1 to {@link #MAX_DERIVED}). Read to
+     * {@link #MAX_LISTING_BYTES} at most, as {@link #info} reads a file list. One page only: what the person looks for
+     * is found by searching, not by paging through every repo made from a popular model.
+     *
+     * @throws HubException             offline, or as the Hub refuses the search ({@code RATE_LIMITED}, ...)
+     * @throws IllegalArgumentException when the endpoint is one {@link #endpoint(URI)} refuses, with its message
+     */
+    public List<Derived> derived(String base, String search, int limit) throws IOException {
+        if (offline) throw new HubException(Reason.OFFLINE, base, "Finding what is made from " + base + " needs the Hub, and "
+                + "HF_HUB_OFFLINE is set. Unset it to search the Hub.");
+        int n = Math.max(1, Math.min(MAX_DERIVED, limit));
+        String q = "filter=" + encode("base_model:" + base) + (search == null || search.isBlank() ? "" : "&search=" + encode(search.strip()))
+                + "&sort=downloads&direction=-1&limit=" + n
+                + "&expand%5B%5D=downloads&expand%5B%5D=likes&expand%5B%5D=gated&expand%5B%5D=cardData&expand%5B%5D=tags";
+        HubToken.Found token = this.token.get();
+        HttpResponse<InputStream> r = get(URI.create(this.endpoint.get() + "/api/models?" + q), base, null, null, token);
+        byte[] body;
+        try (InputStream in = r.body()) {
+            if (r.statusCode() != 200) throw failure(r.statusCode(), base, "main", token);
+            body = in.readNBytes(MAX_LISTING_BYTES + 1);
+        }
+        if (body.length > MAX_LISTING_BYTES) throw new HubException(Reason.PROTOCOL, base, base + ": the Hub's search answer is over "
+                + (MAX_LISTING_BYTES >> 20) + " MiB, more than Fornax reads");
+        if (!(Json.parse(new String(body, StandardCharsets.UTF_8)) instanceof List<?> found))
+            throw new HubException(Reason.PROTOCOL, base, base + ": the Hub's search answer isn't a list");
+        List<Derived> out = new ArrayList<>();
+        for (Object o : found) {
+            if (!(o instanceof Map<?, ?> m) || !(m.get("id") instanceof String repo) || !REPO_NAME.matcher(repo).matches()) continue;
+            List<String> tags = m.get("tags") instanceof List<?> t ? t.stream().filter(String.class::isInstance).map(String.class::cast).toList() : List.of();
+            String lower = base.toLowerCase(java.util.Locale.ROOT);
+            java.util.function.Predicate<String> as = kind -> tags.stream().anyMatch(t -> t.toLowerCase(java.util.Locale.ROOT)
+                    .equals("base_model:" + kind + ":" + lower));
+            boolean adapter = as.test("adapter") && !as.test("finetune") && !as.test("quantized") && !as.test("merge");
+            out.add(new Derived(repo, count(m.get("downloads")), count(m.get("likes")), gated(m), license(m), adapter));
+            if (out.size() == n) break;
+        }
+        return List.copyOf(out);
+    }
+
+    private static long count(Object v) { return v instanceof Number x ? Math.max(0, x.longValue()) : 0; }
+
+    /**
      * The most of a GGUF {@link #ggufMetadata} reads: 256 KiB, asked for with a {@code Range}. The keys before a header's
      * tokenizer (its architecture, hyperparameters and pooling type) are a few KB; the tokenizer's arrays after them
      * are megabytes, and aren't read.

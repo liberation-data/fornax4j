@@ -138,6 +138,18 @@ public final class FakeHub implements AutoCloseable {
     /** How many requests for a file's bytes, headers' included, the CDN has had. */
     public int contentRequests() { return gets.values().stream().mapToInt(AtomicInteger::get).sum(); }
 
+    /** The queries of the Hub's model searches asked (/api/models?…), decoded, in order. */
+    public final List<String> searches = new CopyOnWriteArrayList<>();
+    /** The search's answer: its status and body; 200 with no repos until set. */
+    public volatile int searchStatus = 200;
+    public volatile String searchAnswer = "[]";
+
+    // /api/models?filter=…: the Hub's model search, answered as set
+    private void search(HttpExchange x) throws IOException {
+        searches.add(java.net.URLDecoder.decode(x.getRequestURI().getRawQuery() == null ? "" : x.getRequestURI().getRawQuery(), StandardCharsets.UTF_8));
+        send(x, searchStatus, searchAnswer);
+    }
+
     /** Requests for a repo's file list (/api/models/<repo>/revision/<rev>), as "repo@rev". */
     final List<String> listings = new CopyOnWriteArrayList<>();
 
@@ -167,6 +179,7 @@ public final class FakeHub implements AutoCloseable {
     private void hub(HttpExchange x) throws IOException {
         try (x) {
             requests.incrementAndGet();
+            if (x.getRequestURI().getPath().equals("/api/models")) { search(x); return; }
             if (x.getRequestURI().getPath().startsWith("/api/models/")) { list(x); return; }
             String[] seg = x.getRequestURI().getPath().split("/", 6);
             if (seg.length < 6 || !seg[3].equals("resolve")) { send(x, 404, null); return; }
