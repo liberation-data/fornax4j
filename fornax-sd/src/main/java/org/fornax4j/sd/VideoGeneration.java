@@ -39,6 +39,14 @@ public final class VideoGeneration {
     private static final float[] REFINE_SIGMAS = {0.85f, 0.725f, 0.4219f, 0.0f};
     /** The CRF of the H.264 frame a two-stage first frame goes through, as LTXVPreprocess's 18. */
     static final int KEYFRAME_CRF = 18;
+    /**
+     * What a clip takes besides the set's files: the most memory (the GPU's and the process's, at one instant) that
+     * LTX-2.5 distilled's default clip took above the files' size, measured on Vulkan on a Strix Halo (a 672x448 draft
+     * refined at 1344x896, 49 frames, with sound: 45.4 GB, less the set's 39.7 GB). A larger clip takes more. A server
+     * counts it in the set's size in its budget; {@code fornax video} in its memory check.
+     */
+    public static final long ACTIVATION_BYTES = 45_420_232_704L - 39_689_918_812L;
+
     /** The id of the set made for two-stage, whose guidance is 1 alone. */
     private static final String DISTILLED = "ltx-2.5-distilled";
 

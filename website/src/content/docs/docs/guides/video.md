@@ -21,6 +21,16 @@ fornax pull ltx-2.5-distilled
 That fetches all five files: the distilled transformer, the text encoder (Gemma 4 12B), the video and audio VAEs and
 the latent upscaler.
 
+To try it without writing code, `fornax video` renders a clip in its own process, by the recipe this page describes,
+and writes an mp4 (it needs ffmpeg):
+
+```sh
+fornax video ltx-2.5-distilled "a fox in the snow at dusk"                 # clip.mp4, 1344x896 with sound
+fornax video ltx-2.5-distilled "a fox in the snow" --size 512x320 --frames 25   # small and short first
+```
+
+[The fornax command](/docs/guides/cli/#making-things) has its options.
+
 The upscaler is only for the [two-stage recipe](#the-two-stage-recipe). Start with the distilled model: it is made
 to finish in few steps. The undistilled `dev` is the same size, takes about 20 steps at CFG 3 in one pass, and is for
 experiments: in our few comparisons it wasn't the better one, and its sound was less reliable. For it, `fornax pull ltx-2.5-dev`.

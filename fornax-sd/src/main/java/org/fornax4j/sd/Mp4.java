@@ -24,6 +24,10 @@ import java.util.stream.Stream;
 public final class Mp4 {
     private Mp4() {}
 
+    /** What a video command or provider says when {@link #find} found no ffmpeg. */
+    public static final String NO_FFMPEG = "making a video needs ffmpeg, which writes its mp4, and none was found: install "
+            + "ffmpeg (on the PATH, or where Homebrew puts it)";
+
     /**
      * The ffmpeg to run: {@code configured} if it is set, else the first on the PATH or where Homebrew puts it (an app
      * started from the Dock on a Mac has no shell's PATH); null when there is none.

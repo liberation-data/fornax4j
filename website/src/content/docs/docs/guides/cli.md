@@ -1,6 +1,6 @@
 ---
 title: The fornax command
-description: Fetch models with fornax pull, see what is on disk, chat with a language model, make images, songs and speech, transcribe audio, ask about images and serve models over an OpenAI-compatible API from a terminal, and how fornax is installed and launched.
+description: Fetch models with fornax pull, see what is on disk, chat with a language model, make images, video clips, songs and speech, transcribe audio, ask about images and serve models over an OpenAI-compatible API from a terminal, and how fornax is installed and launched.
 ---
 
 `fornax` is Fornax4j's command-line tool. It fetches models into the Hugging Face cache and runs them without any code:
@@ -9,6 +9,7 @@ description: Fetch models with fornax pull, see what is on disk, chat with a lan
 fornax pull qwen3-4b                                 # an alias from Fornax's catalogue: every file the model needs
 fornax chat qwen3-4b "Write a haiku about a fornax"
 fornax image flux2-klein "a brick kiln at dusk"      # like chat, downloads the model first if it isn't in the cache
+fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound, as clip.mp4
 ```
 
 ## Installing it
@@ -179,7 +180,7 @@ its own: the parts its repo has, the base set's for the rest.
 fornax pull ltx-2.5-distilled+some/fine-tune                    # lists each part's variants, with sizes; downloads nothing
 fornax pull ltx-2.5-distilled+some/fine-tune:q8_0               # its parts at Q8_0, the rest from ltx-2.5-distilled
 fornax pull ltx-2.5-distilled --from some/fine-tune --variant q8_0 --keep llm   # the same, keeping the base's text encoder
-fornax server -m ltx-2.5-distilled+some/fine-tune:q8_0 --budget-gb 64           # then run it by the same name
+fornax video ltx-2.5-distilled+some/fine-tune:q8_0 "a fox in the snow"          # then run it by the same name
 ```
 
 The repo's files are matched to the set's parts by ComfyUI's folders (`split/diffusion_models/`, `text_encoders/`,
@@ -188,7 +189,7 @@ The repo's files are matched to the set's parts by ComfyUI's folders (`split/dif
 against the base's before anything is downloaded, and one of another shape is refused by name: the file, the part and
 the first tensor that differs. `--keep ROLE,...` takes the base's part for those roles (`fornax pull` prints each
 role and where it comes from). The pull pins the repo's commit and each file's sha256 and keeps the set, so the
-reference names it from then on, offline too: `fornax list` shows it under its kind, `fornax image` or
+reference names it from then on, offline too: `fornax list` shows it under its kind, `fornax image`, `fornax video` or
 `fornax server -m` runs it with the base's defaults, and `fornax rm <reference>` removes it.
 [Fine-tunes of a set](/docs/guides/models/#fine-tunes-of-a-set) has the details.
 
@@ -244,6 +245,8 @@ model on [jitllm](/docs/guides/jitllm/) instead of llama.cpp, with neither `--gp
 fornax image flux2-klein "a brick kiln at dusk, a fox by the door"
 fornax image flux2-klein "a fox" --width 768 --height 512 --steps 12 --seed 42 --out fox.png
 fornax image qwen-image-edit "make it night" --ref kiln.png
+fornax video ltx-2.5-distilled "a fox in the snow at dusk"                  # 1344x896, 49 frames with sound -> clip.mp4
+fornax video ltx-2.5-distilled "the fox turns its head" --first fox.png --size 512x320 --frames 25 -o fox.mp4
 fornax song ace-step-turbo "acoustic folk, fingerpicked guitar, warm male vocal" --lyrics words.txt --seconds 60
 fornax song ace-step "upbeat synth pop about a robot"     # with its lyric LM, it writes the words too
 fornax speak "Hello from Fornax"                          # kokoro, voice af_heart -> speech.wav
@@ -257,7 +260,7 @@ fornax see qwen3-vl-4b kiln.png                           # "Describe this image
 fornax see qwen3-vl-4b receipt.jpg "What is the total?"
 ```
 
-Each is a thin wrapper over its engine (`DiffusionModel`, `AceStepModel` or `Yue2Model`, `TtsModel`,
+Each is a thin wrapper over its engine (`DiffusionModel` for images and video, `AceStepModel` or `Yue2Model`, `TtsModel`,
 `WhisperModel` or Qwen3-ASR's `LlamaModel`, and a vision `LlamaModel`), and `--help` lists its options. Like `chat`, these download a model
 that isn't in the cache yet before loading it, with the same progress line as `fornax pull`. A model of the wrong
 kind is refused before anything is downloaded, with the ones that fit: `fornax image qwen3-4b` says qwen3-4b is a
@@ -274,6 +277,15 @@ chat model and names the image models.
   ([Another text encoder](/docs/guides/images/#another-text-encoder)). `--upsample` (`flux3-klein`) has the model's
   prompt upsampler rewrite the prompt into a detailed caption first, prints it, and draws with it; it must be pulled
   first with `fornax pull flux3-klein --with pup` ([The prompt upsampler](/docs/guides/images/#the-prompt-upsampler)).
+- **video** takes a video alias (`ltx-2.5-distilled`, `ltx-2.5-dev`) or a fine-tune of one, renders in this process
+  (no server) by the same recipe a server and Studio use, and writes an H.264 mp4 with the model's soundtrack, which
+  needs ffmpeg (it is looked for before anything is downloaded). `ltx-2.5-distilled` drafts at `--size` (default
+  672x448) in 8 steps and refines that to twice the size, so the default clip is 1344x896; `ltx-2.5-dev` makes one
+  pass of 20 steps at a guidance of 3, at `--size`. `--frames` is 8n + 1 (default 49, about 2 seconds at 24 fps), and
+  `--first` starts the clip from a picture, cropped to its shape. The size, frames, rate and prompt are checked as a
+  server checks them. On a terminal it shows the stage, the step and about how long is left; Ctrl+C stops it between
+  steps, writing nothing. The memory check counts what a clip takes besides the files, about 6 GB at the default
+  size ([Video](/docs/guides/video/)).
 - **song** takes a song alias and a description of the style: genre, instruments, voice, mood. `--lyrics` reads the
   words from a file (`-` for stdin), with section tags such as `[Verse]` and `[Chorus]`. Without it, `ace-step`
   and `ace-step-xl` (which have the 4B lyric LM) and `yue2` write their own words, and `ace-step-turbo` and
@@ -305,8 +317,9 @@ chat model and names the image models.
   markdown. For `ocria-1` it asks "Transcribe this page in markdown.", and turns its thinking off, which
   OCRia-1 needs.
 
-`image`, `song` and `speak` write to `--out`: a file, which is written over, or a folder (an existing one, or a
-name ending in `/`). Otherwise they write `image.png`, `song.wav` or `speech.wav` in the current folder, numbered
+`image`, `video`, `song` and `speak` write to `--out` (`-o` for `video`): a file, which is written over, or a folder
+(an existing one, or a name ending in `/`). Otherwise they write `image.png`, `clip.mp4`, `song.wav` or `speech.wav`
+in the current folder, numbered
 (`image-2.png`) rather than overwrite one an earlier run made. A wrong extension, or an input file that isn't
 there, fails before any model loads. Timings and other notes go to stderr; stdout has only the file written, the
 transcript or the answer, for scripts.
