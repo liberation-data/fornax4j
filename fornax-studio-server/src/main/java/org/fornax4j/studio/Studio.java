@@ -295,15 +295,18 @@ final class Studio implements AutoCloseable, ModelListing {
      * Unloads the model, and its variants with another text encoder ({@link #withTextEncoder}), which no listing names
      * and so nothing else unloads: an unload is how the person gets the model's memory back. A variant made otherwise
      * (LTX without its audio) is listed, and unloaded, by its own id. A chat model a loaded vision model answers for is
-     * listed as loaded in that model's memory (#991), so its unload unloads that vision model too.
+     * listed as loaded in that model's memory (#991), so its unload unloads that vision model too; not one of another
+     * context than the chat model's own copy, which answers no chat request while that copy is loaded.
      */
     boolean unload(String id) {
+        int had = heldContext(id);   // its own copy's, before it goes: 0 when the row is the vision model's alone
         boolean unloaded = pool.unload(id);
         for (var e : pool.entries())
             if (!e.key().equals(id) && LocalModels.variantOf(e.key()).equals(id)) unloaded |= pool.unload(e.key());
         Catalog.Model chat = languageModels.containsKey(id) ? languageModels.get(id) : catalog.find(id).orElse(null);
         if (chat != null && answered(chat))
-            for (String vision : sharers(id, chat.path("gguf"), Catalog.Kind.chat)) unloaded |= pool.unload(vision);
+            for (String vision : sharers(id, chat.path("gguf"), Catalog.Kind.chat))
+                if (had == 0 || heldContext(vision) == had) unloaded |= pool.unload(vision);
         return unloaded;
     }
 

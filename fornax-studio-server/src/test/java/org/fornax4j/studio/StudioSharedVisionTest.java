@@ -126,6 +126,14 @@ class StudioSharedVisionTest {
         assertEquals(4096, listed(CHAT).get("contextLength"));
     }
 
+    @Test void unloadingAChatCopyOfAnotherContextKeepsTheVisionModel() throws Exception {
+        try (var vision = studio.lease(model(VISION), Engines.Seer.class)) { vision.model(); }
+        studio.load(CHAT, 4096);
+        assertTrue(studio.unload(CHAT));
+        assertFalse(pooled(CHAT));
+        assertTrue(pooled(VISION), "the 8192-token vision model answered none of the 4096-token copy's requests");
+    }
+
     @Test void theSharedChatRowSaysTheVisionModelsContext() throws Exception {
         studio.load(VISION, 4096);
         assertEquals(true, listed(CHAT).get("loaded"));
