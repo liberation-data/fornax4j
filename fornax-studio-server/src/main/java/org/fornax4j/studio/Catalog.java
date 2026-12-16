@@ -3,6 +3,7 @@ package org.fornax4j.studio;
 import org.fornax4j.HfCache;
 import org.fornax4j.LocalModels;
 import org.fornax4j.api.Capability;
+import org.fornax4j.hub.FineTunes;
 import org.fornax4j.hub.GgufHeader;
 import org.fornax4j.hub.ModelFolders;
 import org.fornax4j.hub.ModelCatalog;
@@ -207,6 +208,8 @@ final class Catalog {
 
     private final Path root;
     private final List<Path> folders;
+    /** Where the fine-tunes a pull has kept are read from ({@link #fineTunePresets}); null for none, as in a test. */
+    private final FineTunes fineTunes;
     /** The headers read, by file, with the size and time it had: a listing reopens only a file that has changed since. */
     private final Map<Path, Header> headers = new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -226,10 +229,16 @@ final class Catalog {
      * Model folders are searched after the Hugging Face cache, each for a part's file in a folder named for its repo, then
      * at its path in the repo (as ComfyUI's models folder keeps them: diffusion_models/…, text_encoders/…, vae/…).
      */
-    Catalog(Path root, List<Path> folders) { this.root = root; this.folders = List.copyOf(folders); }
+    Catalog(Path root, List<Path> folders) { this(root, folders, null); }
 
-    /** The Hugging Face cache, then the model folders that are set, by any of the names {@link ModelFolders#configured} reads. */
-    Catalog() { this(HfCache.root(), ModelFolders.configured().dirs()); }
+    /** {@link #Catalog(Path, List)}, listing too the fine-tunes kept in {@code fineTunes} (null for none). */
+    Catalog(Path root, List<Path> folders, FineTunes fineTunes) { this.root = root; this.folders = List.copyOf(folders); this.fineTunes = fineTunes; }
+
+    /**
+     * The Hugging Face cache, then the model folders that are set, by any of the names {@link ModelFolders#configured} reads;
+     * and the fine-tunes a pull has kept in Fornax4j's own folder ({@link FineTunes#standard}).
+     */
+    Catalog() { this(HfCache.root(), ModelFolders.configured().dirs(), FineTunes.standard()); }
 
     Path root() { return root; }
 
@@ -265,9 +274,11 @@ final class Catalog {
      */
     List<Model> models(List<Unreadable> unreadable) {
         List<Model> all = scan(unreadable);
-        all.addAll(imagePresets());
+        List<Model> images = imagePresets(), videos = videoPresets();
+        all.addAll(images);
         all.addAll(songPresets());
-        all.addAll(videoPresets());
+        all.addAll(videos);
+        all.addAll(fineTunePresets(Stream.concat(images.stream(), videos.stream()).toList()));
         all.addAll(visionPresets());
         all.addAll(transcriptionPresets());
         return all;
@@ -429,6 +440,34 @@ final class Catalog {
                         part("diffusion_model", "unsloth/ERNIE-Image-Turbo-GGUF", "ernie-image-turbo-Q8_0.gguf"),
                         part("vae", "Comfy-Org/flux2-dev", "split_files/vae/flux2-vae.safetensors"),
                         part("llm", "unsloth/Ministral-3-3B-Instruct-2512-GGUF", "Ministral-3-3B-Instruct-2512-Q8_0.gguf")));
+    }
+
+    /**
+     * The fine-tunes a pull has kept (fornax4j#931, #980) of a set one of {@code presets} runs, each as that preset with the
+     * fine-tune's own parts: {@code <kind>:<reference>}, named by the short name its pull gave it (else its reference),
+     * with its base's defaults and the fine-tune's licence. A preset is the base's where it takes the base's diffusion
+     * model from one of that part's sources, as preset ids aren't all catalogue names. A fine-tune whose manifest can't
+     * be read, or of a set no preset runs, isn't listed.
+     */
+    List<Model> fineTunePresets(List<Model> presets) {
+        if (fineTunes == null) return List.of();
+        List<ModelSet> catalogue = ModelCatalog.all();
+        List<Model> out = new ArrayList<>();
+        for (ModelSet set : fineTunes.saved(catalogue)) {
+            Optional<ModelSet> base = ModelCatalog.byName(set.fineTune().base()).filter(b -> b.fineTune() == null);
+            Optional<Model> preset = base.flatMap(b -> presets.stream().filter(p -> runs(p, b)).findFirst());
+            if (preset.isEmpty()) continue;
+            Model p = preset.get();
+            out.add(new Model(p.kind() + ":" + set.id(), p.kind(), fineTunes.nameOf(set, catalogue).orElse(set.id()), p.engine(),
+                    parts(set), p.defaults(), set.license()));
+        }
+        return out;
+    }
+
+    /** Whether the preset takes the set's diffusion model from one of that part's sources. */
+    private static boolean runs(Model preset, ModelSet set) {
+        return preset.parts().stream().filter(p -> p.role().equals("diffusion_model")).anyMatch(p -> set.part("diffusion_model")
+                .map(sp -> sp.sources().stream().anyMatch(src -> src.repo().equals(p.repo()) && src.file().equals(p.file()))).orElse(false));
     }
 
     /**
