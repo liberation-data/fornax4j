@@ -37,9 +37,19 @@ final class Style {
      * {@code noColor} whether {@code --no-color} was given, {@code charset} what the terminal's characters are in.
      */
     static Style of(boolean terminal, Map<String, String> env, boolean noColor, Charset charset) {
+        return of(terminal, env, noColor, charset, System.getProperty("os.name", "").startsWith("Windows"));
+    }
+
+    /**
+     * {@link #of(boolean, Map, boolean, Charset)}, {@code windows} whether this is Windows: there, Windows' older console
+     * shows a colour's escape as text unless the program turns them on, which Java doesn't, so only Windows Terminal
+     * ({@code WT_SESSION}) or a terminal that says what it is ({@code TERM}) gets them.
+     */
+    static Style of(boolean terminal, Map<String, String> env, boolean noColor, Charset charset, boolean windows) {
         String noColorEnv = env.get("NO_COLOR");   // set and not empty, as no-color.org has it
         if (!terminal || noColor || (noColorEnv != null && !noColorEnv.isEmpty()) || "dumb".equals(env.get("TERM")))
             return PLAIN;
+        if (windows && env.get("WT_SESSION") == null && env.get("TERM") == null) return PLAIN;
         return new Style(true, charset.equals(StandardCharsets.UTF_8));
     }
 

@@ -75,15 +75,9 @@ public final class Main {
     static final String NO_COLOR = "--no-color";
 
     /** Whether {@link #NO_COLOR} was given: after a {@code --} it is an argument, such as a prompt, not an option. */
-    static boolean noColor(String[] argv) { return withoutNoColor(argv).length != argv.length; }
-
-    /** The line without its {@link #NO_COLOR}s: those before a {@code --}, which and what follows stay as they are. */
-    static String[] withoutNoColor(String[] argv) {
+    static boolean noColor(String[] argv) {
         int end = Arrays.asList(argv).indexOf("--");
-        if (end < 0) end = argv.length;
-        int stop = end;
-        return java.util.stream.IntStream.range(0, argv.length).filter(i -> i >= stop || !argv[i].equals(NO_COLOR))
-                .mapToObj(i -> argv[i]).toArray(String[]::new);
+        return Arrays.asList(argv).subList(0, end < 0 ? argv.length : end).contains(NO_COLOR);
     }
 
     /**
@@ -100,12 +94,14 @@ public final class Main {
      * a command it takes goes as far as the download and no further.
      */
     static int run(String[] argv, java.util.function.Supplier<FornaxHub> hubs, PrintStream out, PrintStream err) {
-        argv = withoutNoColor(argv);   // read by main
+        // read by main: before the command here, after it by Args, which leaves an option's value as it is
+        while (argv.length > 0 && argv[0].equals(NO_COLOR)) argv = Arrays.copyOfRange(argv, 1, argv.length);
         if (argv.length == 0) { err.println(usage()); return 2; }
         String cmd = argv[0];
         List<String> rest = Arrays.asList(argv).subList(1, argv.length);
         if (cmd.equals("-h") || cmd.equals("--help") || cmd.equals("help")) {
-            String sub = rest.isEmpty() ? null : rest.equals(List.of("server", "keys")) ? Keys.USAGE : COMMAND_USAGE.get(rest.get(0));
+            var topic = rest.stream().filter(x -> !x.equals(NO_COLOR)).toList();
+            String sub = topic.isEmpty() ? null : topic.equals(List.of("server", "keys")) ? Keys.USAGE : COMMAND_USAGE.get(topic.get(0));
             out.println(sub != null ? sub : usage());
             return 0;
         }

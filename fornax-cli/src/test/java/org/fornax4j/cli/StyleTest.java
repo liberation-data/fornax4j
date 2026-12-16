@@ -23,6 +23,13 @@ class StyleTest {
     }
 
     @Test
+    void onWindowsOnlyATerminalThatTakesEscapesGetsColour() {
+        assertSame(Style.PLAIN, Style.of(true, Map.of(), false, StandardCharsets.UTF_8, true), "the older console");
+        assertEquals(true, Style.of(true, Map.of("WT_SESSION", "x"), false, StandardCharsets.UTF_8, true).on());
+        assertEquals(true, Style.of(true, Map.of("TERM", "xterm-256color"), false, StandardCharsets.UTF_8, true).on());
+    }
+
+    @Test
     void plainLeavesEveryLineAsItIs() {
         String refusal = "fornax pull: x can't run here\n  why\n→ fornax pull x:q8_0";
         assertEquals(refusal, Style.PLAIN.refusal(refusal));

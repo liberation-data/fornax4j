@@ -56,6 +56,16 @@ class MainTest {
         assertEquals(0, run("--no-color", "--version"));
         assertEquals(0, run("chat", "--help", "--no-color"));
         assertTrue(out.toString().contains("--max-tokens"));
+        assertEquals(0, run("help", "--no-color", "pull"));
+        assertTrue(out.toString().contains("usage: fornax pull"));
+        assertEquals(0, run("server", "keys", "--help", "--no-color"));
+    }
+
+    /** An option's value may be --no-color: it is that value, not the option (#929). */
+    @Test
+    void noColorAsAnOptionsValueIsThatValue() {
+        assertEquals(2, run("chat", "m", "--effort", "--no-color"));
+        assertTrue(err.toString().contains("--effort is low, medium or high, not --no-color"), err.toString());
     }
 
     /** After a --, --no-color is an argument (a prompt, say), not the option (#929). */
@@ -63,8 +73,8 @@ class MainTest {
     void noColorAfterTheEndOfOptionsIsAnArgument() {
         assertTrue(Main.noColor(new String[] {"chat", "--no-color", "--", "hi"}));
         assertFalse(Main.noColor(new String[] {"chat", "--", "--no-color"}));
-        assertEquals(java.util.List.of("chat", "--", "--no-color"),
-                java.util.List.of(Main.withoutNoColor(new String[] {"--no-color", "chat", "--", "--no-color"})));
+        assertEquals(java.util.List.of("--no-color"), Args.parse(java.util.List.of("--no-color", "--", "--no-color"), java.util.Set.of(),
+                java.util.Set.of()).positional());
     }
 
     /** Whether a descriptor is a terminal is asked of the C library; one that isn't open is not (#929). */
