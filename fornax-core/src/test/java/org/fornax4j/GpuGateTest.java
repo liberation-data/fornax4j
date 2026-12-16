@@ -547,6 +547,57 @@ class GpuGateTest {
         }
     }
 
+    /**
+     * A background call parked at its start that handed the batch turn over, closed from another thread meanwhile (a
+     * cancel), gives up once the park is over rather than start without a turn; the batch call keeps the turn (#975).
+     */
+    @Test
+    void aBackgroundCallHandedOverAtItsStartAndClosedGivesUp() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        var chat = g.enter(Priority.INTERACTIVE, "a chat");
+        var index = CompletableFuture.supplyAsync(() -> g.enter(Priority.BACKGROUND, "an index"));
+        awaitParked(g);
+        var turn = g.batchTurn();
+        var image = CompletableFuture.supplyAsync(() -> g.enter(Priority.BATCH, "an image"));
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (!g.stats().batchParked()) {   // it took the turn, and parks at its start for the chat
+            assertTrue(System.nanoTime() < deadline, "never took the turn: " + g.stats());
+            Thread.sleep(5);
+        }
+        assertEquals(GpuGate.State.HANDED_OVER, turn.state());
+        CompletableFuture.runAsync(turn::close).get(5, TimeUnit.SECONDS);
+        assertFalse(g.stats().backgroundParked(), g.stats().toString());
+        chat.close();
+        var e = assertThrows(ExecutionException.class, () -> index.get(5, TimeUnit.SECONDS));
+        assertInstanceOf(CancellationException.class, e.getCause());
+        var t = closed(image.get(5, TimeUnit.SECONDS));
+        assertSame(t, g.batchTurn());
+        assertEquals(0, turn.job().yieldPoints(), "no step ran");
+    }
+
+    /**
+     * A call entering on the thread of a background call winding down (stopped while it had handed the batch turn to
+     * a batch call) doesn't share its turn, which holds no batch turn: it waits for one of its own, as after a close,
+     * rather than start new GPU work beside the batch call (#975).
+     */
+    @Test
+    void aCallInAWindingDownOneTakesATurnOfItsOwn() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        var index = closed(g.enter(Priority.BACKGROUND, "an index"));
+        var image = CompletableFuture.supplyAsync(() -> g.enter(Priority.BATCH, "an image"));
+        awaitQueued(g, 1);
+        index.yieldPoint(() -> true);   // on this thread, its model's: handed over, and stopped at once
+        var t = closed(image.get(5, TimeUnit.SECONDS));
+        assertSame(t, g.batchTurn());
+        assertThrows(CancellationException.class, () -> g.enter(Priority.BATCH, "its thumbnail", () -> true),
+                "it shared a turn that holds no batch turn");
+        assertSame(t, g.batchTurn());
+        t.close();
+        try (var next = g.enter(Priority.BATCH, "its thumbnail")) {
+            assertSame(next, g.batchTurn(), "a turn of its own");
+        }
+    }
+
     // ---- bound to a model's thread ----
 
     /** A call's checkpoint with no turn bound returns at once, even while live work has the process's GPU. */

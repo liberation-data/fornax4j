@@ -1359,12 +1359,13 @@ class GpuGateStateTest {
                     });
                 }
                 switch (script.nextInt(6)) {
-                    case 0 -> {   // a nested batch call: shares the turn and its class, or, if a cancel closed it, takes
-                                  // one of its own
+                    case 0 -> {   // a nested batch call: shares the turn and its class, or, if a cancel closed it or it
+                                  // winds down without the batch turn, takes one of its own
+                        boolean shares = t.state() != State.WINDING_DOWN;   // only this thread moves it from there
                         try (var nested = g.enter(Priority.BATCH, "nested-" + worker + "-" + j)) {
                             turns.add(nested);
                             step(nested, stop::get, yieldThreads);
-                            stepped++;
+                            if (shares) stepped++;
                         } catch (CancellationException e) {
                             // gave up at its start
                         }

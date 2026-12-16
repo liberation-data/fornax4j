@@ -59,7 +59,8 @@ import java.util.function.BooleanSupplier;
  *       background call never runs a step while any higher class waits.</li>
  * </ul>
  * A batch or background call that enters a gate on a thread that holds a turn of it already (a provider's work calling
- * another model) shares that turn, and its class, rather than wait for itself.
+ * another model) shares that turn, and its class, rather than wait for itself; but not a turn closed, or winding down
+ * without the batch turn: then it waits for a turn of its own, rather than start GPU work beside the batch call.
  *
  * <p>The linger and maxPark of the process's gates are {@code -Dfornax.gpu.lingerMs} and {@code -Dfornax.gpu.maxParkMs};
  * a value that isn't a number of milliseconds, 0 or more, is logged and the default used.
@@ -194,7 +195,9 @@ public final class GpuGate {
         Turn outer = held.get();
         if (outer != null) {
             synchronized (this) {
-                if (outer.state == State.CLOSED) outer = null;   // closed from another thread
+                // closed from another thread, or winding down without the batch turn: no turn to share, and waiting
+                // can't be for itself
+                if (outer.state == State.CLOSED || outer.state == State.WINDING_DOWN) outer = null;
                 // a batch or background call nested in one on this thread shares its turn, and so its class: waiting
                 // for it would wait for itself
                 else if (waits(priority)) return new Turn(outer);
@@ -405,7 +408,8 @@ public final class GpuGate {
      *       counted and said as from PARKED or PARKED_AT_START. maxPark never ends it.</li>
      *   <li>{@code HANDED_OVER → WINDING_DOWN}: a stop or an interrupt of the thread parked. The park ends, counted and
      *       said as from PARKED; the call goes on, to wind down, without the batch turn, which the batch call has. A
-     *       background call waiting may take the turn from here. Parked at its start, {@code enter} then gives up
+     *       background call waiting may take the turn from here, and a call entering on its thread takes a turn of its
+     *       own rather than share this one. Parked at its start, {@code enter} then gives up
      *       (WINDING_DOWN then CLOSED), as from PARKED_AT_START.</li>
      *   <li>{@code WINDING_DOWN → WINDING_DOWN}: a yield point from its model's thread. One more yield point; it never
      *       parks, as it holds no turn to park in, and its call was told to stop.</li>
