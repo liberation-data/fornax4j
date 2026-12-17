@@ -134,6 +134,20 @@ class TimeStretchTest {
         assertArrayEquals(longer, TimeStretch.stretch(longer, RATE, 4));
     }
 
+    /**
+     * A long piece: frame number times length passes an int (at 24 kHz, 30 s of output), and a frame's place must still
+     * be within it. At 100 Hz (a frame of 2 samples) that is 46,341 samples, so the test is quick.
+     */
+    @Test
+    void aLongPieceStaysInBounds() {
+        float[] x = new float[60_000];
+        for (int i = 0; i < x.length; i++) x[i] = (float) Math.sin(i * 0.7);
+        x[1234] = Float.NaN;   // nothing it holds throws, either
+        float[] y = TimeStretch.stretch(x, 100, 0.8);
+        assertEquals(75_000, y.length);
+        assertEquals(x[x.length - 1], y[y.length - 1]);
+    }
+
     @Test
     void refusesARateOrSampleRateOutOfRange() {
         float[] x = tone(220, 0.5);

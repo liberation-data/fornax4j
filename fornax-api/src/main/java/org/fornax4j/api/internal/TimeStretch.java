@@ -44,8 +44,8 @@ public final class TimeStretch {
         double[] sum = new double[out], weight = new double[out];
         int previousIn = 0, previousOut = 0;
         for (int k = 0; k < frames; k++) {
-            int at = (int) Math.round(k * (out - n) / (double) (frames - 1));          // on the output
-            int place = (int) Math.round(k * (len - n) / (double) (frames - 1));       // its place on the input
+            int at = (int) Math.round((double) k * (out - n) / (frames - 1));          // on the output (k * out overflows an int)
+            int place = (int) Math.round((double) k * (len - n) / (frames - 1));       // its place on the input
             int from = k == 0 || k == frames - 1 ? place
                     : best(samples, n, Math.min(len - n, previousIn + (at - previousOut)), place, tolerance);
             for (int i = 0; i < n; i++) {
