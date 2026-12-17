@@ -297,6 +297,7 @@ fornax song ace-step "upbeat synth pop about a robot"     # with its lyric LM, i
 fornax speak "Hello from Fornax"                          # kokoro, voice af_heart -> speech.wav
 fornax speak "Good evening" --voice bm_george --out evening.wav
 fornax speak --list-voices
+fornax speak --speed 1.15 "Your table is ready"           # Kokoro paces itself; other models are stretched, pitch kept
 fornax transcribe speech.wav                              # whisper-base.en: the text
 fornax transcribe interview.wav --model whisper-large-v3-turbo --words   # start, end and word, a line each
 fornax transcribe interview.wav --model qwen3-asr-0.6b    # text only, about twice large-v3-turbo's speed

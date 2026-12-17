@@ -256,8 +256,16 @@ class SpeechStreamTest {
                         HttpResponse.BodyHandlers.ofByteArray());
                 assertEquals(200, r.statusCode(), format);
                 assertEquals("https://app.example", r.headers().firstValue("Access-Control-Allow-Origin").orElse(null), format);
-                assertEquals("X-Sample-Rate", r.headers().firstValue("Access-Control-Expose-Headers").orElse(null), format);
+                assertEquals("X-Sample-Rate, X-Fornax-Speed-Method", r.headers().firstValue("Access-Control-Expose-Headers").orElse(null), format);
             }
+            engines.speech = engines.speech.withSpeedMethod(org.fornax4j.api.SpeedMethod.NATIVE);   // and a whole reply's method
+            var whole = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + cors.port() + "/v1/audio/speech"))
+                    .header("Origin", "https://app.example").header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"input\": \"Hi.\", \"speed\": 1.2}")).build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, whole.statusCode());
+            assertEquals("native", whole.headers().firstValue("X-Fornax-Speed-Method").orElse(null));
+            assertEquals("X-Fornax-Speed-Method", whole.headers().firstValue("Access-Control-Expose-Headers").orElse(null));
         }
     }
 
@@ -306,7 +314,50 @@ class SpeechStreamTest {
         return last;
     }
 
+    /**
+     * How the speed was made (#993): the speech's own {@code speedMethod}, in the header of a whole reply and of either
+     * stream, and on each SSE delta; none of it where the engines don't say, as a server's engines from before didn't.
+     */
+    @Test void theSpeedMethodIsInTheHeaderAndOnEachDelta() throws Exception {
+        engines.speech = engines.speech.withSpeedMethod(org.fornax4j.api.SpeedMethod.STRETCH);
+        var whole = post("{\"input\": \"Hi.\", \"speed\": 1.2}");
+        assertEquals(200, whole.statusCode());
+        assertEquals("stretch", whole.headers().firstValue("X-Fornax-Speed-Method").orElse(null));
+        for (String format : List.of("sse", "audio")) {
+            var r = post("{\"input\": \"" + THREE + "\", \"speed\": 1.2, \"stream_format\": \"" + format + "\"}");
+            assertEquals("stretch", r.headers().firstValue("X-Fornax-Speed-Method").orElse(null), format);
+            if (format.equals("sse")) {
+                List<Object> deltas = events(r.body()).stream().filter(e -> "speech.audio.delta".equals(get(e, "type"))).toList();
+                assertEquals(3, deltas.size());
+                for (Object d : deltas) assertEquals("stretch", get(d, "speed_method"));
+            }
+        }
+        engines.speech = new Speech(engines.speech.samples(), engines.speech.sampleRate());   // says none
+        assertTrue(post("{\"input\": \"Hi.\"}").headers().firstValue("X-Fornax-Speed-Method").isEmpty());
+        var none = post("{\"input\": \"Hi.\", \"stream_format\": \"sse\"}");
+        assertTrue(none.headers().firstValue("X-Fornax-Speed-Method").isEmpty());
+        for (Object e : events(none.body())) assertNull(get(e, "speed_method"));
+    }
+
     // ---- fornax-api's client ----
+
+    /** The client reads the method from a whole reply's header and from each streamed delta; null where none is said. */
+    @Test void theClientReadsTheSpeedMethod() throws Exception {
+        try (Fornax fornax = client()) {
+            engines.speech = engines.speech.withSpeedMethod(org.fornax4j.api.SpeedMethod.NATIVE);
+            assertEquals(org.fornax4j.api.SpeedMethod.NATIVE, fornax.speaker("kokoro").speak("Hi.", null, 1.2f).speedMethod());
+            List<SpeechChunk> chunks = new CopyOnWriteArrayList<>();
+            fornax.speaker("kokoro").speakAsync(THREE, null, 1.2f, 0, chunks::add).get(5, TimeUnit.SECONDS);
+            assertEquals(3, chunks.size());
+            for (SpeechChunk c : chunks) assertEquals(org.fornax4j.api.SpeedMethod.NATIVE, c.speedMethod());
+            List<SpeechChunk> at16k = new CopyOnWriteArrayList<>();
+            fornax.speaker("kokoro").speakAsync("Hi.", null, 1.2f, 16000, at16k::add).get(5, TimeUnit.SECONDS);
+            assertEquals(org.fornax4j.api.SpeedMethod.NATIVE, at16k.getFirst().speedMethod(), "kept through the resampling");
+            assertEquals(org.fornax4j.api.SpeedMethod.NATIVE, fornax.speaker("kokoro").speak("Hi.", null, 1.2f, 16000).speedMethod());
+            engines.speech = new Speech(engines.speech.samples(), engines.speech.sampleRate());
+            assertNull(fornax.speaker("kokoro").speak("Hi.", null, 0).speedMethod());
+        }
+    }
 
     private Fornax client() {
         return Fornax.open(FornaxConfig.builder().server(URI.create("http://127.0.0.1:" + server.port()), null).build());

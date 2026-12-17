@@ -91,6 +91,10 @@ class CommandsTest {
         assertEquals(2, run("song", "ace-step-turbo", "folk", "--out", tmp.resolve("a.mp3").toString()));
         assertEquals(2, run("speak", "--list-voices", "hello"));
         assertEquals(2, run("speak", "hello", "--out", tmp.resolve("a.mp3").toString()));
+        for (String speed : List.of("0", "-1", "0.2", "4.5", "5", "NaN", "Infinity", "fast")) {   // before any model is fetched
+            assertEquals(2, run("speak", "hello", "--speed", speed, "--out", tmp.toString()), speed);
+            assertTrue(err.toString().contains("--speed must be"), speed + ": " + err);
+        }
         assertEquals(2, run("transcribe"));
         assertEquals(2, run("transcribe", "a.wav", "b.wav"));
         assertEquals(2, run("see"));
@@ -839,5 +843,12 @@ class CommandsTest {
         assertEquals(List.of("a?[2Jb", "c?d"), list.toString(StandardCharsets.UTF_8).lines().toList());
         Speak.list(List.of(), "x\u001b.gguf", ps, ps);
         assertEquals("[fornax] x?.gguf has no predefined voices", err.toString(StandardCharsets.UTF_8).strip());
+    }
+
+    /** The done line says how a speed was made, and nothing at the model's own pace. */
+    @Test void speakNamesHowTheSpeedWasMade() {
+        assertEquals("", Speak.speedNote(1, org.fornax4j.api.SpeedMethod.OWN));
+        assertEquals(", speed 1.15 (the model's own pacing)", Speak.speedNote(1.15f, org.fornax4j.api.SpeedMethod.NATIVE));
+        assertEquals(", speed 0.5 (stretched)", Speak.speedNote(0.5f, org.fornax4j.api.SpeedMethod.STRETCH));
     }
 }

@@ -19,6 +19,7 @@ import org.fornax4j.api.Model;
 import org.fornax4j.api.Priority;
 import org.fornax4j.api.Secret;
 import org.fornax4j.api.Speech;
+import org.fornax4j.api.SpeedMethod;
 import org.fornax4j.api.VideoRequest;
 import org.fornax4j.api.Voice;
 import org.fornax4j.api.internal.ChatAssembly;
@@ -1779,6 +1780,10 @@ public final class FornaxServer implements AutoCloseable {
             return;
         }
         Speech speech = Resampling.speech(engines.speak(model, input, (String) voice, pace), rate);
+        if (speech.speedMethod() != null) {
+            ex.getResponseHeaders().set(SpeedMethod.HEADER, speech.speedMethod().wire());
+            ex.getResponseHeaders().set("Access-Control-Expose-Headers", SpeedMethod.HEADER);
+        }
         send(ex, 200, "audio/wav", Wav.stereo16(speech));
     }
 
@@ -1810,7 +1815,7 @@ public final class FornaxServer implements AutoCloseable {
                 if (started == null) {
                     release(ex);
                     SpeechSink s = sink.apply(stopper::stop);
-                    s.start(ex, speech.sampleRate());
+                    s.start(ex, speech.sampleRate(), speech.speedMethod());
                     started = s;
                 }
                 started.piece(speech, piece, i + 1, pieces.size());

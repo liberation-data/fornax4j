@@ -10,7 +10,8 @@ and you're done. ROCm and CUDA mean building the engines once for your GPU.
 
 | Platform | GPU | Natives | State |
 |---|---|---|---|
-| [Linux, Vulkan](#linux-amd-intel-or-nvidia-with-vulkan) | AMD, Intel, NVIDIA | published | tested nightly |
+| [Linux, Vulkan](#linux-amd-intel-or-nvidia-with-vulkan) | AMD | published | tested nightly |
+| [Linux, Vulkan](#linux-amd-intel-or-nvidia-with-vulkan) | Intel, NVIDIA | published | not tested yet |
 | [Linux, ROCm](#linux-amd-with-rocm) | AMD | build them yourself | tested nightly |
 | [macOS, Metal](#macos-with-metal) | Apple silicon | published | tested nightly |
 | [NVIDIA, CUDA](#nvidia-with-cuda) | NVIDIA | build them yourself | not tested yet |
@@ -85,7 +86,7 @@ passes the test suite on a Radeon 8060S every night.
 
    ```sh
    git clone https://github.com/liberation-data/fornax4j.git && cd fornax4j
-   git checkout v0.3.10                     # the same version as your Fornax dependencies
+   git checkout v0.4.3                     # the same version as your Fornax dependencies
    HIP_ARCH=gfx1100 native/build.sh hip    # your architecture from step 2
    ```
 
@@ -146,7 +147,7 @@ A CUDA build is possible but hasn't been tested yet; reports are welcome.
 2. **Build and point Fornax4j at the libraries**, as for ROCm:
 
    ```sh
-   git checkout v0.3.10 && native/build.sh cuda
+   git checkout v0.4.3 && native/build.sh cuda
    java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=$PWD/build/native/linux-x86_64-cuda -jar your-app.jar
    ```
 

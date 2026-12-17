@@ -53,7 +53,7 @@ class SpeakerTest {
                 try { go.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             }
             if (fails != null) throw fails;
-            return new Speech(new float[text.length()], 24000);
+            return new Speech(new float[text.length()], 24000).withSpeedMethod(speed == 0 ? SpeedMethod.OWN : SpeedMethod.STRETCH);
         }
     }
 
@@ -74,6 +74,7 @@ class SpeakerTest {
         assertEquals(List.of("Hello there.|af_heart|1.5", "How are you?|af_heart|1.5", "Fine!|af_heart|1.5"), s.asked);
         assertEquals(12, chunks.get(0).samples().length, "each piece's own speech");
         assertTrue(chunks.stream().allMatch(c -> c.sampleRate() == 24000));
+        assertTrue(chunks.stream().allMatch(c -> c.speedMethod() == SpeedMethod.STRETCH), "each piece's own speed method");
         assertFalse(threads.contains(Thread.currentThread()), "off the calling thread");
     }
 
@@ -83,6 +84,7 @@ class SpeakerTest {
         List<SpeechChunk> chunks = new CopyOnWriteArrayList<>();
         s.speakAsync("One. Two.", null, 0, 16000, chunks::add).get(5, TimeUnit.SECONDS);
         assertEquals(List.of(16000, 16000), chunks.stream().map(SpeechChunk::sampleRate).toList());
+        assertTrue(chunks.stream().allMatch(c -> c.speedMethod() == SpeedMethod.OWN), "its speed method kept through the resampling");
         assertEquals(Resampling.speech(new Speech(new float[4], 24000), 16000).samples().length, chunks.get(0).samples().length);
     }
 
