@@ -1,7 +1,5 @@
 package org.fornax4j.gpu;
 
-import org.fornax4j.api.Priority;
-import org.fornax4j.GpuGate;
 import org.fornax4j.acestep.AceStepModel;
 import org.fornax4j.acestep.AceStepProvider;
 import org.fornax4j.api.Fornax;
@@ -285,7 +283,7 @@ class LiveDuringRenderIT {
             assertTrue(model.generate(request).audio().left().length > 0, "a song");   // loaded, first run's cost paid
             System.out.printf(Locale.ROOT, "[949] song alone (with its load): %.1f s%n", (System.nanoTime() - t0) / 1e9);
             beside("song", fornax, () -> CompletableFuture.supplyAsync(() -> {
-                try (GpuGate.Turn t = gate.enter(Priority.BATCH, "SONG:" + SONG)) {
+                try (GpuGate.Turn t = gate.enter(WorkClass.BATCH, "SONG:" + SONG)) {
                     model.bindTurn(t);
                     turn.set(t);
                     try {

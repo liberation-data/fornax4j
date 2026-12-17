@@ -1,5 +1,7 @@
 package org.fornax4j;
 
+import org.fornax4j.gpu.GpuGate;
+import org.fornax4j.gpu.WorkClass;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -1463,7 +1465,10 @@ class InProcessProviderTest {
     }
 
     /** What {@link Engine#bindings} records for an unbinding (a list can't hold null). */
-    static final GpuGate.Turn NO_TURN = new GpuGate("none", Duration.ZERO, Duration.ZERO).enter(Priority.LIVE, "none");
+    /** The turn's class, as the Fornax4j class of the same name ({@link GpuClasses#of} the other way). */
+    static Priority classOf(GpuGate.Turn t) { return Priority.valueOf(t.priority().name()); }
+
+    static final GpuGate.Turn NO_TURN = new GpuGate("none", Duration.ZERO, Duration.ZERO).enter(WorkClass.LIVE, "none");
 
     /**
      * Each call runs with a turn of the GPU's gate, bound to its model while it runs and unbound after: a chat's is
@@ -1482,7 +1487,7 @@ class InProcessProviderTest {
                 bound[0] = m.turn;
                 return m;
             });
-            assertEquals(Priority.INTERACTIVE, bound[0].priority());
+            assertEquals(Priority.INTERACTIVE, classOf(bound[0]));
             assertEquals(1, during[0].interactiveRunning());
             assertEquals(before + 1, GpuGate.of("0").stats().interactiveTurns());
             assertEquals(0, GpuGate.of("0").stats().interactiveRunning(), "given back");
@@ -1525,7 +1530,7 @@ class InProcessProviderTest {
             List<Priority> classes = new CopyOnWriteArrayList<>();
             List<Integer> liveRunning = new CopyOnWriteArrayList<>();
             p.onRead = e -> {
-                classes.add(e.turn.priority());
+                classes.add(classOf(e.turn));
                 liveRunning.add(GpuGate.of("0").stats().liveRunning());
             };
             try (var s = ((Hears.Handle) p.open(id)).listen(ListenOptions.of(16000), ev -> {}, vad)) {
@@ -1549,12 +1554,12 @@ class InProcessProviderTest {
         try (var p = new Echo(shared, hub())) {
             long background = GpuGate.of("0").stats().backgroundTurns();
             Priority lowered = Priority.where(Priority.BACKGROUND,
-                    () -> p.call(path, Capability.CHAT, (Engine m) -> m.turn.priority()));
+                    () -> p.call(path, Capability.CHAT, (Engine m) -> classOf(m.turn)));
             assertEquals(Priority.BACKGROUND, lowered);
             assertEquals(background + 1, GpuGate.of("0").stats().backgroundTurns(), "a background turn of the gate");
             assertEquals(Priority.INTERACTIVE, Priority.where(Priority.LIVE,
-                    () -> p.call(path, Capability.CHAT, (Engine m) -> m.turn.priority())), "not raised");
-            assertEquals(Priority.INTERACTIVE, p.call(path, Capability.CHAT, (Engine m) -> m.turn.priority()),
+                    () -> p.call(path, Capability.CHAT, (Engine m) -> classOf(m.turn))), "not raised");
+            assertEquals(Priority.INTERACTIVE, p.call(path, Capability.CHAT, (Engine m) -> classOf(m.turn)),
                     "nothing asked: its own");
         }
     }
@@ -1568,13 +1573,13 @@ class InProcessProviderTest {
         String path = chatGguf("model.gguf").toString();
         try (var p = new Echo(shared, hub())) {
             CompletableFuture<Priority> lowered = Priority.where(Priority.BACKGROUND, () -> p.callAsync(path,
-                    Capability.CHAT, (Engine e, CompletableFuture<Priority> out) -> e.turn.priority()));
+                    Capability.CHAT, (Engine e, CompletableFuture<Priority> out) -> classOf(e.turn)));
             assertEquals(Priority.BACKGROUND, lowered.get(20, TimeUnit.SECONDS));
             CompletableFuture<Priority> plain = p.callAsync(path, Capability.CHAT,
-                    (Engine e, CompletableFuture<Priority> out) -> e.turn.priority());
+                    (Engine e, CompletableFuture<Priority> out) -> classOf(e.turn));
             assertEquals(Priority.INTERACTIVE, plain.get(20, TimeUnit.SECONDS), "none asked: its own");
             CompletableFuture<Priority> raised = Priority.where(Priority.LIVE, () -> p.callAsync(path,
-                    Capability.CHAT, (Engine e, CompletableFuture<Priority> out) -> e.turn.priority()));
+                    Capability.CHAT, (Engine e, CompletableFuture<Priority> out) -> classOf(e.turn)));
             assertEquals(Priority.INTERACTIVE, raised.get(20, TimeUnit.SECONDS), "not raised");
         }
     }
@@ -1589,7 +1594,7 @@ class InProcessProviderTest {
         try (var p = new Hears(shared, hub())) {
             var vad = new ListeningTest.FakeVad();
             List<Priority> classes = new CopyOnWriteArrayList<>();
-            p.onRead = e -> classes.add(e.turn.priority());
+            p.onRead = e -> classes.add(classOf(e.turn));
             try (var s = Priority.where(Priority.BATCH,
                     () -> ((Hears.Handle) p.open(id)).listen(ListenOptions.of(16000), ev -> {}, vad))) {
                 s.feed(oneTurn());

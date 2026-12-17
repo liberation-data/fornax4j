@@ -1,5 +1,5 @@
 # Publishes Fornax to Maven Central as org.fornax4j:*: the Java modules (fornax, which brings every engine, fornax-api,
-# fornax-core, fornax-llama, fornax-jitllm, fornax-tts, fornax-sd, fornax-acestep, fornax-yue2, fornax-whisper, fornax-demucs,
+# fornax-gpu-arbiter, fornax-core, fornax-llama, fornax-jitllm, fornax-tts, fornax-sd, fornax-acestep, fornax-yue2, fornax-whisper, fornax-demucs,
 # fornax-onnx, fornax-av, fornax-server), the fornax command
 # (fornax-cli, which JBang runs) and one natives jar per platform and backend (fornax-natives-<os>-<arch>-<backend>).
 #
@@ -622,7 +622,7 @@ jobs:
               [ -f "$repo/$1/$2/$f.asc" ] || { echo "::error::$f was not signed"; exit 1; }
             done
           }
-          for a in fornax fornax-api fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-av fornax-server fornax-cli; do
+          for a in fornax fornax-api fornax-gpu-arbiter fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-av fornax-server fornax-cli; do
             signed "$a" "$VERSION"
           done
           for a in fornax-bom fornax-natives fornax-onnxruntime fornax-ffmpeg; do   # POMs only
@@ -950,7 +950,7 @@ jobs:
           {
             # the BOM first: what the sample resolves from
             echo "org.fornax4j fornax-bom $VERSION pom"
-            for a in fornax fornax-api fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-av fornax-server fornax-cli \
+            for a in fornax fornax-api fornax-gpu-arbiter fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-av fornax-server fornax-cli \
                      fornax-natives-linux-x86_64-vulkan fornax-natives-macos-aarch64-metal; do
               echo "org.fornax4j $a $VERSION pom"; echo "org.fornax4j $a $VERSION jar"
             done

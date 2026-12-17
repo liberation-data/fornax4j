@@ -12,6 +12,7 @@ pluginManagement {
 rootProject.name = 'fornax'
 
 include 'fornax-api'      // the capability interfaces, Fornax.open() and a Fornax4j Server client: JDK only
+include 'fornax-gpu-arbiter' // the GPU gate: who computes on a GPU when work of different kinds shares it; plain Java, JDK only
 include 'fornax-core'     // native library loading (natives jars unpacked with org.tukaani:xz), Hugging Face cache lookup, audio
 include 'fornax-llama'    // llama.cpp: GGUF language models
 include 'fornax-jitllm'   // jitllm: GGUF language models in Java, on the GPU through TornadoVM

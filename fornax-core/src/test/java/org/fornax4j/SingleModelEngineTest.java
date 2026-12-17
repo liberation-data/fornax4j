@@ -1,6 +1,7 @@
 package org.fornax4j;
 
-import org.fornax4j.api.Priority;
+import org.fornax4j.gpu.GpuGate;
+import org.fornax4j.gpu.WorkClass;
 import org.junit.jupiter.api.Test;
 
 import java.lang.foreign.Arena;
@@ -102,15 +103,15 @@ class SingleModelEngineTest {
     @Test void aTickIsTheRunsCheckpointAlone() throws Exception {
         var heard = new CopyOnWriteArrayList<List<Integer>>();
         GpuGate g = new GpuGate("test", Duration.ZERO, Duration.ZERO);
-        try (var m = new ModelThread("song", () -> {}); var batch = g.enter(Priority.BATCH, "a song")) {
+        try (var m = new ModelThread("song", () -> {}); var batch = g.enter(WorkClass.BATCH, "a song")) {
             m.bindTurn(batch);
-            var live = g.enter(Priority.LIVE, "a decode");
+            var live = g.enter(WorkClass.LIVE, "a decode");
             var ticked = m.submit(call -> {
                 SingleModelEngine.onProgress(new SingleModelEngine.Sink(call, (d, t) -> heard.add(List.of(d, t))), -1, 2,
                         MemorySegment.NULL);
                 return Thread.currentThread().getName();
             });
-            GpuGateTest.awaitParked(g);
+            org.fornax4j.gpu.GpuGateTesting.awaitParked(g);
             live.close();
             assertEquals("fornax-song", ticked.get(5, TimeUnit.SECONDS), "parked on the model's thread, then went on");
             assertEquals(List.of(), heard, "a tick isn't progress a listener hears");
@@ -128,7 +129,7 @@ class SingleModelEngineTest {
         var tick = new CompletableFuture<Void>();
         try (var m = new ModelThread("song", () -> {})) {
             var ran = CompletableFuture.supplyAsync(() -> {
-                try (var batch = g.enter(Priority.BATCH, "a song")) {
+                try (var batch = g.enter(WorkClass.BATCH, "a song")) {
                     m.bindTurn(batch);
                     try {
                         return m.run(call -> {
@@ -141,9 +142,9 @@ class SingleModelEngineTest {
                 }
             }, r -> Thread.ofPlatform().name("caller").start(r));
             running.get(5, TimeUnit.SECONDS);
-            try (var live = g.enter(Priority.LIVE, "a decode")) {
+            try (var live = g.enter(WorkClass.LIVE, "a decode")) {
                 tick.complete(null);
-                GpuGateTest.awaitParked(g);
+                org.fornax4j.gpu.GpuGateTesting.awaitParked(g);
             }
             assertEquals("caller", ran.get(5, TimeUnit.SECONDS).getName(), "parked on the caller's thread, then went on");
             assertEquals(1, g.stats().parks());
@@ -157,15 +158,15 @@ class SingleModelEngineTest {
     @Test void aUnitDoneIsTheCheckpointThenTheListeners() throws Exception {
         var heard = new CopyOnWriteArrayList<List<Integer>>();
         GpuGate g = new GpuGate("test", Duration.ZERO, Duration.ZERO);
-        try (var m = new ModelThread("stems", () -> {}); var batch = g.enter(Priority.BATCH, "stems")) {
+        try (var m = new ModelThread("stems", () -> {}); var batch = g.enter(WorkClass.BATCH, "stems")) {
             m.bindTurn(batch);
-            var live = g.enter(Priority.LIVE, "a decode");
+            var live = g.enter(WorkClass.LIVE, "a decode");
             var passed = m.submit(call -> {
                 SingleModelEngine.onProgress(new SingleModelEngine.Sink(call, (d, t) -> heard.add(List.of(d, t))), 3, 8,
                         MemorySegment.NULL);
                 return true;
             });
-            GpuGateTest.awaitParked(g);
+            org.fornax4j.gpu.GpuGateTesting.awaitParked(g);
             assertEquals(List.of(), heard, "not while parked");
             live.close();
             assertTrue(passed.get(5, TimeUnit.SECONDS));
@@ -181,8 +182,8 @@ class SingleModelEngineTest {
     @Test void aRunStoppedWhileParkedTellsTheListenerNothing() throws Exception {
         var heard = new CopyOnWriteArrayList<List<Integer>>();
         GpuGate g = new GpuGate("test", Duration.ZERO, Duration.ZERO);
-        try (var m = new ModelThread("stems", () -> {}); var batch = g.enter(Priority.BATCH, "stems");
-             var live = g.enter(Priority.LIVE, "a decode")) {
+        try (var m = new ModelThread("stems", () -> {}); var batch = g.enter(WorkClass.BATCH, "stems");
+             var live = g.enter(WorkClass.LIVE, "a decode")) {
             m.bindTurn(batch);
             var returned = new CompletableFuture<Boolean>();
             m.submit(call -> {
@@ -191,7 +192,7 @@ class SingleModelEngineTest {
                 returned.complete(call.stopRequested());
                 return null;
             });
-            GpuGateTest.awaitParked(g);
+            org.fornax4j.gpu.GpuGateTesting.awaitParked(g);
             m.cancel();
             assertTrue(returned.get(5, TimeUnit.SECONDS), "woken by the cancel, while live work still has the GPU");
             assertEquals(List.of(), heard);
@@ -212,7 +213,7 @@ class SingleModelEngineTest {
         };
         GpuGate g = new GpuGate("test", Duration.ZERO, Duration.ZERO);
         try (var m = new ModelThread("song", () -> {}, slowCancel, () -> flag.set(false));
-             var batch = g.enter(Priority.BATCH, "a song"); var live = g.enter(Priority.LIVE, "a decode")) {
+             var batch = g.enter(WorkClass.BATCH, "a song"); var live = g.enter(WorkClass.LIVE, "a decode")) {
             m.bindTurn(batch);
             var seen = new CompletableFuture<Boolean>();
             m.submit(call -> {
@@ -220,7 +221,7 @@ class SingleModelEngineTest {
                 seen.complete(flag.get());
                 return null;
             });
-            GpuGateTest.awaitParked(g);
+            org.fornax4j.gpu.GpuGateTesting.awaitParked(g);
             m.cancel();
             assertTrue(seen.get(5, TimeUnit.SECONDS), "the engine's flag, read as the tick returns");
             m.bindTurn(null);

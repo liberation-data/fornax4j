@@ -150,7 +150,7 @@ class StubEngines implements Engines {
     /** Each text takes its length in tokens, plus one. */
     @Override public Embeddings embed(String model, List<String> texts) {
         models.add(model);
-        embedClasses.add(org.fornax4j.api.Priority.forCall(org.fornax4j.GpuGate.priority(Capability.EMBEDDING)));
+        embedClasses.add(org.fornax4j.api.Priority.forCall(org.fornax4j.GpuClasses.priority(Capability.EMBEDDING)));
         embedThreads.add(Thread.currentThread());
         float[][] out = new float[texts.size()][];
         int tokens = 0;

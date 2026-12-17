@@ -1,7 +1,7 @@
 package org.fornax4j.sd;
 
 import org.fornax4j.FailableModel;
-import org.fornax4j.GpuGate;
+import org.fornax4j.gpu.GpuGate;
 import org.fornax4j.GpuWork;
 import org.fornax4j.InProcessProvider;
 import org.fornax4j.LocalModels.Found;

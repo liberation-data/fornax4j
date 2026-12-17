@@ -1,7 +1,5 @@
 package org.fornax4j.gpu;
 
-import org.fornax4j.api.Priority;
-import org.fornax4j.GpuGate;
 import org.fornax4j.api.Transcriber;
 import org.fornax4j.api.Transcription;
 import org.fornax4j.tts.TtsModel;
@@ -76,7 +74,7 @@ final class BatchParkLock {
                 assertTrue(System.nanoTime() < deadline, () -> what + " never ran: " + gate.stats());
                 Thread.sleep(1);
             }
-            live = gate.enter(Priority.LIVE, "the test's live work");
+            live = gate.enter(WorkClass.LIVE, "the test's live work");
             deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(5);
             while (!(gate.stats().batchParked() && gate.stats().yields() > yieldsBefore)) {
                 assertFalse(made.isDone(), () -> what + " ended without parking at a yield point: " + gate.stats());

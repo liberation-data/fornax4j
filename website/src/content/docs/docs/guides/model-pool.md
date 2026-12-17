@@ -205,9 +205,10 @@ process's end frees them if they never do. Fornax4j Server stops this way.
 
 The pool decides what is loaded; it doesn't decide who computes. When an image is drawing and a live transcription
 decodes on the same GPU, both run at once, and the decode can take many times as long as it does alone. So the
-in-process engines (`Fornax.open()`, Fornax4j Server, Studio) take a turn of a `GpuGate`, one per device for the whole
-process, for each engine call, once its model is leased: memory first, then the GPU. A call waiting for its model or for
-room holds no turn, and nor does a model on the CPU (a CPU build, `fornax.backend=cpu`, a transcription or stem model
+in-process engines (`Fornax.open()`, Fornax4j Server, Studio) take a turn of a `GpuGate` (in `fornax-gpu-arbiter`,
+which any Java program can use on its own), one per device for the whole process, for each engine call, once its
+model is leased: memory first, then the GPU. A call waiting for its model or for room holds no turn,
+and nor does a model on the CPU (a CPU build, `fornax.backend=cpu`, a transcription or stem model
 loaded to run on the CPU, or a detection, which ONNX Runtime runs on the CPU): it doesn't share the GPU. A chat or
 speech model with no GPU layers still takes one, as llama.cpp runs its prompt's batches on the GPU. Each call has a
 class (`org.fornax4j.api.Priority`), from what it does:

@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.gpu.WorkClass;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -179,7 +180,7 @@ class FornaxServerTest {
 
     /** /health says each device's GPU gate: what runs on it now, its turns and its batch work's parks (#914). */
     @Test void healthSaysTheGpuGate() throws Exception {
-        try (var t = org.fornax4j.GpuGate.of("0").enter(org.fornax4j.api.Priority.LIVE, "a test's")) {
+        try (var t = org.fornax4j.gpu.GpuGate.of("0").enter(WorkClass.LIVE, "a test's")) {
             var r = json(getPath("/health"));
             assertEquals("live", get(r, "gpu", "0", "state"));
             assertTrue(((Number) get(r, "gpu", "0", "live_running")).intValue() >= 1, r.toString());
@@ -196,12 +197,12 @@ class FornaxServerTest {
      * (#975).
      */
     @Test void healthSaysBackgroundWork() throws Exception {
-        var gate = org.fornax4j.GpuGate.of("0");
+        var gate = org.fornax4j.gpu.GpuGate.of("0");
         long before = ((Number) get(json(getPath("/health")), "gpu", "0", "background_turns")).longValue();
-        var t = gate.enter(org.fornax4j.api.Priority.BACKGROUND, "a test's index");
+        var t = gate.enter(WorkClass.BACKGROUND, "a test's index");
         try {
             var waiting = java.util.concurrent.CompletableFuture.supplyAsync(
-                    () -> gate.enter(org.fornax4j.api.Priority.BACKGROUND, "another test's index"));
+                    () -> gate.enter(WorkClass.BACKGROUND, "another test's index"));
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             while (gate.stats().backgroundWaiting() < 1) {
                 assertTrue(System.nanoTime() < deadline, "never queued: " + gate.stats());
@@ -344,7 +345,7 @@ class FornaxServerTest {
     /** /health's last_job is the last batch call's yields, as an object of figures, not its log line; null for none. */
     @Test void theLastBatchJobIsAnObjectOfFigures() {
         assertNull(FornaxServer.job(null));
-        var j = new org.fornax4j.GpuGate.Job("IMAGE:flux2-klein", 16, 5, java.time.Duration.ofMillis(3200),
+        var j = new org.fornax4j.gpu.GpuGate.Job("IMAGE:flux2-klein", 16, 5, java.time.Duration.ofMillis(3200),
                 java.time.Duration.ofMillis(1100), 0);
         assertEquals(Map.of("what", "IMAGE:flux2-klein", "yield_points", 16L, "yields", 5L, "waited_ms", 3200.0,
                 "longest_park_ms", 1100.0, "max_park_steps", 0L), FornaxServer.job(j));

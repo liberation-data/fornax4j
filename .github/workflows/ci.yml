@@ -132,7 +132,7 @@ jobs:
           repo="$RUNNER_TEMP/m2/org/fornax4j"
           # the natives jar at natives.properties' artifact.version, not this build's (#795)
           nat=$(sed -n 's/^artifact\.version=//p' native/natives.properties)
-          for av in fornax fornax-api fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-server fornax-cli \
+          for av in fornax fornax-api fornax-gpu-arbiter fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-server fornax-cli \
                     "fornax-natives-linux-x86_64-vulkan@$nat"; do
             a=${av%@*} v=$VERSION; [ "$av" = "$a" ] || v=${av#*@}
             for f in "$a-$v.pom" "$a-$v.jar" "$a-$v-sources.jar" "$a-$v-javadoc.jar"; do
