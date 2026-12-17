@@ -1,7 +1,5 @@
-package org.fornax4j;
+package org.fornax4j.gpu;
 
-import org.fornax4j.api.Priority;
-import org.fornax4j.api.Capability;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -18,12 +16,11 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-/** The GPU gate with stand-in engines: threads that "compute" by waiting, and ModelThreads whose calls checkpoint. */
+/** The GPU gate with stand-in engines: threads that "compute" by waiting, each turn's yield points on a thread of its own. */
 class GpuGateTest {
     static final Duration LINGER = Duration.ofMillis(200);
     final List<AutoCloseable> closing = new ArrayList<>();
@@ -69,32 +66,16 @@ class GpuGateTest {
         }
     }
 
-    static void awaitParked(GpuGate g) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-        while (!g.stats().batchParked() && !g.stats().backgroundParked()) {
-            assertTrue(System.nanoTime() < deadline, "never parked: " + g.stats());
-            Thread.sleep(5);
-        }
-    }
-
-    @Test
-    void theClassComesFromTheUse() {
-        assertEquals(Priority.LIVE, GpuGate.priority(Capability.SPEECH));
-        for (Capability c : List.of(Capability.IMAGE, Capability.IMAGE_EDIT, Capability.VIDEO, Capability.SONG, Capability.STEMS))
-            assertEquals(Priority.BATCH, GpuGate.priority(c), c.name());
-        for (Capability c : List.of(Capability.CHAT, Capability.EMBEDDING, Capability.RERANK, Capability.TRANSCRIPTION,
-                Capability.DETECTION, Capability.DECIDE, Capability.OCR, Capability.TRANSLATION, Capability.VISION))
-            assertEquals(Priority.INTERACTIVE, GpuGate.priority(c), c.name());
-    }
+    static void awaitParked(GpuGate g) throws InterruptedException { GpuGateTesting.awaitParked(g); }
 
     /** Live and interactive work enter at once, whatever runs: batch work never holds them up. */
     @Test
     void onlyBatchWorkEverWaits() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        var batch = g.enter(Priority.BATCH, "an image");
+        var batch = g.enter(WorkClass.BATCH, "an image");
         var f = supplyOnItsOwn(() -> {
-            try (var live = g.enter(Priority.LIVE, "a decode"); var chat = g.enter(Priority.INTERACTIVE, "a chat");
-                 var live2 = g.enter(Priority.LIVE, "another decode")) {
+            try (var live = g.enter(WorkClass.LIVE, "a decode"); var chat = g.enter(WorkClass.INTERACTIVE, "a chat");
+                 var live2 = g.enter(WorkClass.LIVE, "another decode")) {
                 return g.stats();
             }
         });
@@ -113,7 +94,7 @@ class GpuGateTest {
     @Test
     void aBatchCallAloneNeverParks() {
         GpuGate g = gate(Duration.ZERO);
-        try (var batch = g.enter(Priority.BATCH, "an image")) {
+        try (var batch = g.enter(WorkClass.BATCH, "an image")) {
             long t0 = System.nanoTime();
             for (int i = 0; i < 100; i++) batch.yieldPoint(() -> false);
             assertTrue(System.nanoTime() - t0 < TimeUnit.MILLISECONDS.toNanos(100));
@@ -129,14 +110,14 @@ class GpuGateTest {
     @Test
     void batchParksWhileLiveWorkRunsAndResumesAfterTheLinger() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        var batch = closed(g.enter(Priority.BATCH, "an image"));
-        var live = g.enter(Priority.LIVE, "a decode");
+        var batch = closed(g.enter(WorkClass.BATCH, "an image"));
+        var live = g.enter(WorkClass.LIVE, "a decode");
         var resumed = yieldingAt(batch, () -> false);
         awaitParked(g);
         assertEquals("live", g.stats().state());
         Thread.sleep(300);
         assertFalse(resumed.isDone(), "parked while live work runs");
-        var again = g.enter(Priority.LIVE, "the next decode");
+        var again = g.enter(WorkClass.LIVE, "the next decode");
         live.close();
         Thread.sleep(300);
         assertFalse(resumed.isDone(), "one live call done, another running");
@@ -159,8 +140,8 @@ class GpuGateTest {
     @Test
     void batchParksForInteractiveWorkToo() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        var batch = closed(g.enter(Priority.BATCH, "a song"));
-        var chat = g.enter(Priority.INTERACTIVE, "a chat");
+        var batch = closed(g.enter(WorkClass.BATCH, "a song"));
+        var chat = g.enter(WorkClass.INTERACTIVE, "a chat");
         var resumed = yieldingAt(batch, () -> false);
         awaitParked(g);
         assertEquals("interactive", g.stats().state());
@@ -172,8 +153,8 @@ class GpuGateTest {
     @Test
     void aLongParkRunsOneStepWhileInteractiveWorkRuns() throws Exception {
         GpuGate g = gate(Duration.ofMillis(400));
-        var batch = closed(g.enter(Priority.BATCH, "an image"));
-        try (var chat = g.enter(Priority.INTERACTIVE, "a long chat")) {
+        var batch = closed(g.enter(WorkClass.BATCH, "an image"));
+        try (var chat = g.enter(WorkClass.INTERACTIVE, "a long chat")) {
             long first = yieldingAt(batch, () -> false).get(5, TimeUnit.SECONDS);
             assertTrue(first >= TimeUnit.MILLISECONDS.toNanos(400), "parked " + first / 1e6 + " ms");
             assertEquals(1, g.stats().maxParkSteps());
@@ -189,9 +170,9 @@ class GpuGateTest {
     @Test
     void aLongParkRunsNoStepWhileLiveWorkRuns() throws Exception {
         GpuGate g = gate(Duration.ofMillis(300));
-        var batch = closed(g.enter(Priority.BATCH, "an image"));
-        var chat = closed(g.enter(Priority.INTERACTIVE, "a chat"));
-        var live = g.enter(Priority.LIVE, "dictation");
+        var batch = closed(g.enter(WorkClass.BATCH, "an image"));
+        var chat = closed(g.enter(WorkClass.INTERACTIVE, "a chat"));
+        var live = g.enter(WorkClass.LIVE, "dictation");
         var resumed = yieldingAt(batch, () -> false);
         awaitParked(g);
         Thread.sleep(1000);
@@ -207,13 +188,13 @@ class GpuGateTest {
     void oneBatchCallAtATimeInArrivalOrder() throws Exception {
         GpuGate g = gate(Duration.ZERO);
         var order = new CopyOnWriteArrayList<String>();
-        var first = g.enter(Priority.BATCH, "a");
+        var first = g.enter(WorkClass.BATCH, "a");
         List<CompletableFuture<Void>> others = new ArrayList<>();
         for (String name : List.of("b", "c")) {
             others.add(runOnItsOwn(() -> {
-                try (var t = g.enter(Priority.BATCH, name)) {
+                try (var t = g.enter(WorkClass.BATCH, name)) {
                     order.add(name);
-                    assertEquals(Priority.BATCH, t.priority());
+                    assertEquals(WorkClass.BATCH, t.priority());
                 }
             }));
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
@@ -231,32 +212,16 @@ class GpuGateTest {
         assertEquals(3, g.stats().batchTurns());
     }
 
-    /**
-     * Each call a test makes off its own thread gets a new thread, never one used before. The common pool has as few as
-     * one thread on a small CI runner, and a gate test blocks several calls at once: there, a later call never started,
-     * and a test waiting for it to queue waited for ever. Nor may a thread be reused: a call that hands its open turn
-     * back leaves its thread holding it, and a later call on that thread would share the turn as a nested call.
-     */
-    static final ExecutorService CALLS = Executors.newThreadPerTaskExecutor(Thread.ofPlatform().daemon().factory());
-
-    /** Runs a call on a thread of its own, see {@link #CALLS}. */
+    /** Runs a call on a thread of its own ({@link GpuGateTesting#CALLS}). */
     static <T> CompletableFuture<T> supplyOnItsOwn(java.util.function.Supplier<T> call) {
-        return CompletableFuture.supplyAsync(call, CALLS);
+        return GpuGateTesting.supplyOnItsOwn(call);
     }
 
-    /** Runs a call on a thread of its own, see {@link #CALLS}. */
-    static CompletableFuture<Void> runOnItsOwn(Runnable call) {
-        return CompletableFuture.runAsync(call, CALLS);
-    }
+    /** Runs a call on a thread of its own ({@link GpuGateTesting#CALLS}). */
+    static CompletableFuture<Void> runOnItsOwn(Runnable call) { return GpuGateTesting.runOnItsOwn(call); }
 
     /** Waits until the gate's queue for the batch turn holds this many calls. */
-    static void awaitQueued(GpuGate g, int n) throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (g.queued().size() < n) {
-            assertTrue(System.nanoTime() < deadline, "never queued: " + g.stats());
-            Thread.sleep(5);
-        }
-    }
+    static void awaitQueued(GpuGate g, int n) throws InterruptedException { GpuGateTesting.awaitQueued(g, n); }
 
     /**
      * Background calls wait for the batch turn after every batch call waiting, whenever those came; each class in
@@ -266,10 +231,10 @@ class GpuGateTest {
     void backgroundCallsGetTheBatchTurnAfterTheBatchCallsWaiting() throws Exception {
         GpuGate g = gate(Duration.ZERO);
         var order = new CopyOnWriteArrayList<String>();
-        var first = g.enter(Priority.BATCH, "a");
+        var first = g.enter(WorkClass.BATCH, "a");
         List<CompletableFuture<Void>> others = new ArrayList<>();
-        var calls = List.of(Map.entry("an index", Priority.BACKGROUND), Map.entry("b", Priority.BATCH),
-                Map.entry("a backup's index", Priority.BACKGROUND), Map.entry("c", Priority.BATCH));
+        var calls = List.of(Map.entry("an index", WorkClass.BACKGROUND), Map.entry("b", WorkClass.BATCH),
+                Map.entry("a backup's index", WorkClass.BACKGROUND), Map.entry("c", WorkClass.BATCH));
         for (var call : calls) {
             others.add(runOnItsOwn(() -> {
                 try (var t = g.enter(call.getValue(), call.getKey())) {
@@ -279,7 +244,7 @@ class GpuGateTest {
             }));
             awaitQueued(g, others.size());
         }
-        assertEquals(List.of(Priority.BATCH, Priority.BATCH, Priority.BACKGROUND, Priority.BACKGROUND), g.queued());
+        assertEquals(List.of(WorkClass.BATCH, WorkClass.BATCH, WorkClass.BACKGROUND, WorkClass.BACKGROUND), g.queued());
         var s = g.stats();
         assertEquals(2, s.batchWaiting());
         assertEquals(2, s.backgroundWaiting());
@@ -297,13 +262,13 @@ class GpuGateTest {
     @Test
     void aBackgroundCallHoldsTheBatchTurn() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        var index = closed(g.enter(Priority.BACKGROUND, "an index"));
+        var index = closed(g.enter(WorkClass.BACKGROUND, "an index"));
         var s = g.stats();
         assertEquals("background", s.state());
         assertTrue(s.backgroundRunning());
         assertFalse(s.batchRunning());
         assertSame(index, g.batchTurn());
-        var chat = g.enter(Priority.INTERACTIVE, "a chat");
+        var chat = g.enter(WorkClass.INTERACTIVE, "a chat");
         var resumed = yieldingAt(index, () -> false);
         awaitParked(g);
         s = g.stats();
@@ -322,8 +287,8 @@ class GpuGateTest {
     @Test
     void aBackgroundCallTakesNoMaxParkStep() throws Exception {
         GpuGate g = gate(Duration.ofMillis(100));
-        var index = closed(g.enter(Priority.BACKGROUND, "an index"));
-        var chat = g.enter(Priority.INTERACTIVE, "a long chat");
+        var index = closed(g.enter(WorkClass.BACKGROUND, "an index"));
+        var chat = g.enter(WorkClass.INTERACTIVE, "a long chat");
         var resumed = yieldingAt(index, () -> false);
         awaitParked(g);
         Thread.sleep(800);
@@ -340,8 +305,8 @@ class GpuGateTest {
     @Test
     void aBackgroundCallParkedAtItsStartTakesNoMaxParkStep() throws Exception {
         GpuGate g = gate(Duration.ofMillis(100));
-        var chat = g.enter(Priority.INTERACTIVE, "a long chat");
-        var entered = supplyOnItsOwn(() -> g.enter(Priority.BACKGROUND, "an index"));
+        var chat = g.enter(WorkClass.INTERACTIVE, "a long chat");
+        var entered = supplyOnItsOwn(() -> g.enter(WorkClass.BACKGROUND, "an index"));
         awaitParked(g);
         Thread.sleep(500);
         assertFalse(entered.isDone(), "started past maxPark");
@@ -358,8 +323,8 @@ class GpuGateTest {
     @Test
     void aBackgroundCallParksAtItsNextStepForABatchCallWaiting() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        var index = closed(g.enter(Priority.BACKGROUND, "an index"));
-        var image = supplyOnItsOwn(() -> g.enter(Priority.BATCH, "an image"));
+        var index = closed(g.enter(WorkClass.BACKGROUND, "an index"));
+        var image = supplyOnItsOwn(() -> g.enter(WorkClass.BATCH, "an image"));
         awaitQueued(g, 1);
         var resumed = yieldingAt(index, () -> false);
         var t = image.get(5, TimeUnit.SECONDS);
@@ -385,11 +350,11 @@ class GpuGateTest {
     @Test
     void aParkedBackgroundCallHandsTheBatchTurnToABatchCall() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        var index = closed(g.enter(Priority.BACKGROUND, "an index"));
-        var chat = g.enter(Priority.INTERACTIVE, "a chat");
+        var index = closed(g.enter(WorkClass.BACKGROUND, "an index"));
+        var chat = g.enter(WorkClass.INTERACTIVE, "a chat");
         var resumed = yieldingAt(index, () -> false);
         awaitParked(g);
-        var image = supplyOnItsOwn(() -> g.enter(Priority.BATCH, "an image"));
+        var image = supplyOnItsOwn(() -> g.enter(WorkClass.BATCH, "an image"));
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (!g.stats().batchParked()) {   // it took the turn, and parks at its start for the chat
             assertTrue(System.nanoTime() < deadline, "never took the turn: " + g.stats());
@@ -409,9 +374,9 @@ class GpuGateTest {
     @Test
     void aBatchCallNestedInABackgroundOneSharesItsTurn() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        try (var index = g.enter(Priority.BACKGROUND, "an index");
-             var nested = g.enter(Priority.BATCH, "its thumbnail")) {
-            assertEquals(Priority.BACKGROUND, nested.priority());
+        try (var index = g.enter(WorkClass.BACKGROUND, "an index");
+             var nested = g.enter(WorkClass.BATCH, "its thumbnail")) {
+            assertEquals(WorkClass.BACKGROUND, nested.priority());
             assertSame(index, g.batchTurn());
             assertEquals(1, g.stats().backgroundTurns());
             assertEquals(0, g.stats().batchTurns());
@@ -422,16 +387,16 @@ class GpuGateTest {
     @Test
     void aBatchCallWaitingItsTurnCanBeStopped() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        var first = closed(g.enter(Priority.BATCH, "a"));
+        var first = closed(g.enter(WorkClass.BATCH, "a"));
         var stop = new AtomicBoolean();
-        var waiting = supplyOnItsOwn(() -> g.enter(Priority.BATCH, "b", stop::get));
+        var waiting = supplyOnItsOwn(() -> g.enter(WorkClass.BATCH, "b", stop::get));
         Thread.sleep(200);
         stop.set(true);
         var e = assertThrows(ExecutionException.class, () -> waiting.get(5, TimeUnit.SECONDS));
         assertInstanceOf(CancellationException.class, e.getCause());
         assertEquals(0, g.stats().batchWaiting());
         first.close();
-        try (var next = g.enter(Priority.BATCH, "c")) { assertTrue(g.stats().batchRunning()); }
+        try (var next = g.enter(WorkClass.BATCH, "c")) { assertTrue(g.stats().batchRunning()); }
     }
 
     /**
@@ -441,9 +406,9 @@ class GpuGateTest {
     @Test
     void aStopCheckThatThrowsInTheQueueGivesUp() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        var first = closed(g.enter(Priority.BATCH, "a"));
+        var first = closed(g.enter(WorkClass.BATCH, "a"));
         var failing = new AtomicBoolean();
-        var waiting = supplyOnItsOwn(() -> g.enter(Priority.BATCH, "b", () -> {
+        var waiting = supplyOnItsOwn(() -> g.enter(WorkClass.BATCH, "b", () -> {
             if (failing.get()) throw new IllegalStateException("the check failed");
             return false;
         }));
@@ -453,7 +418,7 @@ class GpuGateTest {
         assertInstanceOf(CancellationException.class, e.getCause());
         assertEquals(0, g.stats().batchWaiting());
         first.close();
-        try (var next = g.enter(Priority.BATCH, "c")) { assertTrue(g.stats().batchRunning()); }
+        try (var next = g.enter(WorkClass.BATCH, "c")) { assertTrue(g.stats().batchRunning()); }
     }
 
     /**
@@ -463,11 +428,11 @@ class GpuGateTest {
     @Test
     void anInterruptedBatchCallWaitingItsTurnGivesUp() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        var first = closed(g.enter(Priority.BATCH, "a"));
+        var first = closed(g.enter(WorkClass.BATCH, "a"));
         var outcome = new CompletableFuture<Throwable>();
         var interrupted = new AtomicBoolean();
         Thread waiter = Thread.ofPlatform().start(() -> {
-            try { g.enter(Priority.BATCH, "b").close(); outcome.complete(null); }
+            try { g.enter(WorkClass.BATCH, "b").close(); outcome.complete(null); }
             catch (Throwable t) { interrupted.set(Thread.currentThread().isInterrupted()); outcome.complete(t); }
         });
         awaitQueued(g, 1);
@@ -476,15 +441,15 @@ class GpuGateTest {
         assertTrue(interrupted.get(), "the interrupt kept");
         assertEquals(0, g.stats().batchWaiting());
         first.close();
-        try (var next = g.enter(Priority.BATCH, "c")) { assertTrue(g.stats().batchRunning()); }
+        try (var next = g.enter(WorkClass.BATCH, "c")) { assertTrue(g.stats().batchRunning()); }
     }
 
     /** A batch call doesn't start while higher work runs: its start is a yield point too. */
     @Test
     void aBatchCallStartsParkedWhileHigherWorkRuns() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        var live = g.enter(Priority.LIVE, "a decode");
-        var started = supplyOnItsOwn(() -> g.enter(Priority.BATCH, "an image"));
+        var live = g.enter(WorkClass.LIVE, "a decode");
+        var started = supplyOnItsOwn(() -> g.enter(WorkClass.BATCH, "an image"));
         Thread.sleep(300);
         assertFalse(started.isDone());
         live.close();
@@ -500,9 +465,9 @@ class GpuGateTest {
     @Test
     void aBatchCallStoppedWhileParkedAtItsStartGivesUp() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        var live = closed(g.enter(Priority.LIVE, "a decode"));
+        var live = closed(g.enter(WorkClass.LIVE, "a decode"));
         var stop = new AtomicBoolean();
-        var started = supplyOnItsOwn(() -> g.enter(Priority.BATCH, "an image", stop::get));
+        var started = supplyOnItsOwn(() -> g.enter(WorkClass.BATCH, "an image", stop::get));
         awaitParked(g);
         stop.set(true);
         var e = assertThrows(ExecutionException.class, () -> started.get(5, TimeUnit.SECONDS));
@@ -518,11 +483,11 @@ class GpuGateTest {
     @Test
     void anInterruptedBatchCallParkedAtItsStartGivesUp() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        var live = closed(g.enter(Priority.LIVE, "a decode"));
+        var live = closed(g.enter(WorkClass.LIVE, "a decode"));
         var outcome = new CompletableFuture<Throwable>();
         var interrupted = new AtomicBoolean();
         Thread waiter = Thread.ofPlatform().start(() -> {
-            try { g.enter(Priority.BATCH, "an image").close(); outcome.complete(null); }
+            try { g.enter(WorkClass.BATCH, "an image").close(); outcome.complete(null); }
             catch (Throwable t) { interrupted.set(Thread.currentThread().isInterrupted()); outcome.complete(t); }
         });
         awaitParked(g);
@@ -541,13 +506,13 @@ class GpuGateTest {
     void aNestedBatchCallSharesItsCallersTurn() throws Exception {
         GpuGate g = gate(Duration.ZERO);
         runOnItsOwn(() -> {
-            try (var outer = g.enter(Priority.BATCH, "a clip"); var inner = g.enter(Priority.BATCH, "its upscale")) {
+            try (var outer = g.enter(WorkClass.BATCH, "a clip"); var inner = g.enter(WorkClass.BATCH, "its upscale")) {
                 assertEquals(1, g.stats().batchTurns());
-                try (var live = g.enter(Priority.LIVE, "a decode")) { assertEquals(1, g.stats().liveRunning()); }
-                try (var again = g.enter(Priority.BATCH, "after it")) { assertEquals(1, g.stats().batchTurns(), "the outer's again"); }
+                try (var live = g.enter(WorkClass.LIVE, "a decode")) { assertEquals(1, g.stats().liveRunning()); }
+                try (var again = g.enter(WorkClass.BATCH, "after it")) { assertEquals(1, g.stats().batchTurns(), "the outer's again"); }
             }
-            try (var speech = g.enter(Priority.LIVE, "speech"); var image = g.enter(Priority.BATCH, "drawn for it")) {
-                assertEquals(Priority.LIVE, image.priority(), "nested in live work: never parks behind itself");
+            try (var speech = g.enter(WorkClass.LIVE, "speech"); var image = g.enter(WorkClass.BATCH, "drawn for it")) {
+                assertEquals(WorkClass.LIVE, image.priority(), "nested in live work: never parks behind itself");
             }
         }).get(5, TimeUnit.SECONDS);
         assertFalse(g.stats().batchRunning());
@@ -558,9 +523,9 @@ class GpuGateTest {
     @Test
     void aTurnClosedElsewhereIsNotSharedByTheNextCall() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        var t = g.enter(Priority.BATCH, "a");
+        var t = g.enter(WorkClass.BATCH, "a");
         runOnItsOwn(t::close).get(5, TimeUnit.SECONDS);
-        try (var next = g.enter(Priority.BATCH, "b")) {
+        try (var next = g.enter(WorkClass.BATCH, "b")) {
             assertEquals(2, g.stats().batchTurns(), "a turn of its own");
         }
     }
@@ -572,11 +537,11 @@ class GpuGateTest {
     @Test
     void aBackgroundCallHandedOverAtItsStartAndClosedGivesUp() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        var chat = g.enter(Priority.INTERACTIVE, "a chat");
-        var index = supplyOnItsOwn(() -> g.enter(Priority.BACKGROUND, "an index"));
+        var chat = g.enter(WorkClass.INTERACTIVE, "a chat");
+        var index = supplyOnItsOwn(() -> g.enter(WorkClass.BACKGROUND, "an index"));
         awaitParked(g);
         var turn = g.batchTurn();
-        var image = supplyOnItsOwn(() -> g.enter(Priority.BATCH, "an image"));
+        var image = supplyOnItsOwn(() -> g.enter(WorkClass.BATCH, "an image"));
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (!g.stats().batchParked()) {   // it took the turn, and parks at its start for the chat
             assertTrue(System.nanoTime() < deadline, "never took the turn: " + g.stats());
@@ -601,212 +566,19 @@ class GpuGateTest {
     @Test
     void aCallInAWindingDownOneTakesATurnOfItsOwn() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        var index = closed(g.enter(Priority.BACKGROUND, "an index"));
-        var image = supplyOnItsOwn(() -> g.enter(Priority.BATCH, "an image"));
+        var index = closed(g.enter(WorkClass.BACKGROUND, "an index"));
+        var image = supplyOnItsOwn(() -> g.enter(WorkClass.BATCH, "an image"));
         awaitQueued(g, 1);
         index.yieldPoint(() -> true);   // on this thread, its model's: handed over, and stopped at once
         var t = closed(image.get(5, TimeUnit.SECONDS));
         assertSame(t, g.batchTurn());
-        assertThrows(CancellationException.class, () -> g.enter(Priority.BATCH, "its thumbnail", () -> true),
+        assertThrows(CancellationException.class, () -> g.enter(WorkClass.BATCH, "its thumbnail", () -> true),
                 "it shared a turn that holds no batch turn");
         assertSame(t, g.batchTurn());
         t.close();
-        try (var next = g.enter(Priority.BATCH, "its thumbnail")) {
+        try (var next = g.enter(WorkClass.BATCH, "its thumbnail")) {
             assertSame(next, g.batchTurn(), "a turn of its own");
         }
-    }
-
-    // ---- bound to a model's thread ----
-
-    /** A call's checkpoint with no turn bound returns at once, even while live work has the process's GPU. */
-    @Test
-    void aCheckpointWithNoTurnIsNothing() throws Exception {
-        var m = closed(new ModelThread("free", () -> {}));
-        try (var live = GpuGate.of("0").enter(Priority.LIVE, "a decode")) {
-            long took = m.submit(call -> {
-                long t0 = System.nanoTime();
-                for (int i = 0; i < 100; i++) call.checkpoint();
-                return System.nanoTime() - t0;
-            }).get(5, TimeUnit.SECONDS);
-            assertTrue(took < TimeUnit.MILLISECONDS.toNanos(100));
-        }
-    }
-
-    /**
-     * The turn is bound to the model, not to a thread: the call's work runs on the model's own thread, where its
-     * checkpoint parks, while the thread that entered the gate waits for it.
-     */
-    @Test
-    void aCallParksOnItsModelsThreadAtItsCheckpoint() throws Exception {
-        GpuGate g = gate(Duration.ZERO);
-        var m = closed(new ModelThread("drawing", () -> {}));
-        var steps = new CopyOnWriteArrayList<Integer>();
-        var batch = g.enter(Priority.BATCH, "an image");
-        m.bindTurn(batch);
-        var live2 = g.enter(Priority.LIVE, "the next decode");
-        var drawn = m.submit(call -> {
-            for (int i = 1; i <= 3; i++) {
-                steps.add(i);
-                call.checkpoint();
-            }
-            return Thread.currentThread().getName();
-        });
-        awaitParked(g);
-        assertEquals(List.of(1), steps, "parked after its first step");
-        live2.close();
-        assertEquals("fornax-drawing", drawn.get(5, TimeUnit.SECONDS));
-        assertEquals(List.of(1, 2, 3), steps);
-        m.bindTurn(null);
-        batch.close();
-    }
-
-    /** Cancelling a parked call wakes it at once, and it ends cancelled, as a call cancelled mid-run does. */
-    @Test
-    void aCancelWakesAParkedCall() throws Exception {
-        GpuGate g = new GpuGate("test", Duration.ofSeconds(30), Duration.ZERO);   // a linger that would hold it long
-        var m = closed(new ModelThread("drawing", () -> {}));
-        var batch = closed(g.enter(Priority.BATCH, "an image"));
-        m.bindTurn(batch);
-        try (var live = g.enter(Priority.LIVE, "a decode")) {
-            var drawn = m.submit(call -> {
-                call.checkpoint();
-                if (call.stopRequested()) throw new CancellationException("stopped at its step");
-                return "drawn";
-            });
-            awaitParked(g);
-            long t0 = System.nanoTime();
-            drawn.cancel(true);
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (g.stats().batchParked()) {
-                assertTrue(System.nanoTime() < deadline, "still parked after the cancel");
-                Thread.sleep(1);
-            }
-            assertTrue(System.nanoTime() - t0 < TimeUnit.MILLISECONDS.toNanos(1000));
-            assertThrows(CancellationException.class, drawn::join);
-            // the model is free for its next call at once
-            assertEquals("next", m.submit(c -> "next").get(5, TimeUnit.SECONDS));
-        }
-    }
-
-    /** Closing the model wakes a parked call too: close doesn't wait out the live work. */
-    @Test
-    void closingTheModelWakesAParkedCall() throws Exception {
-        GpuGate g = new GpuGate("test", Duration.ofSeconds(30), Duration.ZERO);
-        var m = new ModelThread("drawing", () -> {});
-        var batch = closed(g.enter(Priority.BATCH, "an image"));
-        m.bindTurn(batch);
-        try (var live = g.enter(Priority.LIVE, "a decode")) {
-            var drawn = m.submit(call -> {
-                call.checkpoint();
-                return call.stopRequested();
-            });
-            awaitParked(g);
-            runOnItsOwn(m::close).get(5, TimeUnit.SECONDS);
-            assertTrue(drawn.get(5, TimeUnit.SECONDS), "woken, and told it was stopped");
-        }
-    }
-
-    /**
-     * A call woken by a close has its engine asked to stop by the time its checkpoint returns: the close wakes the park
-     * before its native cancel, so the engine's own poll, right after the checkpoint, would otherwise miss it and run
-     * one more graph.
-     */
-    @Test
-    void aCallWokenByACloseIsCancelledInItsEngineBeforeItsCheckpointReturns() throws Exception {
-        var flag = new AtomicBoolean();
-        Runnable slowCancel = () -> {
-            try { Thread.sleep(300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-            flag.set(true);
-        };
-        GpuGate g = new GpuGate("test", Duration.ofSeconds(30), Duration.ZERO);
-        var m = new ModelThread("song", () -> {}, slowCancel, () -> flag.set(false));
-        var batch = closed(g.enter(Priority.BATCH, "a song"));
-        m.bindTurn(batch);
-        try (var live = g.enter(Priority.LIVE, "a decode")) {
-            var seen = m.submit(call -> {
-                call.checkpoint();
-                return flag.get();
-            });
-            awaitParked(g);
-            runOnItsOwn(m::close).get(5, TimeUnit.SECONDS);
-            assertTrue(seen.get(5, TimeUnit.SECONDS), "the engine's flag, read as the checkpoint returns");
-        }
-    }
-
-    /**
-     * A background call interrupted, not stopped, while it had handed the batch turn to a batch call winds down as a
-     * stopped one does: its engine is asked to cancel before its checkpoint returns, so it starts no step beside the
-     * batch call, which holds the turn; and its interrupt is kept (#975).
-     */
-    @Test
-    void anInterruptedBackgroundCallHandedOverRunsNoStepBesideTheBatchCall() throws Exception {
-        GpuGate g = gate(Duration.ZERO);
-        var cancelled = new AtomicBoolean();
-        var m = closed(new ModelThread("indexing", () -> {}, () -> cancelled.set(true), () -> cancelled.set(false)));
-        var index = closed(g.enter(Priority.BACKGROUND, "an index"));
-        m.bindTurn(index);
-        var image = supplyOnItsOwn(() -> g.enter(Priority.BATCH, "an image"));
-        awaitQueued(g, 1);
-        var modelThread = new CompletableFuture<Thread>();
-        var steps = new CopyOnWriteArrayList<Integer>();
-        var interrupted = new AtomicBoolean();
-        var indexed = m.submit(call -> {
-            modelThread.complete(Thread.currentThread());
-            for (int i = 1; i <= 3 && !call.stopRequested() && !cancelled.get(); i++) {   // the engine's own poll
-                steps.add(i);
-                call.checkpoint();
-            }
-            interrupted.set(Thread.interrupted());   // cleared: the model's thread runs its next call
-            return call.stopRequested();
-        });
-        var t = closed(image.get(5, TimeUnit.SECONDS));   // handed over at its first step, the index parked
-        assertEquals(GpuGate.State.HANDED_OVER, index.state());
-        modelThread.get(5, TimeUnit.SECONDS).interrupt();
-        assertTrue(indexed.get(5, TimeUnit.SECONDS), "the call stopped, as for a stop");
-        assertTrue(cancelled.get(), "its engine asked to cancel");
-        assertEquals(List.of(1), steps, "a step ran beside the image");
-        assertTrue(interrupted.get(), "the interrupt kept");
-        assertEquals(GpuGate.State.WINDING_DOWN, index.state());
-        assertSame(t, g.batchTurn());
-        m.bindTurn(null);
-    }
-
-    /**
-     * No deadlock: a batch call parked on its model's thread, and live calls running meanwhile on other models' threads,
-     * on the threads that entered the gate, and on as many threads as there are models. Each live call finishes, and
-     * then the batch call does.
-     */
-    @Test
-    void liveCallsRunWhileABatchCallIsParked() throws Exception {
-        GpuGate g = gate(Duration.ofMillis(200));
-        var drawing = closed(new ModelThread("drawing", () -> {}));
-        List<ModelThread> listening = new ArrayList<>();
-        for (int i = 0; i < 4; i++) listening.add(closed(new ModelThread("listening-" + i, () -> {})));
-        var batch = closed(g.enter(Priority.BATCH, "an image"));
-        drawing.bindTurn(batch);
-        var firstLive = g.enter(Priority.LIVE, "the first decode");
-        var drawn = drawing.submit(call -> {
-            for (int i = 0; i < 5; i++) call.checkpoint();
-            return "drawn";
-        });
-        awaitParked(g);
-        var heard = new CopyOnWriteArrayList<String>();
-        var latch = new CountDownLatch(40);
-        for (int round = 0; round < 10; round++)
-            for (ModelThread t : listening)
-                runOnItsOwn(() -> {
-                    try (var live = g.enter(Priority.LIVE, "a decode")) {
-                        heard.add(t.submit(call -> {
-                            call.checkpoint();   // a live call's model has no turn bound: nothing
-                            return "heard";
-                        }).join());
-                    } finally { latch.countDown(); }
-                });
-        assertTrue(latch.await(10, TimeUnit.SECONDS), "live calls ran while the batch call was parked");
-        assertEquals(40, heard.size());
-        assertThrows(TimeoutException.class, () -> drawn.get(300, TimeUnit.MILLISECONDS), "still parked for the first");
-        firstLive.close();
-        assertEquals("drawn", drawn.get(10, TimeUnit.SECONDS));
     }
 
     // ---- counting yields (#949) ----
@@ -842,9 +614,9 @@ class GpuGateTest {
     void aCallCountsItsYieldsAndSaysThemWhenDone() {
         GpuGate g = new GpuGate("counted", LINGER, Duration.ZERO);
         var said = logged(() -> {
-            try (var batch = g.enter(Priority.BATCH, "IMAGE:a test's")) {
+            try (var batch = g.enter(WorkClass.BATCH, "IMAGE:a test's")) {
                 step(batch);
-                try (var live = g.enter(Priority.LIVE, "a decode")) {
+                try (var live = g.enter(WorkClass.LIVE, "a decode")) {
                     var resumed = yieldingAt(batch, () -> false);
                     awaitParked(g);
                     live.close();
@@ -876,9 +648,9 @@ class GpuGateTest {
     void aNestedCallsYieldPointsAreItsOuterCalls() throws Exception {
         GpuGate g = gate(Duration.ZERO);
         runOnItsOwn(() -> {
-            try (var outer = g.enter(Priority.BATCH, "a clip")) {
+            try (var outer = g.enter(WorkClass.BATCH, "a clip")) {
                 outer.yieldPoint(() -> false);
-                try (var inner = g.enter(Priority.BATCH, "its upscale")) {
+                try (var inner = g.enter(WorkClass.BATCH, "its upscale")) {
                     inner.yieldPoint(() -> false);
                     inner.yieldPoint(() -> false);
                     assertEquals(outer.job(), inner.job());
@@ -899,8 +671,8 @@ class GpuGateTest {
         GpuGate g = new GpuGate("counted", LINGER, Duration.ZERO);
         var said = logged(() -> {
             try {
-                var live = g.enter(Priority.LIVE, "a decode");
-                var started = supplyOnItsOwn(() -> g.enter(Priority.BATCH, "IMAGE:a test's"));
+                var live = g.enter(WorkClass.LIVE, "a decode");
+                var started = supplyOnItsOwn(() -> g.enter(WorkClass.BATCH, "IMAGE:a test's"));
                 awaitParked(g);
                 live.close();
                 try (var batch = started.get(5, TimeUnit.SECONDS)) {
@@ -923,9 +695,9 @@ class GpuGateTest {
     @Test
     void aCallThatGaveUpWaitingIsNoJob() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        var first = g.enter(Priority.BATCH, "a");
+        var first = g.enter(WorkClass.BATCH, "a");
         var stop = new AtomicBoolean();
-        var waiting = supplyOnItsOwn(() -> g.enter(Priority.BATCH, "b", stop::get));
+        var waiting = supplyOnItsOwn(() -> g.enter(WorkClass.BATCH, "b", stop::get));
         awaitQueued(g, 1);
         stop.set(true);
         assertThrows(ExecutionException.class, () -> waiting.get(5, TimeUnit.SECONDS));
@@ -941,7 +713,7 @@ class GpuGateTest {
     @Test
     void aYieldPointAfterTheCloseIsNotCounted() {
         GpuGate g = gate(Duration.ZERO);
-        var batch = g.enter(Priority.BATCH, "an image");
+        var batch = g.enter(WorkClass.BATCH, "an image");
         batch.yieldPoint(() -> false);
         batch.close();
         batch.yieldPoint(() -> false);
@@ -956,8 +728,8 @@ class GpuGateTest {
     @Test
     void aTurnClosedWhileParkedKeepsItsJob() throws Exception {
         GpuGate g = gate(Duration.ZERO);
-        var batch = g.enter(Priority.BATCH, "an image");
-        try (var live = g.enter(Priority.LIVE, "a decode")) {
+        var batch = g.enter(WorkClass.BATCH, "an image");
+        try (var live = g.enter(WorkClass.LIVE, "a decode")) {
             var resumed = yieldingAt(batch, () -> false);
             awaitParked(g);
             Thread.sleep(20);
@@ -988,9 +760,9 @@ class GpuGateTest {
     void aLongParkIsLoggedWithItsStep() {
         GpuGate g = new GpuGate("counted", Duration.ZERO, Duration.ZERO);
         var said = logged(() -> {
-            try (var batch = g.enter(Priority.BATCH, "IMAGE:a test's")) {
+            try (var batch = g.enter(WorkClass.BATCH, "IMAGE:a test's")) {
                 step(batch);
-                var live = g.enter(Priority.LIVE, "a decode");
+                var live = g.enter(WorkClass.LIVE, "a decode");
                 var resumed = yieldingAt(batch, () -> false);
                 awaitParked(g);
                 Thread.sleep(1100);
@@ -1011,8 +783,8 @@ class GpuGateTest {
         GpuGate g = new GpuGate("counted", Duration.ZERO, Duration.ZERO);
         var said = logged(() -> {
             try {
-                var live = g.enter(Priority.LIVE, "a decode");
-                var started = supplyOnItsOwn(() -> g.enter(Priority.BATCH, "IMAGE:a test's"));
+                var live = g.enter(WorkClass.LIVE, "a decode");
+                var started = supplyOnItsOwn(() -> g.enter(WorkClass.BATCH, "IMAGE:a test's"));
                 awaitParked(g);
                 Thread.sleep(1100);
                 live.close();
@@ -1035,7 +807,7 @@ class GpuGateTest {
     void aCallStoppedAtAYieldPointCountsIt() throws Exception {
         GpuGate g = gate(Duration.ZERO);
         var stop = new AtomicBoolean();
-        try (var batch = g.enter(Priority.BATCH, "an image"); var live = g.enter(Priority.LIVE, "a decode")) {
+        try (var batch = g.enter(WorkClass.BATCH, "an image"); var live = g.enter(WorkClass.LIVE, "a decode")) {
             var resumed = yieldingAt(batch, stop::get);
             awaitParked(g);
             stop.set(true);
@@ -1067,8 +839,8 @@ class GpuGateTest {
         log.setLevel(java.util.logging.Level.ALL);
         log.addHandler(h);
         try {
-            var batch = g.enter(Priority.BATCH, "an image");
-            try (var live = g.enter(Priority.LIVE, "a decode")) {
+            var batch = g.enter(WorkClass.BATCH, "an image");
+            try (var live = g.enter(WorkClass.LIVE, "a decode")) {
                 var resumed = yieldingAt(batch, () -> false);
                 awaitParked(g);
                 live.close();
@@ -1109,14 +881,14 @@ class GpuGateTest {
         var level = log.getLevel();
         log.setLevel(java.util.logging.Level.ALL);
         log.addHandler(h);
-        try (var batch = g.enter(Priority.BATCH, "an image")) {
-            var live = g.enter(Priority.LIVE, "a decode");
+        try (var batch = g.enter(WorkClass.BATCH, "an image")) {
+            var live = g.enter(WorkClass.LIVE, "a decode");
             var resumed = yieldingAt(batch, () -> false);
             awaitParked(g);
             live.close();
             assertTrue(writing.await(5, TimeUnit.SECONDS), "the yield's line never came");
             // the next decode enters and is done while the yield's line is still being written
-            runOnItsOwn(() -> g.enter(Priority.LIVE, "the next decode").close()).get(5, TimeUnit.SECONDS);
+            runOnItsOwn(() -> g.enter(WorkClass.LIVE, "the next decode").close()).get(5, TimeUnit.SECONDS);
             release.countDown();
             resumed.get(5, TimeUnit.SECONDS);
         } finally {
@@ -1134,14 +906,14 @@ class GpuGateTest {
     @Test
     void aClosedTurnsParkEndingLeavesTheNextCallParked() throws Exception {
         GpuGate g = new GpuGate("test", Duration.ofSeconds(30), Duration.ZERO);   // a linger that keeps both parked
-        var first = g.enter(Priority.BATCH, "an image");
-        var live = g.enter(Priority.LIVE, "a decode");
+        var first = g.enter(WorkClass.BATCH, "an image");
+        var live = g.enter(WorkClass.LIVE, "a decode");
         var firstStop = new AtomicBoolean();
         var firstResumed = yieldingAt(first, firstStop::get);
         awaitParked(g);
         first.close();   // from another thread than the parked one, as a cancel does
         var nextStop = new AtomicBoolean();
-        var next = supplyOnItsOwn(() -> g.enter(Priority.BATCH, "the next image", nextStop::get));
+        var next = supplyOnItsOwn(() -> g.enter(WorkClass.BATCH, "the next image", nextStop::get));
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (g.batchTurn() == null || !g.stats().batchParked()) {
             assertTrue(System.nanoTime() < deadline, "the next call never parked: " + g.stats());

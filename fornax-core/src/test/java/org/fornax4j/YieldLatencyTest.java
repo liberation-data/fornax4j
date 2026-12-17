@@ -1,6 +1,7 @@
 package org.fornax4j;
 
-import org.fornax4j.api.Priority;
+import org.fornax4j.gpu.GpuGate;
+import org.fornax4j.gpu.WorkClass;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -119,7 +120,7 @@ class YieldLatencyTest {
         return Thread.ofPlatform().name("live-stream").start(() -> {
             while (!stop.get()) {
                 long asked = System.nanoTime();
-                var live = g.enter(Priority.LIVE, "a decode");
+                var live = g.enter(WorkClass.LIVE, "a decode");
                 try {
                     turns.add(System.nanoTime());
                     started.countDown();
@@ -156,7 +157,7 @@ class YieldLatencyTest {
             GpuGate g = new GpuGate("latency", Duration.ofMillis(5), Duration.ofSeconds(30));
             var gpu = new FakeDevice();
             var m = closed(new ModelThread("drawing", () -> {}));
-            var batch = g.enter(Priority.BATCH, "IMAGE:a test's");
+            var batch = g.enter(WorkClass.BATCH, "IMAGE:a test's");
             m.bindTurn(batch);
             var stop = new AtomicBoolean();
             var latencies = new CopyOnWriteArrayList<Long>();
@@ -217,7 +218,7 @@ class YieldLatencyTest {
         GpuGate g = new GpuGate("bound", linger, maxPark);
         var gpu = new FakeDevice();
         var m = closed(new ModelThread("drawing", () -> {}));
-        var batch = closed(g.enter(Priority.BATCH, "IMAGE:a test's"));
+        var batch = closed(g.enter(WorkClass.BATCH, "IMAGE:a test's"));
         m.bindTurn(batch);
         var stop = new AtomicBoolean();
         var started = new CountDownLatch(1);
@@ -261,7 +262,7 @@ class YieldLatencyTest {
         var gpu = new FakeDevice();
         var indexing = closed(new ModelThread("indexing", () -> {}));
         var drawing = closed(new ModelThread("drawing", () -> {}));
-        var index = closed(g.enter(Priority.BACKGROUND, "EMBEDDING:an index"));
+        var index = closed(g.enter(WorkClass.BACKGROUND, "EMBEDDING:an index"));
         indexing.bindTurn(index);
         var stop = new AtomicBoolean();
         var started = new CountDownLatch(1);
@@ -281,7 +282,7 @@ class YieldLatencyTest {
             asked = System.nanoTime();
             // on a thread of its own, as this one holds the index's turn, which a call entering here would share; it
             // gets the turn at once, parked at its start for the live work
-            var image = GpuGateTest.supplyOnItsOwn(() -> g.enter(Priority.BATCH,
+            var image = org.fornax4j.gpu.GpuGateTesting.supplyOnItsOwn(() -> g.enter(WorkClass.BATCH,
                     "IMAGE:a test's")).get(10, TimeUnit.SECONDS);
             try {
                 drawing.bindTurn(image);

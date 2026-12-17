@@ -2,7 +2,7 @@ package org.fornax4j.demucs;
 
 import org.fornax4j.Audio;
 import org.fornax4j.FailableModel;
-import org.fornax4j.GpuGate;
+import org.fornax4j.gpu.GpuGate;
 import org.fornax4j.GpuWork;
 import org.fornax4j.HfCache;
 import org.fornax4j.Json;

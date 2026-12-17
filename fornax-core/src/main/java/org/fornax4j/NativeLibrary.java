@@ -1,5 +1,7 @@
 package org.fornax4j;
 
+import org.fornax4j.gpu.GpuGate;
+
 import java.lang.foreign.Arena;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;

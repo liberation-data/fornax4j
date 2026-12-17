@@ -1,7 +1,4 @@
-package org.fornax4j;
-
-import org.fornax4j.api.Capability;
-import org.fornax4j.api.Priority;
+package org.fornax4j.gpu;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -16,19 +13,21 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 
 /**
- * Who computes on a GPU when models of different kinds share it, by class ({@link Priority}): live work (a live
+ * Who computes on a GPU when work of different kinds shares it, by class ({@link WorkClass}): live work (a live
  * transcription's decodes, speech) before interactive work (chat, embeddings, a whole file's transcription) before
- * batch work (images, video, songs, stems) before background work (whatever a caller lowered to it, as
- * {@link Priority#where} lets it). One gate per device, for the whole process ({@link #of}); {@link InProcessProvider}
- * enters it for every engine call, once the model is leased, unless the model is on the CPU ({@link GpuWork#onGpu}).
+ * batch work (images, video, songs, stems) before background work (whatever a caller lowered to it). One gate per
+ * device, for the whole process ({@link #of}); a caller enters it around each piece of GPU work and closes the turn when
+ * the work is done. Plain Java, with nothing of Fornax4j's in its API, so any Java program can share a GPU politely
+ * with it: Fornax4j's own engine calls enter it (fornax-core's {@code InProcessProvider}), once the model is leased,
+ * unless the model is on the CPU.
  *
  * <h2>The rules</h2>
  * <ul>
  *   <li><b>Only batch and background work ever waits.</b> A live or interactive call enters at once, and only tells
  *       the gate it is running, so it is never slower than it would be without the gate.</li>
  *   <li><b>Batch and background work park at their next yield point</b> ({@link Turn#yieldPoint}: an engine's step,
- *       between two GPU graphs, as {@link Call#checkpoint()} asks) while any live or interactive call is running, and
- *       resume once none has run for the linger ({@link #DEFAULT_LINGER}, 300 ms), so a step can't slip into the gap
+ *       between two GPU graphs, as Fornax4j's {@code Call.checkpoint()} asks) while any live or interactive call is
+ *       running, and resume once none has run for the linger ({@link #DEFAULT_LINGER}, 300 ms), so a step can't slip into the gap
  *       between one live decode and the next. They keep their memory meanwhile: nothing is freed for a park.</li>
  *   <li><b>No starving, batch work's bound:</b> a batch call parked for {@code maxPark} ({@link #DEFAULT_MAX_PARK},
  *       60 s) runs one step, and then parks again; but only at a moment no live call is running: live work is never
@@ -49,8 +48,8 @@ import java.util.function.BooleanSupplier;
  *       interactive work is pending; a background call waiting for the turn meanwhile waits behind it. So a batch
  *       call waits for one step of a background call at most, never for the whole of it, where the background call's
  *       engine has yield points: one with none (an embedding, a chat) holds the batch turn for its whole call, until
- *       #975's part 7 splits such calls into small batches. Without this, a background call that live work kept parked
- *       would hold the batch turn throughout, and a batch call behind it would wait as long, with no bound (a priority
+ *       a later part of #975 splits such calls into small batches. Without this, a background call that live work kept
+ *       parked would hold the batch turn throughout, and a batch call behind it would wait as long, with no bound (a priority
  *       inversion), as maxPark bounds only the park of the call holding the turn. The batch call then runs as any
  *       batch call does: it parks for live work, and maxPark bounds its parks. A park keeps a call's memory, so while
  *       a background call is handed over its model and buffers stay on the device beside the batch call's: two jobs'
@@ -60,7 +59,7 @@ import java.util.function.BooleanSupplier;
  *       already, is what makes the bound one step whether or not live work comes, and keeps the rule one rule: a
  *       background call never runs a step while any higher class waits. Stopped or interrupted while handed over, it
  *       doesn't take the turn back: it winds down without it, its engine asked to cancel before its yield point
- *       returns ({@link ModelThread#checkpoint}), so it starts no step beside the batch call's.</li>
+ *       returns ({@code ModelThread.checkpoint} in fornax-core), so it starts no step beside the batch call's.</li>
  * </ul>
  * A batch or background call that enters a gate on a thread that holds a turn of it already (a provider's work calling
  * another model) shares that turn, and its class, rather than wait for itself; but not a turn closed, or winding down
@@ -84,7 +83,7 @@ import java.util.function.BooleanSupplier;
  * a throwing one costs only its line.
  *
  * <p>A turn's yield points come from its model's thread only ({@link Turn#yieldPoint}), as
- * {@link ModelThread#checkpoint} makes them: so one thread at most is ever parked in a turn, and a park is that thread's
+ * {@code ModelThread.checkpoint} makes them: so one thread at most is ever parked in a turn, and a park is that thread's
  * own. A yield point from any other thread is no step of the call: it is logged at WARN, once per turn, so that a
  * caller breaking the rule shows up, and isn't counted.
  */
@@ -134,20 +133,6 @@ public final class GpuGate {
         return out;
     }
 
-    /**
-     * The class of an engine call made for {@code use} by default: speech is live; images, edits, video, songs and stems
-     * are batch; everything else (chat, embeddings, a whole file's transcription) is interactive. A live transcription's
-     * decodes are live, which the caller says, as their use is {@link Capability#TRANSCRIPTION} too. Nothing is
-     * background by default: a caller lowers its own calls to it ({@link Priority#forCall}).
-     */
-    public static Priority priority(Capability use) {
-        return switch (use) {
-            case SPEECH -> Priority.LIVE;
-            case IMAGE, IMAGE_EDIT, VIDEO, SONG, STEMS -> Priority.BATCH;
-            default -> Priority.INTERACTIVE;
-        };
-    }
-
     private final String device;
     private final long lingerNanos, maxParkNanos;
     private final ThreadLocal<Turn> held = new ThreadLocal<>();
@@ -179,8 +164,8 @@ public final class GpuGate {
 
     public String device() { return device; }
 
-    /** {@link #enter(Priority, String, BooleanSupplier)}, never stopped while it waits. */
-    public Turn enter(Priority priority, String what) { return enter(priority, what, () -> false); }
+    /** {@link #enter(WorkClass, String, BooleanSupplier)}, never stopped while it waits. */
+    public Turn enter(WorkClass priority, String what) { return enter(priority, what, () -> false); }
 
     /**
      * A turn for a call of this class, to {@link Turn#close} when the call is done. Live and interactive turns are
@@ -193,7 +178,7 @@ public final class GpuGate {
      *                               waited for the batch turn or parked at its start, or its turn was closed from
      *                               another thread meanwhile
      */
-    public Turn enter(Priority priority, String what, BooleanSupplier stop) {
+    public Turn enter(WorkClass priority, String what, BooleanSupplier stop) {
         Objects.requireNonNull(priority, "priority");
         Objects.requireNonNull(stop, "stop");
         Turn outer = held.get();
@@ -229,7 +214,7 @@ public final class GpuGate {
      * Whether a call of this class waits for the device's batch turn, and parks for higher work: batch and background
      * calls do; live and interactive ones never wait.
      */
-    static boolean waits(Priority priority) { return priority == Priority.BATCH || priority == Priority.BACKGROUND; }
+    static boolean waits(WorkClass priority) { return priority == WorkClass.BATCH || priority == WorkClass.BACKGROUND; }
 
     /**
      * Whether batch or background work must park now: live or interactive work running, or done less than the linger
@@ -241,7 +226,7 @@ public final class GpuGate {
 
     /** Whether a batch call waits for the batch turn: the first in the queue is one, as batch calls come first. */
     private boolean batchWaiting() {
-        return !batchQueue.isEmpty() && batchQueue.getFirst().priority == Priority.BATCH;
+        return !batchQueue.isEmpty() && batchQueue.getFirst().priority == WorkClass.BATCH;
     }
 
     /** Waits up to {@code nanos} on this; false if interrupted (the interrupt kept). Caller holds this. */
@@ -260,7 +245,7 @@ public final class GpuGate {
     synchronized Turn batchTurn() { return batch; }
 
     /** The classes of the calls waiting for the batch turn, in the order they will get it: for a test. */
-    synchronized List<Priority> queued() { return batchQueue.stream().map(Turn::priority).toList(); }
+    synchronized List<WorkClass> queued() { return batchQueue.stream().map(Turn::priority).toList(); }
 
     /**
      * What the gate has done and is doing: turns by class, the batch and background calls' parks (how many, how many
@@ -270,10 +255,10 @@ public final class GpuGate {
     public synchronized Stats stats() {
         // parked is the batch turn's own state, not a flag a closed turn's park could clear for the next call (#982)
         boolean parked = batch != null && batch.state.parked();
-        boolean background = batch != null && batch.priority == Priority.BACKGROUND;
+        boolean background = batch != null && batch.priority == WorkClass.BACKGROUND;
         // a background call that handed the batch turn over is parked, but holds no turn
         boolean backgroundParked = parked && background || handedOver != null;
-        int backgroundWaiting = (int) batchQueue.stream().filter(t -> t.priority == Priority.BACKGROUND).count();
+        int backgroundWaiting = (int) batchQueue.stream().filter(t -> t.priority == WorkClass.BACKGROUND).count();
         String state = live > 0 ? "live" : interactive > 0 ? "interactive"
                 : batch == null ? (handedOver != null ? "background parked" : "idle")
                 : (background ? "background" : "batch") + (parked ? " parked" : "");
@@ -413,7 +398,7 @@ public final class GpuGate {
      *   <li>{@code HANDED_OVER → WINDING_DOWN}: a stop or an interrupt of the thread parked. The park ends, counted and
      *       said as from PARKED; the call goes on, to wind down, without the batch turn, which the batch call has. A
      *       background call waiting may take the turn from here, and a call entering on its thread takes a turn of its
-     *       own rather than share this one. An interrupt counts as a stop here: {@link ModelThread#checkpoint} stops a
+     *       own rather than share this one. An interrupt counts as a stop here: {@code ModelThread.checkpoint} stops a
      *       call whose turn winds down, and so asks its engine to cancel, before it returns to the engine, the interrupt
      *       kept, so no step of its runs beside the batch call's. Parked at its start, {@code enter} then gives up
      *       (WINDING_DOWN then CLOSED), as from PARKED_AT_START.</li>
@@ -465,7 +450,7 @@ public final class GpuGate {
         HANDED_OVER,
         /**
          * A background turn stopped or interrupted while handed over: its call winds down without the batch turn, its
-         * engine asked to cancel ({@link ModelThread#checkpoint}).
+         * engine asked to cancel ({@code ModelThread.checkpoint}).
          */
         WINDING_DOWN,
         CLOSED;
@@ -511,7 +496,7 @@ public final class GpuGate {
      * The moves a turn of this class makes: a batch or background turn's wait, and a background one's also hand the
      * batch turn over; a live or interactive one's never wait.
      */
-    static Map<State, Set<State>> moves(Priority priority) {
+    static Map<State, Set<State>> moves(WorkClass priority) {
         return switch (priority) {
             case BACKGROUND -> BACKGROUND_MOVES;
             case BATCH -> MOVES;
@@ -521,12 +506,12 @@ public final class GpuGate {
 
     /**
      * One call's turn. Its {@link #close} and {@link #wake} may be called from any thread. Its yield points come from
-     * its model's thread only: the call's work often runs on its model's own thread ({@link ModelThread#bindTurn}), not
+     * its model's thread only: the call's work often runs on its model's own thread ({@code ModelThread.bindTurn}), not
      * on the one that entered the gate, so the turn takes the thread of its first yield point as its model's (see
      * {@link #yieldPoint}).
      */
     public final class Turn implements AutoCloseable {
-        private final Priority priority;
+        private final WorkClass priority;
         private final String what;
         private final Turn outer;    // a nested turn's: the turn it shares
         private Turn previous;       // the turn its thread held when it entered, held again once it closes
@@ -536,11 +521,11 @@ public final class GpuGate {
         private long park;           // its parks begun so far: a foreign thread waits only for the one it found to end
         private Thread modelThread;  // the thread of its first yield point, the only one whose yield points count
         private boolean warnedForeign;   // whether a foreign thread's yield point was said, as it is once per turn
-        private Priority parkedFor;  // the highest class its park was for: live, interactive, or batch (background's)
+        private WorkClass parkedFor;  // the highest class its park was for: live, interactive, or batch (background's)
         private long yieldPoints, ownYields, waited, ownLongestNanos, ownMaxParkSteps;
         private Job job;             // taken on the move to CLOSED, if it held the batch turn
 
-        private Turn(Priority priority, String what) {
+        private Turn(WorkClass priority, String what) {
             this.priority = priority;
             this.what = what == null ? priority.name().toLowerCase(java.util.Locale.ROOT) : what;
             this.outer = null;
@@ -552,7 +537,14 @@ public final class GpuGate {
             this.outer = outer;
         }
 
-        public Priority priority() { return priority; }
+        public WorkClass priority() { return priority; }
+
+        /**
+         * Whether it winds down without the batch turn: a background call handed over that was stopped or interrupted,
+         * whose engine is to be asked to cancel before its yield point returns, so it starts no step beside the batch
+         * call's. A nested turn's is its outer turn's.
+         */
+        public boolean windingDown() { return state() == State.WINDING_DOWN; }
 
         /** Where it is in its life; a nested turn's is its outer turn's. */
         State state() {
@@ -594,22 +586,22 @@ public final class GpuGate {
             if (!waits(priority)) {
                 switch (to) {
                     case RUNNING -> {
-                        if (priority == Priority.LIVE) {
+                        if (priority == WorkClass.LIVE) {
                             live++;
                             liveTurns++;
-                            if (batch != null && batch.state.parked()) batch.parkedFor = Priority.LIVE;
-                            if (handedOver != null) handedOver.parkedFor = Priority.LIVE;
+                            if (batch != null && batch.state.parked()) batch.parkedFor = WorkClass.LIVE;
+                            if (handedOver != null) handedOver.parkedFor = WorkClass.LIVE;
                         } else {
                             interactive++;
                             interactiveTurns++;
                             // a park for batch work only (a background call's, handed over) is now for interactive too
-                            if (handedOver != null && handedOver.parkedFor == Priority.BATCH)
-                                handedOver.parkedFor = Priority.INTERACTIVE;
+                            if (handedOver != null && handedOver.parkedFor == WorkClass.BATCH)
+                                handedOver.parkedFor = WorkClass.INTERACTIVE;
                         }
                     }
                     case CLOSED -> {
                         if (from == State.RUNNING) {
-                            if (priority == Priority.LIVE) live--;
+                            if (priority == WorkClass.LIVE) live--;
                             else interactive--;
                             higherDoneAt = now;
                         }
@@ -631,7 +623,7 @@ public final class GpuGate {
                             waited += now - since;
                         }
                         batch = this;
-                        if (priority == Priority.BACKGROUND) backgroundTurns++;
+                        if (priority == WorkClass.BACKGROUND) backgroundTurns++;
                         else batchTurns++;
                     }
                     if (from == State.HANDED_OVER) {   // took it back: the same call, so no new turn
@@ -673,9 +665,9 @@ public final class GpuGate {
          * background call at the end. Caller holds the gate, in {@link #moved}.
          */
         private int queuedAt() {
-            if (priority == Priority.BACKGROUND) return batchQueue.size();
+            if (priority == WorkClass.BACKGROUND) return batchQueue.size();
             int at = 0;
-            while (at < batchQueue.size() && batchQueue.get(at).priority != Priority.BACKGROUND) at++;
+            while (at < batchQueue.size() && batchQueue.get(at).priority != WorkClass.BACKGROUND) at++;
             return at;
         }
 
@@ -704,7 +696,7 @@ public final class GpuGate {
             parks++;
             since = now;
             park++;
-            parkedFor = live > 0 ? Priority.LIVE : higherPending(now) ? Priority.INTERACTIVE : Priority.BATCH;
+            parkedFor = live > 0 ? WorkClass.LIVE : higherPending(now) ? WorkClass.INTERACTIVE : WorkClass.BATCH;
         }
 
         /**
@@ -740,7 +732,7 @@ public final class GpuGate {
          * background call's yield points, and the ones it parked at, are counted in {@link #job}.
          *
          * <p><b>Only from its model's thread.</b> A turn's yield points are its engine's steps, and its engine runs on
-         * one thread: the one {@link ModelThread#checkpoint} calls this on, the model's own thread for an async call or
+         * one thread: the one {@code ModelThread.checkpoint} calls this on, the model's own thread for an async call or
          * the caller's for a blocking one, never both in one call. That is the thread of the turn's first yield point,
          * which the turn takes as its model's. Not the thread that entered the gate: an async call enters on its caller's
          * thread and steps on the model's. So one thread at most is parked in a turn, and its stop or interrupt is the
@@ -766,7 +758,7 @@ public final class GpuGate {
                         case RUNNING -> {
                             long now = System.nanoTime();
                             // a background call gives way to a batch call waiting, as to live or interactive work
-                            moved(priority == Priority.BACKGROUND && batchWaiting() ? State.HANDED_OVER
+                            moved(priority == WorkClass.BACKGROUND && batchWaiting() ? State.HANDED_OVER
                                     : higherPending(now) ? State.PARKED : State.RUNNING, false, now, said);
                             if (state.parked()) waitOutPark(stop, said);
                         }
@@ -824,8 +816,8 @@ public final class GpuGate {
                     moved(!mayTake() || !batchQueue.isEmpty() ? State.QUEUED
                             : higherPending(now) ? State.PARKED_AT_START : State.RUNNING, false, now, said);
                     // a background call parked holding the batch turn gives it to a batch call waiting, at once
-                    if (state == State.QUEUED && priority == Priority.BATCH && batch != null
-                            && batch.priority == Priority.BACKGROUND && batch.state.parked())
+                    if (state == State.QUEUED && priority == WorkClass.BATCH && batch != null
+                            && batch.priority == WorkClass.BACKGROUND && batch.state.parked())
                         batch.moved(State.HANDED_OVER, false, now, said);
                     while (state == State.QUEUED) {
                         if (mayTake() && batchQueue.getFirst() == this) {
@@ -847,7 +839,7 @@ public final class GpuGate {
          * no background call that handed it over waiting to take it back, which goes first. Caller holds the gate.
          */
         private boolean mayTake() {
-            return batch == null && (priority == Priority.BATCH || handedOver == null);
+            return batch == null && (priority == WorkClass.BATCH || handedOver == null);
         }
 
         /**
@@ -861,7 +853,7 @@ public final class GpuGate {
         private boolean waitOutPark(BooleanSupplier stop, List<Line> said) {
             long start = since;
             // background work has no bound: it yields for as long as higher work keeps coming (see the class doc)
-            long bound = priority == Priority.BACKGROUND ? 0 : maxParkNanos;
+            long bound = priority == WorkClass.BACKGROUND ? 0 : maxParkNanos;
             while (true) {
                 boolean ours = state != State.CLOSED;
                 if (safely(stop)) {

@@ -145,7 +145,7 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
         if (gpu) systemProperty 'fornax.gpu', gpu
     }
 
-    if (name != 'fornax-core' && name != 'fornax-api' && !name.startsWith('fornax-natives-') && !name.startsWith('fornax-onnxruntime-') && !name.startsWith('fornax-ffmpeg-')) dependencies { api project(':fornax-core') }
+    if (name != 'fornax-core' && name != 'fornax-api' && name != 'fornax-gpu-arbiter' && !name.startsWith('fornax-natives-') && !name.startsWith('fornax-onnxruntime-') && !name.startsWith('fornax-ffmpeg-')) dependencies { api project(':fornax-core') }
 
     tasks.withType(Jar).configureEach {
         manifest { attributes 'Implementation-Title': project.name, 'Implementation-Version': project.version }
@@ -159,6 +159,7 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
 ext.published = [
     'fornax'        : 'Fornax4j: every engine at once, for Fornax.open() in-process: fornax-api, fornax-core and the engine modules',
     'fornax-api'    : 'Fornax API: ask for a capability (chat, embeddings, transcription, images, speech), in-process or on a Fornax4j Server; JDK only',
+    'fornax-gpu-arbiter': 'Fornax GPU arbiter: who computes on a GPU when work of different kinds shares it (live, interactive, batch, background), for any Java program; JDK only',
     'fornax-core'   : 'Fornax core: native library loading, model download and Hugging Face cache lookup, audio, the model pool and vector search',
     'fornax-llama'  : 'Fornax llama: GGUF language, vision language, embedding and reranker models through llama.cpp, in-process via Java FFM',
     'fornax-jitllm' : 'Fornax jitllm: GGUF language and embedding models through jitllm, a Java inference engine on the GPU via TornadoVM',
@@ -541,6 +542,8 @@ project(':fornax-examples') {
 project(':fornax-core') {
     dependencies {
         api project(':fornax-api')   // the capability types its pooling and the providers implement; the one Json
+        api project(':fornax-gpu-arbiter')   // the GPU gate its engine calls enter, and the engines' yield points bind to
+        testImplementation project(':fornax-gpu-arbiter').sourceSets.test.output   // GpuGateTesting, for the turns bound to a model's thread
         // XZ for Java (pure Java, 0BSD): unpacks a natives jar's natives.tar.xz (#794), as the JDK has no xz decoder
         implementation 'org.tukaani:xz:1.12'
     }

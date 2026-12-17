@@ -4,7 +4,7 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.fornax4j.Audio;
 import org.fornax4j.Budget;
-import org.fornax4j.GpuGate;
+import org.fornax4j.gpu.GpuGate;
 import org.fornax4j.LocalModels;
 import org.fornax4j.LocalRuntime;
 import org.fornax4j.ModelPool;

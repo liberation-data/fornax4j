@@ -1,7 +1,6 @@
-package org.fornax4j;
+package org.fornax4j.gpu;
 
-import org.fornax4j.api.Priority;
-import org.fornax4j.GpuGate.State;
+import org.fornax4j.gpu.GpuGate.State;
 import org.junit.jupiter.api.DynamicTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestFactory;
@@ -75,10 +74,10 @@ class GpuGateStateTest {
                 State.HANDED_OVER, EnumSet.noneOf(State.class),
                 State.WINDING_DOWN, EnumSet.noneOf(State.class),
                 State.CLOSED, EnumSet.noneOf(State.class)), GpuGate.HIGHER_MOVES);
-        assertSame(GpuGate.MOVES, GpuGate.moves(Priority.BATCH));
-        assertSame(GpuGate.BACKGROUND_MOVES, GpuGate.moves(Priority.BACKGROUND));
-        assertSame(GpuGate.HIGHER_MOVES, GpuGate.moves(Priority.LIVE));
-        assertSame(GpuGate.HIGHER_MOVES, GpuGate.moves(Priority.INTERACTIVE));
+        assertSame(GpuGate.MOVES, GpuGate.moves(WorkClass.BATCH));
+        assertSame(GpuGate.BACKGROUND_MOVES, GpuGate.moves(WorkClass.BACKGROUND));
+        assertSame(GpuGate.HIGHER_MOVES, GpuGate.moves(WorkClass.LIVE));
+        assertSame(GpuGate.HIGHER_MOVES, GpuGate.moves(WorkClass.INTERACTIVE));
     }
 
     /**
@@ -144,11 +143,11 @@ class GpuGateStateTest {
 
         /** A batch call entering on a thread of its own, as {@link #yielding} for its park at its start. */
         CompletableFuture<GpuGate.Turn> entering(String what, BooleanSupplier stop) {
-            return entering(Priority.BATCH, what, stop);
+            return entering(WorkClass.BATCH, what, stop);
         }
 
         /** A call of this class entering on a thread of its own: batch or background, which may wait. */
-        CompletableFuture<GpuGate.Turn> entering(Priority priority, String what, BooleanSupplier stop) {
+        CompletableFuture<GpuGate.Turn> entering(WorkClass priority, String what, BooleanSupplier stop) {
             var f = GpuGateTest.supplyOnItsOwn(() -> g.enter(priority, what,
                     () -> ending.get() || stop.getAsBoolean()));
             background.add(f);
@@ -252,27 +251,27 @@ class GpuGateStateTest {
                                 + " | points=0 yielded=0 steps=0 | lastJob=none",
                         List.of(), r -> {
                             r.listen();
-                            return r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            return r.later(r.g.enter(WorkClass.LIVE, "a decode"));
                         }),
                 row(State.NEW, "enter, interactive", State.RUNNING,
                         "live=0 interactive=1 batchTurns=0 waiting=0 parks=0 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=none",
                         List.of(), r -> {
                             r.listen();
-                            return r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
+                            return r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
                         }),
                 row(State.NEW, "enter, batch, the turn free", State.RUNNING,
                         "live=0 interactive=0 batchTurns=1 waiting=0 parks=0 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=none",
                         List.of(), r -> {
                             r.listen();
-                            return r.later(r.g.enter(Priority.BATCH, "an image"));
+                            return r.later(r.g.enter(WorkClass.BATCH, "an image"));
                         }),
                 row(State.NEW, "enter, batch, higher work pending", State.PARKED_AT_START,
                         "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=none",
                         List.of(), r -> {
-                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            r.later(r.g.enter(WorkClass.LIVE, "a decode"));
                             r.listen();
                             r.entering("an image", () -> false);
                             return r.parked();
@@ -280,7 +279,7 @@ class GpuGateStateTest {
                 row(State.NEW, "enter, batch, the turn held", State.QUEUED,
                         "live=0 interactive=0 batchTurns=1 waiting=1 parks=0 yields=0 maxParkSteps=0 | lastJob=none",
                         List.of(), r -> {
-                            r.later(r.g.enter(Priority.BATCH, "another"));
+                            r.later(r.g.enter(WorkClass.BATCH, "another"));
                             r.listen();
                             r.entering("an image", () -> false);
                             r.until(() -> r.g.stats().batchWaiting() == 1, "never queued");
@@ -290,7 +289,7 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=2 waiting=0 parks=0 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=another",
                         List.of("FINE another: .*"), r -> {
-                            var first = r.g.enter(Priority.BATCH, "another");
+                            var first = r.g.enter(WorkClass.BATCH, "another");
                             var next = r.entering("an image", () -> false);
                             r.until(() -> r.g.stats().batchWaiting() == 1, "never queued");
                             r.at(State.QUEUED, null);
@@ -303,10 +302,10 @@ class GpuGateStateTest {
                         "live=1 interactive=0 batchTurns=2 waiting=0 parks=1 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=another",
                         List.of("FINE another: .*"), r -> {
-                            var first = r.g.enter(Priority.BATCH, "another");
+                            var first = r.g.enter(WorkClass.BATCH, "another");
                             r.entering("an image", () -> false);
                             r.until(() -> r.g.stats().batchWaiting() == 1, "never queued");
-                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            r.later(r.g.enter(WorkClass.LIVE, "a decode"));
                             r.at(State.QUEUED, null);
                             first.close();
                             r.until(() -> r.g.batchTurn() != null && r.g.batchTurn() != first, "never took the turn");
@@ -315,7 +314,7 @@ class GpuGateStateTest {
                 row(State.QUEUED, "a stop", State.CLOSED,
                         "live=0 interactive=0 batchTurns=1 waiting=0 parks=0 yields=0 maxParkSteps=0 | lastJob=none",
                         List.of(), r -> {
-                            r.later(r.g.enter(Priority.BATCH, "another"));
+                            r.later(r.g.enter(WorkClass.BATCH, "another"));
                             var stop = new AtomicBoolean();
                             var next = r.entering("an image", stop::get);
                             r.until(() -> r.g.stats().batchWaiting() == 1, "never queued");
@@ -329,7 +328,7 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=none",
                         List.of(), r -> {
-                            var live = r.g.enter(Priority.LIVE, "a decode");
+                            var live = r.g.enter(WorkClass.LIVE, "a decode");
                             var next = r.entering("an image", () -> false);
                             r.at(State.PARKED_AT_START, r.parked());
                             live.close();
@@ -339,7 +338,7 @@ class GpuGateStateTest {
                         "live=0 interactive=1 batchTurns=1 waiting=0 parks=1 yields=0 maxParkSteps=1"
                                 + " | points=0 yielded=0 steps=1 | lastJob=none",
                         List.of(), r -> {
-                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
+                            r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
                             var next = r.entering("an image", () -> false);
                             r.at(State.PARKED_AT_START, r.parked());
                             return next.get(10, TimeUnit.SECONDS);
@@ -348,7 +347,7 @@ class GpuGateStateTest {
                         "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=its",
                         List.of(SUMMARY), r -> {
-                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            r.later(r.g.enter(WorkClass.LIVE, "a decode"));
                             var stop = new AtomicBoolean();
                             var next = r.entering("an image", stop::get);
                             var t = r.parked();
@@ -363,10 +362,10 @@ class GpuGateStateTest {
                         "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=its",
                         List.of(SUMMARY), r -> {
-                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            r.later(r.g.enter(WorkClass.LIVE, "a decode"));
                             var outcome = new CompletableFuture<Throwable>();
                             Thread th = Thread.ofPlatform().start(() -> {
-                                try { r.g.enter(Priority.BATCH, "an image").close(); outcome.complete(null); }
+                                try { r.g.enter(WorkClass.BATCH, "an image").close(); outcome.complete(null); }
                                 catch (Throwable e) { outcome.complete(e); }
                             });
                             var t = r.parked();
@@ -379,7 +378,7 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=its",
                         List.of(SUMMARY), r -> {
-                            var live = r.g.enter(Priority.LIVE, "a decode");
+                            var live = r.g.enter(WorkClass.LIVE, "a decode");
                             var next = r.entering("an image", () -> false);
                             var t = r.parked();
                             r.at(State.PARKED_AT_START, t);
@@ -393,7 +392,7 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=1 waiting=0 parks=0 yields=0 maxParkSteps=0"
                                 + " | points=1 yielded=0 steps=0 | lastJob=none",
                         List.of(), r -> {
-                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
+                            var t = r.later(r.g.enter(WorkClass.BATCH, "an image"));
                             r.at(State.RUNNING, t);
                             t.yieldPoint(() -> false);
                             return t;
@@ -402,8 +401,8 @@ class GpuGateStateTest {
                         "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=none",
                         List.of(), r -> {
-                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
-                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            var t = r.later(r.g.enter(WorkClass.BATCH, "an image"));
+                            r.later(r.g.enter(WorkClass.LIVE, "a decode"));
                             r.at(State.RUNNING, t);
                             r.yielding(t, () -> false);
                             assertSame(t, r.parked());
@@ -413,9 +412,9 @@ class GpuGateStateTest {
                         "live=1 interactive=0 batchTurns=1 waiting=0 parks=0 yields=0 maxParkSteps=0"
                                 + " | points=1 yielded=0 steps=0 | lastJob=none",
                         List.of(foreign(2, 1)), r -> {
-                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
+                            var t = r.later(r.g.enter(WorkClass.BATCH, "an image"));
                             r.yielding(t, () -> false).await();   // yielding-1, its model's thread
-                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            r.later(r.g.enter(WorkClass.LIVE, "a decode"));
                             r.at(State.RUNNING, t);
                             // yielding-2: it doesn't park, though live work runs, and its second says nothing more
                             var twice = new CompletableFuture<Void>();
@@ -431,8 +430,8 @@ class GpuGateStateTest {
                         "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=none",
                         List.of(foreign(2, 1)), r -> {
-                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
-                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            var t = r.later(r.g.enter(WorkClass.BATCH, "an image"));
+                            r.later(r.g.enter(WorkClass.LIVE, "a decode"));
                             var model = r.yielding(t, () -> false);   // yielding-1, its model's thread, parks
                             r.at(State.PARKED, r.parked());
                             var stop = new AtomicBoolean();
@@ -457,8 +456,8 @@ class GpuGateStateTest {
                         "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=none",
                         List.of(foreign(2, 1)), r -> {
-                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
-                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            var t = r.later(r.g.enter(WorkClass.BATCH, "an image"));
+                            r.later(r.g.enter(WorkClass.LIVE, "a decode"));
                             var model = r.yielding(t, () -> false);
                             r.at(State.PARKED, r.parked());
                             var other = r.yielding(t, () -> false);
@@ -473,8 +472,8 @@ class GpuGateStateTest {
                         "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=none",
                         List.of(foreign(2, 1), YIELDED), r -> {
-                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
-                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            var t = r.later(r.g.enter(WorkClass.BATCH, "an image"));
+                            r.later(r.g.enter(WorkClass.LIVE, "a decode"));
                             var stop = new AtomicBoolean();
                             var model = r.yielding(t, stop::get);
                             r.at(State.PARKED, r.parked());
@@ -490,8 +489,8 @@ class GpuGateStateTest {
                         "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=none",
                         List.of(foreign(2, 1), YIELDED), r -> {
-                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
-                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            var t = r.later(r.g.enter(WorkClass.BATCH, "an image"));
+                            r.later(r.g.enter(WorkClass.LIVE, "a decode"));
                             var model = r.yielding(t, () -> false);
                             r.at(State.PARKED, r.parked());
                             var other = r.yielding(t, () -> false);
@@ -505,8 +504,8 @@ class GpuGateStateTest {
                         "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=its",
                         List.of(foreign(2, 1), YIELDED, "INFO an image: 1 yield point, yielded 1×, .*"), r -> {
-                            var t = r.g.enter(Priority.BATCH, "an image");
-                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            var t = r.g.enter(WorkClass.BATCH, "an image");
+                            r.later(r.g.enter(WorkClass.LIVE, "a decode"));
                             var model = r.yielding(t, () -> false);
                             r.at(State.PARKED, r.parked());
                             var other = r.yielding(t, () -> false);
@@ -521,8 +520,8 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=none",
                         List.of(YIELDED), r -> {
-                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
-                            var live = r.g.enter(Priority.LIVE, "a decode");
+                            var t = r.later(r.g.enter(WorkClass.BATCH, "an image"));
+                            var live = r.g.enter(WorkClass.LIVE, "a decode");
                             var p = r.yielding(t, () -> false);
                             r.at(State.PARKED, r.parked());
                             live.close();
@@ -533,8 +532,8 @@ class GpuGateStateTest {
                         "live=0 interactive=1 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=1"
                                 + " | points=1 yielded=1 steps=1 | lastJob=none",
                         List.of("FINE an image yielded at step 1 for interactive work, waited \\d+ ms"), r -> {
-                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
-                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
+                            var t = r.later(r.g.enter(WorkClass.BATCH, "an image"));
+                            r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
                             var p = r.yielding(t, () -> false);
                             r.at(State.PARKED, r.parked());
                             p.await();
@@ -544,8 +543,8 @@ class GpuGateStateTest {
                         "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=none",
                         List.of(YIELDED), r -> {
-                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
-                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            var t = r.later(r.g.enter(WorkClass.BATCH, "an image"));
+                            r.later(r.g.enter(WorkClass.LIVE, "a decode"));
                             var stop = new AtomicBoolean();
                             var p = r.yielding(t, stop::get);
                             r.at(State.PARKED, r.parked());
@@ -558,8 +557,8 @@ class GpuGateStateTest {
                         "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=none",
                         List.of(YIELDED), r -> {
-                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
-                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            var t = r.later(r.g.enter(WorkClass.BATCH, "an image"));
+                            r.later(r.g.enter(WorkClass.LIVE, "a decode"));
                             var p = r.yielding(t, () -> false);
                             r.at(State.PARKED, r.parked());
                             p.thread().interrupt();
@@ -570,8 +569,8 @@ class GpuGateStateTest {
                         "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=its",
                         List.of(YIELDED, "INFO an image: 1 yield point, yielded 1×, .*"), r -> {
-                            var t = r.g.enter(Priority.BATCH, "an image");
-                            r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            var t = r.g.enter(WorkClass.BATCH, "an image");
+                            r.later(r.g.enter(WorkClass.LIVE, "a decode"));
                             r.yielding(t, () -> false);
                             r.at(State.PARKED, r.parked());
                             t.close();
@@ -584,7 +583,7 @@ class GpuGateStateTest {
                         List.of("FINE an image: 1 yield point, yielded 0×, waited 0.0 s \\(longest park 0.0 s\\), "
                                 + "0 maxPark steps"),
                         r -> {
-                            var t = r.g.enter(Priority.BATCH, "an image");
+                            var t = r.g.enter(WorkClass.BATCH, "an image");
                             t.yieldPoint(() -> false);
                             r.at(State.RUNNING, t);
                             t.close();
@@ -594,7 +593,7 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=0 waiting=0 parks=0 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=none",
                         List.of(), r -> {
-                            var t = r.g.enter(Priority.LIVE, "a decode");
+                            var t = r.g.enter(WorkClass.LIVE, "a decode");
                             r.at(State.RUNNING, t);
                             t.close();
                             return t;
@@ -603,7 +602,7 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=0 waiting=0 parks=0 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=none",
                         List.of(), r -> {
-                            var t = r.g.enter(Priority.INTERACTIVE, "a chat");
+                            var t = r.g.enter(WorkClass.INTERACTIVE, "a chat");
                             r.at(State.RUNNING, t);
                             t.close();
                             return t;
@@ -612,7 +611,7 @@ class GpuGateStateTest {
                         "live=1 interactive=0 batchTurns=0 waiting=0 parks=0 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=none",
                         List.of(), r -> {
-                            var t = r.later(r.g.enter(Priority.LIVE, "a decode"));
+                            var t = r.later(r.g.enter(WorkClass.LIVE, "a decode"));
                             r.at(State.RUNNING, t);
                             t.yieldPoint(() -> false);
                             return t;
@@ -621,8 +620,8 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=1 waiting=0 parks=0 yields=0 maxParkSteps=0"
                                 + " | points=1 yielded=0 steps=0 | lastJob=none",
                         List.of(), r -> {
-                            var t = r.later(r.g.enter(Priority.BATCH, "an image"));
-                            var nested = r.g.enter(Priority.BATCH, "its upscale");
+                            var t = r.later(r.g.enter(WorkClass.BATCH, "an image"));
+                            var nested = r.g.enter(WorkClass.BATCH, "its upscale");
                             r.at(State.RUNNING, nested);
                             nested.yieldPoint(() -> false);
                             nested.close();
@@ -633,7 +632,7 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=1 waiting=0 parks=0 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=its",
                         List.of(), r -> {
-                            var t = r.g.enter(Priority.BATCH, "an image");
+                            var t = r.g.enter(WorkClass.BATCH, "an image");
                             t.close();
                             r.at(State.CLOSED, t);
                             t.close();
@@ -648,7 +647,7 @@ class GpuGateStateTest {
                                 + " | points=0 yielded=0 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
                         List.of(), r -> {
                             r.listen();
-                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            var t = r.later(r.g.enter(WorkClass.BACKGROUND, "an index"));
                             assertEquals("background", r.g.stats().state());
                             return t;
                         }),
@@ -656,20 +655,20 @@ class GpuGateStateTest {
                         "live=0 interactive=1 batchTurns=0 waiting=0 parks=1 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
                         List.of(), r -> {
-                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
+                            r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
                             r.listen();
-                            r.entering(Priority.BACKGROUND, "an index", () -> false);
+                            r.entering(WorkClass.BACKGROUND, "an index", () -> false);
                             return r.parked();
                         }),
                 row(State.NEW, "enter, background, a batch call waiting: behind it", State.QUEUED,
                         "live=0 interactive=0 batchTurns=1 waiting=1 parks=0 yields=0 maxParkSteps=0 | lastJob=none"
                                 + " | background turns=0 waiting=1 queue=[BATCH, BACKGROUND]",
                         List.of(), r -> {
-                            r.later(r.g.enter(Priority.BATCH, "another"));
+                            r.later(r.g.enter(WorkClass.BATCH, "another"));
                             r.entering("an image", () -> false);
                             r.until(() -> r.g.stats().batchWaiting() == 1, "never queued");
                             r.listen();
-                            r.entering(Priority.BACKGROUND, "an index", () -> false);
+                            r.entering(WorkClass.BACKGROUND, "an index", () -> false);
                             r.until(() -> r.g.stats().backgroundWaiting() == 1, "never queued");
                             return null;
                         }),
@@ -677,8 +676,8 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=1 waiting=1 parks=0 yields=0 maxParkSteps=0 | lastJob=none"
                                 + " | background turns=0 waiting=1 queue=[BATCH, BACKGROUND]",
                         List.of(), r -> {
-                            r.later(r.g.enter(Priority.BATCH, "another"));
-                            r.entering(Priority.BACKGROUND, "an index", () -> false);
+                            r.later(r.g.enter(WorkClass.BATCH, "another"));
+                            r.entering(WorkClass.BACKGROUND, "an index", () -> false);
                             r.until(() -> r.g.stats().backgroundWaiting() == 1, "never queued");
                             r.listen();
                             r.entering("an image", () -> false);
@@ -689,8 +688,8 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=2 waiting=0 parks=0 yields=0 maxParkSteps=0 | lastJob=another"
                                 + " | background turns=0 waiting=1 queue=[BACKGROUND]",
                         List.of("FINE another: .*"), r -> {
-                            var first = r.g.enter(Priority.BATCH, "another");
-                            r.entering(Priority.BACKGROUND, "an index", () -> false);
+                            var first = r.g.enter(WorkClass.BATCH, "another");
+                            r.entering(WorkClass.BACKGROUND, "an index", () -> false);
                             r.until(() -> r.g.stats().backgroundWaiting() == 1, "never queued");
                             var image = r.entering("an image", () -> false);
                             r.until(() -> r.g.stats().batchWaiting() == 1, "never queued");
@@ -706,8 +705,8 @@ class GpuGateStateTest {
                                 + " | points=0 yielded=0 steps=0 | lastJob=another"
                                 + " | background turns=1 waiting=0 queue=[]",
                         List.of("FINE another: .*"), r -> {
-                            var first = r.g.enter(Priority.BATCH, "another");
-                            var next = r.entering(Priority.BACKGROUND, "an index", () -> false);
+                            var first = r.g.enter(WorkClass.BATCH, "another");
+                            var next = r.entering(WorkClass.BACKGROUND, "an index", () -> false);
                             r.until(() -> r.g.stats().backgroundWaiting() == 1, "never queued");
                             r.at(State.QUEUED, null);
                             first.close();
@@ -717,8 +716,8 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=0 waiting=0 parks=1 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
                         List.of(), r -> {
-                            var chat = r.g.enter(Priority.INTERACTIVE, "a chat");
-                            var next = r.entering(Priority.BACKGROUND, "an index", () -> false);
+                            var chat = r.g.enter(WorkClass.INTERACTIVE, "a chat");
+                            var next = r.entering(WorkClass.BACKGROUND, "an index", () -> false);
                             r.at(State.PARKED_AT_START, r.parked());
                             chat.close();
                             return next.get(10, TimeUnit.SECONDS);
@@ -727,8 +726,8 @@ class GpuGateStateTest {
                         "live=0 interactive=1 batchTurns=0 waiting=0 parks=1 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
                         List.of(), r -> {
-                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
-                            var next = r.entering(Priority.BACKGROUND, "an index", () -> false);
+                            r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
+                            var next = r.entering(WorkClass.BACKGROUND, "an index", () -> false);
                             var t = r.parked();
                             r.at(State.PARKED_AT_START, t);
                             Thread.sleep(MAX_PARK.toMillis() * 6);
@@ -740,7 +739,7 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
                         List.of(), r -> {
-                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            var t = r.later(r.g.enter(WorkClass.BACKGROUND, "an index"));
                             var image = r.entering("an image", () -> false);
                             r.until(() -> r.g.stats().batchWaiting() == 1, "never queued");
                             r.at(State.RUNNING, t);
@@ -754,8 +753,8 @@ class GpuGateStateTest {
                         "live=0 interactive=1 batchTurns=1 waiting=0 parks=2 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
                         List.of(), r -> {
-                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
-                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
+                            var t = r.later(r.g.enter(WorkClass.BACKGROUND, "an index"));
+                            r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
                             r.yielding(t, () -> false);
                             r.at(State.PARKED, r.parked());
                             r.entering("an image", () -> false);   // parks at its start, for the chat
@@ -768,8 +767,8 @@ class GpuGateStateTest {
                         "live=0 interactive=1 batchTurns=1 waiting=0 parks=2 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
                         List.of(), r -> {
-                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
-                            var next = r.entering(Priority.BACKGROUND, "an index", () -> false);
+                            r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
+                            var next = r.entering(WorkClass.BACKGROUND, "an index", () -> false);
                             var t = r.parked();
                             r.at(State.PARKED_AT_START, t);
                             r.entering("an image", () -> false);
@@ -783,7 +782,7 @@ class GpuGateStateTest {
                                 + " | points=1 yielded=1 steps=0 | lastJob=another | background turns=1 waiting=0"
                                 + " queue=[]",
                         List.of(SUMMARY, "FINE an index yielded at step 1 for batch work, waited \\d+ ms"), r -> {
-                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            var t = r.later(r.g.enter(WorkClass.BACKGROUND, "an index"));
                             var p = handedOver(r, t, () -> false);
                             r.at(State.HANDED_OVER, t);
                             // the gate held over the close, so its summary is said before the index wakes to its line
@@ -799,11 +798,11 @@ class GpuGateStateTest {
                                 + " | points=1 yielded=1 steps=0 | lastJob=another | background turns=1 waiting=1"
                                 + " queue=[BACKGROUND]",
                         List.of(SUMMARY), r -> {
-                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            var t = r.later(r.g.enter(WorkClass.BACKGROUND, "an index"));
                             var p = handedOver(r, t, () -> false);
                             var image = r.g.batchTurn();
-                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
-                            var other = r.entering(Priority.BACKGROUND, "another index", () -> false);
+                            r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
+                            var other = r.entering(WorkClass.BACKGROUND, "another index", () -> false);
                             r.until(() -> r.g.stats().backgroundWaiting() == 1, "never queued");
                             r.at(State.HANDED_OVER, t);
                             image.close();
@@ -820,11 +819,11 @@ class GpuGateStateTest {
                                 + " | points=1 yielded=1 steps=0 | lastJob=another | background turns=1 waiting=1"
                                 + " queue=[BACKGROUND]",
                         List.of("FINE an index yielded at step 1 for interactive work, waited \\d+ ms"), r -> {
-                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            var t = r.later(r.g.enter(WorkClass.BACKGROUND, "an index"));
                             var p = handedOver(r, t, () -> false);
                             var image = r.g.batchTurn();
-                            var chat = r.g.enter(Priority.INTERACTIVE, "a chat");
-                            r.entering(Priority.BACKGROUND, "another index", () -> false);
+                            var chat = r.g.enter(WorkClass.INTERACTIVE, "a chat");
+                            r.entering(WorkClass.BACKGROUND, "another index", () -> false);
                             r.until(() -> r.g.stats().backgroundWaiting() == 1, "never queued");
                             image.close();
                             r.at(State.HANDED_OVER, t);
@@ -839,10 +838,10 @@ class GpuGateStateTest {
                                 + " | points=1 yielded=1 steps=0 | lastJob=another | background turns=1 waiting=0"
                                 + " queue=[]",
                         List.of("FINE an index yielded at step 1 for live work, waited \\d+ ms"), r -> {
-                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            var t = r.later(r.g.enter(WorkClass.BACKGROUND, "an index"));
                             var p = handedOver(r, t, () -> false);
                             var image = r.g.batchTurn();
-                            var live = r.g.enter(Priority.LIVE, "a decode");
+                            var live = r.g.enter(WorkClass.LIVE, "a decode");
                             image.close();
                             r.at(State.HANDED_OVER, t);
                             live.close();
@@ -855,14 +854,14 @@ class GpuGateStateTest {
                         "live=0 interactive=1 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0 | lastJob=another"
                                 + " | background turns=1 waiting=1 queue=[BACKGROUND]",
                         List.of(), r -> {
-                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            var t = r.later(r.g.enter(WorkClass.BACKGROUND, "an index"));
                             handedOver(r, t, () -> false);
                             var image = r.g.batchTurn();
-                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
+                            r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
                             image.close();
                             assertNull(r.g.batchTurn(), "the turn is free");
                             r.listen();
-                            var other = r.entering(Priority.BACKGROUND, "another index", () -> false);
+                            var other = r.entering(WorkClass.BACKGROUND, "another index", () -> false);
                             r.until(() -> r.g.stats().backgroundWaiting() == 1, "never queued");
                             assertNull(r.g.batchTurn(), "taken past the handed-over call");
                             assertFalse(other.isDone());
@@ -876,7 +875,7 @@ class GpuGateStateTest {
                         List.of(SUMMARY), r -> {
                             var t = r.later(windingDown(r));
                             var image = r.g.batchTurn();
-                            var other = r.entering(Priority.BACKGROUND, "another index", () -> false);
+                            var other = r.entering(WorkClass.BACKGROUND, "another index", () -> false);
                             r.until(() -> r.g.stats().backgroundWaiting() == 1, "never queued");
                             r.at(State.WINDING_DOWN, t);
                             image.close();
@@ -889,7 +888,7 @@ class GpuGateStateTest {
                                 + " | points=1 yielded=1 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
                         List.of("FINE an index yielded at step 1 for batch work, waited \\d+ ms"), r -> {
                             var stop = new AtomicBoolean();
-                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            var t = r.later(r.g.enter(WorkClass.BACKGROUND, "an index"));
                             var p = handedOver(r, t, stop::get);
                             var image = r.g.batchTurn();
                             r.at(State.HANDED_OVER, t);
@@ -904,7 +903,7 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
                         List.of("FINE an index yielded at step 1 for batch work, waited \\d+ ms"), r -> {
-                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
+                            var t = r.later(r.g.enter(WorkClass.BACKGROUND, "an index"));
                             var p = handedOver(r, t, () -> false);
                             r.at(State.HANDED_OVER, t);
                             p.thread().interrupt();
@@ -917,7 +916,7 @@ class GpuGateStateTest {
                                 + " | points=1 yielded=1 steps=0 | lastJob=its | background turns=1 waiting=0 queue=[]",
                         List.of("FINE an index yielded at step 1 for batch work, waited \\d+ ms",
                                 "INFO an index: 1 yield point, yielded 1×, .*"), r -> {
-                            var t = r.g.enter(Priority.BACKGROUND, "an index");
+                            var t = r.g.enter(WorkClass.BACKGROUND, "an index");
                             var p = handedOver(r, t, () -> false);
                             var image = r.g.batchTurn();
                             r.at(State.HANDED_OVER, t);
@@ -932,8 +931,8 @@ class GpuGateStateTest {
                                 + " | points=0 yielded=0 steps=0 | lastJob=its | background turns=1 waiting=0 queue=[]",
                         List.of("FINE an index: 0 yield points, .*"), r -> {
                             var stop = new AtomicBoolean();
-                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
-                            var next = r.entering(Priority.BACKGROUND, "an index", stop::get);
+                            r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
+                            var next = r.entering(WorkClass.BACKGROUND, "an index", stop::get);
                             var t = r.parked();
                             r.entering("an image", () -> false);
                             r.until(() -> r.g.stats().batchParked(), "the batch call never took the turn");
@@ -968,8 +967,8 @@ class GpuGateStateTest {
                         "live=0 interactive=1 batchTurns=0 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
                         List.of(), r -> {
-                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
-                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
+                            var t = r.later(r.g.enter(WorkClass.BACKGROUND, "an index"));
+                            r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
                             r.at(State.RUNNING, t);
                             r.yielding(t, () -> false);
                             assertSame(t, r.parked());
@@ -980,8 +979,8 @@ class GpuGateStateTest {
                         "live=0 interactive=1 batchTurns=0 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
                         List.of(), r -> {
-                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
-                            r.later(r.g.enter(Priority.INTERACTIVE, "a chat"));
+                            var t = r.later(r.g.enter(WorkClass.BACKGROUND, "an index"));
+                            r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
                             var p = r.yielding(t, () -> false);
                             r.at(State.PARKED, r.parked());
                             Thread.sleep(MAX_PARK.toMillis() * 6);
@@ -992,8 +991,8 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=0 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
                         List.of("FINE an index yielded at step 1 for interactive work, waited \\d+ ms"), r -> {
-                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
-                            var chat = r.g.enter(Priority.INTERACTIVE, "a chat");
+                            var t = r.later(r.g.enter(WorkClass.BACKGROUND, "an index"));
+                            var chat = r.g.enter(WorkClass.INTERACTIVE, "a chat");
                             var p = r.yielding(t, () -> false);
                             r.at(State.PARKED, r.parked());
                             chat.close();
@@ -1006,7 +1005,7 @@ class GpuGateStateTest {
                         List.of("FINE an index: 1 yield point, yielded 0×, waited 0.0 s \\(longest park 0.0 s\\), "
                                 + "0 maxPark steps"),
                         r -> {
-                            var t = r.g.enter(Priority.BACKGROUND, "an index");
+                            var t = r.g.enter(WorkClass.BACKGROUND, "an index");
                             t.yieldPoint(() -> false);
                             var image = r.entering("an image", () -> false);
                             r.until(() -> r.g.stats().batchWaiting() == 1, "never queued");
@@ -1019,9 +1018,9 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=0 waiting=0 parks=0 yields=0 maxParkSteps=0"
                                 + " | points=1 yielded=0 steps=0 | lastJob=none | background turns=1 waiting=0 queue=[]",
                         List.of(), r -> {
-                            var t = r.later(r.g.enter(Priority.BACKGROUND, "an index"));
-                            var nested = r.g.enter(Priority.BATCH, "its thumbnail");
-                            assertEquals(Priority.BACKGROUND, nested.priority(), "the outer's class");
+                            var t = r.later(r.g.enter(WorkClass.BACKGROUND, "an index"));
+                            var nested = r.g.enter(WorkClass.BATCH, "its thumbnail");
+                            assertEquals(WorkClass.BACKGROUND, nested.priority(), "the outer's class");
                             r.at(State.RUNNING, nested);
                             nested.yieldPoint(() -> false);
                             nested.close();
@@ -1048,7 +1047,7 @@ class GpuGateStateTest {
      * then winding down at once, the batch call holding the batch turn.
      */
     static GpuGate.Turn windingDown(Rig r) throws Exception {
-        var t = r.g.enter(Priority.BACKGROUND, "an index");
+        var t = r.g.enter(WorkClass.BACKGROUND, "an index");
         var image = r.entering("an image", () -> false);
         r.until(() -> r.g.stats().batchWaiting() == 1, "never queued");
         t.yieldPoint(() -> true);
@@ -1079,6 +1078,8 @@ class GpuGateStateTest {
             try (var r = new Rig("row-" + n.incrementAndGet(), row.maxPark())) {
                 var t = row.event().on(r);
                 if (t != null) assertEquals(row.to(), t.state());
+                // the state as the gate's clients see it (fornax-core's ModelThread.checkpoint)
+                if (t != null) assertEquals(row.to() == State.WINDING_DOWN, t.windingDown(), "windingDown()");
                 assertEquals(row.figures(), figures(r.g, t));
                 var said = List.copyOf(r.said);
                 assertEquals(row.lines().size(), said.size(), said.toString());
@@ -1134,7 +1135,7 @@ class GpuGateStateTest {
      * queued, whenever each came; at most one call runs with the batch turn, its holder; a background call handed
      * over is never beside a background holder; and a background call no stop or cancel reached never runs a step
      * while a batch call waits for the turn or live or interactive work runs. The scripts keep the rule that a turn's
-     * yield points come from its model's thread only, as {@link ModelThread#checkpoint} does, which each run checks: so
+     * yield points come from its model's thread only, as {@code ModelThread.checkpoint} (fornax-core) does, which each run checks: so
      * no line warns of a foreign one. Each run's script comes from its seed, so
      * a failure names its seed and reruns the same calls; the threads' timing is the machine's, so a rerun may need a
      * few tries to interleave the same way.
@@ -1191,7 +1192,7 @@ class GpuGateStateTest {
             r.listen();
             higher = Thread.ofPlatform().start(() -> {
                 for (int i = 0; !stopHigher.get(); i++) {
-                    try (var h = r.g.enter(i % 2 == 0 ? Priority.LIVE : Priority.INTERACTIVE, "higher")) {
+                    try (var h = r.g.enter(i % 2 == 0 ? WorkClass.LIVE : WorkClass.INTERACTIVE, "higher")) {
                         busy(300);
                     }
                     busy(100);
@@ -1201,7 +1202,7 @@ class GpuGateStateTest {
             List<String> expected = new ArrayList<>();
             long yields = 0;
             for (int j = 0; j < 20; j++) {
-                var t = r.g.enter(Priority.BATCH, "job-" + j);
+                var t = r.g.enter(WorkClass.BATCH, "job-" + j);
                 t.yieldPoint(() -> false);   // the first: this thread is its model's
                 Thread second = null;
                 if (j % 2 == 0) {
@@ -1271,7 +1272,7 @@ class GpuGateStateTest {
                     for (int k = 0, n = 5 + script.nextInt(16); k < n; k++) {
                         boolean live = script.nextBoolean();
                         (live ? liveEnters : interactiveEnters).incrementAndGet();
-                        try (var t = g.enter(live ? Priority.LIVE : Priority.INTERACTIVE, "higher")) {
+                        try (var t = g.enter(live ? WorkClass.LIVE : WorkClass.INTERACTIVE, "higher")) {
                             turns.add(t);
                             busy(script.nextInt(200));
                         }
@@ -1290,14 +1291,14 @@ class GpuGateStateTest {
             while (running.get()) {
                 synchronized (g) {
                     var q = g.queued();
-                    int firstBackground = q.indexOf(Priority.BACKGROUND);
-                    if (firstBackground >= 0 && q.lastIndexOf(Priority.BATCH) > firstBackground)
+                    int firstBackground = q.indexOf(WorkClass.BACKGROUND);
+                    if (firstBackground >= 0 && q.lastIndexOf(WorkClass.BATCH) > firstBackground)
                         escaped.add(new AssertionError("a batch call queued behind a background one: " + q));
                     var holder = g.batchTurn();
                     var runningTurns = ownTurns.stream().filter(t -> t.state() == State.RUNNING).toList();
                     if (runningTurns.size() > 1 || runningTurns.size() == 1 && runningTurns.getFirst() != holder)
                         escaped.add(new AssertionError(runningTurns + " running, the batch turn " + holder + "'s"));
-                    if (holder != null && holder.priority() == Priority.BACKGROUND
+                    if (holder != null && holder.priority() == WorkClass.BACKGROUND
                             && ownTurns.stream().anyMatch(t -> t.state() == State.HANDED_OVER))
                         escaped.add(new AssertionError("a background call handed over beside " + holder));
                 }
@@ -1356,7 +1357,7 @@ class GpuGateStateTest {
                     j + " in " + s);
         }
         // background work has no bound: none of its calls ran a step for maxPark; each one that started had a turn
-        var backgrounds = ownTurns.stream().filter(t -> t.priority() == Priority.BACKGROUND).toList();
+        var backgrounds = ownTurns.stream().filter(t -> t.priority() == WorkClass.BACKGROUND).toList();
         for (var t : backgrounds) assertEquals(0, t.job().maxParkSteps(), t.job().toString());
         assertTrue(s.backgroundTurns() >= backgrounds.size(), backgrounds.size() + " background calls ran in " + s);
         var unclaimed = new ArrayList<>(summaries);
@@ -1365,7 +1366,7 @@ class GpuGateStateTest {
         if (s.lastJob() != null) assertTrue(summaries.contains(s.lastJob().summary()), s.lastJob().toString());
 
         // the last job is the last batch call's to close
-        var last = g.enter(Priority.BATCH, "the last");
+        var last = g.enter(WorkClass.BATCH, "the last");
         last.yieldPoint(() -> false);
         last.close();
         assertEquals(last.job(), g.stats().lastJob());
@@ -1384,7 +1385,7 @@ class GpuGateStateTest {
             throws InterruptedException {
         for (int j = 0, jobs = 1 + script.nextInt(4); j < jobs; j++) {
             var stop = new AtomicBoolean(script.nextInt(5) == 0);
-            Priority priority = script.nextInt(3) == 0 ? Priority.BACKGROUND : Priority.BATCH;
+            WorkClass priority = script.nextInt(3) == 0 ? WorkClass.BACKGROUND : WorkClass.BATCH;
             GpuGate.Turn t;
             try {
                 t = g.enter(priority, "job-" + worker + "-" + j, stop::get);
@@ -1413,7 +1414,7 @@ class GpuGateStateTest {
                     case 0 -> {   // a nested batch call: shares the turn and its class, or, if a cancel closed it or it
                                   // winds down without the batch turn, takes one of its own
                         boolean shares = t.state() != State.WINDING_DOWN;   // only this thread moves it from there
-                        try (var nested = g.enter(Priority.BATCH, "nested-" + worker + "-" + j)) {
+                        try (var nested = g.enter(WorkClass.BATCH, "nested-" + worker + "-" + j)) {
                             turns.add(nested);
                             step(nested, stop::get, yieldThreads);
                             if (shares) stepped++;
@@ -1423,7 +1424,7 @@ class GpuGateStateTest {
                     }
                     case 1 -> {   // a live call of its own, made and done between two steps
                         liveEnters.incrementAndGet();
-                        var live = g.enter(Priority.LIVE, "its decode");
+                        var live = g.enter(WorkClass.LIVE, "its decode");
                         turns.add(live);
                         live.close();
                     }
@@ -1435,10 +1436,10 @@ class GpuGateStateTest {
                     // waits and no higher work runs
                     synchronized (g) {
                         step(t, stop::get, yieldThreads);
-                        if (t.priority() == Priority.BACKGROUND && canceller == null && !stop.get()
+                        if (t.priority() == WorkClass.BACKGROUND && canceller == null && !stop.get()
                                 && t.state() == State.RUNNING) {
                             var s = g.stats();
-                            if (g.queued().contains(Priority.BATCH) || s.liveRunning() + s.interactiveRunning() > 0)
+                            if (g.queued().contains(WorkClass.BATCH) || s.liveRunning() + s.interactiveRunning() > 0)
                                 escaped.add(new AssertionError(t + " ran a step while higher work waited: " + s));
                         }
                     }

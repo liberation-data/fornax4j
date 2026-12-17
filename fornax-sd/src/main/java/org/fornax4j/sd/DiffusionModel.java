@@ -4,7 +4,7 @@ import org.fornax4j.NativeLibrary;
 import org.fornax4j.Audio;
 import org.fornax4j.Call;
 import org.fornax4j.FailableModel;
-import org.fornax4j.GpuGate;
+import org.fornax4j.gpu.GpuGate;
 import org.fornax4j.GpuWork;
 import org.fornax4j.GreyLevels;
 import org.fornax4j.ModelThread;

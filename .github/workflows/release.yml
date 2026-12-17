@@ -1,5 +1,5 @@
 # Publishes Fornax to Maven Central as org.fornax4j:*: the Java modules (fornax, which brings every engine, fornax-api,
-# fornax-core, fornax-llama, fornax-jitllm, fornax-tts, fornax-sd, fornax-acestep, fornax-yue2, fornax-whisper, fornax-demucs,
+# fornax-gpu-arbiter, fornax-core, fornax-llama, fornax-jitllm, fornax-tts, fornax-sd, fornax-acestep, fornax-yue2, fornax-whisper, fornax-demucs,
 # fornax-onnx, fornax-av, fornax-server), the fornax command
 # (fornax-cli, which JBang runs) and one natives jar per platform and backend (fornax-natives-<os>-<arch>-<backend>).
 #
@@ -267,12 +267,12 @@ jobs:
           export PATH="$(python3 -m site --user-base)/bin:$PATH"
           hf download Qwen/Qwen3-0.6B-GGUF Qwen3-0.6B-Q8_0.gguf
 
-      # The Java side from this commit, at the release's version: fornax-llama needs only fornax-core, which needs fornax-api.
+      # The Java side from this commit, at the release's version: fornax-llama needs only fornax-core, which needs fornax-api and fornax-gpu-arbiter.
       - name: Chat on Metal
         run: |
           set -euo pipefail
-          ./gradlew --no-daemon -q :fornax-api:jar :fornax-core:jar :fornax-llama:jar -Pversion="$VERSION"
-          .github/metal-smoke/check.sh "fornax-api/build/libs/fornax-api-$VERSION.jar:fornax-core/build/libs/fornax-core-$VERSION.jar:fornax-llama/build/libs/fornax-llama-$VERSION.jar" \
+          ./gradlew --no-daemon -q :fornax-api:jar :fornax-gpu-arbiter:jar :fornax-core:jar :fornax-llama:jar -Pversion="$VERSION"
+          .github/metal-smoke/check.sh "fornax-api/build/libs/fornax-api-$VERSION.jar:fornax-gpu-arbiter/build/libs/fornax-gpu-arbiter-$VERSION.jar:fornax-core/build/libs/fornax-core-$VERSION.jar:fornax-llama/build/libs/fornax-llama-$VERSION.jar" \
               build/native/macos-arm64-metal
 
   # ONNX Runtime's natives jars, fornax-onnxruntime-<os>-<arch>, are published at artifact.version
@@ -622,7 +622,7 @@ jobs:
               [ -f "$repo/$1/$2/$f.asc" ] || { echo "::error::$f was not signed"; exit 1; }
             done
           }
-          for a in fornax fornax-api fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-av fornax-server fornax-cli; do
+          for a in fornax fornax-api fornax-gpu-arbiter fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-av fornax-server fornax-cli; do
             signed "$a" "$VERSION"
           done
           for a in fornax-bom fornax-natives fornax-onnxruntime fornax-ffmpeg; do   # POMs only
@@ -950,7 +950,7 @@ jobs:
           {
             # the BOM first: what the sample resolves from
             echo "org.fornax4j fornax-bom $VERSION pom"
-            for a in fornax fornax-api fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-av fornax-server fornax-cli \
+            for a in fornax fornax-api fornax-gpu-arbiter fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-av fornax-server fornax-cli \
                      fornax-natives-linux-x86_64-vulkan fornax-natives-macos-aarch64-metal; do
               echo "org.fornax4j $a $VERSION pom"; echo "org.fornax4j $a $VERSION jar"
             done

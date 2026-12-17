@@ -1,5 +1,7 @@
 package org.fornax4j;
 
+import org.fornax4j.gpu.GpuGate;
+
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -222,7 +224,7 @@ public final class ModelThread implements AutoCloseable {
     void checkpoint(Call call) {
         GpuGate.Turn t = turn;
         if (t != null && !call.stopRequested()) t.yieldPoint(call::stopRequested);
-        if (call.stopRequested() || t != null && t.state() == GpuGate.State.WINDING_DOWN) cancel(call);
+        if (call.stopRequested() || t != null && t.windingDown()) cancel(call);
     }
 
     /** Stops the calls in progress, if any (from any thread). Queued calls still run. */

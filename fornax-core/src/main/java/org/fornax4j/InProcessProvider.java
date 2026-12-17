@@ -14,6 +14,7 @@ import org.fornax4j.api.TranscriptionStream;
 import org.fornax4j.api.UnsupportedCapabilityException;
 import org.fornax4j.api.Voice;
 import org.fornax4j.api.spi.LocalProvider;
+import org.fornax4j.gpu.GpuGate;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelRef;
 import org.fornax4j.hub.ModelSet;
@@ -546,12 +547,12 @@ public abstract class InProcessProvider implements LocalProvider {
 
     private <M extends AutoCloseable, R> R call(String id, Capability use, UnaryOperator<Found> as, LoadListener loads,
             Function<? super M, ? extends R> work) {
-        return call(id, use, as, loads, work, Priority.forCall(GpuGate.priority(use)), () -> false);
+        return call(id, use, as, loads, work, Priority.forCall(GpuClasses.priority(use)), () -> false);
     }
 
     /**
      * The call itself, its work run with a turn of the GPU's gate ({@link GpuGate}) of class {@code priority}: its
-     * kind's ({@link GpuGate#priority}), lowered to the one its caller asked for ({@link Priority#forCall}) on the
+     * kind's ({@link GpuClasses#priority}), lowered to the one its caller asked for ({@link Priority#forCall}) on the
      * thread that made the call (an async call's caller's, taken as it is made: the pool's thread that runs it has
      * none), never raised. Taken once the model is leased (memory first: a call waiting for its model or for room holds
      * no turn, so it holds up no batch work for nothing), and bound to the model meanwhile ({@link GpuWork}), where the
@@ -603,7 +604,7 @@ public abstract class InProcessProvider implements LocalProvider {
                 Duration gpuWaited;
                 GpuWork bound = model instanceof GpuWork w ? w : null;
                 // a model on the CPU takes no turn (null: none to close): it doesn't contend for the GPU
-                try (GpuGate.Turn turn = bound != null && !bound.onGpu() ? null : GpuGate.of(DEVICE).enter(priority,
+                try (GpuGate.Turn turn = bound != null && !bound.onGpu() ? null : GpuGate.of(DEVICE).enter(GpuClasses.of(priority),
                         LocalModels.key(use, id), () -> closed || runtime.closed() || cancelled.getAsBoolean())) {
                     if (bound != null && turn != null) bound.bindTurn(turn);
                     try { r = work.apply(model); }
@@ -680,7 +681,7 @@ public abstract class InProcessProvider implements LocalProvider {
             BiFunction<? super R, CallTiming, ? extends R> stamp) {
         checkOpen();
         CompletableFuture<R> out = new CompletableFuture<>();
-        Priority priority = Priority.forCall(GpuGate.priority(use));   // here: the pool's thread has no class asked for
+        Priority priority = Priority.forCall(GpuClasses.priority(use));   // here: the pool's thread has no class asked for
         try {
             runtime.executor().execute(() -> {
                 if (out.isDone()) return;   // cancelled before it started

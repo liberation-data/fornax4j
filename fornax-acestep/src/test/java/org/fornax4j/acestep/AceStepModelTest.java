@@ -1,7 +1,7 @@
 package org.fornax4j.acestep;
 
 import org.junit.jupiter.api.Test;
-import org.fornax4j.GpuGate;
+import org.fornax4j.gpu.GpuGate;
 import org.fornax4j.Json;
 
 import java.util.List;
