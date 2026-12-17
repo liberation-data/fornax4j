@@ -1078,6 +1078,8 @@ class GpuGateStateTest {
             try (var r = new Rig("row-" + n.incrementAndGet(), row.maxPark())) {
                 var t = row.event().on(r);
                 if (t != null) assertEquals(row.to(), t.state());
+                // the state as the gate's clients see it (fornax-core's ModelThread.checkpoint)
+                if (t != null) assertEquals(row.to() == State.WINDING_DOWN, t.windingDown(), "windingDown()");
                 assertEquals(row.figures(), figures(r.g, t));
                 var said = List.copyOf(r.said);
                 assertEquals(row.lines().size(), said.size(), said.toString());
