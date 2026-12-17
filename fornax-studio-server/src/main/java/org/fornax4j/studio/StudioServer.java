@@ -128,15 +128,17 @@ import java.util.regex.Pattern;
  * POST /api/models/pull  {id, keep?, token?}   downloads it (id: a set's, a Hugging Face reference, org/name[@revision][:TAG], or a fine-tune of a set, set+org/name[@revision][:variant]) (start, progress, done | cancelled | error; a fine-tune's done has the short name its pull gave it, name, as fornax pull gives one), or watches its download;
  *                                  keep: a fine-tune's roles to take from its base though the repo has them (fornax pull --keep), on this computer only: 400 with a server, or for an id that is no fine-tune; a role the base hasn't is the stream's error
  * POST /api/models/finetune/plan {base, repo, revision?, variant?, keep?, token?}  what a fine-tune of a set would be, as GET anatomy has a model, before anything is downloaded ({@link Anatomy#plan},
- *                                  {@link FornaxHub#planFineTune}: the repo's file list and its files' headers, read with this computer's access, with a server too); each part adds choices
+ *                                  {@link FornaxHub#offerFineTune}: the repo's file list and its files' headers, each offered variant's missing files' sizes (a HEAD each) and the base's card,
+ *                                  read with this computer's access, with a server too); each part adds choices
  *                                  ([{repo, file, precision, sizeBytes, fits, why, variant}]: the repo's files that could be it, whether each fits the base's part and why not, and the variant
  *                                  that chooses it when sent back as variant, or null) and chosen (the file taken, or null), a part with several files and none chosen has file null;
  *                                  and beside the parts refusal ({reason: SEVERAL_VARIANTS, NO_VARIANT, MISFIT or NO_PARTS, message}, or null), reference (the id to send to /api/models/pull,
  *                                  pinned to the commit the plan read, set+org/name@commit[:variant]) and keep (the roles to send with it), both null while refused, license (the repo's
  *                                  licence as its card states it, or null) and gated (whether the Hub says the repo is gated; both from the file list's answer, no request more);
- *                                  as fornax pull offers the variants ({@link FornaxHub#offerFineTune}, #976), each of the diffusion model's choices that is a variant
- *                                  adds room (fits, tight: little room left, no: it can't be run here, or null where free memory isn't known, with a server always),
- *                                  roomWhy (why, in a few words, or null), setBytes (what its whole set takes on disk), downloaded and recommended (the largest that fits),
+ *                                  as fornax pull offers the variants ({@link FornaxHub#offerFineTune}, #976), each of the diffusion model's choices that is offered
+ *                                  (every variant, or with a variant named or one file only, the one chosen) adds room (fits, tight: little room left, no: its plan is
+ *                                  refused or it can't be run here, or null where free memory isn't known and nothing refuses it, with a server always),
+ *                                  roomWhy (why, in a few words, or null), setBytes (what its whole set takes on disk, null where refused), downloaded and recommended (the largest that fits),
  *                                  and beside the parts recommended (that variant, or null), baseLicense (the base's licence, null for none stated, or "couldn't be read here") and notes
  *                                  (the licences to check and what a community fine-tune of its kind may do, lines to show before the download is asked);
  *                                  in a 200, nothing downloaded. 400 for a missing base or repo, a repo, revision

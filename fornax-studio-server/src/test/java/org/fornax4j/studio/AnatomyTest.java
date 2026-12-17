@@ -693,7 +693,7 @@ class AnatomyTest {
         assertEquals(List.of(), blobs());
     }
 
-    /** A variant named is the offer's one option, marked; a misfit's choice is marked no, with the reason; no fit not known. */
+    /** A variant named is the offer's one option, marked; a repo refused as a misfit has no option, so no choice is marked. */
     @Test void aNamedVariantIsMarkedAndAMisfitIsNo() throws Exception {
         server.fineTuneFit = (kind, bytes) -> MemoryCheck.Fit.FITS;
         var named = Json.object(call("POST", "/api/models/finetune/plan",
@@ -708,6 +708,31 @@ class AnatomyTest {
         assertNull(bad.get("recommended"));
         assertEquals(2, ((List<?>) bad.get("notes")).size(), "the notes, refused or not");
         for (var c : choices(bad, "diffusion_model")) assertFalse(c.containsKey("room"), "a misfit refuses the offer, no option to mark");
+    }
+
+    /**
+     * Of several variants, one whose own diffusion model doesn't load is marked no with the reason and no set size, and
+     * is never recommended; the one that loads is, by its fit.
+     */
+    @Test void aVariantThatDoesntLoadIsNoBesideOneThatFits() throws Exception {
+        byte[] tuned = gguf(Map.of("general.architecture", "ltxv"), "blocks.0.w.weight", shape(8, 4), "blocks.0.w.bias", shape(8));
+        fake.add("acme/Mixed", "split/diffusion_models/mixed-Q4_K_M.gguf", tuned, true);
+        fake.add("acme/Mixed", "split/diffusion_models/mixed-BF16.gguf", gguf(Map.of(), "blocks.0.w.weight", shape(8, 5), "blocks.0.w.bias", shape(8)), true);
+        server.fineTuneFit = (kind, bytes) -> MemoryCheck.Fit.FITS;
+        var doc = Json.object(call("POST", "/api/models/finetune/plan", "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Mixed\"}").body());
+        var byVariant = new java.util.HashMap<Object, Map<String, Object>>();
+        for (var c : choices(doc, "diffusion_model")) byVariant.put(c.get("variant"), c);
+        var bf16 = byVariant.get("bf16");
+        assertEquals("no", bf16.get("room"), bf16.toString());
+        assertEquals("its diffusion model doesn't fit this model", bf16.get("roomWhy"));
+        assertTrue(bf16.containsKey("setBytes"));
+        assertNull(bf16.get("setBytes"), "a refused variant's set isn't planned");
+        assertEquals(false, bf16.get("recommended"));
+        var q4 = byVariant.get("q4_k_m");
+        assertEquals("fits", q4.get("room"));
+        assertEquals(true, q4.get("recommended"));
+        assertEquals("q4_k_m", doc.get("recommended"));
+        assertEquals(List.of(), blobs());
     }
 
     /** With a server, its memory isn't known here: the variants are offered, none marked, and this machine isn't asked. */
