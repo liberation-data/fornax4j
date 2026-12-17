@@ -94,6 +94,46 @@ class TimeStretchTest {
         assertEquals(0, TimeStretch.stretch(new float[0], RATE, 2).length);
     }
 
+    /**
+     * Other sample rates (a frame of 160, 441 → 440, 882 and 960 samples), at the ends of the speed's range: the length
+     * scales, the pitch is kept and the ends are the input's own.
+     */
+    @ParameterizedTest
+    @ValueSource(ints = {8000, 22050, 44100, 48000})
+    void otherSampleRates(int sampleRate) {
+        float[] x = new float[sampleRate];   // a second of 220 Hz
+        for (int i = 0; i < x.length; i++) x[i] = (float) (0.5 * Math.sin(2 * Math.PI * 220 * i / sampleRate));
+        for (double rate : new double[] {0.25, 0.8, 1.3, 4}) {
+            float[] y = TimeStretch.stretch(x, sampleRate, rate);
+            assertEquals(Math.round(x.length / rate), y.length, sampleRate + " Hz at " + rate);
+            assertEquals(220, frequency(y) * sampleRate / RATE, 220 * 0.01, sampleRate + " Hz at " + rate);
+            assertEquals(x[0], y[0]);
+            assertEquals(x[x.length - 1], y[y.length - 1]);
+        }
+    }
+
+    /** Exactly two frames (the least it stretches), slowed as far as it goes: every frame and sample within the input. */
+    @Test
+    void twoFramesSlowedToAQuarter() {
+        float[] x = tone(220, 0.04);   // 960 samples: two 20 ms frames
+        for (double rate : new double[] {0.25, 0.5, 0.99}) {
+            float[] y = TimeStretch.stretch(x, RATE, rate);
+            assertEquals(Math.round(x.length / rate), y.length, "at " + rate);
+            assertEquals(x[0], y[0]);
+            assertEquals(x[x.length - 1], y[y.length - 1]);
+            for (float v : y) assertTrue(Math.abs(v) <= 0.5f + 1e-6, "within the tone's own range at " + rate);
+        }
+    }
+
+    /** Sped up to under two frames, there is nothing to overlap: a copy, at its own length, as for audio that short. */
+    @Test
+    void anOutputUnderTwoFramesIsACopy() {
+        float[] x = tone(220, 0.04);
+        assertArrayEquals(x, TimeStretch.stretch(x, RATE, 1.5));
+        float[] longer = tone(220, 0.15);   // 3600 samples: at 4, 900, under two frames
+        assertArrayEquals(longer, TimeStretch.stretch(longer, RATE, 4));
+    }
+
     @Test
     void refusesARateOrSampleRateOutOfRange() {
         float[] x = tone(220, 0.5);

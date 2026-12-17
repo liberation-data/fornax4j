@@ -42,9 +42,14 @@ public final class SpeechGeneration {
         if (speed <= 0 || speed == 1) return new Spoken(tts.speak(text, voice, own, null), SpeedMethod.OWN);
         if (tts.pacesNatively()) return new Spoken(tts.speak(text, voice, own.withSpeed(speed), null), SpeedMethod.NATIVE);
         Audio a = tts.speak(text, voice, own, null);
-        float[] left = TimeStretch.stretch(a.left(), a.sampleRate(), speed);
-        float[] right = a.right() == a.left() || java.util.Arrays.equals(a.left(), a.right()) ? left.clone()
-                : TimeStretch.stretch(a.right(), a.sampleRate(), speed);
-        return new Spoken(new Audio(left, right, a.sampleRate()), SpeedMethod.STRETCH);
+        // speech is mono (Speech, and a server's WAV, mix the two sides): one stretch of the mix, so both sides keep
+        // the same frames, which two stretches, each finding its own, wouldn't
+        float[] mono = a.left();
+        if (a.right() != a.left() && !java.util.Arrays.equals(a.left(), a.right())) {
+            mono = new float[a.left().length];
+            for (int i = 0; i < mono.length; i++) mono[i] = (a.left()[i] + a.right()[i]) / 2;
+        }
+        float[] stretched = TimeStretch.stretch(mono, a.sampleRate(), speed);
+        return new Spoken(new Audio(stretched, stretched.clone(), a.sampleRate()), SpeedMethod.STRETCH);
     }
 }

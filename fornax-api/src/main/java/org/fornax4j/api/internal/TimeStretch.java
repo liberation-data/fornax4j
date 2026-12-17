@@ -21,13 +21,13 @@ public final class TimeStretch {
 
     /**
      * {@code samples} at {@code rate} times their pace: 1.25 is a quarter faster (and 1 / 1.25 as long), 0.8 slower.
-     * The pitch is kept. A rate of 1, or audio too short to cut into frames (under two frames, 40 ms), comes back as a
-     * copy.
+     * The pitch is kept. A rate of 1, or audio too short to cut into frames (under two frames, 40 ms, before or after the
+     * stretch), comes back as a copy, at its own length.
      *
      * @param samples mono samples
      * @param sampleRate their rate, in Hz
      * @param rate from 0.25 to 4, as a speech speed
-     * @return about {@code samples.length / rate} samples (rounded)
+     * @return {@code samples.length / rate} samples (rounded), or the copy
      * @throws IllegalArgumentException for a rate outside 0.25 to 4, or a sample rate under 1
      */
     public static float[] stretch(float[] samples, int sampleRate, double rate) {

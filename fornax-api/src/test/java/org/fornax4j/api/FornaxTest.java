@@ -1917,6 +1917,18 @@ class FornaxTest {
             assertEquals(List.of("1/0", "2/0"), chunks.stream().map(c -> c.piece() + "/" + c.pieces()).toList(),
                     "a piece's number without their count");
 
+            // each delta's speed_method, else the header's: one it doesn't know, or none, is the header's (#993)
+            java.util.function.Function<String, String> said = m -> "data: {\"type\":\"speech.audio.delta\",\"audio\":\""
+                    + one + "\",\"text\":\"Hi.\"" + (m == null ? "" : ",\"speed_method\":" + m) + "}\n\n";
+            chunks.clear();
+            server.speechEvents(sse(said.apply("\"stretch\"") + said.apply("\"warp\"") + said.apply(null) + said.apply("1") + done),
+                    16000, SpeedMethod.NATIVE, new SpeechStream(chunks::add));
+            assertEquals(java.util.Arrays.asList(SpeedMethod.STRETCH, SpeedMethod.NATIVE, SpeedMethod.NATIVE, SpeedMethod.NATIVE),
+                    chunks.stream().map(SpeechChunk::speedMethod).toList());
+            chunks.clear();
+            server.speechEvents(sse(said.apply("\"warp\"") + done), 16000, null, new SpeechStream(chunks::add));
+            assertNull(chunks.getFirst().speedMethod(), "neither says one it knows");
+
             for (String bad : List.of(delta.apply(1.5, 2), delta.apply(-1, 2), delta.apply("\"1\"", 2), delta.apply(1, 1e10),
                     delta.apply(1, "true"), delta.apply(0, 2), delta.apply(3, 2), delta.apply(1, 2) + delta.apply(2, 3),
                     delta.apply(2, 2) + delta.apply(1, 2), delta.apply(1, 2) + delta.apply(1, 2),

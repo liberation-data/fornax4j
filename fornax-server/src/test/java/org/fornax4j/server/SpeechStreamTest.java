@@ -258,6 +258,14 @@ class SpeechStreamTest {
                 assertEquals("https://app.example", r.headers().firstValue("Access-Control-Allow-Origin").orElse(null), format);
                 assertEquals("X-Sample-Rate, X-Fornax-Speed-Method", r.headers().firstValue("Access-Control-Expose-Headers").orElse(null), format);
             }
+            engines.speech = engines.speech.withSpeedMethod(org.fornax4j.api.SpeedMethod.NATIVE);   // and a whole reply's method
+            var whole = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + cors.port() + "/v1/audio/speech"))
+                    .header("Origin", "https://app.example").header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"input\": \"Hi.\", \"speed\": 1.2}")).build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, whole.statusCode());
+            assertEquals("native", whole.headers().firstValue("X-Fornax-Speed-Method").orElse(null));
+            assertEquals("X-Fornax-Speed-Method", whole.headers().firstValue("Access-Control-Expose-Headers").orElse(null));
         }
     }
 

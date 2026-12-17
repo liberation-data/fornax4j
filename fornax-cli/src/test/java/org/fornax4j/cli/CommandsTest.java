@@ -91,6 +91,10 @@ class CommandsTest {
         assertEquals(2, run("song", "ace-step-turbo", "folk", "--out", tmp.resolve("a.mp3").toString()));
         assertEquals(2, run("speak", "--list-voices", "hello"));
         assertEquals(2, run("speak", "hello", "--out", tmp.resolve("a.mp3").toString()));
+        for (String speed : List.of("0", "-1", "0.2", "4.5", "5", "NaN", "Infinity", "fast")) {   // before any model is fetched
+            assertEquals(2, run("speak", "hello", "--speed", speed, "--out", tmp.toString()), speed);
+            assertTrue(err.toString().contains("--speed must be"), speed + ": " + err);
+        }
         assertEquals(2, run("transcribe"));
         assertEquals(2, run("transcribe", "a.wav", "b.wav"));
         assertEquals(2, run("see"));
