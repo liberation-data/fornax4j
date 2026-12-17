@@ -30,6 +30,7 @@ import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.HubException;
 import org.fornax4j.hub.HubToken;
 import org.fornax4j.hub.ModelCatalog;
+import org.fornax4j.hub.ModelSet;
 import org.fornax4j.hub.Removal;
 import org.fornax4j.hub.TextEncoders;
 import org.fornax4j.server.FornaxServer;
@@ -38,7 +39,9 @@ import org.fornax4j.internal.StoppedWaiting;
 import org.fornax4j.llama.Devices;
 import org.fornax4j.llama.LlamaModel;
 import org.fornax4j.llama.SpeechRecognition;
+import org.fornax4j.MemoryCheck;
 import org.fornax4j.sd.DiffusionModel;
+import org.fornax4j.sd.FineTuneMemory;
 import org.fornax4j.sd.ImageGeneration;
 import org.fornax4j.sd.Mp4;
 import org.fornax4j.sd.VideoGeneration;
@@ -131,6 +134,11 @@ import java.util.regex.Pattern;
  *                                  and beside the parts refusal ({reason: SEVERAL_VARIANTS, NO_VARIANT, MISFIT or NO_PARTS, message}, or null), reference (the id to send to /api/models/pull,
  *                                  pinned to the commit the plan read, set+org/name@commit[:variant]) and keep (the roles to send with it), both null while refused, license (the repo's
  *                                  licence as its card states it, or null) and gated (whether the Hub says the repo is gated; both from the file list's answer, no request more);
+ *                                  as fornax pull offers the variants ({@link FornaxHub#offerFineTune}, #976), each of the diffusion model's choices that is a variant
+ *                                  adds room (fits, tight: little room left, no: it can't be run here, or null where free memory isn't known, with a server always),
+ *                                  roomWhy (why, in a few words, or null), setBytes (what its whole set takes on disk), downloaded and recommended (the largest that fits),
+ *                                  and beside the parts recommended (that variant, or null), baseLicense (the base's licence, null for none stated, or "couldn't be read here") and notes
+ *                                  (the licences to check and what a community fine-tune of its kind may do, lines to show before the download is asked);
  *                                  in a 200, nothing downloaded. 400 for a missing base or repo, a repo, revision
  *                                  or variant that isn't one, a base no fine-tune can be of, or a role to keep the base hasn't; 404 (code model_not_found, field base) for a base that is no set; the Hub's
  *                                  refusals as for a lookup (403 gated or TOKEN_REFUSED, 404 no such repo or revision, 503 OFFLINE, 502 another)
@@ -1998,9 +2006,12 @@ public final class StudioServer {
         if (org.fornax4j.hub.FineTuneRef.tryParse(ref.toString()).filter(ref::equals).isEmpty())
             throw new IllegalArgumentException("not a fine-tune reference: " + ref + " (<base set>+<owner>/<repo>[@revision][:variant])");
         FornaxHub hub = pulls.hub(token);
-        if (hub.fineTuneBaseOf(ref).isEmpty()) throw new NotFound("no model set named " + base.strip(), "base");
+        ModelSet.Kind kind = hub.fineTuneBaseOf(ref).orElseThrow(() -> new NotFound("no model set named " + base.strip(), "base")).kind();
         String id = ref.toString();
-        try { json(ex, 200, anatomy.plan(hub.planFineTune(ref, keep))); }
+        // the memory a set needs is this computer's to judge; a server's isn't known here (#976)
+        java.util.function.LongFunction<MemoryCheck.Fit> fit = placement.onServer()
+                ? bytes -> MemoryCheck.Fit.UNKNOWN : bytes -> fineTuneFit.apply(kind, bytes);
+        try { json(ex, 200, anatomy.plan(hub.offerFineTune(ref, keep, fit))); }
         catch (HubException e) {   // as for a lookup: a gated repo's 403 carries where its terms are accepted
             Lookups.TokenRefused refused = lookups.tokenRefused(e, pulls.tokenSent(token));
             if (refused != null) { json(ex, 403, tokenRefused(id, refused)); return; }
@@ -2012,6 +2023,12 @@ public final class StudioServer {
             }, hubFailure(id, e));
         }
     }
+
+    /**
+     * Whether a fine-tune's set of a kind, of so many bytes on disk, fits this computer now, as {@code fornax pull}'s
+     * offer judges it ({@link FineTuneMemory#fit}): a test's own answer in place of this machine's.
+     */
+    java.util.function.BiFunction<ModelSet.Kind, Long, MemoryCheck.Fit> fineTuneFit = FineTuneMemory::fit;
 
     /** How many repos {@link #fineTuneBrowse} lists: a page to search in, not the Hub's whole list. */
     static final int BROWSE_LIMIT = 30;

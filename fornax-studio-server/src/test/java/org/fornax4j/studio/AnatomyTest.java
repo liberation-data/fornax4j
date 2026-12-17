@@ -1,5 +1,6 @@
 package org.fornax4j.studio;
 
+import org.fornax4j.MemoryCheck;
 import org.fornax4j.hub.FakeHub;
 import org.fornax4j.hub.RepoIndex;
 import org.fornax4j.hub.FineTuneRef;
@@ -9,6 +10,7 @@ import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFolders;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.hub.PullListener;
+import org.fornax4j.sd.FineTuneMemory;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -642,5 +644,100 @@ class AnatomyTest {
         var out = new java.util.LinkedHashMap<>((Map<?, ?>) m);
         out.values().removeIf(java.util.Objects::isNull);
         return out;
+    }
+    /**
+     * A plan offers the diffusion model's variants as {@code fornax pull} does (#976): each marked by whether its set
+     * fits this machine, as {@link FineTuneMemory} judges it for the base's kind, the largest that fits recommended;
+     * and the licence and risk notes beside the parts.
+     */
+    @Test void aPlanMarksEachVariantByWhetherItFitsAndGivesTheNotes() throws Exception {
+        List<ModelSet.Kind> kinds = new java.util.ArrayList<>();
+        server.fineTuneFit = (kind, bytes) -> { kinds.add(kind); return MemoryCheck.Fit.LITTLE_ROOM; };
+        var tight = Json.object(call("POST", "/api/models/finetune/plan", "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Tune\"}").body());
+        assertEquals(List.of(ModelSet.Kind.VIDEO, ModelSet.Kind.VIDEO), kinds);
+        var choices = choices(tight, "diffusion_model");
+        for (var c : choices) {
+            assertEquals("tight", c.get("room"), c.toString());
+            assertEquals("fits, little room left", c.get("roomWhy"));
+            assertEquals(false, c.get("downloaded"));
+            assertTrue(((Number) c.get("setBytes")).longValue() > ((Number) c.get("sizeBytes")).longValue(), "the whole set");
+        }
+        // the fixture's Q4_K_M is two bytes the larger: with nothing that fits roomily, the largest that fits at all
+        assertEquals("q4_k_m", tight.get("recommended"));
+        assertEquals(List.of(true, false), choices.stream().map(c -> c.get("recommended")).toList());
+        for (var c : choices(tight, "llm")) assertFalse(c.containsKey("room"), "only the diffusion model's choices are variants");
+
+        @SuppressWarnings("unchecked") var notes = (List<String>) tight.get("notes");
+        assertEquals(2, notes.size());
+        assertTrue(notes.get(0).startsWith("Check the licence: a fine-tune can carry different terms from its base"), notes.get(0));
+        assertTrue(notes.get(0).contains(TUNE + ": "), notes.get(0));
+        assertEquals("Community fine-tunes can make content the original wouldn't.", notes.get(1));
+        // the catalogue names no licence for it, and the fake Hub has no card for the base's repo
+        assertEquals(org.fornax4j.hub.FineTuneOffer.UNREAD, tight.get("baseLicense"));
+        assertTrue(notes.get(0).endsWith(LTX + " (its base): " + org.fornax4j.hub.FineTuneOffer.UNREAD + "."), notes.get(0));
+
+        long q8 = ((Number) choices.get(1).get("setBytes")).longValue();
+        server.fineTuneFit = (kind, bytes) -> bytes > q8 ? MemoryCheck.Fit.NOT_NOW : MemoryCheck.Fit.FITS;
+        var some = Json.object(call("POST", "/api/models/finetune/plan", "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Tune\"}").body());
+        choices = choices(some, "diffusion_model");
+        assertEquals(List.of("no", "fits"), choices.stream().map(c -> c.get("room")).toList());
+        assertEquals("more than is free now", choices.get(0).get("roomWhy"));
+        assertNull(choices.get(1).get("roomWhy"));
+        assertEquals("q8_0", some.get("recommended"));
+
+        server.fineTuneFit = (kind, bytes) -> MemoryCheck.Fit.TOO_LARGE;
+        var none = Json.object(call("POST", "/api/models/finetune/plan", "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Tune\"}").body());
+        assertNull(none.get("recommended"));
+        assertEquals(List.of("no", "no"), choices(none, "diffusion_model").stream().map(c -> c.get("room")).toList());
+        assertTrue(fake.onlyHeadersRead());
+        assertEquals(List.of(), blobs());
+    }
+
+    /** A variant named is the offer's one option, marked; a misfit's choice is marked no, with the reason; no fit not known. */
+    @Test void aNamedVariantIsMarkedAndAMisfitIsNo() throws Exception {
+        server.fineTuneFit = (kind, bytes) -> MemoryCheck.Fit.FITS;
+        var named = Json.object(call("POST", "/api/models/finetune/plan",
+                "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Tune\", \"variant\": \"Q8_0\"}").body());
+        var choices = choices(named, "diffusion_model");
+        assertFalse(choices.get(0).containsKey("room"), "Q4_K_M isn't offered once Q8_0 is named");
+        assertEquals("fits", choices.get(1).get("room"));
+        assertEquals(true, choices.get(1).get("recommended"));
+        assertEquals("q8_0", named.get("recommended"));
+
+        var bad = Json.object(call("POST", "/api/models/finetune/plan", "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Bad\"}").body());
+        assertNull(bad.get("recommended"));
+        assertEquals(2, ((List<?>) bad.get("notes")).size(), "the notes, refused or not");
+        for (var c : choices(bad, "diffusion_model")) assertFalse(c.containsKey("room"), "a misfit refuses the offer, no option to mark");
+    }
+
+    /** With a server, its memory isn't known here: the variants are offered, none marked, and this machine isn't asked. */
+    @Test void withAServerNoVariantIsMarked() throws Exception {
+        URI endpoint = fake.endpoint();
+        var remote = new StudioServer(studio, 0, null, new Pulls(ModelCatalog.all(), token -> FornaxHub.builder().cacheRoot(cache)
+                .home(dir.resolve("home")).modelFolders(ModelFolders.none()).endpoint(endpoint).token(token).offline(false)
+                .reserveBytes(0).retryDelay(Duration.ofMillis(10)).catalogue(ModelCatalog.all()).build(), endpoint),
+                null, Placement.of(Map.of("FORNAX_SERVER", "http://gpu-box:8080/")::get));
+        remote.fineTuneFit = (kind, bytes) -> { throw new AssertionError("this machine's memory asked for a server's plan"); };
+        remote.start();
+        try {
+            var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + remote.port() + "/api/models/finetune/plan"))
+                    .timeout(Duration.ofSeconds(20)).POST(HttpRequest.BodyPublishers.ofString(
+                            "{\"base\": \"ltx-2.5-distilled\", \"repo\": \"acme/Tune\"}")).build(), HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, r.statusCode(), r.body());
+            var doc = Json.object(r.body());
+            for (var c : choices(doc, "diffusion_model")) {
+                assertTrue(c.containsKey("room"));
+                assertNull(c.get("room"), c.toString());
+                assertEquals("free memory not known here", c.get("roomWhy"));
+            }
+            assertEquals("q4_k_m", doc.get("recommended"), "the largest, as pull takes it when free memory isn't known");
+        } finally {
+            remote.stop();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> choices(Map<String, Object> doc, String role) {
+        return (List<Map<String, Object>>) part(doc, role).get("choices");
     }
 }
