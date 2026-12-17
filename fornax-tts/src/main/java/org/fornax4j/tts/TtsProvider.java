@@ -88,7 +88,8 @@ public final class TtsProvider extends InProcessProvider {
             var timing = new LoadListener.Timing();
             Speech speech = call(id(), Capability.SPEECH, timing, (TtsModel m) -> {
                 String v = Requests.voice(name, m.voices(), voice);
-                return Wav.speech(SpeechGeneration.speak(m, text, v, speed).wav());
+                var spoken = SpeechGeneration.speak(m, text, v, speed);
+                return Wav.speech(spoken.audio().wav()).withSpeedMethod(spoken.method());
             });
             return speech.withTiming(timing.get());
         }

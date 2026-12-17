@@ -23,7 +23,7 @@ public final class Resampling {
         if (rate == 0 || rate == speech.sampleRate()) return speech;
         float[] y = resample(speech.samples(), speech.sampleRate(), rate);
         for (int i = 0; i < y.length; i++) y[i] = Wav.sample16(Wav.exact16(y[i]));
-        return new Speech(y, rate);
+        return new Speech(y, rate, speech.timing(), speech.speedMethod());
     }
 
     /** The most samples an array holds, on any JVM. */

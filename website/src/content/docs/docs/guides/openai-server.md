@@ -542,6 +542,12 @@ It comes at the model's own rate (24 kHz for Kokoro) unless `sample_rate`, beyon
 number from 8000 to 48000 (16 kHz for telephony, 48 kHz for a browser's audio context); the server resamples it, as
 `Speaker.speak` does in-process.
 
+`speed`, as OpenAI's, is from 0.25 to 4 times the model's pace (1, or leaving it out, is its own), and is never
+ignored: Kokoro paces itself to it, and another model's speech is stretched to it, keeping its pitch. The reply's
+`X-Fornax-Speed-Method` header says which: `own`, `native` or `stretch` (exposed to a page `--cors` allows). The speech
+is checked word-perfect, and its length within 5% of the speed asked for, from 0.8 to 1.3 on every catalogue speech model;
+outside that it is made the same way, without that check.
+
 `stream_format`, as OpenAI's, streams the speech, so that a conversation's first words play while the rest is still
 being made: the server speaks `input` a sentence at a time (a first sentence over 60 characters is cut at its first
 clause at least 15 characters in, so the first audio comes quickly), as fornax-api's `Speaker.speakAsync` does in-process, and sends each
@@ -550,8 +556,9 @@ as soon as it is spoken. Each piece is spoken as a whole request's speech is, on
 
 - `"sse"`: server-sent events of OpenAI's speech stream, each piece's speech in one
   `data: {"type": "speech.audio.delta", "audio": "<base64>", "text": "Hello there.", "piece": 1, "pieces": 3}`
-  (16-bit little-endian mono PCM). `text`, the piece it speaks, and `piece` and `pieces`, which piece it is (from 1)
-  of how many, are Fornax4j's own, for captions and progress; OpenAI's clients pass over them. Then
+  (16-bit little-endian mono PCM). `text`, the piece it speaks, `piece` and `pieces`, which piece it is (from 1)
+  of how many, and `speed_method`, as the header's, are Fornax4j's own, for captions and progress; OpenAI's clients
+  pass over them. Then
   `data: {"type": "speech.audio.done"}`, with no `[DONE]`. `response_format` is `pcm` or left out.
 - `"audio"`: the raw audio, chunked: `response_format: "pcm"` is 16-bit little-endian mono PCM (`audio/pcm`), and
   `"wav"` (the default) a WAV whose two sizes say `0xFFFFFFFF` ("to the end", as a streamed WAV's do), then its

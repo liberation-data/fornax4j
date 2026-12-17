@@ -17,8 +17,10 @@ import java.util.Objects;
  * @param piece      which piece of the text it is, from 1; 0 where that isn't known
  * @param pieces     how many pieces the text has, the same in every chunk of a call; 0 where that isn't known (a chunk
  *                   from a Fornax4j Server from before it said so)
+ * @param speedMethod how the piece was made at the speed asked for ({@link SpeedMethod}), the same for every chunk of a
+ *                   call; null where that isn't known (a chunk from a server from before it said, or raw audio)
  */
-public record SpeechChunk(float[] samples, int sampleRate, String text, int piece, int pieces) {
+public record SpeechChunk(float[] samples, int sampleRate, String text, int piece, int pieces, SpeedMethod speedMethod) {
     public SpeechChunk {
         Objects.requireNonNull(samples, "samples");
         Objects.requireNonNull(text, "text");
@@ -33,7 +35,15 @@ public record SpeechChunk(float[] samples, int sampleRate, String text, int piec
      * A chunk that doesn't say which piece it is, as chunks were made before they said so: kept so that code that
      * makes its own (a test's, a plugin's) still compiles.
      */
-    public SpeechChunk(float[] samples, int sampleRate, String text) { this(samples, sampleRate, text, 0, 0); }
+    public SpeechChunk(float[] samples, int sampleRate, String text) { this(samples, sampleRate, text, 0, 0, null); }
+
+    /**
+     * A chunk that doesn't say how it was made at its speed, as chunks were made before they said so: kept so that code
+     * that makes its own still compiles.
+     */
+    public SpeechChunk(float[] samples, int sampleRate, String text, int piece, int pieces) {
+        this(samples, sampleRate, text, piece, pieces, null);
+    }
 
     /** How long it lasts. */
     public double seconds() { return samples.length / (double) sampleRate; }
