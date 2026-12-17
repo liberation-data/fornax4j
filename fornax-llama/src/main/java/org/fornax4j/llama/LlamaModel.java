@@ -4,6 +4,7 @@ import org.fornax4j.Audio;
 import org.fornax4j.Call;
 import org.fornax4j.FailableModel;
 import org.fornax4j.GpuWork;
+import org.fornax4j.GreyLevels;
 import org.fornax4j.HfCache;
 import org.fornax4j.Isolation;
 import org.fornax4j.ModelFailedException;
@@ -298,21 +299,12 @@ public final class LlamaModel implements FailableModel, GpuWork {
                 throw new IllegalArgumentException("rgb has " + rgb.length + " bytes; " + width + "x" + height + " needs " + 3L * width * height);
         }
 
-        /** From a Java2D image (any type). */
+        /**
+         * From a Java2D image (any type). A grey image keeps its levels as stored ({@link GreyLevels#rgb}), as the other
+         * engines' images do, rather than {@code getRGB}'s sRGB conversion, which brightens them (100 becomes 168).
+         */
         public static Image of(BufferedImage img) {
-            int w = img.getWidth(), h = img.getHeight();
-            byte[] rgb = new byte[w * h * 3];
-            int[] row = new int[w];
-            for (int y = 0, o = 0; y < h; y++) {
-                img.getRGB(0, y, w, 1, row, 0, w);
-                for (int x = 0; x < w; x++) {
-                    int p = row[x];
-                    rgb[o++] = (byte) (p >> 16);
-                    rgb[o++] = (byte) (p >> 8);
-                    rgb[o++] = (byte) p;
-                }
-            }
-            return new Image(w, h, rgb);
+            return new Image(img.getWidth(), img.getHeight(), GreyLevels.rgb(img));
         }
 
         /** From encoded image bytes: whatever ImageIO reads (PNG, JPEG, BMP, GIF, ...). */
