@@ -155,4 +155,20 @@ class TimeStretchTest {
             assertThrows(IllegalArgumentException.class, () -> TimeStretch.stretch(x, RATE, bad), "rate " + bad);
         assertThrows(IllegalArgumentException.class, () -> TimeStretch.stretch(x, 0, 1.2));
     }
+
+    /**
+     * The stretched length past an int's range is refused, not wrapped. Cast straight to an int as it was,
+     * {@code (int) Math.round(600_000_000 / 0.25)} is -1,894,967,296, so 3.5 hours at 48 kHz came back unstretched, and
+     * 1,200,000,000 samples' 4.8 billion wrapped to 505,032,704, a wrong length; arrays that long are too big for a test,
+     * so the arithmetic is tested.
+     */
+    @Test
+    void aLengthPastAnArraysIsRefusedNotWrapped() {
+        assertEquals(19_200, TimeStretch.length(24_000, 1.25));
+        assertEquals(96_000, TimeStretch.length(24_000, 0.25));
+        assertEquals(Integer.MAX_VALUE / 4, TimeStretch.length(Integer.MAX_VALUE - 3, 4));
+        assertThrows(IllegalArgumentException.class, () -> TimeStretch.length(600_000_000, 0.25));
+        assertThrows(IllegalArgumentException.class, () -> TimeStretch.length(1_200_000_000, 0.25));
+        assertThrows(IllegalArgumentException.class, () -> TimeStretch.length(Integer.MAX_VALUE - 8, 0.9));
+    }
 }

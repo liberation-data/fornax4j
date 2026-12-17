@@ -157,9 +157,10 @@ public final class TtsModel implements FailableModel, GpuWork {
 
     /**
      * lang null = the model's default. temperature &lt; 0 = the model's default. seed -1 = random.
-     * speed &lt;= 0 = the model's own pace; another is the engine's own pacing, which only some models have, and which
-     * a model without it refuses ({@link #pacesNatively}; {@link SpeechGeneration#speak} gives every model a speed, and
-     * Kokoro's as the rate asked for). maxFrames &lt;= 0 = the model's limit.
+     * speed &lt;= 0 = the model's own pace; another is the engine's own pacing, which only some models have (Kokoro,
+     * ZONOS3, Tiny Voca), and which a model without it refuses. {@link SpeechGeneration#speak} gives every model a speed:
+     * the engine's pacing where it is the rate asked for ({@link #pacesNatively}, Kokoro's), else a stretch.
+     * maxFrames &lt;= 0 = the model's limit.
      */
     public record Options(String lang, float temperature, int seed, float speed, int maxFrames) {
         public static final Options DEFAULT = new Options(null, -1, -1, 0, 0);

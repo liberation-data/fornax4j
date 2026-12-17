@@ -59,7 +59,7 @@ class Speech {
         var options = TtsModel.Options.DEFAULT
                 .withSeed(7)            // -1 (the default) is random
                 .withTemperature(0.6f)  // below 0 is the model's default
-                .withSpeed(1.1f)        // 0 or less is the model's own pace; another is Kokoro's own pacing
+                .withSpeed(1.1f)        // 0 or less is the model's own pace; not every model paces itself
                 .withMaxFrames(0);      // 0 or less is the model's limit
         // --8<-- [end:options]
         return options;

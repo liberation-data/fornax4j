@@ -116,7 +116,7 @@ its default.
 var options = TtsModel.Options.DEFAULT
         .withSeed(7)            // -1 (the default) is random
         .withTemperature(0.6f)  // below 0 is the model's default
-        .withSpeed(1.1f)        // 0 or less is the model's own pace; another is Kokoro's own pacing
+        .withSpeed(1.1f)        // 0 or less is the model's own pace; not every model paces itself
         .withMaxFrames(0);      // 0 or less is the model's limit
 ```
 
@@ -192,8 +192,9 @@ speech model; outside that it is made the same way, without that check.
 fornax speak --speed 1.15 "Your table by the window is ready."
 ```
 
-`TtsModel.Options.withSpeed` is the engine's own pacing alone: Kokoro takes it, and a model without (`pacesNatively()`
-false) refuses one other than its own.
+`TtsModel.Options.withSpeed` is the engine's own pacing alone: Kokoro, ZONOS3 and Tiny Voca take it (only Kokoro's
+comes out as the rate asked for, so only its `pacesNatively()` is true), and a model without refuses one other than its
+own.
 
 ## Try it
 

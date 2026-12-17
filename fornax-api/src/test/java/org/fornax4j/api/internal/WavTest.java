@@ -192,4 +192,17 @@ class WavTest {
         assertEquals(-1, s.getInt(40));
         assertArrayEquals(Arrays.copyOfRange(whole, 8, 40), Arrays.copyOfRange(streamed, 8, 40));
     }
+
+    /**
+     * A WAV's data size past an int's is refused, not wrapped: 2^30 stereo frames' 2^32 bytes were 0 in an int, a header
+     * saying the WAV is empty, and 2^29's 2^31 were negative. Checked before anything is allocated, so a header for
+     * that many frames is tested without the samples.
+     */
+    @Test
+    void aDataSizePastAnArraysIsRefusedNotWrapped() {
+        assertThrows(IllegalArgumentException.class, () -> Wav.header(48000, 2, 1 << 30));
+        assertThrows(IllegalArgumentException.class, () -> Wav.header(48000, 2, 1 << 29));
+        assertThrows(IllegalArgumentException.class, () -> Wav.header(48000, 1, Integer.MAX_VALUE / 2));
+        assertEquals(44 + 400, Wav.header(48000, 2, 100).capacity());
+    }
 }

@@ -48,8 +48,11 @@ public final class SpeechGeneration {
     /**
      * {@link #speak(TtsModel, String, String, float)} with these options for the rest (a seed, a language); their own
      * speed is set by {@code speed}, as there.
+     *
+     * @throws IllegalArgumentException for a speed outside 0.25 to 4 (other than 0), before anything is spoken
      */
     public static Spoken speak(TtsModel tts, String text, String voice, float speed, TtsModel.Options options) {
+        org.fornax4j.api.internal.Requests.speed(speed);   // before anything is spoken, not after, at the stretch
         TtsModel.Options own = options.withSpeed(0);
         if (speed <= 0 || speed == 1) return new Spoken(tts.speak(text, voice, own, null), SpeedMethod.OWN);
         if (tts.pacesNatively()) return new Spoken(tts.speak(text, voice, own.withSpeed(speed), null), SpeedMethod.NATIVE);

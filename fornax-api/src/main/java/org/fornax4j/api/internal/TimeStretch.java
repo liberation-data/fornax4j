@@ -35,7 +35,7 @@ public final class TimeStretch {
         if (sampleRate < 1) throw new IllegalArgumentException("sample rate must be 1 Hz or more, not " + sampleRate);
         int n = Math.max(2, (int) Math.round(FRAME_SECONDS * sampleRate) & ~1);   // even, so the hop is half of it
         int len = samples.length;
-        int out = (int) Math.round(len / rate);
+        int out = length(len, rate);
         if (rate == 1 || len < 2 * n || out < 2 * n) return samples.clone();
         int hop = n / 2;
         int tolerance = Math.max(1, (int) Math.round(TOLERANCE_SECONDS * sampleRate));
@@ -62,6 +62,24 @@ public final class TimeStretch {
         y[0] = samples[0];
         y[out - 1] = samples[len - 1];
         return y;
+    }
+
+    /** The most samples an array holds, on any JVM. */
+    private static final int MAX_LENGTH = Integer.MAX_VALUE - 8;
+
+    /**
+     * {@code samples} at {@code rate}: how many samples, rounded. Worked out in a long, as {@code Math.round} gives it:
+     * cast straight to an int, a length past an int's range (over 536,870,911 samples at 0.25, 3.1 hours at 48 kHz)
+     * wraps, to a negative length that would come back unstretched, or to a positive one that is wrong.
+     *
+     * @throws IllegalArgumentException for a length longer than an array holds
+     */
+    static int length(int samples, double rate) {
+        long out = Math.round(samples / rate);
+        if (out > MAX_LENGTH)
+            throw new IllegalArgumentException(samples + " samples at " + rate + " times their pace are more than an array"
+                    + " holds");
+        return (int) out;
     }
 
     /** The frame start within {@code tolerance} of {@code place} that best continues the frame at {@code natural}. */

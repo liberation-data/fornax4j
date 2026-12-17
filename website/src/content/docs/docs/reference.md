@@ -171,7 +171,7 @@ Package `org.fornax4j.tts`. See [Speech](/docs/guides/speech/).
 | `voices()`, `voiceDetails()`, `sampleRate()`, `cancel()` | the built-in voices (the default first), the same as `Voice`s with their language and gender where the model's names say them (else null), the output rate, and stopping a streaming call |
 | `speakAsync(text, voice, options[, subscriber])`, `speakStream(text, voice, options)` | `speak` on the model's own thread, optionally streaming chunks to a `Flow.Subscriber`; `streamOn(executor, bufferSize)` |
 | `TtsModel.Weights` | the models Fornax4j knows by name: `KOKORO`, `ZONOS3`, `LFM3_AUDIO`, `TINY_VOCA`, `CHATTERBOX_TURBO`, `SOPRANO`, `VOXCPM2`, `QWEN3_TTS`; `named(...)`, `vision()`, `model()`, `mmproj()`, `downloaded()`, `downloadCommand()` |
-| `TtsModel.Options` | `lang`, `temperature`, `seed`, `speed`, `maxFrames`; `DEFAULT` and a `with...` for each. `speed` is the engine's own pacing, which only a model whose `TtsModel.pacesNatively()` is true takes (Kokoro); `SpeechGeneration` stretches the others |
+| `TtsModel.Options` | `lang`, `temperature`, `seed`, `speed`, `maxFrames`; `DEFAULT` and a `with...` for each. `speed` is the engine's own pacing, which only some models take (Kokoro, ZONOS3, Tiny Voca); `SpeechGeneration` uses it only where `TtsModel.pacesNatively()` is true (Kokoro), and stretches the others |
 | `TtsProvider` | `Fornax.open()`'s speech in-process: found through `ServiceLoader` when fornax-tts is on the classpath; use it through `Fornax` |
 | `SpeechGeneration` | how Fornax4j Server and `TtsProvider` both speak with a catalogue set (`load(found)`, `speak(tts, text, voice, speed)`, giving the audio and its `SpeedMethod`), so the two speak alike. For Fornax's own modules |
 

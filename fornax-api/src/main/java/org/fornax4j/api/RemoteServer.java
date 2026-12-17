@@ -717,9 +717,11 @@ final class RemoteServer {
         return new Answer(res.statusCode(), res.headers(), new String(whole(req, res), StandardCharsets.UTF_8));
     }
 
-    /** The reply's bytes (a WAV, from the speech route), or the exception its error status stands for. */
-    private byte[] bytes(HttpRequest req) {
-        HttpResponse<InputStream> res = open(req);
+    /**
+     * {@code res}'s bytes (a WAV, from the speech route) for a 2xx status, else the exception its error status stands
+     * for.
+     */
+    private byte[] bytes(HttpRequest req, HttpResponse<InputStream> res) {
         byte[] b = whole(req, res);
         if (res.statusCode() / 100 != 2) reply(res.statusCode(), new String(b, StandardCharsets.UTF_8));
         return b;
@@ -728,9 +730,7 @@ final class RemoteServer {
     /** A speech reply's WAV as {@link Speech}, with the {@link SpeedMethod} its header says, or its error status's exception. */
     private Speech speechReply(HttpRequest req) {
         HttpResponse<InputStream> res = open(req);
-        byte[] b = whole(req, res);
-        if (res.statusCode() / 100 != 2) reply(res.statusCode(), new String(b, StandardCharsets.UTF_8));
-        return wavSpeech(b).withSpeedMethod(speedMethod(res));
+        return wavSpeech(bytes(req, res)).withSpeedMethod(speedMethod(res));
     }
 
     /** The {@link SpeedMethod} a speech reply's header says; null without one (a server from before it said). */
