@@ -1,0 +1,35 @@
+Tools with a response format (#603), in the autoparser's grammars, as OpenAI takes them: the response format's schema is
+the answer's, and a call isn't an answer.
+
+With a json_schema, the autoparser built the schema's grammar alone, whatever the tools and tool_choice: a required call
+(tool_choice required, or a named tool) was dropped without a word, and so were the tools under auto, the reply JSON text
+held to the schema. Now a required call is the turn, its grammar as patch 0029 makes it (first, after any reasoning),
+and the schema waits for the answer after the call's result; under auto, the reply is either a call, which then comes
+first as a required one does, or the schema's answer. tool_choice none keeps the schema alone, as before.
+
+Upstream master (2026-12-09) builds the schema's grammar alone. Tested by native/test/tool_grammar.sh, on llama.cpp's
+copy of Qwen3's template, with no model, and fornax/src/test/.../ChatContract (in-process and remote, Qwen3 4B).
+
+--- a/common/chat-auto-parser-generator.cpp
++++ b/common/chat-auto-parser-generator.cpp
+@@ -137,6 +137,20 @@
+                 p.space() + response_format  + p.space()
+             }) + p.end();
+             pure_content = false;
++            // Fornax: tools with a response format, as OpenAI takes them: the schema is the answer's, and a call isn't an
++            // answer. A required call is this turn, the schema kept for the answer after it; with auto, the reply is a call
++            // (first, after any reasoning, as a required one) or the schema's answer.
++            if (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE && jinja_caps.supports_tool_calls) {
++                generation_params call_inputs = inputs;
++                call_inputs.tool_choice       = COMMON_CHAT_TOOL_CHOICE_REQUIRED;
++                parser_build_context call_ctx(p, call_inputs);
++                call_ctx.extracting_reasoning = ctx.extracting_reasoning;
++                call_ctx.content              = ctx.content;
++                call_ctx.reasoning            = ctx.reasoning;
++                call_ctx.reasoning_parser     = ctx.reasoning_parser;
++                auto calls = tools.build_parser(call_ctx);
++                parser = inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED ? calls : p.choice({ calls, parser });
++            }
+         } else if (has_tools && inputs.tool_choice != COMMON_CHAT_TOOL_CHOICE_NONE && jinja_caps.supports_tool_calls) {
+             parser = tools.build_parser(ctx);
+             pure_content = false;

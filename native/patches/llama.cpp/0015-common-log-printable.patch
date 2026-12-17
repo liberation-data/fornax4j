@@ -1,0 +1,83 @@
+common's logger prints a line as it was given, and a line may carry text from a model file that a stranger made (a
+chat template's error quotes the template), so escape sequences reached the terminal. Each line is printed made
+printable now, by the rule of Fornax's native/fornax_log.h, of which this is a copy (native/test/log.sh checks they
+agree): '?' for what would drive the terminal, and a message's later lines indented, as the CLI's Fmt.message does.
+What is shown, and when, is as before.
+
+--- a/common/log.cpp
++++ b/common/log.cpp
+@@ -13,6 +13,56 @@
+ #include <thread>
+ #include <vector>
+ #include <algorithm>
++#include <cstdint>
++#include <string>
++
++// Fornax: a log line is printed made printable, as it may carry text from a model file that a stranger made (a chat
++// template's, say): what would move, recolour or clear the terminal, or turn the order of what follows, becomes '?', and
++// a message's later lines are indented. A copy of fornax_log::printable in Fornax's native/fornax_log.h, which is the one
++// to change: keep the two in step (native/test/log.sh checks that they agree, taking this from between the markers).
++// fornax-printable-begin
++namespace fornax_common_log {  // not fornax_log: the shims link this file and include that header
++
++/** Control characters (C0 and C1), bidi controls and the line and paragraph separators. */
++inline bool unprinted(uint32_t cp) {
++    return cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || cp == 0x061c || cp == 0x200e || cp == 0x200f
++        || (cp >= 0x2028 && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069);
++}
++
++/** text with '?' for each such character and each byte that isn't part of valid UTF-8, but a tab and a line break
++ *  stay; and a message of several lines with each later line indented, unless it is already (two spaces or a tab) or is
++ *  empty, so that none passes for a line of its own. As the CLI's Fmt.message. */
++inline std::string printable(const char * text) {
++    std::string out;
++    if (!text) return out;
++    const unsigned char * s = (const unsigned char *) text;
++    const size_t n = strlen(text);
++    out.reserve(n);
++    for (size_t i = 0; i < n;) {
++        const unsigned char c = s[i];
++        if (c < 0x80) {
++            out += c == '\t' || c == '\n' || !unprinted(c) ? (char) c : '?';
++            if (c == '\n' && i + 1 < n && s[i + 1] != '\n' && s[i + 1] != '\t' && strncmp(text + i + 1, "  ", 2) != 0)
++                out += "  ";
++            i++;
++            continue;
++        }
++        const size_t len = c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 0;
++        uint32_t cp = c & (0x7f >> len);
++        size_t k = 1;
++        for (; k < len && i + k < n && (s[i + k] & 0xc0) == 0x80; k++) cp = cp << 6 | (s[i + k] & 0x3f);
++        const bool valid = len && k == len && !(len == 3 && (cp < 0x800 || (cp >= 0xd800 && cp <= 0xdfff)))
++                        && !(len == 4 && (cp < 0x10000 || cp > 0x10ffff));
++        if (!valid) { out += '?'; i++; continue; }  // the bytes after it are looked at again on their own
++        if (unprinted(cp)) out += '?';
++        else out.append(text + i, len);
++        i += len;
++    }
++    return out;
++}
++
++}  // namespace fornax_common_log
++// fornax-printable-end
+ 
+ int common_log_verbosity_thold = LOG_DEFAULT_LLAMA;
+ 
+@@ -147,12 +197,14 @@ struct common_log_entry {
+         // the reset goes before the trailing newlines, so that every line carries its own colors
+         const bool reset = level == GGML_LOG_LEVEL_WARN || level == GGML_LOG_LEVEL_ERROR || level == GGML_LOG_LEVEL_DEBUG;
+ 
+-        size_t end = strlen(msg.data());
+-        while (end > 0 && msg[end - 1] == '\n') {
++        const std::string text = fornax_common_log::printable(msg.data());  // Fornax: see above
++
++        size_t end = text.size();
++        while (end > 0 && text[end - 1] == '\n') {
+             end--;
+         }
+ 
+-        fprintf(fcur, "%.*s%s%s", (int) end, msg.data(), reset ? g_col[COMMON_LOG_COL_DEFAULT] : "", msg.data() + end);
++        fprintf(fcur, "%.*s%s%s", (int) end, text.c_str(), reset ? g_col[COMMON_LOG_COL_DEFAULT] : "", text.c_str() + end);
+ 
+         fflush(fcur);
+     }

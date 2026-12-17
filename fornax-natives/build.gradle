@@ -8,4 +8,5 @@ tasks.withType(GenerateModuleMetadata).configureEach { enabled = false }
 
 // The profiles, one per platform this build publishes a natives jar for: root build.gradle's hostProfiles, which
 // fornax-onnxruntime's POM uses too.
-ext.nativesProfiles = { Node project -> rootProject.hostProfiles(project, 'fornax-natives-', gradle.nativePlatforms, version.toString()) }
+// The jars are at their own version (natives.properties' artifact.version, #795); this POM is at Fornax4j's.
+ext.nativesProfiles = { Node project -> rootProject.hostProfiles(project, 'fornax-natives-', gradle.nativePlatforms, rootProject.nativesJarVersion) }

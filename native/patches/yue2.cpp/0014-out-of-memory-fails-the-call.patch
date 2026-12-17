@@ -1,0 +1,345 @@
+yue2.cpp: out of memory fails the call.
+
+A graph or a model's weights that didn't fit in memory ended the process with exit(1), and the LM's weights that didn't
+fit were not noticed at all: the load went on with tensors of no memory. They throw engine_failed now, as a file that
+isn't a model does (0005), before anything is computed. A call resets the scheduler first, and the LM takes the next
+call. An LM or VAE load that throws, or returns false, frees what it made (the GGUF it had open, its weights, the scheduler, its
+reference to the backend), and the store deletes the model it was loading, so the throw leaves nothing behind. A VAE's
+free releases the backend only if its load got as far as taking it. Two allocations that already failed the call left
+what they had half made: a KV cache whose sets had no memory (a later call took them as there), and a NAR whose inputs
+for a new shape had none (a later call of the old shape read them). Both are forgotten now. Tested by
+native/test/exits.sh.
+The LM's decode graph goes by its KV cache's allocation, not its address: sets made again after a failure may be where
+the freed ones were, and the graph would have read those.
+
+diff --git a/src/model-store.cpp b/src/model-store.cpp
+index d92dea6..c6d158d 100644
+--- a/src/model-store.cpp
++++ b/src/model-store.cpp
+@@ -243,7 +243,14 @@ Qwen3LM * store_require_lm(ModelStore * s, const ModelKey & k) {
+     }
+     Timer     t;
+     Qwen3LM * m = new Qwen3LM();
+-    if (!qw3lm_load(m, k.path.c_str(), k.adapters)) {
++    bool loaded = false;
++    try {   // a load that throws has freed what it made, and the struct is ours
++        loaded = qw3lm_load(m, k.path.c_str(), k.adapters);
++    } catch (...) {
++        delete m;
++        throw;
++    }
++    if (!loaded) {
+         delete m;
+         return nullptr;
+     }
+@@ -279,7 +286,12 @@ VAEGGML * store_require_vae(ModelStore * s, const ModelKey & k) {
+     }
+     Timer     t;
+     VAEGGML * m = new VAEGGML();
+-    vae_ggml_load(m, k.path.c_str());
++    try {   // a load that throws has freed what it made, and the struct is ours
++        vae_ggml_load(m, k.path.c_str());
++    } catch (...) {
++        delete m;
++        throw;
++    }
+     install_entry(s, k, m, bytes_of_vae(m), "VAE", del_vae);
+     fprintf(stderr, "[Store] Load VAE: %.0f ms\n", t.ms());
+     return m;
+@@ -294,7 +306,12 @@ VAEEncoder * store_require_vae_enc(ModelStore * s, const ModelKey & k) {
+     }
+     Timer        t;
+     VAEEncoder * m = new VAEEncoder();
+-    vae_enc_load(m, k.path.c_str());
++    try {   // a load that throws has freed what it made, and the struct is ours
++        vae_enc_load(m, k.path.c_str());
++    } catch (...) {
++        delete m;
++        throw;
++    }
+     install_entry(s, k, m, bytes_of_vae_enc(m), "VAE-ENC", del_vae_enc);
+     fprintf(stderr, "[Store] Load VAE-ENC: %.0f ms\n", t.ms());
+     return m;
+diff --git a/src/nar.h b/src/nar.h
+index 68f1424..5045362 100644
+--- a/src/nar.h
++++ b/src/nar.h
+@@ -358,6 +358,9 @@ static bool nar_build_graph(Yue2NAR * n, const Qw3lmKvCache * kv, int T_lat, int
+         n->input_buf = ggml_backend_alloc_ctx_tensors(n->input_ctx, n->backend);
+         if (!n->input_buf) {
+             fprintf(stderr, "[NAR] FATAL: failed to allocate input buffer\n");
++            ggml_free(n->input_ctx);   // and no cached shape: the next call makes its inputs again, not reads these
++            n->input_ctx = NULL;
++            n->graph_T   = 0;
+             return false;
+         }
+     }
+diff --git a/src/qwen3-lm.h b/src/qwen3-lm.h
+index b9d3f0d..ef9c11d 100644
+--- a/src/qwen3-lm.h
++++ b/src/qwen3-lm.h
+@@ -46,7 +46,7 @@ struct Qw3lmGraphCache {
+     int                   key_N        = 0;
+     int                   key_row0     = 0;
+     int                   key_rows     = 0;
+-    struct ggml_tensor *  key_kv       = nullptr;  // the cache the graph reads, reallocated on growth
++    uint64_t              key_kv       = 0;  // the allocation of the cache the graph reads, made again on growth
+     int                   key_s0       = 0;
+     struct ggml_cgraph *  gf           = nullptr;
+     struct ggml_tensor *  token_ids_t  = nullptr;
+@@ -76,8 +76,11 @@ struct Qw3lmKvCache {
+     struct ggml_tensor *  v[QW3LM_MAX_KV_SETS][QW3LM_MAX_LAYERS];
+     int                   pos[QW3LM_MAX_KV_SETS];
+     int                   n_sets;
++    uint64_t              id;  // this allocation of the sets: made again, even where they were, they have another
+ };
+ 
++inline uint64_t g_qw3lm_kv_allocs = 0;
++
+ struct Qwen3LM {
+     Qwen3LMConfig cfg;
+ 
+@@ -234,6 +237,7 @@ static bool qw3lm_kv_alloc(Qw3lmKvCache * kv, int n_sets) {
+ 
+     qw3lm_kv_free(kv);
+     kv->n_sets = n_sets;
++    kv->id     = ++g_qw3lm_kv_allocs;
+ 
+     // 4D tensors [D, S, Nkv, n_sets] + 3D views [D, S, Nkv] per set
+     int                     n_tensors = L * 2 + n_sets * L * 2;  // 4D + views
+@@ -265,6 +269,7 @@ static bool qw3lm_kv_alloc(Qw3lmKvCache * kv, int n_sets) {
+     kv->buf = ggml_backend_alloc_ctx_tensors(kv->ctx, kv->backend);
+     if (!kv->buf) {
+         fprintf(stderr, "[LM-KV] FATAL: failed to allocate KV cache\n");
++        qw3lm_kv_free(kv);   // no sets: the next call asks for them again, not for tensors with no memory
+         return false;
+     }
+ 
+@@ -321,13 +326,13 @@ static bool qw3lm_read_config(const char * gguf_path, Qwen3LMConfig * cfg) {
+     return true;
+ }
+ 
+-// Load model weights from GGUF, the adapters merged into the AR projections
+-static bool qw3lm_load(Qwen3LM * m, const char * gguf_path, const std::vector<AdapterUse> & adapters) {
++// Load model weights from GGUF, the adapters merged into the AR projections,
++// into gf (qw3lm_load closes it if this fails)
++static bool qw3lm_load_from(Qwen3LM * m, GGUFModel & gf, const char * gguf_path, const std::vector<AdapterUse> & adapters) {
+     *m = {};
+ 
+     qw3lm_init_backend(m);
+ 
+-    GGUFModel gf;
+     if (!gf_load(&gf, gguf_path)) {
+         fprintf(stderr, "[LM-Load] FATAL: cannot load %s\n", gguf_path);
+         return false;
+@@ -362,7 +367,9 @@ static bool qw3lm_load(Qwen3LM * m, const char * gguf_path, const std::vector<Ad
+         gf_close(&gf);
+         return false;
+     }
+-    wctx_alloc(&m->wctx, m->backend);
++    if (!wctx_alloc(&m->wctx, m->backend)) {
++        throw engine_failed("the language model's weights don't fit in memory");
++    }
+     gf_close(&gf);
+ 
+     // Persistent graph arenas
+@@ -374,6 +381,28 @@ static bool qw3lm_load(Qwen3LM * m, const char * gguf_path, const std::vector<Ad
+     return true;
+ }
+ 
++static void qw3lm_free(Qwen3LM * m);
++
++// Load model weights from GGUF, the adapters merged into the AR projections.
++// A load that fails or throws frees what it made before it returns or the
++// throw goes on: the caller deletes only the struct.
++static bool qw3lm_load(Qwen3LM * m, const char * gguf_path, const std::vector<AdapterUse> & adapters) {
++    GGUFModel gf = {};
++    try {
++        if (qw3lm_load_from(m, gf, gguf_path, adapters)) {
++            return true;
++        }
++    } catch (...) {
++        if (gf.mapping) {
++            gf_close(&gf);
++        }
++        qw3lm_free(m);
++        throw;
++    }
++    qw3lm_free(m);
++    return false;
++}
++
+ // Build self-attention with KV cache write + read. The T fresh K/V rows write
+ // at the positions carried by kv_rows via set_rows: destinations travel as
+ // data, so the graph topology stays identical across decode steps and the
+@@ -566,7 +595,8 @@ static void qw3lm_forward(Qwen3LM *      m,
+     ggml_backend_sched_reset(m->sched);
+     if (!ggml_backend_sched_alloc_graph(m->sched, gf)) {
+         fprintf(stderr, "[LM] FATAL: failed to allocate graph (prefill, %d tokens)\n", n_tokens);
+-        exit(1);
++        ggml_backend_sched_reset(m->sched);   // the graph lives in the arena, rebuilt by the next forward
++        throw engine_failed("the language model's graph doesn't fit in memory");
+     }
+ 
+     // Set token IDs
+@@ -663,7 +693,7 @@ static void qw3lm_forward_batch(Qwen3LM *      m,
+     const bool need_build = !m->batch_graph.built || m->batch_graph.key_n_kv_pad != n_kv_pad ||
+                             m->batch_graph.key_N != N || m->batch_graph.key_s0 != s0 ||
+                             m->batch_graph.key_row0 != row0 || m->batch_graph.key_rows != rows ||
+-                            m->batch_graph.key_kv != kv->k4[0];
++                            m->batch_graph.key_kv != kv->id;
+     if (need_build) {
+         static_graph_release(&m->batch_graph.graph, m->sched);
+         m->batch_graph.built      = false;
+@@ -788,7 +818,8 @@ static void qw3lm_forward_batch(Qwen3LM *      m,
+ 
+         if (!static_graph_alloc(&m->batch_graph.graph, m->backend, m->sched, gf)) {
+             fprintf(stderr, "[LM] FATAL: failed to allocate graph (batch decode, N=%d)\n", N);
+-            exit(1);
++            ggml_backend_sched_reset(m->sched);   // not built: the next call builds it again
++            throw engine_failed("the language model's decode graph doesn't fit in memory");
+         }
+ 
+         m->batch_graph.gf           = gf;
+@@ -802,7 +833,7 @@ static void qw3lm_forward_batch(Qwen3LM *      m,
+         m->batch_graph.key_s0       = s0;
+         m->batch_graph.key_row0     = row0;
+         m->batch_graph.key_rows     = rows;
+-        m->batch_graph.key_kv       = kv->k4[0];
++        m->batch_graph.key_kv       = kv->id;
+         m->batch_graph.pos_data.resize((size_t) N);
+         m->batch_graph.rows_data.resize((size_t) N);
+         m->batch_graph.mask_data.resize((size_t) n_kv_pad * (size_t) N);
+diff --git a/src/vae-enc.h b/src/vae-enc.h
+index 33d2aa7..366a183 100644
+--- a/src/vae-enc.h
++++ b/src/vae-enc.h
+@@ -40,9 +40,9 @@ struct VAEEncoder {
+     std::vector<float> scratch_in;       // transposed input [2 * T_audio]
+ };
+ 
+-// Load encoder weights from the same VAE GGUF (encoder.* tensors)
+-static void vae_enc_load(VAEEncoder * m, const char * path) {
+-    GGUFModel gf = {};
++// Load encoder weights from the same VAE GGUF (encoder.* tensors), from gf
++// (vae_enc_load closes it if this throws)
++static void vae_enc_load_from(VAEEncoder * m, GGUFModel & gf, const char * path) {
+     if (!gf_load(&gf, path)) {
+         fprintf(stderr, "[VAE-Enc] FATAL: cannot load %s\n", path);
+         throw engine_failed("the model file isn't what it should be (stderr says how)");
+@@ -112,7 +112,7 @@ static void vae_enc_load(VAEEncoder * m, const char * path) {
+     m->buf         = ggml_backend_alloc_ctx_tensors(ctx, m->backend);
+     if (!m->buf) {
+         fprintf(stderr, "[VAE-Enc] FATAL: failed to allocate weight buffer\n");
+-        exit(1);
++        throw engine_failed("the VAE encoder's weights don't fit in memory");
+     }
+     fprintf(stderr, "[VAE-Enc] Backend: %s, Weight buffer: %.1f MB\n", ggml_backend_name(m->backend),
+             (float) ggml_backend_buffer_get_size(m->buf) / (1024 * 1024));
+@@ -155,6 +155,23 @@ static void vae_enc_load(VAEEncoder * m, const char * path) {
+     gf_close(&gf);
+ }
+ 
++static void vae_enc_free(VAEEncoder * m);
++
++// Load encoder weights. A load that throws frees what it made before the throw
++// goes on: the caller deletes only the struct.
++static void vae_enc_load(VAEEncoder * m, const char * path) {
++    GGUFModel gf = {};
++    try {
++        vae_enc_load_from(m, gf, path);
++    } catch (...) {
++        if (gf.mapping) {
++            gf_close(&gf);
++        }
++        vae_enc_free(m);
++        throw;
++    }
++}
++
+ // Build encoder graph: audio [T_audio, 2] -> [T_latent, 128]
+ static struct ggml_tensor * vae_enc_build_graph(struct ggml_context * ctx,
+                                                 VAEEncoder *          m,
+@@ -385,6 +402,8 @@ static void vae_enc_free(VAEEncoder * m) {
+     if (m->weight_ctx) {
+         ggml_free(m->weight_ctx);
+     }
+-    backend_release(m->backend, m->cpu_backend);
++    if (m->backend) {   // a load that threw before it took the backend holds no reference
++        backend_release(m->backend, m->cpu_backend);
++    }
+     *m = {};
+ }
+diff --git a/src/vae.h b/src/vae.h
+index d79daa6..28c8263 100644
+--- a/src/vae.h
++++ b/src/vae.h
+@@ -167,9 +167,8 @@ static void vae_load_bias(struct ggml_tensor * dst, const GGUFModel & gf, const
+     ggml_backend_tensor_set(dst, d.data(), 0, C * sizeof(float));
+ }
+ 
+-// Load model
+-static void vae_ggml_load(VAEGGML * m, const char * path) {
+-    GGUFModel gf = {};
++// Load model, from gf (vae_ggml_load closes it if this throws)
++static void vae_ggml_load_from(VAEGGML * m, GGUFModel & gf, const char * path) {
+     if (!gf_load(&gf, path)) {
+         fprintf(stderr, "[VAE] FATAL: cannot load %s\n", path);
+         throw engine_failed("the model file isn't what it should be (stderr says how)");
+@@ -225,7 +224,7 @@ static void vae_ggml_load(VAEGGML * m, const char * path) {
+     m->buf         = ggml_backend_alloc_ctx_tensors(ctx, m->backend);
+     if (!m->buf) {
+         fprintf(stderr, "[VAE] FATAL: failed to allocate weight buffer\n");
+-        exit(1);
++        throw engine_failed("the VAE decoder's weights don't fit in memory");
+     }
+     fprintf(stderr, "[VAE] Backend: %s, Weight buffer: %.1f MB\n", ggml_backend_name(m->backend),
+             (float) ggml_backend_buffer_get_size(m->buf) / (1024 * 1024));
+@@ -262,6 +261,23 @@ static void vae_ggml_load(VAEGGML * m, const char * path) {
+     gf_close(&gf);
+ }
+ 
++static void vae_ggml_free(VAEGGML * m);
++
++// Load model. A load that throws frees what it made before the throw goes on:
++// the caller deletes only the struct.
++static void vae_ggml_load(VAEGGML * m, const char * path) {
++    GGUFModel gf = {};
++    try {
++        vae_ggml_load_from(m, gf, path);
++    } catch (...) {
++        if (gf.mapping) {
++            gf_close(&gf);
++        }
++        vae_ggml_free(m);
++        throw;
++    }
++}
++
+ // Graph building
+ // Snake activation (5-op naive decomposition for backend pattern fusion)
+ // y = x + sin(a * x)^2 * inv_b
+@@ -555,6 +571,8 @@ static void vae_ggml_free(VAEGGML * m) {
+     if (m->weight_ctx) {
+         ggml_free(m->weight_ctx);
+     }
+-    backend_release(m->backend, m->cpu_backend);
++    if (m->backend) {   // a load that threw before it took the backend holds no reference
++        backend_release(m->backend, m->cpu_backend);
++    }
+     *m = {};
+ }
+diff --git a/src/weight-ctx.h b/src/weight-ctx.h
+index 6638527..1aecc12 100644
+--- a/src/weight-ctx.h
++++ b/src/weight-ctx.h
+@@ -20,7 +20,8 @@
+ #include <vector>
+ 
+ // What a load throws, where it would have ended the process, when the model
+-// file isn't what it should be; and, as lm_context_full, what
++// file isn't what it should be; what a load or a call throws when the memory
++// for weights, a KV cache or a graph can't be had; and, as lm_context_full, what
+ // the LM throws before it computes anything. Nothing is being computed at any
+ // of them, so nothing is in flight on the GPU.
+ struct engine_failed : std::runtime_error {

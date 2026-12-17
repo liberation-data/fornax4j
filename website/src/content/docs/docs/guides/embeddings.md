@@ -1,6 +1,6 @@
 ---
 title: "Embeddings and reranking"
-description: Embed text and rerank documents from Java with Qwen3-Embedding, EmbeddingGemma 2 and Qwen3-Reranker through llama.cpp, and search your own documents in memory, with no vector database.
+description: Embed text and rerank documents from Java with Qwen3-Embedding, EmbeddingGemma 2, bge-m3, all-MiniLM-L6-v2, bge-small-en-v1.5, nomic-embed-text and Qwen3-Reranker through llama.cpp, and search your own documents in memory, with no vector database.
 ---
 
 An embedding model turns a text into a vector, so that texts about the same thing get vectors that point the same way.
@@ -14,17 +14,23 @@ Both are a `LlamaModel` loaded in another `Mode`. They run through llama.cpp's p
 
 ## Embed
 
+all-MiniLM-L6-v2, bge-small-en-v1.5, nomic-embed-text-v1.5, Qwen3-Embedding 0.6B and bge-m3 are in Fornax4j's
+[catalogue](/docs/guides/models/#the-catalogue), as `EMBEDDING` sets ([MiniLM and BGE small](#minilm-and-bge-small),
+[nomic-embed-text](#nomic-embed-text)), so `fornax pull` fetches each by its name, at the commit the catalogue pins, and so is Qwen3-Reranker 0.6B, as a `RERANK` set ([below](#rerank)). The other embedding and reranking
+models on this page aren't, so they have no `fornax pull` name: fetch each by repo and file name, with `fornax pull`
+and the same two arguments, or with the Hugging Face CLI. Both use the same Hugging Face cache.
+
 ```sh
-hf download Qwen/Qwen3-Embedding-0.6B-GGUF Qwen3-Embedding-0.6B-Q8_0.gguf
+fornax pull qwen3-embedding-0.6b
 ```
 
 <!-- snippet: Embeddings#embed -->
 ```java
-import org.liberationdata.fornax.Vectors;
-import org.liberationdata.fornax.llama.LlamaModel;
-import org.liberationdata.fornax.llama.LlamaModel.EmbedOptions;
-import org.liberationdata.fornax.llama.LlamaModel.Mode;
-import org.liberationdata.fornax.llama.LlamaModel.Weights;
+import org.fornax4j.Vectors;
+import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.llama.LlamaModel.EmbedOptions;
+import org.fornax4j.llama.LlamaModel.Mode;
+import org.fornax4j.llama.LlamaModel.Weights;
 
 import java.util.List;
 
@@ -51,7 +57,8 @@ try (var emb = new LlamaModel(Weights.QWEN3_EMBEDDING_0_6B, Mode.EMBED)) {
   256), each as its own sequence. A text embedded with others comes out very slightly different from one embedded
   alone (cosine 0.9999), in `llama-embedding` too: the batch changes the shapes of the GPU kernels.
 - **One text fits in the context.** The default context is 2048 tokens, and a longer text fails with an error that
-  says so; see [Chunk size](#chunk-size).
+  says so; see [Chunk size](#chunk-size). A BERT model has learnt positions only up to its
+  own context length, often 512 tokens, so its context is never more than that, whatever size you ask for.
 - **The context grows to fit.** It starts at 512 tokens, and grows when a call needs more (its longest text, or many
   texts at once) up to the context size, so a model that embeds short queries doesn't hold the GPU memory of long
   passages. Growing takes well under a tenth of a second and doesn't change the results.
@@ -105,15 +112,88 @@ first for 11 (mean reciprocal rank 0.83); Qwen3-Embedding 0.6B put it in the top
 (0.82). EmbeddingGemma 2 was faster: 4.3 against 6.9 seconds for the 375 passages on a Radeon 8060S (Vulkan). To run
 it yourself, see `scripts/RetrievalEval.java`.
 
-## Rerank
+### bge-m3
+
+BAAI's bge-m3 is for retrieval across languages: a text and its translation embed close together, so a question in
+one language finds passages in another. 1024-dimension vectors, 100+ languages, from a 0.6 GB GGUF. MIT.
 
 ```sh
-hf download ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF qwen3-reranker-0.6b-q8_0.gguf
+fornax pull bge-m3
+```
+
+Load it as the others, `new LlamaModel(Weights.BGE_M3, Mode.EMBED)`, or by name: `fornax.embedder("bge-m3")`, or
+`"model": "bge-m3"` on Fornax4j Server's `/v1/embeddings`.
+
+- **No prefix.** Queries and documents are embedded as they are, with `EmbedOptions.DEFAULT`.
+- **Dense vectors only.** The GGUF pools the first token (CLS), as bge-m3's dense retrieval does; its sparse and
+  multi-vector outputs aren't there.
+- **All 1024 numbers.** Unlike Qwen3-Embedding it isn't trained to be cut short (Matryoshka), so keep the whole
+  vector: on Fornax4j Server, leave `dimensions` out.
+
+On a Radeon 8060S (Vulkan), an English sentence scored a cosine of 0.73 with its French translation and 0.80 with its
+German one, against 0.36 or less with unrelated sentences. `BgeM3IT` prints these cosines
+(`./gradlew :fornax-llama:test --tests '*BgeM3IT' -Pfornax.backend=vulkan`, with the model downloaded).
+
+### MiniLM and BGE small
+
+Two small English BERT models, both smaller than nomic-embed-text, giving 384 dimensions and taking no prefix:
+
+| Name | Size | Reads | License |
+|------|------|-------|---------|
+| `all-minilm-l6-v2` | 25 MB, 22M parameters | short passages: trained on up to 128 tokens | Apache-2.0 |
+| `bge-small-en-v1.5` | 37 MB, 33M parameters | 512 tokens | MIT |
+
+- **all-MiniLM-L6-v2** is the sentence-transformers model, mean pooled. It was trained on texts of up to 128 tokens,
+  and sentence-transformers cuts a text at 256, so embed short passages with it. Fornax4j takes a text whole, up to
+  512 tokens, so a text longer than 256 tokens gets a different vector from sentence-transformers'.
+- **bge-small-en-v1.5** is BAAI's small English model, which pools the first token (CLS).
+
+Each has 512 positions, so its context is never more than 512 tokens, whatever context is asked for, and a longer
+text is refused as longer than its context: split long texts first. Both are English only; for other languages, take
+Qwen3-Embedding or bge-m3. Each matches sentence-transformers on the model's original weights (a cosine above 0.99 on
+every text; `SmallEmbeddingsIT` checks it).
+
+```sh
+fornax pull bge-small-en-v1.5
+```
+
+Load one by name, `fornax.embedder("all-minilm-l6-v2")`, `"model": "bge-small-en-v1.5"` on Fornax4j Server's
+`/v1/embeddings`, or as `new LlamaModel(Weights.ALL_MINILM_L6_V2, Mode.EMBED)` or
+`new LlamaModel(Weights.BGE_SMALL_EN_V1_5, Mode.EMBED)`.
+
+### nomic-embed-text
+
+`nomic-embed-text-v1.5` is an English model of 146 MB (137M parameters) that gives 768 dimensions and reads 2048 tokens. It matches sentence-transformers on the model's
+original weights (a cosine of 0.998 or more on every text; `SmallEmbeddingsIT` checks it).
+
+```sh
+fornax pull nomic-embed-text-v1.5
+```
+
+Load it by name, `fornax.embedder("nomic-embed-text-v1.5")`, `"model": "nomic-embed-text-v1.5"` on Fornax4j Server's
+`/v1/embeddings`, or as `new LlamaModel(Weights.NOMIC_EMBED_TEXT_V1_5, Mode.EMBED)`.
+
+nomic-embed-text (Apache-2.0) reads long texts, and was trained with a prefix on every text: embed queries with
+`EmbedOptions.nomicQuery()` and documents with `EmbedOptions.nomicDocument()`. Its vectors can be cut to their first
+512, 256, 128 or 64 numbers, normalised again after. It is English only. For other languages, take Qwen3-Embedding or
+bge-m3.
+
+## Rerank
+
+Qwen3-Reranker 0.6B is in the catalogue as `qwen3-reranker-0.6b`, pinned to a commit and its sha256, so it is known by
+that name as the embedding models are: `fornax pull qwen3-reranker-0.6b` fetches it, `Fornax.open().reranker("qwen3-reranker-0.6b")`
+reranks with it, and so does a server's `/v1/rerank` with `"model": "qwen3-reranker-0.6b"`, or with no `model` at all,
+as it is the route's default, as `qwen3-embedding-0.6b` is the embeddings route's (a default downloads nothing: pull it
+first). Fornax4j Studio offers it
+under a Fornax4j Server's models, not on your own computer, as it runs rerankers and embedding models only on a server.
+
+```sh
+fornax pull qwen3-reranker-0.6b
 ```
 
 <!-- snippet: Embeddings#rerank -->
 ```java
-import org.liberationdata.fornax.Scored;
+import org.fornax4j.Scored;
 
 try (var rr = new LlamaModel(Weights.QWEN3_RERANKER_0_6B, Mode.RERANK)) {
     List<Scored> ranked = rr.rerank("How hot does a fornax get?", List.of(
@@ -127,7 +207,10 @@ try (var rr = new LlamaModel(Weights.QWEN3_RERANKER_0_6B, Mode.RERANK)) {
 `rerank` returns every document's score, best first; `index` is the document's position in the list you passed. Fornax4j
 builds each pair's prompt as `llama-server`'s `/rerank` does, from the reranker GGUF's own `rerank` template, and for
 Qwen3-Reranker a score is the probability, 0 to 1, that the document answers the query (a near-even one moves by a few
-hundredths depending on what else is in the batch). As in `llama-server`, the filled-in prompt is parsed for special
+hundredths depending on what else is in the batch). Its template asks with Qwen's web-search instruction ("Given a web
+search query, retrieve relevant passages that answer the query"), and its scores match Qwen's own recipe on the original
+weights: for "What do quantum computers use?" and four short documents, the one about qubits scores 0.9993 (0.9994 in
+transformers) and the others 0.0002 or less, as they do there (`RerankerByNameIT`, on the CPU). As in `llama-server`, the filled-in prompt is parsed for special
 tokens, so keep chat-template markers such as `<|im_end|>` out of queries and documents. `rerankAsync(query,
 documents)` runs it on the model's thread, and `cancel()` stops it: on CPU within the batch being computed, on a GPU
 after it.

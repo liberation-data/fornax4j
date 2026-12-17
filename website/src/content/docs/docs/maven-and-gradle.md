@@ -10,8 +10,8 @@ needs no native build of its own.
 For a complete app to copy, see [`samples/hello-fornax`](https://github.com/liberation-data/fornax4j/tree/main/samples/hello-fornax):
 a standalone Gradle and Maven project that streams a chat reply from Qwen3 4B. Fetch the model, then run
 `./gradlew run` or `mvn -q compile exec:java`. To try it against a Fornax4j you built, `./gradlew publishToMavenLocal`
-in the Fornax4j repository and run the sample with `-PfornaxLocal=true -PfornaxVersion=0.3.5-SNAPSHOT` (Gradle) or
-`-Dfornax.version=0.3.5-SNAPSHOT` (Maven).
+in the Fornax4j repository and run the sample with `-PfornaxLocal=true -PfornaxVersion=0.4.4-SNAPSHOT` (Gradle) or
+`-Dfornax.version=0.4.4-SNAPSHOT` (Maven).
 
 ## The artifacts
 
@@ -27,10 +27,12 @@ The Java modules, each with sources and javadoc jars:
 | `fornax-whisper` | speech to text with word timings (whisper.cpp) |
 | `fornax-demucs` | stem separation: vocals and backing, drums, bass, ... (stems.cpp) |
 | `fornax-onnx` | ONNX models through ONNX Runtime, on the CPU for now ([below](#onnx-models)) |
-| `fornax-server` | an OpenAI-compatible HTTP server over the engines (JDK only) |
+| `fornax-server` | an OpenAI-compatible HTTP server over the engines (the JDK's, no framework; through `fornax-core`, `org.tukaani:xz`) |
 | `fornax-jitllm` | language and embedding models in Java on the GPU, through TornadoVM ([jitllm](/docs/guides/jitllm/)) |
-| `fornax-core` | what they share; each engine module brings it in |
-| `fornax-cli` | the [`fornax` command](/docs/guides/cli/), with `Main-Class` set, for `jbang org.fornax4j:fornax-cli:0.3.4`. Its POM takes the natives through `fornax-natives` (below), so Maven and JBang pick the host's jar; a Gradle build adds one itself |
+| `fornax-core` | what they share; each engine module brings it in, and it brings in `fornax-api` and `org.tukaani:xz` ([XZ for Java](https://tukaani.org/xz/java.html), 0BSD, to unpack the natives jar: its one dependency outside the JDK) |
+| `fornax-api` | ask for a capability (`Fornax.open()`, `Chat`, `Embedder`, `Reranker`, `Transcriber`, `ImageMaker`, `ImageEditor`, `Speaker`, `SongMaker`, `StemSeparator`, `VideoMaker`), JDK only. A preview ([#324](https://github.com/liberation-data/fornax4j/issues/324)): on a Fornax4j Server, or in-process with the engine modules here (`fornax-llama` for chat, embeddings, reranking and Qwen3-ASR's transcription, `fornax-whisper` for Whisper's, `fornax-sd` for images, their edits and video, `fornax-tts` for speech, `fornax-acestep` and `fornax-yue2` for songs, `fornax-demucs` for stems) |
+| `fornax` | every engine at once, for `Fornax.open()` in-process: `fornax-api`, `fornax-core`, `fornax-llama`, `fornax-whisper`, `fornax-tts`, `fornax-sd`, `fornax-acestep`, `fornax-yue2` and `fornax-demucs`, with no code of its own. Not `fornax-jitllm` (TornadoVM) or `fornax-onnx` (ONNX Runtime's natives); add those, and the natives jar, yourself |
+| `fornax-cli` | the [`fornax` command](/docs/guides/cli/), with `Main-Class` set, for `jbang org.fornax4j:fornax-cli:0.4.3`. Its POM takes the natives through `fornax-natives` (below), so Maven and JBang pick the host's jar; a Gradle build adds one itself |
 | `fornax-bom` | the versions of all of these and the natives below, to import once |
 
 The natives, one jar per platform and GPU backend, each with all seven engines' libraries:
@@ -42,9 +44,13 @@ The natives, one jar per platform and GPU backend, each with all seven engines' 
 
 `fornax-natives` is a POM that depends on the one for the building machine (Maven only).
 
+The natives jars have a version of their own: the release that last changed them, which may be an earlier one than the
+rest. The BOM names it, so give a natives jar no version of its own, as below. Fornax4j refuses to load natives built
+from other sources than the ones its release names, and says which version it needs.
+
 On Linux, the GPU's Vulkan driver must be installed; it usually is. The Linux natives jar is about 130 MB.
 
-The Java packages keep their names: `org.liberationdata.fornax`, `org.liberationdata.fornax.llama` and so on.
+The Java packages keep their names: `org.fornax4j`, `org.fornax4j.llama` and so on.
 
 ## Gradle
 
@@ -55,7 +61,7 @@ val fornaxNatives =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.3.4"))  // versions for everything below
+    implementation(platform("org.fornax4j:fornax-bom:0.4.3"))  // versions for everything below
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$fornaxNatives")
 }
@@ -75,7 +81,7 @@ that builds: Maven activates its profiles by the OS and arch, so your POM needs 
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.3.4</version>
+            <version>0.4.3</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
@@ -99,12 +105,41 @@ that builds: Maven activates its profiles by the OS and arch, so your POM needs 
 To ship for another platform than the one building, name its natives jar instead (`fornax-natives-macos-aarch64-metal`,
 version from the BOM).
 
+## A release before Maven Central has it
+
+Each release reaches Maven Central some minutes to hours after it is announced, while Central syncs it. To use one
+sooner, add Liberation Data's own repository. It holds the latest release only, the same signed files that went to
+Central, so add it as well as Central, never instead. Gradle asks it after Central, for Fornax4j alone; Maven asks a
+POM's repositories before Central, for every dependency, and finds only Fornax4j's there.
+
+Gradle:
+
+```kotlin
+repositories {
+    mavenCentral()
+    maven("https://maven.liberation-data.com") { content { includeGroup("org.fornax4j") } }
+}
+```
+
+Maven:
+
+```xml
+<repositories>
+    <repository>
+        <id>liberation-data</id>
+        <url>https://maven.liberation-data.com</url>
+        <snapshots><enabled>false</enabled></snapshots>
+    </repository>
+</repositories>
+```
+
 ## ONNX models
 
 `fornax-onnx` runs ONNX models through ONNX Runtime 1.29.0, in process through FFM, on the CPU for now. ONNX Runtime
 comes in natives jars of its own, `fornax-onnxruntime-<os>-<arch>`, for `linux-x86_64`, `linux-aarch64` and
 `macos-aarch64`: built from ONNX Runtime's release commit without telemetry. One jar serves every backend, so it is
-found whatever `fornax.backend` says.
+found whatever `fornax.backend` says. Their version is ONNX Runtime's and a build number, such as `1.29.0-1`, not
+Fornax4j's: the BOM has it, so leave it out as for the other modules.
 
 - **Maven:** add `org.fornax4j:fornax-onnxruntime` (type `pom`, scope `runtime`) beside `fornax-onnx`. Its profiles
   pick the jar for the machine, as `fornax-natives` does.
@@ -121,18 +156,25 @@ ONNX Runtime's telemetry is off. Microsoft's own builds send telemetry by defaul
 
 Run with `--enable-native-access=ALL-UNNAMED`, as for any Fornax4j app.
 
-The first time an engine loads, Fornax4j extracts its library from the natives jar into a per-version cache and loads it
+The first time an engine loads, Fornax4j unpacks the natives jar's libraries into a per-version cache and loads them
 from there:
 
 - Linux: `~/.cache/fornax/<version>/<platform>/` (`$XDG_CACHE_HOME/fornax/...` when that is set)
 - macOS: `~/Library/Caches/fornax/<version>/<platform>/`
 
-Move the cache with `-Dfornax.cache.dir` or `FORNAX_CACHE_DIR`. Each copy is written to a temporary file and moved into
-place, so several JVMs starting at once never load a half-written library, and a copy is reused for as long as it
-matches the jar's. A directory Fornax4j creates is yours alone (0700), and one of yours
-that others may write to has that taken away. One that belongs to someone else (other than root), that others may write
-to and you can't change, or that others could replace (a directory above it is theirs, or is writable by them and not
-sticky) is refused, so give each user a cache of their own, somewhere only they can write.
+Move the cache with `-Dfornax.cache.dir` or `FORNAX_CACHE_DIR`. A natives jar holds its libraries as one
+`natives.tar.xz` (under half the jar's old size) and a `natives.sha256` giving each library's name, size and SHA-256.
+Fornax4j unpacks the archive into a temporary folder beside `<platform>/`, checks every library against that list, and
+only then renames the folder into place, so a run never loads a half-unpacked library; that takes a few seconds, once
+per version. Several JVMs starting at once take turns: the first unpacks, the others find its folder. The folder is
+reused for as long as it holds the jar's list and libraries of the sizes it gives. An archive that holds anything but
+those libraries (a folder, a link, a name with a path), or that is cut short or doesn't match its list, is refused, and
+nothing of it is kept. Natives jars up to 0.3.14, and ONNX Runtime's, hold the libraries themselves: each is copied to a
+temporary file and moved into place, and reused for as long as it matches the jar's. A directory Fornax4j creates is
+yours alone (0700), and one of yours that others may write to has that taken away. One that belongs to someone else
+(other than root), that others may write to and you can't change, or that others could replace (a directory above it is
+theirs, or is writable by them and not sticky) is refused, so give each user a cache of their own, somewhere only they
+can write.
 
 ## Choosing a backend
 

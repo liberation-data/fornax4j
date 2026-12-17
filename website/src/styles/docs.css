@@ -100,3 +100,10 @@ h1#_top {
 .sl-markdown-content :is(th, td) {
     padding: 0.5rem 0.75rem;
 }
+
+/* A download's size beside its link (StudioDownloads, the docs' download page). */
+.sl-markdown-content .size {
+    white-space: nowrap;
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-sm);
+}

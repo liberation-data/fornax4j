@@ -6,6 +6,7 @@ description: Fornax4j against each engine's own tool (llama-bench, sd-cli) on th
 import BenchTable from '../../../components/docs/BenchTable.astro';
 import data from '../../../data/benchmarks.json';
 import BackendTable from '../../../components/docs/BackendTable.astro';
+import BackendMachines from '../../../components/docs/BackendMachines.astro';
 import xbackends from '../../../data/backends.json';
 
 Fornax4j runs each engine in-process, through Java's FFM API. These figures measure what that costs, and how its GPU
@@ -71,14 +72,7 @@ peak memory, and how close each backend's output is to {xbackends.reference === 
 the reference. Speed alone can't say a backend is right: [#112](https://github.com/liberation-data/fornax4j/issues/112) was
 a Vulkan build that was fast and gave haze. Each workload runs in its own JVM, so cold is a cold process.
 
-<ul>
-{Object.entries(xbackends.backends).map(([id, b]) => (
-    <li><strong>{({ vulkan: 'Vulkan', hip: 'HIP (ROCm)', metal: 'Metal', cuda: 'CUDA' })[id] ?? id}</strong> ({b.date.slice(0, 10)}):
-    {' '}{b.machine.cpu}, {Math.round(b.machine.memoryBytes / 2 ** 30)} GB; {b.machine.os}
-    {b.machine.vulkanDriver ? `; ${b.machine.vulkanDriver}` : ''}{b.machine.rocm ? `; ${b.machine.rocm}` : ''}.
-    Peak memory: {b.memoryMethod}.</li>
-))}
-</ul>
+<BackendMachines />
 
 Vulkan and HIP share one machine and GPU (the Radeon 8060S, whose memory is the system's), so their columns compare
 the backends alone. Metal is a different machine, an M2 Max, so its column compares a machine and a backend together.

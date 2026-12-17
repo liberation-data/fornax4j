@@ -17,7 +17,20 @@ plugins {
 // palantir-java-format would rewrap most of the codebase, which runs long lines and one-line methods on purpose.
 allprojects {
     apply plugin: 'com.diffplug.spotless'
-    repositories { mavenCentral() }   // the formatter's own jars, and every module's dependencies
+    // The formatter's own jars, and every module's dependencies. Google's mirror of Central is a fallback for when Central
+    // refuses a CI runner (#737). It is here for every build, not only the release's: Gradle caches a module per
+    // repository, so the release's publish job finds offline only what was resolved through the same repositories.
+    repositories {
+        mavenCentral()
+        maven { url = 'https://maven-central.storage-download.googleapis.com/maven2/' }
+        // Our own repository, the latest Fornax4j release only (#923): after Central, for org.fornax4j alone, so a
+        // published jar this build takes (natives a release reuses, -Pfornax.natives.central) resolves while Central's
+        // sync of a new release takes its time.
+        maven {
+            url = 'https://maven.liberation-data.com'
+            content { includeGroup 'org.fornax4j' }
+        }
+    }
     spotless {
         java {
             target project == rootProject ? ['.github/**/*.java', 'scripts/**/*.java'] : ['src/**/*.java']
@@ -44,8 +57,25 @@ def os = osName.contains('mac') ? 'macos' : osName.contains('win') ? 'windows' :
 def arch = System.getProperty('os.arch').replace('amd64', 'x86_64').replace('aarch64', 'arm64')
 def nativeDir = file("build/native/${os}-${arch}-${findProperty('fornax.backend')}")
 
+// ./gradlew resolveDependencies: downloads every external dependency of every resolvable configuration in every
+// project (the plugins resolve when the build configures). The release workflow's gradle-deps job runs it before the
+// approval and caches the result, so the gated publish job builds offline (#737). Project dependencies and files are
+// skipped: they are built, not downloaded, and nothing is built here.
+allprojects {
+    def external = files({
+        configurations.findAll { it.canBeResolved }.collect { c ->
+            c.incoming.artifactView { componentFilter { it instanceof ModuleComponentIdentifier } }.files
+        }
+    })
+    tasks.register('resolveDependencies') {
+        group = 'build setup'
+        description = 'Downloads every external dependency, for a build that then runs with --offline'
+        doLast { logger.lifecycle("${path}: ${external.files.size()} files") }
+    }
+}
+
 // The BOM and the natives POMs are POMs, not Java libraries.
-def pomOnly = ['fornax-bom', 'fornax-natives', 'fornax-onnxruntime']
+def pomOnly = ['fornax-bom', 'fornax-natives', 'fornax-onnxruntime', 'fornax-ffmpeg']
 
 // A POM whose profiles depend on the natives jar for the host (fornax-natives, fornax-onnxruntime): Maven activates a
 // dependency's profiles by the building machine's OS and arch, so a Maven build takes the right jar with no profiles of
@@ -56,6 +86,7 @@ ext.osActivations = [
     'linux-x86_64' : [name: 'Linux', arch: 'amd64'],
     'linux-aarch64': [name: 'Linux', arch: 'aarch64'],
     'macos-aarch64': [family: 'mac', arch: 'aarch64'],
+    'windows-x86_64': [family: 'windows', arch: 'amd64'],
 ]
 ext.hostProfiles = { Node pom, String artifactPrefix, Collection<String> platformNames, String artifactVersion ->
     def activationOf = { String platform -> osActivations[platform.split('-').take(2).join('-')] }
@@ -90,7 +121,12 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
     }
 
     tasks.withType(JavaCompile).configureEach { options.compilerArgs += ['-Xlint:all,-restricted'] }
-    tasks.withType(Javadoc).configureEach { options.addBooleanOption('Xdoclint:none', true) }
+    tasks.withType(Javadoc).configureEach {
+        options.addBooleanOption('Xdoclint:none', true)
+        // No web fonts: JDK 23+ copies about 4 MB of them into every javadoc jar, which Maven Central keeps for each
+        // module of each release; the pages fall back to the system's fonts (#792)
+        options.addBooleanOption('-no-fonts', true)
+    }
 
     dependencies {
         testImplementation platform('org.junit:junit-bom:5.13.4')
@@ -104,18 +140,25 @@ configure(subprojects.findAll { !(it.name in pomOnly) }) {
         systemProperty 'fornax.library.path', nativeDir.absolutePath
         testLogging { events 'passed', 'skipped', 'failed'; showStandardStreams = true }
         environment 'FORNAX_TEST_SECRET', 'not a secret'   // what WorkerTest shows a worker isn't given
+        // ITs hold their latency targets (WhisperListenIT, StreamedSpeechIT) only on a free GPU: -Pfornax.gpu=true (or -D)
+        def gpu = providers.gradleProperty('fornax.gpu').orElse(providers.systemProperty('fornax.gpu')).orNull
+        if (gpu) systemProperty 'fornax.gpu', gpu
     }
 
-    if (name != 'fornax-core' && !name.startsWith('fornax-natives-') && !name.startsWith('fornax-onnxruntime-')) dependencies { api project(':fornax-core') }
+    if (name != 'fornax-core' && name != 'fornax-api' && !name.startsWith('fornax-natives-') && !name.startsWith('fornax-onnxruntime-') && !name.startsWith('fornax-ffmpeg-')) dependencies { api project(':fornax-core') }
 
     tasks.withType(Jar).configureEach {
         manifest { attributes 'Implementation-Title': project.name, 'Implementation-Version': project.version }
-        from(rootProject.files('LICENSE', 'NOTICE')) { into 'META-INF' }
+        // not in ffmpeg's jars, which are LGPL-2.1-or-later: their META-INF/ffmpeg/ has their own licences and NOTICE,
+        // and the shim's Apache-2.0 notice (build.gradle's ffmpeg jars, below)
+        if (!project.name.startsWith('fornax-ffmpeg-')) from(rootProject.files('LICENSE', 'NOTICE')) { into 'META-INF' }
     }
 }
 
 // What goes to Maven Central, as org.fornax4j:<project name>. The version is gradle.properties' unless -Pversion=...
 ext.published = [
+    'fornax'        : 'Fornax4j: every engine at once, for Fornax.open() in-process: fornax-api, fornax-core and the engine modules',
+    'fornax-api'    : 'Fornax API: ask for a capability (chat, embeddings, transcription, images, speech), in-process or on a Fornax4j Server; JDK only',
     'fornax-core'   : 'Fornax core: native library loading, model download and Hugging Face cache lookup, audio, the model pool and vector search',
     'fornax-llama'  : 'Fornax llama: GGUF language, vision language, embedding and reranker models through llama.cpp, in-process via Java FFM',
     'fornax-jitllm' : 'Fornax jitllm: GGUF language and embedding models through jitllm, a Java inference engine on the GPU via TornadoVM',
@@ -126,15 +169,33 @@ ext.published = [
     'fornax-whisper': 'Fornax Whisper: speech to text with word timings through whisper.cpp, in-process via Java FFM',
     'fornax-demucs' : 'Fornax Demucs: stem separation (vocals, drums, bass, ...) with HTDemucs through stems.cpp, in-process via Java FFM',
     'fornax-onnx'   : 'Fornax ONNX: ONNX models through ONNX Runtime, in-process via Java FFM: embeddings, a WordPiece tokenizer, a model scan, isolation',
-    'fornax-server' : 'Fornax server: an OpenAI-compatible HTTP API (chat, embeddings, images, speech, transcription) over the Fornax engines, JDK only',
+    'fornax-av'     : 'Fornax AV: audio decoding (MP3, Opus, Vorbis, FLAC, WAV) with ffmpeg\'s LGPL libraries, always in a confined worker process, to fornax-core\'s Audio',
+    'fornax-server' : 'Fornax server: an OpenAI-compatible HTTP API (chat, embeddings, images, speech, transcription) over the Fornax engines, on the JDK\'s HTTP server (and org.tukaani:xz, through fornax-core)',
     'fornax-cli'    : 'Fornax CLI: the fornax command (chat, image, song, speak, transcribe, see, pull, server), runnable with JBang: jbang fornax@fornax4j',
 ]
-configure(subprojects.findAll { published.containsKey(it.name) || it.name.startsWith('fornax-natives') || it.name.startsWith('fornax-onnxruntime') || it.name == 'fornax-bom' }) { p ->
+// ONNX Runtime's natives jars are published at a version of their own, artifact.version in onnxruntime.properties
+// (#793): they hold the same library release after release, so a release publishes them only when Central hasn't got
+// that version. Set here, before the coordinates below read it, and over -Pversion, which sets every project's.
+// A -SNAPSHOT build keeps them at its own version, as before: a local publishToMavenLocal (or one with
+// -Pfornax.onnxruntime.source=microsoft) never puts a jar at artifact.version, the one on Central, where builds resolve it.
+ext.onnxruntimeJarVersion = version.toString().endsWith('-SNAPSHOT') ? version.toString() : gradle.onnxruntime.getProperty('artifact.version')
+configure(subprojects.findAll { it.name.startsWith('fornax-onnxruntime-') }) { version = rootProject.onnxruntimeJarVersion }
+// ffmpeg's natives jars likewise (#894): artifact.version in native/ffmpeg/ffmpeg.properties, published once.
+ext.ffmpegJarVersion = version.toString().endsWith('-SNAPSHOT') ? version.toString() : gradle.ffmpeg.getProperty('artifact.version')
+configure(subprojects.findAll { it.name.startsWith('fornax-ffmpeg-') }) { version = rootProject.ffmpegJarVersion }
+// The engines' natives jars likewise (#795): artifact.version in native/natives.properties, the release that first
+// published these natives, so a release whose native sources didn't change reuses the last one's from Central.
+ext.nativesJarVersion = version.toString().endsWith('-SNAPSHOT') ? version.toString() : gradle.natives.getProperty('artifact.version')
+configure(subprojects.findAll { it.name.startsWith('fornax-natives-') }) { version = rootProject.nativesJarVersion }
+configure(subprojects.findAll { published.containsKey(it.name) || it.name.startsWith('fornax-natives') || it.name.startsWith('fornax-onnxruntime') || it.name.startsWith('fornax-ffmpeg') || it.name == 'fornax-bom' }) { p ->
     if (p.name in pomOnly) apply plugin: 'java-platform'  // before the publishing plugin's configure below
     apply plugin: 'com.vanniktech.maven.publish'
-    def natives = p.name.startsWith('fornax-natives-') || p.name.startsWith('fornax-onnxruntime-')
+    def ffmpegJar = p.name.startsWith('fornax-ffmpeg-')
+    def natives = p.name.startsWith('fornax-natives-') || p.name.startsWith('fornax-onnxruntime-') || ffmpegJar
     mavenPublishing {
+        // ffmpeg's -sources jar is the LGPL's corresponding source: the tarball the libraries were built from
         configure(p.name in pomOnly ? new JavaPlatform()
+                : ffmpegJar ? new JavaLibrary(new JavadocJar.Empty(), new SourcesJar.Sources())
                 : natives ? new JavaLibrary(new JavadocJar.Empty(), new SourcesJar.Empty())
                           : new JavaLibrary(new JavadocJar.Javadoc(), new SourcesJar.Sources()))
         publishToMavenCentral()
@@ -145,21 +206,35 @@ configure(subprojects.findAll { published.containsKey(it.name) || it.name.starts
             description = p.name == 'fornax-bom' ? 'Fornax BOM: the versions of every Fornax module and natives jar of this release'
                     : p.name == 'fornax-natives' ? "Fornax natives for the host: Maven picks this OS and arch's natives jar"
                     : p.name == 'fornax-onnxruntime' ? "ONNX Runtime for fornax-onnx, for the host: Maven picks this OS and arch's fornax-onnxruntime jar"
+                    : p.name == 'fornax-ffmpeg' ? "ffmpeg's LGPL libraries for fornax-av, for the host: Maven picks this OS and arch's fornax-ffmpeg jar"
+                    : ffmpegJar ? "FFmpeg ${gradle.ffmpeg.getProperty('version')}'s libavutil, libavcodec, libavformat and libswresample for ${p.name - 'fornax-ffmpeg-'}, " +
+                    'LGPL-2.1-or-later only, decoding Opus, Vorbis, FLAC, MP3 and WAV (no encoders, muxers or protocols), with fornax-av\'s ' +
+                    'Apache-2.0 shim libfornax_av linked to them dynamically (and on Linux its Apache-2.0 fornax-av-sandbox); the -sources jar holds the exact FFmpeg source'
                     : p.name.startsWith('fornax-onnxruntime-') ? "ONNX Runtime ${gradle.onnxruntime.getProperty('version')} for ${p.name - 'fornax-onnxruntime-'}, for fornax-onnx" +
                     (gradle.onnxruntimeSource == 'build' ? ', built from source without telemetry' : ", Microsoft's build")
                     : natives ? "Fornax's native engine libraries for ${p.name - 'fornax-natives-'}: llama.cpp, " +
                     'stable-diffusion.cpp, acestep.cpp, yue2.cpp, whisper.cpp and stems.cpp, each built into one self-contained library' : published[p.name]
             if (p.name == 'fornax-natives') withXml { p.nativesProfiles(asNode()) }
             if (p.name == 'fornax-onnxruntime') withXml { p.onnxruntimeProfiles(asNode()) }
+            if (p.name == 'fornax-ffmpeg') withXml { p.ffmpegProfiles(asNode()) }
+            if (p.name == 'fornax-av') withXml { p.hostFfmpeg(asNode()) }
             if (p.name == 'fornax-bom') withXml { p.markNativesPom(asNode()) }
             if (p.name == 'fornax-cli') withXml { p.hostNatives(asNode()) }
             inceptionYear = '2026'
             url = 'https://fornax4j.org'
             licenses {
+                // ffmpeg's jars: its libraries' licence, and the shim's beside them (META-INF/ffmpeg/ holds both texts)
+                if (ffmpegJar) license {
+                    name = 'LGPL-2.1-or-later'
+                    url = 'https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html'
+                    distribution = 'repo'
+                    comments = 'libavutil, libavcodec, libavformat and libswresample (FFmpeg)'
+                }
                 license {
                     name = 'The Apache License, Version 2.0'
                     url = 'https://www.apache.org/licenses/LICENSE-2.0.txt'
                     distribution = 'repo'
+                    if (ffmpegJar) comments = "libfornax_av, fornax-av's shim, and fornax-av-sandbox"
                 }
             }
             developers {
@@ -178,8 +253,10 @@ configure(subprojects.findAll { published.containsKey(it.name) || it.name.starts
     }
 }
 
-// A natives jar: build/native/<dir>/*.so or *.dylib under org/fornax4j/natives/<os>-<arch>-<backend>/, where
-// NativeLibrary finds them on the classpath (see BundledNatives). settings.gradle includes one per built platform.
+// A natives jar: build/native/<dir>/*.so, *.dylib or *.dll packed as one natives.tar.xz under
+// org/fornax4j/natives/<os>-<arch>-<backend>/, with natives.sha256 listing them, where NativeLibrary finds them on the
+// classpath and unpacks them (see BundledNatives, NativesArchive); a local build's holds them unpacked (packNatives,
+// below). settings.gradle includes one per built platform.
 def engineLibraries = ['fornax_llama', 'fornax_tts', 'stable-diffusion', 'fornax_acestep', 'fornax_yue2', 'fornax_whisper', 'fornax_demucs']
 // ONNX Runtime's natives jars (settings.gradle): the library under org/fornax4j/natives/<os>-<arch>/, and its licence,
 // third-party notices and where it came from under META-INF/onnxruntime/.
@@ -194,7 +271,7 @@ configure(subprojects.findAll { it.name.startsWith('fornax-onnxruntime-') }) { p
         from(rootProject.file('native/onnxruntime/LICENSE')) { into notes }
     }
     if (gradle.onnxruntimeSource == 'build') {
-        // the onnxruntime workflow leaves the library, ThirdPartyNotices.txt and SOURCE.txt (repository, commit, flags)
+        // the onnxruntime workflow leaves the library, ThirdPartyNotices.txt and SOURCE.txt (repository, commit, flags, inputs)
         def dir = gradle.onnxruntimeDirs[platform]
         tasks.named('jar', Jar) {
             from(dir) { include libFile; into "org/fornax4j/natives/$platform" }
@@ -203,6 +280,10 @@ configure(subprojects.findAll { it.name.startsWith('fornax-onnxruntime-') }) { p
                 ['SOURCE.txt', libFile].each { if (!new File(dir, it).isFile()) throw new GradleException("$platform: no $it in $dir") }
                 def source = new File(dir, 'SOURCE.txt').text
                 if (!source.contains(ort.getProperty('source.commit'))) throw new GradleException("$platform: $dir wasn't built at ${ort.getProperty('source.commit')}")
+                // the jar is published at artifact.version, so its library must be built from the inputs pinned for it
+                if (!source.readLines().contains("inputs: ${ort.getProperty('artifact.inputs')}".toString())) {
+                    throw new GradleException("$platform: $dir wasn't built from the inputs pinned as artifact.inputs (its SOURCE.txt has no 'inputs: ${ort.getProperty('artifact.inputs')}')")
+                }
             }
         }
     } else {
@@ -238,12 +319,137 @@ configure(subprojects.findAll { it.name.startsWith('fornax-onnxruntime-') }) { p
     }
 }
 
+// ffmpeg's natives jars (settings.gradle, #894): libavutil, libavcodec, libavformat and libswresample, and fornax-av's
+// shim libfornax_av, as native/ffmpeg/build.sh left them in build/ffmpeg/<platform>/, under
+// org/fornax4j/natives/<os>-<arch>/ with ffmpeg.sha256 beside them (each one's SHA-256, size and name: what fornax-av
+// extracts together and checks, NativeLibrary.bundledSet); under META-INF/ffmpeg/ the LGPL's text, the NOTICE, ffmpeg's
+// LICENSE.md, the shim's Apache-2.0 licence (LICENSE-libfornax_av), SOURCE.txt (where they came from and how they were
+// built) and formats.properties (allowlist.properties: what they decode). No root META-INF/LICENSE: the jar is LGPL. The
+// -sources jar is the LGPL's corresponding source: ffmpeg's release tarball they were built from, and native/ffmpeg/'s
+// script, lists and the shim's source. Published at artifact.version, once (RELEASING.md).
+configure(subprojects.findAll { it.name.startsWith('fornax-ffmpeg-') }) { p ->
+    def platform = p.name - 'fornax-ffmpeg-'
+    def ff = gradle.ffmpeg
+    def dir = gradle.ffmpegDirs[platform]
+    def notes = 'META-INF/ffmpeg'
+    def libraries = ['avutil', 'swresample', 'avcodec', 'avformat']
+    // each library by its major version, as the others name it: libavcodec.so.63, libavcodec.63.dylib, avcodec-63.dll
+    def libraryOf = { String name ->
+        platform.startsWith('macos-') ? ~/lib${name}\.[0-9]+\.dylib/ : platform.startsWith('windows-') ? ~/${name}-[0-9]+\.dll/ : ~/lib${name}\.so\.[0-9]+/
+    }
+    def shim = platform.startsWith('macos-') ? 'libfornax_av.dylib' : platform.startsWith('windows-') ? 'fornax_av.dll' : 'libfornax_av.so'
+    // and on Linux fornax-av-sandbox, the program that starts fornax-av's worker JVM confined (fornax_av_sandbox.c)
+    def sandbox = platform.startsWith('linux-') ? 'fornax-av-sandbox' : null
+    def isLibrary = { String file -> file == shim || file == sandbox || libraries.any { file ==~ libraryOf(it) } }
+    // ffmpeg.sha256: '<sha256> <size> <name>' for each, as NativesArchive's natives.sha256 lists libraries
+    def list = layout.buildDirectory.file('ffmpeg/ffmpeg.sha256')
+    def listLibraries = tasks.register('ffmpegList') {
+        inputs.files(fileTree(dir) { include { isLibrary(it.name) } })
+        outputs.file(list)
+        doLast {
+            def lines = dir.listFiles().findAll { it.isFile() && isLibrary(it.name) }.sort { it.name }.collect { f ->
+                "${java.security.MessageDigest.getInstance('SHA-256').digest(f.bytes).encodeHex()} ${f.length()} ${f.name}"
+            }
+            list.get().asFile.text = lines.join('\n') + '\n'
+        }
+    }
+    def tarball = ff.getProperty('source.url').tokenize('/').last()
+    version = ff.getProperty('artifact.version')
+    java { withSourcesJar() }
+    tasks.named('jar', Jar) {
+        manifest { attributes 'Automatic-Module-Name': "org.fornax4j.ffmpeg.${platform.replace('-', '_')}" }
+        from(dir) { include { isLibrary(it.name) }; into "org/fornax4j/natives/$platform" }
+        from(listLibraries) { into "org/fornax4j/natives/$platform" }
+        from(dir) { include 'SOURCE.txt', 'LICENSE.md', 'WINPTHREADS-COPYING'; into notes }   // the last on Windows only
+        from(rootProject.file('native/ffmpeg')) { include 'COPYING.LGPLv2.1', 'NOTICE'; into notes }
+        from(rootProject.file('LICENSE')) { rename { 'LICENSE-libfornax_av' }; into notes }   // the shim's, Apache-2.0
+        from(rootProject.file('native/ffmpeg/allowlist.properties')) { rename { 'formats.properties' }; into notes }
+        doFirst {
+            libraries.each { name ->
+                def found = dir.list().findAll { it ==~ libraryOf(name) }
+                if (found.size() != 1) throw new GradleException("$platform: ${found.size()} files of lib$name in $dir, not one: $found")
+            }
+            if (!new File(dir, shim).isFile()) throw new GradleException("$platform: no $shim in $dir: run native/ffmpeg/build.sh again")
+            if (sandbox && !new File(dir, sandbox).isFile()) throw new GradleException("$platform: no $sandbox in $dir: run native/ffmpeg/build.sh again")
+            ['SOURCE.txt', 'LICENSE.md'].each { if (!new File(dir, it).isFile()) throw new GradleException("$platform: no $it in $dir") }
+            if (platform.startsWith('windows-') && !new File(dir, 'WINPTHREADS-COPYING').isFile()) throw new GradleException("$platform: no WINPTHREADS-COPYING in $dir: winpthread is linked into its DLLs")
+            def source = new File(dir, 'SOURCE.txt').readLines()
+            // the jar would be published at artifact.version, so its libraries must be built from the inputs pinned for it
+            ["commit: ${ff.getProperty('source.commit')}", "inputs: ${ff.getProperty('artifact.inputs')}"].each { line ->
+                if (!source.contains(line.toString())) throw new GradleException("$platform: $dir wasn't built from what ffmpeg.properties pins (its SOURCE.txt has no '$line'): run native/ffmpeg/build.sh again")
+            }
+            // and they are the libraries build.sh's check passed: SOURCE.txt, written after it, has each one's sha256
+            dir.list().findAll { isLibrary(it) }.each { name ->
+                def sha = java.security.MessageDigest.getInstance('SHA-256').digest(new File(dir, name).bytes).encodeHex().toString()
+                if (!source.contains("sha256: $name $sha".toString())) throw new GradleException("$platform: $name in $dir isn't the library build.sh checked (its sha256 $sha isn't in SOURCE.txt): run native/ffmpeg/build.sh again")
+            }
+        }
+    }
+    tasks.named('sourcesJar', Jar) {
+        // where build.sh looks for it first: the jar, unpacked, rebuilds the libraries with no download
+        from(dir) { include tarball; into 'build/ffmpeg/download' }
+        from(rootProject.file('native/ffmpeg')) {
+            include 'build.sh', 'probe.c', 'allowlist.properties', 'ffmpeg.properties', 'COPYING.LGPLv2.1', 'NOTICE',
+                    'fornax_av.c', 'fornax_av.h', 'shim_test.c', 'fornax_av_sandbox.c'
+            into 'native/ffmpeg'
+        }
+        doFirst {
+            def file = new File(dir, tarball)
+            if (!file.isFile()) throw new GradleException("$platform: no $tarball in $dir, the source its libraries were built from")
+            def sha = java.security.MessageDigest.getInstance('SHA-256').digest(file.bytes).encodeHex().toString()
+            if (sha != ff.getProperty('source.sha256')) throw new GradleException("$file has sha256 $sha, not the pinned ${ff.getProperty('source.sha256')}")
+        }
+    }
+}
+
 configure(subprojects.findAll { it.name.startsWith('fornax-natives-') }) { p ->
     def platform = p.name - 'fornax-natives-'
     def libs = gradle.nativesDirs[platform]  // from settings.gradle, which maps macos-aarch64 to build.sh's arm64 dir
     def ext = platform.startsWith('macos-') ? 'dylib' : platform.startsWith('windows-') ? 'dll' : 'so'
+    // The libraries as one solid xz stream (#794): each engine carries its own ggml and GPU shaders, which one stream
+    // with a large dictionary finds again, so 0.3.14's Linux jar is 29 MB, not 131. fornax-core's NativesArchive packs,
+    // as it is what unpacks: one owner of the format. The same libraries give the same bytes (NativesArchiveTest).
+    configurations { nativesPacker { canBeConsumed = false } }
+    dependencies { nativesPacker project(':fornax-core') }
+    def packed = layout.buildDirectory.dir('natives-archive')
+    def pack = tasks.register('packNatives', JavaExec) {
+        description = "Packs the $platform libraries into natives.tar.xz and natives.sha256"
+        classpath = configurations.nativesPacker
+        mainClass = 'org.fornax4j.NativesArchive'
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+        maxHeapSize = '2g'   // the encoder's 128 MiB dictionary takes about 1.3 GiB
+        inputs.files(fileTree(libs) { include "*.$ext" })
+        outputs.dir(packed)
+        doFirst { project.delete(packed) }
+        argumentProviders.add({ [libs.absolutePath, ext, packed.get().asFile.absolutePath] } as CommandLineArgumentProvider)
+    }
+    // Packing takes minutes (one thread, xz -9e), so only a release (-Pfornax.natives.require=true) packs, or
+    // -Pfornax.natives.pack=true. Otherwise the jar holds the libraries themselves, as natives jars up to 0.3.14 did,
+    // which BundledNatives still loads: the tests load from build/native (fornax.library.path) either way, and
+    // NativesArchiveTest runs the packing and unpacking themselves.
+    def packing = providers.gradleProperty('fornax.natives.pack').orElse(providers.gradleProperty('fornax.natives.require'))
+            .map { it.toBoolean() }.getOrElse(false)
+    // The stamp (#795): this jar's version and the inputs hash its libraries were built from, which fornax-core's loader
+    // holds to the hash it was built against (BundledNatives.checkStamp), and scripts/natives-central.sh to the pin.
+    def stamp = layout.buildDirectory.file("natives-stamp/SOURCE.txt")
+    def writeStamp = tasks.register('nativesStamp') {
+        def text = "Fornax4j natives ${p.version}: llama.cpp, stable-diffusion.cpp, acestep.cpp, yue2.cpp, whisper.cpp and " +
+                "stems.cpp, for $platform.\ninputs: ${gradle.nativeInputs}\n"
+        inputs.property('text', text)
+        outputs.file(stamp)
+        doLast { stamp.get().asFile.text = text }
+    }
     tasks.named('jar', Jar) {
-        from(libs) { include "*.$ext"; into "org/fornax4j/natives/$platform" }
+        // The stamp is this checkout's inputs: a release builds the libraries from the same checkout (release.yml), so
+        // they are what it says. A local build/native/ left from other sources isn't caught here; it isn't published.
+        from(writeStamp) { into "org/fornax4j/natives/$platform" }
+        if (packing) {
+            from(pack) { into "org/fornax4j/natives/$platform" }
+            // natives.tar.xz is compressed already: stored, it is read straight from the jar, with nothing to inflate
+            entryCompression = ZipEntryCompression.STORED
+        } else {
+            from(libs) { include "*.$ext"; into "org/fornax4j/natives/$platform" }
+        }
         // The name the JDK would derive from the file name has a segment that starts with a digit ("64"), which the
         // module path rejects, so name it: org.fornax4j.natives.linux_x86_64_vulkan.
         manifest { attributes 'Automatic-Module-Name': "org.fornax4j.natives.${platform.replace('-', '_')}" }
@@ -277,6 +483,12 @@ project(':fornax-examples') {
     dependencies { snippetsImplementation 'com.fasterxml.jackson.core:jackson-databind:2.20.0' }
     // the OpenAI-server guide starts a FornaxServer
     dependencies { snippetsImplementation project(':fornax-server') }
+    // the detection guide opens Grounding DINO and SAM 2.1
+    dependencies { snippetsImplementation project(':fornax-onnx') }
+    // the audio-decoding guide decodes with fornax-av
+    dependencies { snippetsImplementation project(':fornax-av') }
+    // the local-model-server guide calls a Fornax4j Server from LangChain4j, as an app would (compiled only, never shipped)
+    dependencies { snippetsImplementation 'dev.langchain4j:langchain4j-open-ai:1.25.0' }
     def snippetJava = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
     def docs = rootProject.fileTree(rootProject.projectDir) { include 'README.md', 'website/src/content/docs/**/*.md', 'website/src/content/docs/**/*.mdx' }
     def checkSnippets = tasks.register('checkSnippets', Exec) {
@@ -308,9 +520,9 @@ project(':fornax-examples') {
     [chat: 'Chat', image: 'Image', edit: 'Edit', upscale: 'Upscale', song: 'Song', yue2: 'Yue2Song', single: 'Single', video: 'VideoClip', speak: 'Speak', speakBatch: 'SpeakBatch', see: 'See', invoice: 'Invoice', defects: 'Defects', transcribe: 'Transcribe', search: 'Search', separate: 'Separate'].each { task, cls ->
         tasks.register(task, JavaExec) {
             group = 'fornax examples'
-            description = "Runs org.liberationdata.fornax.examples.${cls}"
+            description = "Runs org.fornax4j.examples.${cls}"
             classpath = sourceSets.main.runtimeClasspath
-            mainClass = "org.liberationdata.fornax.examples.${cls}"
+            mainClass = "org.fornax4j.examples.${cls}"
             javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
             jvmArgs '--enable-native-access=ALL-UNNAMED'
             systemProperty 'fornax.library.path', nativeDir.absolutePath
@@ -327,12 +539,28 @@ project(':fornax-examples') {
 }
 
 project(':fornax-core') {
+    dependencies {
+        api project(':fornax-api')   // the capability types its pooling and the providers implement; the one Json
+        // XZ for Java (pure Java, 0BSD): unpacks a natives jar's natives.tar.xz (#794), as the JDK has no xz decoder
+        implementation 'org.tukaani:xz:1.12'
+    }
+    // The natives this build's engines bind to (#795): the version of the fornax-natives jars it names, and the hash of
+    // the native sources they are built from (settings.gradle). BundledNatives refuses a natives jar whose stamp has
+    // another hash: one built from other sources, whose functions may not be the ones this build calls.
+    def expected = layout.buildDirectory.dir('generated/natives-resource')
+    def writeExpected = tasks.register('nativesExpected') {
+        def text = "version=${rootProject.nativesJarVersion}\ninputs=${gradle.nativeInputs}\n"
+        inputs.property('text', text)
+        outputs.dir(expected)
+        doLast { new File(expected.get().asFile, 'org/fornax4j').with { mkdirs(); new File(it, 'natives-expected.properties').text = text } }
+    }
+    sourceSets.main.resources.srcDir(writeExpected)
     // ./gradlew :fornax-core:workerBench: per-call overhead of an isolated worker vs in-process, with a trivial service
     tasks.register('workerBench', JavaExec) {
         group = 'fornax examples'
         description = 'Isolation overhead: a trivial echo service in-process vs in a worker process'
         classpath = sourceSets.test.runtimeClasspath
-        mainClass = 'org.liberationdata.fornax.WorkerBenchmark'
+        mainClass = 'org.fornax4j.WorkerBenchmark'
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         jvmArgs '--enable-native-access=ALL-UNNAMED'
     }
@@ -342,6 +570,7 @@ project(':fornax-jitllm') {
     dependencies {
         api project(':fornax-llama')   // its Message, Options and Result: code written for LlamaModel runs on JitLlmModel
         api "io.github.beehive-lab:jitllm:${jitllmVersion}-jdk22plus"
+        testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, for the provider's tests
     }
     // The tests that run a model need a TornadoVM SDK (TORNADOVM_HOME) and -PjitllmModel=path/to/model.gguf
     tasks.withType(Test).configureEach {
@@ -353,16 +582,21 @@ project(':fornax-jitllm') {
 }
 
 project(':fornax-llama') {
+    dependencies { testImplementation project(':fornax-core').sourceSets.test.output }   // GgufHeaderTest.gguf, for the provider's tests
     // ./gradlew :fornax-llama:isolationBench --args=model.gguf: tokens/s in-process vs isolated, one model at a time
     tasks.register('isolationBench', JavaExec) {
         group = 'fornax examples'
         description = 'Isolation overhead with a real model: tokens/s and short-call latency, in-process vs isolated'
         classpath = sourceSets.test.runtimeClasspath
-        mainClass = 'org.liberationdata.fornax.llama.IsolationBenchmark'
+        mainClass = 'org.fornax4j.llama.IsolationBenchmark'
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         jvmArgs '--enable-native-access=ALL-UNNAMED'
         systemProperty 'fornax.library.path', nativeDir.absolutePath
     }
+}
+
+project(':fornax-tts') {
+    dependencies { testImplementation project(':fornax-core').sourceSets.test.output }   // GgufHeaderTest.gguf, for the voice packs' headers
 }
 
 project(':fornax-whisper') {
@@ -389,16 +623,111 @@ project(':fornax-onnx') {
     def hostArch = System.getProperty('os.arch') in ['amd64', 'x86_64'] ? 'x86_64' : 'aarch64'
     if (findProject(":fornax-onnxruntime-$hostOs-$hostArch")) {
         dependencies { testRuntimeOnly project(":fornax-onnxruntime-$hostOs-$hostArch") }
+    } else if (gradle.onnxruntimeFromCentral) {
+        // the release, reusing the jars on Maven Central (settings.gradle): the tests run on the one users get
+        dependencies { testRuntimeOnly "org.fornax4j:fornax-onnxruntime-$hostOs-$hostArch:${gradle.onnxruntime.getProperty('artifact.version')}" }
+    }
+}
+
+project(':fornax-av') {
+    // What the build decodes: the one list native/ffmpeg/build.sh builds from, as the jar's org/fornax4j/av/formats.properties
+    // (Formats), the same file each fornax-ffmpeg jar carries as META-INF/ffmpeg/formats.properties.
+    tasks.named('processResources', ProcessResources) {
+        from(rootProject.file('native/ffmpeg/allowlist.properties')) { rename { 'formats.properties' }; into 'org/fornax4j/av' }
+    }
+    // The tests decode in a real worker, with this machine's ffmpeg jar when build/ffmpeg/<platform> has been built
+    // (native/ffmpeg/build.sh), or with the release's from Central; and the crash and hang tests with build.sh's test copy
+    // of the shim, in build/ffmpeg/<platform>-test. Without them, those tests skip, saying so. They extract the jar's
+    // libraries into the build folder, not the user's cache.
+    def hostOs = os == 'macos' ? 'macos' : os
+    def hostArch = System.getProperty('os.arch') in ['amd64', 'x86_64'] ? 'x86_64' : 'aarch64'
+    def host = "$hostOs-$hostArch"
+    if (findProject(":fornax-ffmpeg-$host")) {
+        dependencies { testRuntimeOnly project(":fornax-ffmpeg-$host") }
+    } else if (gradle.ffmpegFromCentral) {
+        dependencies { testRuntimeOnly "org.fornax4j:fornax-ffmpeg-$host:${gradle.ffmpeg.getProperty('artifact.version')}" }
+    }
+    tasks.withType(Test).configureEach {
+        def testNatives = rootProject.file("build/ffmpeg/$host-test")
+        systemProperty 'fornax.cache.dir', layout.buildDirectory.dir('fornax-cache').get().asFile.absolutePath
+        def tmp = layout.buildDirectory.dir('tmp/test-files').get().asFile
+        doFirst { tmp.mkdirs() }
+        systemProperty 'java.io.tmpdir', tmp.absolutePath
+        systemProperty 'fornax.av.testNatives', testNatives.absolutePath
+        systemProperty 'fornax.av.bundled', (findProject(":fornax-ffmpeg-$host") != null || gradle.ffmpegFromCentral).toString()
+        // -Pfornax.av.require=true: a missing ffmpeg build fails the tests instead of skipping them (the ffmpeg workflow
+        // and the release); -Pfornax.av.requireTestNatives=true: so does a missing test copy of the shim, which only the
+        // machine that built ffmpeg has (the ffmpeg workflow's build job, #920)
+        ['fornax.av.require', 'fornax.av.requireTestNatives'].each { name ->
+            def require = providers.gradleProperty(name).orNull
+            if (require) systemProperty name, require
+        }
+        inputs.files(fileTree(testNatives)).withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+    // Published, fornax-av takes the host's ffmpeg jar through org.fornax4j:fornax-ffmpeg, whose profiles Maven
+    // activates by OS and arch, as fornax-cli takes the natives. Without Gradle Module Metadata, Gradle reads the POM
+    // (and activates no profile: a Gradle build adds fornax-ffmpeg-<os>-<arch> itself, as the guide says).
+    tasks.withType(GenerateModuleMetadata).configureEach { enabled = false }
+    ext.hostFfmpeg = { Node pom ->
+        def deps = pom.dependencies[0] ?: pom.appendNode('dependencies')
+        def n = deps.appendNode('dependency')
+        n.appendNode('groupId', 'org.fornax4j')
+        n.appendNode('artifactId', 'fornax-ffmpeg')
+        n.appendNode('version', project.version.toString())
+        n.appendNode('type', 'pom')
+        n.appendNode('scope', 'runtime')
+    }
+}
+
+// The song engines' memory tests read the catalogue's file sizes and measured peaks from the website's data.
+configure([project(':fornax-acestep'), project(':fornax-yue2')]) {
+    dependencies { testImplementation project(':fornax-core').sourceSets.test.output }   // GgufHeaderTest.gguf, MeasuredSongs
+    tasks.withType(Test).configureEach {
+        inputs.files(rootProject.files('website/src/data/catalog.json', 'website/src/data/catalogue-benchmarks.json'))
+                .withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+}
+// and ACE-Step's, the lyrics the benchmark's song was made from
+project(':fornax-acestep').tasks.withType(Test).configureEach {
+    inputs.files(rootProject.file('fornax-bench/src/main/resources/requests/acestep-rusty.json')).withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
+project(':fornax-sd') {
+    dependencies {
+        testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, for text encoders' headers
+        // the prompt upsampler (PromptUpsampler.LLAMA) is a vision chat model in llama.cpp, loaded for an image request
+        // that asks for it and freed before the image model draws
+        implementation project(':fornax-llama')
     }
 }
 
 project(':fornax-demucs') {
+    dependencies { testImplementation project(':fornax-core').sourceSets.test.output }   // GgufHeaderTest.gguf, for the provider's tests
     // The episode test reads a private song and its reference stems from these paths (-P or the environment), and
     // skips without them: FORNAX_DEMUCS_SONG, FORNAX_DEMUCS_VOCALS, FORNAX_DEMUCS_OUT.
     tasks.withType(Test).configureEach {
         maxHeapSize = '2g'  // a whole song and its stems as float arrays
         def cli = gradle.startParameter.projectProperties
         ['fornax.demucs.song', 'fornax.demucs.vocals', 'fornax.demucs.out'].each { p -> if (cli.containsKey(p)) systemProperty p, cli[p] }
+    }
+}
+
+// org.fornax4j:fornax: no code of its own, only the modules an app that runs models in-process through Fornax.open()
+// would otherwise list one by one. The engines whose natives every natives jar carries; not jitllm (TornadoVM, a
+// dependency outside the JDK), fornax-onnx (ONNX Runtime's own natives jar), the server or the CLI. Its tests run one
+// contract suite against the in-process providers and against a Fornax4j Server, which only they depend on.
+project(':fornax') {
+    dependencies {
+        api project(':fornax-api')
+        api project(':fornax-core')
+        api project(':fornax-llama')
+        api project(':fornax-whisper')
+        api project(':fornax-tts')
+        api project(':fornax-sd')
+        api project(':fornax-acestep')
+        api project(':fornax-yue2')
+        api project(':fornax-demucs')
+        testImplementation project(':fornax-server')
     }
 }
 
@@ -410,18 +739,78 @@ project(':fornax-server') {
         implementation project(':fornax-sd')
         implementation project(':fornax-tts')
         implementation project(':fornax-whisper')
+        implementation project(':fornax-demucs')
+        implementation project(':fornax-acestep')
+        implementation project(':fornax-yue2')
+        implementation project(':fornax-onnx')   // /v1/detections; without ONNX Runtime's library the route says so
+        // PluginContext.audioDecoder(): FFmpeg's libraries (a fornax-ffmpeg jar) are the runtime's to add; without one,
+        // plugins are told the server can't decode
+        implementation project(':fornax-av')
+        testImplementation project(':fornax-av').sourceSets.test.output   // its audio fixtures
     }
+    // A plugin's decode in a real worker (PluginAudioDecodeTest), with this machine's ffmpeg jar when native/ffmpeg/build.sh
+    // has built it, or the release's from Central, as fornax-av's own tests take it; without one, that test skips
+    def ffmpegHost = "${os == 'macos' ? 'macos' : os}-${System.getProperty('os.arch') in ['amd64', 'x86_64'] ? 'x86_64' : 'aarch64'}"
+    def ffmpegHere = findProject(":fornax-ffmpeg-$ffmpegHost") != null
+    dependencies {
+        if (ffmpegHere) testRuntimeOnly project(":fornax-ffmpeg-$ffmpegHost")
+        else if (gradle.ffmpegFromCentral) testRuntimeOnly "org.fornax4j:fornax-ffmpeg-$ffmpegHost:${gradle.ffmpeg.getProperty('artifact.version')}"
+    }
+    tasks.withType(Test).configureEach { systemProperty 'fornax.av.bundled', (ffmpegHere || gradle.ffmpegFromCentral).toString() }
+    // The server's streams, read by the OpenAI clients Java applications use (#392): OpenAI's SDK, Spring AI's and
+    // LangChain4j's. Their own source set, so their jars stay out of the library's and its tests' classpaths; the tests
+    // share the test source set's StubEngines. `check` runs them, so `./gradlew build` (CI) does.
+    sourceSets {
+        clientTest {
+            compileClasspath += sourceSets.main.output + sourceSets.test.output
+            runtimeClasspath += sourceSets.main.output + sourceSets.test.output
+        }
+    }
+    configurations {
+        clientTestImplementation.extendsFrom testImplementation
+        clientTestRuntimeOnly.extendsFrom testRuntimeOnly
+    }
+    dependencies {
+        clientTestImplementation 'com.openai:openai-java-client-okhttp:4.49.0'      // what Spring AI 2.0.1 uses
+        clientTestImplementation 'org.springframework.ai:spring-ai-openai:2.0.1'     // Embabel's
+        clientTestImplementation 'dev.langchain4j:langchain4j-open-ai:1.24.1'
+    }
+    def clientTest = tasks.register('clientTest', Test) {
+        group = 'verification'
+        description = "Reads the server's streams with OpenAI's, Spring AI's and LangChain4j's clients"
+        testClassesDirs = sourceSets.clientTest.output.classesDirs
+        classpath = sourceSets.clientTest.runtimeClasspath
+    }
+    tasks.named('check') { dependsOn clientTest }
 }
 
 project(':fornax-cli') {
     apply plugin: 'application'
     // The natives, as the samples take them: a fornax-natives jar, here every one this build has (settings.gradle
-    // includes a platform when native/build.sh has built it). -Pfornax.cli.nativesVersion=0.3.4 takes this platform's
+    // includes a platform when native/build.sh has built it). -Pfornax.cli.nativesVersion=0.4.3 takes this platform's
     // from Maven Central instead, for a build without natives of its own.
     def publishedNatives = findProperty('fornax.cli.nativesVersion')
     def hostPlatform = os != 'macos' ? 'linux-x86_64-vulkan' : 'macos-aarch64-metal'  // no Intel Mac natives (#123)
+    // In a release that reuses the natives on Maven Central (settings.gradle), every platform's from there, at their version.
     def natives = publishedNatives ? ["org.fornax4j:fornax-natives-${hostPlatform}:${publishedNatives}".toString()]
-                                   : gradle.nativesDirs.keySet().collect { project(":fornax-natives-${it}") }
+                : gradle.nativesFromCentral ? gradle.nativePlatforms.collect { "org.fornax4j:fornax-natives-$it:${rootProject.nativesJarVersion}".toString() }
+                                            : gradle.nativesDirs.keySet().collect { project(":fornax-natives-${it}") }
+    // ONNX Runtime, for the server's detections, as fornax-onnx's tests find it: every fornax-onnxruntime jar this build
+    // has (settings.gradle includes a platform when its library is built, or always with Microsoft's), or, in a release
+    // that reuses the jars on Maven Central (settings.gradle), every platform's from there. Without one, the server
+    // still starts, and /v1/detections and /health say detection can't run.
+    def ortPlatforms = gradle.onnxruntime.getProperty('platforms').split(',')*.trim()
+    def onnxRuntimes = gradle.onnxruntimeFromCentral
+            ? ortPlatforms.collect { "org.fornax4j:fornax-onnxruntime-$it:${gradle.onnxruntime.getProperty('artifact.version')}".toString() }
+            : ortPlatforms.findAll { findProject(":fornax-onnxruntime-$it") }.collect { project(":fornax-onnxruntime-$it") }
+    // FFmpeg's libraries, for the audio decoder the server offers its plugins (fornax-av): every fornax-ffmpeg jar this
+    // build has (settings.gradle includes a platform when native/ffmpeg/build.sh has built it), or, in a release that
+    // reuses the jars on Maven Central, every platform's from there. Without one, the server still starts, and tells its
+    // plugins it can't decode.
+    def ffmpegPlatforms = gradle.ffmpeg.getProperty('platforms').split(',')*.trim()
+    def ffmpegs = gradle.ffmpegFromCentral
+            ? ffmpegPlatforms.collect { "org.fornax4j:fornax-ffmpeg-$it:${gradle.ffmpeg.getProperty('artifact.version')}".toString() }
+            : ffmpegPlatforms.findAll { findProject(":fornax-ffmpeg-$it") }.collect { project(":fornax-ffmpeg-$it") }
     dependencies {
         implementation project(':fornax-llama')
         implementation project(':fornax-jitllm')
@@ -430,43 +819,56 @@ project(':fornax-cli') {
         implementation project(':fornax-yue2')
         implementation project(':fornax-tts')
         implementation project(':fornax-whisper')
+        implementation project(':fornax-demucs')
         implementation project(':fornax-server')
+        implementation project(':fornax-onnx')
+        testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, to write test headers
         // 0.1.0's natives jar says Java 25 in its metadata (it holds no classes), so ask for it as 25
         natives.each { n -> runtimeOnly(n) { attributes { attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 25) } } }
+        onnxRuntimes.each { runtimeOnly(it) }
+        ffmpegs.each { runtimeOnly(it) }
     }
     // ./gradlew :fornax-cli:installDist  ->  fornax-cli/build/install/fornax-cli/bin/fornax, with its jars in lib/.
     // The launchers are src/dist/bin/fornax and fornax.cmd, not Gradle's: their inputs (the java, the jars folder, the
     // natives folder) are environment variables or placeholders an installer such as Fornax Studio fills in.
     application {
-        mainClass = 'org.liberationdata.fornax.cli.Main'
+        mainClass = 'org.fornax4j.cli.Main'
         applicationName = 'fornax'
         applicationDefaultJvmArgs = ['--enable-native-access=ALL-UNNAMED']
     }
     tasks.named('startScripts') { enabled = false }
     // `jbang org.fornax4j:fornax-cli:<version>` runs the jar's Main-Class.
     tasks.named('jar', Jar) { manifest { attributes 'Main-Class': application.mainClass.get() } }
-    // Published, the CLI takes the host's natives through org.fornax4j:fornax-natives, whose profiles Maven (and JBang,
-    // which resolves as Maven does) activate by OS and arch; not the natives jars this build happened to have.
-    // Gradle Module Metadata would name this build's natives jar for every platform: without it, Gradle reads the POM.
+    // Published, the CLI takes the host's natives through org.fornax4j:fornax-natives, fornax-onnxruntime and fornax-ffmpeg, whose
+    // profiles Maven (and JBang, which resolves as Maven does) activate by OS and arch; not the natives jars this build
+    // happened to have. Gradle Module Metadata would name this build's jars for every platform: without it, Gradle reads
+    // the POM.
     tasks.withType(GenerateModuleMetadata).configureEach { enabled = false }
     ext.hostNatives = { Node pom ->
         def deps = pom.dependencies[0]
-        deps.dependency.findAll { it.artifactId.text().startsWith('fornax-natives-') }.each { deps.remove(it) }
+        def hosts = ['fornax-natives', 'fornax-onnxruntime', 'fornax-ffmpeg']
+        deps.dependency.findAll { d -> hosts.any { d.artifactId.text().startsWith(it + '-') } }.each { deps.remove(it) }
         // A module of this build that isn't published would be a dependency nobody (JBang, Maven) can resolve
         def unpublished = deps.dependency.findAll { it.groupId.text() == 'org.fornax4j' }*.artifactId*.text()
                 .findAll { !rootProject.ext.published.containsKey(it) }
         if (unpublished) throw new GradleException("fornax-cli depends on $unpublished, which aren't published: add them to published")
-        def n = deps.appendNode('dependency')
-        n.appendNode('groupId', 'org.fornax4j')
-        n.appendNode('artifactId', 'fornax-natives')
-        n.appendNode('version', project.version.toString())
-        n.appendNode('type', 'pom')
-        n.appendNode('scope', 'runtime')
+        hosts.each { host ->
+            def n = deps.appendNode('dependency')
+            n.appendNode('groupId', 'org.fornax4j')
+            n.appendNode('artifactId', host)
+            n.appendNode('version', project.version.toString())
+            n.appendNode('type', 'pom')
+            n.appendNode('scope', 'runtime')
+        }
     }
     distributions {
         main {
             distributionBaseName = 'fornax-cli'
-            contents { filesMatching('bin/fornax') { it.permissions { unix('rwxr-xr-x') } } }
+            contents {
+                // Apache-2.0 §4: whoever passes the CLI on passes on the licence and NOTICE with it (#325)
+                from(rootProject.file('LICENSE'), rootProject.file('NOTICE'))
+                filesMatching('bin/fornax') { it.permissions { unix('rwxr-xr-x') } }
+            }
         }
     }
     // ./gradlew :fornax-cli:run --args='info'
@@ -482,6 +884,10 @@ project(':fornax-cli') {
         systemProperty 'fornax.cli.install', layout.buildDirectory.dir('install/fornax-cli').get().asFile.absolutePath
         systemProperty 'fornax.cli.distZip', tasks.named('distZip', Zip).get().archiveFile.get().asFile.absolutePath
         systemProperty 'fornax.cli.version', project.version.toString()
+        // a server a test starts saves its pins here, never in the user's data directory
+        environment 'FORNAX_DATA_DIR', layout.buildDirectory.dir('tmp/test-data').get().asFile.absolutePath
+        systemProperty 'fornax.repo', rootProject.projectDir.absolutePath   // its LICENSE and NOTICE (DistributionTest)
+        inputs.files(rootProject.file('LICENSE'), rootProject.file('NOTICE'))
         systemProperty 'fornax.install.script', rootProject.file('website/public/install.sh').absolutePath
         inputs.file(rootProject.file('website/public/install.sh'))
         systemProperty 'fornax.jbang.catalog', rootProject.file('jbang-catalog.json').absolutePath
@@ -498,13 +904,32 @@ project(':fornax-bench') {
         implementation project(':fornax-server')
         implementation 'com.fasterxml.jackson.core:jackson-databind:2.20.0'
     }
+    // The website's catalog.json and the README's and guides' catalogue lists, from ModelCatalog (CatalogPage).
+    // CatalogPageTest fails while any of them is stale; ./gradlew syncCatalog writes them, asking the Hugging Face Hub
+    // for the sizes and licenses of files it hasn't seen yet.
+    def catalogFiles = ['website/src/data/catalog.json', 'README.md', 'website/src/content/docs/docs/guides/models.md',
+                        'website/src/content/docs/docs/reference.md'].collect { rootProject.file(it) }
+    tasks.withType(Test).configureEach {
+        systemProperty 'fornax.repo', rootProject.projectDir.absolutePath
+        inputs.files(catalogFiles).withPathSensitivity(PathSensitivity.RELATIVE)
+        // measured memory, where catalogue-benchmarks.json is there (#468)
+        inputs.files(rootProject.fileTree('website/src/data') { include 'catalogue-benchmarks.json' }).withPathSensitivity(PathSensitivity.RELATIVE)
+    }
+    tasks.register('syncCatalog', JavaExec) {
+        group = 'documentation'
+        description = "Writes website/src/data/catalog.json and the docs' catalogue lists from ModelCatalog"
+        classpath = sourceSets.main.runtimeClasspath
+        mainClass = 'org.fornax4j.bench.CatalogPage'
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+        workingDir = rootProject.projectDir
+    }
     // ./gradlew :fornax-bench:benchmarks --args='out/benchmarks chat image' -Pllama.bench=... -Psd.cli=...
     // Fornax against llama.cpp's llama-bench and stable-diffusion.cpp's sd-cli, built from the pins in native/engines.properties.
     tasks.register('benchmarks', JavaExec) {
         group = 'fornax examples'
         description = "Fornax against each engine's own command-line tool, on the same model files and settings"
         classpath = sourceSets.main.runtimeClasspath
-        mainClass = 'org.liberationdata.fornax.bench.Benchmarks'
+        mainClass = 'org.fornax4j.bench.Benchmarks'
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         jvmArgs '--enable-native-access=ALL-UNNAMED'
         systemProperty 'fornax.library.path', nativeDir.absolutePath
@@ -518,7 +943,7 @@ project(':fornax-bench') {
         group = 'fornax examples'
         description = 'A/B: the same jobs through ComfyUI and through Fornax'
         classpath = sourceSets.main.runtimeClasspath
-        mainClass = 'org.liberationdata.fornax.bench.Bench'
+        mainClass = 'org.fornax4j.bench.Bench'
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         jvmArgs '--enable-native-access=ALL-UNNAMED'
         systemProperty 'fornax.library.path', nativeDir.absolutePath
@@ -532,7 +957,7 @@ project(':fornax-bench') {
         group = 'fornax examples'
         description = 'The backends against each other: the same workloads for speed, peak memory and output agreement'
         classpath = sourceSets.main.runtimeClasspath
-        mainClass = 'org.liberationdata.fornax.bench.CrossBackend'
+        mainClass = 'org.fornax4j.bench.CrossBackend'
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         jvmArgs '--enable-native-access=ALL-UNNAMED'
         workingDir = rootProject.projectDir
@@ -565,9 +990,68 @@ project(':fornax-studio-server') {
         implementation project(':fornax-acestep')
         implementation project(':fornax-yue2')
         implementation project(':fornax-whisper')
+        // FORNAX_STUDIO_ENGINE=server: a Fornax4j Server in the backend runs the models (#728)
+        implementation project(':fornax-server')
     }
+    tasks.withType(Test).configureEach {
+        // A key in the backend's environment, which Mp4Test shows ffmpeg isn't given; and no server from the shell
+        // that runs the build: a test that wants one starts its own.
+        environment 'FORNAX_API_KEY', 'fxk_not-a-key'
+        environment.remove('FORNAX_SERVER')
+        environment.remove('FORNAX_LOCAL')
+        environment.remove('FORNAX_STUDIO_PLACEMENT')
+    }
+    // What the About window says the backend is built from (GET /api/health, BuildFacts): Fornax4j's commit, and each
+    // engine's upstream version (the tag in native/engines.properties' comment, else the commit) with the number of
+    // Fornax4j patches on it, fixed when the jar is built. Studio builds its natives from the same checkout as this jar
+    // (fornax.ref: its .github/workflows/fornax-backend.yml runs native/build.sh, then scripts/build-server.sh runs
+    // studioJar), so this commit's engines.properties and patches are the natives it ships.
+    def aboutDir = layout.buildDirectory.dir('generated/about')
+    def engineSources = rootProject.file('native/engines.properties')
+    def enginePatches = rootProject.file('native/patches')
+    def fornaxCommit = providers.provider {
+        try {
+            def git = providers.exec {
+                commandLine 'git', '-C', rootProject.projectDir.absolutePath, 'rev-parse', '--short', 'HEAD'
+                ignoreExitValue = true
+            }
+            git.result.get().exitValue == 0 ? git.standardOutput.asText.get().trim() : ''
+        } catch (Exception e) {
+            logger.warn("No git commit for the About window's facts: ${e.message}")
+            ''
+        }
+    }
+    def aboutFacts = tasks.register('aboutFacts') {
+        description = 'Writes what the backend is built from (commit, engine versions, patch counts) for /api/health'
+        inputs.file engineSources
+        inputs.dir enginePatches
+        inputs.property 'commit', fornaxCommit
+        outputs.dir aboutDir
+        doLast {
+            def lines = engineSources.readLines()
+            def engines = lines.findResults { (it =~ /^([\w.+-]+)\.commit=(\w+)\s*$/).with { m -> m.find() ? [m.group(1), m.group(2)] : null } }
+            // "# whisper.cpp v1.9.6" (and "# stems.cpp v0.1.8: what it is") names the upstream release the commit is.
+            def tags = lines.findResults { (it =~ /^#\s*([\w.+-]+)\s+(v?\d[\w.+-]*\w)/).with { m -> m.find() ? [m.group(1), m.group(2)] : null } }
+                    .collectEntries()
+            def facts = new Properties()
+            facts['fornax.commit'] = fornaxCommit.get()
+            facts['engines'] = engines.collect { it[0] }.join(',')
+            engines.each { name, commit ->
+                facts["${name}.upstream".toString()] = tags[name] ?: commit.take(7)
+                def patches = new File(enginePatches, name).listFiles({ f -> f.name.endsWith('.patch') } as FileFilter)
+                facts["${name}.patches".toString()] = String.valueOf(patches == null ? 0 : patches.length)
+            }
+            def out = aboutDir.get().file('org/fornax4j/studio/about.properties').asFile
+            out.parentFile.mkdirs()
+            // Sorted and without store()'s date, so the same checkout builds the same jar.
+            def written = new StringWriter()
+            facts.store(written, null)
+            out.setText(written.toString().readLines().findAll { !it.startsWith('#') }.sort().join('\n') + '\n', 'UTF-8')
+        }
+    }
+    sourceSets.main.resources.srcDir(files(aboutDir).builtBy(aboutFacts))
     application {
-        mainClass = 'org.liberationdata.fornax.studio.StudioServer'
+        mainClass = 'org.fornax4j.studio.StudioServer'
         applicationDefaultJvmArgs = ['--enable-native-access=ALL-UNNAMED']
     }
     // ./gradlew studioServer: the backend on its own, for the studio's dev server to talk to (-Pport=7860, -Pstub=image,song,video)
@@ -575,7 +1059,7 @@ project(':fornax-studio-server') {
         group = 'fornax examples'
         description = 'Runs the Fornax Studio backend'
         classpath = sourceSets.main.runtimeClasspath
-        mainClass = 'org.liberationdata.fornax.studio.StudioServer'
+        mainClass = 'org.fornax4j.studio.StudioServer'
         javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
         jvmArgs '--enable-native-access=ALL-UNNAMED'
         systemProperty 'fornax.library.path', nativeDir.absolutePath
@@ -589,7 +1073,7 @@ project(':fornax-studio-server') {
         group = 'build'
         description = 'The Fornax Studio backend as one runnable jar'
         archiveFileName = 'fornax-studio-server.jar'
-        manifest { attributes 'Main-Class': 'org.liberationdata.fornax.studio.StudioServer', 'Enable-Native-Access': 'ALL-UNNAMED' }
+        manifest { attributes 'Main-Class': 'org.fornax4j.studio.StudioServer', 'Enable-Native-Access': 'ALL-UNNAMED' }
         from sourceSets.main.output
         dependsOn configurations.runtimeClasspath
         from { configurations.runtimeClasspath.findAll { it.name.endsWith('.jar') }.collect { zipTree(it) } }

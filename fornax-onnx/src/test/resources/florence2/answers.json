@@ -1,0 +1,724 @@
+{
+ "reference": {
+  "transformers": "5.26.0",
+  "processor": "florence-community/Florence-2-base@00921df66db728a9ceb750f5eca43e5c203a2051"
+ },
+ "answers": [
+  {
+   "task": "<OD>",
+   "text": "</s><s>car<loc_52><loc_333><loc_448><loc_701>car<loc_500><loc_300><loc_998><loc_640>person<loc_0><loc_0><loc_999><loc_999></s>",
+   "width": 640,
+   "height": 640,
+   "answer": {
+    "bboxes": [
+     [33, 213, 287, 448],
+     [320, 192, 639, 409],
+     [0, 0, 639, 639]
+    ],
+    "labels": [
+     "car",
+     "car",
+     "person"
+    ]
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>car<loc_52><loc_333><loc_448><loc_701>car<loc_500><loc_300><loc_998><loc_640>person<loc_0><loc_0><loc_999><loc_999></s>",
+   "width": 1536,
+   "height": 1024,
+   "answer": {
+    "bboxes": [
+     [80, 341, 688, 718],
+     [768, 307, 1533, 655],
+     [0, 0, 1535, 1023]
+    ],
+    "labels": [
+     "car",
+     "car",
+     "person"
+    ]
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>car<loc_52><loc_333><loc_448><loc_701>car<loc_500><loc_300><loc_998><loc_640>person<loc_0><loc_0><loc_999><loc_999></s>",
+   "width": 1200,
+   "height": 630,
+   "answer": {
+    "bboxes": [
+     [63, 210, 538, 441],
+     [600, 189, 1198, 403],
+     [0, 0, 1199, 629]
+    ],
+    "labels": [
+     "car",
+     "car",
+     "person"
+    ]
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>car<loc_52><loc_333><loc_448><loc_701>car<loc_500><loc_300><loc_998><loc_640>person<loc_0><loc_0><loc_999><loc_999></s>",
+   "width": 333,
+   "height": 777,
+   "answer": {
+    "bboxes": [
+     [17, 259, 149, 545],
+     [166, 233, 332, 497],
+     [0, 0, 332, 776]
+    ],
+    "labels": [
+     "car",
+     "car",
+     "person"
+    ]
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>wheel<loc_10><loc_20><loc_30><loc_40><loc_50><loc_60><loc_70><loc_80>  café sign <loc_1><loc_2><loc_3><loc_4></s><pad><pad>",
+   "width": 640,
+   "height": 640,
+   "answer": {
+    "bboxes": [
+     [6, 13, 19, 25],
+     [32, 38, 45, 51],
+     [0, 1, 2, 2]
+    ],
+    "labels": [
+     "wheel",
+     "wheel",
+     "caf sign"
+    ]
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>wheel<loc_10><loc_20><loc_30><loc_40><loc_50><loc_60><loc_70><loc_80>  café sign <loc_1><loc_2><loc_3><loc_4></s><pad><pad>",
+   "width": 1536,
+   "height": 1024,
+   "answer": {
+    "bboxes": [
+     [16, 20, 46, 41],
+     [77, 61, 108, 82],
+     [2, 2, 5, 4]
+    ],
+    "labels": [
+     "wheel",
+     "wheel",
+     "caf sign"
+    ]
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>wheel<loc_10><loc_20><loc_30><loc_40><loc_50><loc_60><loc_70><loc_80>  café sign <loc_1><loc_2><loc_3><loc_4></s><pad><pad>",
+   "width": 1200,
+   "height": 630,
+   "answer": {
+    "bboxes": [
+     [12, 12, 36, 25],
+     [60, 38, 84, 50],
+     [1, 1, 4, 2]
+    ],
+    "labels": [
+     "wheel",
+     "wheel",
+     "caf sign"
+    ]
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>wheel<loc_10><loc_20><loc_30><loc_40><loc_50><loc_60><loc_70><loc_80>  café sign <loc_1><loc_2><loc_3><loc_4></s><pad><pad>",
+   "width": 333,
+   "height": 777,
+   "answer": {
+    "bboxes": [
+     [3, 15, 10, 31],
+     [16, 47, 23, 62],
+     [0, 1, 1, 3]
+    ],
+    "labels": [
+     "wheel",
+     "wheel",
+     "caf sign"
+    ]
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>no boxes at all</s>",
+   "width": 640,
+   "height": 640,
+   "answer": {
+    "bboxes": [],
+    "labels": []
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>no boxes at all</s>",
+   "width": 1536,
+   "height": 1024,
+   "answer": {
+    "bboxes": [],
+    "labels": []
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>no boxes at all</s>",
+   "width": 1200,
+   "height": 630,
+   "answer": {
+    "bboxes": [],
+    "labels": []
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>no boxes at all</s>",
+   "width": 333,
+   "height": 777,
+   "answer": {
+    "bboxes": [],
+    "labels": []
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>box<loc_900><loc_800><loc_100><loc_200></s>",
+   "width": 640,
+   "height": 640,
+   "answer": {
+    "bboxes": [
+     [576, 512, 64, 128]
+    ],
+    "labels": [
+     "box"
+    ]
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>box<loc_900><loc_800><loc_100><loc_200></s>",
+   "width": 1536,
+   "height": 1024,
+   "answer": {
+    "bboxes": [
+     [1383, 819, 154, 205]
+    ],
+    "labels": [
+     "box"
+    ]
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>box<loc_900><loc_800><loc_100><loc_200></s>",
+   "width": 1200,
+   "height": 630,
+   "answer": {
+    "bboxes": [
+     [1080, 504, 120, 126]
+    ],
+    "labels": [
+     "box"
+    ]
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>box<loc_900><loc_800><loc_100><loc_200></s>",
+   "width": 333,
+   "height": 777,
+   "answer": {
+    "bboxes": [
+     [299, 621, 33, 155]
+    ],
+    "labels": [
+     "box"
+    ]
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s><loc_1><loc_2><loc_3><loc_4>orphan<loc_5></s>",
+   "width": 640,
+   "height": 640,
+   "answer": {
+    "bboxes": [],
+    "labels": []
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s><loc_1><loc_2><loc_3><loc_4>orphan<loc_5></s>",
+   "width": 1536,
+   "height": 1024,
+   "answer": {
+    "bboxes": [],
+    "labels": []
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s><loc_1><loc_2><loc_3><loc_4>orphan<loc_5></s>",
+   "width": 1200,
+   "height": 630,
+   "answer": {
+    "bboxes": [],
+    "labels": []
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s><loc_1><loc_2><loc_3><loc_4>orphan<loc_5></s>",
+   "width": 333,
+   "height": 777,
+   "answer": {
+    "bboxes": [],
+    "labels": []
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>a<obj>b<loc_1><loc_2><loc_3><loc_4></s>",
+   "width": 640,
+   "height": 640,
+   "answer": {
+    "bboxes": [
+     [0, 1, 2, 2]
+    ],
+    "labels": [
+     "obj>b"
+    ]
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>a<obj>b<loc_1><loc_2><loc_3><loc_4></s>",
+   "width": 1536,
+   "height": 1024,
+   "answer": {
+    "bboxes": [
+     [2, 2, 5, 4]
+    ],
+    "labels": [
+     "obj>b"
+    ]
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>a<obj>b<loc_1><loc_2><loc_3><loc_4></s>",
+   "width": 1200,
+   "height": 630,
+   "answer": {
+    "bboxes": [
+     [1, 1, 4, 2]
+    ],
+    "labels": [
+     "obj>b"
+    ]
+   }
+  },
+  {
+   "task": "<OD>",
+   "text": "</s><s>a<obj>b<loc_1><loc_2><loc_3><loc_4></s>",
+   "width": 333,
+   "height": 777,
+   "answer": {
+    "bboxes": [
+     [0, 1, 1, 3]
+    ],
+    "labels": [
+     "obj>b"
+    ]
+   }
+  },
+  {
+   "task": "<DENSE_REGION_CAPTION>",
+   "text": "</s><s>a red car parked<loc_100><loc_200><loc_300><loc_400>the sky<loc_0><loc_0><loc_999><loc_300></s>",
+   "width": 640,
+   "height": 640,
+   "answer": {
+    "bboxes": [
+     [64, 128, 192, 256],
+     [0, 0, 639, 192]
+    ],
+    "labels": [
+     "a red car parked",
+     "the sky"
+    ]
+   }
+  },
+  {
+   "task": "<DENSE_REGION_CAPTION>",
+   "text": "</s><s>a red car parked<loc_100><loc_200><loc_300><loc_400>the sky<loc_0><loc_0><loc_999><loc_300></s>",
+   "width": 1536,
+   "height": 1024,
+   "answer": {
+    "bboxes": [
+     [154, 205, 461, 410],
+     [0, 0, 1535, 307]
+    ],
+    "labels": [
+     "a red car parked",
+     "the sky"
+    ]
+   }
+  },
+  {
+   "task": "<DENSE_REGION_CAPTION>",
+   "text": "</s><s>a red car parked<loc_100><loc_200><loc_300><loc_400>the sky<loc_0><loc_0><loc_999><loc_300></s>",
+   "width": 1200,
+   "height": 630,
+   "answer": {
+    "bboxes": [
+     [120, 126, 360, 252],
+     [0, 0, 1199, 189]
+    ],
+    "labels": [
+     "a red car parked",
+     "the sky"
+    ]
+   }
+  },
+  {
+   "task": "<DENSE_REGION_CAPTION>",
+   "text": "</s><s>a red car parked<loc_100><loc_200><loc_300><loc_400>the sky<loc_0><loc_0><loc_999><loc_300></s>",
+   "width": 333,
+   "height": 777,
+   "answer": {
+    "bboxes": [
+     [33, 155, 100, 311],
+     [0, 0, 332, 233]
+    ],
+    "labels": [
+     "a red car parked",
+     "the sky"
+    ]
+   }
+  },
+  {
+   "task": "<CAPTION>",
+   "text": "</s><s>A fire burns in a brick kiln.</s>",
+   "width": 640,
+   "height": 640,
+   "answer": "A fire burns in a brick kiln."
+  },
+  {
+   "task": "<CAPTION>",
+   "text": "</s><s>A fire burns in a brick kiln.</s>",
+   "width": 1536,
+   "height": 1024,
+   "answer": "A fire burns in a brick kiln."
+  },
+  {
+   "task": "<CAPTION>",
+   "text": "</s><s>A fire burns in a brick kiln.</s>",
+   "width": 1200,
+   "height": 630,
+   "answer": "A fire burns in a brick kiln."
+  },
+  {
+   "task": "<CAPTION>",
+   "text": "</s><s>A fire burns in a brick kiln.</s>",
+   "width": 333,
+   "height": 777,
+   "answer": "A fire burns in a brick kiln."
+  },
+  {
+   "task": "<CAPTION>",
+   "text": "</s><s>  spaced  <pad></s>",
+   "width": 640,
+   "height": 640,
+   "answer": "spaced  <pad>"
+  },
+  {
+   "task": "<CAPTION>",
+   "text": "</s><s>  spaced  <pad></s>",
+   "width": 1536,
+   "height": 1024,
+   "answer": "spaced  <pad>"
+  },
+  {
+   "task": "<CAPTION>",
+   "text": "</s><s>  spaced  <pad></s>",
+   "width": 1200,
+   "height": 630,
+   "answer": "spaced  <pad>"
+  },
+  {
+   "task": "<CAPTION>",
+   "text": "</s><s>  spaced  <pad></s>",
+   "width": 333,
+   "height": 777,
+   "answer": "spaced  <pad>"
+  },
+  {
+   "task": "<OCR>",
+   "text": "</s><s>fornax4jOPEN GENERATIVE MODELS FOR THE JVM</s>",
+   "width": 640,
+   "height": 640,
+   "answer": "fornax4jOPEN GENERATIVE MODELS FOR THE JVM"
+  },
+  {
+   "task": "<OCR>",
+   "text": "</s><s>fornax4jOPEN GENERATIVE MODELS FOR THE JVM</s>",
+   "width": 1536,
+   "height": 1024,
+   "answer": "fornax4jOPEN GENERATIVE MODELS FOR THE JVM"
+  },
+  {
+   "task": "<OCR>",
+   "text": "</s><s>fornax4jOPEN GENERATIVE MODELS FOR THE JVM</s>",
+   "width": 1200,
+   "height": 630,
+   "answer": "fornax4jOPEN GENERATIVE MODELS FOR THE JVM"
+  },
+  {
+   "task": "<OCR>",
+   "text": "</s><s>fornax4jOPEN GENERATIVE MODELS FOR THE JVM</s>",
+   "width": 333,
+   "height": 777,
+   "answer": "fornax4jOPEN GENERATIVE MODELS FOR THE JVM"
+  },
+  {
+   "task": "<OCR_WITH_REGION>",
+   "text": "</s><s>fornax4j<loc_250><loc_500><loc_750><loc_500><loc_750><loc_700><loc_250><loc_700> OPEN MODELS <loc_1><loc_2><loc_3><loc_4><loc_5><loc_6><loc_7><loc_8>tail<loc_1></s>",
+   "width": 640,
+   "height": 640,
+   "answer": {
+    "quad_boxes": [
+     [160, 320, 480, 320, 480, 448, 160, 448],
+     [0, 1, 2, 2, 3, 4, 4, 5]
+    ],
+    "labels": [
+     "fornax4j",
+     "OPEN MODELS"
+    ]
+   }
+  },
+  {
+   "task": "<OCR_WITH_REGION>",
+   "text": "</s><s>fornax4j<loc_250><loc_500><loc_750><loc_500><loc_750><loc_700><loc_250><loc_700> OPEN MODELS <loc_1><loc_2><loc_3><loc_4><loc_5><loc_6><loc_7><loc_8>tail<loc_1></s>",
+   "width": 1536,
+   "height": 1024,
+   "answer": {
+    "quad_boxes": [
+     [384, 512, 1152, 512, 1152, 717, 384, 717],
+     [2, 2, 5, 4, 8, 6, 11, 8]
+    ],
+    "labels": [
+     "fornax4j",
+     "OPEN MODELS"
+    ]
+   }
+  },
+  {
+   "task": "<OCR_WITH_REGION>",
+   "text": "</s><s>fornax4j<loc_250><loc_500><loc_750><loc_500><loc_750><loc_700><loc_250><loc_700> OPEN MODELS <loc_1><loc_2><loc_3><loc_4><loc_5><loc_6><loc_7><loc_8>tail<loc_1></s>",
+   "width": 1200,
+   "height": 630,
+   "answer": {
+    "quad_boxes": [
+     [300, 315, 900, 315, 900, 441, 300, 441],
+     [1, 1, 4, 2, 6, 4, 9, 5]
+    ],
+    "labels": [
+     "fornax4j",
+     "OPEN MODELS"
+    ]
+   }
+  },
+  {
+   "task": "<OCR_WITH_REGION>",
+   "text": "</s><s>fornax4j<loc_250><loc_500><loc_750><loc_500><loc_750><loc_700><loc_250><loc_700> OPEN MODELS <loc_1><loc_2><loc_3><loc_4><loc_5><loc_6><loc_7><loc_8>tail<loc_1></s>",
+   "width": 333,
+   "height": 777,
+   "answer": {
+    "quad_boxes": [
+     [83, 388, 249, 388, 249, 544, 83, 544],
+     [0, 1, 1, 3, 1, 5, 2, 6]
+    ],
+    "labels": [
+     "fornax4j",
+     "OPEN MODELS"
+    ]
+   }
+  },
+  {
+   "task": "<OCR_WITH_REGION>",
+   "text": "</s><s><loc_1><loc_2><loc_3><loc_4><loc_5><loc_6><loc_7><loc_8>x<loc_9><loc_9><loc_9><loc_9><loc_9><loc_9><loc_9><loc_9></s>",
+   "width": 640,
+   "height": 640,
+   "answer": {
+    "quad_boxes": [
+     [6, 6, 6, 6, 6, 6, 6, 6]
+    ],
+    "labels": [
+     "<loc_1><loc_2><loc_3><loc_4><loc_5><loc_6><loc_7><loc_8>x"
+    ]
+   }
+  },
+  {
+   "task": "<OCR_WITH_REGION>",
+   "text": "</s><s><loc_1><loc_2><loc_3><loc_4><loc_5><loc_6><loc_7><loc_8>x<loc_9><loc_9><loc_9><loc_9><loc_9><loc_9><loc_9><loc_9></s>",
+   "width": 1536,
+   "height": 1024,
+   "answer": {
+    "quad_boxes": [
+     [14, 9, 14, 9, 14, 9, 14, 9]
+    ],
+    "labels": [
+     "<loc_1><loc_2><loc_3><loc_4><loc_5><loc_6><loc_7><loc_8>x"
+    ]
+   }
+  },
+  {
+   "task": "<OCR_WITH_REGION>",
+   "text": "</s><s><loc_1><loc_2><loc_3><loc_4><loc_5><loc_6><loc_7><loc_8>x<loc_9><loc_9><loc_9><loc_9><loc_9><loc_9><loc_9><loc_9></s>",
+   "width": 1200,
+   "height": 630,
+   "answer": {
+    "quad_boxes": [
+     [11, 5, 11, 5, 11, 5, 11, 5]
+    ],
+    "labels": [
+     "<loc_1><loc_2><loc_3><loc_4><loc_5><loc_6><loc_7><loc_8>x"
+    ]
+   }
+  },
+  {
+   "task": "<OCR_WITH_REGION>",
+   "text": "</s><s><loc_1><loc_2><loc_3><loc_4><loc_5><loc_6><loc_7><loc_8>x<loc_9><loc_9><loc_9><loc_9><loc_9><loc_9><loc_9><loc_9></s>",
+   "width": 333,
+   "height": 777,
+   "answer": {
+    "quad_boxes": [
+     [3, 7, 3, 7, 3, 7, 3, 7]
+    ],
+    "labels": [
+     "<loc_1><loc_2><loc_3><loc_4><loc_5><loc_6><loc_7><loc_8>x"
+    ]
+   }
+  }
+ ],
+ "dequantized": [
+  [640, 0, 0],
+  [640, 97, 62],
+  [640, 194, 124],
+  [640, 291, 186],
+  [640, 388, 248],
+  [640, 485, 310],
+  [640, 582, 372],
+  [640, 679, 434],
+  [640, 776, 496],
+  [640, 873, 559],
+  [640, 970, 621],
+  [1536, 0, 0],
+  [1536, 97, 149],
+  [1536, 194, 298],
+  [1536, 291, 447],
+  [1536, 388, 596],
+  [1536, 485, 745],
+  [1536, 582, 894],
+  [1536, 679, 1043],
+  [1536, 776, 1192],
+  [1536, 873, 1341],
+  [1536, 970, 1490],
+  [1024, 0, 0],
+  [1024, 97, 99],
+  [1024, 194, 199],
+  [1024, 291, 298],
+  [1024, 388, 397],
+  [1024, 485, 497],
+  [1024, 582, 596],
+  [1024, 679, 695],
+  [1024, 776, 795],
+  [1024, 873, 894],
+  [1024, 970, 993],
+  [1200, 0, 0],
+  [1200, 97, 117],
+  [1200, 194, 233],
+  [1200, 291, 349],
+  [1200, 388, 466],
+  [1200, 485, 582],
+  [1200, 582, 699],
+  [1200, 679, 815],
+  [1200, 776, 931],
+  [1200, 873, 1048],
+  [1200, 970, 1164],
+  [630, 0, 0],
+  [630, 97, 61],
+  [630, 194, 122],
+  [630, 291, 183],
+  [630, 388, 244],
+  [630, 485, 305],
+  [630, 582, 366],
+  [630, 679, 428],
+  [630, 776, 489],
+  [630, 873, 550],
+  [630, 970, 611],
+  [333, 0, 0],
+  [333, 97, 32],
+  [333, 194, 64],
+  [333, 291, 97],
+  [333, 388, 129],
+  [333, 485, 161],
+  [333, 582, 193],
+  [333, 679, 226],
+  [333, 776, 258],
+  [333, 873, 290],
+  [333, 970, 323],
+  [777, 0, 0],
+  [777, 97, 75],
+  [777, 194, 151],
+  [777, 291, 226],
+  [777, 388, 301],
+  [777, 485, 377],
+  [777, 582, 452],
+  [777, 679, 527],
+  [777, 776, 603],
+  [777, 873, 678],
+  [777, 970, 754],
+  [1000, 0, 0],
+  [1000, 97, 97],
+  [1000, 194, 194],
+  [1000, 291, 291],
+  [1000, 388, 388],
+  [1000, 485, 485],
+  [1000, 582, 582],
+  [1000, 679, 679],
+  [1000, 776, 776],
+  [1000, 873, 873],
+  [1000, 970, 970],
+  [3, 0, 0],
+  [3, 97, 0],
+  [3, 194, 0],
+  [3, 291, 0],
+  [3, 388, 1],
+  [3, 485, 1],
+  [3, 582, 1],
+  [3, 679, 2],
+  [3, 776, 2],
+  [3, 873, 2],
+  [3, 970, 2],
+  [4096, 0, 2],
+  [4096, 97, 399],
+  [4096, 194, 796],
+  [4096, 291, 1193],
+  [4096, 388, 1591],
+  [4096, 485, 1988],
+  [4096, 582, 2385],
+  [4096, 679, 2783],
+  [4096, 776, 3180],
+  [4096, 873, 3577],
+  [4096, 970, 3975]
+ ]
+}

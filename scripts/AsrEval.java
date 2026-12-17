@@ -1,8 +1,8 @@
-import org.liberationdata.fornax.Audio;
-import org.liberationdata.fornax.llama.LlamaModel;
-import org.liberationdata.fornax.llama.LlamaModel.Message;
-import org.liberationdata.fornax.llama.LlamaModel.Options;
-import org.liberationdata.fornax.whisper.WhisperModel;
+import org.fornax4j.Audio;
+import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.llama.LlamaModel.Message;
+import org.fornax4j.llama.LlamaModel.Options;
+import org.fornax4j.whisper.WhisperModel;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -11,17 +11,17 @@ import java.util.List;
 import java.util.function.Function;
 
 /**
- * Word error rate and speed of speech recognition models on the explainer's narration: seven clips of synthesized
- * speech (videos/explainer/narration/1.mp3 to 7.mp3, 2.2 minutes in all), each against its exact script (N.txt, without
- * the voice's name on its first line or the [pause] marks). Words are compared in lower case with punctuation as
+ * Word error rate and speed of speech recognition models on the tests' speech clips: seven clips of Kokoro's
+ * speech (testdata/speech/1.mp3 to 7.mp3, testdata/speech/make.sh), each against its exact script (N.txt, without
+ * its [pause] marks). Words are compared in lower case with punctuation as
  * spaces and apostrophes dropped. Each clip is decoded with ffmpeg and given to the model as the same {@link Audio};
  * the times are per transcription, after one untimed warm-up, and leave out loading. The numbers in the
  * speech-to-text guide come from it.
  *
  * <pre>
- * ./gradlew :fornax-core:jar :fornax-llama:jar :fornax-whisper:jar
+ * ./gradlew :fornax-api:jar :fornax-core:jar :fornax-llama:jar :fornax-whisper:jar
  * java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=$PWD/build/native/linux-x86_64-vulkan \
- *     -cp fornax-core/build/libs/fornax-core-VERSION.jar:fornax-llama/build/libs/fornax-llama-VERSION.jar:fornax-whisper/build/libs/fornax-whisper-VERSION.jar \
+ *     -cp fornax-api/build/libs/fornax-api-VERSION.jar:fornax-core/build/libs/fornax-core-VERSION.jar:fornax-llama/build/libs/fornax-llama-VERSION.jar:fornax-whisper/build/libs/fornax-whisper-VERSION.jar \
  *     scripts/AsrEval.java whisper large-v3-turbo [BEAM]
  * java ... scripts/AsrEval.java llama qwen3-asr-0.6b|qwen3-asr-1.7b
  * </pre>
@@ -29,7 +29,7 @@ import java.util.function.Function;
  * Qwen3-ASR runs greedy, as its model card does.
  */
 public class AsrEval {
-    static final Path DIR = Path.of("videos/explainer/narration");
+    static final Path DIR = Path.of("testdata/speech");
 
     public static void main(String[] args) throws Exception {
         if (!(args.length >= 2 && args.length <= 3 && args[0].equals("whisper") || args.length == 2 && args[0].equals("llama"))) {
@@ -43,7 +43,7 @@ public class AsrEval {
         for (int i = 1; i <= 7; i++) {
             clips.add(decode(DIR.resolve(i + ".mp3"), tmp.resolve(i + ".wav")));
             List<String> lines = Files.readAllLines(DIR.resolve(i + ".txt"));
-            scripts.add(String.join(" ", lines.subList(1, lines.size())).replaceAll("\\[pause[^]]*]", " "));
+            scripts.add(String.join(" ", lines).replaceAll("\\[pause[^]]*]", " "));
         }
         long t0 = System.nanoTime();
         if (args[0].equals("whisper")) {

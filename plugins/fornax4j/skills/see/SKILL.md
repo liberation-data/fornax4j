@@ -5,7 +5,7 @@ description: Read or describe images on this machine with an open vision model t
 
 # Read an image locally
 
-- `see qwen3-vl-4b IMAGE "question"` (PNG, JPEG, BMP or GIF). For reading text, `paddleocr-vl`, or `ocria-1` for whole pages.
+- `see qwen3-vl-4b IMAGE "question"` (PNG, JPEG, BMP or GIF). For reading text, `paddleocr-vl` or `glm-ocr`, or `ocria-1` or `lightonocr-2-1b` (markdown) for whole pages.
 - **Don't open the image yourself if the point is privacy**: that would send it to the model provider. What you read from the output goes there too; if that matters, send stdout to a file with `>` and don't open it.
 - Small vision models misread numbers and make up text. Mark figures as unverified, and use `--temperature 0` for reading text.
 - It isn't for medical or legal judgement.

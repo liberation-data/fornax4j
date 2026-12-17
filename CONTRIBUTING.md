@@ -21,7 +21,8 @@ See [Building](README.md#building) for the toolchain and `native/build.sh`. Then
 The integration tests (`*IT`) skip themselves when their model isn't in the Hugging Face cache, so on a machine with
 no models downloaded `./gradlew build` needs only JDK 25. Those model-free tests must pass on every change. If you
 do have models downloaded, build the natives first (`native/build.sh`): a test whose model is there loads it. When you touch an engine, also run its integration tests (`*IT`) with the model downloaded, and say in
-the pull request which ones you ran and on what hardware.
+the pull request which ones you ran and on what hardware. A local build's natives jars hold the libraries as they
+are; `-Pfornax.natives.pack=true` packs them into one `natives.tar.xz`, as a release does (a few minutes the first time).
 
 ## What every change needs
 
@@ -33,8 +34,11 @@ the pull request which ones you ran and on what hardware.
 - **Tests.** A new branch or failure path needs a test that drives it. A bug fix needs a test that failed before it.
 - **Docs in the same pull request.** If behaviour a user can see changes, update the Javadoc, the README and the
   guide under `website/src/content/docs/` that describes it.
+- **A changelog fragment, not an edit to `CHANGELOG.md`.** A change to shipped code adds its entry as
+  `changelog.d/<number>.<kind>.md` ([`changelog.d/README.md`](changelog.d/README.md)); CI fails without one unless
+  the pull request is labelled `no-changelog`, for a change nobody using Fornax4j would notice.
 - **Java examples in the docs come from compiled code.** Every ```` ```java ```` block in the README and the guides is
-  copied from a region of a class in `fornax-examples/src/snippets/java/org/liberationdata/fornax/snippets/` (one
+  copied from a region of a class in `fornax-examples/src/snippets/java/org/fornax4j/snippets/` (one
   class per page), between `// --8<-- [start:tag]` and `// --8<-- [end:tag]`, and is marked by a
   `<!-- snippet: Class#tag -->` line before it (`{/* snippet: Class#tag */}` in `.mdx`). A line ending in
   `// --8<-- [skip]` compiles but doesn't show. Edit the snippet, not the block, then run `./gradlew syncSnippets` to
@@ -50,9 +54,9 @@ the pull request which ones you ran and on what hardware.
 
 ## What we decline, however good the code
 
-- **Runtime dependencies in the library modules.** `fornax-core` and the engine modules (`fornax-llama`, `fornax-sd`,
-  and the rest) depend only on the JDK and the native engines. Tooling that isn't published, like `fornax-bench`, can
-  use libraries.
+- **Runtime dependencies in the library modules.** `fornax-api`, `fornax-core` and the engine modules (`fornax-llama`,
+  `fornax-sd`, and the rest) depend only on the JDK and the native engines. Tooling that isn't published, like
+  `fornax-bench`, can use libraries.
 - **Options nobody asked for.** Every option is a promise to keep it working. Add one when a user needs it, with that
   need in the issue.
 

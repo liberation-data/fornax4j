@@ -19,8 +19,10 @@ engine surprises you.
   platform ([Maven and Gradle](/docs/maven-and-gradle/)), or build them with `native/build.sh` and point
   `-Dfornax.library.path` at the folder, by its full path; [Getting started](/docs/getting-started/#in-your-own-application)
   has the search order.
-- **"Not in the Hugging Face cache".** `HfCache.require` didn't find the file; the message ends with the
-  `hf download` command that fetches it (at the commit Fornax pins, for a catalogue model).
+- **"Not in the Hugging Face cache".** `HfCache.require` didn't find the file; the message ends with the command
+  that fetches it. For a file of a model in Fornax4j's catalogue that's `fornax pull <name>`, which fetches all the
+  model's files at the commit the catalogue pins (`fornax list` shows the names); otherwise it's
+  `hf download` (with `--revision` at the pinned commit, for a catalogue file).
 
 ## "Fornax found no GPU"
 
@@ -58,6 +60,43 @@ ComfyUI never hits this, because PyTorch on ROCm launches many small kernels ins
 - For ACE-Step, see [below](#ace-step-on-a-power-limited-gpu).
 
 **When that isn't enough:** a long LTX video can still lose the device; see the next section.
+
+## "A computation in this model failed"
+
+When the GPU runs out of memory or fails while a model computes, the model can't be used any more, as the GPU may still
+have been working on its memory. Language models, speech, speech to text, stem separation, songs, images, video and
+upscaling handle that like this, on the backends that report it:
+
+- The call in progress fails with a `ModelFailedException` (an `IllegalStateException`, as before), and so does every
+  later call on that model. With slots, every request running on it fails, and those queued. `failed()` is then true.
+- Other models in the process go on.
+- `close()` frees it, and the model can be loaded again: a `ModelPool` does that by itself, on the next `acquire`.
+- Only if the close itself fails part-way (the device was lost) is its memory kept until the process ends
+  (`keepsMemory()` is then true). A `ModelPool` counts that memory against its budget, and after a second such close of
+  the same model, four in all, or two holding more than a quarter of the budget, it says to restart.
+- The OpenAI server answers 503 with the code `model_failed`, and a short fixed message: the detail is in its log.
+  fornax-api's `Fornax` throws its own `ModelFailedException` with that same message, in-process (with the detail as
+  its cause) or from a server.
+- A model that fails in a compute as it loads keeps its memory. After three of those, no model is loaded by that
+  engine until the process is restarted.
+- An [isolated](/docs/guides/isolation/) model is different: only the call in progress fails (and any other of its
+  calls running then), its worker is ended, or retired while other models' calls run in it, and the next call loads the
+  model in a new one. Later calls don't fail, and `failed()` stays false, so a `ModelPool` keeps lending it.
+
+### "The GPU device was lost; restart the application"
+
+A lost device can't be used again by the process that lost it. Every model on it fails with this message, and so does a
+load. A `ModelPool`, and so the OpenAI server, loads nothing more once it has seen it: each request that needs a model
+loaded gets the message, without another try. Restart the process. An isolated model's worker is a process of its own,
+so it restarts itself: the call that failed (or the load) is told that the device was lost in the model's worker, with
+the backend's message as its cause, and the next one runs in a new worker. Your process, and a `ModelPool` in it, go on.
+
+| Backend | When a computation fails |
+|---|---|
+| Vulkan | as above |
+| Metal | as above |
+| HIP, CUDA | the engine ends the process. Isolate the model to lose only its worker |
+| CPU | as above |
 
 ## Device lost or ring timeout on long video
 

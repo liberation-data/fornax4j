@@ -11,18 +11,22 @@ user messages can carry images. It runs through llama.cpp's `mtmd` library, the 
 Everything on the [Language models](/docs/guides/language-models/) page still applies: options, streaming,
 `cancel()`, `chatJson`, JSON schemas and tool calls all work with images.
 
+To find things in an image and measure them (a box round each roof or pool, its exact outline, its area in square
+metres), use an object detector and a segmentation model instead: see
+[Detection and segmentation](/docs/guides/detection/), with Grounding DINO and SAM 2.1.
+
 ## Ask about an image
 
 ```sh
-hf download Qwen/Qwen3-VL-4B-Instruct-GGUF Qwen3VL-4B-Instruct-Q4_K_M.gguf mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf
+fornax pull qwen3-vl-4b     # the model and its mmproj, by the name in Fornax4j's catalogue
 ```
 
 <!-- snippet: Vision#chat -->
 ```java
-import org.liberationdata.fornax.llama.LlamaModel;
-import org.liberationdata.fornax.llama.LlamaModel.Image;
-import org.liberationdata.fornax.llama.LlamaModel.Message;
-import org.liberationdata.fornax.llama.LlamaModel.Options;
+import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.llama.LlamaModel.Image;
+import org.fornax4j.llama.LlamaModel.Message;
+import org.fornax4j.llama.LlamaModel.Options;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -38,7 +42,7 @@ a 1000×1300 invoice is about 1,200 Qwen3-VL tokens. With images, `chat` formats
 (Jinja) chat template, as `chatJson` does, and `Result.promptTokens()` includes the image's tokens.
 
 `supportsVision()` tells you whether a loaded model takes images. An mmproj can hold an audio encoder instead, or as
-well: `supportsAudio()` says so, and `Message.user(text, audio...)` sends `Audio` the same way
+well (Gemma 4 E4B's has both): `supportsAudio()` says so, and `Message.user(text, audio...)` sends `Audio` the same way
 ([Speech to text](/docs/guides/speech-to-text/#qwen3-asr-through-llamacpp)).
 
 ### Images
@@ -60,21 +64,29 @@ Image c = Image.of(bufferedImage);                  // any Java2D image
 ## The models Fornax4j knows by name
 
 `LlamaModel.Weights` names the models Fornax4j has been tried with. `new LlamaModel(Weights)` loads the model and, for a
-vision model, its mmproj, from the Hugging Face cache. If they're missing it fails with the `hf download` command,
-which `downloadCommand()` also gives you.
+vision model, its mmproj, from the Hugging Face cache. If they're missing it fails with the command that fetches
+them, `fornax pull <name>` for a catalogue model or else `hf download`, which `downloadCommand()` also gives you.
 
 | `Weights` | What it's for | Licence |
 |---|---|---|
 | `QWEN3_VL_4B` | questions about images, documents and charts; grounding (boxes on a 0 to 1000 grid) | Apache-2.0 |
 | `PADDLEOCR_VL` | PaddleOCR-VL 1.6 (0.9B): reading documents. It takes task prompts, not questions (below) | Apache-2.0 |
+| `GLM_OCR` | GLM-OCR (0.9B): reading documents, with task prompts: `Text Recognition:`, `Table Recognition:`, `Formula Recognition:` | MIT |
+| `LIGHTONOCR_2_1B` | LightOnOCR-2 1B: a document page to markdown, tables as HTML | Apache-2.0 |
 | `QWEN3_5_4B`, `QWEN3_5_9B` | Qwen3.5 4B and 9B: images and chat; [ask them with thinking off](#what-the-models-are-good-at) | Apache-2.0 |
+| `GEMMA4_E4B` | Gemma 4 E4B: images, audio and chat, for 16 GB machines (about 10 GB); [it hears audio](/docs/guides/speech-to-text/#gemma-4-e4b-chat-about-a-recording) | Apache-2.0 |
 | `GEMMA4_26B` | Gemma 4 26B-A4B: images and chat, for 32 GB machines (about 22 GB) | Apache-2.0 |
+| `QWEN3_8_27B` | Qwen3.8 27B: images and chat, dense, for 32 GB machines (about 20 GB); reasons before it answers | Apache-2.0 |
 | `INKLING_2_MINI` | Inkling-2-Mini 26B: images and chat, a 1M-token context (about 32 GB) | Apache-2.0 |
 | `MEDGEMMA_4B` | MedGemma 1.5 4B: medical images and text. Using it to diagnose or treat patients may need a health regulator's authorization | Health AI Developer Foundations terms |
 | `OCRIA_1` | OCRia-1 4B: a document page to markdown, tables as HTML; [run it with thinking off](#ocria-1) | OCRia-1 license, not open source: [read it first](#ocria-1) |
 | `QWEN3_4B` | Qwen3 4B Instruct: text only | Apache-2.0 |
 | `QWEN3_EMBEDDING_0_6B`, `EMBEDDINGGEMMA_2`, `QWEN3_RERANKER_0_6B`, `QWEN3_RERANKER_4B` | embeddings and reranking, loaded with `Mode.EMBED` or `Mode.RERANK`; see [Embeddings and reranking](/docs/guides/embeddings/) | Apache-2.0 |
+| `BGE_M3` | multilingual embeddings, loaded with `Mode.EMBED`; see [bge-m3](/docs/guides/embeddings/#bge-m3) | MIT |
+| `ALL_MINILM_L6_V2`, `BGE_SMALL_EN_V1_5` | small English embeddings, loaded with `Mode.EMBED`; see [MiniLM and BGE small](/docs/guides/embeddings/#minilm-and-bge-small) | Apache-2.0, MIT |
+| `NOMIC_EMBED_TEXT_V1_5` | English embeddings, loaded with `Mode.EMBED`; see [nomic-embed-text](/docs/guides/embeddings/#nomic-embed-text) | Apache-2.0 |
 | `QWEN3_ASR_0_6B`, `QWEN3_ASR_1_7B` | speech recognition: their mmproj is an audio encoder, so they take `Audio`, not images; see [Speech to text](/docs/guides/speech-to-text/#qwen3-asr-through-llamacpp) | Apache-2.0 |
+| `LFM3_AUDIO` | LFM3-Audio 2B speech recognition, asked with its own prompt (`recogniser()`); see [Speech to text](/docs/guides/speech-to-text/#lfm3-audio-through-llamacpp) | LFM Open License v1.0, not open source |
 
 Any other vision GGUF llama.cpp runs works too:
 
@@ -108,8 +120,8 @@ try (var vlm = new LlamaModel(LlamaModel.Weights.QWEN3_VL_4B)) {
             List.of(Message.user("Extract this invoice's fields.", Image.read(Path.of("invoice.png")))),
             schema, Options.DEFAULT.withTemperature(0).withMaxTokens(1024));
 
-    Object invoice = org.liberationdata.fornax.llama.Json.parse(json);
-    System.out.println(org.liberationdata.fornax.llama.Json.get(invoice, "total"));
+    Object invoice = org.fornax4j.llama.Json.parse(json);
+    System.out.println(org.fornax4j.llama.Json.get(invoice, "total"));
 }
 ```
 
@@ -149,15 +161,16 @@ use it in a service that does OCR or document extraction in competition with Lla
 :::
 
 LlamaIndex's OCRia-1 (4B, built on Qwen3.5) reads a document page to markdown, with tables as HTML. Run it as its
-model card says: its own system prompt, the page image with no text, thinking off and greedy. Fetch the prompt with
-the weights:
+model card says: its own system prompt, the page image with no text, thinking off and greedy. Fetch the weights by
+their catalogue name, and the prompt, which the catalogue doesn't hold, from the same repo:
 
 ```sh
-hf download llamaindex/OCRia-1-GGUF OCRia-1-Q8_0.gguf mmproj-OCRia-1-f16.gguf prompt.txt
+fornax pull ocria-1
+hf download llamaindex/OCRia-1-GGUF prompt.txt      # not in the catalogue: the model's system prompt
 ```
 
 Turn thinking off with `Options.withThinking(false)`: with it on, the model writes the page inside its think block
-and then again after it, so the reply takes twice as long and can run out of tokens. `fornax see ocria-1` and Fornax
+and then again after it, so the reply takes twice as long and can run out of tokens. `fornax see ocria-1` and Fornax4j
 Studio's Inspect window turn it off for you.
 
 <!-- snippet: Vision#ocria -->
@@ -193,6 +206,11 @@ From trying them on synthetic documents and parts:
   part accurately, but never found an empty slot, with or without a schema. Its boxes are on a 0 to 1000 grid over
   the image.
 - **MedGemma** (Gemma 3's vision) gives each image 256 tokens. It read the invoice to JSON correctly in about 6 s.
+  Asked greedy for free text, a chest X-ray review, it can end with a list of "Cannot assess for ..." lines that
+  repeats until `maxTokens` runs out, or stop after about 170 tokens, depending on the GPU's rounding. A light frequency
+  penalty (0.3: `withFrequencyPenalty(0.3)` on a `ChatRequest`, `frequency_penalty` on the server) ends it on every
+  backend tried; Studio's Inspect window asks it for free text with one (not with a JSON schema, where a count
+  penalty could shift the keys and digits the schema forces).
 - **Qwen3.5 needs thinking off.** Qwen3.5 4B read the invoice to JSON correctly in about 8 s (9B in 12 s), as
   Qwen3-VL 4B did in about 7 s. With thinking on it can reason until `maxTokens` runs out,
   so ask it with `withThinking(false)`; `fornax see` and Studio's Inspect window do that for it.
@@ -204,7 +222,7 @@ From trying them on synthetic documents and parts:
 ## Try it
 
 ```sh
-hf download Qwen/Qwen3-VL-4B-Instruct-GGUF Qwen3VL-4B-Instruct-Q4_K_M.gguf mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf
+fornax pull qwen3-vl-4b
 ./gradlew see --args='photo.jpg "What is in this picture?"'           # -Pmodel=qwen3-vl-4b|paddleocr-vl|medgemma-4b|qwen3.5-4b
 ./gradlew see --args='form.png "Fill in the fields."' -Pschema=schema.json
 ./gradlew invoice     # draws a made-up invoice and reads it into JSON; -Pmodel=paddleocr-vl reads it with OCR first

@@ -1,0 +1,17 @@
+llama.cpp's grammar parser printed a grammar it couldn't parse straight to stderr, and the grammar is made from a
+request's JSON schema: a pattern's characters go into it as they are, and a NUL among them ends it early, so the parse
+fails and the text before the NUL, escape sequences included, reached the terminal of the server it runs in. It goes
+through llama's log now, as an error, which Fornax's shims make printable. What is shown, and when, is as before.
+
+--- a/src/llama-grammar.cpp
++++ b/src/llama-grammar.cpp
+@@ -785,7 +785,8 @@
+             }
+         }
+     } catch (const std::exception & err) {
+-        fprintf(stderr, "%s: error parsing grammar: %s\n\n%s\n", __func__, err.what(), src);
++        // Fornax: through llama's log, which the embedder makes printable: the grammar may quote a request's JSON schema
++        LLAMA_LOG_ERROR("%s: error parsing grammar: %s\n\n%s\n", __func__, err.what(), src);
+         rules.clear();
+         return false;
+     }

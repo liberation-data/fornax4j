@@ -7,11 +7,15 @@
 #                                                         -Pfornax.macTestArgs='--tests *LlamaModelIT' passes Gradle args
 #
 # The Mac needs Xcode (or its command line tools), JDK 25 (SDKMAN's newest 22+ is used when the PATH has none), CMake and Ninja on its PATH or in
-# ~/.local/bin. The integration tests skip any model that isn't in its Hugging Face cache; scripts/test-models.sh, run
-# on the Mac, fetches the ones they use, all small enough for a 32 GB Mac.
+# ~/.local/bin, and ffmpeg for the speech tests (Homebrew's is found). The integration tests skip any model that isn't
+# in its Hugging Face cache; scripts/test-models.sh, run on the Mac, fetches the ones they use, all small enough for a
+# 32 GB Mac.
 #
 # Env: FORNAX_MAC_LOCK_WAIT, how long to wait for the Mac's ~/.local/bin/heavy-lock, where installed (seconds; empty:
 # forever). The copy below happens before the lock is taken, so two runs at once need different FORNAX_MAC_DIRs.
+# Env: FORNAX_MAC_TIMEOUT, a hard limit in seconds on the build and tests once the lock is held (empty: none), so a run
+# that hangs (a GPU deadlock) can't hold a shared Mac's lock for long; it ends with timeout's status, 124 (137 when it
+# had to be killed 30 s later).
 # Env: FORNAX_MAC_DIR, the checkout's folder on the Mac (default ~/fornax-test/src). The engine sources and the native build
 # stay there between runs, so only the first run builds everything.
 set -euo pipefail
@@ -19,6 +23,8 @@ set -euo pipefail
 usage='usage: scripts/test-on-mac.sh <host> [gradle args...]'
 HOST=${1:?$usage}; shift
 case $HOST in -*) echo "$usage" >&2; exit 1;; esac  # -h, --help, or an ssh option where the host should be
+# Checked here: timeout's own exit status for a bad interval, 125, would read below as heavy-lock's gave-up-waiting.
+[[ ${FORNAX_MAC_TIMEOUT:-} =~ ^[0-9]*$ ]] || { echo "FORNAX_MAC_TIMEOUT is in whole seconds: $FORNAX_MAC_TIMEOUT" >&2; exit 1; }
 DIR=${FORNAX_MAC_DIR:-fornax-test/src}
 RDIR=$(printf '%q' "${DIR#\~/}")  # for the remote shell: a path with spaces works; ~/x is taken from the home folder
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -31,8 +37,8 @@ echo "==> copying the working tree to $HOST:$DIR"
 (cd "$ROOT" && git ls-files -co --exclude-standard -z | tar -cf - --null --no-recursion --ignore-failed-read -T - 2> /dev/null) |
     ssh "$HOST" "mkdir -p $RDIR && cd $RDIR && find . -mindepth 1 -maxdepth 1 ! -name build ! -name engines-src ! -name .gradle -exec rm -rf {} + && tar -xf -"
 
-# A login shell's PATH isn't there over SSH: SDKMAN's java and ~/.local/bin are put on it by hand. Gradle's own test
-# exit status is kept, so the reports come back even when a test fails.
+# A login shell's PATH isn't there over SSH: SDKMAN's java, ~/.local/bin and Homebrew's bin are put on it by hand.
+# Gradle's own test exit status is kept, so the reports come back even when a test fails.
 status=0
 args=$( (( $# )) && printf '%q ' "$@" || true )  # quoted for the remote shell; none at all when there are none
 # A shared Mac runs one GPU job at a time: where heavy-lock is installed, the build and the tests queue behind it as a
@@ -41,10 +47,17 @@ args=$( (( $# )) && printf '%q ' "$@" || true )  # quoted for the remote shell; 
 # reserve beside that, it runs alone. FORNAX_MAC_LOCK_WAIT seconds at most, else forever; heavy-lock exits 125 when
 # the wait runs out.
 lock='if [ -x "$HOME/.local/bin/heavy-lock" ]; then exec env HEAVY_LOCK_WAIT="${1:-}" "$HOME/.local/bin/heavy-lock" --gpu --mem 20 fornax-mac-test -- "${@:2}"; else exec "${@:2}"; fi'
-ssh "$HOST" "cd $RDIR && bash -c $(printf '%q' "$lock") locked ${FORNAX_MAC_LOCK_WAIT:-''} bash -s -- $args" <<'REMOTE' || status=$?
+ssh "$HOST" "cd $RDIR && FORNAX_MAC_TIMEOUT=$(printf '%q' "${FORNAX_MAC_TIMEOUT:-}") bash -c $(printf '%q' "$lock") locked ${FORNAX_MAC_LOCK_WAIT:-''} bash -s -- $args" <<'REMOTE' || status=$?
 set -uo pipefail
+if [ -n "${FORNAX_MAC_TIMEOUT:-}" ] && [ -z "${FORNAX_MAC_TIMED:-}" ]; then   # once, around the rest of this script
+    command -v timeout > /dev/null || { echo "missing on the Mac: timeout (for FORNAX_MAC_TIMEOUT)" >&2; exit 2; }
+    script=$(mktemp); cat > "$script"
+    FORNAX_MAC_TIMED=1 exec timeout -k 30 "$FORNAX_MAC_TIMEOUT" bash -uo pipefail "$script" "$@"   # the options set above
+fi
 [ -s "$HOME/.sdkman/bin/sdkman-init.sh" ] && { set +u; source "$HOME/.sdkman/bin/sdkman-init.sh"; set -u; }
-export PATH="$HOME/.local/bin:$PATH"
+# Homebrew's tools (ffmpeg, which the speech tests decode MP3s with) last, so they add what is missing and shadow
+# nothing: Apple silicon's /opt/homebrew, Intel's /usr/local.
+export PATH="$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin"
 # No java 22+ on the PATH (SDKMAN with no default, or an older one): use the newest SDKMAN JDK 22+ for this run only,
 # leaving the Mac's default java as it is.
 major=$( (java -version 2>&1 | sed -n 's/.*version "\([0-9]*\).*/\1/p' | head -1) || true)

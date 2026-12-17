@@ -16,8 +16,8 @@ loads the model again.
 
 <!-- snippet: Isolation#isolated -->
 ```java
-import org.liberationdata.fornax.WorkerCrashedException;
-import org.liberationdata.fornax.llama.LlamaModel;
+import org.fornax4j.WorkerCrashedException;
+import org.fornax4j.llama.LlamaModel;
 
 try (var llm = LlamaModel.isolated(gguf)) {           // the model loads in a worker process of its own
     llm.chat(messages, Options.DEFAULT, System.out::print);
@@ -47,8 +47,8 @@ try (var worker = new Worker("chat-models", Worker.Options.DEFAULT)) {
 }
 ```
 
-Isolation covers `LlamaModel` today. The worker itself is generic: other engines need a `WorkerService` each, as
-`fornax-llama`'s `LlamaService` is.
+Isolation covers `LlamaModel` and `fornax-onnx`'s `OnnxModel` today ([ONNX models](/docs/guides/onnx/#in-process-or-in-a-worker)).
+The worker itself is generic: other engines need a `WorkerService` each, as `fornax-llama`'s `LlamaService` is.
 Within `LlamaModel` it covers every mode: chat and vision (`Mode.CHAT`), embeddings (`Mode.EMBED`) and reranking
 (`Mode.RERANK`). Pass the mode as the constructor takes it: `LlamaModel.isolated(Weights.QWEN3_EMBEDDING_0_6B,
 Mode.EMBED)`, `isolated(gguf, gpuLayers, contextSize, Mode.RERANK)`, or `isolated(worker, gguf, gpuLayers, contextSize,
@@ -107,7 +107,18 @@ Measured on a Ryzen AI Max+ 395 (Radeon 8060S, Vulkan), with the GPU shared with
 
 - **The worker** is `java` from your JVM's `java.home`, with the same class path, every `-Dfornax.*` property and
   `--enable-native-access=ALL-UNNAMED`. It finds the same natives your JVM
-  would. Your JVM doesn't load the engine library at all for an isolated model. Workers start when the model loads.
+  would. Workers start when the model loads.
+- **Headers are read in a helper.** Listing models reads the template of each downloaded chat model that isn't the
+  catalogue's (whose traits the catalogue declares) for `tools` and `thinking` (llama.cpp parses it), and the server reads a chat model's header to size its KV cache. With
+  `fornax.isolation=process` both run in a short-lived helper worker, not in your JVM: a GGUF and its template are
+  untrusted input, so a parser that crashes or hangs on one takes down the helper. A read that crashes it, or takes
+  longer than 20 seconds (the helper is then ended), leaves that file unreadable until it changes: such a model lists
+  neither `tools` nor `thinking`, and a chat with tools on it is refused. The helper opens the engine library without
+  Fornax's GPU check and runs no model, so listing models never reaches the GPU driver from your JVM; it starts on the
+  first read (a first listing waits for its JVM to start) and ends after 30 seconds without one. Each file is read once, until
+  it changes. The devices (`Devices.list()`, a server's `/health`, `fornax info`) are listed in the same helper,
+  which does reach the GPU driver there, so a driver that crashes takes down the helper, not your JVM. Your JVM still
+  loads the engine library if you call `LlamaModel.kvCacheBytes` or `LlamaModel.mediaMarker()` yourself.
 - **Its environment** is only what a worker needs: the system's variables (`PATH`, `HOME`, the locale, `LD_LIBRARY_PATH`,
   ...), the settings of the GPU drivers and engines (`VK_*`, `GGML_*`, `HSA_*`, `HIP_*`, `CUDA_*`, `MESA_*`, ...), where
   models are (`HF_HOME`, `HF_HUB_CACHE`), and Fornax's `FORNAX_ACESTEP_VAE_CHUNK`, `FORNAX_ALLOW_CPU`, `FORNAX_BACKEND`,
@@ -119,13 +130,17 @@ Measured on a Ryzen AI Max+ 395 (Radeon 8060S, Vulkan), with the GPU shared with
   close, a ping, or an `Instance.invoke` without a `Call` goes on to its end. The thread's interrupt status is kept, and the
   worker's other calls aren't touched.
 - **Calls** go over a Unix domain socket in a private temporary directory: the call, each streamed token, the result
-  or the exception, and cancels. The worker's exceptions arrive as the same class where they can be rebuilt
-  (`IllegalStateException`, `CancellationException`, ...), with the worker's stack trace.
+  or the exception, and cancels. The worker's exceptions arrive as the same class, with the worker's stack trace, when
+  the class is one your JVM rebuilds: the JDK's common unchecked exceptions (`IllegalStateException`,
+  `CancellationException`, `UncheckedIOException` with its `IOException` cause, ...), Fornax4j's own, and those an
+  engine module lists with `Worker.rebuilds`. Any other
+  arrives as a `WorkerException`, whose `className()` names it; its class is never loaded in your JVM. An error
+  (`UnsatisfiedLinkError`, say) arrives as a `WorkerException` whose cause is the error.
 - **Large payloads** (over 64 KB: images, audio) go through shared memory: files on `/dev/shm`, each mapped once by
   both sides and reused, so a payload is copied in and out once and never pushed through the socket. Where there is
   no `/dev/shm` (macOS), the files go in the worker's private temporary directory instead.
-- **Health.** The worker is pinged every 2 seconds. One that answers nothing for 30 seconds (not counting what your JVM takes to copy the calls it sends) is killed and treated as
-  crashed. The worker's own reader answers pings while a model loads or generates, so only a wedged process times out.
+- **Health.** The worker is pinged every 2 seconds. One that answers nothing for 30 seconds is killed and treated as
+  crashed. The worker's own reader answers pings while a model loads or generates, or a big call is copied in, so only a wedged process times out.
 - **Crashes.** When the worker dies, every call in flight fails with a `WorkerCrashedException`. It names the exit code
   or signal (`SIGABRT` for an abort), the fatal signal the JVM's crash handler reported (`SIGSEGV` for a segfault in
   native code), and the worker's last lines of output, which include the path of its `hs_err` crash report. On Linux and macOS a worker
@@ -133,15 +148,39 @@ Measured on a Ryzen AI Max+ 395 (Radeon 8060S, Vulkan), with the GPU shared with
   program that handles them either, unless the limit you started your JVM under is already 0 (the program may then still
   be run, with nothing to store). On Windows, what Windows Error
   Reporting keeps is up to its settings.
+- **A failed model.** When a computation fails part-way in an isolated model, the call fails with a
+  [`ModelFailedException`](/docs/troubleshooting/#a-computation-in-this-model-failed) and the worker is ended: a new
+  process is what a lost device needs, and it gives back everything the old one held. If the device was lost, the
+  message says it was lost in the model's worker (the backend's own message, which says to restart the application, is
+  its cause): your process goes on, and a `ModelPool` in it goes on loading. The same goes for a load that finds the
+  device lost. The next call to any of the worker's models loads it in a new worker. If the worker has other models
+  whose calls, loads or closes are running, it is retired instead of ended at once: nothing new goes to it, so the next
+  call of every model, the failed one's too, goes to a new worker straight away, and none is refused. The old worker
+  ends when those calls have returned, and holds its memory until then, beside the new one's. Only the failed model's
+  own calls still in it fail.
 - **Reaping.** The worker exits as soon as its standard input or its socket closes. That happens when you close the
   model or the worker, and when your JVM dies, however it dies: the OS closes a dead process's pipes. A worker never
   outlives its parent.
 
 `Worker.Options` sets the JVM options, class path, environment, heartbeat, start timeout, shared-memory threshold and backoff, and
-whether the worker's output (the engines' logs) is copied to your standard error. It is on by default.
+whether the worker's output (the engines' logs) is copied to your standard error. It is on by default. The heartbeat must be
+shorter than its timeout, or a healthy worker could be killed between two pings.
+
+Your JVM bounds what it accepts from a worker. A single payload (a result, an event, an error) may be up to
+`maxPayload` bytes, 1 GiB by default, whether it comes over the socket or through shared memory: the size is checked,
+against the frame and the shared file, before anything is mapped or copied. A call's events that wait for your
+callback may take up to `eventBacklog` bytes, 256 MiB by default (one event always fits when none waits). Past either
+limit the call fails, with an `IllegalStateException` or a `StreamOverflowException` that names the setting, and is
+cancelled in the worker; the worker's other calls and its pings never wait for a slow callback. An error's causes,
+stack frames and message are cut to a fixed size. A frame that names another instance than the one its call went to
+is dropped, and logged by the call's id. A worker that sends something that can't be read at all is ended, and its
+calls fail as in a crash. Of the worker's output, each line is kept to its first 8 KiB (the rest is dropped, and the
+line says it was cut), and the last lines a `WorkerCrashedException` shows to 64 K characters in all. Set the limits
+with `withMaxPayload` and `withEventBacklog`.
 
 The class path is your JVM's `java.class.path`. An app that loads its classes some other way (a Spring Boot fat jar,
-an IDE plugin's class loader) passes the jars the worker needs with `withClassPath`.
+an IDE plugin's class loader) passes the jars the worker needs with `withClassPath`, with the same version of
+fornax-core as its own: the two speak a protocol of their own, which may change between versions.
 
 ## With a ModelPool
 
@@ -160,7 +199,8 @@ try (var lease = pool.acquire("qwen3-4b", ModelPool.sizeOf(gguf) + (100L << 20),
 - **Unloading** closes the model, which stops its worker and returns all its memory to the OS. Nothing is left
   behind in your JVM.
 - **After a crash**, the pooled model stays in the pool and reloads on its next call. The pool doesn't see the crash:
-  the lease's call fails with `WorkerCrashedException`, and the next caller pays for the reload.
+  the lease's call fails with `WorkerCrashedException`, and the next caller pays for the reload. The same goes for a
+  computation that fails, with `ModelFailedException`, and for a lost device: the worker restarts itself.
 
 To serve many models from a few workers, with affinity, one budget and priorities, see
 [Dispatch](/docs/guides/dispatch/).

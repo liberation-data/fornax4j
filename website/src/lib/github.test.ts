@@ -156,3 +156,20 @@ test('the fornax command has no version without its zips, its tag or its page, o
     github({ [CLI]: [500, {}] });
     assert.equal(await (await load()).cliRelease(), undefined);
 });
+
+test('a used-up rate limit says so, when it resets, and that GITHUB_TOKEN raises it', async () => {
+    const limited = (status: number, remaining: string) => {
+        globalThis.fetch = (async () => new Response('{}', {
+            status, headers: { 'x-ratelimit-remaining': remaining, 'x-ratelimit-reset': '1800000000' },
+        })) as typeof fetch;
+    };
+    limited(403, '0');
+    await assert.rejects((await load()).githubJson(CLI),
+        /GitHub answered 403 for .*: its API's rate limit is used up until 2027-01-15T08:00:00\.000Z; set GITHUB_TOKEN/);
+    limited(429, '0');
+    process.env.GITHUB_TOKEN = 'secret';
+    await assert.rejects((await load()).githubJson(CLI), (e: Error) => /rate limit is used up/.test(e.message) && !/GITHUB_TOKEN/.test(e.message));
+    // A 403 that isn't the rate limit (a private repository, say) says only the status.
+    limited(403, '17');
+    await assert.rejects((await load()).githubJson(CLI), (e: Error) => e.message === `GitHub answered 403 for ${CLI}`);
+});

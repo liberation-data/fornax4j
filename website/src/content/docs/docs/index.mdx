@@ -14,9 +14,9 @@ Fornax4j is alpha. Please don't use it in production without talking to us first
 
 {/* snippet: Index#chat */}
 ```java
-import org.liberationdata.fornax.llama.LlamaModel;
-import org.liberationdata.fornax.llama.LlamaModel.Message;
-import org.liberationdata.fornax.llama.LlamaModel.Options;
+import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.llama.LlamaModel.Message;
+import org.fornax4j.llama.LlamaModel.Options;
 
 import java.util.List;
 
@@ -35,13 +35,14 @@ behind the popular command-line tools and servers, so you get their speed and th
 
 | Module | Engine | What it runs |
 |---|---|---|
-| `fornax-llama` | [llama.cpp](https://github.com/ggml-org/llama.cpp) | any GGUF language model (Qwen, Llama, Gemma, Mistral, ...), with chat, streaming, tool calls and JSON schemas; embeddings and reranking (Qwen3-Embedding, EmbeddingGemma 2, Qwen3-Reranker) |
+| `fornax-llama` | [llama.cpp](https://github.com/ggml-org/llama.cpp) | any GGUF language model (Qwen, Llama, Gemma, Mistral, ...), with chat, streaming, tool calls and JSON schemas; embeddings and reranking (Qwen3-Embedding, EmbeddingGemma 2, bge-m3, MiniLM, BGE small, nomic-embed-text, Qwen3-Reranker) |
 | `fornax-tts` | llama.cpp (`mtmd`) | text to speech: Kokoro, ZONOS3, LFM3-Audio, Chatterbox, VoxCPM2, Qwen3-TTS, ... |
 | `fornax-sd` | [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp) | images and video: FLUX.1 and FLUX.2, Qwen-Image and Qwen-Image-Edit, SD 1.x/2.x/XL/3, Wan, LTX |
 | `fornax-acestep` | [acestep.cpp](https://github.com/ServeurpersoCom/acestep.cpp) | ACE-Step 1.5 songs, with vocals and lyrics, up to several minutes |
 | `fornax-yue2` | [yue2.cpp](https://github.com/ServeurpersoCom/yue2.cpp) | YuE2 songs |
 | `fornax-whisper` | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | speech to text with word timings: Whisper large-v3-turbo, base.en, any ggml Whisper model |
 | `fornax-demucs` | [stems.cpp](https://github.com/betweentwomidnights/stems.cpp) | stem separation: vocals and backing, or drums, bass, other and vocals, with HTDemucs v4 |
+| `fornax-onnx` | [ONNX Runtime](https://onnxruntime.ai/) | [detection and segmentation](/docs/guides/detection/): Grounding DINO finds what you name in an image, SAM 2.1 outlines it and measures it, Florence-2 captions it and reads its text; on the CPU for now |
 | `fornax-core` | | what the others share: native loading, `ModelPool`, `HfCache`, `Audio`, `Vectors` |
 
 Every model class is `AutoCloseable`, and its weights are freed on `close()`. A model can be called from any thread;
@@ -74,8 +75,9 @@ How each module binds its engine depends on what the engine offers:
   planar audio in, planar stems out.
 
 Give an engine a catalogue name (`qwen3-4b`) or a Hugging Face reference (`unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M`)
-and Fornax4j downloads it into the Hugging Face cache on first use. Or fetch weights ahead of time with `fornax pull` or
-the Hugging Face CLI, or pass file paths directly: a path never downloads anything.
+and Fornax4j downloads it into the Hugging Face cache on first use. Or fetch weights ahead of time with
+`fornax pull qwen3-4b` (the Hugging Face CLI, which shares the cache, is the fallback for a model that isn't in the
+catalogue), or pass file paths directly: a path never downloads anything.
 
 ## Status
 
@@ -95,7 +97,8 @@ Fornax4j is early. Everything below runs from Java on Linux with an AMD Radeon 8
 | HTDemucs v4 (F32) | a 3 min 9 s song split into four stems in 26 s (7.3 s of audio per second) |
 
 [Benchmarks](/docs/benchmarks/) sets these against each engine's own tool and against ComfyUI, with the command behind
-every figure.
+every figure. [Catalogue measurements](/docs/catalogue-benchmarks/) gives each catalogue model's peak memory
+and speed on an AMD Strix Halo and an Apple M2 Max.
 
 ## Supported backends
 
@@ -103,7 +106,7 @@ You choose a GPU backend when you build the native libraries; the Java code is t
 
 | Backend | GPUs | State |
 |---|---|---|
-| Vulkan | AMD, Intel, NVIDIA | what Fornax4j is tested on |
+| Vulkan | AMD, Intel, NVIDIA | passes the test suite nightly on the 8060S; Intel and NVIDIA not tested yet |
 | HIP (ROCm) | AMD | passes the test suite nightly on the 8060S; runs LTX video faster than Vulkan |
 | CUDA | NVIDIA | builds from the same script; not tested yet |
 | Metal | Apple silicon | passes the test suite nightly on an M2 Max; songs and video not run yet |
@@ -120,6 +123,8 @@ for the untested ones are welcome.
     <LinkCard title="Images" description="FLUX.2 [klein], Qwen-Image, Z-Image and ERNIE-Image." href="/docs/guides/images/" />
     <LinkCard title="Troubleshooting" description="What the engines do that surprises people, and how to debug a model that looks wrong." href="/docs/troubleshooting/" />
 </CardGrid>
+
+To ask an assistant about Fornax4j, [download the docs](/docs/download/) as Markdown and attach them.
 
 Fornax4j is Apache 2.0. The engines it builds against are MIT-licensed. Check each model's own license before you use
 what it makes: some are non-commercial (YuE2's weights are CC BY-NC 4.0, for example).

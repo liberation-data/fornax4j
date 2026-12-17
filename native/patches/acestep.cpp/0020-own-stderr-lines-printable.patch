@@ -1,0 +1,20 @@
+acestep.cpp: its core library's own lines to stderr are made printable.
+
+With FORNAX_STDERR_H set, the library is compiled with that header forced in first: Fornax's native/fornax_stderr.h, which
+sends each fprintf and fputs to stderr through the step that makes Fornax's engine log lines printable. Unset, as
+the engine's own build leaves it, nothing changes.
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -121,6 +121,11 @@ add_library(acestep-core STATIC
+ )
+ target_link_libraries(acestep-core PUBLIC yyjson)
+ link_ggml_backends(acestep-core)
++# Fornax: the library's own lines to stderr go through the header that makes them printable (Fornax's
++# native/fornax_stderr.h), forced in first, as for the rest of the engine that Fornax compiles itself.
++if(FORNAX_STDERR_H)
++    target_compile_options(acestep-core PRIVATE -include "${FORNAX_STDERR_H}")
++endif()
+ 
+ # ace-synth: full pipeline (text-enc + cond + dit + vae + wav)
+ add_executable(ace-synth tools/ace-synth.cpp)

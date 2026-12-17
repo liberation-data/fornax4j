@@ -1,2 +1,2 @@
-aura-2-hyperion-en
-Here's what open models can make, running in Fornax. This is Endless Country, episode two.
+jasper-clone
+Here's what open models can make, running in Fornax4j. This is Endless Country, episode two.

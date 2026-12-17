@@ -10,13 +10,14 @@ and you're done. ROCm and CUDA mean building the engines once for your GPU.
 
 | Platform | GPU | Natives | State |
 |---|---|---|---|
-| [Linux, Vulkan](#linux-amd-intel-or-nvidia-with-vulkan) | AMD, Intel, NVIDIA | published | tested nightly |
+| [Linux, Vulkan](#linux-amd-intel-or-nvidia-with-vulkan) | AMD | published | tested nightly |
+| [Linux, Vulkan](#linux-amd-intel-or-nvidia-with-vulkan) | Intel, NVIDIA | published | not tested yet |
 | [Linux, ROCm](#linux-amd-with-rocm) | AMD | build them yourself | tested nightly |
 | [macOS, Metal](#macos-with-metal) | Apple silicon | published | tested nightly |
 | [NVIDIA, CUDA](#nvidia-with-cuda) | NVIDIA | build them yourself | not tested yet |
 | [Windows](#windows) | | build them yourself (experimental) | not tested on a GPU yet |
 
-Just want to try the models, with no code? [Fornax Studio](/docs/getting-started/#fornax-studio) installs on Linux
+Just want to try the models, with no code? [Fornax4j Studio](/docs/getting-started/#fornax4j-studio) installs on Linux
 and macOS. Or install the [`fornax` command](/docs/guides/cli/), on Linux x86_64 (Vulkan) or an Apple silicon Mac
 (Metal), with Java 22 or newer:
 
@@ -43,7 +44,7 @@ The quickest path, and the one to pick unless you need ROCm or CUDA. Linux x86-6
 
    ```kotlin
    dependencies {
-       implementation(platform("org.fornax4j:fornax-bom:0.3.4"))
+       implementation(platform("org.fornax4j:fornax-bom:0.4.3"))
        implementation("org.fornax4j:fornax-llama")
        runtimeOnly("org.fornax4j:fornax-natives-linux-x86_64-vulkan")
    }
@@ -85,7 +86,7 @@ passes the test suite on a Radeon 8060S every night.
 
    ```sh
    git clone https://github.com/liberation-data/fornax4j.git && cd fornax4j
-   git checkout v0.3.4                     # the same version as your Fornax dependencies
+   git checkout v0.4.3                     # the same version as your Fornax dependencies
    HIP_ARCH=gfx1100 native/build.sh hip    # your architecture from step 2
    ```
 
@@ -93,7 +94,7 @@ passes the test suite on a Radeon 8060S every night.
 
    ```kotlin
    dependencies {
-       implementation(platform("org.fornax4j:fornax-bom:0.3.4"))
+       implementation(platform("org.fornax4j:fornax-bom:0.4.3"))
        implementation("org.fornax4j:fornax-llama")
    }
    ```
@@ -123,7 +124,7 @@ suite on an Apple M2 Max every night.
 
    ```kotlin
    dependencies {
-       implementation(platform("org.fornax4j:fornax-bom:0.3.4"))
+       implementation(platform("org.fornax4j:fornax-bom:0.4.3"))
        implementation("org.fornax4j:fornax-llama")
        runtimeOnly("org.fornax4j:fornax-natives-macos-aarch64-metal")
    }
@@ -146,7 +147,7 @@ A CUDA build is possible but hasn't been tested yet; reports are welcome.
 2. **Build and point Fornax4j at the libraries**, as for ROCm:
 
    ```sh
-   git checkout v0.3.4 && native/build.sh cuda
+   git checkout v0.4.3 && native/build.sh cuda
    java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=$PWD/build/native/linux-x86_64-cuda -jar your-app.jar
    ```
 

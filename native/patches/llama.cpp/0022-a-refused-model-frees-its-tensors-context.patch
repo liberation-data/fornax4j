@@ -1,0 +1,35 @@
+The model loader takes the tensors' context from the GGUF reader and owns it from the reader's return, so a model refused
+after that (a key of the wrong type, a file that can't be opened again) frees it.
+
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -577,12 +577,12 @@ llama_model_loader::llama_model_loader(
+         if (metadata == nullptr) {
+             throw std::runtime_error(format("%s: failed to load model from %s", __func__, fname.c_str()));
+         }
++        contexts.emplace_back(ctx);  // Fornax: owned before anything below can throw
+ 
+         get_key(llm_kv(LLM_KV_GENERAL_ARCHITECTURE), arch_name, false);
+         llm_kv = LLM_KV(llm_arch_from_string(arch_name));
+ 
+         files.emplace_back(new llama_file(fname.c_str(), "rb", use_direct_io));
+-        contexts.emplace_back(ctx);
+ 
+         // Save tensors data offset of the main file.
+         // For subsidiary files, `meta` tensor data offset must not be used,
+@@ -771,6 +771,7 @@ llama_model_loader::llama_model_loader(
+         if (metadata == nullptr) {
+             throw std::runtime_error(format("%s: failed to load model from file pointer", __func__));
+         }
++        contexts.emplace_back(ctx);  // Fornax: owned before anything below can throw
+ 
+         // mmap places tensors at their file offsets, so an embedded GGUF must be aligned in the file too
+         const size_t tensor_align = ggml_backend_buft_get_alignment(ggml_backend_cpu_buffer_type());
+@@ -783,7 +784,6 @@ llama_model_loader::llama_model_loader(
+         llm_kv = LLM_KV(llm_arch_from_string(arch_name));
+ 
+         files.emplace_back(new llama_file(file));
+-        contexts.emplace_back(ctx);
+ 
+         // Save tensors data offset info of the main file.
+         for (ggml_tensor * cur = ggml_get_first_tensor(ctx); cur; cur = ggml_get_next_tensor(ctx, cur)) {

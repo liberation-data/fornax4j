@@ -11,7 +11,7 @@ Gemma, Mistral and the rest. The class is `LlamaModel`. The same class embeds te
 
 <!-- snippet: LanguageModels#load -->
 ```java
-import org.liberationdata.fornax.llama.LlamaModel;
+import org.fornax4j.llama.LlamaModel;
 
 try (var llm = new LlamaModel("unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M")) {   // all layers on the GPU, 8192 tokens
     // ...
@@ -30,11 +30,15 @@ The first argument is a path to a `.gguf` file, or a model by name:
 - **a catalogue alias**, such as `qwen3-4b` or `qwen3-vl-4b`, which brings the model's mmproj too (see
   [Downloading models](/docs/guides/models/)).
 
+A model with a learnt table of positions, such as GPT-2 (1024), gets no more context than its own length, whatever
+size you ask for: a longer prompt is refused as too long, and a reply stops there.
+
 The first time, Fornax4j downloads the model into the Hugging Face cache, logging its progress (through
-`System.Logger` `org.liberationdata.fornax.hub`). After that, the model loads from the cache with no network, under
+`System.Logger` `org.fornax4j.hub`). After that, the model loads from the cache with no network, under
 `HF_HUB_OFFLINE` too. A path that names an existing file is always a path, and a URL is refused with the reference to
-use instead. To download ahead of time, run `fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M` or
-`hf download unsloth/Qwen3-4B-Instruct-2507-GGUF Qwen3-4B-Instruct-2507-Q4_K_M.gguf`; both use the same cache.
+use instead. To download ahead of time, run `fornax pull qwen3-4b`, the same file by its catalogue name, or
+`fornax pull unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M`, the reference the code names. Both put it in the same
+cache.
 
 The constructor loads the weights onto the GPU, and they stay there until `close()`. Load once and reuse the model
 for many calls; [ModelPool](/docs/guides/model-pool/) helps when an app has several models to juggle.
@@ -48,9 +52,9 @@ use `chatAsync`, `chatJsonAsync` and `extractAsync`, which return a `Completable
 
 <!-- snippet: LanguageModels#chat -->
 ```java
-import org.liberationdata.fornax.llama.LlamaModel.Message;
-import org.liberationdata.fornax.llama.LlamaModel.Options;
-import org.liberationdata.fornax.llama.LlamaModel.Result;
+import org.fornax4j.llama.LlamaModel.Message;
+import org.fornax4j.llama.LlamaModel.Options;
+import org.fornax4j.llama.LlamaModel.Result;
 
 import java.util.List;
 
@@ -103,13 +107,16 @@ question they used all 2,048 tokens on reasoning, where with thinking off they a
 
 ### Larger models
 
-For machines with more memory, the catalogue has models a 16 GB machine can't hold. All are Apache-2.0. Measured on
-the Radeon 8060S with Vulkan:
+For machines with more memory, the catalogue has larger models: gpt-oss-20b fits a 16 to 24 GB machine, and the
+others need more. All are Apache-2.0. Measured on the Radeon 8060S with Vulkan:
 
 | Alias | What it is | GPU memory | Speed |
 |---|---|---|---|
+| `gpt-oss-20b` | OpenAI's gpt-oss-20b, a mixture of experts (about 3.6B active), text only; calls tools, and reasons before it answers | about 12 GB | about 60 tokens a second |
 | `gemma4-26b` | Gemma 4 26B-A4B, a mixture of experts (about 4B active), with images | about 22 GB | about 38 tokens a second |
+| `qwen3.8-27b` | Qwen3.8 27B, dense, with images; reasons before it answers, briefly | about 20 GB | about 9 tokens a second |
 | `inkling-2-mini` | Thinking Machines' Inkling-2-Mini 26B, with images, a 1M-token context; reasons before it answers | about 32 GB | about 22 tokens a second |
+| `qwen3-coder-30b` | Qwen3-Coder 30B-A3B Instruct, a mixture of experts (about 3B active), text only; for code and tool calls, answers without reasoning | about 17 GB | about 69 tokens a second |
 | `gpt-oss-120b` | OpenAI's gpt-oss-120b, a mixture of experts (about 5B active), text only; reasons before it answers | about 65 GB | about 40 tokens a second |
 
 gpt-oss's reasoning (its "analysis") comes back in `Result.reasoning()`, apart from the answer, like any other
@@ -122,6 +129,53 @@ try (var llm = new LlamaModel(LlamaModel.Weights.GPT_OSS_120B)) {
     System.out.println(r.text());   // 391, after a line of reasoning rather than a paragraph
 }
 ```
+
+### DeepSeek-R1 distills
+
+DeepSeek distilled R1's reasoning into Qwen models small enough for a desktop. Each reasons before every answer, at
+length: give it `maxTokens` in the thousands. Its template has no switch for the reasoning, so `thinking` and
+`reasoningEffort` don't shorten it. The reasoning comes back in `Result.reasoning()`, apart from the answer. All three
+are MIT (on Apache-2.0 Qwen bases), and all three call tools: `deepseek-r1-8b` in DeepSeek-R1's own format, the
+other two through Fornax4j's generic format ([Tool calls](#tool-calls)), as their templates have none. Measured on
+the Radeon 8060S with Vulkan, with `fornax test <alias> --max-tokens 256`:
+
+| Alias | What it is | GPU memory | Speed |
+|---|---|---|---|
+| `deepseek-r1-8b` | DeepSeek-R1-0528-Qwen3-8B, the newest distill | about 7 GB | about 40 tokens a second |
+| `deepseek-r1-14b` | DeepSeek-R1-Distill-Qwen-14B, on Qwen2.5 14B | about 11.5 GB | about 22 tokens a second |
+| `deepseek-r1-32b` | DeepSeek-R1-Distill-Qwen-32B, on Qwen2.5 32B | about 23 GB | about 10 tokens a second |
+
+DeepSeek's own large models (V3, R1, V4) are far too big for a desktop. Their architecture (llama.cpp's
+`deepseek2`) is tested on DeepSeek-V2-Lite-Chat, a 16B mixture of experts. That GGUF predates llama.cpp's
+compressed (MLA) KV cache, so only the uncompressed path is tested.
+
+### Models not in the catalogue
+
+Models not in the catalogue, such as Meta's Llama, run by reference: `fornax pull <org>/<repo>:<quant>`. Their licence
+is yours to accept.
+
+### Translation
+
+Tencent's Hy-MT3 models translate between 102 languages: `hy-mt3-1.8b` (about 1.3 GB, for any laptop) and
+`hy-mt3-7b` (about 5 GB). They are chat models with no system prompt, trained on their model card's prompts, so ask in
+that form and name the target language in full:
+
+<!-- snippet: LanguageModels#translate -->
+```java
+try (var mt = new LlamaModel(LlamaModel.Weights.HY_MT3_1_8B)) {
+    String ask = """
+            Translate the following text into French. Note that you should only output the translated result \
+            without any additional explanation:
+
+            %s""".formatted("The kiln has to cool for a full day before you open it.");
+    var r = mt.chat(List.of(Message.user(ask)), Options.DEFAULT.withTemperature(0));
+    System.out.println(r.text());
+}
+```
+
+The card also gives forms for a glossary of terms, a style, and text with delimiters or structured data to keep. Both
+are Apache-2.0. Measured on the Radeon 8060S with Vulkan, the 1.8B writes about 110 tokens a second in about 2 GB, and
+the 7B about 37 in about 6 GB.
 
 ## Streaming
 
@@ -187,7 +241,7 @@ The request keys it reads:
 | `messages` | (required) | OpenAI chat messages, including `tool` messages with a `tool_call_id` |
 | `tools` | none | OpenAI function tools |
 | `tool_choice` | `auto` | `auto`, `none` or `required` |
-| `parallel_tool_calls` | `true` | |
+| `parallel_tool_calls` | `true` | `false`: at most one tool call a turn |
 | `json_schema` | none | a JSON Schema the reply must follow (see below) |
 | `enable_thinking` | `true` | `false` asks a thinking model to skip its reasoning, where its template allows that |
 | `reasoning_effort` | the template's | `low`, `medium` or `high`, for a model whose template takes it (gpt-oss) |
@@ -237,8 +291,9 @@ Check `finish_reason`: with `length`, the model ran out of tokens and the JSON i
 An object in the schema (or in a tool's parameters) can have at most 256 optional properties, the ones not in its
 `required` (an `allOf` is one object, of its parts' properties): llama.cpp's grammar chains a rule for each, and
 takes no more. A request with more fails at once with an `IllegalArgumentException`, before the engine, where
-thousands of them would take minutes or crash it. So does a request nested more than 256 levels deep; llama.cpp
-itself refuses a schema nested more than 128.
+thousands of them would take minutes or crash it. So does a request nested more than 256 levels deep, or more than
+128 when it names `properties` or a `pattern`, or has a `\u` escape; llama.cpp itself refuses a schema nested
+more than 128.
 
 ### Tool calls
 
@@ -285,6 +340,14 @@ System.out.println(reply.at("/message/content").asText());
 Every tool call has an `id` (Fornax4j numbers them `call_0`, `call_1`, ... when the model doesn't give one), which your
 `tool` message refers back to. How well a model picks tools and fills in arguments is up to the model; small models
 do best with few tools and clear descriptions.
+
+`chatJson` uses the template's own tool-call format. On a model whose template has none (Gemma 2, Llama 2), which
+llama.cpp would drop the tools on, it calls them through Fornax4j's generic format instead, as `Fornax.open()` and
+Fornax4j Server do (the model lists `generic_tools`): see [the Fornax API](/docs/guides/fornax-api/#tools) for what
+that format does less. There a reply cut off by `max_tokens` before its call or answer is complete throws an
+`IllegalStateException` that says so (finish reason `length`), as the engine's other failures do, and one stopped by
+`cancel()` before then throws a `CancellationException` rather than returning the JSON written so far. Tools for a
+model whose template can't be read are refused with an `IllegalArgumentException`, rather than dropped.
 
 ## Raw completion
 

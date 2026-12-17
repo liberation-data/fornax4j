@@ -1,0 +1,37 @@
+Chatterbox speech opens with the backbone's BOS token's row of the token embeddings, whether or not its tokenizer adds a
+BOS. A backbone with no BOS (LLAMA_TOKEN_NULL), or one out of its range, fails the request now. The multilingual prompt
+reads the row of its start-of-text token (255) and the first learned speech position, so a backbone of fewer tokens, or
+an mmproj with no speech position, fails it too; and tables that couldn't be read are read again by the next request,
+not taken as read.
+
+--- a/tools/mtmd/mtmd-helper-gen.cpp
++++ b/tools/mtmd/mtmd-helper-gen.cpp
+@@ -2451,7 +2451,13 @@ public:
+         }
+ 
+         // speech bos opens the AR stream
+-        push_row(tok_embd.data() + (size_t) llama_vocab_bos(vocab) * n_e);
++        // Fornax: a backbone without one (LLAMA_TOKEN_NULL), or with one out of its range, fails the request
++        const llama_token speech_bos = llama_vocab_bos(vocab);
++        if (speech_bos < 0 || speech_bos >= llama_vocab_n_tokens(vocab)) {
++            LOG_ERR("mtmd_helper_gen_audio: chatterbox requires a backbone with a BOS token, the start of speech\n");
++            return 1;
++        }
++        push_row(tok_embd.data() + (size_t) speech_bos * n_e);
+         if (mtl) {
+             add_pos(prompt_embd_buf.data() + prompt_embd_buf.size() - n_e, speech_pos, 0);
+         }
+@@ -2693,6 +2699,13 @@ private:
+         // multilingual: the learned position tables
+         mtl = mtmd_gen_audio_read_tensor(mctx, "a.gen.t3.text_pos_emb", nullptr, 0) > 0;
+         if (mtl && (!read_table("a.gen.t3.text_pos_emb", text_pos) || !read_table("a.gen.t3.speech_pos_emb", speech_pos))) {
++            tok_embd.clear();   // Fornax: so the next call reads them again, not the tables it didn't get
++            return false;
++        }
++        // Fornax: the multilingual prompt reads text_start's row and the first speech position
++        if (mtl && (llama_vocab_n_tokens(vocab) <= text_start || speech_pos.size() < (size_t) n_embd)) {
++            LOG_ERR("mtmd_helper_gen_audio: the multilingual chatterbox backbone and mmproj do not match\n");
++            tok_embd.clear();
+             return false;
+         }
+         return true;

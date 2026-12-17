@@ -20,10 +20,13 @@ fornax list                 # what of each model is on disk
 fornax rm flux2-klein       # evict it again (--dry-run to see what would go)
 ```
 
-To get `fornax`, choose **Install fornax command** from Fornax Studio's menu (coming in the next Fornax Studio release), or
-build it from source with `./gradlew :fornax-cli:installDist`. The Hugging Face CLI is the alternative:
-`hf download black-forest-labs/FLUX.2-klein-base-4b-fp8 flux-2-klein-base-4b-fp8.safetensors` and so on, one command
-per file, into the same cache. The rest of this page is the Java API.
+[Installing it](/docs/guides/cli/#installing-it) shows the ways to get `fornax`: JBang, install.sh, Fornax4j Studio's
+menu, or a build from source. For a model that isn't in
+[the catalogue](#the-catalogue), `fornax pull` takes a repo and file names instead, and the Hugging Face CLI
+(`hf download <repo> <file>...`) is the fallback. Both use the same Hugging Face cache, so each sees the other's files.
+[Bring any model](/docs/guides/bring-any-model/) walks through pulling a model that isn't in the catalogue, a gated
+one included, and running it.
+The rest of this page is the Java API.
 
 ## By reference
 
@@ -44,16 +47,18 @@ Map<String, Path> vlm = hub.fetch("qwen3-vl-4b", PullListener.logging());   // a
 The name is a catalogue alias, or a `ModelRef`: `owner/repo[@revision][:tag]`, the form `fornax pull` takes. The tag
 is a quant, matched against the repo's GGUF file names ignoring case, or a file's name or path (an mmproj only this way). With no tag, the repo
 must hold one GGUF model, not counting mmproj files. A split GGUF brings all its parts. A tag that matches several
-files fails and lists them. A model already in the cache needs no request to the Hub (with no revision, or a commit); otherwise `fetch` reads the
-repo's file list first. `hub.isReference(s)` says whether a string is a name to fetch rather than a path.
+files fails and lists them. A file in one of ComfyUI's model folders (`diffusion_models/`, `vae/`, `text_encoders/`
+and the others but `checkpoints/` and `LLM/`, at any depth) is one part of a model set: `fetch` refuses it before
+downloading anything, while an engine's per-file reference (`vae_path`) takes it. A model already in the cache needs no request to the Hub (with no revision, or a commit); otherwise `fetch` reads the
+repo's file list first, to 4 MiB at most: a longer one fails with `HubException` (reason `PROTOCOL`). `hub.isReference(s)` says whether a string is a name to fetch rather than a path.
 
 ## Pulling a model
 
 <!-- snippet: Models#pull -->
 ```java
-import org.liberationdata.fornax.hub.FornaxHub;
-import org.liberationdata.fornax.hub.ModelCatalog;
-import org.liberationdata.fornax.hub.ModelSet;
+import org.fornax4j.hub.FornaxHub;
+import org.fornax4j.hub.ModelCatalog;
+import org.fornax4j.hub.ModelSet;
 
 import java.nio.file.Path;
 import java.util.Map;
@@ -170,7 +175,7 @@ source when none of them is on disk.
 ### Model folders
 
 A machine that has run ComfyUI already has many of these weights in `ComfyUI/models/`. List such folders in the system
-property `fornax.modelDirs` or the environment variable `FORNAX_MODEL_DIRS`, separated by `:` (`;` on Windows). Fornax
+property `fornax.modelDirs` or the environment variable `FORNAX_MODEL_DIRS`, separated by `:` (`;` on Windows). Fornax4j
 Studio's earlier names for it, `fornax.studio.modelDirs` and `FORNAX_STUDIO_MODEL_DIRS`, are still read. When several
 are set, all their folders are searched, in the order named here.
 
@@ -204,12 +209,17 @@ enough). Give the token to Fornax4j in one of these ways:
 - run `hf auth login`, which saves it where Fornax4j looks for it (`HF_TOKEN_PATH`, else `$HF_HOME/token`, else
   `$XDG_CACHE_HOME/huggingface/token`, else `~/.cache/huggingface/token`);
 - pass it to the builder: `FornaxHub.builder().token("hf_...").build()`, or `.token("hf_...", "the app's settings")` to name
-  where it came from.
+  where it came from;
+- or, for a token that may change while the app runs, as its settings change it, a supplier:
+  `.token(settings::hfToken, "the app's settings")`. Each request to the Hub asks it for the token (null or blank: none),
+  so a new token is used from the next request on, with the same hub. It is called on the threads that download, so it
+  must be quick and must not throw.
 
 Without a token, or with a token that has not accepted the terms, the pull fails with `HubException` (reason
 `ACCESS_DENIED`). The message names the repo and the page where you accept its terms, and where the token came
 from, if one was sent and Fornax4j knows. `ModelSet.gated()` tells an app
-in advance which models need a token.
+in advance which models need a token, and `FornaxHub.sendsToken()` whether the hub sends one at all. The Hub refuses a
+mistyped, expired or revoked token with the same reason even for a public repo.
 
 The token is sent to the Hub's own host only. It is not sent to the CDN that the Hub redirects downloads to.
 
@@ -246,27 +256,52 @@ When a repo has no snapshots or blobs left, its folder is removed. Files in mode
 
 ## The catalogue
 
-`ModelCatalog` lists the models Fornax4j's examples, the CLI and Fornax Studio use, so that all of them offer the same
+`ModelCatalog` lists the models Fornax4j's examples, the CLI and Fornax4j Studio use, so that all of them offer the same
 models with the same files:
+
+<!-- catalogue:kinds -->
 
 | Kind | Sets |
 |---|---|
-| `CHAT` | `qwen3-0.6b`, `qwen3-4b`, `gpt-oss-120b` (about 65 GB) |
-| `VISION` | `qwen3-vl-4b`, `paddleocr-vl`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-26b`, `inkling-2-mini` |
-| `SPEECH` | `kokoro`, `zonos3-mini`, `voxcpm2` |
-| `TRANSCRIPTION` | `whisper-large-v3-turbo`, `whisper-base.en` (whisper.cpp); `qwen3-asr-0.6b`, `qwen3-asr-1.7b` (llama.cpp, text only) |
-| `IMAGE` | `flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo` |
-| `SONG` | `ace-step-turbo`, `ace-step` (turbo with the 4B lyric LM), `ace-step-xl-turbo`, `ace-step-xl`, `yue2` |
-| `VIDEO` | `ltx-2.5-distilled`, `ltx-2.5-dev` (gated) |
-| `DETECTION` | `grounding-dino-tiny` (ONNX Runtime) |
-| `SEGMENTATION` | `sam2.1-tiny`, `sam2.1-small` (ONNX Runtime) |
+| `CHAT` | `qwen3-0.6b`, `qwen3-4b`, `gpt-oss-20b` (about 12 GB), `qwen3-coder-30b` (about 18 GB), `hy-mt3-1.8b`, `hy-mt3-7b`, `deepseek-r1-8b`, `deepseek-r1-14b`, `deepseek-r1-32b` (about 20 GB), `gpt-oss-120b` (about 63 GB) |
+| `VISION` | `qwen3-vl-4b`, `paddleocr-vl`, `glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`, `gemma4-26b` (about 18 GB), `qwen3.8-27b` (about 20 GB), `inkling-2-mini` (about 28 GB) |
+| `EMBEDDING` | `all-minilm-l6-v2`, `bge-small-en-v1.5`, `nomic-embed-text-v1.5`, `qwen3-embedding-0.6b`, `bge-m3` |
+| `RERANK` | `qwen3-reranker-0.6b` |
+| `SPEECH` | `kokoro`, `zonos3-mini`, `voxcpm2`, `lfm3-audio` |
+| `TRANSCRIPTION` | whisper.cpp: `whisper-large-v3-turbo`, `whisper-base.en`; llama.cpp: `qwen3-asr-0.6b`, `qwen3-asr-1.7b`, `lfm3-audio-asr` |
+| `IMAGE` | `flux2-klein` (about 12 GB), `flux3-klein`, `qwen-image` (about 30 GB), `qwen-image-edit` (about 50 GB), `z-image-turbo` (about 21 GB), `ernie-image-turbo` (about 13 GB) |
+| `SONG` | acestep.cpp: `ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`, `ace-step-xl` (about 11 GB); yue2.cpp: `yue2` |
+| `VIDEO` | `ltx-2.5-distilled` (about 40 GB, gated), `ltx-2.5-dev` (about 40 GB, gated) |
+| `DETECTION` | `grounding-dino-tiny`, `florence-2-base` |
+| `SEGMENTATION` | `sam2.1-tiny`, `sam2.1-small` |
+| `VAD` | `silero-vad` |
 
-`ModelCatalog.byName` also accepts Fornax Studio's ids, such as `image:flux2-klein`. A set's `license()` is filled in
+<!-- /catalogue:kinds -->
+
+The table is written from the catalogue (`./gradlew syncCatalog`), and the [Models page](/docs/models/) lists each
+model with its sizes, memory and license. `hy-mt3-1.8b` and `hy-mt3-7b` are chat models made for translation, and
+`gemma4-e4b` hears audio too. `ace-step` and `ace-step-xl` have the 4B lyric LM, which writes a song's words.
+`qwen3-asr-0.6b` and `qwen3-asr-1.7b` give text only, with no word times. The `EMBEDDING` sets are
+text embedding models, which Fornax4j Server serves at `/v1/embeddings` and Java loads by name
+([embeddings guide](/docs/guides/embeddings/)); Fornax4j Studio gets them only for a server. So is the `RERANK` set,
+`qwen3-reranker-0.6b`, at `/v1/rerank` ([reranking](/docs/guides/embeddings/#rerank)). `grounding-dino-tiny` and the SAM 2.1
+models run on ONNX Runtime. `silero-vad` (whisper.cpp) finds the speech in a recording for a Whisper transcription;
+it isn't a model asked for on its own.
+
+What each set's model can do is declared with it, known before anything is downloaded: `ModelCatalog.declared(set)`,
+such as `TOOLS` for a chat model that calls tools, `THINKING` for one that reasons first, and what no file says
+(`OCR`, `TRANSLATION`, `AUDIO_INPUT`). A chat model's are what its chat template gives, checked against the real GGUFs,
+less what the model hasn't got. It is the one source for every listing: the Models page's Tools segment, a server's
+`GET /v1/models` `capabilities` and `Fornax.models()`, and Fornax4j Studio's model list and Get models, which list
+`"tools"` among a model's `capabilities` too. A GGUF outside the catalogue lists what llama.cpp reads from its template
+once it is downloaded (`LlamaModel.templateTraits`).
+
+`ModelCatalog.byName` also accepts Fornax4j Studio's ids, such as `image:flux2-klein`. A set's `license()` is filled in
 where the weights' license limits what you may do with them or with what they make: YuE2 is CC BY-NC 4.0, MedGemma
 comes with Google's Health AI Developer Foundations terms, and OCRia-1's license is not open source: only personal or
 research use for organisations over US$2M in revenue or funding, and none in a service that competes with LlamaParse
-or LlamaCloud. It is also filled in where the repo states no license of its own: onnx-community's conversions of Grounding DINO
-and SAM 2.1 carry the original models' Apache-2.0.
+or LlamaCloud. It is also filled in for the ONNX vision models: onnx-community's conversions of Grounding DINO and
+SAM 2.1 state Apache-2.0, the original models' license.
 
 Your own models are model sets too:
 
@@ -284,6 +319,95 @@ checked against it, and the file already in the cache from another commit of the
 again.
 The catalogue's models are all pinned so, so a download is the same file every time.
 
+## Fine-tunes of a set
+
+A community fine-tune of a catalogue model, such as a community LTX-2.5 fine-tune, usually ships the parts it changed
+in a Hugging Face repo of its own, often in ComfyUI's layout (`split/diffusion_models/`, `split/text_encoders/`,
+`split/vae/`, `split/latent_upscale_models/`, or Comfy-Org's `split_files/`) and in several precisions of each: GGUF
+quants and fp8 or int8 safetensors. Fornax4j runs one as a set of its own, named by one string wherever a catalogue
+alias goes (`FornaxHub.fetch`, `fornax pull`, a command's model, `fornax server -m`, a server's
+`POST /v1/models/{id}/download`, and a request's `model` once it is pulled):
+
+```text
+<set>+<org/name>[@revision][:variant]       ltx-2.5-distilled+some/fine-tune:q8_0
+```
+
+<!-- snippet: Models#fineTune -->
+```java
+// a community LTX-2.5 fine-tune: its parts from its repo, at Q8_0; the rest from ltx-2.5-distilled
+Map<String, Path> files = hub.fetch("ltx-2.5-distilled+some/fine-tune:q8_0", PullListener.logging());
+
+// or assembled and checked first, keeping the base's own text encoder, then pulled
+ModelSet tuned = hub.fineTune(FineTuneRef.parse("ltx-2.5-distilled+some/fine-tune:q8_0"), List.of("llm"));
+hub.pull(tuned, PullListener.logging());
+```
+
+To find one, `hub.fineTunesOf(set, words, limit)` asks the Hub's model search for the repos whose card names the set's
+diffusion model as their `base_model`, those whose name holds the words (null for any), most downloaded first, with
+their downloads, likes, licence and whether they are gated. LoRAs and the catalogue's own repos are passed over, and
+no repo is read: what a repo really holds is for its plan to say.
+
+The set is put together from the repo's file list and the files' headers, before anything is downloaded:
+
+- **Each part by its folder.** A part's role says which of ComfyUI's folders it is in (a VAE in `vae/`, a diffusion
+  model in `diffusion_models/`, `unet/` or `checkpoints/`), at any depth. Two parts that share a folder, as LTX-2.5's
+  video and audio VAEs do, are told apart by their headers. A repo without those folders has each file matched to a
+  part by its header alone. No model's name is known to the matching, so it works for any multi-part image or video
+  set: LTX-2.5, FLUX, Qwen-Image, Z-Image.
+- **The variant picks a precision.** Where the repo has a part in several precisions, the variant (`q8_0`, `q4_k_m`,
+  `fp8`, `int8`, `bf16`) picks the file of that precision, ignoring case (`fp8` isn't `fp8_scaled`), or, where no
+  file is of it, those with it as a word of their names. Without one, or with one that a part in several precisions
+  hasn't, `fineTune` and `fetch` fail and list every part with its variants and sizes, and whether it would come from the repo or
+  the base; where two such parts share no variant, it lists the first's and keeps the base's for the rest. A part the repo has in one precision only is taken as it is. Where several files of a part are left that the variant doesn't tell
+  apart (a spatial and a temporal upscaler, both bf16), the one whose header fits the base's part is taken; where none
+  or more than one does, the pull fails, naming the part and its files, and the pull with `--keep` that takes the
+  base's part instead. A projector (`mmproj-*.gguf`) beside a text encoder is never taken for the text encoder.
+- **Choosing a variant.** `hub.offerFineTune(ref, keep, fit)` gives the diffusion model's variants as options, each
+  with its plan, what pulling it would download, the whole set's bytes, and whether it fits as `fit` says (for this
+  machine, `bytes -> MemoryCheck.fit("stable-diffusion", bytes + working)`), and recommends the largest that fits:
+  what `fornax pull` lists. `hub.fineTuneOf(info, revision, variant)` tells a repo named
+  alone as a fine-tune of the set whose diffusion model its card's `base_model` names.
+- **Notes before the download.** `offer.notes()` gives the lines to show before a fine-tune is downloaded: the
+  licence its card declares beside its base's ("not stated" where a card names none), and what a community fine-tune of
+  the base's kind may do (`FineTuneOffer.riskNote(kind)`). Show them; they ask for nothing.
+- **The rest is the base's.** A part the repo hasn't got comes from the base set. Every part the repo has replaces the
+  base's, its text encoder too; `fornax pull ... --keep llm` (or `fineTune(ref, List.of("llm"))`) keeps the base's.
+  A part of the repo's own that doesn't load for the base is never swapped for the base's unasked (the fine-tune may
+  have retrained it): the refusal names the pull that keeps the base's for each such part, and says results may differ
+  from the fine-tune as published. An offer's option gives it as `keepInstead()` (`Refusal.keep()` lists its roles).
+- **Each part is checked.** Its header is read with an HTTP `Range` request (the token goes to the Hub, never to the
+  CDN it redirects to) and held to the base's part, read from disk when the base is there: the same tensors, of the
+  same shapes, whatever their precision or format (a GGUF's names without ComfyUI's `model.diffusion_model.` prefix,
+  its dimensions in ggml's order, and ComfyUI's quantization scales are allowed for). A text encoder is held to the
+  base's by its width and layers, as [another text encoder](/docs/guides/images/#another-text-encoder) is; a GGUF
+  one that names its tensors as a safetensors file does, without llama.cpp's metadata, gives them by its tensors. An
+  int8 part whose weights have no ComfyUI `.comfy_quant` config is refused, as the engine would read them unscaled. A part of
+  another shape fails the whole set, naming the file, the part and the first tensor that differs; nothing is
+  downloaded until every part fits. A GGUF part's tensor names are held to what the set's engine takes (159 bytes for
+  stable-diffusion.cpp, which LTX-2.5's 78-byte names fit), and one with a longer name is refused as too long.
+
+A pull pins the set: the revision (default `main`) resolves to its commit, and each part to its sha256. It is kept as
+a small JSON manifest in `sets/` under Fornax4j's own folder, `FORNAX_HOME` (default `$XDG_DATA_HOME/fornax`, else
+`~/.local/share/fornax`, the folder the installer uses). From then on its reference names it offline too:
+`ModelCatalog.byName` and `hub.named` find it, `fornax list`, a server's `GET /v1/models` and `ModelCatalog.withSaved()`
+list it beside the catalogue's sets, titled after its base, repo and variant ("LTX-2.5 22B distilled, some/fine-tune
+Q8_0 (fine-tune)"), and `fornax rm` or `hub.evict` removes its files and its manifest, keeping the base's files while the
+base has files of its own on disk. A pull of the same reference again resolves the revision again, and replaces it,
+with the roles that pull keeps: give `--keep` again to keep them (`fornax list` shows the pull to repeat).
+A pulled fine-tune can also have a short name, recorded in its manifest: `hub.nameFineTune(set, asked)` gives it the
+name asked for, else the one it has, else its repo's name made unique (`fornax pull` and Studio's pull name every
+fine-tune they pull, `--as` asking for one, and Studio's Models lists each by it). `ModelCatalog.byName` and
+`hub.named` find the set by it, as by its reference; `hub.fineTuneName(set)` says it; `hub.fineTuneNameRefusal(name, ref)` says why a name can't be one before anything is
+downloaded. Evicting the set drops the name with its manifest.
+A pull that can't save the set there (a read-only `FORNAX_HOME`) fails, saying so; running a fine-tune whose files are
+on disk never needs to write there: a manifest already as it is isn't written again, and one that can't be written is
+only logged.
+
+A fine-tune behaves as its base wherever Fornax4j keys behaviour on a set: its steps, guidance and reference images,
+its video recipe (the distilled set's two stages), its capabilities and kind. `ModelCatalog.base(set)` gives the
+catalogue set it is a fine-tune of. Its license is the base's, and the fine-tune's own, which its repo's model card
+states, applies to its parts too.
+
 ## Trusting a model file
 
 A model file is read by native code in your process, so trust it as you would a native library: a file from a source
@@ -297,7 +421,9 @@ you don't know can end the process. Two things protect you:
   it contains a crash, and it isn't a sandbox.
 
 A server that loads models its callers name, as [`fornax-server --allow-downloads`](/docs/guides/openai-server/#models)
-does, should run them in workers unless you trust every caller.
+does, should run them in workers unless you trust every caller. Fornax4j Server serves every GGUF model in its
+Hugging Face cache, so with GGUFs there from repos you don't trust, run it in workers too, or give it a cache of its
+own (`HF_HUB_CACHE`).
 
 ## Settings
 
@@ -308,3 +434,4 @@ does, should run them in workers unless you trust every caller.
 | `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`, `HF_TOKEN_PATH` | the access token for gated repos |
 | `HF_ENDPOINT` | the Hub to download from (default `https://huggingface.co`), for a mirror |
 | `HF_HUB_OFFLINE` | when set to `1`, a pull that needs the network fails at once with reason `OFFLINE` |
+| `-Dfornax.home`, `FORNAX_HOME` | Fornax4j's own folder, whose `sets/` keeps the [fine-tunes](#fine-tunes-of-a-set) pulls assemble: `$XDG_DATA_HOME/fornax`, else `~/.local/share/fornax`, as the installer has it. `FornaxHub.builder().home(path)` overrides them |

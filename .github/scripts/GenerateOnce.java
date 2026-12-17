@@ -1,11 +1,11 @@
 // Generates text with a real model, in process and in an isolated worker JVM, and checks the two agree:
 // a check that a platform's natives run a model end to end, not just load (run by windows.yml, with
 // -Dfornax.library.path). The model is ggml-org's tinyllamas stories15M (19 MB), so it takes seconds on any runner.
-//   java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=<dir> -cp <fornax-core.jar><sep><fornax-llama.jar> \
+//   java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=<dir> -cp <fornax-api.jar><sep><fornax-core.jar><sep><fornax-llama.jar> \
 //        .github/scripts/GenerateOnce.java <stories15M-q4_0.gguf> [gpuLayers: 0, the CPU, by default; -1 for every layer]
-import org.liberationdata.fornax.llama.LlamaModel;
-import org.liberationdata.fornax.llama.LlamaModel.Mode;
-import org.liberationdata.fornax.llama.LlamaModel.Options;
+import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.llama.LlamaModel.Mode;
+import org.fornax4j.llama.LlamaModel.Options;
 
 public class GenerateOnce {
     public static void main(String[] args) {

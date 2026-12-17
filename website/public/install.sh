@@ -19,9 +19,10 @@
 #
 # It needs no root, writes only into those two folders and edits no shell startup file: when ~/.local/bin isn't on
 # PATH, it prints the line to add. Run it again to update fornax. To uninstall, delete ~/.local/share/fornax (or the
-# FORNAX_HOME below) and ~/.local/bin/fornax.
+# FORNAX_HOME below) and ~/.local/bin/fornax; on macOS, also ~/Library/Application Support/fornax, where `fornax server`
+# saves its pins.
 #
-#   FORNAX_VERSION   the release to install, such as 0.3.4 (default: the latest)
+#   FORNAX_VERSION   the release to install, such as 0.4.3 (default: the latest)
 #   FORNAX_HOME      the folder the versions go in (default: $XDG_DATA_HOME/fornax, else ~/.local/share/fornax)
 #   FORNAX_BIN_DIR   the folder the fornax link goes in (default: ~/.local/bin)
 #   FORNAX_DIST_URL  the folder SHA256SUMS and the zips are read from instead of the release, https:// or file://
@@ -231,12 +232,12 @@ main() {
     mkdir -p "$home" "$bin"
     home=$(cd "$home" && pwd -P)
 
-    # Refuse before downloading anything to replace a fornax this script didn't put there (Fornax Studio's launcher,
+    # Refuse before downloading anything to replace a fornax this script didn't put there (Fornax4j Studio's launcher,
     # say). Its own link points at $home/current/bin/fornax.
     link=$bin/fornax
     if [ -e "$link" ] || [ -L "$link" ]; then
         if [ ! -L "$link" ] || [ "$(readlink "$link")" != "$home/current/bin/fornax" ]; then
-            die "$link is already there and isn't this script's link (it may be Fornax Studio's fornax). Remove it, or set FORNAX_BIN_DIR to another folder."
+            die "$link is already there and isn't this script's link (it may be Fornax4j Studio's fornax). Remove it, or set FORNAX_BIN_DIR to another folder."
         fi
     fi
     if [ -e "$home/current" ] && [ ! -L "$home/current" ]; then

@@ -1,0 +1,417 @@
+acestep.cpp: a failed load frees what it made.
+
+The DiT's, the text encoder's, the condition encoder's, the FSQ tokenizer's and the detokenizer's loads returned false
+when their weights didn't fit in memory, and threw when a tensor was missing from the file (0006), without freeing what
+they had made: their reference to the backend, the scheduler, the weights' context and staging, the GGUF they had open;
+and on a throw the store lost the model it was loading. Each failed load leaked, a retry leaked again, and the reference
+left counted kept the backend alive after the last model was closed. Each load now frees what it made before it returns
+false or the throw goes on (as 0014's LM and VAE loads do: a *_load_from in a load that cleans up), the store deletes the
+model it was loading on a throw, and their frees release the backend only if the load took it. The next load of a good
+file works. Tested by native/test/exits.sh.
+
+diff --git a/src/cond-enc.h b/src/cond-enc.h
+index 2ce3b5c..d0a7bca 100644
+--- a/src/cond-enc.h
++++ b/src/cond-enc.h
+@@ -80,10 +80,10 @@ struct CondGGML {
+     WeightCtx            wctx;
+ };
+ 
+-// Load from ACEStep DiT GGUF
++// Load from ACEStep DiT GGUF, into gf (cond_ggml_load closes it if this fails)
+ // gguf_path: path to the DiT .gguf file
+ // Tensors have prefix "encoder." for lyric/timbre, and "null_condition_emb"
+-static bool cond_ggml_load(CondGGML * m, const char * gguf_path) {
++static bool cond_ggml_load_from(CondGGML * m, GGUFModel & gf, const char * gguf_path) {
+     // Backend init
+     BackendPair bp    = backend_init("CondEncoder");
+     m->backend        = bp.backend;
+@@ -95,7 +95,6 @@ static bool cond_ggml_load(CondGGML * m, const char * gguf_path) {
+     m->lyric_cfg  = qwen3_lyric_config();
+     m->timbre_cfg = qwen3_timbre_config();
+ 
+-    GGUFModel gf;
+     if (!gf_load(&gf, gguf_path)) {
+         fprintf(stderr, "[Load] FATAL: cannot load %s\n", gguf_path);
+         return false;
+@@ -155,6 +154,27 @@ static bool cond_ggml_load(CondGGML * m, const char * gguf_path) {
+     return true;
+ }
+ 
++static void cond_ggml_free(CondGGML * m);
++
++// Load from ACEStep DiT GGUF. A load that fails or throws frees what it made
++// before it returns or the throw goes on: the caller deletes only the struct.
++static bool cond_ggml_load(CondGGML * m, const char * gguf_path) {
++    GGUFModel gf = {};
++    try {
++        if (cond_ggml_load_from(m, gf, gguf_path)) {
++            return true;
++        }
++    } catch (...) {
++        if (gf.mapping) {
++            gf_close(&gf);
++        }
++        cond_ggml_free(m);
++        throw;
++    }
++    cond_ggml_free(m);
++    return false;
++}
++
+ // Forward
+ //
+ // Inputs (CPU float arrays):
+@@ -386,7 +406,9 @@ static void cond_ggml_free(CondGGML * m) {
+     if (m->sched) {
+         ggml_backend_sched_free(m->sched);
+     }
+-    backend_release(m->backend, m->cpu_backend);
++    if (m->backend) {   // a load that failed before it took the backend holds no reference
++        backend_release(m->backend, m->cpu_backend);
++    }
+     wctx_free(&m->wctx);
+     *m = {};
+ }
+diff --git a/src/dit.h b/src/dit.h
+index ff679d4..5d097e3 100644
+--- a/src/dit.h
++++ b/src/dit.h
+@@ -252,11 +252,12 @@ static struct ggml_tensor * dit_load_proj_out_w(WeightCtx *         wctx,
+     return dst;
+ }
+ 
+-// Load full DiT model from GGUF
+-static bool dit_ggml_load(DiTGGML *    m,
+-                          const char * gguf_path,
+-                          const char * adapter_path  = nullptr,
+-                          float        adapter_scale = 1.0f) {
++// Load full DiT model from GGUF, into gf (dit_ggml_load closes it if this fails)
++static bool dit_ggml_load_from(DiTGGML *    m,
++                               GGUFModel &  gf,
++                               const char * gguf_path,
++                               const char * adapter_path,
++                               float        adapter_scale) {
+     // Backend init. flash_attn_ext accumulates in F16 on CPU, causing audible
+     // drift over 24 layers x 8 steps: use F32 manual attention on CPU instead.
+     BackendPair bp    = backend_init("DiT");
+@@ -265,7 +266,6 @@ static bool dit_ggml_load(DiTGGML *    m,
+     m->sched          = backend_sched_new(bp, 8192);
+     m->use_flash_attn = bp.has_gpu;
+ 
+-    GGUFModel gf;
+     if (!gf_load(&gf, gguf_path)) {
+         fprintf(stderr, "[Load] FATAL: cannot load %s\n", gguf_path);
+         return false;
+@@ -441,11 +441,37 @@ static bool dit_ggml_load(DiTGGML *    m,
+     return true;
+ }
+ 
++static void dit_ggml_free(DiTGGML * m);
++
++// Load full DiT model from GGUF. A load that fails or throws frees what it made
++// before it returns or the throw goes on: the caller deletes only the struct.
++static bool dit_ggml_load(DiTGGML *    m,
++                          const char * gguf_path,
++                          const char * adapter_path  = nullptr,
++                          float        adapter_scale = 1.0f) {
++    GGUFModel gf = {};
++    try {
++        if (dit_ggml_load_from(m, gf, gguf_path, adapter_path, adapter_scale)) {
++            return true;
++        }
++    } catch (...) {
++        if (gf.mapping) {
++            gf_close(&gf);
++        }
++        dit_ggml_free(m);
++        throw;
++    }
++    dit_ggml_free(m);
++    return false;
++}
++
+ static void dit_ggml_free(DiTGGML * m) {
+     if (m->sched) {
+         ggml_backend_sched_free(m->sched);
+     }
+-    backend_release(m->backend, m->cpu_backend);
++    if (m->backend) {   // a load that failed before it took the backend holds no reference
++        backend_release(m->backend, m->cpu_backend);
++    }
+     wctx_free(&m->wctx);
+     *m = {};
+ }
+diff --git a/src/fsq-detok.h b/src/fsq-detok.h
+index b3b5b40..df99fea 100644
+--- a/src/fsq-detok.h
++++ b/src/fsq-detok.h
+@@ -65,8 +65,8 @@ struct DetokGGML {
+     WeightCtx            wctx;
+ };
+ 
+-// Load from DiT GGUF
+-static bool detok_ggml_load(DetokGGML * m, const char * gguf_path) {
++// Load from DiT GGUF, into gf (detok_ggml_load closes it if this fails)
++static bool detok_ggml_load_from(DetokGGML * m, GGUFModel & gf, const char * gguf_path) {
+     m->cfg = detok_config();
+ 
+     BackendPair bp    = backend_init("Detokenizer");
+@@ -74,7 +74,6 @@ static bool detok_ggml_load(DetokGGML * m, const char * gguf_path) {
+     m->cpu_backend    = bp.cpu_backend;
+     m->use_flash_attn = bp.has_gpu;
+ 
+-    GGUFModel gf;
+     if (!gf_load(&gf, gguf_path)) {
+         fprintf(stderr, "[Load] FATAL: cannot load %s\n", gguf_path);
+         return false;
+@@ -118,6 +117,27 @@ static bool detok_ggml_load(DetokGGML * m, const char * gguf_path) {
+     return true;
+ }
+ 
++static void detok_ggml_free(DetokGGML * m);
++
++// Load from DiT GGUF. A load that fails or throws frees what it made before it
++// returns or the throw goes on: the caller deletes only the struct.
++static bool detok_ggml_load(DetokGGML * m, const char * gguf_path) {
++    GGUFModel gf = {};
++    try {
++        if (detok_ggml_load_from(m, gf, gguf_path)) {
++            return true;
++        }
++    } catch (...) {
++        if (gf.mapping) {
++            gf_close(&gf);
++        }
++        detok_ggml_free(m);
++        throw;
++    }
++    detok_ggml_free(m);
++    return false;
++}
++
+ // Decode LM audio codes -> context_latents
+ // codes: [T_5Hz] integer array
+ // context_out: [64 * T_25Hz] flat, caller allocates (T_25Hz = T_5Hz * 5)
+@@ -218,6 +238,8 @@ static void detok_ggml_free(DetokGGML * m) {
+         ggml_backend_sched_free(m->sched);
+     }
+     wctx_free(&m->wctx);
+-    backend_release(m->backend, m->cpu_backend);
++    if (m->backend) {   // a load that failed before it took the backend holds no reference
++        backend_release(m->backend, m->cpu_backend);
++    }
+     *m = {};
+ }
+diff --git a/src/fsq-tok.h b/src/fsq-tok.h
+index 8f6e616..d29c402 100644
+--- a/src/fsq-tok.h
++++ b/src/fsq-tok.h
+@@ -62,8 +62,9 @@ static int fsq_encode_index(const float * raw_vals) {
+     return index;
+ }
+ 
+-// Load tokenizer weights from DiT GGUF
+-static bool tok_ggml_load(TokGGML * m, const char * gguf_path) {
++// Load tokenizer weights from DiT GGUF, into gf (tok_ggml_load closes it if this
++// fails)
++static bool tok_ggml_load_from(TokGGML * m, GGUFModel & gf, const char * gguf_path) {
+     BackendPair bp    = backend_init("Tokenizer");
+     m->backend        = bp.backend;
+     m->cpu_backend    = bp.cpu_backend;
+@@ -80,7 +81,6 @@ static bool tok_ggml_load(TokGGML * m, const char * gguf_path) {
+     m->cfg.rope_theta        = 1000000.0f;
+     m->cfg.is_causal         = false;
+ 
+-    GGUFModel gf;
+     if (!gf_load(&gf, gguf_path)) {
+         fprintf(stderr, "[Tok] FATAL: cannot load %s\n", gguf_path);
+         return false;
+@@ -121,6 +121,28 @@ static bool tok_ggml_load(TokGGML * m, const char * gguf_path) {
+     return true;
+ }
+ 
++static void tok_ggml_free(TokGGML * m);
++
++// Load tokenizer weights from DiT GGUF. A load that fails or throws frees what
++// it made before it returns or the throw goes on: the caller deletes only the
++// struct.
++static bool tok_ggml_load(TokGGML * m, const char * gguf_path) {
++    GGUFModel gf = {};
++    try {
++        if (tok_ggml_load_from(m, gf, gguf_path)) {
++            return true;
++        }
++    } catch (...) {
++        if (gf.mapping) {
++            gf_close(&gf);
++        }
++        tok_ggml_free(m);
++        throw;
++    }
++    tok_ggml_free(m);
++    return false;
++}
++
+ // Tokenize VAE latents to FSQ codes
+ // latents: [T_25Hz, 64] time-major (from VAE encoder)
+ // codes_out: caller-allocated, at least (T_25Hz + 4) / 5 ints
+@@ -243,6 +265,8 @@ static void tok_ggml_free(TokGGML * m) {
+         ggml_backend_sched_free(m->sched);
+     }
+     wctx_free(&m->wctx);
+-    backend_release(m->backend, m->cpu_backend);
++    if (m->backend) {   // a load that failed before it took the backend holds no reference
++        backend_release(m->backend, m->cpu_backend);
++    }
+     *m = {};
+ }
+diff --git a/src/model-store.cpp b/src/model-store.cpp
+index 89f6b49..5bb6ad9 100644
+--- a/src/model-store.cpp
++++ b/src/model-store.cpp
+@@ -309,7 +309,14 @@ Qwen3GGML * store_require_text_enc(ModelStore * s, const ModelKey & k) {
+     }
+     Timer       t;
+     Qwen3GGML * m = new Qwen3GGML();
+-    if (!qwen3_load_text_encoder(m, k.path.c_str())) {
++    bool loaded = false;
++    try {   // a load that throws has freed what it made, and the struct is ours
++        loaded = qwen3_load_text_encoder(m, k.path.c_str());
++    } catch (...) {
++        delete m;
++        throw;
++    }
++    if (!loaded) {
+         delete m;
+         return nullptr;
+     }
+@@ -328,7 +335,14 @@ CondGGML * store_require_cond_enc(ModelStore * s, const ModelKey & k) {
+     }
+     Timer      t;
+     CondGGML * m = new CondGGML();
+-    if (!cond_ggml_load(m, k.path.c_str())) {
++    bool loaded = false;
++    try {   // a load that throws has freed what it made, and the struct is ours
++        loaded = cond_ggml_load(m, k.path.c_str());
++    } catch (...) {
++        delete m;
++        throw;
++    }
++    if (!loaded) {
+         delete m;
+         return nullptr;
+     }
+@@ -348,7 +362,14 @@ DiTGGML * store_require_dit(ModelStore * s, const ModelKey & k) {
+     Timer        t;
+     DiTGGML *    m       = new DiTGGML();
+     const char * adapter = k.adapter_path.empty() ? nullptr : k.adapter_path.c_str();
+-    if (!dit_ggml_load(m, k.path.c_str(), adapter, k.adapter_scale)) {
++    bool loaded = false;
++    try {   // a load that throws has freed what it made, and the struct is ours
++        loaded = dit_ggml_load(m, k.path.c_str(), adapter, k.adapter_scale);
++    } catch (...) {
++        delete m;
++        throw;
++    }
++    if (!loaded) {
+         delete m;
+         return nullptr;
+     }
+@@ -409,7 +430,14 @@ TokGGML * store_require_fsq_tok(ModelStore * s, const ModelKey & k) {
+     }
+     Timer     t;
+     TokGGML * m = new TokGGML();
+-    if (!tok_ggml_load(m, k.path.c_str())) {
++    bool loaded = false;
++    try {   // a load that throws has freed what it made, and the struct is ours
++        loaded = tok_ggml_load(m, k.path.c_str());
++    } catch (...) {
++        delete m;
++        throw;
++    }
++    if (!loaded) {
+         delete m;
+         return nullptr;
+     }
+@@ -428,7 +456,14 @@ DetokGGML * store_require_fsq_detok(ModelStore * s, const ModelKey & k) {
+     }
+     Timer       t;
+     DetokGGML * m = new DetokGGML();
+-    if (!detok_ggml_load(m, k.path.c_str())) {
++    bool loaded = false;
++    try {   // a load that throws has freed what it made, and the struct is ours
++        loaded = detok_ggml_load(m, k.path.c_str());
++    } catch (...) {
++        delete m;
++        throw;
++    }
++    if (!loaded) {
+         delete m;
+         return nullptr;
+     }
+diff --git a/src/qwen3-enc.h b/src/qwen3-enc.h
+index 3ecbb5e..32d79e8 100644
+--- a/src/qwen3-enc.h
++++ b/src/qwen3-enc.h
+@@ -314,9 +314,10 @@ static void qwen3_load_layer(WeightCtx *         wctx,
+     ly->down_proj = gf_load_tensor(wctx, gf, prefix + ".mlp.down_proj.weight");
+ }
+ 
+-// Load standalone text encoder (Qwen3-Embedding) from GGUF
++// Load standalone text encoder (Qwen3-Embedding) from GGUF, into gf
++// (qwen3_load_text_encoder closes it if this fails)
+ // gguf_path: path to the .gguf file
+-static bool qwen3_load_text_encoder(Qwen3GGML * m, const char * gguf_path) {
++static bool qwen3_load_text_encoder_from(Qwen3GGML * m, GGUFModel & gf, const char * gguf_path) {
+     // Backend init
+     BackendPair bp    = backend_init("TextEncoder");
+     m->backend        = bp.backend;
+@@ -336,7 +337,6 @@ static bool qwen3_load_text_encoder(Qwen3GGML * m, const char * gguf_path) {
+         /*is_causal*/ true,
+     };
+ 
+-    GGUFModel gf;
+     if (!gf_load(&gf, gguf_path)) {
+         fprintf(stderr, "[Load] FATAL: cannot load %s\n", gguf_path);
+         return false;
+@@ -366,6 +366,28 @@ static bool qwen3_load_text_encoder(Qwen3GGML * m, const char * gguf_path) {
+     return true;
+ }
+ 
++static void qwen3_free(Qwen3GGML * m);
++
++// Load standalone text encoder (Qwen3-Embedding) from GGUF. A load that fails
++// or throws frees what it made before it returns or the throw goes on: the
++// caller deletes only the struct.
++static bool qwen3_load_text_encoder(Qwen3GGML * m, const char * gguf_path) {
++    GGUFModel gf = {};
++    try {
++        if (qwen3_load_text_encoder_from(m, gf, gguf_path)) {
++            return true;
++        }
++    } catch (...) {
++        if (gf.mapping) {
++            gf_close(&gf);
++        }
++        qwen3_free(m);
++        throw;
++    }
++    qwen3_free(m);
++    return false;
++}
++
+ // Forward: token IDs -> hidden states
+ // token_ids: [S] int32 (CPU)
+ // output:    [H * S] float (CPU, caller-allocated)
+@@ -488,7 +510,9 @@ static void qwen3_free(Qwen3GGML * m) {
+     if (m->sched) {
+         ggml_backend_sched_free(m->sched);
+     }
+-    backend_release(m->backend, m->cpu_backend);
++    if (m->backend) {   // a load that failed before it took the backend holds no reference
++        backend_release(m->backend, m->cpu_backend);
++    }
+     wctx_free(&m->wctx);
+     *m = {};
+ }

@@ -6,6 +6,8 @@
 // {"request": the request that replays the song (score, semantic tokens, seeds), as a JSON text in a string,
 // "score": the ABC score YuE2 wrote}.
 // No input audio.
+// A run whose computation failed part-way (native/fornax_failed.h) returns FORNAX_ENGINE_DEAD, whatever else went
+// wrong: its output is dropped, and every later run fails so at once, until the model is loaded again.
 #pragma once
 #include "fornax_engine.h"
 
@@ -20,7 +22,7 @@ int fornax_yue2_run(void * h, const char * request_json, const fornax_engine_inp
                     fornax_engine_progress_cb progress, void * user);
 void fornax_yue2_cancel(void * h, int on);
 void fornax_yue2_free(void * p);
-void fornax_yue2_close(void * h);
+int fornax_yue2_close(void * h);
 
 #ifdef __cplusplus
 }

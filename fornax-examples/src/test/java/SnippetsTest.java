@@ -138,7 +138,7 @@ class SnippetsTest {
 
     /** A copy of the repository's layout with one doc, one snippet and the script. */
     static Path repo(Path dir, String doc) throws Exception {
-        Path sources = Files.createDirectories(dir.resolve("fornax-examples/src/snippets/java/org/liberationdata/fornax/snippets"));
+        Path sources = Files.createDirectories(dir.resolve("fornax-examples/src/snippets/java/org/fornax4j/snippets"));
         Files.writeString(sources.resolve("A.java"), SOURCE);
         Files.createDirectories(dir.resolve("website/src/content/docs"));
         Files.writeString(dir.resolve("website/src/content/docs/page.mdx"), "{/* snippet: A#b */}\n```java\nint y = 2;\n```\n");
@@ -180,7 +180,7 @@ class SnippetsTest {
     void aSourceWithARegionThatNeverEndsFailsWithoutWritingTheDoc(@TempDir Path dir) throws Exception {
         String stale = "<!-- snippet: A#b -->\n```java\nold\n```\n";
         Path repo = repo(dir, stale);
-        Path a = repo.resolve("fornax-examples/src/snippets/java/org/liberationdata/fornax/snippets/A.java");
+        Path a = repo.resolve("fornax-examples/src/snippets/java/org/fornax4j/snippets/A.java");
         Files.writeString(a, SOURCE.replace("[end:b]", "[end:B]"));
         assertEquals(1, run(repo, repo));
         assertEquals(stale, Files.readString(repo.resolve("README.md")));

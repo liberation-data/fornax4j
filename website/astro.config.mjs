@@ -15,6 +15,8 @@ export default defineConfig({
             social: [{ icon: 'github', label: 'GitHub', href: 'https://github.com/liberation-data/fornax4j' }],
             editLink: { baseUrl: 'https://github.com/liberation-data/fornax4j/edit/main/website/' },
             head: [
+                // Visit counts: GoatCounter, no cookies, no personal data.
+                { tag: 'script', attrs: { 'data-goatcounter': 'https://fornax4j.goatcounter.com/count', async: true, src: 'https://gc.zgo.at/count.js' } },
                 { tag: 'link', attrs: { rel: 'icon', href: '/favicon.ico', sizes: '32x32' } },
                 { tag: 'link', attrs: { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' } },
                 { tag: 'meta', attrs: { name: 'twitter:card', content: 'summary_large_image' } }
@@ -25,7 +27,9 @@ export default defineConfig({
                 // Each page's title, with Share beside it.
                 PageTitle: './src/components/docs/PageTitle.astro',
                 // Starlight's head, plus the site's share card as each page's og:image.
-                Head: './src/components/docs/Head.astro'
+                Head: './src/components/docs/Head.astro',
+                // Starlight's footer, plus a line to the docs as Markdown (/docs/download/).
+                Footer: './src/components/docs/Footer.astro'
             },
             customCss: [
                 '@fontsource/ubuntu/latin-400.css',
@@ -42,6 +46,7 @@ export default defineConfig({
                     items: [
                         { label: 'Introduction', link: '/docs/' },
                         { slug: 'docs/getting-started' },
+                        { slug: 'docs/models' },
                         'docs/platforms',
                         'docs/gpu-drivers',
                         'docs/maven-and-gradle'
@@ -53,25 +58,32 @@ export default defineConfig({
                         { slug: 'docs/guides/language-models' },
                         'docs/guides/vision',
                         'docs/guides/embeddings',
-                        { slug: 'docs/guides/jitllm', badge: { text: 'Next', variant: 'default' } },
+                        'docs/guides/detection',
+                        'docs/guides/onnx',
+                        { slug: 'docs/guides/jitllm' },
                         { slug: 'docs/guides/speech' },
                         { slug: 'docs/guides/speech-to-text' },
                         { slug: 'docs/guides/stem-separation' },
+                        'docs/guides/audio-decoding',
                         { slug: 'docs/guides/images' },
                         { slug: 'docs/guides/video' },
                         { slug: 'docs/guides/songs' },
                         { slug: 'docs/guides/models' },
-                        { slug: 'docs/guides/cli', badge: { text: 'Next', variant: 'default' } },
+                        { slug: 'docs/guides/bring-any-model' },
+                        { slug: 'docs/guides/cli' },
                         { slug: 'docs/guides/claude-code' },
-                        { slug: 'docs/guides/openai-server', badge: { text: 'Next', variant: 'default' } },
+                        { slug: 'docs/guides/local-model-server' },
+                        { slug: 'docs/guides/openai-server' },
+                        { slug: 'docs/guides/server-plugins' },
+                        { slug: 'docs/guides/fornax-api' },
                         { slug: 'docs/guides/model-pool' },
-                        { slug: 'docs/guides/threading', badge: { text: 'Next', variant: 'default' } },
-                        { slug: 'docs/guides/isolation', badge: { text: 'Next', variant: 'default' } },
-                        { slug: 'docs/guides/dispatch', badge: { text: 'Next', variant: 'default' } },
+                        { slug: 'docs/guides/threading' },
+                        { slug: 'docs/guides/isolation' },
+                        { slug: 'docs/guides/dispatch' },
                         { slug: 'docs/guides/gpu-backends' }
                     ]
                 },
-                { label: 'Benchmarks', items: [{ slug: 'docs/benchmarks' }] },
+                { label: 'Benchmarks', items: [{ slug: 'docs/benchmarks' }, 'docs/catalogue-benchmarks'] },
                 { label: 'Troubleshooting', items: [{ slug: 'docs/troubleshooting' }] },
                 { label: 'Reference', items: [{ slug: 'docs/reference' }] }
             ]

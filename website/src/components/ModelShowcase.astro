@@ -1,0 +1,414 @@
+---
+/**
+ * The landing page's "What runs on Fornax4j": the trait control and a search box, then up to six featured models of the
+ * chosen trait, then a link to all of that trait's models on the Models page. All comes first and is picked at first:
+ * its six take each kind's featured models in turn. From src/data/catalog.json, so it follows the catalogue. Each
+ * card's engine badge links to its module's tile in the Engines strip below.
+ *
+ * Searching spans every kind: typing into an empty box picks All, and shows the first six models with every word typed
+ * (in id, name, line, traits, engine, module or repo), featured or not. While the box has words, each segment shows its
+ * count ("Chat 6", "Audio 2"), and picking one narrows the cards to it. The shown segment's count is said politely once
+ * typing pauses. Escape clears it. Enter, or the "See all" link, takes the search to the Models page
+ * (/docs/models/?trait=…&q=…, no trait for All); without script the box is a plain GET form to that page.
+ *
+ * The segments sit on the left and the search box on the right, flush with the cards' right edge. When they can't
+ * share a row the search box goes above, the width of the cards, its label a placeholder (the label stays for screen
+ * readers), and the segments become one row that scrolls sideways. Both rings are the same 2px accent.
+ *
+ * Wide screens show the cards side by side. Narrow ones get the cards as a strip that
+ * scrolls sideways, with scroll snap and nothing moving on its own, and page dots under it, one per screenful: the page
+ * in focus is a larger dot in the accent colour (the page's ember, as its links: the orange is too light on the paper
+ * for a control), a page with a card in view a filled dot, and the rest a ring, each 3:1 or more against the page.
+ * A dot is a button that scrolls its page into view, and a polite live line says "Page 2 of 3". Reduced motion gets no
+ * dot animation and instant scrolling.
+ *
+ * Under the panels, whatever the trait, "Not in the list? Pull any model" links to the Bring any model guide.
+ *
+ * Without script it is the same markup: All's cards, a strip to swipe on a phone, the links, and the search
+ * form, which submits to the Models page.
+ */
+import catalogData from '../data/catalog.json';
+import TraitControl from './TraitControl.astro';
+import { ALL, formatBytes, licenseLabel, rankedIn, searchText, seeAll, showcase, traitSegments, type Catalog } from '../lib/catalog';
+import { engineAnchor } from '../lib/engines';
+
+const catalog = catalogData as unknown as Catalog;
+const segments = traitSegments(catalog);
+const first = ALL;
+---
+<section class="showcase" id="models" aria-labelledby="showcase-title">
+    <div class="wrap">
+        <header>
+            <p class="eyebrow">What runs on Fornax4j</p>
+            <h2 id="showcase-title">A world of models, one JVM.</h2>
+            <p>A few of the {catalog.models.length} models in Fornax4j’s catalogue, each a <code>fornax pull</code> away, pinned to the files it was tested with.</p>
+        </header>
+        <div class="tools">
+            <TraitControl segments={segments} selected={first} label="Models by trait" narrow="scroll" />
+            <form class="find" action="/docs/models/" method="get" role="search" aria-label="Models" data-showcase-search>
+                <label for="showcase-q">Search</label>
+                {/* the stacked placeholder by default: without script, a narrow screen hides the label and still says "Search" */}
+                <input id="showcase-q" type="search" name="q" placeholder="Search: name, trait or engine" autocomplete="off" enterkeyhint="search"
+                       data-placeholder-wide="Name, trait or engine" data-placeholder-narrow="Search: name, trait or engine" />
+                <input type="hidden" name="trait" disabled data-search-trait />
+            </form>
+        </div>
+        {segments.map((s) => {
+            const cards = rankedIn(catalog, s.id);
+            const { shown } = showcase(cards, '');
+            const label = s.id === ALL ? '' : s.label.toLowerCase();
+            const all = seeAll(s.id, label, s.count, '');
+            return (
+                <div class="trait-panel" data-panel={s.id} data-label={label} hidden={s.id !== first}>
+                    <ul class="strip" aria-label={`${s.label} models`} tabindex="0">
+                        {cards.map((m, i) => (
+                            <li class="model" data-featured={String(m.featured)} data-text={searchText(m)} hidden={!shown.includes(i)}>
+                                <h3>{m.title}</h3>
+                                <p class="line">{m.line}</p>
+                                <p class="facts">
+                                    <span>{formatBytes(m.downloadBytes)}</span>
+                                    <span>{licenseLabel(m.license.name)}</span>
+                                    {m.gated && <span>Gated</span>}
+                                    <a class="engine" href={`#${engineAnchor(m.engine.module)}`}><span class="sr">Engine: </span>{m.engine.name}</a>
+                                </p>
+                                <p class="pull" data-copy-fallback><code>fornax pull {m.id}</code></p>
+                                <button type="button" class="pull" data-copy={`fornax pull ${m.id}`} aria-label={`Copy fornax pull ${m.id}`} hidden>
+                                    <code>fornax pull {m.id}</code>
+                                    <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H6a2 2 0 0 0-2 2v12h2V3h10zm3 4H10a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H10V7h9z" fill="currentColor" /></svg>
+                                </button>
+                            </li>
+                        ))}
+                    </ul>
+                    <p class="empty" data-empty hidden></p>
+                    <div class="dots" role="group" aria-label={`${s.label} models, by page`} hidden></div>
+                    <p class="all"><a href={all.href} data-see-all>{all.text}</a></p>
+                </div>
+            );
+        })}
+        <p class="any"><a href="/docs/guides/bring-any-model/">Not in the list? Pull any model</a></p>
+        <p class="sr" aria-live="polite" data-showcase-status></p>
+        <p class="sr" aria-live="polite" data-search-status></p>
+    </div>
+</section>
+
+<style>
+    .showcase { padding: 96px 32px; background: var(--paper); border-top: 1px solid var(--line); }
+    .showcase header { max-width: 760px; margin-bottom: 28px; }
+    .showcase header > p:not(.eyebrow) { margin: 16px 0 0; font-size: 18px; line-height: 1.6; color: var(--muted); }
+    .showcase h2 { margin-top: 12px; }
+    /* Segments left, search right. Wrapped, the search row goes on top (wrap-reverse) and takes the whole width. */
+    .tools { display: flex; flex-wrap: wrap-reverse; align-items: center; gap: 12px 20px; }
+    .find { display: flex; align-items: center; gap: 10px; flex: 1 1 240px; max-width: 300px; margin-left: auto; }
+    .find label { font-size: 15px; font-weight: 500; color: var(--ink); }
+    .find input {
+        flex: 1; min-width: 0; min-height: 44px; padding: 0 12px; border: 1px solid #9a8276; border-radius: 8px; background: #fff;
+        color: var(--ink); font: inherit; font-size: 15px;
+        /* no intrinsic width: the form's 240px basis, not the input's own size, decides when the row wraps */
+        width: 0;
+    }
+    /* one 2px ring, the selected segment's accent, over the box's border */
+    .find input:focus-visible { outline: 2px solid #a33a0c; outline-offset: -1px; border-color: #a33a0c; }
+    .trait-panel { margin-top: 24px; }
+    .model[hidden] { display: none; }
+    .model .facts a.engine { position: relative; padding: 2px 8px; border-radius: 999px; border: 1px solid #c9a58c; color: #8a2f08; font-weight: 500; text-decoration: none; }
+    .model .facts a.engine:hover { border-color: var(--ember); text-decoration: underline; }
+    .model .facts a.engine:focus-visible { outline: 3px solid #a33a0c; outline-offset: 2px; }
+    .empty { margin: 0; font-size: 17px; color: var(--muted); overflow-wrap: anywhere; }
+    .all a { overflow-wrap: anywhere; }
+    .empty[hidden] { display: none; }
+    .strip { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
+    .model { display: flex; flex-direction: column; gap: 10px; padding: 20px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); }
+    .model h3 { margin: 0; font-size: 19px; font-weight: 700; }
+    .model .line { margin: 0; flex: 1; font-size: 15px; line-height: 1.5; color: var(--muted); }
+    .model .facts { margin: 0; display: flex; flex-wrap: wrap; gap: 6px; font-size: 13px; }
+    .model .facts > span { padding: 2px 8px; border-radius: 999px; background: var(--tint); color: var(--ink); }
+    .pull {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 40px; padding: 8px 12px;
+        margin: 0; border: 1px solid #9a8276; border-radius: 8px; background: #fff; color: var(--ink); cursor: pointer; text-align: left;
+    }
+    .pull[hidden] { display: none; }
+    p.pull, p.pull:hover { cursor: auto; border-color: #9a8276; }
+    .pull code { padding: 0; background: none; font-size: 13px; overflow-wrap: anywhere; }
+    .pull svg { flex: none; }
+    .pull:hover { border-color: var(--ember); }
+    .pull:focus-visible, .dots :global(button:focus-visible), .strip:focus-visible, .all a:focus-visible, .any a:focus-visible { outline: 3px solid #a33a0c; outline-offset: 2px; }
+    /* The strip spans the screen on a phone: its ring goes inside, or its sides are off the edge. */
+    .strip:focus-visible { outline-offset: -3px; }
+    .pull.done { border-color: #a33a0c; }
+    .pull.done code::after { content: ' · Copied'; color: #a33a0c; font-weight: 700; }
+    .all { margin: 20px 0 0; font-size: 17px; font-weight: 700; }
+    .all a::after, .any a::after { content: ' →'; }
+    /* under every trait's link: any Hugging Face model, beyond the catalogue */
+    .any { margin: 8px 0 0; font-size: 15px; }
+    .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+    @media (max-width: 1000px) {
+        .strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        /* stacked: the search box on its own row above the segments, as wide as the cards; its label a placeholder */
+        .find { flex-basis: 100%; max-width: none; }
+        .find label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    }
+    /* Narrow: a strip to swipe, the next card peeking in at the edge. */
+    @media (max-width: 760px) {
+        .showcase { padding: 64px 0; }
+        .showcase header, .tools, .all, .any, .empty { padding: 0 16px; }
+        .strip {
+            display: flex; gap: 12px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory;
+            scroll-padding: 0 16px; padding: 4px 16px 8px; scrollbar-width: none; scroll-behavior: smooth;
+        }
+        .strip::-webkit-scrollbar { display: none; }
+        .model { flex: 0 0 min(82%, 320px); scroll-snap-align: start; }
+        /* the badge's target is taller than the pill */
+        .model .facts a.engine::after { content: ''; position: absolute; inset: -8px -4px; }
+        .dots { display: flex; justify-content: center; align-items: center; gap: 2px; margin-top: 12px; }
+        .dots[hidden] { display: none; }
+    }
+    /* A dot is a 24px target around a small mark. */
+    .dots :global(button) { width: 24px; height: 24px; padding: 0; border: 0; background: none; cursor: pointer; display: grid; place-items: center; }
+    .dots :global(button)::before {
+        content: ''; box-sizing: border-box; width: 8px; height: 8px; border-radius: 50%; border: 1.5px solid rgba(42, 26, 18, 0.55);
+        transition: width 0.2s ease, height 0.2s ease, background-color 0.2s ease, border-color 0.2s ease;
+    }
+    .dots :global(button[data-state='near'])::before { background: rgba(42, 26, 18, 0.55); }
+    .dots :global(button[data-state='active'])::before { width: 12px; height: 12px; border-color: var(--ember); background: var(--ember); }
+    @media (forced-colors: active) {
+        .dots :global(button)::before { border-color: ButtonText; }
+        .dots :global(button[data-state='near'])::before { background: ButtonText; }
+        .dots :global(button[data-state='active'])::before { border-color: Highlight; background: Highlight; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .strip { scroll-behavior: auto; }
+        .dots :global(button)::before { transition: none; }
+    }
+</style>
+
+<script>
+    import { ALL, activePage, dotStates, pageCount, seeAll, showcase } from '../lib/catalog';
+    import { enableCopy } from '../lib/copy';
+
+    const section = document.querySelector<HTMLElement>('.showcase');
+    if (section) {
+        const control = section.querySelector<HTMLElement>('[data-trait-control]');
+        const status = section.querySelector<HTMLElement>('[data-showcase-status]')!;
+        const panels = [...section.querySelectorAll<HTMLElement>('[data-panel]')];
+        const narrow = matchMedia('(max-width: 760px)');
+        const still = matchMedia('(prefers-reduced-motion: reduce)');
+        const current = () => panels.find((p) => !p.hidden) ?? panels[0];
+        const form = section.querySelector<HTMLFormElement>('[data-showcase-search]')!;
+        const input = form.querySelector<HTMLInputElement>('input[name="q"]')!;
+        /** A strip's cards that the trait and the search show. */
+        const shownCards = (strip: HTMLElement) => ([...strip.children] as HTMLElement[]).filter((c) => !c.hidden);
+
+        /** The layout the dots were built for: a panel, its pages and cards to a page. Rebuilt only when it changes. */
+        let built = { panel: null as HTMLElement | null, pages: 0, perPage: 0, step: 0, cards: '' };
+        let teardown = () => {};
+
+        /** The page dots of one panel's strip, for its width, kept in step with its scroll. */
+        const dots = (panel: HTMLElement, pages: number, perPage: number, step: number) => {
+            const strip = panel.querySelector<HTMLElement>('.strip')!;
+            const box = panel.querySelector<HTMLElement>('.dots')!;
+            const cards = shownCards(strip);
+            // A rebuild under the keyboard keeps focus on the same dot, or the nearest.
+            const focused = [...box.children].indexOf(document.activeElement as Element);
+            const title = (c: HTMLElement) => c.querySelector('h3')?.textContent ?? '';
+            const buttons = Array.from({ length: pages }, (_, p) => {
+                const b = document.createElement('button');
+                b.type = 'button';
+                b.setAttribute('aria-label', `Show ${cards.slice(p * perPage, (p + 1) * perPage).map(title).join(', ')}`);
+                b.addEventListener('click', () => {
+                    const left = p === pages - 1 ? strip.scrollWidth : cards[p * perPage].offsetLeft - cards[0].offsetLeft;
+                    strip.scrollTo({ left, behavior: still.matches ? 'auto' : 'smooth' });
+                });
+                return b;
+            });
+            box.replaceChildren(...buttons);
+            box.hidden = false;
+            if (focused >= 0) buttons[Math.min(focused, pages - 1)].focus();
+            const visible = new Set<number>();
+            let active = -1, said = `Page 1 of ${pages}`, speak = 0;
+            const paint = () => {
+                const now = activePage(strip.scrollLeft, strip.scrollWidth - strip.clientWidth, step * perPage, pages);
+                dotStates(pages, perPage, now, visible).forEach((state, p) => {
+                    buttons[p].dataset.state = state;
+                    if (state === 'active') buttons[p].setAttribute('aria-current', 'true');
+                    else buttons[p].removeAttribute('aria-current');
+                });
+                if (now === active) return;
+                const first = active < 0;
+                active = now;
+                if (first) return;
+                // Said once the scroll settles, not at every page passed on the way.
+                clearTimeout(speak);
+                speak = window.setTimeout(() => {
+                    const line = `Page ${active + 1} of ${pages}`;
+                    if (line !== said) status.textContent = said = line;
+                }, 400);
+            };
+            const seen = new IntersectionObserver((entries) => {
+                for (const e of entries) {
+                    const i = cards.indexOf(e.target as HTMLElement);
+                    if (e.isIntersecting && e.intersectionRatio >= 0.5) visible.add(i);
+                    else visible.delete(i);
+                }
+                paint();
+            }, { root: strip, threshold: [0, 0.5, 1] });
+            cards.forEach((c) => seen.observe(c));
+            let queued = false;
+            const onScroll = () => {
+                if (queued) return;
+                queued = true;
+                requestAnimationFrame(() => { queued = false; paint(); });
+            };
+            strip.addEventListener('scroll', onScroll, { passive: true });
+            paint();
+            return () => {
+                seen.disconnect();
+                strip.removeEventListener('scroll', onScroll);
+                clearTimeout(speak);
+            };
+        };
+
+        /** Dots for the shown panel, if its strip scrolls; none on wide screens, where every card is in view. */
+        const layout = () => {
+            const panel = current();
+            const strip = panel.querySelector<HTMLElement>('.strip')!;
+            const cards = shownCards(strip);
+            const scrolls = narrow.matches && strip.scrollWidth > strip.clientWidth + 2;
+            const step = cards.length > 1 ? cards[1].offsetLeft - cards[0].offsetLeft : strip.clientWidth;
+            const perPage = scrolls ? Math.max(1, Math.floor((strip.clientWidth - 16) / step + 0.1)) : 0;
+            const pages = scrolls ? pageCount(cards.length, perPage) : 0;
+            const ids = cards.map((c) => c.dataset.text).join('\n');
+            if (built.panel === panel && built.pages === pages && built.perPage === perPage && built.step === step && built.cards === ids) return;
+            // Focus on a dot or the strip that goes away (the page widened, or zoomed out) moves to the panel's link.
+            const box = panel.querySelector<HTMLElement>('.dots')!;
+            const held = box.contains(document.activeElement) || document.activeElement === strip;
+            teardown();
+            status.textContent = '';
+            teardown = () => {};
+            for (const p of panels) if (p !== panel) p.querySelector<HTMLElement>('.dots')!.hidden = true;
+            built = { panel, pages, perPage, step, cards: ids };
+            if (!scrolls) {
+                box.hidden = true;
+                box.replaceChildren();
+                strip.removeAttribute('tabindex');
+                // the link, or the search box when no card matches and the link is gone
+                if (held) (panel.querySelector<HTMLElement>('.all:not([hidden]) a') ?? input).focus();
+                return;
+            }
+            // The strip scrolls by keyboard too (focusable in the markup, for a phone without script).
+            strip.tabIndex = 0;
+            teardown = dots(panel, pages, perPage, step);
+        };
+
+        const traitField = form.querySelector<HTMLInputElement>('[data-search-trait]')!;
+        const searchStatus = section.querySelector<HTMLElement>('[data-search-status]')!;
+        const models = (n: number) => (n === 1 ? 'model' : 'models');
+        /** "chat " for a segment, nothing for All. */
+        const kind = (panel: HTMLElement) => (panel.dataset.label ? `${panel.dataset.label} ` : '');
+
+        /** Each panel's cards for the search, with its "See all" link and its no-match line to suit, and each segment's count. */
+        const search = () => {
+            const query = input.value.trim();
+            const counts: Record<string, number> = {};
+            for (const panel of panels) {
+                const cards = [...panel.querySelectorAll<HTMLElement>('.model')];
+                const { shown, matched } = showcase(cards.map((c) => ({ featured: c.dataset.featured === 'true', text: c.dataset.text ?? '' })), query);
+                cards.forEach((c, i) => { c.hidden = !shown.includes(i); });
+                panel.dataset.matched = String(matched);
+                counts[panel.dataset.panel!] = matched;
+                const all = panel.querySelector<HTMLAnchorElement>('[data-see-all]')!;
+                const link = seeAll(panel.dataset.panel!, panel.dataset.label!, matched, query);
+                all.href = link.href;
+                all.textContent = link.text;
+                all.parentElement!.hidden = query !== '' && matched === 0;
+                const empty = panel.querySelector<HTMLElement>('[data-empty]')!;
+                empty.hidden = query === '' || matched > 0;
+                if (!empty.hidden) {
+                    if (panel.dataset.panel === ALL) {
+                        empty.textContent = `No model matches “${query}”.`;
+                    } else {
+                        const everywhere = document.createElement('a');
+                        everywhere.href = `/docs/models/?${new URLSearchParams({ q: query })}`;
+                        everywhere.textContent = 'Search every model';
+                        empty.replaceChildren(`No ${kind(panel)}model matches “${query}”. `, everywhere);
+                    }
+                }
+            }
+            control?.dispatchEvent(new CustomEvent('trait-counts', { detail: query ? counts : null }));
+            syncTrait();
+        };
+        /** Enter searches the shown trait on the Models page, or every trait for All or when none of this one's models match. */
+        const syncTrait = () => {
+            const panel = current();
+            traitField.value = panel.dataset.panel!;
+            traitField.disabled = panel.dataset.panel === ALL || (input.value.trim() !== '' && panel.dataset.matched === '0');
+        };
+        /** The shown trait's count, said once typing pauses, and not again while it says the same. */
+        let saying = 0, lastSaid = '';
+        const say = () => {
+            clearTimeout(saying);
+            saying = window.setTimeout(() => {
+                const panel = current();
+                const query = input.value.trim();
+                const n = Number(panel.dataset.matched);
+                const line = !query ? `Showing featured ${kind(panel)}models`
+                    : n === 0 ? `No ${kind(panel)}model matches “${query}”`
+                    : `${n} ${kind(panel)}${models(n)} ${n === 1 ? 'matches' : 'match'} “${query}”`;
+                if (line !== lastSaid) searchStatus.textContent = lastSaid = line;
+            }, 600);
+        };
+        /** The panel for a segment, shown, at its start. */
+        const showPanel = (id: string) => {
+            for (const p of panels) p.hidden = p.dataset.panel !== id;
+            current().querySelector<HTMLElement>('.strip')!.scrollLeft = 0;
+            observeWidth();
+        };
+        let searching = input.value.trim() !== '';
+        const run = () => {
+            const shownNow = () => shownCards(current().querySelector<HTMLElement>('.strip')!).map((c) => c.dataset.text).join('\n');
+            const before = shownNow();
+            // A new search spans every kind: All, whichever segment was picked. Picking one then narrows it.
+            const now = input.value.trim() !== '';
+            if (now && !searching && current().dataset.panel !== ALL) {
+                control?.dispatchEvent(new CustomEvent('trait-set', { detail: ALL }));
+                showPanel(ALL);
+            }
+            searching = now;
+            search();
+            // back to the start only when the cards changed, so refining a search keeps the page swiped to
+            if (shownNow() !== before) current().querySelector<HTMLElement>('.strip')!.scrollLeft = 0;
+            layout();
+            say();
+        };
+        input.addEventListener('input', run);
+        // Stacked, the label is for screen readers only, and the placeholder says what the box is.
+        const stacked = matchMedia('(max-width: 1000px)');
+        const placeholder = () => { input.placeholder = (stacked.matches ? input.dataset.placeholderNarrow : input.dataset.placeholderWide) ?? ''; };
+        stacked.addEventListener('change', placeholder);
+        placeholder();
+        // an empty box has nothing to take to the Models page
+        form.addEventListener('submit', (e) => { if (!input.value.trim()) e.preventDefault(); });
+        input.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape' || !input.value) return;
+            e.preventDefault();
+            input.value = '';
+            run();
+        });
+        search();
+
+        control?.addEventListener('trait-change', (e) => {
+            showPanel((e as CustomEvent<string>).detail);
+            syncTrait();
+            layout();
+            if (input.value.trim()) say();
+        });
+        narrow.addEventListener('change', layout);
+        // The shown strip's width decides the dots: watch it, not the page's height.
+        let resized = 0;
+        const widths = new ResizeObserver(() => { clearTimeout(resized); resized = window.setTimeout(layout, 150); });
+        const observeWidth = () => { widths.disconnect(); widths.observe(current().querySelector('.strip')!); };
+        observeWidth();
+        layout();
+        enableCopy(section, (copied) => { status.textContent = `Copied ${copied}`; });
+    }
+</script>

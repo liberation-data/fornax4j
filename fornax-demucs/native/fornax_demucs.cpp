@@ -2,6 +2,8 @@
 // As a Fornax single-model engine: native/fornax_engine.h's contract, keys in fornax_demucs.h.
 #include "fornax_demucs.h"
 #include "fornax_engine_support.h"
+#include "fornax_log.h"
+#include "fornax_failed.h"
 #include "libstems_v1.h"
 #include "ggml.h"
 
@@ -15,8 +17,6 @@
 using namespace fornax_engine;
 
 namespace {
-bool verbose() { return getenv("FORNAX_VERBOSE") != nullptr; }
-
 const stems_api_v1 * api() {
     static const stems_api_v1 * a = stems_get_api(STEMS_ABI_VERSION_1);
     return a;
@@ -24,6 +24,7 @@ const stems_api_v1 * api() {
 }  // namespace
 
 struct fornax_demucs {
+    fornax_failed::breaker failed;  // open once a run failed part-way: every later one is refused (fornax_failed.h)
     stems_context * ctx = nullptr;
     stems_model_info_v1 info{};
     std::atomic<bool> cancel{false};
@@ -37,6 +38,8 @@ extern "C" {
 const char * fornax_demucs_last_error(void) { return error().c_str(); }
 
 void * fornax_demucs_open(const char * config_json) {
+    if (const char * why = fornax_failed::load_scope::refusal()) { fail(why, 0); return nullptr; }
+    fornax_failed::load_scope loading;
     Json c(config_json);
     if (!c.ok()) { fail("the config isn't a JSON object", 0); return nullptr; }
     std::string model_path = c.str("model"), device = c.str("device");
@@ -46,13 +49,11 @@ void * fornax_demucs_open(const char * config_json) {
     if (!a) { fail("libstems ABI v1 is not available", 0); return nullptr; }
     static bool inited = false;
     if (!inited) {
-        // Quiet by default: only ggml's errors, unless FORNAX_VERBOSE is set. (stems.cpp itself prints a line or two
-        // naming the backend it chose.)
-        if (!verbose()) {
-            ggml_log_set([](ggml_log_level level, const char * text, void *) {
-                if (level >= GGML_LOG_LEVEL_ERROR) fputs(text, stderr);
-            }, nullptr);
-        }
+        // Quiet by default: only ggml's errors, unless FORNAX_VERBOSE is set; made printable either way (fornax_log.h).
+        // (stems.cpp itself prints a line or two naming the backend it chose.)
+        ggml_log_set([](ggml_log_level level, const char * text, void *) {
+            if (level >= GGML_LOG_LEVEL_ERROR || fornax_log::verbose()) fornax_log::print(text);
+        }, nullptr);
         inited = true;
     }
     stems_context_config_v1 cfg{};
@@ -74,7 +75,8 @@ void * fornax_demucs_open(const char * config_json) {
     a->model_info_init(&h->info);
     if (a->model_info(h->ctx, &h->info, &err) != STEMS_STATUS_OK_V1) {
         fail(err.message, 0);
-        fornax_demucs_close(h);
+        a->context_destroy(h->ctx);  // not close: in this load's scope, which keeps what a failed compute leaves
+        delete h;
         return nullptr;
     }
     std::string sources;
@@ -92,6 +94,10 @@ int fornax_demucs_run(void * handle, const char * request_json, const fornax_eng
     auto * h = static_cast<fornax_demucs *>(handle);
     const stems_api_v1 * a = api();
     clear_output(out);
+    // A computation that fails part-way, where libstems catches the throw itself or a Metal buffer fails, fails the run
+    // and every later one (fornax_failed.h): each of libstems' graphs is waited for as it is computed
+    // (ggml_backend_graph_compute), so the last one has been when separate returns.
+    const int rc = fornax_failed::guarded_compute(h->failed, FORNAX_ENGINE_DEAD, (int) STEMS_STATUS_INTERNAL_ERROR_V1, fail, [&]() -> int {
     Json r(request_json && *request_json ? request_json : "{}");
     if (!r.ok()) return fail("malformed request JSON", FORNAX_ENGINE_INVALID);
     if (!in || !in->samples || in->frames <= 0 || in->channels <= 0 || in->sample_rate <= 0)
@@ -115,6 +121,9 @@ int fornax_demucs_run(void * handle, const char * request_json, const fornax_eng
     h->progress = progress;
     h->user = user;
     req.callback_user = h;
+    // The poll only reads the flag, and ticks nothing (fornax_engine.h): HTDemucs makes it its backend's abort callback too
+    // (native/patches/stems.cpp/0014), asked inside a chunk's graph, where the caller must not hold the run. Each pass's
+    // progress, sent between graphs on this thread, is the run's step boundary instead.
     req.should_cancel = [](void * u) -> int32_t { return static_cast<fornax_demucs *>(u)->cancel.load() ? 1 : 0; };
     if (progress) {
         req.on_progress = [](void * u, const stems_progress_v1 * p) {
@@ -128,7 +137,7 @@ int fornax_demucs_run(void * handle, const char * request_json, const fornax_eng
     stems_error_v1 err{};
     err.size = sizeof err;
     a->error_init(&err);
-    int32_t rc = a->separate(h->ctx, &req, &res, &err);  // catches its own exceptions
+    const int32_t rc = a->separate(h->ctx, &req, &res, &err);  // catches its own exceptions, a compute's among them
     h->progress = nullptr;
     h->user = nullptr;
     if (rc != STEMS_STATUS_OK_V1) {
@@ -137,30 +146,51 @@ int fornax_demucs_run(void * handle, const char * request_json, const fornax_eng
         return fail(err.message, rc == STEMS_STATUS_INVALID_ARGUMENT_V1 ? FORNAX_ENGINE_INVALID : rc);
     }
     // libstems allocates its result with malloc and frees it with free; the caller takes it over, sources x channels
-    // planes of the input's frames.
+    // planes of the input's frames. Should the computation have failed part-way (libstems catches that itself), these
+    // stems may be garbage: guarded_compute then fails the run, and drop_output below frees them.
     out->samples = res.samples;
     out->frames = in->frames;
     out->channels = (int32_t) (h->info.n_sources * h->info.audio_channels);
     out->sample_rate = in->sample_rate;
-    const int done = guarded((int) STEMS_STATUS_OUT_OF_MEMORY_V1, [&] {
+    return guarded((int) STEMS_STATUS_OUT_OF_MEMORY_V1, [&] {
         std::string sources;
         for (uint32_t i = 0; i < h->info.n_sources; i++) sources += (i ? ", " : "") + quote(h->info.source_names[i]);
         out->json = dup("{\"sources\": [" + sources + "]}");
         return 0;
     });
-    if (done != 0) drop_output(out);
-    return done;
+    });
+    if (rc != 0) drop_output(out);
+    return rc;
 }
 
 void fornax_demucs_cancel(void * h, int on) { if (h) static_cast<fornax_demucs *>(h)->cancel = on != 0; }
 
+#ifdef FORNAX_TEST_THROW  // a test build's alone: see ggml-backend.cpp's patch
+void fornax_test_throw_at(int n);
+void fornax_test_fail_at(int n);
+void fornax_test_any_at(int n);
+int fornax_test_count(int what);
+void fornax_demucs_test_throw_at(int n) { fornax_test_throw_at(n); }
+void fornax_demucs_test_fail_at(int n) { fornax_test_fail_at(n); }
+void fornax_demucs_test_any_at(int n) { fornax_test_any_at(n); }
+int fornax_demucs_test_count(int what) { return fornax_test_count(what); }
+#endif
+#ifdef FORNAX_GPU_TEST_COUNTER  // a test build's alone: the Metal failure count, moved by hand (fornax_failed.h)
+static std::atomic<uint64_t> g_gpu_test_failures{0};
+uint64_t fornax_gpu_test_failures(void) { return g_gpu_test_failures.load(); }
+void fornax_demucs_test_gpu_fail(void) { g_gpu_test_failures++; }
+#endif
+
 void fornax_demucs_free(void * p) { std::free(p); }
 
-void fornax_demucs_close(void * handle) {
+int fornax_demucs_close(void * handle) {
     auto * h = static_cast<fornax_demucs *>(handle);
-    if (!h) return;
-    if (h->ctx) api()->context_destroy(h->ctx);
+    if (!h) return 0;
+    // A failed model is freed too, unless its free fails part-way (fornax_failed.h's guarded_close).
+    if (!fornax_failed::guarded_close(h->failed, [&] { if (h->ctx) api()->context_destroy(h->ctx); }))
+        return fail(fornax_failed::KEPT, FORNAX_ENGINE_DEAD);
     delete h;
+    return 0;
 }
 
 }  // extern "C"

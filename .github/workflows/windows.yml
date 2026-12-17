@@ -14,6 +14,7 @@ on:
       - 'build.gradle'
       - 'settings.gradle'
       # The Java that loads the natives and runs the model below (worker JVMs included), and the scripts that drive it.
+      - 'fornax-api/src/main/**'
       - 'fornax-core/src/main/**'
       - 'fornax-llama/src/main/**'
       - '.github/scripts/**'
@@ -105,6 +106,10 @@ jobs:
               echo "::error::$(basename "$dll") exports ggml's symbols, which would clash with another engine's ggml"; exit 1
             fi
           done
+          # fornax-sd binds the fornax_sd shim when it loads (patch 0031 builds it into sd.cpp's DLL)
+          if ! objdump -p "$dir/stable-diffusion.dll" | sed -n '/\[Ordinal\/Name Pointer\] Table/,/^$/p' | grep -E '\bfornax_sd_generate_image$' > /dev/null; then
+            echo "::error::stable-diffusion.dll has no fornax_sd shim"; exit 1
+          fi
 
       # The Vulkan build needs a Vulkan device: MSYS2's Mesa has lavapipe, which runs Vulkan on the CPU. vulkan-1.dll and
       # lavapipe's own DLLs are in ucrt64/bin.
@@ -192,9 +197,9 @@ jobs:
             New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/models" | Out-Null
             curl.exe -fsSL --retry 3 -o $gguf https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories15M-q4_0.gguf
           }
-          ./gradlew --no-daemon :fornax-llama:jar
+          ./gradlew --no-daemon :fornax-api:jar :fornax-llama:jar
           $jar = { param($m) (Get-ChildItem "$m/build/libs/$m-*.jar" | Where-Object { $_.Name -notmatch 'sources|javadoc' } | Select-Object -First 1).FullName }
-          $cp = (& $jar fornax-core) + ';' + (& $jar fornax-llama)
+          $cp = (& $jar fornax-api) + ';' + (& $jar fornax-core) + ';' + (& $jar fornax-llama)
           $layers = if ('${{ matrix.backend }}' -eq 'vulkan') { '-1' } else { '0' }
           $env:FORNAX_VERBOSE = '1'   # the engines' log, which names the Vulkan device
           # ggml skips a CPU-type Vulkan device, which lavapipe is, unless it's named: device 0, the only one there.

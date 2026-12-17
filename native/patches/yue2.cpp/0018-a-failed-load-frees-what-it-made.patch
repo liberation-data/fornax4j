@@ -1,0 +1,295 @@
+yue2.cpp: a failed load frees what it made.
+
+The NAR's, the audio tokenizer's, SheetSage's and MERT's loads returned false when their weights didn't fit in memory,
+and threw when a tensor was missing from the file (0005), without freeing what they had made: their reference to the
+backend, the scheduler, the weights' context and staging, the graph arena, the GGUF they had open, and for the audio
+tokenizer and SheetSage the MERT they had loaded; and on a throw the store lost the model it was loading. Each failed
+load leaked, a retry leaked again, and the reference left counted kept the backend alive after the last model was
+closed. Each load now frees what it made before it returns false or the throw goes on (as 0014's LM and VAE loads do: a
+*_load_from in a load that cleans up), and the store deletes the model it was loading on a throw. The NAR's, the audio
+tokenizer's and SheetSage's frees release the backend only if the load took it (each takes it after reading its file's
+config), and the audio tokenizer's and SheetSage's leave the struct zeroed, so a second free does nothing. The next load
+of a good file works. Tested by native/test/exits.sh.
+
+diff --git a/src/audio-tokenizer.h b/src/audio-tokenizer.h
+index 59dc059..9d9547e 100644
+--- a/src/audio-tokenizer.h
++++ b/src/audio-tokenizer.h
+@@ -100,10 +100,10 @@ static void atok_load_layer(WeightCtx * w, const GGUFModel & gf, AtokLayer * l,
+     l->fc2_b = gf_load_tensor(w, gf, p + ".linear2.bias");
+ }
+ 
+-// Load the head from its GGUF and MERT from the GGUF beside it
+-static bool atok_load(AudioTokenizer * m, const char * gguf_path) {
+-    *m           = {};
+-    GGUFModel gf = {};
++// Load the head from its GGUF and MERT from the GGUF beside it, into gf
++// (atok_load closes it if this fails)
++static bool atok_load_from(AudioTokenizer * m, GGUFModel & gf, const char * gguf_path) {
++    *m = {};
+     if (!gf_load(&gf, gguf_path)) {
+         fprintf(stderr, "[Tokenizer] FATAL: cannot load %s\n", gguf_path);
+         return false;
+@@ -151,6 +151,28 @@ static bool atok_load(AudioTokenizer * m, const char * gguf_path) {
+     return true;
+ }
+ 
++static void atok_free(AudioTokenizer * m);
++
++// Load the head from its GGUF and MERT from the GGUF beside it. A load that
++// fails or throws frees what it made before it returns or the throw goes on: the
++// caller deletes only the struct.
++static bool atok_load(AudioTokenizer * m, const char * gguf_path) {
++    GGUFModel gf = {};
++    try {
++        if (atok_load_from(m, gf, gguf_path)) {
++            return true;
++        }
++    } catch (...) {
++        if (gf.mapping) {
++            gf_close(&gf);
++        }
++        atok_free(m);
++        throw;
++    }
++    atok_free(m);
++    return false;
++}
++
+ static void atok_free(AudioTokenizer * m) {
+     graph_arena_free(&m->arena);
+     mert_free(&m->mert);
+@@ -158,7 +180,10 @@ static void atok_free(AudioTokenizer * m) {
+     if (m->sched) {
+         ggml_backend_sched_free(m->sched);
+     }
+-    backend_release(m->backend, m->cpu_backend);
++    if (m->backend) {   // a load that failed before it took the backend holds no reference
++        backend_release(m->backend, m->cpu_backend);
++    }
++    *m = {};
+ }
+ 
+ // The MERT state after the tokenizer layer of one chunk: n samples at 24 kHz
+diff --git a/src/mert.h b/src/mert.h
+index dd2d584..408ba9b 100644
+--- a/src/mert.h
++++ b/src/mert.h
+@@ -196,9 +196,13 @@ static std::string mert_beside(const std::string & head_path, const std::string
+ }
+ 
+ // Load the encoder from its GGUF onto a backend, the LoRA terms of the model
+-// built on it merged into its projections
+-static bool mert_load(Mert * m, const std::string & path, ggml_backend_t backend, const AdapterTerms & lora) {
+-    GGUFModel gf = {};
++// built on it merged into its projections, into gf (mert_load closes it if this
++// fails)
++static bool mert_load_from(Mert *               m,
++                           GGUFModel &          gf,
++                           const std::string &  path,
++                           ggml_backend_t       backend,
++                           const AdapterTerms & lora) {
+     if (!gf_load(&gf, path.c_str())) {
+         fprintf(stderr, "[MERT] FATAL: cannot load %s\n", path.c_str());
+         return false;
+@@ -250,6 +254,29 @@ static bool mert_load(Mert * m, const std::string & path, ggml_backend_t backend
+     return ok;
+ }
+ 
++static void mert_free(Mert * m);
++
++// Load the encoder from its GGUF onto a backend, the LoRA terms of the model
++// built on it merged into its projections. A load that fails or throws frees
++// what it made (its weights; the backend is the caller's) before it returns or
++// the throw goes on.
++static bool mert_load(Mert * m, const std::string & path, ggml_backend_t backend, const AdapterTerms & lora) {
++    GGUFModel gf = {};
++    try {
++        if (mert_load_from(m, gf, path, backend, lora)) {
++            return true;
++        }
++    } catch (...) {
++        if (gf.mapping) {
++            gf_close(&gf);
++        }
++        mert_free(m);
++        throw;
++    }
++    mert_free(m);
++    return false;
++}
++
+ static void mert_free(Mert * m) {
+     wctx_free(&m->wctx);
+ }
+diff --git a/src/model-store.cpp b/src/model-store.cpp
+index c6d158d..2af31cb 100644
+--- a/src/model-store.cpp
++++ b/src/model-store.cpp
+@@ -268,7 +268,14 @@ Yue2NAR * store_require_nar(ModelStore * s, const ModelKey & k) {
+     }
+     Timer     t;
+     Yue2NAR * m = new Yue2NAR();
+-    if (!nar_load(m, k.path.c_str(), k.adapters)) {
++    bool loaded = false;
++    try {   // a load that throws has freed what it made, and the struct is ours
++        loaded = nar_load(m, k.path.c_str(), k.adapters);
++    } catch (...) {
++        delete m;
++        throw;
++    }
++    if (!loaded) {
+         delete m;
+         return nullptr;
+     }
+@@ -326,7 +333,14 @@ SheetSage2 * store_require_ss2(ModelStore * s, const ModelKey & k) {
+     }
+     Timer        t;
+     SheetSage2 * m = new SheetSage2();
+-    if (!ss2_load(m, k.path.c_str())) {
++    bool loaded = false;
++    try {   // a load that throws has freed what it made, and the struct is ours
++        loaded = ss2_load(m, k.path.c_str());
++    } catch (...) {
++        delete m;
++        throw;
++    }
++    if (!loaded) {
+         delete m;
+         return nullptr;
+     }
+@@ -344,7 +358,14 @@ AudioTokenizer * store_require_atok(ModelStore * s, const ModelKey & k) {
+     }
+     Timer            t;
+     AudioTokenizer * m = new AudioTokenizer();
+-    if (!atok_load(m, k.path.c_str())) {
++    bool loaded = false;
++    try {   // a load that throws has freed what it made, and the struct is ours
++        loaded = atok_load(m, k.path.c_str());
++    } catch (...) {
++        delete m;
++        throw;
++    }
++    if (!loaded) {
+         delete m;
+         return nullptr;
+     }
+diff --git a/src/nar.h b/src/nar.h
+index 5045362..e7d8aa5 100644
+--- a/src/nar.h
++++ b/src/nar.h
+@@ -122,11 +122,13 @@ static void nar_load_layer(WeightCtx *         wctx,
+ }
+ 
+ // Load the NAR half, the adapters merged into its projections and the latent
+-// projections
+-static bool nar_load(Yue2NAR * n, const char * gguf_path, const std::vector<AdapterUse> & adapters) {
++// projections, into gf (nar_load closes it if this fails)
++static bool nar_load_from(Yue2NAR *                       n,
++                          GGUFModel &                     gf,
++                          const char *                    gguf_path,
++                          const std::vector<AdapterUse> & adapters) {
+     *n = {};
+ 
+-    GGUFModel gf = {};
+     if (!gf_load(&gf, gguf_path)) {
+         fprintf(stderr, "[NAR] FATAL: cannot load %s\n", gguf_path);
+         return false;
+@@ -178,6 +180,28 @@ static bool nar_load(Yue2NAR * n, const char * gguf_path, const std::vector<Adap
+     return true;
+ }
+ 
++static void nar_free(Yue2NAR * n);
++
++// Load the NAR half, the adapters merged into its projections and the latent
++// projections. A load that fails or throws frees what it made before it returns
++// or the throw goes on: the caller deletes only the struct.
++static bool nar_load(Yue2NAR * n, const char * gguf_path, const std::vector<AdapterUse> & adapters) {
++    GGUFModel gf = {};
++    try {
++        if (nar_load_from(n, gf, gguf_path, adapters)) {
++            return true;
++        }
++    } catch (...) {
++        if (gf.mapping) {
++            gf_close(&gf);
++        }
++        nar_free(n);
++        throw;
++    }
++    nar_free(n);
++    return false;
++}
++
+ // Sigmoid of the raw timestep, then the release shift curve
+ static float nar_shift_t(const Yue2NAR * n, float raw_t) {
+     float s   = n->timestep_shift;
+@@ -585,6 +609,8 @@ static void nar_free(Yue2NAR * n) {
+         ggml_backend_sched_free(n->sched);
+     }
+     wctx_free(&n->wctx);
+-    backend_release(n->backend, n->cpu_backend);
++    if (n->backend) {   // a load that failed before it took the backend holds no reference
++        backend_release(n->backend, n->cpu_backend);
++    }
+     *n = {};
+ }
+diff --git a/src/sheetsage.h b/src/sheetsage.h
+index 318d4ab..d89329b 100644
+--- a/src/sheetsage.h
++++ b/src/sheetsage.h
+@@ -272,10 +272,9 @@ static AdapterTerms ss2_lora_terms(const GGUFModel & gf, float scale) {
+ }
+ 
+ // Load the head from its GGUF and MERT from the GGUF beside it, the LoRA
+-// merged into MERT on the way
+-static bool ss2_load(SheetSage2 * m, const char * gguf_path) {
+-    *m           = {};
+-    GGUFModel gf = {};
++// merged into MERT on the way, into gf (ss2_load closes it if this fails)
++static bool ss2_load_from(SheetSage2 * m, GGUFModel & gf, const char * gguf_path) {
++    *m = {};
+     if (!gf_load(&gf, gguf_path)) {
+         fprintf(stderr, "[SheetSage] FATAL: cannot load %s\n", gguf_path);
+         return false;
+@@ -319,6 +318,28 @@ static bool ss2_load(SheetSage2 * m, const char * gguf_path) {
+     return true;
+ }
+ 
++static void ss2_free(SheetSage2 * m);
++
++// Load the head from its GGUF and MERT from the GGUF beside it, the LoRA
++// merged into MERT on the way. A load that fails or throws frees what it made
++// before it returns or the throw goes on: the caller deletes only the struct.
++static bool ss2_load(SheetSage2 * m, const char * gguf_path) {
++    GGUFModel gf = {};
++    try {
++        if (ss2_load_from(m, gf, gguf_path)) {
++            return true;
++        }
++    } catch (...) {
++        if (gf.mapping) {
++            gf_close(&gf);
++        }
++        ss2_free(m);
++        throw;
++    }
++    ss2_free(m);
++    return false;
++}
++
+ static void ss2_free(SheetSage2 * m) {
+     graph_arena_free(&m->arena);
+     mert_free(&m->mert);
+@@ -326,7 +347,10 @@ static void ss2_free(SheetSage2 * m) {
+     if (m->sched) {
+         ggml_backend_sched_free(m->sched);
+     }
+-    backend_release(m->backend, m->cpu_backend);
++    if (m->backend) {   // a load that failed before it took the backend holds no reference
++        backend_release(m->backend, m->cpu_backend);
++    }
++    *m = {};
+ }
+ 
+ // Encoder: mel [n_mels, T_mel] -> memory [d_model, T] with T = T_mel / 4, and

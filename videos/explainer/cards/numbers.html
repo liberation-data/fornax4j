@@ -2,19 +2,19 @@
 <body class="paper" style="gap: 40px">
     <div>
         <p class="eyebrow">A one-minute song · ACE-Step 1.5 turbo · the same GPU</p>
-        <h2 style="margin-top: 20px">Up to twice as fast as ComfyUI.</h2>
+        <h2 style="margin-top: 20px">Up to 2.6× as fast as ComfyUI.</h2>
     </div>
     <div class="bars">
         <div class="group">
             <h4>Cold</h4>
-            <div class="row"><span>Fornax</span><div class="track"><div class="fill fornax" style="width: calc(17.3 / 38.2 * 100%)">17.3 s</div></div><span class="times">2.2×</span></div>
-            <div class="row"><span>ComfyUI</span><div class="track"><div class="fill other" style="width: 100%">38.2 s</div></div><span></span></div>
+            <div class="row"><span>Fornax4j</span><div class="track"><div class="fill fornax" style="width: calc(17.9 / 46.7 * 100%)">17.9 s</div></div><span class="times">2.6×</span></div>
+            <div class="row"><span>ComfyUI</span><div class="track"><div class="fill other" style="width: 100%">46.7 s</div></div><span></span></div>
         </div>
         <div class="group">
             <h4>Warm</h4>
-            <div class="row"><span>Fornax</span><div class="track"><div class="fill fornax" style="width: calc(14.7 / 38.2 * 100%)">14.7 s</div></div><span class="times">1.6×</span></div>
-            <div class="row"><span>ComfyUI</span><div class="track"><div class="fill other" style="width: calc(23.0 / 38.2 * 100%)">23.0 s</div></div><span></span></div>
+            <div class="row"><span>Fornax4j</span><div class="track"><div class="fill fornax" style="width: calc(14.1 / 46.7 * 100%)">14.1 s</div></div><span class="times">1.6×</span></div>
+            <div class="row"><span>ComfyUI</span><div class="track"><div class="fill other" style="width: calc(22.9 / 46.7 * 100%)">22.9 s</div></div><span></span></div>
         </div>
     </div>
-    <p class="note">Our test laptop: AMD Radeon 8060S, Vulkan. One run each, from fornax-bench.</p>
+    <p class="note">Our test laptop, AMD Radeon 8060S: Fornax4j on Vulkan, ComfyUI on ROCm PyTorch. From fornax-bench.</p>
 </body>

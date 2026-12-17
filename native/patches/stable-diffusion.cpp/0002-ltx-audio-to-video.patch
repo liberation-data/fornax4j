@@ -1,8 +1,15 @@
+LTX audio-to-video: a reference soundtrack (ref_audios) is encoded with the audio VAE and held fixed (denoise mask 0)
+in the joint latent, so the picture is generated to it.
+
+The audio's per-token timesteps come from the denoise mask, as upstream does since leejet/stable-diffusion.cpp#2473.
+Each stream's prompt AdaLN and the gate of the cross-attention into the other stream follow that stream's largest
+timestep, as LTX-2 and ComfyUI (comfy/ldm/lightricks/av_model.py) do. That equals #2473's shared sampling timestep
+unless one stream is held fixed throughout, as the audio is here.
+
 diff --git a/docs/models/ltx2.md b/docs/models/ltx2.md
-index 1cddeb5..33a7fc4 100644
 --- a/docs/models/ltx2.md
 +++ b/docs/models/ltx2.md
-@@ -515,6 +515,38 @@ pass its name without path or extension to `--hires-upscaler`.
+@@ -521,6 +521,38 @@ pass its name without path or extension to `--hires-upscaler`.
    -o hires_t2v.webm
  ```
  
@@ -42,7 +49,6 @@ index 1cddeb5..33a7fc4 100644
  
  For DGL, pass the separate LTX-2.3 connector file to `load_text_encoder` with
 diff --git a/src/api/generation_video.cpp b/src/api/generation_video.cpp
-index 8e4a963..8e60706 100644
 --- a/src/api/generation_video.cpp
 +++ b/src/api/generation_video.cpp
 @@ -37,6 +37,30 @@ namespace sd::api {
@@ -116,7 +122,6 @@ index 8e4a963..8e60706 100644
                  if (last)
                      predictor_option(request, ", video_positions = positions");
 diff --git a/src/api/templates/video_hires.dgl b/src/api/templates/video_hires.dgl
-index 4ca476e..bd4588e 100644
 --- a/src/api/templates/video_hires.dgl
 +++ b/src/api/templates/video_hires.dgl
 @@ -49,7 +49,7 @@
@@ -129,7 +134,6 @@ index 4ca476e..bd4588e 100644
      hires_base = pack_av(hires_video, hires_audio, audio_scale = audio_scale)
  {% endif %}
 diff --git a/src/api/templates/video_ltx.dgl b/src/api/templates/video_ltx.dgl
-index a22ccec..6a41955 100644
 --- a/src/api/templates/video_ltx.dgl
 +++ b/src/api/templates/video_ltx.dgl
 @@ -49,11 +49,15 @@ fn main({{inputs}}) {
@@ -151,7 +155,6 @@ index a22ccec..6a41955 100644
      base = pack_av(video_base, tensor::zeros(audio_shape), audio_scale = audio_scale)
  {% endif %}
 diff --git a/src/dgl/bindings/latents.cpp b/src/dgl/bindings/latents.cpp
-index 12b3572..7bc38ab 100644
 --- a/src/dgl/bindings/latents.cpp
 +++ b/src/dgl/bindings/latents.cpp
 @@ -79,7 +79,9 @@ namespace sd::dgl {
@@ -165,52 +168,7 @@ index 12b3572..7bc38ab 100644
          auto result   = engine.audio_vae_model->encode(engine.n_threads, waveform);
          if (result.empty()) {
              throw std::runtime_error("audio VAE encoding failed");
-diff --git a/src/dgl/models/dit.cpp b/src/dgl/models/dit.cpp
-index 9d541e0..b556593 100644
---- a/src/dgl/models/dit.cpp
-+++ b/src/dgl/models/dit.cpp
-@@ -1,5 +1,6 @@
- #include "dgl/models/dit.h"
- 
-+#include <algorithm>
- #include <utility>
- 
- #include "conditioning/conditioner.hpp"
-@@ -288,6 +289,23 @@ namespace sd::dgl::models {
-         return video_timesteps;
-     }
- 
-+    // The audio stream's share of the noise level: the largest denoise-mask value over the packed audio channels
-+    // (those after the video's), so audio held fixed (mask 0, e.g. a soundtrack to animate to) gets timestep 0.
-+    static float ltxav_audio_mask_scale(const sd::Tensor<float>& denoise_mask, int64_t video_channels) {
-+        if (denoise_mask.dim() < 4 || denoise_mask.shape()[3] <= video_channels)
-+            return 1.f;
-+        const auto& s       = denoise_mask.shape();
-+        const int64_t plane = s[0] * s[1] * s[2];
-+        const int64_t outer = denoise_mask.numel() / (plane * s[3]);
-+        float scale         = 0.f;
-+        for (int64_t o = 0; o < outer; ++o)
-+            for (int64_t c = video_channels; c < s[3]; ++c) {
-+                const float* values = denoise_mask.data() + (o * s[3] + c) * plane;
-+                scale               = std::max(scale, *std::max_element(values, values + plane));
-+            }
-+        return scale;
-+    }
-+
-     int DiT::get_diffusion_model_down_factor() {
-         return find_model_definition(version())->geometry.diffusion_down_factor;
-     }
-@@ -344,7 +362,7 @@ namespace sd::dgl::models {
-             return {std::move(cached), scaling[0], scaling[1]};
-         }
-         auto timesteps      = sd::Tensor<float>::from_vector(std::move(times));
--        auto audio_time     = separate_audio_time ? sd::Tensor<float>::from_vector(base_times) : sd::Tensor<float>{};
-+        auto audio_time     = separate_audio_time ? sd::Tensor<float>::from_vector({base_times.front() * ltxav_audio_mask_scale(step.mask, get_latent_channel())}) : sd::Tensor<float>{};
-         auto target_time    = std::isfinite(step.target_sigma) ? sd::Tensor<float>::from_vector({step.target_sigma}) : sd::Tensor<float>{};
-         auto lookahead_time = std::isfinite(step.lookahead_sigma) ? sd::Tensor<float>::from_vector({step.lookahead_sigma}) : sd::Tensor<float>{};
-         auto guidance       = sd::Tensor<float>::from_vector({options.guidance});
 diff --git a/src/dgl/ops/media.cpp b/src/dgl/ops/media.cpp
-index 2226d3a..693a7ac 100644
 --- a/src/dgl/ops/media.cpp
 +++ b/src/dgl/ops/media.cpp
 @@ -4,6 +4,7 @@
@@ -283,7 +241,6 @@ index 2226d3a..693a7ac 100644
          const int64_t embed_dim  = stacked.shape()[0];
          const int64_t in_frames  = stacked.shape()[1];
 diff --git a/src/dgl/ops/media.h b/src/dgl/ops/media.h
-index 5206bca..1a188dd 100644
 --- a/src/dgl/ops/media.h
 +++ b/src/dgl/ops/media.h
 @@ -24,6 +24,8 @@ namespace sd::dgl::ops {
@@ -296,85 +253,132 @@ index 5206bca..1a188dd 100644
  }  // namespace sd::dgl::ops
  
 diff --git a/src/model/diffusion/ltxv.hpp b/src/model/diffusion/ltxv.hpp
-index 8fe4491..3e87d37 100644
 --- a/src/model/diffusion/ltxv.hpp
 +++ b/src/model/diffusion/ltxv.hpp
-@@ -913,6 +913,7 @@ namespace LTXV {
+@@ -898,7 +898,8 @@ namespace LTXV {
                                                        ggml_tensor* ax,
                                                        ggml_tensor* timestep,
                                                        ggml_tensor* audio_timestep,
+-                                                      ggml_tensor* global_timestep,
 +                                                      ggml_tensor* video_timestep_max,
++                                                      ggml_tensor* audio_timestep_max,
                                                        ggml_tensor* context,
                                                        ggml_tensor* v_pe,
                                                        ggml_tensor* a_pe,
-@@ -965,24 +966,28 @@ namespace LTXV {
+@@ -946,34 +947,37 @@ namespace LTXV {
+             auto a_timestep_mod                   = a_pair.first;
+             auto a_embedded_time                  = a_pair.second;
+ 
+-            auto prompt_timestep_scaled        = global_timestep != nullptr
+-                                                     ? ggml_ext_scale(ctx, global_timestep, config.timestep_scale_multiplier)
+-                                                     : a_timestep_scaled;
++            // With audio conditioning (per-token audio timesteps from the denoise mask), each stream's prompt AdaLN and the
++            // gate of the cross-attention into the other stream follow that stream's largest timestep, as LTX-2 and
++            // ComfyUI do it (Fornax). They equal the shared sampling timestep unless one stream is held fixed throughout,
++            // e.g. a soundtrack the picture is generated to (audio-to-video), whose audio is at timestep 0.
++            const bool per_stream       = video_timestep_max != nullptr && audio_timestep_max != nullptr;
++            auto v_max_scaled           = per_stream ? ggml_ext_scale(ctx, video_timestep_max, config.timestep_scale_multiplier) : a_timestep_scaled;
++            auto a_max_scaled           = per_stream ? ggml_ext_scale(ctx, audio_timestep_max, config.timestep_scale_multiplier) : a_timestep_scaled;
+             ggml_tensor* v_prompt_timestep_mod = nullptr;
+             ggml_tensor* a_prompt_timestep_mod = nullptr;
              if (config.cross_attention_adaln) {
                  auto prompt_adaln_single       = std::dynamic_pointer_cast<AdaLayerNormSingle>(blocks["prompt_adaln_single"]);
                  auto audio_prompt_adaln_single = std::dynamic_pointer_cast<AdaLayerNormSingle>(blocks["audio_prompt_adaln_single"]);
--                v_prompt_timestep_mod          = prompt_adaln_single->forward(ctx, a_timestep_scaled).first;
-+                auto v_max_scaled              = ggml_ext_scale(ctx, video_timestep_max != nullptr ? video_timestep_max : effective_audio_timestep, config.timestep_scale_multiplier);
+-                v_prompt_timestep_mod          = prompt_adaln_single->forward(ctx, prompt_timestep_scaled).first;
+-                a_prompt_timestep_mod          = audio_prompt_adaln_single->forward(ctx, prompt_timestep_scaled).first;
 +                v_prompt_timestep_mod          = prompt_adaln_single->forward(ctx, v_max_scaled).first;
-                 a_prompt_timestep_mod          = audio_prompt_adaln_single->forward(ctx, a_timestep_scaled).first;
++                a_prompt_timestep_mod          = audio_prompt_adaln_single->forward(ctx, a_max_scaled).first;
              }
  
--            auto av_ca_video_timestep = repeat_scalar_timestep_like(ctx, effective_audio_timestep, timestep);
-+            // Cross-modal modulation, as LTX-2 and ComfyUI do it: each stream's scale/shift follows its own timestep, and
-+            // each gate follows the other stream's (largest) timestep. They only differ when the streams are at
-+            // different noise levels, e.g. a soundtrack held fixed while the picture is generated to it.
-+            auto av_ca_video_timestep = video_timestep_max != nullptr ? timestep : repeat_scalar_timestep_like(ctx, effective_audio_timestep, timestep);
-             auto av_ca_audio_timestep = effective_audio_timestep;
-             auto av_ca_factor         = config.av_ca_timestep_scale_multiplier / config.timestep_scale_multiplier;
+-            // With audio conditioning, scale/shift follows each stream's tokens. Both gates use the shared sampling timestep.
+-            auto av_ca_video_timestep  = global_timestep != nullptr ? v_timestep_scaled : repeat_scalar_timestep_like(ctx, effective_audio_timestep, timestep);
+-            auto av_ca_audio_timestep  = global_timestep != nullptr ? a_timestep_scaled : effective_audio_timestep;
+-            auto av_ca_factor          = config.av_ca_timestep_scale_multiplier / config.timestep_scale_multiplier;
+-            auto av_ca_global_timestep = global_timestep != nullptr ? ggml_ext_scale(ctx, prompt_timestep_scaled, av_ca_factor) : nullptr;
++            // With audio conditioning, scale/shift follows each stream's tokens.
++            auto av_ca_video_timestep = per_stream ? v_timestep_scaled : repeat_scalar_timestep_like(ctx, effective_audio_timestep, timestep);
++            auto av_ca_audio_timestep = per_stream ? a_timestep_scaled : effective_audio_timestep;
++            auto av_ca_factor         = config.av_ca_timestep_scale_multiplier / config.timestep_scale_multiplier;
              auto av_ca_video_scale_shift_timestep =
                  std::dynamic_pointer_cast<AdaLayerNormSingle>(blocks["av_ca_video_scale_shift_adaln_single"])->forward(ctx, av_ca_video_timestep).first;
              auto av_ca_a2v_gate_noise_timestep =
                  std::dynamic_pointer_cast<AdaLayerNormSingle>(blocks["av_ca_a2v_gate_adaln_single"])
--                    ->forward(ctx, ggml_ext_scale(ctx, av_ca_video_timestep, av_ca_factor))
-+                    ->forward(ctx, ggml_ext_scale(ctx, repeat_scalar_timestep_like(ctx, effective_audio_timestep, timestep), av_ca_factor))
+-                    ->forward(ctx, av_ca_global_timestep != nullptr ? av_ca_global_timestep : ggml_ext_scale(ctx, av_ca_video_timestep, av_ca_factor))
++                    ->forward(ctx, per_stream ? ggml_ext_scale(ctx, a_max_scaled, av_ca_factor) : ggml_ext_scale(ctx, av_ca_video_timestep, av_ca_factor))
                      .first;
              auto av_ca_audio_scale_shift_timestep =
                  std::dynamic_pointer_cast<AdaLayerNormSingle>(blocks["av_ca_audio_scale_shift_adaln_single"])->forward(ctx, av_ca_audio_timestep).first;
              auto av_ca_v2a_gate_noise_timestep =
                  std::dynamic_pointer_cast<AdaLayerNormSingle>(blocks["av_ca_v2a_gate_adaln_single"])
--                    ->forward(ctx, ggml_ext_scale(ctx, av_ca_audio_timestep, av_ca_factor))
-+                    ->forward(ctx, ggml_ext_scale(ctx, video_timestep_max != nullptr ? video_timestep_max : av_ca_audio_timestep, av_ca_factor))
+-                    ->forward(ctx, av_ca_global_timestep != nullptr ? av_ca_global_timestep : ggml_ext_scale(ctx, av_ca_audio_timestep, av_ca_factor))
++                    ->forward(ctx, per_stream ? ggml_ext_scale(ctx, v_max_scaled, av_ca_factor) : ggml_ext_scale(ctx, av_ca_audio_timestep, av_ca_factor))
                      .first;
  
-             sd::ggml_graph_cut::mark_graph_cut(vx, "ltxav.prelude", "vx");
-@@ -1038,6 +1043,7 @@ namespace LTXV {
+             auto mark_prelude = [](ggml_tensor* tensor, const char* name) {
+@@ -1076,6 +1080,8 @@ namespace LTXV {
          LTXAVModelBlock model;
          sd::Tensor<float> vx_input_cache;
          sd::Tensor<float> ax_input_cache;
 +        sd::Tensor<float> video_max_input_cache;
++        sd::Tensor<float> audio_max_input_cache;
  
          LTXAVRunner(ggml_backend_t backend,
                      const String2TensorStorage& tensor_storage_map      = {},
-@@ -1148,6 +1154,16 @@ namespace LTXV {
-             ggml_tensor* ax            = make_optional_input(ax_input_cache);
-             ggml_tensor* timesteps     = make_input(timesteps_tensor);
-             ggml_tensor* a_timestep    = make_optional_input(audio_timesteps_tensor);
-+            // The video stream's largest timestep, when it differs from the audio's (a held soundtrack, a keyframe).
-+            ggml_tensor* v_timestep_max = nullptr;
-+            if (!audio_timesteps_tensor.empty() && !timesteps_tensor.empty()) {
-+                const float v_max = *std::max_element(timesteps_tensor.values().begin(), timesteps_tensor.values().end());
-+                const float a_max = *std::max_element(audio_timesteps_tensor.values().begin(), audio_timesteps_tensor.values().end());
-+                if (v_max != a_max) {
-+                    video_max_input_cache = sd::Tensor<float>::from_vector({v_max});
-+                    v_timestep_max        = make_input(video_max_input_cache);
-+                }
+@@ -1215,7 +1221,7 @@ namespace LTXV {
+                                  float frame_rate                                = 24.f,
+                                  const sd::Tensor<float>& video_positions_tensor = {},
+                                  const sd::Tensor<float>& audio_context_tensor   = {},
+-                                 const sd::Tensor<float>& global_timestep_tensor = {}) {
++                                 bool per_stream_timesteps                       = false) {
+             auto split_inputs = split_av_latents(x_tensor, audio_length);
+             vx_input_cache    = split_inputs.first;
+             if (!audio_x_tensor.empty()) {
+@@ -1238,7 +1244,16 @@ namespace LTXV {
+             ggml_tensor* ax              = make_optional_input(ax_input_cache);
+             ggml_tensor* timesteps       = make_input(timesteps_tensor);
+             ggml_tensor* a_timestep      = make_optional_input(audio_timesteps_tensor);
+-            ggml_tensor* global_timestep = make_optional_input(global_timestep_tensor);
++            ggml_tensor* video_timestep_max = nullptr;
++            ggml_tensor* audio_timestep_max = nullptr;
++            if (per_stream_timesteps && !timesteps_tensor.empty() && !audio_timesteps_tensor.empty()) {
++                const auto& v = timesteps_tensor.values();
++                const auto& a = audio_timesteps_tensor.values();
++                video_max_input_cache = sd::Tensor<float>::from_vector({*std::max_element(v.begin(), v.end())});
++                audio_max_input_cache = sd::Tensor<float>::from_vector({*std::max_element(a.begin(), a.end())});
++                video_timestep_max    = make_input(video_max_input_cache);
++                audio_timestep_max    = make_input(audio_max_input_cache);
 +            }
-             ggml_tensor* context       = make_optional_input(context_tensor);
-             ggml_tensor* audio_context = make_optional_input(audio_context_tensor);
+             ggml_tensor* context         = make_optional_input(context_tensor);
+             ggml_tensor* audio_context   = make_optional_input(audio_context_tensor);
  
-@@ -1259,6 +1275,7 @@ namespace LTXV {
+@@ -1365,7 +1380,8 @@ namespace LTXV {
                                              ax,
                                              timesteps,
                                              a_timestep,
-+                                            v_timestep_max,
+-                                            global_timestep,
++                                            video_timestep_max,
++                                            audio_timestep_max,
                                              context,
                                              video_pe,
                                              audio_pe,
+@@ -1388,14 +1404,13 @@ namespace LTXV {
+                                   const sd::Tensor<float>& video_positions = {},
+                                   const sd::Tensor<float>& audio_context   = {},
+                                   const sd::Tensor<float>& denoise_mask    = {}) {
+-            const sd::Tensor<float> empty;
+             const auto masked_audio_timesteps = !denoise_mask.empty() && audio_timesteps.numel() == 1
+                                                     ? audio_timesteps_from_mask(x, denoise_mask, audio_length, audio_timesteps[0])
+                                                     : sd::Tensor<float>{};
+             const auto& audio_token_timesteps = masked_audio_timesteps.empty() ? audio_timesteps : masked_audio_timesteps;
+-            const auto& global_timestep       = masked_audio_timesteps.empty() ? empty : audio_timesteps;
++            const bool per_stream             = !masked_audio_timesteps.empty();
+             auto get_graph                    = [&]() -> ggml_cgraph* {
+-                return build_graph(x, timesteps, context, audio_x, audio_token_timesteps, audio_length, frame_rate, video_positions, audio_context, global_timestep);
++                return build_graph(x, timesteps, context, audio_x, audio_token_timesteps, audio_length, frame_rate, video_positions, audio_context, per_stream);
+             };
+             auto out = restore_trailing_singleton_dims(GGMLRunner::compute(get_graph, n_threads, false), x.dim());
+             if (out.empty() && device_pe_key_ && last_compute_status() == GGML_STATUS_ALLOC_FAILED) {
 diff --git a/src/model/vae/ltx_audio_vae.hpp b/src/model/vae/ltx_audio_vae.hpp
-index 631b8c5..b78752a 100644
 --- a/src/model/vae/ltx_audio_vae.hpp
 +++ b/src/model/vae/ltx_audio_vae.hpp
 @@ -36,6 +36,7 @@ namespace LTXV {
@@ -609,8 +613,8 @@ index 631b8c5..b78752a 100644
          ggml_tensor* decode(GGMLRunnerContext* ctx,
                              ggml_tensor* latent,
                              ggml_tensor* bwe_skip_filter) {
-@@ -1032,6 +1228,39 @@ namespace LTXV {
-             return result;
+@@ -1028,6 +1224,39 @@ namespace LTXV {
+             return restore_trailing_singleton_dims(GGMLRunner::compute(get_graph, n_threads, false), 4);
          }
  
 +        // waveform: [samples, channels] (1 or 2 channels) at input_sample_rate(). Returns the normalized latent

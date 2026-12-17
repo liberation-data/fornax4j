@@ -62,7 +62,8 @@ fornax server -m qwen3-4b -m qwen3-embedding-0.6b --engine jitllm
 does the same from Java. Every other kind of model the server runs (speech, images and so on) stays on its own engine.
 
 A reasoning model's thinking comes back as `reasoning_content`, as from llama.cpp, and `enable_thinking: false` (or
-`chat_template_kwargs: {"enable_thinking": false}`) turns it off for a model whose template allows that (Qwen3).
+`chat_template_kwargs: {"enable_thinking": false}`) turns it off for a model whose template allows that (Qwen3), as
+does `reasoning_effort` `none` or `minimal` when neither is given.
 
 ## What it doesn't cover
 
@@ -71,13 +72,19 @@ jitllm runs text in and text out. These stay with llama.cpp, and the server answ
 
 - tool calls (`tools`, unless `tool_choice` is `"none"`)
 - JSON schemas, grammars and `response_format` other than text
+- `frequency_penalty` and `presence_penalty` other than 0, and a `logit_bias` other than `{}`
+- `logprobs: true`
 - images and vision models
 - reranking
 - `--parallel` above 1: a jitllm model answers one request at a time
 - `--gpu-layers`: jitllm runs every layer on the GPU
 - `--effort` in `fornax chat`: jitllm doesn't pass a reasoning effort on
 
-It samples with temperature and top-p: `min_p` and `top_k` are ignored, as are `reasoning_effort` (`Options.reasoningEffort` from Java) and
+jitllm has no model for BERT's architecture either, so it doesn't run bge-m3, all-minilm-l6-v2, bge-small-en-v1.5 or
+nomic-embed-text-v1.5: the llama.cpp engine does. Qwen3-Embedding runs on both. jitllm tells a BERT model by its file, so a bge-m3 that isn't downloaded yet is downloaded first, then
+refused.
+
+It samples with temperature and top-p: `min_p` and `top_k` are ignored, as are `Options.reasoningEffort` from Java, `reasoning_effort` other than `none` and `minimal`, and
 any `chat_template_kwargs` but `enable_thinking`. From Java, a `Message` with images or audio is refused.
 
 An embedding model's context is at most 2048 tokens (less if `--ctx` is smaller). jitllm reserves its memory for the

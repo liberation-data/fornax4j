@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+# natives-central.sh against a Maven Central made up here (file: URLs, and a stand-in for on-central.sh): when the
+# release builds ONNX Runtime's jars, when it takes Central's, and each way it refuses to; then ffmpeg's, whose jars
+# hold several libraries each.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
+v=1.29.0-1
+# on-central.sh's answers: 0 there, 1 not, 2 couldn't tell (when $d/throttled exists)
+cat > "$d/on-central" <<EOF
+#!/bin/sh
+[ -e "$d/throttled" ] && exit 2
+[ -f "$d/central/\${1%%.*}/fornax4j/\$2/\$3/\$2-\$3.jar" ]
+EOF
+chmod +x "$d/on-central"
+props() {
+  cat > "$d/onnxruntime.properties" <<EOF
+# a comment, with artifact.version=0 in it
+version=1.29.0
+source.repository=https://example.invalid/onnxruntime
+source.commit=c0ffee
+platforms=linux-x86_64,macos-aarch64
+artifact.version=$v
+artifact.inputs=1nputs
+EOF
+  for pin in "$@"; do echo "$pin" >> "$d/onnxruntime.properties"; done
+}
+# a jar as the release publishes it: the library under org/fornax4j/natives/<platform>/, and SOURCE.txt
+jar() {   # <repository> <platform> <library bytes, or - for none> [SOURCE.txt]
+  local dir="$1/org/fornax4j/fornax-onnxruntime-$2/$v" lib=libonnxruntime.so w="$d/work/$2"
+  case $2 in macos-*) lib=libonnxruntime.dylib ;; esac
+  rm -rf "$w"; mkdir -p "$dir" "$w/org/fornax4j/natives/$2" "$w/META-INF/onnxruntime"
+  [ "$3" = - ] || printf '%s' "$3" > "$w/org/fornax4j/natives/$2/$lib"
+  printf '%s\n' "${4-ONNX Runtime 1.29.0, built from source without telemetry.
+repository: https://example.invalid/onnxruntime
+commit: c0ffee
+flags: --config Release
+inputs: 1nputs
+runner: test}" > "$w/META-INF/onnxruntime/SOURCE.txt"
+  rm -f "$dir/fornax-onnxruntime-$2-$v.jar"
+  (cd "$w" && zip -qr "$dir/fornax-onnxruntime-$2-$v.jar" .)
+}
+sha() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
+pins=("artifact.sha256.linux-x86_64=$(sha linux-lib)" "artifact.sha256.macos-aarch64=$(sha mac-lib)")
+on_central() { rm -rf "$d/central"; jar "$d/central" linux-x86_64 linux-lib; jar "$d/central" macos-aarch64 mac-lib; }
+expect() {
+  local want=$1 text=$2 got=0 out
+  : > "$d/github-output"
+  out=$(NATIVES_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central CENTRAL_REPO="file://$d/central" \
+        GITHUB_OUTPUT=$d/github-output "$here/natives-central.sh" onnxruntime "${@:3}" 2>&1) || got=$?
+  [ "$got" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: expected $want and '$text', got $got: $out"; exit 1; }
+}
+
+# Central hasn't got it: build and publish
+rm -rf "$d/central"; props; expect 0 "on_central=false" check
+grep -qx 'on_central=false' "$d/github-output" || { echo "FAILED: no on_central=false in GITHUB_OUTPUT"; exit 1; }
+# ... but pins were left from the version before
+props "${pins[@]}"; expect 1 "delete those lines" check
+
+# Central has it, and each jar is the one pinned: take Central's
+on_central; props "${pins[@]}"; expect 0 "on_central=true" check
+grep -qx 'on_central=true' "$d/github-output" || { echo "FAILED: no on_central=true in GITHUB_OUTPUT"; exit 1; }
+expect 0 "doesn't build or publish it" check
+# the pins not recorded yet: Central's SHA-256 is named, for checking against what the release printed
+props "${pins[0]}"; expect 1 "artifact.sha256.macos-aarch64 as the release that published it printed it (RELEASING.md), after checking it is $(sha mac-lib)" check
+props; expect 1 "pins none" check
+# a library unlike the pinned one
+props "${pins[0]}" "artifact.sha256.macos-aarch64=$(sha other)"; expect 1 "has library SHA-256 $(sha mac-lib), not the pinned $(sha other)" check
+# a jar without its library (a Linux library in the macOS jar isn't it)
+props "${pins[@]}"; jar "$d/central" macos-aarch64 -; expect 1 "has no org/fornax4j/natives/macos-aarch64/libonnxruntime.dylib" check
+# a jar built from other inputs, though its library is the pinned one: the inputs changed without a new version
+for line in 'inputs: 0ther' 'commit: decaf' 'repository: https://example.invalid/fork'; do
+  src=$(printf 'ONNX Runtime 1.29.0, built.\nrepository: https://example.invalid/onnxruntime\ncommit: c0ffee\ninputs: 1nputs\n' | sed "s|^${line%%:*}: .*|$line|")
+  on_central; jar "$d/central" linux-x86_64 linux-lib "$src"; expect 1 "SOURCE.txt has no '${line%%:*}: " check
+done
+on_central; jar "$d/central" linux-x86_64 linux-lib 'ONNX Runtime 1.28.0, built.
+repository: https://example.invalid/onnxruntime
+commit: c0ffee
+inputs: 1nputs'; expect 1 "isn't ONNX Runtime 1.29.0" check
+on_central; jar "$d/central" linux-x86_64 linux-lib ''; expect 1 "isn't ONNX Runtime 1.29.0" check
+
+# some platforms there and some not: a platform added without a new version
+on_central; rm -rf "$d/central/org/fornax4j/fornax-onnxruntime-macos-aarch64"; expect 1 "but not for macos-aarch64: raise artifact.version" check
+# couldn't tell, or couldn't download: neither build nor reuse, but try again
+on_central; props; touch "$d/throttled"; expect 2 "couldn't tell" check; rm "$d/throttled"
+# every platform pinned: one GET each, and no HEAD while the GETs work (on-central.sh would say couldn't tell)
+on_central; props "${pins[@]}"; touch "$d/throttled"; expect 0 "on_central=true" check; rm "$d/throttled"
+# ... and a GET that fails asks: a 404 is not there, the same as without the pins
+on_central; rm -rf "$d/central/org/fornax4j/fornax-onnxruntime-macos-aarch64"; expect 1 "but not for macos-aarch64" check
+# out of budget: couldn't tell, not a guess
+on_central; props; out=$(NATIVES_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central CENTRAL_REPO="file://$d/central" \
+    CENTRAL_BUDGET=0 "$here/natives-central.sh" onnxruntime check 2>&1) && rc=0 || rc=$?
+[ "$rc" = 2 ] && [[ $out == *"past this check's budget"* ]] || { echo "FAILED: out of budget: $rc $out"; exit 1; }
+on_central; props "${pins[@]}"; printf '#!/bin/sh\nexit 0\n' > "$d/on-central-yes"; chmod +x "$d/on-central-yes"
+rm -rf "$d/central/org/fornax4j/fornax-onnxruntime-linux-x86_64"
+out=$(NATIVES_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central-yes CENTRAL_REPO="file://$d/central" "$here/natives-central.sh" onnxruntime check 2>&1) && rc=0 || rc=$?
+[ "$rc" = 2 ] && [[ $out == *"couldn't download"* ]] || { echo "FAILED: a download that fails: $rc $out"; exit 1; }
+# ... and without every pin: the download after the probes
+on_central; props "${pins[0]}"; rm -rf "$d/central/org/fornax4j/fornax-onnxruntime-linux-x86_64"
+out=$(NATIVES_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central-yes CENTRAL_REPO="file://$d/central" "$here/natives-central.sh" onnxruntime check 2>&1) && rc=0 || rc=$?
+[ "$rc" = 2 ] && [[ $out == *"couldn't download fornax-onnxruntime-linux-x86_64"* && $out != *"though Maven Central has it"* ]] \
+    || { echo "FAILED: a download that fails, not all pinned: $rc $out"; exit 1; }
+# a jar already downloaded needs none of the budget: the budget spent on the GETs isn't "couldn't tell"
+mkdir -p "$d/slow"; printf '#!/bin/sh\nsleep 3\nexec %s "$@"\n' "$(command -v curl)" > "$d/slow/curl"; chmod +x "$d/slow/curl"
+on_central; props "${pins[@]}"
+out=$(PATH="$d/slow:$PATH" NATIVES_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central CENTRAL_REPO="file://$d/central" \
+    CENTRAL_BUDGET=5 "$here/natives-central.sh" onnxruntime check 2>&1) && rc=0 || rc=$?
+[ "$rc" = 0 ] && [[ $out == *"on_central=true"* ]] || { echo "FAILED: the budget spent, every jar downloaded: $rc $out"; exit 1; }
+
+# inputs, for a pull request that changes them: Central's SOURCE.txt must name them, pins or none
+rm -rf "$d/central"; props; expect 0 "isn't on Maven Central: the release builds it" inputs
+# artifact.version raised, but the pins for the one before left: caught on the pull request, not at the release
+props "${pins[@]}"; expect 1 "delete those lines" inputs
+on_central; props "${pins[@]}"; expect 0 "each is the jar pinned here" inputs
+on_central; jar "$d/central" linux-x86_64 linux-lib 'ONNX Runtime 1.29.0, built.
+repository: https://example.invalid/onnxruntime
+commit: c0ffee
+inputs: 0ther'; expect 1 "SOURCE.txt has no 'inputs: 1nputs' (raise artifact.version)" inputs
+on_central; props; touch "$d/throttled"; expect 2 "couldn't tell" inputs; rm "$d/throttled"
+# inputs agrees with check in every state Central and the pins can be in, so a pull request that passes doesn't stop
+# the release after the tag: a pin missing, or unlike Central's jar
+on_central; props "${pins[0]}"; expect 1 "pins none" inputs
+on_central; props "${pins[0]}" "artifact.sha256.macos-aarch64=$(sha other)"; expect 1 "not the pinned $(sha other)" inputs
+# a platform added first in platforms= without a new artifact.version, and the pins deleted
+on_central; props; sed -i 's/^platforms=/platforms=linux-aarch64,/' "$d/onnxruntime.properties"
+expect 1 "but not for linux-aarch64: raise artifact.version" inputs; expect 1 "but not for linux-aarch64" check
+# a later platform's jar from other inputs
+on_central; props "${pins[@]}"; jar "$d/central" macos-aarch64 mac-lib 'ONNX Runtime 1.29.0, built.
+repository: https://example.invalid/onnxruntime
+commit: c0ffee
+inputs: 0ther'; expect 1 "macos-aarch64 1.29.0-1 on Maven Central wasn't built from these inputs" inputs
+# inputs writes no on_central: it decides nothing
+on_central; props "${pins[@]}"; expect 0 "on Maven Central" inputs
+[ ! -s "$d/github-output" ] || { echo "FAILED: inputs wrote to GITHUB_OUTPUT"; exit 1; }
+rm -rf "$d/central/org/fornax4j/fornax-onnxruntime-linux-x86_64"
+out=$(NATIVES_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central-yes CENTRAL_REPO="file://$d/central" "$here/natives-central.sh" onnxruntime inputs 2>&1) && rc=0 || rc=$?
+[ "$rc" = 2 ] && [[ $out == *"couldn't download"* ]] || { echo "FAILED: inputs, a download that fails: $rc $out"; exit 1; }
+
+# pins: the lines to record, from the jars a release signed into its local repository
+rm -rf "$d/m2"; jar "$d/m2" linux-x86_64 linux-lib; jar "$d/m2" macos-aarch64 mac-lib; props
+expect 0 "${pins[0]}"$'\n'"${pins[1]}" pins "$d/m2"
+rm "$d/m2/org/fornax4j/fornax-onnxruntime-macos-aarch64/$v/fornax-onnxruntime-macos-aarch64-$v.jar"; expect 1 "no $d/m2/org/fornax4j/fornax-onnxruntime-macos-aarch64" pins "$d/m2"
+jar "$d/m2" macos-aarch64 -; expect 1 "has no org/fornax4j/natives/macos-aarch64/libonnxruntime.dylib" pins "$d/m2"
+expect 2 "usage" nonsense
+
+# the onnxruntime.properties that is here is one it reads: its version, platforms and pins
+real=$here/../native/onnxruntime/onnxruntime.properties
+rv=$(sed -n 's/^artifact\.version=//p' "$real") rp=$(sed -n 's/^platforms=//p' "$real")
+rm -rf "$d/central"
+# against the empty Central made up here, never the real one: offline, and the same answer before and after a release
+out=$(NATIVES_PROPERTIES=$real ON_CENTRAL=$d/on-central CENTRAL_REPO="file://$d/central" "$here/natives-central.sh" onnxruntime check 2>&1) && rc=0 || rc=$?
+if grep -q '^artifact\.sha256\.' "$real"; then want=1 text="delete those lines"; else want=0 text="fornax-onnxruntime-* $rv isn't on Maven Central"; fi
+[ "$rc" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: the real onnxruntime.properties: $rc $out"; exit 1; }
+out=$(NATIVES_PROPERTIES=$real "$here/natives-central.sh" onnxruntime pins "$d/none" 2>&1) && rc=0 || rc=$?
+[ "$rc" = 1 ] && [ "$out" = "no $d/none/org/fornax4j/fornax-onnxruntime-${rp%%,*}/$rv/fornax-onnxruntime-${rp%%,*}-$rv.jar" ] \
+    || { echo "FAILED: pins for the real onnxruntime.properties: $rc $out"; exit 1; }
+# artifact.inputs hashes LICENSE's bytes (settings.gradle): a CRLF checkout (Git for Windows) would fail every build
+[ "$(git -C "$here/.." check-attr eol native/onnxruntime/LICENSE)" = "native/onnxruntime/LICENSE: eol: lf" ] \
+    || { echo "FAILED: native/onnxruntime/LICENSE isn't eol=lf in .gitattributes"; exit 1; }
+
+# ffmpeg's jars: several libraries each, pinned by the SHA-256 of their sha256sum list, and the shim always among them
+fv=9.1-1
+ffprops() {
+  cat > "$d/ffmpeg.properties" <<EOF
+version=9.1
+source.repository=https://example.invalid/ffmpeg
+source.commit=f00d
+platforms=linux-x86_64,windows-x86_64
+artifact.version=$fv
+artifact.inputs=ffInputs
+EOF
+  for pin in "$@"; do echo "$pin" >> "$d/ffmpeg.properties"; done
+}
+ffjar() {   # <repository> <platform> <shim bytes, or - for none> [codec bytes]
+  local dir="$1/org/fornax4j/fornax-ffmpeg-$2/$fv" w="$d/ffwork/$2" shim=libfornax_av.so codec=libavcodec.so.63
+  case $2 in windows-*) shim=fornax_av.dll codec=avcodec-63.dll ;; esac
+  rm -rf "$w"; mkdir -p "$dir" "$w/org/fornax4j/natives/$2" "$w/META-INF/ffmpeg"
+  [ "$3" = - ] || printf '%s' "$3" > "$w/org/fornax4j/natives/$2/$shim"
+  printf '%s' "${4:-codec $2}" > "$w/org/fornax4j/natives/$2/$codec"
+  printf 'FFmpeg 9.1: libavutil, ..., for %s.\nrepository: https://example.invalid/ffmpeg\ncommit: f00d\ninputs: ffInputs\n' "$2" > "$w/META-INF/ffmpeg/SOURCE.txt"
+  rm -f "$dir/fornax-ffmpeg-$2-$fv.jar"
+  (cd "$w" && zip -qr "$dir/fornax-ffmpeg-$2-$fv.jar" .)
+}
+# the pin: sha256sum's list of the folder's files, sorted by name, hashed
+ffpin() {   # <shim file> <shim bytes> <codec file> <codec bytes>
+  { printf '%s  %s\n' "$(sha "$2")" "$1"; printf '%s  %s\n' "$(sha "$4")" "$3"; } | LC_ALL=C sort -k2 | sha256sum | cut -d' ' -f1
+}
+ffpins=("artifact.sha256.linux-x86_64=$(ffpin libfornax_av.so linux-shim libavcodec.so.63 'codec linux-x86_64')"
+        "artifact.sha256.windows-x86_64=$(ffpin fornax_av.dll win-shim avcodec-63.dll 'codec windows-x86_64')")
+ffexpect() {
+  local want=$1 text=$2 got=0 out
+  out=$(NATIVES_PROPERTIES=$d/ffmpeg.properties ON_CENTRAL=$d/on-central CENTRAL_REPO="file://$d/central" \
+        "$here/natives-central.sh" ffmpeg "${@:3}" 2>&1) || got=$?
+  [ "$got" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: ffmpeg: expected $want and '$text', got $got: $out"; exit 1; }
+}
+rm -rf "$d/central"; ffprops; ffexpect 0 "fornax-ffmpeg-* $fv isn't on Maven Central" check
+ffjar "$d/central" linux-x86_64 linux-shim; ffjar "$d/central" windows-x86_64 win-shim
+ffprops "${ffpins[@]}"; ffexpect 0 "on_central=true" check
+ffprops "${ffpins[0]}" "artifact.sha256.windows-x86_64=$(sha other)"; ffexpect 1 "not the pinned $(sha other)" check
+# another library beside the same shim is another pin
+ffprops "${ffpins[@]}"; ffjar "$d/central" linux-x86_64 linux-shim 'another codec'
+ffexpect 1 "fornax-ffmpeg-linux-x86_64 $fv on Maven Central has library SHA-256" check
+ffjar "$d/central" linux-x86_64 -; ffexpect 1 "has no org/fornax4j/natives/linux-x86_64/libfornax_av.so" check
+ffjar "$d/central" linux-x86_64 linux-shim; ffexpect 0 "each is the jar pinned here" inputs
+rm -rf "$d/m2"; ffjar "$d/m2" linux-x86_64 linux-shim; ffjar "$d/m2" windows-x86_64 win-shim; ffprops
+ffexpect 0 "${ffpins[0]}"$'\n'"${ffpins[1]}" pins "$d/m2"
+# the ffmpeg.properties that is here is one it reads
+real=$here/../native/ffmpeg/ffmpeg.properties
+rm -rf "$d/central"
+out=$(NATIVES_PROPERTIES=$real ON_CENTRAL=$d/on-central CENTRAL_REPO="file://$d/central" "$here/natives-central.sh" ffmpeg check 2>&1) && rc=0 || rc=$?
+if grep -q '^artifact\.sha256\.' "$real"; then want=1 text="delete those lines"; else want=0 text="isn't on Maven Central"; fi
+[ "$rc" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: the real ffmpeg.properties: $rc $out"; exit 1; }
+# the engines' jars (#795): packed libraries and their natives.sha256 list, pinned by that list's SHA-256, with the stamp
+# beside them naming artifact.version and the inputs hash
+nv=0.4.4
+nprops() {
+  printf 'platforms=linux-x86_64-vulkan,macos-aarch64-metal\nartifact.version=%s\nartifact.inputs=nInputs\n' "$nv" > "$d/natives.properties"
+  for pin in "$@"; do echo "$pin" >> "$d/natives.properties"; done
+}
+njar() {   # <repository> <platform> <list bytes, or - for none> [inputs in the stamp] [version in the stamp]
+  local dir="$1/org/fornax4j/fornax-natives-$2/$nv" w="$d/nwork/$2"
+  rm -rf "$w"; mkdir -p "$dir" "$w/org/fornax4j/natives/$2"
+  [ "$3" = - ] || printf '%s' "$3" > "$w/org/fornax4j/natives/$2/natives.sha256"
+  printf 'xz %s' "$2" > "$w/org/fornax4j/natives/$2/natives.tar.xz"
+  printf 'Fornax4j natives %s: llama.cpp, ..., for %s.\ninputs: %s\n' "${5:-$nv}" "$2" "${4:-nInputs}" > "$w/org/fornax4j/natives/$2/SOURCE.txt"
+  rm -f "$dir/fornax-natives-$2-$nv.jar"
+  (cd "$w" && zip -qr "$dir/fornax-natives-$2-$nv.jar" .)
+}
+npins=("artifact.sha256.linux-x86_64-vulkan=$(sha 'list linux')" "artifact.sha256.macos-aarch64-metal=$(sha 'list mac')")
+nexpect() {
+  local want=$1 text=$2 got=0 out
+  out=$(NATIVES_PROPERTIES=$d/natives.properties ON_CENTRAL=$d/on-central CENTRAL_REPO="file://$d/central" \
+        "$here/natives-central.sh" natives "${@:3}" 2>&1) || got=$?
+  [ "$got" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: natives: expected $want and '$text', got $got: $out"; exit 1; }
+}
+rm -rf "$d/central"; nprops; nexpect 0 "fornax-natives-* $nv isn't on Maven Central" check
+njar "$d/central" linux-x86_64-vulkan 'list linux'; njar "$d/central" macos-aarch64-metal 'list mac'
+nprops "${npins[@]}"; nexpect 0 "on_central=true" check
+nprops "${npins[0]}" "artifact.sha256.macos-aarch64-metal=$(sha other)"; nexpect 1 "not the pinned $(sha other)" check
+nprops "${npins[@]}"; njar "$d/central" linux-x86_64-vulkan 'list linux' otherInputs
+nexpect 1 "has no 'inputs: nInputs' (raise artifact.version)" check
+njar "$d/central" linux-x86_64-vulkan 'list linux' nInputs 0.4.3; nexpect 1 "isn't Fornax4j natives $nv" check
+njar "$d/central" linux-x86_64-vulkan -; nexpect 1 "has no org/fornax4j/natives/linux-x86_64-vulkan/natives.sha256" check
+njar "$d/central" linux-x86_64-vulkan 'list linux'; nexpect 0 "each is the jar pinned here" inputs
+rm -rf "$d/m2"; njar "$d/m2" linux-x86_64-vulkan 'list linux'; njar "$d/m2" macos-aarch64-metal 'list mac'; nprops
+nexpect 0 "${npins[0]}"$'\n'"${npins[1]}" pins "$d/m2"
+# the natives.properties that is here is one it reads
+real=$here/../native/natives.properties
+rm -rf "$d/central"
+out=$(NATIVES_PROPERTIES=$real ON_CENTRAL=$d/on-central CENTRAL_REPO="file://$d/central" "$here/natives-central.sh" natives check 2>&1) && rc=0 || rc=$?
+if grep -q '^artifact\.sha256\.' "$real"; then want=1 text="delete those lines"; else want=0 text="isn't on Maven Central"; fi
+[ "$rc" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: the real natives.properties: $rc $out"; exit 1; }
+# artifact.inputs hashes these files' bytes (settings.gradle): a CRLF checkout would fail every build
+for f in native/build.sh native/engines.properties native/exports.map native/fornax_engine.h fornax-llama/native/fornax_llama.cpp; do
+  [ "$(git -C "$here/.." check-attr eol "$f")" = "$f: eol: lf" ] || { echo "FAILED: $f isn't eol=lf in .gitattributes"; exit 1; }
+done
+out=$("$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
+[ "$rc" = 2 ] && [[ $out == *usage* ]] || { echo "FAILED: an unknown natives: $rc $out"; exit 1; }
+echo "natives-central.sh: all pass"

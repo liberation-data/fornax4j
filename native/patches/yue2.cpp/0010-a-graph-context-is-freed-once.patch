@@ -1,0 +1,34 @@
+yue2.cpp: a graph context is freed once.
+
+The VAE decoder and encoder free their cached graph context before making the next one. If the next one's malloc
+failed, they returned with the freed context still set, and the next call, or the close, freed it again. They forget it
+as soon as it is freed. Tested by native/test/vae.sh.
+
+diff --git a/src/vae-enc.h b/src/vae-enc.h
+index 4e625ff..33d2aa7 100644
+--- a/src/vae-enc.h
++++ b/src/vae-enc.h
+@@ -191,6 +191,9 @@ static int vae_enc_compute(VAEEncoder *  m,
+             ggml_backend_sched_reset(m->sched);
+             ggml_free(m->graph_ctx);
+             free(m->graph_buf);
++            m->graph_ctx = NULL;   // forgotten now: if what follows fails, the next call or free mustn't free them again
++            m->graph_buf = NULL;
++            m->graph     = NULL;
+         }
+ 
+         size_t ctx_size = ggml_tensor_overhead() * 1024 + ggml_graph_overhead_custom(8192, false);
+diff --git a/src/vae.h b/src/vae.h
+index c66a92e..d79daa6 100644
+--- a/src/vae.h
++++ b/src/vae.h
+@@ -387,6 +387,9 @@ static int vae_ggml_compute(VAEGGML *     m,
+             ggml_backend_sched_reset(m->sched);
+             ggml_free(m->graph_ctx);
+             free(m->graph_buf);
++            m->graph_ctx = NULL;   // forgotten now: if what follows fails, the next call or free mustn't free them again
++            m->graph_buf = NULL;
++            m->graph     = NULL;
+         }
+ 
+         // Graph context (generous fixed allocation)

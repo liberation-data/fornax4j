@@ -24,5 +24,5 @@ if "%LIB%"=="" set "LIB=%~dp0..\lib"
 
 if "%FORNAX_LIBRARY_PATH%"=="" set "FORNAX_LIBRARY_PATH=%FORNAX_DEFAULT_LIBRARY_PATH%"
 
-"%JAVA_EXE%" --enable-native-access=ALL-UNNAMED %JAVA_OPTS% %FORNAX_OPTS% -cp "%LIB%\*" org.liberationdata.fornax.cli.Main %*
+"%JAVA_EXE%" --enable-native-access=ALL-UNNAMED %JAVA_OPTS% %FORNAX_OPTS% -cp "%LIB%\*" org.fornax4j.cli.Main %*
 exit /b %ERRORLEVEL%

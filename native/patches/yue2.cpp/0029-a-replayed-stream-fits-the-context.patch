@@ -1,0 +1,196 @@
+yue2.cpp: a replayed stream fits the context, and the decoder counts samples in int64_t.
+
+A request's semantic_tokens (a replay) or source_tokens (a continuation) had each value range-checked but not their
+number, and the samples of a stream were counted in int, as frames times 1920: past about 1.12M frames the count
+wrapped, so the audio buffer came out smaller than the tiles written to it. A stream of more frames than the LM's
+context (max_seq_len) is refused now, as it is parsed: every stream the engine writes fits it, so a song's replay
+request is always taken. pipeline_decode counts the samples in int64_t and refuses more than an int holds, and
+vae_ggml_decode_tiled counts its total and each tile's span in int64_t (vae_tile_span), refusing a core that is empty
+or ends past the total. A stage's max_tokens is at most YUE2_CONTEXT (yue2_sampling_valid), and yue2_generate adds it
+to the prefix in int64_t. Tested by native/test/yue2_replay.sh.
+
+diff --git a/src/generate.h b/src/generate.h
+index 120b9e1..e444f12 100644
+--- a/src/generate.h
++++ b/src/generate.h
+@@ -77,7 +77,7 @@ static bool yue2_generate(Qwen3LM *                             lm,
+     // Every set holds its prefix, the budget and the end token
+     for (int i = 0; i < B; i++) {
+         size_t longest = guided && negatives[i].size() > prefixes[i].size() ? negatives[i].size() : prefixes[i].size();
+-        if ((int) longest + s.max_tokens + 1 > context) {
++        if ((int64_t) longest + s.max_tokens + 1 > context) {   // Fornax: in int64_t, which a large budget can't wrap
+             fprintf(stderr, "[AR] FATAL: prefix %zu + budget %d + end exceeds context %d\n", longest, s.max_tokens,
+                     context);
+             return false;
+diff --git a/src/pipeline.h b/src/pipeline.h
+index f5a2159..703a7c2 100644
+--- a/src/pipeline.h
++++ b/src/pipeline.h
+@@ -27,6 +27,8 @@
+ #include "vae-enc.h"
+ #include "vae.h"
+ 
++#include <climits>
++#include <cstdint>
+ #include <cstdlib>
+ #include <cstring>
+ #include <optional>
+@@ -81,7 +83,8 @@ struct Yue2Song {
+ };
+ 
+ // Parses the CSV interchange of a semantic stream
+-static bool pipeline_parse_tokens(const std::string & csv, std::vector<int> * out) {
++// Fornax: of at most max_frames values, the context a stream is replayed or continued in
++static bool pipeline_parse_tokens(const std::string & csv, std::vector<int> * out, size_t max_frames = SIZE_MAX) {
+     out->clear();
+     const char * p = csv.c_str();
+     while (*p) {
+@@ -97,6 +100,10 @@ static bool pipeline_parse_tokens(const std::string & csv, std::vector<int> * ou
+             fprintf(stderr, "[Pipeline] FATAL: semantic token outside [0, %d)\n", YUE2_CODEC_SIZE);
+             return false;
+         }
++        if (out->size() >= max_frames) {   // after the value's check: a bad value there is named as one
++            fprintf(stderr, "[Pipeline] FATAL: semantic stream longer than %zu frames\n", max_frames);
++            return false;
++        }
+         out->push_back((int) value);
+         p = end;
+     }
+@@ -226,7 +233,13 @@ static bool pipeline_decode(Yue2Pipeline *       p,
+                             int *                T_audio,
+                             bool (*cancelled)(void *),
+                             void * cancel_data) {
+-    int max_T_audio = T_lat * YUE2_HOP;
++    // Fornax: the samples counted in int64_t, and refused past an int, which the decoder counts them in
++    int64_t samples = (int64_t) T_lat * YUE2_HOP;
++    if (T_lat < 1 || samples > INT_MAX) {
++        fprintf(stderr, "[Pipeline] FATAL: %d frames, outside what the decoder counts\n", T_lat);
++        return false;
++    }
++    int max_T_audio = (int) samples;
+     audio->assign((size_t) 2 * max_T_audio, 0.0f);
+     *T_audio = vae_ggml_decode_tiled(vae, latents, T_lat, audio->data(), max_T_audio, p->params.vae_core,
+                                      p->params.vae_halo, cancelled, cancel_data);
+@@ -363,7 +376,7 @@ static bool pipeline_continue_codes(Yue2Pipeline *           p,
+                                     bool (*cancelled)(void *),
+                                     void * cancel_data) {
+     std::vector<int> values;
+-    if (!pipeline_parse_tokens(r.source_tokens, &values)) {
++    if (!pipeline_parse_tokens(r.source_tokens, &values, (size_t) p->kv.cfg.max_seq_len)) {
+         return false;
+     }
+     const int T_src = (int) values.size();
+@@ -520,7 +533,7 @@ static bool pipeline_generate(Yue2Pipeline *          p,
+     std::vector<Yue2Generation> codes(B);
+     if (replay) {
+         std::vector<int> values;
+-        if (!pipeline_parse_tokens(r.semantic_tokens, &values)) {
++        if (!pipeline_parse_tokens(r.semantic_tokens, &values, (size_t) p->kv.cfg.max_seq_len)) {
+             return false;
+         }
+         codes[0].tokens.reserve(values.size());
+diff --git a/src/sampling.h b/src/sampling.h
+index 3d59e92..36bc611 100644
+--- a/src/sampling.h
++++ b/src/sampling.h
+@@ -32,10 +32,11 @@ struct Yue2Sampling {
+ };
+ 
+ // The bounds the protocol enforces on an overridden preset
++// Fornax: a budget at most the model's context, which no stage can write past
+ static bool yue2_sampling_valid(const Yue2Sampling & s, const char * stage) {
+     bool ok = s.temperature >= 0.0f && s.temperature <= 5.0f && s.top_p > 0.0f && s.top_p <= 1.0f && s.top_k >= 1 &&
+               s.repetition_penalty > 0.0f && s.penalty_window >= 1 && s.penalty_window <= 100 && s.min_tokens >= 0 &&
+-              s.min_tokens <= s.max_tokens && s.max_tokens >= 1;
++              s.min_tokens <= s.max_tokens && s.max_tokens >= 1 && s.max_tokens <= YUE2_CONTEXT;
+     if (!ok) {
+         fprintf(stderr, "[Sampling] FATAL: %s preset outside the protocol bounds\n", stage);
+     }
+diff --git a/src/vae.h b/src/vae.h
+index 28c8263..c395be1 100644
+--- a/src/vae.h
++++ b/src/vae.h
+@@ -16,6 +16,7 @@
+ #include "timer.h"
+ 
+ #include <cmath>
++#include <cstdint>
+ #include <cstdio>
+ #include <string>
+ #include <vector>
+@@ -484,6 +485,22 @@ static int vae_ggml_decode(VAEGGML * m, const float * latent, int T_latent, floa
+     return T_out;
+ }
+ 
++// Fornax: where a tile's core goes in the output, from where in the tile, in samples counted in int64_t: frames
++// times 1920 pass an int for a long enough song. False for a core that is empty or goes past the end.
++struct VAETileSpan {
++    int64_t out_start;  // first sample of the core in each output channel
++    int64_t crop;       // samples of the left halo, skipped in the tile
++    int64_t core_len;   // samples of the core
++};
++
++static bool vae_tile_span(int64_t start, int64_t end, int64_t left, int64_t total, VAETileSpan * s) {
++    int64_t out_end = end * 1920 > total ? total : end * 1920;
++    s->out_start    = start * 1920;
++    s->crop         = (start - left) * 1920;
++    s->core_len     = out_end - s->out_start;
++    return s->core_len > 0 && s->out_start + s->core_len <= total;
++}
++
+ // Tiled decode: exact halo crop for bounded VRAM usage.
+ // Each tile decodes [start - halo, end + halo) and keeps only its core samples,
+ // so every output sample carries the full receptive field of the untiled
+@@ -498,9 +515,10 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
+                                  int           halo_frames = 16,
+                                  bool (*cancel)(void *)    = nullptr,
+                                  void * cancel_data        = nullptr) {
+-    int total = T_latent * 1920 - 64;
+-    if (total > max_T_audio) {
+-        fprintf(stderr, "[VAE] T_audio %d exceeds max %d\n", total, max_T_audio);
++    // Fornax: counted in int64_t, so a long latent can't wrap it under max_T_audio
++    int64_t total = (int64_t) T_latent * 1920 - 64;
++    if (T_latent < 1 || total > max_T_audio) {
++        fprintf(stderr, "[VAE] T_audio %lld exceeds max %d\n", (long long) total, max_T_audio);
+         return -1;
+     }
+ 
+@@ -531,28 +549,26 @@ static int vae_ggml_decode_tiled(VAEGGML *     m,
+         }
+ 
+         // The left halo scales exactly by 1920, the missing 64 samples are a tail
+-        int out_start = start * 1920;
+-        int out_end   = (end * 1920 > total) ? total : end * 1920;
+-        int crop      = (start - left) * 1920;
+-        int core_len  = out_end - out_start;
+-        if (crop + core_len > tile_T) {
++        VAETileSpan span;
++        if (!vae_tile_span(start, end, left, total, &span) || span.crop + span.core_len > tile_T) {
+             fprintf(stderr, "[VAE] FATAL: tile %d does not cover its core\n", i);
+             return -1;
+         }
+ 
+         // Layout: [ch0: tile_T floats, ch1: tile_T floats]
+-        ggml_backend_tensor_get(m->graph_output, audio_out + out_start, crop * sizeof(float), core_len * sizeof(float));
+-        ggml_backend_tensor_get(m->graph_output, audio_out + max_T_audio + out_start, (tile_T + crop) * sizeof(float),
+-                                core_len * sizeof(float));
++        ggml_backend_tensor_get(m->graph_output, audio_out + span.out_start, (size_t) span.crop * sizeof(float),
++                                (size_t) span.core_len * sizeof(float));
++        ggml_backend_tensor_get(m->graph_output, audio_out + max_T_audio + span.out_start,
++                                (size_t) (tile_T + span.crop) * sizeof(float), (size_t) span.core_len * sizeof(float));
+     }
+ 
+     // Compact ch1 from offset max_T_audio to offset total
+-    memmove(audio_out + total, audio_out + max_T_audio, total * sizeof(float));
++    memmove(audio_out + total, audio_out + max_T_audio, (size_t) total * sizeof(float));
+ 
+-    fprintf(stderr, "[VAE] Tiled decode done: %d tiles -> T_audio=%d (%.2fs @ 48kHz), %.0f ms\n", num_tiles, total,
+-            (float) total / 48000.0f, decode_timer.ms());
++    fprintf(stderr, "[VAE] Tiled decode done: %d tiles -> T_audio=%lld (%.2fs @ 48kHz), %.0f ms\n", num_tiles,
++            (long long) total, (float) total / 48000.0f, decode_timer.ms());
+ 
+-    return total;
++    return (int) total;
+ }
+ 
+ // Free

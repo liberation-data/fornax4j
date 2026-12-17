@@ -1,0 +1,406 @@
+acestep.cpp: out of memory fails the call.
+
+A graph, a KV cache or a model's weights that didn't fit in memory ended the process with exit(1), and the LM's weights
+that didn't fit were not noticed at all: the load went on with tensors of no memory. They throw engine_failed now, as a
+file that isn't a model does (0006), before anything is computed. A call frees its graph context and resets the scheduler
+first; the text encoder, the condition encoder and the LM take the next call. A load that throws, or returns false,
+frees what it made (the GGUF it had open, its weights, the KV cache, the scheduler, its reference to the backend), the
+store deletes the model it was loading, and a synth task deletes its job, so the throw leaves nothing behind. A VAE's
+free releases the backend only if its load got as far as taking it. Tested by native/test/exits.sh.
+
+diff --git a/src/cond-enc.h b/src/cond-enc.h
+index 8fd28f7..2ce3b5c 100644
+--- a/src/cond-enc.h
++++ b/src/cond-enc.h
+@@ -289,7 +289,9 @@ static void cond_ggml_forward(CondGGML *           m,
+     // Allocate and set inputs
+     if (!ggml_backend_sched_alloc_graph(m->sched, gf)) {
+         fprintf(stderr, "[CondEncoder] FATAL: failed to allocate graph\n");
+-        exit(1);
++        ggml_backend_sched_reset(m->sched);
++        ggml_free(ctx);
++        throw engine_failed("the condition encoder's graph doesn't fit in memory");
+     }
+ 
+     ggml_backend_tensor_set(t_lyric_in, lyric_embed, 0, 1024 * S_lyric * sizeof(float));
+diff --git a/src/model-store.cpp b/src/model-store.cpp
+index bad0944..89f6b49 100644
+--- a/src/model-store.cpp
++++ b/src/model-store.cpp
+@@ -283,7 +283,14 @@ Qwen3LM * store_require_lm(ModelStore * s, const ModelKey & k) {
+     }
+     Timer     t;
+     Qwen3LM * m = new Qwen3LM();
+-    if (!qw3lm_load(m, k.path.c_str(), k.max_seq, k.n_kv_sets)) {
++    bool loaded = false;
++    try {   // a load that throws has freed what it made, and the struct is ours
++        loaded = qw3lm_load(m, k.path.c_str(), k.max_seq, k.n_kv_sets);
++    } catch (...) {
++        delete m;
++        throw;
++    }
++    if (!loaded) {
+         delete m;
+         return nullptr;
+     }
+@@ -360,7 +367,12 @@ VAEEncoder * store_require_vae_enc(ModelStore * s, const ModelKey & k) {
+     }
+     Timer        t;
+     VAEEncoder * m = new VAEEncoder();
+-    vae_enc_load(m, k.path.c_str());  // exit(1) on failure, returns void
++    try {   // a load that throws has freed what it made, and the struct is ours
++        vae_enc_load(m, k.path.c_str());
++    } catch (...) {
++        delete m;
++        throw;
++    }
+     install_entry(s, k, m, bytes_of_vae_enc(m), "VAE-Enc", del_vae_enc);
+     fprintf(stderr, "[Store] Load VAE-Enc: %.0f ms\n", t.ms());
+     return m;
+@@ -376,7 +388,12 @@ VAEGGML * store_require_vae_dec(ModelStore * s, const ModelKey & k) {
+     }
+     Timer     t;
+     VAEGGML * m = new VAEGGML();
+-    vae_ggml_load(m, k.path.c_str());  // exit(1) on failure, returns void
++    try {   // a load that throws has freed what it made, and the struct is ours
++        vae_ggml_load(m, k.path.c_str());
++    } catch (...) {
++        delete m;
++        throw;
++    }
+     install_entry(s, k, m, bytes_of_vae_dec(m), "VAE-Dec", del_vae_dec);
+     fprintf(stderr, "[Store] Load VAE-Dec: %.0f ms\n", t.ms());
+     return m;
+diff --git a/src/pipeline-synth.cpp b/src/pipeline-synth.cpp
+index 9571bc1..d988885 100644
+--- a/src/pipeline-synth.cpp
++++ b/src/pipeline-synth.cpp
+@@ -106,9 +106,15 @@ AceSynth * ace_synth_load(ModelStore * store, const AceSynthParams * params) {
+     return ctx;
+ }
+ 
++// The job the task of this thread's ace_synth_job_run_dit made, for it to free
++// if the task throws: a model that can't be loaded, or a graph that can't be
++// had, throws from inside the task, past the task's own deletes.
++static thread_local AceSynthJob * t_task_job = NULL;
++
+ // Allocate job and init the SynthState fields every task poses the same way.
+ static AceSynthJob * alloc_job(AceSynth * ctx, const AceRequest * reqs, int batch_n) {
+     AceSynthJob * job = new AceSynthJob();
++    t_task_job        = job;
+     job->batch_n      = batch_n;
+     SynthState & s    = job->state;
+     s.Oc              = ctx->Oc;
+@@ -609,19 +615,19 @@ static AceSynthJob * run_complete(AceSynth *         ctx,
+ // Phase 1 entry point. Dispatches on reqs[0].task_type to the right task
+ // function. task_type is always set: request_init defaults it to text2music,
+ // the JSON parser ignores empty strings.
+-AceSynthJob * ace_synth_job_run_dit(AceSynth *         ctx,
+-                                    const AceRequest * reqs,
+-                                    const float *      src_audio,
+-                                    int                src_len,
+-                                    const float *      src_latents,
+-                                    int                src_T_latent,
+-                                    const float *      ref_audio,
+-                                    int                ref_len,
+-                                    const float *      ref_latents,
+-                                    int                ref_T_latent,
+-                                    int                batch_n,
+-                                    bool (*cancel)(void *),
+-                                    void * cancel_data) {
++static AceSynthJob * run_task(AceSynth *         ctx,
++                              const AceRequest * reqs,
++                              const float *      src_audio,
++                              int                src_len,
++                              const float *      src_latents,
++                              int                src_T_latent,
++                              const float *      ref_audio,
++                              int                ref_len,
++                              const float *      ref_latents,
++                              int                ref_T_latent,
++                              int                batch_n,
++                              bool (*cancel)(void *),
++                              void * cancel_data) {
+     if (!ctx || !reqs || batch_n < 1 || batch_n > 9) {
+         return NULL;
+     }
+@@ -657,6 +663,30 @@ AceSynthJob * ace_synth_job_run_dit(AceSynth *         ctx,
+     return NULL;
+ }
+ 
++AceSynthJob * ace_synth_job_run_dit(AceSynth *         ctx,
++                                    const AceRequest * reqs,
++                                    const float *      src_audio,
++                                    int                src_len,
++                                    const float *      src_latents,
++                                    int                src_T_latent,
++                                    const float *      ref_audio,
++                                    int                ref_len,
++                                    const float *      ref_latents,
++                                    int                ref_T_latent,
++                                    int                batch_n,
++                                    bool (*cancel)(void *),
++                                    void * cancel_data) {
++    t_task_job = NULL;
++    try {
++        return run_task(ctx, reqs, src_audio, src_len, src_latents, src_T_latent, ref_audio, ref_len, ref_latents,
++                        ref_T_latent, batch_n, cancel, cancel_data);
++    } catch (...) {
++        delete t_task_job;   // a task deletes its job only where it returns
++        t_task_job = NULL;
++        throw;
++    }
++}
++
+ // Pointer to the post-DiT latent for one track in s.output, time-major
+ // [T*64] f32. Lives until ace_synth_job_free.
+ const float * ace_synth_job_get_latent(const AceSynthJob * job, int track_idx, int * T_out) {
+diff --git a/src/qwen3-enc.h b/src/qwen3-enc.h
+index 4a2694e..3ecbb5e 100644
+--- a/src/qwen3-enc.h
++++ b/src/qwen3-enc.h
+@@ -412,7 +412,9 @@ static void qwen3_forward(Qwen3GGML * m, const int * token_ids, int S, float * o
+     // Allocate
+     if (!ggml_backend_sched_alloc_graph(m->sched, gf)) {
+         fprintf(stderr, "[TextEncoder] FATAL: failed to allocate graph (%d tokens)\n", S);
+-        exit(1);
++        ggml_backend_sched_reset(m->sched);
++        ggml_free(ctx);
++        throw engine_failed("the text encoder's graph doesn't fit in memory");
+     }
+ 
+     // Set inputs
+@@ -469,7 +471,9 @@ static void qwen3_embed_lookup(Qwen3GGML * m, const int * token_ids, int S, floa
+ 
+     if (!ggml_backend_sched_alloc_graph(m->sched, gf)) {
+         fprintf(stderr, "[TextEncoder] FATAL: failed to allocate graph (embed lookup, %d tokens)\n", S);
+-        exit(1);
++        ggml_backend_sched_reset(m->sched);
++        ggml_free(ctx);
++        throw engine_failed("the text encoder's embedding lookup doesn't fit in memory");
+     }
+     ggml_backend_tensor_set(t_ids, token_ids, 0, S * sizeof(int));
+     ggml_backend_sched_graph_compute(m->sched, gf);
+diff --git a/src/qwen3-lm.h b/src/qwen3-lm.h
+index 58d2f19..7cde93d 100644
+--- a/src/qwen3-lm.h
++++ b/src/qwen3-lm.h
+@@ -249,7 +249,9 @@ static void qw3lm_alloc_kv_cache(Qwen3LM * m, int n_sets) {
+     m->kv_buf = ggml_backend_alloc_ctx_tensors(m->kv_ctx, m->backend);
+     if (!m->kv_buf) {
+         fprintf(stderr, "[LM-KV] FATAL: failed to allocate KV cache\n");
+-        exit(1);
++        ggml_free(m->kv_ctx);
++        m->kv_ctx = NULL;
++        throw engine_failed("the language model's KV cache doesn't fit in memory");
+     }
+ 
+     // Zero the buffer once: the attention window is padded past kv_pos
+@@ -290,13 +292,12 @@ static void qw3lm_copy_kv(Qwen3LM * m, int src, int dst) {
+     m->kv_pos[dst] = m->kv_pos[src];
+ }
+ 
+-// Load model weights from GGUF
+-static bool qw3lm_load(Qwen3LM * m, const char * gguf_path, int max_seq_len, int n_kv_sets) {
++// Load model weights from GGUF, into gf (qw3lm_load closes it if this fails)
++static bool qw3lm_load_from(Qwen3LM * m, GGUFModel & gf, const char * gguf_path, int max_seq_len, int n_kv_sets) {
+     *m = {};
+ 
+     qw3lm_init_backend(m);
+ 
+-    GGUFModel gf;
+     if (!gf_load(&gf, gguf_path)) {
+         fprintf(stderr, "[LM-Load] FATAL: cannot load %s\n", gguf_path);
+         return false;
+@@ -327,7 +328,9 @@ static bool qw3lm_load(Qwen3LM * m, const char * gguf_path, int max_seq_len, int
+         qwen3_load_layer(&m->wctx, gf, &m->layers[i], prefix, i);
+     }
+ 
+-    wctx_alloc(&m->wctx, m->backend);
++    if (!wctx_alloc(&m->wctx, m->backend)) {
++        throw engine_failed("the language model's weights don't fit in memory");
++    }
+     gf_close(&gf);
+ 
+     // KV cache
+@@ -343,6 +346,27 @@ static bool qw3lm_load(Qwen3LM * m, const char * gguf_path, int max_seq_len, int
+     return true;
+ }
+ 
++static void qw3lm_free(Qwen3LM * m);
++
++// Load model weights from GGUF. A load that fails or throws frees what it made
++// before it returns or the throw goes on: the caller deletes only the struct.
++static bool qw3lm_load(Qwen3LM * m, const char * gguf_path, int max_seq_len, int n_kv_sets) {
++    GGUFModel gf = {};
++    try {
++        if (qw3lm_load_from(m, gf, gguf_path, max_seq_len, n_kv_sets)) {
++            return true;
++        }
++    } catch (...) {
++        if (gf.mapping) {
++            gf_close(&gf);
++        }
++        qw3lm_free(m);
++        throw;
++    }
++    qw3lm_free(m);
++    return false;
++}
++
+ // Pre-extract partial LM head rows [lm_offset..V) into a contiguous GPU tensor.
+ // Avoids ggml_view_2d on quantized weights at inference time (broken on ROCm/HIP).
+ // Call after qw3lm_load. Cost: one GPU alloc + CPU-mediated copy (~170 MB for Q8_0 4B).
+@@ -585,7 +609,8 @@ static void qw3lm_forward(Qwen3LM * m, const int * token_ids, int n_tokens, int
+     ggml_backend_sched_reset(m->sched);
+     if (!ggml_backend_sched_alloc_graph(m->sched, gf)) {
+         fprintf(stderr, "[LM] FATAL: failed to allocate graph (prefill, %d tokens)\n", n_tokens);
+-        exit(1);
++        ggml_backend_sched_reset(m->sched);   // the graph lives in the arena, rebuilt by the next forward
++        throw engine_failed("the language model's graph doesn't fit in memory");
+     }
+ 
+     // Set token IDs
+@@ -841,7 +866,8 @@ static void qw3lm_forward_batch(Qwen3LM *   m,
+ 
+         if (!static_graph_alloc(&m->batch_graph.graph, m->backend, m->sched, gf)) {
+             fprintf(stderr, "[LM] FATAL: failed to allocate graph (batch decode, N=%d)\n", N);
+-            exit(1);
++            ggml_backend_sched_reset(m->sched);   // not built: the next call builds it again
++            throw engine_failed("the language model's decode graph doesn't fit in memory");
+         }
+ 
+         m->batch_graph.gf            = gf;
+diff --git a/src/vae-enc.h b/src/vae-enc.h
+index 4156468..e3e7057 100644
+--- a/src/vae-enc.h
++++ b/src/vae-enc.h
+@@ -40,9 +40,9 @@ struct VAEEncoder {
+     std::vector<float> scratch_in;       // transposed input [2 * T_audio]
+ };
+ 
+-// Load encoder weights from the same VAE GGUF (encoder.* tensors)
+-static void vae_enc_load(VAEEncoder * m, const char * path) {
+-    GGUFModel gf = {};
++// Load encoder weights from the same VAE GGUF (encoder.* tensors), from gf
++// (vae_enc_load closes it if this throws)
++static void vae_enc_load_from(VAEEncoder * m, GGUFModel & gf, const char * path) {
+     if (!gf_load(&gf, path)) {
+         fprintf(stderr, "[VAE-Enc] FATAL: cannot load %s\n", path);
+         throw engine_failed("the model file isn't what it should be (stderr says how)");
+@@ -112,7 +112,7 @@ static void vae_enc_load(VAEEncoder * m, const char * path) {
+     m->buf         = ggml_backend_alloc_ctx_tensors(ctx, m->backend);
+     if (!m->buf) {
+         fprintf(stderr, "[VAE-Enc] FATAL: failed to allocate weight buffer\n");
+-        exit(1);
++        throw engine_failed("the VAE encoder's weights don't fit in memory");
+     }
+     fprintf(stderr, "[VAE-Enc] Backend: %s, Weight buffer: %.1f MB\n", ggml_backend_name(m->backend),
+             (float) ggml_backend_buffer_get_size(m->buf) / (1024 * 1024));
+@@ -155,6 +155,23 @@ static void vae_enc_load(VAEEncoder * m, const char * path) {
+     gf_close(&gf);
+ }
+ 
++static void vae_enc_free(VAEEncoder * m);
++
++// Load encoder weights. A load that throws frees what it made before the throw
++// goes on: the caller deletes only the struct.
++static void vae_enc_load(VAEEncoder * m, const char * path) {
++    GGUFModel gf = {};
++    try {
++        vae_enc_load_from(m, gf, path);
++    } catch (...) {
++        if (gf.mapping) {
++            gf_close(&gf);
++        }
++        vae_enc_free(m);
++        throw;
++    }
++}
++
+ // Build encoder graph: audio [T_audio, 2] -> [T_latent, 128]
+ static struct ggml_tensor * vae_enc_build_graph(struct ggml_context * ctx,
+                                                 VAEEncoder *          m,
+@@ -408,6 +425,8 @@ static void vae_enc_free(VAEEncoder * m) {
+     if (m->weight_ctx) {
+         ggml_free(m->weight_ctx);
+     }
+-    backend_release(m->backend, m->cpu_backend);
++    if (m->backend) {   // a load that threw before it took the backend holds no reference
++        backend_release(m->backend, m->cpu_backend);
++    }
+     *m = {};
+ }
+diff --git a/src/vae.h b/src/vae.h
+index defd415..c7266f7 100644
+--- a/src/vae.h
++++ b/src/vae.h
+@@ -165,9 +165,8 @@ static void vae_load_bias(struct ggml_tensor * dst, const GGUFModel & gf, const
+     ggml_backend_tensor_set(dst, d.data(), 0, C * sizeof(float));
+ }
+ 
+-// Load model
+-static void vae_ggml_load(VAEGGML * m, const char * path) {
+-    GGUFModel gf = {};
++// Load model, from gf (vae_ggml_load closes it if this throws)
++static void vae_ggml_load_from(VAEGGML * m, GGUFModel & gf, const char * path) {
+     if (!gf_load(&gf, path)) {
+         fprintf(stderr, "[VAE] FATAL: cannot load %s\n", path);
+         throw engine_failed("the model file isn't what it should be (stderr says how)");
+@@ -223,7 +222,7 @@ static void vae_ggml_load(VAEGGML * m, const char * path) {
+     m->buf         = ggml_backend_alloc_ctx_tensors(ctx, m->backend);
+     if (!m->buf) {
+         fprintf(stderr, "[VAE] FATAL: failed to allocate weight buffer\n");
+-        exit(1);
++        throw engine_failed("the VAE decoder's weights don't fit in memory");
+     }
+     fprintf(stderr, "[VAE] Backend: %s, Weight buffer: %.1f MB\n", ggml_backend_name(m->backend),
+             (float) ggml_backend_buffer_get_size(m->buf) / (1024 * 1024));
+@@ -260,6 +259,23 @@ static void vae_ggml_load(VAEGGML * m, const char * path) {
+     gf_close(&gf);
+ }
+ 
++static void vae_ggml_free(VAEGGML * m);
++
++// Load model. A load that throws frees what it made before the throw goes on:
++// the caller deletes only the struct.
++static void vae_ggml_load(VAEGGML * m, const char * path) {
++    GGUFModel gf = {};
++    try {
++        vae_ggml_load_from(m, gf, path);
++    } catch (...) {
++        if (gf.mapping) {
++            gf_close(&gf);
++        }
++        vae_ggml_free(m);
++        throw;
++    }
++}
++
+ // Graph building
+ // Snake activation (5-op naive decomposition for backend pattern fusion)
+ // y = x + sin(a * x)^2 * inv_b
+@@ -587,6 +603,8 @@ static void vae_ggml_free(VAEGGML * m) {
+     if (m->weight_ctx) {
+         ggml_free(m->weight_ctx);
+     }
+-    backend_release(m->backend, m->cpu_backend);
++    if (m->backend) {   // a load that threw before it took the backend holds no reference
++        backend_release(m->backend, m->cpu_backend);
++    }
+     *m = {};
+ }
+diff --git a/src/weight-ctx.h b/src/weight-ctx.h
+index 6638527..1aecc12 100644
+--- a/src/weight-ctx.h
++++ b/src/weight-ctx.h
+@@ -20,7 +20,8 @@
+ #include <vector>
+ 
+ // What a load throws, where it would have ended the process, when the model
+-// file isn't what it should be; and, as lm_context_full, what
++// file isn't what it should be; what a load or a call throws when the memory
++// for weights, a KV cache or a graph can't be had; and, as lm_context_full, what
+ // the LM throws before it computes anything. Nothing is being computed at any
+ // of them, so nothing is in flight on the GPU.
+ struct engine_failed : std::runtime_error {

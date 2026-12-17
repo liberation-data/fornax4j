@@ -29,7 +29,7 @@ add `-Pfornax.backend=hip` (or `cuda`, `metal`, `cpu`) to a Gradle command, or c
 
 | Backend | GPUs | State |
 |---|---|---|
-| [Vulkan](#vulkan) | AMD, Intel, NVIDIA | the backend Fornax4j is developed and tested on |
+| [Vulkan](#vulkan) | AMD, Intel, NVIDIA | the backend Fornax4j is developed on; passes the test suite nightly on the Radeon 8060S; Intel and NVIDIA not tested yet |
 | [HIP (ROCm)](#hip-rocm) | AMD | passes the test suite nightly on the Radeon 8060S; makes images and LTX video faster than Vulkan ([Benchmarks](/docs/benchmarks/#across-backends)) |
 | [CUDA](#cuda) | NVIDIA | builds from the same script; not tested yet |
 | [Metal](#metal) | Macs | passes the test suite nightly on an M2 Max; chat, images and songs [benchmarked](/docs/benchmarks/#across-backends); LTX video doesn't fit 32 GB |
@@ -83,6 +83,11 @@ The test suite passes on HIP on the 8060S (ROCm 7, `gfx1151`) every night, with 
 embeddings, reranking and Demucs. A borderline rerank score (near 0.5) moves by up to about 0.06 between scoring a
 document alone and in a batch, on HIP as in llama.cpp's own `llama-embedding`; decided scores and the ranking hold
 ([#80](https://github.com/liberation-data/fornax4j/issues/80)).
+
+A GPU sums in other orders and precisions than the CPU (on RDNA3, the 8060S among them, attention and some matrix
+products in fp16), so its scores can differ from the CPU's: a label's probability in a decision by up to about 0.15 on
+a borderline input, for a small model such as Qwen3 0.6B, on Vulkan, HIP and Metal alike. On any one backend, a request
+scores exactly alike alone or in a batch ([#875](https://github.com/liberation-data/fornax4j/issues/875)).
 
 What Fornax4j has learned on HIP so far, with LTX-2.5 video on the 8060S:
 

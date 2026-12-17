@@ -1,0 +1,185 @@
+yue2.cpp's ggml submodule (Metal): a failed command buffer is seen, and its call can fail. The same change as llama.cpp's 0019: this
+copy of ggml-metal-context.m and .h is the same file as llama.cpp's at its pin.
+
+Metal runs a graph asynchronously and noticed a failed command buffer only in synchronize, which looked at the last
+graph's buffers: a call whose own last graph failed returned what was in its buffers as a success, and a failure of an
+earlier graph whose buffer was replaced was never seen. Every command buffer is now committed through one place that adds
+a completion handler: a status other than completed sets the context's flag and a count for the process
+(ggml_metal_failures()), which an embedder reads before and after a call. Synchronize and free wait for the handlers.
+A test build with GGML_METAL_TEST_FAIL_NTH=n counts the nth command buffer as failed.
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-context.h b/ggml/src/ggml-metal/ggml-metal-context.h
+index b538b1a..d83fa78 100644
+--- a/ggml/src/ggml-metal/ggml-metal-context.h
++++ b/ggml/src/ggml-metal/ggml-metal-context.h
+@@ -19,6 +19,9 @@ const char * ggml_metal_get_name(ggml_metal_t ctx);
+ 
+ void ggml_metal_synchronize(ggml_metal_t ctx);
+ 
++// how many command buffers have failed in this process. A call whose result was waited for failed if it differs from before it
++uint64_t ggml_metal_failures(void);
++
+ void ggml_metal_set_tensor_async(ggml_metal_t ctx, struct ggml_tensor * tensor, const void * data, size_t offset, size_t size);
+ void ggml_metal_get_tensor_async(ggml_metal_t ctx, const struct ggml_tensor * tensor, void * data, size_t offset, size_t size);
+ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, const struct ggml_tensor * src, struct ggml_tensor * dst);
+diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
+index e12c55a..6474abc 100644
+--- a/ggml/src/ggml-metal/ggml-metal-context.m
++++ b/ggml/src/ggml-metal/ggml-metal-context.m
+@@ -12,6 +12,8 @@
+ 
+ #import <Metal/Metal.h>
+ 
++#include <stdatomic.h>
++
+ #undef MIN
+ #undef MAX
+ #define MIN(a, b) ((a) < (b) ? (a) : (b))
+@@ -82,8 +84,41 @@ struct ggml_metal {
+     // error state - set when a command buffer fails during synchronize
+     // once set, graph_compute will return GGML_STATUS_FAILED until the backend is recreated
+     bool has_error;
++
++    // the command buffers committed and not yet completed, and whether one of them failed: set by their completion handlers, on
++    // Metal's threads, as a buffer may be replaced in cmd_bufs before anyone looks at its status
++    dispatch_group_t cmd_group;
++    atomic_bool      cmd_failed;
+ };
+ 
++// the command buffers of any context that failed, over the life of the process
++static _Atomic uint64_t g_metal_failures;
++
++uint64_t ggml_metal_failures(void) {
++    return atomic_load(&g_metal_failures);
++}
++
++// every command buffer of a context is committed here. The handler may use ctx: ggml_metal_free waits for the group
++static void ggml_metal_commit(ggml_metal_t ctx, id<MTLCommandBuffer> cmd_buf) {
++    dispatch_group_enter(ctx->cmd_group);
++    [cmd_buf addCompletedHandler:^(id<MTLCommandBuffer> cb) {
++        bool failed = [cb status] != MTLCommandBufferStatusCompleted;
++#ifdef GGML_METAL_TEST_FAIL_NTH
++        // a test build only: the nth command buffer of the process counts as failed, so the path can be tested without a GPU fault
++        static _Atomic int n_done = 0;
++        if (atomic_fetch_add(&n_done, 1) + 1 == GGML_METAL_TEST_FAIL_NTH) {
++            failed = true;
++        }
++#endif
++        if (failed) {
++            atomic_store(&ctx->cmd_failed, true);
++            atomic_fetch_add(&g_metal_failures, 1);
++        }
++        dispatch_group_leave(ctx->cmd_group);
++    }];
++    [cmd_buf commit];
++}
++
+ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev) {
+     GGML_LOG_INFO("%s: allocating\n", __func__);
+ 
+@@ -186,6 +221,9 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev) {
+ 
+         res->cmd_buf_last = nil;
+ 
++        res->cmd_group = dispatch_group_create();
++        atomic_init(&res->cmd_failed, false);
++
+         res->pipelines_ext = ggml_metal_pipelines_init();
+ 
+         return res;
+@@ -195,6 +233,10 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev) {
+ void ggml_metal_free(ggml_metal_t ctx) {
+     GGML_LOG_INFO("%s: deallocating\n", __func__);
+ 
++    // no handler may be left that uses ctx
++    dispatch_group_wait(ctx->cmd_group, DISPATCH_TIME_FOREVER);
++    dispatch_release(ctx->cmd_group);
++
+     for (int i = 0; i < GGML_METAL_MAX_COMMAND_BUFFERS; ++i) {
+         if (ctx->cmd_bufs[i].obj) {
+             [ctx->cmd_bufs[i].obj release];
+@@ -258,6 +300,12 @@ void ggml_metal_synchronize(ggml_metal_t ctx) {
+         ctx->cmd_buf_last = nil;
+     }
+ 
++    // and for their handlers, which know of a failure in the graphs before the last one too
++    dispatch_group_wait(ctx->cmd_group, DISPATCH_TIME_FOREVER);
++    if (atomic_load(&ctx->cmd_failed)) {
++        ctx->has_error = true;
++    }
++
+     // check status of all command buffers
+     {
+         const int n_cb = ctx->n_cb;
+@@ -353,7 +401,7 @@ void ggml_metal_set_tensor_async(ggml_metal_t ctx, struct ggml_tensor * tensor,
+                            size:size];
+ 
+         [encoder endEncoding];
+-        [cmd_buf commit];
++        ggml_metal_commit(ctx, cmd_buf);
+ 
+         [ctx->buf_refs addObject:buf_src];
+         [buf_src release];
+@@ -399,7 +447,7 @@ void ggml_metal_get_tensor_async(ggml_metal_t ctx, const struct ggml_tensor * te
+                            size:size];
+ 
+         [encoder endEncoding];
+-        [cmd_buf commit];
++        ggml_metal_commit(ctx, cmd_buf);
+ 
+         [ctx->buf_refs addObject:buf_dst];
+         [buf_dst release];
+@@ -429,7 +477,7 @@ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, con
+ 
+         ggml_metal_event_encode_signal(ctx_dst->ev_sync, sync_cmd_buf);
+ 
+-        [sync_cmd_buf commit];
++        ggml_metal_commit(ctx_dst, sync_cmd_buf);
+ 
+         [ctx_dst->cmd_bufs_ext addObject:sync_cmd_buf];
+         ctx_dst->cmd_buf_last = sync_cmd_buf;
+@@ -454,7 +502,7 @@ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, con
+         ggml_metal_event_t ev_cpy = ggml_metal_get_ev_cpy(ctx_src);
+         ggml_metal_event_encode_signal(ev_cpy, cmd_buf);
+ 
+-        [cmd_buf commit];
++        ggml_metal_commit(ctx_src, cmd_buf);
+ 
+         // do not wait here for completion
+         //[cmd_buf waitUntilCompleted];
+@@ -661,7 +709,7 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+                     break;
+                 }
+ 
+-                [next_buffer commit];
++                ggml_metal_commit(ctx, next_buffer);
+             }
+ 
+             [ctx->capture_scope endScope];
+@@ -698,7 +746,7 @@ void ggml_metal_event_record(ggml_metal_t ctx, ggml_metal_event_t ev) {
+ 
+         ggml_metal_event_encode_signal(ev, cmd_buf);
+ 
+-        [cmd_buf commit];
++        ggml_metal_commit(ctx, cmd_buf);
+ 
+         [ctx->cmd_bufs_ext addObject:cmd_buf];
+         ctx->cmd_buf_last = cmd_buf;
+@@ -714,7 +762,7 @@ void ggml_metal_event_wait(ggml_metal_t ctx, ggml_metal_event_t ev) {
+ 
+         ggml_metal_event_encode_wait(ev, cmd_buf);
+ 
+-        [cmd_buf commit];
++        ggml_metal_commit(ctx, cmd_buf);
+ 
+         [ctx->cmd_bufs_ext addObject:cmd_buf];
+         ctx->cmd_buf_last = cmd_buf;
+@@ -783,7 +831,7 @@ void ggml_metal_set_n_cb(ggml_metal_t ctx, int n_cb) {
+         ggml_metal_op_free(ctx_op);
+ 
+         if (cb_idx < 2 || ctx->abort_callback == NULL) {
+-            [cmd_buf commit];
++            ggml_metal_commit(ctx, cmd_buf);
+         }
+     });
+ }

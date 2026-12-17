@@ -10,13 +10,13 @@ audio decoder and the model's built-in voices. The class is `TtsModel`.
 ## Speak a line
 
 ```sh
-hf download ggml-org/Kokoro-82M-GGUF Kokoro-82M-F32.gguf mmproj-Kokoro-82M-F16.gguf
+fornax pull kokoro    # the model and its audio decoder, by the name in Fornax4j's catalogue
 ```
 
 <!-- snippet: Speech#speak -->
 ```java
-import org.liberationdata.fornax.Audio;
-import org.liberationdata.fornax.tts.TtsModel;
+import org.fornax4j.Audio;
+import org.fornax4j.tts.TtsModel;
 
 import java.io.File;
 
@@ -40,14 +40,14 @@ lists them.
 
 `TtsModel.Weights` names the models Fornax4j has been tried with, with their Hugging Face repository and files.
 `new TtsModel(Weights)` finds both files in the Hugging Face cache; if they aren't there, it fails with the
-`hf download` command that fetches them. `Weights.named("zonos3")` finds one by name, and `downloaded()` says whether
-its files are there.
+command that fetches them: `fornax pull <name>` for a catalogue model, else `hf download`. `Weights.named("zonos3")`
+finds one by name, and `downloaded()` says whether its files are there.
 
 | `Weights` | Voices | Licence | Notes |
 |---|---|---|---|
 | `KOKORO` | 54: American and British English, plus Spanish, French, Hindi, Italian, Japanese, Brazilian Portuguese and Chinese | Apache-2.0 | small (82M) and fast: about 17× real time on the 8060S. The author grades the voices: `af_heart` A, `af_bella` A- |
 | `ZONOS3` | 27: American, British and Irish English, plus other languages | Apache-2.0 | 44.1 kHz, about 8× real time; British, Irish and announcer male voices |
-| `LFM3_AUDIO` | `female` (default), `male`; US English | LFM Open License v1.0 | free below US$10M annual revenue; a licence is needed above that |
+| `LFM3_AUDIO` | `female` (default), `male`; US English | LFM Open License v1.0 | free below US$10M annual revenue; commercial use above that isn't licensed. The catalogue's `lfm3-audio`; the same files transcribe as `lfm3-audio-asr` ([Speech to text](/docs/guides/speech-to-text/#lfm3-audio-through-llamacpp)) |
 | `CHATTERBOX_TURBO` | `default` | MIT | |
 | `SOPRANO` | one fixed voice | Apache-2.0 | 80M, very fast, 32 kHz |
 | `TINY_VOCA` | `M2` (default), `F2` | Apache-2.0 | 4.5M parameters; a toy, and sounds robotic |
@@ -56,7 +56,7 @@ its files are there.
 
 Any other TTS GGUF that llama.cpp runs works too: pass both paths. Either can be a
 [model reference](/docs/guides/models/#by-reference) instead, downloaded on first use, and the catalogue aliases
-`kokoro`, `zonos3-mini` and `voxcpm2` bring both files:
+`kokoro`, `zonos3-mini`, `voxcpm2` and `lfm3-audio` bring both files:
 
 <!-- snippet: Speech#files -->
 ```java
@@ -67,7 +67,8 @@ new TtsModel("kokoro");
 new TtsModel("ggml-org/Kokoro-82M-GGUF:F32", "ggml-org/Kokoro-82M-GGUF:mmproj-Kokoro-82M-F16.gguf");
 ```
 
-Call `voices()` for a model's exact voice names. Check each model's licence before you use what it makes.
+Call `voices()` for a model's exact voice names, or `voiceDetails()` for each with its language and gender where the
+model's names say them (Kokoro's `bm_george` is British English, male; `null` where they don't). Check each model's licence before you use what it makes.
 
 ## Designing a voice: VoxCPM2
 
@@ -115,7 +116,7 @@ its default.
 var options = TtsModel.Options.DEFAULT
         .withSeed(7)            // -1 (the default) is random
         .withTemperature(0.6f)  // below 0 is the model's default
-        .withSpeed(1.1f)        // 0 or less is the model's own pace; most models take no other value
+        .withSpeed(1.1f)        // 0 or less is the model's own pace; not every model paces itself
         .withMaxFrames(0);      // 0 or less is the model's limit
 ```
 
@@ -136,6 +137,64 @@ whole text in one step, streams a single chunk, so it has nothing to stop). If t
 without a `Flow.Subscriber` for the chunks: see [Threading](/docs/guides/threading/). Without a callback, `speak`
 runs exactly as llama.cpp's `llama-tts` does. At the same seed, Fornax4j's output matches `llama-tts` to within 16-bit
 rounding for Kokoro, ZONOS3 and LFM3-Audio.
+
+## Streamed speech
+
+For a conversation, the first words should play while the rest is still being made. fornax-api's
+`Speaker.speakAsync` speaks the text a sentence at a time (a first sentence over 60 characters is cut at its
+first clause at least 15 characters in, so the first chunk comes quickly) and gives each `SpeechChunk` (its
+`samples`, `sampleRate`, the `text` it speaks, and which `piece` it is of how many `pieces`) to a callback as soon as
+it is ready, off the calling thread. `progress()` gives the piece as a `Progress` ("Part 2 of 5"), so speech can show
+how far it has got as [images](/docs/guides/images/#progress-and-logs) show their steps:
+
+<!-- snippet: Speech#streamed -->
+```java
+import org.fornax4j.api.Fornax;
+
+import java.util.concurrent.CompletableFuture;
+
+try (Fornax fornax = Fornax.open()) {
+    CompletableFuture<Void> speaking = fornax.speaker("kokoro").speakAsync(
+            "Sure, I can help with that. Which day suits you best?", "af_heart", 0, 0,
+            chunk -> {
+                player.queue(chunk.samples(), chunk.sampleRate());   // the first sentence plays while the next is made
+                System.out.println(chunk.progress().message() + ": " + chunk.text());   // Part 1 of 2: Sure, ...
+            });
+    if (userStartedTalking) speaking.cancel(true);   // barge-in: once cancel returns, no more chunks come
+    else speaking.join();
+}
+```
+
+Hand each chunk on and return: cancelling the future (when the user talks over it, say) waits for a chunk being
+given, and once `cancel` has returned no more chunks come; the sentence being made is dropped, and no other is
+started. The checks `speak` makes (blank text, more than 4096 characters, a speed or rate out of range) throw at once,
+before anything is spoken; the future fails with what `speak` would throw, or with what the callback throws, which
+stops the speech. Each sentence is spoken on its own, so the joins between them may sound a little less smooth than
+one long `speak`.
+
+Every `Speaker` streams, an in-process one or a [Fornax4j Server](/docs/guides/openai-server/#speech-and-transcription)'s,
+which streams it with `stream_format: "sse"` and stops when the client hangs up. A server from before streamed speech
+sends the whole WAV instead: it arrives as one chunk, with the whole text, piece 1 of 1. One from before the pieces
+were numbered streams chunks whose `piece` and `pieces` are 0, unknown.
+
+## Speed
+
+`speak(text, voice, speed)` takes a speed from 0.25 to 4 times the model's pace (0, or 1, is its own), and every
+model honours it. Kokoro paces itself: its phonemes' durations are scaled, so the speech is the asked rate with its
+pitch untouched. ZONOS3, VoxCPM2 and LFM3-Audio speak at their own pace, and the speech is then stretched to the speed
+(WSOLA), keeping its pitch. `Speech.speedMethod()` (and each `SpeechChunk`'s) says which: `OWN`, `NATIVE` or `STRETCH`;
+a [server](/docs/guides/openai-server/#speech-and-transcription) says it in its `X-Fornax-Speed-Method` header. A
+streamed text's sentences are each stretched alone, starting and ending on their own samples, so they join as unstretched
+ones do. From 0.8 to 1.3 the speech is tested word-perfect, its length within 5% of the speed asked for, on every catalogue
+speech model; outside that it is made the same way, without that check.
+
+```sh
+fornax speak --speed 1.15 "Your table by the window is ready."
+```
+
+`TtsModel.Options.withSpeed` is the engine's own pacing alone: Kokoro, ZONOS3 and Tiny Voca take it (only Kokoro's
+comes out as the rate asked for, so only its `pacesNatively()` is true), and a model without refuses one other than its
+own.
 
 ## Try it
 

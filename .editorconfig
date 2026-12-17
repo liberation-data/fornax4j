@@ -22,6 +22,10 @@ trim_trailing_whitespace = false
 [*.{patch,diff}]
 trim_trailing_whitespace = false
 
+# A chat reference's empty last field is a trailing tab (scripts/chat-reference.sh).
+[fornax-llama/src/test/resources/chat/*.txt]
+trim_trailing_whitespace = false
+
 [{Makefile,*.mk}]
 indent_style = tab
 
@@ -30,5 +34,5 @@ indent_style = tab
 end_of_line = crlf
 
 # What each scene's mp3 says, compared byte for byte by videos/build/build.mjs: a final newline would re-voice it.
-[videos/explainer/narration/*.txt]
+[{videos/explainer/narration,testdata/speech}/*.txt]
 insert_final_newline = false

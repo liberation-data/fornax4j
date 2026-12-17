@@ -28,16 +28,29 @@ int          P_run(void * h, const char * request_json, const fornax_engine_inpu
                    fornax_engine_output * out, fornax_engine_progress_cb progress, void * user);
 void         P_cancel(void * h, int on);
 void         P_free(void * p);
-void         P_close(void * h);
+int          P_close(void * h);                             // 0, or FORNAX_ENGINE_DEAD: what it holds is kept
 ```
 
 `SingleModelEngine` does the parts every engine needs: one call at a time on the model's own thread (`ModelThread`),
 cancelling from any thread, copying the planar audio in and out and freeing the engine's buffers, mapping
-`FORNAX_ENGINE_CANCELLED` and `FORNAX_ENGINE_INVALID` to Java's exceptions, and a progress listener that can't throw
+`FORNAX_ENGINE_CANCELLED`, `FORNAX_ENGINE_INVALID` and `FORNAX_ENGINE_DEAD` (a computation that failed part-way, after
+which the model refuses every run: `native/fornax_failed.h`) to Java's exceptions (and, for an engine opened with its
+code for a prompt longer than its language model's context, ACE-Step's and YuE2's 6 for `lm_context_full`, that code
+to a `ContextFullException`, the request's fault), and a progress listener that can't throw
 into the engine's frames. An engine's Java class is then its typed API over `run` (`AceStepModel.generate`,
-`DemucsModel.separate`), and its shim is `open` and `run` over the engine's own API, with
+`DemucsModel.separate`), and its shim is `open` and `run` over the engine's own API (`run` inside `fornax_failed::guarded_compute`, `close`
+inside `guarded_close`), with
 `native/fornax_engine_support.h` for the error text, the config's JSON (with the yyjson each engine vendors) and the
 output.
+
+The progress callback is also where a run yields the GPU (#949): the engine calls it at each step boundary, between
+graphs and on the run's thread, and `SingleModelEngine` makes each call the run's `Call.checkpoint()`, passing the
+callback on the GPU whether a listener is given or not. A boundary that isn't a unit a caller could show is a tick,
+`progress(-1, stage, user)`. acestep.cpp and yue2.cpp poll a cancel callback at each LM token, diffusion step and VAE tile
+and call no progress callback, so their shims tick from that poll (`native/fornax_poll.h`), ACE-Step with its stage (1
+the LM, 2 the DiT, 3 the VAE), YuE2 with 0, as one call of yue2.cpp runs all three. stems.cpp's poll can't tick: HTDemucs
+makes it its backend's abort callback too (patch 0014), asked inside a graph. Its passes, sent between graphs, are its
+yield points instead.
 
 To add an engine: write `fornax-<name>/native/fornax_<name>.{h,cpp}` (its header documents the config, info, request
 and output keys), a `build_<name>` function in `native/build.sh` that fetches the engine and calls `engine`, and a Java
@@ -134,10 +147,10 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
 - **A LoRA on fp8 weights aborted the process.** The default `lora_apply_mode=auto` merged the LoRA into fp8
   weights (FLUX.2 klein's `-fp8` files) "immediately", which needs a copy into F8_E4M3 that Vulkan can't run:
   `ggml-backend.cpp: pre-allocated tensor ... cannot run the operation (CPY)`, then SIGABRT. sd-cli does the same.
-  `native/patches/stable-diffusion.cpp/0002` (upstream as leejet/stable-diffusion.cpp#2431, revised to the
-  maintainer's review) makes `auto` apply LoRAs at run time for F8_E5M2 weights, and for F8_E4M3 weights wherever the
-  backend can't copy F32 back to E4M3 (Vulkan, Metal); CPU and CUDA keep the immediate merge. Without the patch,
-  `.set("lora_apply_mode", "at_runtime")` works around it.
+  leejet/stable-diffusion.cpp#2431 (Fornax's patch 0002 until the pin passed it, #315) makes `auto` apply LoRAs at
+  run time for F8_E5M2 weights, and for F8_E4M3 weights wherever the backend can't copy F32 back to E4M3 (Vulkan,
+  Metal); CPU and CUDA keep the immediate merge. Patch 0009 refuses an explicit `merge` (`immediately` before
+  sd.cpp's #2559) there with an error.
 - **Qwen-Image-Edit 2511 needs `zero_cond_t`.** The engine enables it when the weights contain an
   `__index_timestep_zero__` tensor (Comfy-Org's bf16 file does). Files without it need
   `model_args = "qwen_image_zero_cond_t=true"`, or edits degrade badly, again with no error.
@@ -153,9 +166,22 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
 - **Cancel only reaches a run that has started.** `sd_cancel_generation` is thread-safe, but an idle context ignores
   it, so a cancel that lands just before `sd_generate_image` begins is lost. Fornax asks again from the progress callback.
   A cancelled run returns `SD_STATUS_CANCELLED` (10) and no images.
-- **The progress callback also reports loading.** sd.cpp loads weights on the first run after `sd_ctx_create`, and the
-  process-wide progress callback counts the tensors it loads (hundreds of "steps") before the sampling steps. Loading
-  doesn't check for a cancel; sampling does, at every step.
+- **Progress is per context, and reports stages.** Since sd.cpp's #2531 the progress callback is set on each context
+  (`sd_ctx_set_progress_callback`) and reports every stage, loading the weights included. Fornax passes only the
+  "sampling" stage's steps to the progress sink. Loading doesn't check for a cancel; sampling does, at every step.
+  A context with no callback draws progress bars on stdout itself; an upscaler sets one with
+  `sd_upscaler_set_progress_callback` (sd.cpp's #2539, a Fornax patch before it), which `Upscaler` calls.
+- **An upscaler has no cancel of its own: a Fornax patch.** It runs on a generation context of its own, which
+  `sd_cancel_generation` (it takes an `sd_ctx_t`) can't reach. `native/patches/stable-diffusion.cpp/0028` adds
+  `sd_upscaler_cancel`, the same body on the upscaler's context: the run stops at its next tile's progress report and
+  `sd_upscale` returns `SD_STATUS_CANCELLED`. Like `sd_cancel_generation` it ignores an idle upscaler, so Fornax asks
+  again from the progress callback.
+- **The log callback runs on the thread that logs.** Since sd.cpp's #2535 every log line went through a console
+  output thread, which called the log callback. The JVM attached that thread, and at exit the library's static console
+  object joined it while the JVM shut down, so the two waited on each other and the process never exited. Since sd.cpp's
+  #2539 (a Fornax patch before it) `sd_set_log_callback`'s last argument chooses: Fornax passes `false`, so the callback
+  is called directly, which also keeps an engine's log line on the thread of the call that wrote it. `ExitAfterUseIT`
+  exits a forked JVM that used the library.
 - **LTX audio is part of the model.** LTX-2.5 generates sound and picture together. Leaving out
   `audio_vae_path` removes the audio stream; that didn't cause the ghosting, but it isn't how the model was trained.
 - **LTX audio to video is a Fornax patch.** At the pinned commit sd.cpp's `ref_audios` only drove Wan2.2 S2V and
@@ -171,7 +197,8 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
 
 - **It can stop mid-run.** At the pinned commit, `ace_lm_generate`, `ace_synth_job_run_dit` and
   `ace_synth_job_run_vae` take a `bool (*cancel)(void *)` polled between LM tokens, DiT steps and VAE tiles. The shim
-  passes one that reads a flag `fornax_acestep_cancel` sets. yue2.cpp's `pipeline_generate` takes the same kind of
+  passes one that ticks the run's progress callback, its yield point, then reads a flag `fornax_acestep_cancel` sets
+  (`native/fornax_poll.h`). yue2.cpp's `pipeline_generate` takes the same kind of
   callback (AR tokens, NAR steps, VAE tiles), and its shim does the same.
 - **Decode in 512-frame VAE tiles.** The default 1024-frame tiles hung the GPU on battery (the same compute
   timeout). The shim defaults to 512 and reads `FORNAX_ACESTEP_VAE_CHUNK`.
@@ -215,6 +242,15 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
   the original audio, but not `t_dtw`. `Words.VadTimeline` rebuilds that layout from `whisper_full_get_vad_segment_t0`
   and `_t1` and maps DTW times the way `whisper_map_token_time_segment_aware` does. VAD runs on the CPU, and the
   state keeps the first VAD model it loads, whatever path a later call gives.
+- **Streaming VAD (live transcription, #679).** whisper.cpp v1.9.6 has a frame-by-frame Silero API:
+  `whisper_vad_detect_speech_no_reset` runs the LSTM over the samples given and keeps its state for the next call
+  (`whisper_vad_detect_speech` resets it first), `whisper_vad_n_probs`/`whisper_vad_probs` read one probability per
+  frame, and `whisper_vad_reset_state` clears the state. A part frame at the end is padded with zeros, which the state
+  would then have heard, so `SileroVad` passes whole frames only and keeps the rest for the next call. The frame
+  (`n_window`, 512 for Silero) is read from the model file but no call gives it: the shim checks at load that 512 samples
+  give one probability and 513 two. It runs on the CPU whatever `use_gpu` says, and a compute that fails only logs
+  and leaves the rest of the probabilities as they were, so the shim runs it under `guarded_compute`, whose flag
+  catches the failed graph, and checks the count.
 - **Repeats in silence.** On a sung vocal stem with a near-silent 30 s outro, large-v3-turbo repeated the last line 24
   times with the defaults. VAD, `n_max_text_ctx = 0`, `entropy_thold` 2.8 and `suppress_nst` each stopped it (the
   speech-to-text guide has the numbers). `suppress_nst` also took out most commas and full stops, though they aren't
@@ -240,8 +276,14 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
   stems.cpp's parity check on Vulkan. It is linked statically and kept private like every engine's ggml.
 - **It prints its backend** (`[stems] backend: Vulkan0 ...`) on stderr when a model loads, whatever `FORNAX_VERBOSE`
   says. ggml's own logs are quiet as usual.
-- **Cancel lands between segments.** stems.cpp polls the cancel callback before each 7.8 s segment, under a second
-  apart on the 8060S. The progress callback comes at the same points.
+- **Cancel lands within a segment on the CPU and Metal, between segments on Vulkan and HIP.** stems.cpp polls the cancel
+  callback before each 7.8 s segment, under a second apart on the 8060S, about 3 s on an M2 Max and about 2 s on a
+  16-core CPU. A Fornax patch (0014) also hands it to the backend as ggml's abort callback, where the backend offers one:
+  the CPU asks it between nodes, and Metal (patch 0015) between chunks of 256 nodes. Upstream ggml-metal commits only
+  the first two command buffers when a callback is set, outside a capture, so a graph split into more than two
+  command buffers hangs; 0015 commits it in
+  chunks instead, at most two ahead of the GPU, at no measurable cost (#314). The progress callback comes between
+  segments.
 
 ## ComfyUI parity for LTX-2.5 (Endless Country episode 2)
 
@@ -272,8 +314,19 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
   doesn't pass on but uses to check for a cancel. With `"stream_reasoning": true` (LlamaModel's chat with an
   onReasoning) it is called with the reasoning too, each piece marked by a leading 0x01 byte that ChatRequests.demux
   takes off.
+- **Stream marks are bytes a model can generate.** Reasoning (0x01), tool-call (0x02) and logprobs (0x03) pieces begin
+  with a control byte, and a byte-level token can put one at the start of content too. Where a request asks for any of
+  those marks, content that begins with 0x00 to 0x04 goes after a 0x04 content mark (JsonChat.CONTENT_MARK), which
+  JsonChat.unmarked takes off; content is otherwise unmarked, so a stream that asks for no marks is plain text. Every
+  callback gets its piece's length, as a NUL byte can be content (#687).
 - **Upcalls must not throw.** An exception that escapes an FFM upcall can't unwind through C++ frames: the JVM prints
   "Unrecoverable uncaught exception encountered" and exits. Every Fornax upcall catches it and stops the engine instead.
+- **The grammar prefill must spell the generation prompt: a Fornax patch.** llama.cpp feeds the template's generation
+  prompt to a `json_schema` or tool-call grammar, which begins with it, as tokens whose pieces the grammar matches as
+  text. A SentencePiece tokenizer with a space prefix folds that space into the first run of text (TinyLlama's
+  `<|assistant|>` tokenizes as `▁<`, `|`, ...), and llama.cpp dropped that whole token, so every grammar-constrained
+  request failed. `native/patches/llama.cpp/0028` tokenizes such a prompt again after a newline, which takes the prefix,
+  and uses the tokens after it (#403).
 
 ## llama.cpp vision (fornax-llama with an mmproj)
 

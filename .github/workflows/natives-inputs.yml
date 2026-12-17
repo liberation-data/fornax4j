@@ -1,0 +1,37 @@
+# The engines' natives jars, org.fornax4j:fornax-natives-<platform>, are published at native/natives.properties'
+# artifact.version, and only when Maven Central hasn't got it (#795, RELEASING.md). A pull request that changes their
+# inputs or the pins runs the release's own check of Central's jars here, as the onnxruntime and ffmpeg workflows do
+# for theirs: one that changes the native sources without raising artifact.version past a published one, or pins what
+# Central hasn't got, fails here, not after the tag. Uses no secrets.
+name: Natives inputs
+
+on:
+  pull_request:
+    paths:
+      - native/natives.properties
+      - native/build.sh
+      - native/engines.properties
+      - native/exports.map
+      - native/*.h
+      - native/patches/**
+      - fornax-*/native/**
+      - scripts/natives-central.sh
+      - .github/workflows/natives-inputs.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: natives-inputs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  inputs:
+    name: Central's natives at artifact.version are the ones pinned here
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: scripts/natives-central.sh natives inputs

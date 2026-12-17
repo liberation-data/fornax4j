@@ -1,6 +1,7 @@
 // Small, stable C ABI over llama.cpp for Fornax (Java FFM). llama.cpp's own API passes param structs by
 // value and is mid-migration (llama_batch -> llama_batch_ext), so Java binds to this instead.
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 #ifdef __cplusplus
 extern "C" {
@@ -8,10 +9,22 @@ extern "C" {
 
 typedef struct fornax_llama fornax_llama;
 
-// Called for each generated piece of text. Return non-zero to stop generation.
-typedef int (*fornax_llama_token_cb)(const char * piece, void * user);
+// Called for each generated piece of text: its n bytes, which may hold a NUL byte (#687). Return non-zero to stop
+// generation.
+typedef int (*fornax_llama_token_cb)(const char * piece, size_t n, void * user);
 
 const char * fornax_llama_last_error(void);
+// This thread's next fornax_llama_create* writes the fraction of the weights loaded, 0 to 1, to *fraction while it
+// loads; another thread may read it. Null stops it. The float must outlive the create call.
+void fornax_llama_set_load_progress(float * fraction);
+
+// The int calls return 0, or an error code with fornax_llama_last_error saying why. Most codes are described with the
+// calls that return them; one applies to every call that computes:
+// 17: a computation in this call failed part-way (an exception left a compute, a copy or a wait, a compute failed, or a
+//     Metal command buffer did: native/fornax_failed.h), whatever else went wrong. What it computed isn't used, and
+//     every later call of the model fails with 17 too, at once, until it is loaded again. The Metal count is the
+//     library's, so with two models in one process a failure in one may fail a call of the other made at the same time
+//     (towards refusing). fornax_llama_batch_step fails every busy request with it.
 
 // n_gpu_layers: -1 = all. n_ctx: 0 = model default.
 fornax_llama * fornax_llama_create(const char * model_path, int n_gpu_layers, int n_ctx);
@@ -23,16 +36,40 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
 
 // OpenAI-style chat with tool calling, through llama.cpp's chat templates and parsers (as llama-server does).
 // request_json: {"messages": [...], "tools": [...], "tool_choice": "auto|required|none", "parallel_tool_calls": bool,
-//                "max_tokens": n, "temperature": t, "top_p": p, "min_p": p, "top_k": k, "seed": s, "enable_thinking": bool,
+//                "max_tokens": n, "temperature": t, "top_p": p, "min_p": p, "top_k": k, "seed": s,
+//                "frequency_penalty": f, "presence_penalty": p, "logit_bias": {"token id": bias | false}, "enable_thinking": bool,
 //                "json_schema": {...}, "chat_template_kwargs": {...}, "reasoning_effort": "low|medium|high",
-//                "stream_reasoning": bool}
-// messages and tools use OpenAI's chat completions format.
+//                "stream_reasoning": bool, "stream_tool_calls": bool, "thinks": bool}
+// messages and tools use OpenAI's chat completions format. "thinks": false is for a model that never thinks: no
+// reasoning is read from its reply, and a grammar has no thinking block before the answer.
+// The penalties are OpenAI's, over the last 64 tokens generated (as llama-server's); a logit_bias key that isn't a
+// token id of the model in plain digits, or a penalty or bias that isn't a number a float holds (a bias may be false,
+// which bans the token), fails the call with 7, as does false on an end-of-generation token under a grammar (llama.cpp's
+// refusal: the grammar could be left with nothing to sample). Under a grammar the grammar wins over a bias.
+// "logprobs": true (OpenAI's) has the response list each token of the content with its log-probability and, with
+// "top_logprobs": n (0 to 20), the n likeliest tokens' in its place: {"token", "logprob", "bytes", "top_logprobs":
+// [{"token", "logprob", "bytes"}, ...]}, as OpenAI's logprobs.content. The probabilities are the model's own, a softmax
+// over every token's logit, before the sampler's penalties, biases, temperature and truncation (as llama-server's
+// n_probs). Only the content's tokens are listed: not the reasoning's, a tool call's, the template's markup or the end of
+// generation. bytes are a token's own; token is its text, less the bytes of a character it doesn't finish, with U+FFFD for
+// a byte that can't start one (as llama-server). The tokens' bytes, put together, are the content's, except where they
+// aren't UTF-8: the content has U+FFFD for those (as the chat parser writes them), and leaves out a character the reply
+// ends inside of, and so its tokens. A logprobs that isn't a boolean, or a top_logprobs that isn't a whole
+// number from 0 to 20 or is above 0 without "logprobs": true, fails the call with 7; 0 without it asks for nothing.
 // *out_response_json: {"message": {"role", "content", "reasoning_content", "tool_calls": [...]},
-//                      "finish_reason": "stop|length|tool_calls", "usage": {"prompt_tokens", "completion_tokens"}}
+//                      "finish_reason": "stop|length|tool_calls", "usage": {"prompt_tokens", "completion_tokens"},
+//                      "logprobs": [...] (with "logprobs": true)}
 // cb (optional) receives each new piece of the message's content as it's parsed, and an empty piece for each token that
 // adds no content (reasoning, a tool call), so that returning non-zero can stop those too. With "stream_reasoning": true
-// it also receives each new piece of the reasoning, marked by a leading 0x01 byte. Free the response with
-// fornax_llama_free.
+// it also receives each new piece of the reasoning, marked by a leading 0x01 byte. With "stream_tool_calls": true it
+// also receives the tool calls as they're parsed, each piece a leading 0x02 byte then JSON: {"index", "name",
+// "arguments"} for a call's first (once its name is whole), {"index", "arguments"} for more of its arguments; one
+// call's pieces all come before the next call's. The response still has every call whole. With "logprobs": true, just
+// before a piece of content it receives that piece's tokens, a leading 0x03 byte then a JSON array as the response's
+// "logprobs" (content the parser gives only at the end has its tokens only in the response). With any of those three
+// on, a piece of content that begins with a byte 0x00 to 0x04, which a byte-level token can generate and which would
+// read as one of these marks, has a 0x04 byte put before it; other content pieces are unmarked, and with none of them
+// on, the pieces are the content alone (#687). Free the response with fornax_llama_free.
 int fornax_llama_chat_json(fornax_llama * h, const char * request_json, fornax_llama_token_cb cb, void * user,
                          char ** out_response_json);
 
@@ -64,6 +101,26 @@ int fornax_llama_complete_images(fornax_llama * h, const char * prompt, const un
 int fornax_llama_chat_json_images(fornax_llama * h, const char * request_json, const unsigned char ** rgb,
                                 const uint32_t * widths, const uint32_t * heights, int n_images,
                                 fornax_llama_token_cb cb, void * user, char ** out_response_json);
+
+// --- Decide: each label's probability as a chat prompt's answer, scored in one pass rather than sampled (#769) ---
+//
+// request_json: {"requests": [{"messages": [...]}, ...], "labels": ["bug", "feature", ...]}. Each request is a chat
+// request's messages (image parts as in fornax_llama_chat_json_images, which rgb/widths/heights give), rendered by the
+// model's template with thinking off. Each label is scored as the model's answer to it: the log-probability of its
+// tokens (tokenized alone, no special tokens parsed) and then the token a turn ends with (end-of-turn, else
+// end-of-sequence), so that labels sharing a beginning ("bug", "bug report") stand apart. 2 to 64 distinct labels, each
+// at most 64 tokens; 1 to 256 requests, run in order. "shared_messages": n (optional) says each request's first n
+// messages are shared (an instruction): its prompt is evaluated in two pieces, those messages' tokens and the rest, and
+// the first is kept from the request before when it is the same. A request scores exactly the same alone or in a
+// batch: the cells an earlier request left are zeroed before a later one reads them (llama.cpp patch 0031, #875).
+// Response JSON: {"decisions": [{"labels": [{"logprob"}, ...] in the labels' order, "prompt_tokens"}, ...] in the
+// requests' order, "usage": {"prompt_tokens", "label_tokens"}, "ends_with_turn_end": whether the turn's end was
+// scored}. cb (optional) is called with an empty piece between labels and between a long prompt's batches; returning
+// non-zero stops the call with "cancelled" (rc 13). A bad request (labels, requests, a prompt and label past the
+// context) fails with rc 2 and nothing computed for it. Not for a pooled or batched handle.
+int fornax_llama_decide_json(fornax_llama * h, const char * request_json, const unsigned char ** rgb,
+                             const uint32_t * widths, const uint32_t * heights, int n_images, fornax_llama_token_cb cb,
+                             void * user, char ** out_response_json);
 
 // --- Audio (speech recognition and audio language models, through llama.cpp's mtmd) ---
 //
@@ -114,9 +171,14 @@ int fornax_llama_embed(fornax_llama * h, const char ** texts, int n, int normali
 
 // Scores n documents against a query into out_scores (n floats, in the documents' order), as llama-server's /rerank:
 // the GGUF's "rerank" prompt template with {query} and {document} filled in. For Qwen3-Reranker a score is the
-// probability (0 to 1) that the document answers the query.
+// probability (0 to 1) that the document answers the query. out_tokens, if not NULL, gets each pair's token count (n
+// ints: the query, the document and the template's own tokens, as the model reads them), as a usage report counts them.
+// The query is tokenized once for every pair (with no template, or where the template can be cut after the query:
+// Qwen3-Reranker's). There, one too long for the context with the template around it, whatever the document, fails
+// (rc 2) with a message that starts "query has", before any document but the first (tokenized to check the cut) is
+// tokenized; a pair too long fails (rc 2) naming its input, before any pair is scored.
 int fornax_llama_rerank(fornax_llama * h, const char * query, const char ** docs, int n, float * out_scores,
-                      fornax_llama_token_cb cb, void * user);
+                      int * out_tokens, fornax_llama_token_cb cb, void * user);
 
 // ---- continuous batching: several requests decoded together, as llama-server's parallel slots are ----
 //
@@ -125,8 +187,9 @@ int fornax_llama_rerank(fornax_llama * h, const char * query, const char ** docs
 // running request plus chunks of new prompts, in one batch, then samples each request with its own sampler (and its
 // own grammar, stops and seed). A handle is used from one thread at a time; the serial generation calls refuse it.
 
-// Called with each request's new text (seq: its slot). Return non-zero to stop that request.
-typedef int (*fornax_llama_piece_cb)(int seq, const char * piece, void * user);
+// Called with each request's new text (seq: its slot): its n bytes, which may hold a NUL byte. Return non-zero to stop
+// that request.
+typedef int (*fornax_llama_piece_cb)(int seq, const char * piece, size_t n, void * user);
 // Called once a request ends: rc 0 with its response JSON (as fornax_llama_chat_json's, or for a raw prompt
 // {"text", "finish_reason", "usage"}), or the error code and message. The slot is free again by then.
 typedef void (*fornax_llama_done_cb)(int seq, int rc, const char * response, void * user);
@@ -144,15 +207,50 @@ int fornax_llama_batch_add_raw(fornax_llama * h, const char * prompt, int max_to
 // Ends a request at the next step, with what it has generated.
 void fornax_llama_batch_cancel(fornax_llama * h, int seq);
 // One step for every busy slot. Returns how many are still busy, or minus an error code when the decode failed
-// (the requests in that batch have each had on_done with the error).
+// (the requests in that batch have each had on_done with the error), -17 when a computation failed part-way in the step
+// (every busy request has had on_done with 17), as in every step after that one, or -7 when the step threw for another
+// reason (every busy request has had on_done with 7, and the model goes on).
 int fornax_llama_batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fornax_llama_done_cb on_done, void * user);
 
 // An estimate of the KV cache n_ctx tokens of context take (F16 keys and values, every layer), from the GGUF's header
 // alone: no weights are loaded. -1 when the file can't be read.
 int64_t fornax_llama_kv_bytes(const char * model_path, int n_ctx);
 
+// What the GGUF's chat template can do, from its header alone (no weights, no backend), as a bitmask:
+//   1: it has a tool-call format: a chat with tools, one of them required, gets the grammar a call is held to;
+//   2: it has none, so llama.cpp would run a chat with tools as if it had none, dropping them;
+//   4: it can be told to think or not (common_chat_templates_support_enable_thinking).
+// The template is the one a loaded model's chat uses: tokenizer.chat_template, its .tool_use variant for tools, or
+// ChatML when the file has neither. -1 when the header or the template can't be read or applied, with
+// fornax_llama_last_error saying why.
+int fornax_llama_chat_traits(const char * model_path);
+
+// The devices ggml would run a model on, without loading one: every device in ggml's registry, in its order, as a JSON
+// array in *out_json (free it with fornax_llama_free):
+//   [{"name": "Vulkan0", "description": "AMD Radeon 8060S Graphics (RADV GFX1151)", "backend": "Vulkan",
+//     "type": "igpu", "memory_total": n, "memory_free": n, "driver": {"name": "radv", "info": "Mesa 26.2.8"}}, ...]
+// name, description, type and memory are ggml_backend_dev_get_props': type is "cpu", "gpu", "igpu" (an integrated GPU,
+// using system memory), "accel" (BLAS, AMX: beside the CPU) or "meta"; memory in bytes. backend is the device's registry
+// name (ggml_backend_reg_name: "Vulkan", "MTL", "ROCm", "CUDA", "CPU", "BLAS", ...). driver is there only where it can be told:
+// in the Vulkan build, a Vulkan device's VkPhysicalDeviceDriverProperties, read from an instance of the shim's own and
+// matched to ggml's device by its name and PCI bus id; absent, never guessed, when no physical device or more than one
+// matches. Starts llama.cpp's backends, a GPU's runtime among them (fornax_llama_backend_started is 1 after it), but
+// allocates no buffer on a device (a CUDA or HIP build does make each GPU's context, to read its free memory). 0, or 7
+// with fornax_llama_last_error saying why.
+int fornax_llama_devices(char ** out_json);
+
+// 1 once a model has been loaded in this process, or the devices listed (fornax_llama_devices), which starts llama.cpp's
+// backends (a GPU's among them); 0 until then. Reading a header (fornax_llama_kv_bytes, fornax_llama_chat_traits) doesn't.
+int fornax_llama_backend_started(void);
+
+// Whether a computation in this handle failed part-way, when the GPU may still be at work on its memory. From then on every
+// call on it fails with 17, before anything else. destroy frees it still, unless that free fails part-way too.
+int fornax_llama_failed(fornax_llama * h);
+
 void fornax_llama_free(void * p);
-void fornax_llama_destroy(fornax_llama * h);
+// Frees the handle: 0. If it failed, earlier or in this (a wait of its own may fail, another model having lost the device),
+// returns 17, and what it holds is kept until the process ends.
+int fornax_llama_destroy(fornax_llama * h);
 
 #ifdef __cplusplus
 }

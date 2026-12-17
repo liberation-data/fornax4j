@@ -19,7 +19,7 @@ videos. Skills load when a Claude Code session starts, so start a new one.
 You also need:
 
 - **Either of these:**
-  - [the `fornax` command](/docs/guides/cli/#installing-it), 0.3.1 or newer, on your `PATH`
+  - [the `fornax` command](/docs/guides/cli/#installing-it), 0.3.14 or newer, on your `PATH` (an older one is passed over for JBang)
   - [JBang](https://www.jbang.dev), which runs Fornax4j from Maven Central, so you don't install `fornax` itself
 - **A supported machine:** see [platforms](/docs/platforms/) and [GPU drivers](/docs/gpu-drivers/). The skills have been
   tested on Linux. Their scripts need a POSIX shell, and they haven't been tried on macOS or Windows.
@@ -45,7 +45,7 @@ Ask in your own words and Claude picks the skill, or name it, as in `/fornax4j:i
 | **image** | "Draw a hero image for this page, locally." | `flux2-klein`; `qwen-image-edit` for edits |
 | **speech** | "Read this README aloud into a WAV." | `kokoro` |
 | **transcribe** | "What's said in this recording?" | `whisper-base.en` |
-| **see** | "Read the totals off these receipts without uploading them." | `qwen3-vl-4b`; `paddleocr-vl` or `ocria-1` for text |
+| **see** | "Read the totals off these receipts without uploading them." | `qwen3-vl-4b`; `paddleocr-vl`, `glm-ocr`, `lightonocr-2-1b` or `ocria-1` for text |
 | **song** | "Write a 30-second jingle for the demo." | `ace-step-turbo` |
 
 Claude can look at an image it made, but it can't hear speech or songs, so listen to those yourself. Check numbers and

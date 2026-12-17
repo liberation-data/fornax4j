@@ -30,6 +30,9 @@ fetch() {  # fetch <dir-name>
     # When the pin or any patch changed since the last fetch, drop the old patches (tracked files only: the build
     # dirs stay) so the new ones apply to a clean checkout. The submodules too: patches to a vendored ggml land there.
     want="$commit $({ cat "$ROOT/native/patches/$1"/*.patch 2>/dev/null || true; } | git hash-object --stdin)"
+    # This pin with these patches is already applied: nothing to do. Checking each patch again by reversing it would fail
+    # where a later patch rewrites what an earlier one added (0025 rewrites 0023's wait), and apply that one twice.
+    if [ "$(cat "$dir/.git/fornax-patches" 2>/dev/null)" = "$want" ] && [ "$(git -C "$dir" rev-parse HEAD)" = "$commit" ]; then return 0; fi
     [ "$(cat "$dir/.git/fornax-patches" 2>/dev/null)" = "$want" ] || { git -C "$dir" reset -q --hard; git -C "$dir" submodule foreach -q --recursive git reset -q --hard; }
     if [ "$(git -C "$dir" rev-parse HEAD)" != "$commit" ]; then
         git -C "$dir" fetch -q origin "$commit" 2>/dev/null || git -C "$dir" fetch -q origin
@@ -45,9 +48,15 @@ fetch() {  # fetch <dir-name>
     echo "$want" > "$dir/.git/fornax-patches"
 }
 
-# ggml backend switches, plus the system libraries a static ggml backend needs at link time.
+# ggml backend switches, plus the system libraries a static ggml backend needs at link time, and the fornax_llama shim's
+# own switch for the backend, where it has one (LLAMA_DEFS).
+LLAMA_DEFS=""
 case $BACKEND in
-    vulkan) GGML="-DGGML_VULKAN=ON"; SD="-DSD_VULKAN=ON"; LIBS="-lvulkan"; [ "$OS" = windows ] && LIBS="-lvulkan-1" ;;
+    vulkan) GGML="-DGGML_VULKAN=ON"; SD="-DSD_VULKAN=ON"; LIBS="-lvulkan"; [ "$OS" = windows ] && LIBS="-lvulkan-1"
+            # fornax_llama_devices asks the Vulkan loader, which LIBS links already, for each device's driver. Its
+            # headers are the system's, or a Vulkan SDK's (VULKAN_SDK, as its setup-env.sh sets it), which ggml finds
+            # through CMake but this compile, outside CMake, doesn't.
+            LLAMA_DEFS="-DFORNAX_VULKAN${VULKAN_SDK:+ -I$VULKAN_SDK/include}" ;;
     hip)    GGML="-DGGML_HIP=ON -DGPU_TARGETS=${HIP_ARCH:-gfx1151}"; SD="-DSD_HIPBLAS=ON -DGPU_TARGETS=${HIP_ARCH:-gfx1151}"
             # /opt/rocm from AMD's packages; Fedora's own ROCm lives in /usr (libraries in /usr/lib64).
             ROCM_LIB=${ROCM_PATH:-/opt/rocm}/lib; [ -d "$ROCM_LIB" ] || ROCM_LIB=/usr/lib64
@@ -105,6 +114,11 @@ cmake_build() {  # cmake_build <src> <build> <targets> <args...>
     cmake --build "$bld" -j "$JOBS" --target $targets > "$bld.build.log" 2>&1 || { tail -30 "$bld.build.log"; exit 1; }
 }
 
+# acestep.cpp, yue2.cpp and stems.cpp print to stderr themselves, paths and text from a model file among it: their sources
+# are compiled with native/fornax_stderr.h forced in first (-include), which makes each such line printable. The sources
+# Fornax compiles itself take it in engine()'s arguments; their CMake libraries, as -DFORNAX_STDERR_H
+# (native/patches/<engine>/0020).
+
 engine() {  # engine <name> <shim.cpp> <sources, includes, archives...>: a single-model engine's library
     # (native/fornax_engine.h's contract), linked as one self-contained shared library with private symbols
     local name=$1 shim=$2; shift 2
@@ -123,7 +137,7 @@ build_llama() {  # text and vision: links libmtmd (images in, through an mmproj)
     mkdir -p "$b"
     cmake_build "$s" "$b" "llama llama-common mtmd" $GGML -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_TOOLS=OFF \
         -DLLAMA_BUILD_SERVER=OFF -DLLAMA_CURL=OFF -DLLAMA_BUILD_MTMD=ON -DMTMD_VIDEO=OFF
-    $CXX -std=c++17 -O2 -fPIC $SHARED -o "$OUT/${PRE}fornax_llama.$EXT" "$ROOT/fornax-llama/native/fornax_llama.cpp" \
+    $CXX -std=c++17 -O2 -fPIC $SHARED -o "$OUT/${PRE}fornax_llama.$EXT" "$ROOT/fornax-llama/native/fornax_llama.cpp" $LLAMA_DEFS \
         -I"$ROOT/native" -I"$s/include" -I"$s/ggml/include" -I"$s/common" -I"$s/vendor" -I"$s/tools/mtmd" \
         $(group "$(archive "$b" mtmd)" "$(archive "$b" llama-common)" "$(archive "$b" llama-common-base)" \
                 $(find "$b/vendor" -name '*.a' 2>/dev/null) "$(archive "$b" llama)") $(ggml_archives "$b") \
@@ -149,8 +163,10 @@ build_sd() {
     fetch stable-diffusion.cpp
     local s=$SRC/stable-diffusion.cpp b=$SRC/stable-diffusion.cpp/build-$BACKEND
     mkdir -p "$b"
-    # sd.cpp's own shared library already links ggml statically.
-    cmake_build "$s" "$b" stable-diffusion $SD -DSD_BUILD_SHARED_LIBS=ON -DSD_BUILD_EXAMPLES=OFF ${SD_LINK:+"$SD_LINK"}
+    # sd.cpp's own shared library already links ggml statically. Fornax's shim (fornax_sd) is built into it, beside that
+    # ggml, whose flags it reads (patch 0031).
+    cmake_build "$s" "$b" stable-diffusion $SD -DSD_BUILD_SHARED_LIBS=ON -DSD_BUILD_EXAMPLES=OFF ${SD_LINK:+"$SD_LINK"} \
+        -DFORNAX_SD_SHIM="$ROOT/fornax-sd/native/fornax_sd.cpp" -DFORNAX_NATIVE_DIR="$ROOT/native"
     cp "$(find "$b" \( -name "libstable-diffusion.$EXT" -o -name "stable-diffusion.$EXT" \) | head -1)" "$OUT/${PRE}stable-diffusion.$EXT"
 }
 
@@ -158,8 +174,8 @@ build_acestep() {
     fetch acestep.cpp
     local s=$SRC/acestep.cpp b=$SRC/acestep.cpp/build-$BACKEND
     mkdir -p "$b"
-    cmake_build "$s" "$b" "acestep-core yyjson" $GGML
-    engine fornax_acestep "$ROOT/fornax-acestep/native/fornax_acestep.cpp" \
+    cmake_build "$s" "$b" "acestep-core yyjson" $GGML -DFORNAX_STDERR_H="$ROOT/native/fornax_stderr.h"
+    engine fornax_acestep "$ROOT/fornax-acestep/native/fornax_acestep.cpp" -include "$ROOT/native/fornax_stderr.h" \
         -I"$s/src" -I"$s" -I"$s/ggml/include" -I"$s/vendor/yyjson" \
         $(whole "$(archive "$b" acestep-core)") "$(archive "$b" yyjson)" $(ggml_archives "$b")
 }
@@ -169,7 +185,7 @@ build_yue2() {
     local s=$SRC/yue2.cpp b=$SRC/yue2.cpp/build-$BACKEND
     mkdir -p "$b"
     cmake_build "$s" "$b" ggml $GGML
-    engine fornax_yue2 "$ROOT/fornax-yue2/native/fornax_yue2.cpp" \
+    engine fornax_yue2 "$ROOT/fornax-yue2/native/fornax_yue2.cpp" -include "$ROOT/native/fornax_stderr.h" \
         "$s/src/request.cpp" "$s/src/model-store.cpp" "$s/vendor/yyjson/yyjson.c" \
         -I"$s/src" -I"$s" -I"$b" -I"$s/ggml/include" -I"$s/vendor/yyjson" -I"$s/vendor" \
         $(ggml_archives "$b")
@@ -180,7 +196,7 @@ build_whisper() {
     local s=$SRC/whisper.cpp b=$SRC/whisper.cpp/build-$BACKEND
     mkdir -p "$b"
     cmake_build "$s" "$b" whisper $GGML -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DWHISPER_BUILD_SERVER=OFF
-    $CXX -std=c++17 -O2 -fPIC $SHARED -o "$OUT/${PRE}fornax_whisper.$EXT" "$ROOT/fornax-whisper/native/fornax_whisper.cpp" \
+    $CXX -std=c++17 -O2 -fPIC $SHARED -o "$OUT/${PRE}fornax_whisper.$EXT" "$ROOT/fornax-whisper/native/fornax_whisper.cpp" -I"$ROOT/native" \
         -I"$s/include" -I"$s/ggml/include" \
         "$(archive "$b" whisper)" $(ggml_archives "$b") $PRIVATE $OMP $LIBS $THREADS
 }
@@ -189,8 +205,8 @@ build_demucs() {  # stems.cpp's HTDemucs, through its libstems C ABI (src/libste
     fetch stems.cpp
     local s=$SRC/stems.cpp b=$SRC/stems.cpp/build-$BACKEND
     mkdir -p "$b"
-    cmake_build "$s" "$b" stems $GGML -DSTEMS_BUILD_TOOLS=OFF -DBUILD_TESTING=OFF
-    engine fornax_demucs "$ROOT/fornax-demucs/native/fornax_demucs.cpp" \
+    cmake_build "$s" "$b" stems $GGML -DSTEMS_BUILD_TOOLS=OFF -DBUILD_TESTING=OFF -DFORNAX_STDERR_H="$ROOT/native/fornax_stderr.h"
+    engine fornax_demucs "$ROOT/fornax-demucs/native/fornax_demucs.cpp" -include "$ROOT/native/fornax_stderr.h" \
         "$s/src/libstems.cpp" "$s/vendor/yyjson/yyjson.c" $DEFS \
         -DSTEMS_VERSION_STRING="\"$(sed -n 's/^project(stems_cpp VERSION \([^ ]*\).*/\1/p' "$s/CMakeLists.txt")\"" \
         -I"$s/src" -I"$s/ggml/include" -I"$s/vendor/yyjson" \

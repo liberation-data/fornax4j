@@ -1,0 +1,82 @@
+---
+title: Catalogue measurements
+description: How much memory each catalogue model used and how fast it ran through the fornax command, on an AMD Strix Halo (Vulkan and HIP) and an Apple M2 Max (Metal), with the caveats on each figure.
+---
+
+import CatalogueTable from '../../../components/docs/CatalogueTable.astro';
+
+What a catalogue model costs to run: its peak memory, how long it took to load, and how fast it went, in the units of
+its kind. Every figure is one run of one model, through the `fornax` command, with nothing else on the GPU. The same
+figures, by model, profile and backend, are in
+[`website/src/data/catalogue-benchmarks.json`](https://github.com/liberation-data/fornax4j/blob/main/website/src/data/catalogue-benchmarks.json).
+[Benchmarks](/docs/benchmarks/) compares Fornax4j with each engine's own tool; this page doesn't.
+
+**Machines** (7 December 2026, fornax4j at `c9899a15`, with natives built from the engine versions of the 6
+December nightly build):
+- **AMD Strix Halo, 128 GB:** a Ryzen AI Max+ 395 with a Radeon 8060S (gfx1151) and 128 GB of unified memory, on
+  Fedora Linux 45. Vulkan and HIP.
+- **Apple M2 Max, 32 GB:** on macOS 27.2. Metal. Only the models already downloaded on it were run: 11 of them.
+
+## Method
+
+- **One model at a time**, each in a fresh `fornax` process, from the Hugging Face cache, with no downloads.
+- **Chat and vision:** `fornax test <model>` with a short prompt and with an ~8,000-token prompt, asking for 256 tokens
+  each, with a 4096-token and a 10,240-token context. Decode speed is the generated tokens over the time spent
+  generating them. Prefill speed is the long prompt's tokens over the time to the first token, which is reported to a
+  tenth of a second. Load time is the faster of the two runs' loads. Vision models get a text prompt and no
+  image.
+- **Images:** `fornax image` at the catalogue's defaults: 1024×1024, with 8 steps for the distilled models and 20 for
+  the rest, seed 7.
+- **Songs:** `fornax song`, 30 seconds of a song from a style and lyrics, seed 7.
+- **Speech and transcription:** `fornax speak` reading a passage, about 30–33 seconds of speech, and `fornax transcribe` on the
+  same 33 seconds of audio. The real-time factor (RTF) is processing time over the length of the audio: below 1 is
+  faster than real time.
+- **Memory:** the process's peak resident set size (RSS), and on Linux the rise in GPU memory in use (VRAM plus GTT, as
+  the amdgpu driver reports it, sampled every half second). On the Strix Halo both come out of the same unified
+  memory. On macOS only RSS is given: see the caveats.
+- **CPU load** is the machine's 1-minute load average as each step started, so a busy machine shows in the row.
+
+## Chat and vision
+
+<CatalogueTable show="chat" />
+
+## Images
+
+<CatalogueTable show="image" />
+
+## Speech, transcription and songs
+
+<CatalogueTable show="audio" />
+
+## What the figures show
+
+- **Vulkan matches or beats HIP for chat decode on every model but one.** After a short prompt, Vulkan is faster on
+  16 of the 18 chat and vision models, within 2% on qwen3.8-27b (10.5 against 10.7 tok/s), and slower only on
+  qwen3.5-9b (32.4 against 35.0). The widest gaps are on the small models: qwen3-0.6b runs at 248 tok/s on Vulkan and
+  173 on HIP, and hy-mt3-1.8b at 125 and 72. After the ~8k prompt, HIP is
+  ahead only on qwen3-0.6b and qwen3-4b, by about 2% or less (leaving out the OCR models; see the caveats).
+- **Neither backend wins every image model.** HIP is about 4× faster for flux2-klein (4.73 against 19.29 s/step) and
+  1.2× faster for ernie-image-turbo, but about 2.6× slower for qwen-image (91.9 against 35.1 s/step), and slower for
+  z-image-turbo and qwen-image-edit too.
+- **Song models use about twice their file size.** On the Strix Halo, RSS and GPU memory together come to 1.8–2.6×
+  the size of the model's files: ace-step's 8.1 GB of files peaked at 4.4 GiB of RSS and 12.6 GiB of GPU memory on HIP.
+  Chat and vision models of 3 GB and more use 1.1–1.9× theirs there.
+- **Small audio models carry about 1 GiB of fixed overhead.** On the Strix Halo, kokoro's 0.27 GB of files used 1.2–1.6 GiB, and
+  whisper-base.en's 0.15 GB 0.7–1.1 GiB, so for them memory says little about file size.
+- **Some audio runs slower than real time:** voxcpm2 on Vulkan (RTF 1.21; 0.79 on HIP, 0.53 on Metal), and yue2 on
+  both backends (1.10 on HIP, 1.40 on Vulkan).
+- **The M2 Max prefills an 8k prompt 1.9–3.5× slower** than the Strix Halo: qwen3-4b takes 18.1 s to its first token
+  against 5.3–5.4 s. Its decode after a short prompt is close on the 4B models and up (qwen3-4b: 65.6 tok/s against
+  64–74), but not on qwen3-0.6b (98 against 173–248).
+
+## Caveats
+
+A row carries the caveats that apply to it, named in its last column. Rows with a caveat are kept, not dropped.
+
+<CatalogueTable show="caveats" />
+
+## Not measured
+
+<CatalogueTable show="notMeasured" />
+
+The catalogue had no embedding model when these were measured, so there are no embedding figures.

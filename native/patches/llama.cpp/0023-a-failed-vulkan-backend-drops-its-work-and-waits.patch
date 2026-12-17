@@ -1,0 +1,174 @@
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -1316,6 +1316,10 @@
+     vk::Fence fence, almost_ready_fence;
+     bool submit_pending {};
+     bool almost_ready_fence_pending {};
++    // Fornax (0023): work on this backend failed part-way (an exception left a compute, a copy or a wait, or a graph
++    // failed). It then runs nothing more, and its synchronize and free drop what it had half recorded instead of
++    // submitting it, and wait for the device's queues first (ggml_vk_discard_and_idle).
++    bool fornax_failed {};
+     // Set before op_add and unset after op_rms_norm to indicate that the add should
+     // write partial sums to accumulate the square of the vector components
+     bool do_add_rms_partials_offset_calculation;
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -14098,6 +14098,43 @@
+     ctx->descriptor_set_idx = 0;
+ }
+ 
++// Fornax (0023): waits until a queue has finished all it was given, holding its locks as a submit does: no other
++// submit may touch it meanwhile (vkQueueWaitIdle). A lost device throws, and the caller frees nothing.
++static void ggml_vk_queue_wait_idle(vk_queue * q) {
++    std::unique_lock<std::mutex> device_guard;
++    if (q->handle->device_submit_mutex) {
++        device_guard = std::unique_lock<std::mutex>(*q->handle->device_submit_mutex);
++    }
++    q->handle->lock();
++    try {
++        q->handle->queue.waitIdle();
++    } catch (...) {
++        q->handle->unlock();
++        throw;
++    }
++    q->handle->unlock();
++}
++
++// Fornax (0023): for a backend whose work failed part-way. What it had half recorded, and the copies waiting on a submit,
++// belong to the call that failed: they are dropped, never submitted. The device's queues are then waited for, so nothing
++// of the backend's is in use when it is freed. That waits for other backends' work on the device too, which is acceptable
++// at free time. Should a wait throw (a lost device), the throw is the caller's, and nothing is freed.
++static void ggml_vk_discard_and_idle(ggml_backend_vk_context * ctx) {
++    ctx->compute_ctx.reset();
++    ctx->transfer_ctx.reset();
++    ctx->tensor_ctxs.clear();
++    ctx->gc.contexts.clear();   // the half-recorded contexts, with their in_memcpys, out_memcpys and memsets
++    ctx->submit_pending = false;
++    ctx->almost_ready_fence_pending = false;
++    ggml_vk_queue_wait_idle(ctx->device->compute_queue.get());
++    if (ctx->device->transfer_queue && ctx->device->transfer_queue->handle != ctx->device->compute_queue->handle) {
++        ggml_vk_queue_wait_idle(ctx->device->transfer_queue.get());
++    }
++    // a wait that threw may have left either signalled
++    ctx->device->device.resetFences({ ctx->fence, ctx->almost_ready_fence });
++    ggml_vk_graph_cleanup(ctx);
++}
++
+ void ggml_vk_cleanup(ggml_backend_vk_context * ctx) {
+     VK_LOG_DEBUG("ggml_vk_cleanup(" << ctx->name << ")");
+     if (ctx->keepalive_thread.joinable()) {
+@@ -14107,7 +14144,11 @@
+     // discard any unsubmitted command buffers
+     ctx->compute_ctx.reset();
+     // wait for any pending command buffers to finish
+-    ggml_vk_synchronize(ctx);
++    if (ctx->fornax_failed) {
++        ggml_vk_discard_and_idle(ctx);   // Fornax (0023): a synchronize would submit what the failed work left
++    } else {
++        ggml_vk_synchronize(ctx);
++    }
+ 
+     ggml_vk_graph_cleanup(ctx);
+ 
+@@ -16464,22 +16505,92 @@
+     }
+ }
+ 
++// Fornax (0023): marks a backend whose work failed part-way, and waits for the device's queues at once, dropping what it
++// had half recorded (ggml_vk_discard_and_idle). What it had submitted before may still be running, on memory its caller
++// may free next without a wait through this backend: whisper.cpp and stems.cpp free their weights before their backend. A
++// wait that throws (a lost device) is left to the backend's free, which keeps what it holds then; the caller's exception
++// is the first one.
++static void fornax_vk_fail(ggml_backend_vk_context * ctx) {
++    ctx->fornax_failed = true;
++    try {
++        ggml_vk_discard_and_idle(ctx);
++    } catch (...) {
++    }
++}
++
++// Fornax (0023): the interface's entries that record, submit or wait, guarded. On a backend whose work failed part-way
++// they refuse (throw) before recording anything, and an exception out of one marks the backend failed (fornax_vk_fail).
++// synchronize on a failed backend drops what it had half recorded and waits for the device's queues, as its free does:
++// so a caller that waits for it before freeing never submits that work.
++template <class F>
++static auto fornax_vk_guarded(ggml_backend_t backend, F && f) -> decltype(f()) {
++    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
++    if (ctx->fornax_failed) {
++        throw std::runtime_error("ggml_vulkan: work on this backend failed part-way earlier, so it runs nothing more");
++    }
++    try {
++        return f();
++    } catch (...) {
++        fornax_vk_fail(ctx);
++        throw;
++    }
++}
++
++static void fornax_vk_set_tensor_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset, size_t size) {
++    fornax_vk_guarded(backend, [&] { ggml_backend_vk_set_tensor_async(backend, tensor, data, offset, size); });
++}
++static void fornax_vk_get_tensor_async(ggml_backend_t backend, const ggml_tensor * tensor, void * data, size_t offset, size_t size) {
++    fornax_vk_guarded(backend, [&] { ggml_backend_vk_get_tensor_async(backend, tensor, data, offset, size); });
++}
++static void fornax_vk_set_tensor_2d_async(ggml_backend_t backend, ggml_tensor * tensor, const void * data, size_t offset,
++                                          size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
++    fornax_vk_guarded(backend, [&] { ggml_backend_vk_set_tensor_2d_async(backend, tensor, data, offset, size, n_copies, stride_tensor, stride_data); });
++}
++static void fornax_vk_get_tensor_2d_async(ggml_backend_t backend, const ggml_tensor * tensor, void * data, size_t offset,
++                                          size_t size, size_t n_copies, size_t stride_tensor, size_t stride_data) {
++    fornax_vk_guarded(backend, [&] { ggml_backend_vk_get_tensor_2d_async(backend, tensor, data, offset, size, n_copies, stride_tensor, stride_data); });
++}
++static bool fornax_vk_cpy_tensor_async(ggml_backend_t backend_src, ggml_backend_t backend_dst, const ggml_tensor * src, ggml_tensor * dst) {
++    return fornax_vk_guarded(backend_dst, [&] { return ggml_backend_vk_cpy_tensor_async(backend_src, backend_dst, src, dst); });
++}
++static void fornax_vk_synchronize(ggml_backend_t backend) {
++    ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
++    if (ctx->fornax_failed) {
++        ggml_vk_discard_and_idle(ctx);
++        return;
++    }
++    fornax_vk_guarded(backend, [&] { ggml_backend_vk_synchronize(backend); });
++}
++static ggml_status fornax_vk_graph_compute(ggml_backend_t backend, ggml_cgraph * cgraph) {
++    const ggml_status s = fornax_vk_guarded(backend, [&] { return ggml_backend_vk_graph_compute(backend, cgraph); });
++    if (s == GGML_STATUS_FAILED) {
++        fornax_vk_fail((ggml_backend_vk_context *)backend->context);
++    }
++    return s;
++}
++static void fornax_vk_event_record(ggml_backend_t backend, ggml_backend_event_t event) {
++    fornax_vk_guarded(backend, [&] { ggml_backend_vk_event_record(backend, event); });
++}
++static void fornax_vk_event_wait(ggml_backend_t backend, ggml_backend_event_t event) {
++    fornax_vk_guarded(backend, [&] { ggml_backend_vk_event_wait(backend, event); });
++}
++
+ static ggml_backend_i ggml_backend_vk_interface = {
+     /* .get_name                = */ ggml_backend_vk_name,
+     /* .free                    = */ ggml_backend_vk_free,
+-    /* .set_tensor_async        = */ ggml_backend_vk_set_tensor_async,
+-    /* .get_tensor_async        = */ ggml_backend_vk_get_tensor_async,
+-    /* .set_tensor_2d_async     = */ ggml_backend_vk_set_tensor_2d_async,
+-    /* .get_tensor_2d_async     = */ ggml_backend_vk_get_tensor_2d_async,
+-    /* .cpy_tensor_async        = */ ggml_backend_vk_cpy_tensor_async,
+-    /* .synchronize             = */ ggml_backend_vk_synchronize,
++    /* .set_tensor_async        = */ fornax_vk_set_tensor_async,
++    /* .get_tensor_async        = */ fornax_vk_get_tensor_async,
++    /* .set_tensor_2d_async     = */ fornax_vk_set_tensor_2d_async,
++    /* .get_tensor_2d_async     = */ fornax_vk_get_tensor_2d_async,
++    /* .cpy_tensor_async        = */ fornax_vk_cpy_tensor_async,
++    /* .synchronize             = */ fornax_vk_synchronize,
+     /* .graph_plan_create       = */ NULL,
+     /* .graph_plan_free         = */ NULL,
+     /* .graph_plan_update       = */ NULL,
+     /* .graph_plan_compute      = */ NULL,
+-    /* .graph_compute           = */ ggml_backend_vk_graph_compute,
+-    /* .event_record            = */ ggml_backend_vk_event_record,
+-    /* .event_wait              = */ ggml_backend_vk_event_wait,
++    /* .graph_compute           = */ fornax_vk_graph_compute,
++    /* .event_record            = */ fornax_vk_event_record,
++    /* .event_wait              = */ fornax_vk_event_wait,
+     /* .graph_optimize          = */ ggml_vk_graph_optimize,
+ };
+ 

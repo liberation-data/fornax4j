@@ -25,6 +25,13 @@ env:
   VERSION: 0.0.0-ci
   # Resolves the sample's runtime dependencies too (its natives jar), which `mvn compile` alone never does.
   RESOLVE: org.apache.maven.plugins:maven-dependency-plugin:3.8.1:resolve
+  # Maven Central throttles (429) at times: every mvn call retries a 429 or 503 (never a 404) 5 times, 10 s more apart
+  # each time (at most 2.5 minutes in all), rather than Maven's 3 over 30 s. Both spellings of the keys: the runner images'
+  # Maven 3.10 (resolver 2) reads only aether.transport.http.*, Maven 3.9 (resolver 1.9) only aether.connector.http.*.
+  # MAVEN_ARGS needs Maven 3.9+.
+  MAVEN_ARGS: >-
+    -Daether.transport.http.retryHandler.count=5 -Daether.transport.http.retryHandler.interval=10000
+    -Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000
 
 jobs:
   build:
@@ -54,6 +61,40 @@ jobs:
       - name: Check install.sh
         run: shellcheck website/public/install.sh
 
+      # How the release decides whether to build ONNX Runtime's and ffmpeg's jars or take Maven Central's (#793, #894),
+      # against a made-up Central. The release runs it with no chance to try it first.
+      - name: Test the release's natives check
+        run: |
+          shellcheck -S warning scripts/natives-central.sh scripts/natives-central-test.sh
+          scripts/natives-central-test.sh
+
+      # The check that fails an ffmpeg build holding anything but the LGPL-only allowlist (#894), against made-up probe
+      # reports, and the configure flags the allowlist makes. Needs no ffmpeg build; the ffmpeg workflow runs the real one.
+      - name: Test the ffmpeg build's check
+        run: |
+          shellcheck -S warning native/ffmpeg/build.sh native/ffmpeg/build-test.sh fornax-av/src/test/resources/org/fornax4j/av/make-fixtures.sh
+          native/ffmpeg/build-test.sh
+
+      # The probe that check, the release's publish and verify-central (and plugin.yml) ask whether a version is on
+      # Maven Central, against a local server that throttles: Retry-After honoured, a backoff without it, one host only,
+      # and the limits on waiting. Then verify-central's wait, which polls one file at a time and backs off.
+      - name: Test the Maven Central probe
+        run: |
+          shellcheck -S warning .github/scripts/on-central.sh .github/scripts/on-central-test.sh \
+              .github/scripts/central-wait.sh .github/scripts/central-wait-test.sh
+          .github/scripts/on-central-test.sh
+          .github/scripts/central-wait-test.sh
+
+      # The release's publishing (#923): the signed bundle onto a stand-in for maven.liberation-data.com (published once,
+      # pruned to the latest release, Drivine's files left alone), and to a made-up Central Portal (validated, 429s
+      # waited out, a failed deployment, a re-run that waits on its earlier upload).
+      - name: Test the release's publishing
+        run: |
+          shellcheck -S warning .github/scripts/maven-mirror.sh .github/scripts/maven-mirror-test.sh \
+              .github/scripts/central-upload.sh .github/scripts/central-upload-test.sh
+          .github/scripts/maven-mirror-test.sh
+          .github/scripts/central-upload-test.sh
+
       # The format check (.editorconfig, and the spotless block in build.gradle): unused imports, tab indents, trailing
       # whitespace and final newlines. First, so a formatting slip fails in seconds, by name. `build` runs it again as
       # part of `check`, which costs nothing once it has passed. Fix with ./gradlew spotlessApply.
@@ -65,16 +106,15 @@ jobs:
       - name: Build and test
         run: ./gradlew --no-daemon build
 
-      - name: Test on Java 22
-        run: ./gradlew --no-daemon test -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64
-
       # The throwaway repository below starts with the Maven plugins and third-party jars of earlier runs, so the sample's
       # Maven build doesn't fetch them all from Central each time. Fornax's own artifacts are deleted before it's saved
       # (last step), so the checks only ever see what this run published.
       - uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/m2
-          key: m2-${{ hashFiles('samples/hello-fornax/pom.xml') }}
+          # the library's build files too: a new third-party dependency of a module changes no sample file, and an exact
+          # hit saves nothing, so without them it would be fetched from Central on every run
+          key: m2-${{ hashFiles('samples/hello-fornax/pom.xml', '**/*.gradle') }}
           restore-keys: m2-
 
       # What release.yml signs and uploads, into a local repository: every module's pom, jar, sources and javadoc, and
@@ -90,11 +130,14 @@ jobs:
           mkdir -p build/native/linux-x86_64-vulkan
           ./gradlew --no-daemon publishToMavenLocal -Pversion="$VERSION" -Dmaven.repo.local="$RUNNER_TEMP/m2"
           repo="$RUNNER_TEMP/m2/org/fornax4j"
-          for a in fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-server fornax-cli \
-                   fornax-natives-linux-x86_64-vulkan; do
-            for f in "$a-$VERSION.pom" "$a-$VERSION.jar" "$a-$VERSION-sources.jar" "$a-$VERSION-javadoc.jar"; do
-              [ -f "$repo/$a/$VERSION/$f" ] || { echo "::error::$f was not built"; exit 1; }
-              [ -f "$repo/$a/$VERSION/$f.asc" ] || { echo "::error::$f was not signed"; exit 1; }
+          # the natives jar at natives.properties' artifact.version, not this build's (#795)
+          nat=$(sed -n 's/^artifact\.version=//p' native/natives.properties)
+          for av in fornax fornax-api fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-server fornax-cli \
+                    "fornax-natives-linux-x86_64-vulkan@$nat"; do
+            a=${av%@*} v=$VERSION; [ "$av" = "$a" ] || v=${av#*@}
+            for f in "$a-$v.pom" "$a-$v.jar" "$a-$v-sources.jar" "$a-$v-javadoc.jar"; do
+              [ -f "$repo/$a/$v/$f" ] || { echo "::error::$f was not built"; exit 1; }
+              [ -f "$repo/$a/$v/$f.asc" ] || { echo "::error::$f was not signed"; exit 1; }
             done
           done
           for a in fornax-bom fornax-natives; do   # POMs only
@@ -123,3 +166,30 @@ jobs:
       - name: Keep Fornax out of the cached repository
         if: always()
         run: rm -rf "$RUNNER_TEMP/m2/org/fornax4j"
+
+  # The same tests on Java 22, what the jars are compiled for, in a job of its own beside the one above: in it, after
+  # the build, the two together ran 27–28.5 minutes of its 30, and a slower runner went past (#839).
+  java22:
+    name: Test on Java 22
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          # Gradle runs on 25 (JAVA_HOME, the last listed); the tests on 22
+          java-version: |
+            22
+            25
+
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          # the build job's cache serves both; this one only reads it
+          cache-read-only: true
+
+      - name: Test on Java 22
+        run: ./gradlew --no-daemon test -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64

@@ -1,0 +1,24 @@
+common's JSON schema to grammar conversion printed its warning straight to stderr, and the warning quotes the schema's
+pattern, which is a request's: a client of Fornax's server could send escape sequences to the terminal it runs in. It
+goes through common's log now, as a warning, which prints it made printable (0015). What is shown, and when, is as
+before.
+
+--- a/common/json-schema-to-grammar.cpp
++++ b/common/json-schema-to-grammar.cpp
+@@ -1,5 +1,6 @@
+ #include "json-schema-to-grammar.h"
+ #include "common.h"
++#include "log.h"
+ #include "trie.h"
+ #include "unicode.h"
+ 
+@@ -1046,7 +1047,8 @@
+             throw std::invalid_argument("JSON schema conversion failed:\n" + string_join(_errors, "\n"));
+         }
+         if (!_warnings.empty()) {
+-            fprintf(stderr, "WARNING: JSON schema conversion was incomplete: %s\n", string_join(_warnings, "; ").c_str());
++            // Fornax: through common's log (0015), which makes it printable: it quotes a request's JSON schema
++            LOG_WRN("WARNING: JSON schema conversion was incomplete: %s\n", string_join(_warnings, "; ").c_str());
+         }
+     }
+ 

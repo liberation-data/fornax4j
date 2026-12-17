@@ -1,0 +1,13 @@
+# Qwen3-Reranker 0.6B's own scores, the reference RerankerByNameIT checks the catalogue's GGUF against (#745).
+# From transformers on the original weights (Qwen/Qwen3-Reranker-0.6B, not the GGUF), by the recipe on Qwen's model
+# card: each pair in the reranker's prompt (the system line "Judge whether the Document meets the requirements ...",
+# then "<Instruct>: {instruct}\n<Query>: {query}\n<Document>: {document}", then an empty think block), and the score
+# P(yes), the softmax over the "no" and "yes" logits at the last token. The same scale as Fornax4j's: llama.cpp's rank
+# pooling gives sigmoid(yes - no), which is that softmax.
+# A line is: query, instruct, or a document's score, then a tab, then the text.
+query	What do quantum computers use?
+instruct	Given a web search query, retrieve relevant passages that answer the query
+0.000087	The cat sits on the mat.
+0.000075	A dog is playing in the park.
+0.999378	Quantum computers use qubits to perform calculations.
+0.000057	Fornax runs language models inside the Java process.

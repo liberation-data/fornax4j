@@ -1,16 +1,21 @@
-# For novocab.sh: a made-up, tiny llama-architecture GGUF (one layer of 8, random weights) with a vocabulary, or with one
-# that llama.cpp loads, or starts to, and then ends the process on:
+# For novocab.sh, nobos.sh and zeroed_cells.sh: a made-up, tiny llama-architecture GGUF (one layer of 8, random weights) with a vocabulary,
+# or with one that llama.cpp loads, or starts to, and then ends the process on:
 #   --no-vocab[=none]  tokenizer.ggml.model "no_vocab" (or "none") and no tokens: aborts at the first token
 #   --no-tokens        tokenizer "test" and an empty token list: divides by zero as it loads (only the header is written)
 #   --bert-byte        tokenizer "bert" (WordPiece) with a byte token: aborts as it loads
 #   --no-bos           tokenizer "llama" (adds a BOS) with one token, so no BOS (1): aborts at the first tokenizing
+#   --no-bos-unadded   the same, told not to add a BOS: loads (for nobos.sh, where Chatterbox reads the BOS anyway)
 #   --no-eos           tokenizer "llama", told to add an EOS, with two tokens, so no EOS (2): the same
 #   --bert             tokenizer "bert" with 102 tokens, so a BOS (101) but no SEP (102): the same
 #   --dup-token        tokenizer "llama" with two tokens of the same text up to a NUL ("a", "a\0x"): asserts as it loads
 #   --rwkv-gap         tokenizer "rwkv" with a token "\nx" but none "\n": tokenizing a newline, as the load does, never ends
 #   --rwkv             tokenizer "rwkv" with each byte that starts a token a token too: loads
+#   --speech           tokenizer "llama" with a BOS and a token "<|speech_0|>", Chatterbox's first speech one: loads
+#   --speech-mtl       the same with 257 tokens, so one is the multilingual start of text (255): loads
 #   --tokens-int       tokenizer "llama" with tokens of numbers, not text: llama.cpp refuses it (and the check reads none)
 #   --bert-str-types   tokenizer "bert" with token types of text, not numbers: the same
+#   --inf-v            tokenizer "llama" with a BOS, and weights that give token "d" (7) an infinite V in an f16 cache
+#                      but a finite K, and every other token a finite V (for zeroed_cells.sh)
 #   novocab_gguf.py <llama.cpp/gguf-py> <out> [one of the above]
 import struct
 import sys
@@ -44,8 +49,10 @@ if mode == "--no-tokens":
     sys.exit(0)
 
 RWKV = ["a", "b", "c", "d", "ab", "\\n"]  # as the GGUF holds them: escaped, so "\\n" is a newline
-tokens = {"--no-bos": TOKENS[:1], "--no-eos": TOKENS[:2], "--bert": TOKENS + [f"t{i}" for i in range(94)],
-          "--dup-token": TOKENS[:7] + ["a\0x"], "--rwkv-gap": RWKV[:5] + ["\\nx"], "--rwkv": RWKV}.get(mode, TOKENS)
+tokens = {"--no-bos": TOKENS[:1], "--no-bos-unadded": TOKENS[:1], "--no-eos": TOKENS[:2],
+          "--bert": TOKENS + [f"t{i}" for i in range(94)], "--dup-token": TOKENS[:7] + ["a\0x"],
+          "--rwkv-gap": RWKV[:5] + ["\\nx"], "--rwkv": RWKV, "--speech": TOKENS + ["<|speech_0|>"],
+          "--speech-mtl": TOKENS + [f"t{i}" for i in range(248)] + ["<|speech_0|>"]}.get(mode, TOKENS)
 V = len(tokens)
 w = gguf.GGUFWriter(out, "llama")
 hparams(w)
@@ -64,13 +71,24 @@ elif mode in ("--bert", "--bert-byte", "--bert-str-types"):
         w.add_token_types([2, 3, 3, 1, 6 if mode == "--bert-byte" else 1] + [1] * (V - 5))
 else:
     w.add_tokenizer_model("llama"); w.add_token_list(tokens); w.add_token_scores([0.0] * V)
-    w.add_token_types([2, 3, 3, 1, 1, 1, 1, 1][:V])
+    w.add_token_types(([2, 3, 3, 1, 1, 1, 1, 1] + [3] * V)[:V])
     if mode == "--no-eos":
         w.add_add_eos_token(True)
+    elif mode == "--no-bos-unadded":
+        w.add_add_bos_token(False)
     elif mode != "--no-bos":
         w.add_bos_token_id(1); w.add_eos_token_id(2)
 r = np.random.default_rng(0)
-def t(name, *shape): w.add_tensor(name, (r.standard_normal(shape) * 0.02).astype(np.float32))
+fixed = {}
+if mode == "--inf-v":
+    # token "d" alone has embedding dimension 0, normalized to sqrt(E); V's column for it (x 1e5) passes f16's 65504,
+    # K's is zero
+    embd = (r.standard_normal((V, E)) * 0.5).astype(np.float32); embd[:, 0] = 0; embd[7] = 0; embd[7, 0] = 1
+    k = (r.standard_normal((E, E)) * 0.3).astype(np.float32); k[:, 0] = 0
+    v = (r.standard_normal((E, E)) * 0.3).astype(np.float32); v[:, 0] = 1e5
+    fixed = {"token_embd.weight": embd, "blk.0.attn_norm.weight": np.ones(E, np.float32), "blk.0.attn_k.weight": k,
+             "blk.0.attn_v.weight": v}
+def t(name, *shape): w.add_tensor(name, fixed.get(name, (r.standard_normal(shape) * 0.02).astype(np.float32)))
 t("token_embd.weight", V, E); t("output_norm.weight", E); t("output.weight", V, E)
 for n, sh in [("attn_norm", (E,)), ("attn_q", (E, E)), ("attn_k", (E, E)), ("attn_v", (E, E)), ("attn_output", (E, E)),
               ("ffn_norm", (E,)), ("ffn_gate", (F, E)), ("ffn_up", (F, E)), ("ffn_down", (E, F))]:

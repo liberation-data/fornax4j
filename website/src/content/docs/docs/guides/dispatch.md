@@ -21,10 +21,10 @@ holds a model or two, a plain model or a [ModelPool](/docs/guides/model-pool/) i
 
 <!-- snippet: DispatchGuide#dispatch -->
 ```java
-import org.liberationdata.fornax.Dispatch;
-import org.liberationdata.fornax.Dispatch.QoS;
-import org.liberationdata.fornax.ModelPool;
-import org.liberationdata.fornax.llama.LlamaModel;
+import org.fornax4j.Dispatch;
+import org.fornax4j.Dispatch.QoS;
+import org.fornax4j.ModelPool;
+import org.fornax4j.llama.LlamaModel;
 
 try (var dispatch = new Dispatch(Dispatch.Options.of(2, 48L << 30))) {   // two worker processes, a 48 GB budget
     var qwen = dispatch.register("qwen3-4b", ModelPool.sizeOf(gguf),
@@ -140,6 +140,9 @@ A worker that crashes during a request (an abort, a segfault, or a kill) fails t
 restarts on its own, with the backoff described in [Isolation](/docs/guides/isolation/). The next request for one of
 the dropped models loads it again, and it prefers another idle worker over the one backing off. The dispatch doesn't
 retry the failed request, because its stream may already have gone to the caller.
+
+A model in which a computation fails part-way fails its request with a `ModelFailedException`. Its worker is ended, and
+that counts as a crash: what the worker held is dropped, and loaded again when it's next asked for.
 
 ## Looking inside
 

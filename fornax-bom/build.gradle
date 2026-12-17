@@ -1,5 +1,6 @@
-// org.fornax4j:fornax-bom: every published module at this release's version. Import it once (Gradle platform(), Maven
-// <scope>import</scope>) and add modules without versions.
+// org.fornax4j:fornax-bom: every published module at this release's version, and the natives jars (the engines', ONNX
+// Runtime's and ffmpeg's) at theirs. Import it once (Gradle platform(), Maven <scope>import</scope>) and add modules
+// without versions.
 plugins { id 'java-platform' }
 
 javaPlatform { allowDependencies() }
@@ -9,14 +10,19 @@ dependencies {
         rootProject.ext.published.keySet().each { api "org.fornax4j:$it:${project.version}" }
         api "org.fornax4j:fornax-natives:${project.version}"
         api "org.fornax4j:fornax-onnxruntime:${project.version}"
-        gradle.nativePlatforms.each { runtime "org.fornax4j:fornax-natives-$it:${project.version}" }
-        gradle.onnxruntime.getProperty('platforms').split(',')*.trim().each { runtime "org.fornax4j:fornax-onnxruntime-$it:${project.version}" }
+        api "org.fornax4j:fornax-ffmpeg:${project.version}"
+        // the engines' natives jars have a version of their own too (natives.properties' artifact.version, #795)
+        gradle.nativePlatforms.each { runtime "org.fornax4j:fornax-natives-$it:${rootProject.nativesJarVersion}" }
+        // ONNX Runtime's jars have a version of their own (onnxruntime.properties' artifact.version, #793; build.gradle)
+        gradle.onnxruntime.getProperty('platforms').split(',')*.trim().each { runtime "org.fornax4j:fornax-onnxruntime-$it:${rootProject.onnxruntimeJarVersion}" }
+        // ffmpeg's, for fornax-av, likewise (ffmpeg.properties' artifact.version, #894)
+        gradle.ffmpeg.getProperty('platforms').split(',')*.trim().each { runtime "org.fornax4j:fornax-ffmpeg-$it:${rootProject.ffmpegJarVersion}" }
     }
 }
 
-// fornax-natives and fornax-onnxruntime are POMs, and Maven matches a managed version by type too: without <type>pom</type> here a
+// fornax-natives, fornax-onnxruntime and fornax-ffmpeg are POMs, and Maven matches a managed version by type too: without <type>pom</type> here a
 // <type>pom</type> dependency on it would get no version from this BOM.
 ext.markNativesPom = { Node project ->
-    project.dependencyManagement.dependencies.dependency.findAll { it.artifactId.text() in ['fornax-natives', 'fornax-onnxruntime'] }
+    project.dependencyManagement.dependencies.dependency.findAll { it.artifactId.text() in ['fornax-natives', 'fornax-onnxruntime', 'fornax-ffmpeg'] }
             .each { it.appendNode('type', 'pom') }
 }

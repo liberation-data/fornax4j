@@ -1,0 +1,53 @@
+htdemucs: cancel within a chunk, through the backend abort callback (fornax#314)
+
+HTDemucs asked should_cancel only between chunks, which take seconds each (about 2 s on a 16-core CPU, 3 s on an M2
+Max's GPU), so a cancel or close waited out the chunk. For the length of a separation, the backend now gets it as its
+abort callback, through the registry's ggml_backend_set_abort_callback, and an aborted chunk is a cancel. The CPU
+backend asks it between nodes, and Metal between chunks of nodes (0015). Vulkan and HIP don't offer that proc, so they
+still stop between chunks.
+
+--- a/src/htdemucs.cpp
++++ b/src/htdemucs.cpp
+@@ -24,6 +24,7 @@
+ #include <cmath>
+ #include <cstdio>
+ #include <cstring>
++#include <functional>
+ #include <random>
+ #include <stdexcept>
+ 
+@@ -533,6 +534,20 @@
+ // *before* it, not with silence, and matching that is what makes the outputs line up.
+ std::vector<float> HTDemucs::separate(const float* mix_in, int len, const SeparateOptions& opt) const {
+     const Impl& P = *p_;
++    // fornax: a backend that offers an abort callback (the CPU between nodes, Metal between chunks) asks should_cancel
++    // while a chunk's graph runs, not only between chunks, which take seconds each; an aborted chunk is then a cancel.
++    struct AbortScope {
++        ggml_backend_set_abort_callback_t set = nullptr;
++        ggml_backend_t backend;
++        AbortScope(ggml_backend_t b, const std::function<bool()>* cancel) : backend(b) {
++            if (!cancel || !*cancel) return;
++            ggml_backend_dev_t dev = ggml_backend_get_device(b);
++            ggml_backend_reg_t reg = dev ? ggml_backend_dev_backend_reg(dev) : nullptr;
++            set = reg ? (ggml_backend_set_abort_callback_t)ggml_backend_reg_get_proc_address(reg, "ggml_backend_set_abort_callback") : nullptr;
++            if (set) set(b, [](void* u) { return (*static_cast<const std::function<bool()>*>(u))(); }, (void*)cancel);
++        }
++        ~AbortScope() { if (set) set(backend, nullptr, nullptr); }
++    } abort_scope(P.backend, &opt.should_cancel);
+     const int S = (int)P.sources.size(), C = P.channels, seg = P.segment_samples();
+     if (len <= 0) throw std::invalid_argument("empty input");
+ 
+@@ -593,7 +608,12 @@
+                 if (opt.should_cancel && opt.should_cancel()) throw Cancelled();
+                 View chunk{v.buf, v.total, v.offset + off, std::min(seg, v.length - off)};
+                 padded(chunk, seg, seg_in);
+-                P.run(*g, seg_in.data(), seg_out.data());
++                try {
++                    P.run(*g, seg_in.data(), seg_out.data());
++                } catch (const std::runtime_error&) {
++                    if (opt.should_cancel && opt.should_cancel()) throw Cancelled();
++                    throw;
++                }
+                 const int trim = (seg - chunk.length) / 2;          // center_trim
+                 for (int sc = 0; sc < S * C; sc++)
+                     for (int i = 0; i < chunk.length; i++)

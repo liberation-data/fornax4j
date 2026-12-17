@@ -1,0 +1,20 @@
+stems.cpp: its core library's own lines to stderr are made printable.
+
+With FORNAX_STDERR_H set, the library is compiled with that header forced in first: Fornax's native/fornax_stderr.h, which
+sends each fprintf and fputs to stderr through the step that makes Fornax's engine log lines printable. Unset, as
+the engine's own build leaves it, nothing changes.
+
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -131,6 +131,11 @@ target_link_libraries(stems PUBLIC ggml ${CMAKE_DL_LIBS})
+ # The archive is stems_core so it never shares a file name with libstems: on MSVC stems.dll's
+ # import library is stems.lib, and with STEMS_STATIC both would be libstems.a.
+ set_target_properties(stems PROPERTIES POSITION_INDEPENDENT_CODE ON OUTPUT_NAME stems_core)
++# Fornax: the library's own lines to stderr go through the header that makes them printable (Fornax's
++# native/fornax_stderr.h), forced in first, as for the rest of the engine that Fornax compiles itself.
++if(FORNAX_STDERR_H)
++    target_compile_options(stems PRIVATE -include "${FORNAX_STDERR_H}")
++endif()
+ # project(VERSION) above is the one place the version is written. libstems (runtime_version),
+ # stems-server (--version, /health, /props) and stems-split report it, and
+ # ci/package-windows.ps1 refuses a release tag that disagrees.

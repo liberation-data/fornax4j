@@ -1,0 +1,118 @@
+package org.fornax4j.cli;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.DisabledOnOs;
+import org.junit.jupiter.api.condition.OS;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * bin/fornax from the installed distribution ({@code installDist}, which the test task runs first): as it ships, reached
+ * through a symlink on PATH, and rendered the way an installer such as Fornax Studio renders it, with its own java, jars
+ * folder and natives folder.
+ */
+@DisabledOnOs(OS.WINDOWS)
+class LauncherTest {
+    @TempDir Path tmp;
+
+    static Path install() { return Path.of(System.getProperty("fornax.cli.install", "build/install/fornax-cli")); }
+
+    static String java() { return ProcessHandle.current().info().command().orElse("java"); }
+
+    record Run(int code, String output) {}
+
+    Run run(Path launcher, Map<String, String> env, String... args) throws Exception {
+        List<String> cmd = new ArrayList<>(List.of(launcher.toString()));
+        cmd.addAll(List.of(args));
+        var pb = new ProcessBuilder(cmd).redirectErrorStream(true);
+        pb.environment().remove("FORNAX_JAVA");
+        pb.environment().remove("FORNAX_CLI_LIB");
+        pb.environment().remove("FORNAX_LIBRARY_PATH");
+        pb.environment().put("JAVA_HOME", Path.of(java()).getParent().getParent().toString());
+        pb.environment().putAll(env);
+        Process p = pb.start();
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        return new Run(p.waitFor(), out);
+    }
+
+    @Test
+    void runsAsShippedAndThroughASymlink() throws Exception {
+        Path fornax = install().resolve("bin/fornax");
+        assertTrue(Files.isExecutable(fornax), fornax + " is executable");
+        Run r = run(fornax, Map.of(), "--version");
+        assertEquals(0, r.code(), r.output());
+        assertTrue(r.output().startsWith("fornax "), r.output());
+
+        Path onPath = Files.createDirectories(tmp.resolve("bin")).resolve("fornax");
+        Files.createSymbolicLink(onPath, fornax.toAbsolutePath());
+        assertEquals(0, run(onPath, Map.of(), "--version").code());
+    }
+
+    @Test
+    void runsRenderedWithAnAppsJavaJarsAndNatives() throws Exception {
+        Path natives = Files.createDirectories(tmp.resolve("natives"));
+        Path rendered = render(Map.of("@FORNAX_JAVA@", java(), "@FORNAX_CLI_LIB@", install().resolve("lib").toAbsolutePath().toString(),
+                "@FORNAX_LIBRARY_PATH@", natives.toString()));
+        Run r = run(rendered, Map.of("JAVA_HOME", "/nonexistent"), "info");
+        assertEquals(0, r.code(), r.output());
+        assertTrue(r.output().contains("Natives   searched " + natives), r.output());
+        assertTrue(r.output().contains(java().replaceAll("/bin/java$", "")), r.output());
+
+        // the environment still wins over what was rendered
+        Run bad = run(rendered, Map.of("FORNAX_JAVA", "/nonexistent/java"), "--version");
+        assertEquals(1, bad.code(), bad.output());
+        assertTrue(bad.output().contains("Java 22 or newer"), bad.output());
+    }
+
+    /**
+     * HF_ENDPOINT may hold a user and password: fornax info shows the Hub without them, and of a value it can't use
+     * says what is wrong with it, without repeating it or failing.
+     */
+    @Test
+    void infoShowsNoPasswordOfTheEndpoint() throws Exception {
+        String password = "pa55-in-the-endpoint";
+        Path fornax = install().resolve("bin/fornax");
+        Run r = run(fornax, Map.of("HF_ENDPOINT", "https://someone:" + password + "@hub.example:8443/m/"), "info");
+        assertEquals(0, r.code(), r.output());
+        assertTrue(r.output().contains("Hub       https://hub.example:8443/m,"), r.output());
+        var refusals = Map.of("someone:" + password + "@hub.example", "Hub       unusable: HF_ENDPOINT has no host",
+                "https://someone:" + password + "@hub example", "Hub       unusable: HF_ENDPOINT isn't a URL");
+        for (var bad : refusals.entrySet()) {
+            r = run(fornax, Map.of("HF_ENDPOINT", bad.getKey()), "info");
+            assertEquals(0, r.code(), r.output());
+            assertFalse(r.output().contains(password), r.output());
+            assertTrue(r.output().contains(bad.getValue()), r.output());
+        }
+    }
+
+    @Test
+    void saysWhenTheJarsAreMissing() throws Exception {
+        Path rendered = render(Map.of("@FORNAX_CLI_LIB@", tmp.resolve("nowhere").toString()));
+        Run r = run(rendered, Map.of(), "--version");
+        assertEquals(1, r.code());
+        assertTrue(r.output().contains("FORNAX_CLI_LIB"), r.output());
+    }
+
+    /** bin/fornax with placeholders replaced, as an installer writes it into a folder on PATH. */
+    Path render(Map<String, String> values) throws IOException {
+        String text = Files.readString(install().resolve("bin/fornax"));
+        for (var e : values.entrySet()) {
+            assertTrue(text.contains("'" + e.getKey() + "'"), e.getKey());
+            text = text.replace(e.getKey(), e.getValue());
+        }
+        Path out = Files.createDirectories(tmp.resolve("local-bin")).resolve("fornax");
+        Files.writeString(out, text);
+        Files.setPosixFilePermissions(out, PosixFilePermissions.fromString("rwxr-xr-x"));
+        return out;
+    }
+}

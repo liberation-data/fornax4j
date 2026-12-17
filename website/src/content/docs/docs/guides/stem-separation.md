@@ -9,15 +9,18 @@ timing; the backing is a karaoke track or a bed for a new vocal. The class is `D
 
 ## Split a song
 
+HTDemucs isn't in Fornax4j's [catalogue](/docs/guides/models/#the-catalogue), so it has no `fornax pull` name: fetch it
+by repo and file name with the Hugging Face CLI (or `fornax pull` with the same two arguments).
+
 ```sh
 hf download thepatch/htdemucs-GGUF htdemucs-42M-v1.0-F32.gguf
 ```
 
 <!-- snippet: StemSeparation#separate -->
 ```java
-import org.liberationdata.fornax.Audio;
-import org.liberationdata.fornax.demucs.DemucsModel;
-import org.liberationdata.fornax.demucs.Stems;
+import org.fornax4j.Audio;
+import org.fornax4j.demucs.DemucsModel;
+import org.fornax4j.demucs.Stems;
 
 import java.io.File;
 
@@ -51,7 +54,7 @@ published weights match PyTorch demucs sample for sample.
 
 `DemucsModel.Weights` names stems.cpp's conversions of Meta's checkpoints, in `thepatch/htdemucs-GGUF` on Hugging
 Face. `new DemucsModel(Weights)` finds the file in the Hugging Face cache; if it isn't there, it fails with the
-`hf download` command that fetches it.
+command that fetches it.
 
 | `Weights` | File | Size | Stems |
 |---|---|---|---|
@@ -88,9 +91,11 @@ Stems s = demucs.separate(audio, DemucsModel.Options.DEFAULT,
         (done, total) -> System.out.printf("%d/%d%n", done, total));
 ```
 
-`cancel()`, from another thread or from the callback, stops a separation before its next segment, and the call throws
-`CancellationException`. An exception thrown by the callback stops the call too, and is rethrown. `separateAsync`
-runs on the model's own thread and returns a `CompletableFuture`; cancelling the future stops the separation. See
+`cancel()`, from another thread or from the callback, stops a separation within the segment being computed on the CPU
+and Metal (before the next segment on Vulkan and HIP), and the call throws `CancellationException`.
+An exception thrown by the callback stops the
+call too, and is rethrown. `separateAsync` runs on the model's own thread and returns a `CompletableFuture`;
+cancelling the future stops the separation. See
 [Threading](/docs/guides/threading/).
 
 ## Speed and quality
@@ -101,6 +106,12 @@ second. On the same machine's CPU it managed about 2.9 s of audio per second.
 On Endless Country's episode 2 song, Fornax4j's vocals measured 13.5 dB SDR against torchaudio's Hybrid Demucs
 (`HDEMUCS_HIGH_MUSDB_PLUS`, the v3 model the episode was made with), and its backing 14.8 dB. The two are different
 models, so they don't agree exactly.
+
+## Over HTTP
+
+[Fornax4j Server](/docs/guides/openai-server/#stems) splits a song too: `POST /v1/audio/stems` with a WAV and a
+stems.cpp GGUF (`-m thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf`) answers with each stem as a base64 WAV, in
+the model's order, separated with the default options.
 
 ## Try it
 

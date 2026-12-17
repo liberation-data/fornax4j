@@ -30,13 +30,20 @@ const char * fornax_tts_voice_name(fornax_tts * h, int32_t idx);
 // lang: NULL/"" for the model's default. temperature < 0 = the model's default. seed 0xFFFFFFFF = random.
 // speed <= 0 = the model's own pace (only some models take another value). max_frames <= 0 = the model's limit.
 // cb (optional) streams the audio as it is decoded. *out_pcm (interleaved float, malloc'd, free it with
-// fornax_tts_free) receives all of it either way.
+// fornax_tts_free) receives all of it either way. Returns 0, or a code with fornax_tts_last_error: 17 when a computation
+// failed part-way (native/fornax_failed.h), whatever else went wrong: the audio is dropped, and every later call
+// fails so at once, until the model is loaded again.
 int fornax_tts_speak(fornax_tts * h, const char * text, const char * voice, const char * lang, float temperature,
                    uint32_t seed, float speed, int32_t max_frames, fornax_tts_audio_cb cb, void * user,
                    float ** out_pcm, int64_t * out_n_frames, int32_t * out_n_generated);
 
 void fornax_tts_free(void * p);
-void fornax_tts_destroy(fornax_tts * h);
+// Whether a computation in this handle failed part-way: from then on speak fails with 17. destroy frees it still, unless
+// that free fails part-way too.
+int fornax_tts_failed(fornax_tts * h);
+// Frees the handle: 0. If it failed, earlier or in this (a wait of its own may fail, another model having lost the device),
+// returns 17, and what it holds is kept until the process ends.
+int fornax_tts_destroy(fornax_tts * h);
 
 #ifdef __cplusplus
 }

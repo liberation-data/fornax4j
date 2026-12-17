@@ -37,9 +37,9 @@ its carrier goes on running other work:
 
 <!-- snippet: Threading#virtual-threads -->
 ```java
-import org.liberationdata.fornax.llama.LlamaModel;
-import org.liberationdata.fornax.llama.LlamaModel.Message;
-import org.liberationdata.fornax.llama.LlamaModel.Options;
+import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.llama.LlamaModel.Message;
+import org.fornax4j.llama.LlamaModel.Options;
 
 try (var llm = new LlamaModel(gguf);
      var executor = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
@@ -139,9 +139,8 @@ A callback may call `cancel()`, but not the same model's other blocking methods,
 method called there is queued behind the running call, so don't wait for its future inside the callback: that waits
 for itself.
 
-`DiffusionModel.onProgress` and `onLog` are process-wide, so they see every `DiffusionModel`'s runs. stable-diffusion.cpp
-also reports loading the weights through the progress sink, on the first run after a model loads, with a different
-`steps` count from the sampling steps.
+`DiffusionModel.onProgress` and `onLog` are process-wide, so they see every `DiffusionModel`'s runs. The progress sink
+hears sampling steps only, one call per step.
 
 ## When a callback throws
 
@@ -170,13 +169,13 @@ firing, stops that call only: if it is still queued, it never starts. Cancelling
 
 | Engine | Stops | What the call returns |
 |---|---|---|
-| `LlamaModel` | after the current token, in every call (with or without a callback), and during reasoning and tool calls in `chatJson`; `embed` and `rerank` within the batch being computed on CPU, after it on a GPU | the text so far (`extract`, `embed` and `rerank` throw `CancellationException`: cut-off JSON or a partial list is no use) |
+| `LlamaModel` | after the current token, in every call (with or without a callback), and during reasoning and tool calls in `chatJson`; `embed` and `rerank` within the batch being computed on CPU, after it on a GPU | the text so far (`extract`, `embed` and `rerank` throw `CancellationException`: cut-off JSON or a partial list is no use; so does `chatJson` with tools on a model that takes them through [the generic format](/docs/guides/language-models/#tool-calls), stopped before its call or answer is complete) |
 | `TtsModel` | between chunks, in a streaming call (with `onChunk` or a subscriber) | the audio so far |
 | `DiffusionModel` (images and video) | at the next step, through `sd_cancel_generation` | throws `CancellationException` |
-| `Upscaler` | doesn't: stable-diffusion.cpp has no cancel for an upscaler, so a pass runs to the end | the upscaled image |
+| `Upscaler` | at the next tile, through `sd_upscaler_cancel` (a Fornax patch to stable-diffusion.cpp) | throws `CancellationException` |
 | `AceStepModel` | between LM tokens, DiT steps and VAE tiles | throws `CancellationException` |
 | `Yue2Model` | between LM tokens, diffusion steps and VAE tiles | throws `CancellationException` |
-| `DemucsModel` | between segments (about 7.8 s of audio each) | throws `CancellationException` |
+| `DemucsModel` | within the segment being computed on the CPU and Metal; between segments (about 7.8 s of audio each) on Vulkan and HIP | throws `CancellationException` |
 
 Limits:
 
@@ -184,8 +183,6 @@ Limits:
   `llama-tts` does, and Fornax4j leaves that path as it is.
 - **Kokoro speaks in one chunk.** It isn't autoregressive: it decodes the whole text in one step and streams it as a
   single chunk, so there's nothing left to stop by the time a subscriber sees it.
-- **An upscale can't stop early.** `Upscaler` has `upscaleAsync` but no `cancel()`, and `close()` waits for a pass
-  in progress. Cancelling a queued future still keeps it from starting.
 - **A model doesn't stop while it loads its weights.** stable-diffusion.cpp loads lazily on the first run, and only
   checks for a cancel when sampling starts.
 

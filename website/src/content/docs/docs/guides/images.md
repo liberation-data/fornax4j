@@ -11,7 +11,7 @@ A diffusion model is usually several files: the **diffusion model** itself, a **
 and a **text encoder** (a language model, for the models on this page). You name each one in a `Config`, and the
 model loads all of them in its constructor and keeps them loaded across calls.
 
-For the models Fornax4j's catalogue knows (`flux2-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`), `Config.builder().model(name)`
+For the models Fornax4j's catalogue knows (`flux2-klein`, `flux3-klein`, `qwen-image`, `qwen-image-edit`, `z-image-turbo`, `ernie-image-turbo`), `Config.builder().model(name)`
 names every file at once and downloads what's missing. Each file option also takes a
 [model reference](/docs/guides/models/#by-reference) in place of a path, such as a GGUF quant from another repo.
 
@@ -26,18 +26,16 @@ try (var images = new DiffusionModel(DiffusionModel.Config.builder().model("flux
 }
 ```
 
-Or file by file, after fetching them:
+Or file by file, after fetching them with the [`fornax` command](/docs/guides/cli/):
 
 ```sh
-hf download black-forest-labs/FLUX.2-klein-base-4b-fp8 flux-2-klein-base-4b-fp8.safetensors
-hf download Comfy-Org/flux2-dev split_files/vae/flux2-vae.safetensors
-hf download Comfy-Org/z_image_turbo split_files/text_encoders/qwen_3_4b.safetensors
+fornax pull flux2-klein     # the diffusion model, the VAE and the text encoder, from three repos
 ```
 
 <!-- snippet: Images#flux -->
 ```java
-import org.liberationdata.fornax.HfCache;
-import org.liberationdata.fornax.sd.DiffusionModel;
+import org.fornax4j.HfCache;
+import org.fornax4j.sd.DiffusionModel;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -62,13 +60,95 @@ at CFG 4.0 for klein; at 768×768 and 12 steps it took about 130 s on the Radeon
 
 The text encoder here is Qwen3 4B, from Z-Image Turbo's repository: FLUX.2 [klein] 4B and Z-Image use the same one.
 
+## FLUX 3 Image Klein
+
+FLUX 3 Image Klein (`flux3-klein`) is Black Forest Labs' distilled model for drawing and editing: 16 steps without
+guidance (CFG 1.0, the defaults for it), and up to 10 reference images to edit or compose from. Fornax4j's catalogue
+takes stable-diffusion.cpp's own Q8_0 GGUF of it (6.2 GB), the FLUX.2 VAE above, and Qwen3-VL 4B as its text encoder,
+the file the `qwen3-vl-4b` chat model uses, so one download serves both.
+
+```sh
+fornax image flux3-klein "A red fox sitting in fresh snow at dawn, soft golden light, photograph"
+fornax image flux3-klein "The same fox at night, under a starry sky" --ref fox.png
+```
+
+On the Radeon 8060S with Vulkan, 1024x1024 took 67 s (4.2 s a step), and an edit from one reference image 160 s.
+
+Black Forest Labs trained it on full scene captions, and its model card says to expand every prompt with an LLM first:
+a short prompt gives generic pictures. Fornax4j sends the prompt as you write it, so write the caption out yourself
+(medium and style, the scene, its lighting and camera, each subject with its colours and place in the frame), have
+a chat model write it, or use the prompt upsampler below. Its weights are under the FLUX Kommunity License:
+non-commercial use, except that an organisation under US$5M in annual revenue may use the images it makes commercially.
+
+### The prompt upsampler
+
+Black Forest Labs trained a model to write those captions: `flux-3-image-klein-pup`, a 9B vision-language model (a
+fine-tune of Qwen3.5-9B) under Apache-2.0. Fornax4j runs it through llama.cpp, quantised to GGUF in unsloth's
+`flux-3-image-klein-pup-GGUF` repo (Q8_0, 9.5 GB, and its 0.9 GB vision projector), with the system prompts from Black
+Forest Labs' own repo. It is an optional part of `flux3-klein`: `fornax pull flux3-klein` leaves it out, and it is
+downloaded only when asked for.
+
+```sh
+fornax pull flux3-klein --with pup
+fornax image flux3-klein "a man walking his dog, afternoon sun" --upsample
+fornax image flux3-klein "put a red bandana on the dog" --ref dog.png --upsample
+```
+
+`--upsample` loads the upsampler, has it rewrite the prompt, prints what it wrote, frees it, and then draws with that
+caption, so the two models are never in memory together. Without `--ref` it writes a caption to draw from; with one it
+looks at the image and writes the edit around what is in it. It is asked as Black Forest Labs' inference code asks it:
+their system prompt for each, the reference images before the request, greedy decoding with their settings, and
+thinking off. `fornax image` never downloads the upsampler itself: without it, `--upsample` says to pull it first. The
+captions are in English, whatever the language of the request. `fornax list` shows it under `flux3-klein`, and
+`fornax rm flux3-klein` removes it with the model. Box layouts, which the upsampler can also write, aren't supported yet.
+
+A Fornax4j Server takes it as `upsample: true` on both image routes, and fornax-api as
+`ImageRequest.withUpsample(true)` (and `ImageEditRequest`'s), in-process or on a server: the upsampler is loaded once
+the image model is found, asked, and freed before the image model is drawn with, the memory it takes held from the
+models' budget meanwhile, and each image comes back with the caption it was drawn from (`Image.revisedPrompt()`, a
+server's `revised_prompt`). The upsampler must be on disk already: a request never downloads it, so `fornax pull
+flux3-klein --with pup` first; one that isn't there is refused as an unknown model, and a model without an upsampler
+refuses the request.
+
+From Java, `PromptUpsampler` (fornax-sd) asks it through any vision chat, such as a `LlamaModel` loaded with its GGUF and
+projector, or loads, asks and frees it in one call (`PromptUpsampler.upsample(files, request, references, loader)`,
+with `PromptUpsampler.files(set, hub)` finding its files on disk and `PromptUpsampler.LLAMA` loading it in llama.cpp);
+`ModelSet.including` or `ModelSet.group` pulls the optional part or finds it with `FornaxHub`.
+
+### Another text encoder
+
+An image model reads the prompt through its text encoder, and some people publish fine-tunes of a model's encoder as
+GGUFs, to change what it understands. `--text-encoder` loads one in place of the model's own, by path, by
+`org/name:TAG` reference (downloaded first), or by a chat model's alias:
+
+```sh
+fornax image flux3-klein "A lighthouse on a cliff in a storm" --text-encoder Qwen/Qwen3-VL-4B-Instruct-GGUF:Q8_0
+```
+
+Fornax4j reads both headers before loading anything, and refuses an encoder that isn't the same architecture, width
+and number of layers as the one the image model was trained with, naming both: Qwen3 4B in place of FLUX 3 Image
+Klein's Qwen3-VL 4B is refused, though they are the same size, as it isn't the model FLUX 3 learned to read. A
+safetensors encoder names no architecture, so against one only the width and layers are checked. From Java,
+`TextEncoders.mismatch(own, replacement)` gives the same check, and `DiffusionModel.Config.Builder.llm` takes the file.
+
+Such a repo's GGUF reads as a chat model to its header; its model card says what it is (`pipeline_tag: text-to-image`
+and the tag `text-encoder`). `fornax pull` brings the card with the GGUF and goes by it: it names the image models whose
+own encoder has the same shape and prints `Try it: fornax image <model> "…" --text-encoder <org/name:TAG>` in place of
+`fornax chat`, or says it fits no image model here. `fornax list` and Fornax4j Studio's model list (`textEncoderFor`)
+say the same; from Java, `TextEncoders.imageSets(gguf)`.
+
+A Fornax4j Server takes another text encoder as `text_encoder` on both image routes, and fornax-api as
+`ImageRequest.withTextEncoder(...)` (and `ImageEditRequest`'s), in-process or on a server, with the same check. The
+encoder must be on disk already: a request never downloads one, so `fornax pull` it first; one that isn't there is
+refused as an unknown model. In-process it may be named by path too; a server takes only an `org/name[@commit][:TAG]`
+reference or a chat model's alias from the files it has cached, and refuses a path.
+
 ## Qwen-Image
 
 Qwen-Image 2512 is a much larger model, and slower. Its text encoder is Qwen2.5-VL 7B.
 
 ```sh
-hf download Comfy-Org/Qwen-Image_ComfyUI split_files/diffusion_models/qwen_image_2512_fp8_e4m3fn.safetensors \
-    split_files/vae/qwen_image_vae.safetensors split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors
+fornax pull qwen-image      # the diffusion model, the VAE and the text encoder
 ```
 
 <!-- snippet: Images#qwen-image -->
@@ -93,7 +173,7 @@ Fornax4j's examples use 20 steps at CFG 2.5. At 1024×1024 that took about 13 mi
 Qwen-Image-Edit 2511 takes a reference image and an instruction. It uses Qwen-Image's VAE and text encoder:
 
 ```sh
-hf download Comfy-Org/Qwen-Image-Edit_ComfyUI split_files/diffusion_models/qwen_image_edit_2511_bf16.safetensors
+fornax pull qwen-image-edit     # its diffusion model, and Qwen-Image's VAE and text encoder if they aren't there yet
 ```
 
 <!-- snippet: Images#edit -->
@@ -203,6 +283,9 @@ stable-diffusion.cpp silently ignores some settings that don't fit together. For
 A LoRA is a small adapter that teaches a model a style, a subject or a faster schedule. Give a request a list of
 `Lora(file, weight)`; weight 1 is full strength.
 
+LoRAs aren't in Fornax4j's [catalogue](/docs/guides/models/#the-catalogue), so fetch one by repo and file name, with
+the Hugging Face CLI (or `fornax pull` with the same two arguments):
+
 ```sh
 hf download adirik/pixel-art-lora-flux.2-klein-4B pixelart_lora.safetensors     # Apache 2.0
 ```
@@ -224,8 +307,9 @@ have a trigger word, like `PXART4` above, which goes in the prompt.
 
 By default the engine merges a LoRA into the weights before sampling when it can, and applies it at run time
 for quantized weights and for fp8 weights the backend can't merge into (E5M2 everywhere, E4M3 on Vulkan and
-Metal). `.set("lora_apply_mode", "at_runtime")` (or `"immediately"`) on the `Config` chooses for you;
-`immediately` is refused for fp8 weights on a backend that can't write to them, as Vulkan can't.
+Metal). `.set("lora_apply_mode", "forward")` (or `"merge"`; the older `"at_runtime"` and `"immediately"` still
+work, though stable-diffusion.cpp deprecates them) on the `Config` chooses for you; `merge` is refused for fp8
+weights on a backend that can't write to them, as Vulkan can't.
 
 ### Qwen-Image-Edit with the Lightning LoRA
 
@@ -234,7 +318,7 @@ program as sd-cli for this recipe, but hasn't rendered it on the Radeon 8060S: t
 its text encoder take about 51 GB of the 64 GB the Vulkan driver lets the GPU use, which leaves too little to
 compute with (see [engine notes](https://github.com/liberation-data/fornax4j/blob/main/docs/engine-notes.md)). A
 smaller (fp8 or GGUF) file should fit. These are the
-settings ComfyUI's Qwen-Image-Edit 2511 workflow uses:
+settings ComfyUI's Qwen-Image-Edit 2511 workflow uses (a LoRA, so not in the catalogue):
 
 ```sh
 hf download lightx2v/Qwen-Image-Edit-2511-Lightning Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors
@@ -254,7 +338,7 @@ var request = new DiffusionModel.Request("make the sign say FORNAX", w, h, 4, 1.
 ## Upscaling
 
 `Upscaler` runs an ESRGAN-family model, such as RealESRGAN_x4plus (BSD-3-Clause), over an image. It loads the
-model once and keeps it loaded:
+model once and keeps it loaded. It isn't in the catalogue either:
 
 ```sh
 hf download Comfy-Org/Real-ESRGAN RealESRGAN_x4plus.safetensors
@@ -262,7 +346,7 @@ hf download Comfy-Org/Real-ESRGAN RealESRGAN_x4plus.safetensors
 
 <!-- snippet: Images#upscale -->
 ```java
-import org.liberationdata.fornax.sd.Upscaler;
+import org.fornax4j.sd.Upscaler;
 
 try (var up = new Upscaler(HfCache.require("Comfy-Org/Real-ESRGAN", "RealESRGAN_x4plus.safetensors"))) {
     BufferedImage big = up.upscale(img, 4);      // 512×512 -> 2048×2048
@@ -275,7 +359,8 @@ tiles of 128 input pixels by default. `new Upscaler(path, tileSize)` changes tha
 and keep each GPU dispatch short.
 
 `upscaleAsync` runs on the upscaler's own thread, as `generateAsync` does (see [Threading](/docs/guides/threading/)).
-stable-diffusion.cpp can't stop an upscale part way, so `close()` waits for a pass that has started.
+`cancel()`, or cancelling the future, stops an upscale part way, at its next tile (smaller tiles stop sooner), and
+the call throws `CancellationException`. `close()` stops a pass that has started the same way, and waits for it.
 
 ## Z-Image
 
@@ -283,8 +368,7 @@ Z-Image Turbo is a distilled model: it needs only a few steps, at CFG 1. It shar
 uses the FLUX.1 VAE.
 
 ```sh
-hf download Comfy-Org/z_image_turbo split_files/diffusion_models/z_image_turbo_bf16.safetensors \
-    split_files/vae/ae.safetensors split_files/text_encoders/qwen_3_4b.safetensors
+fornax pull z-image-turbo   # the diffusion model, the FLUX.1 VAE and Qwen3 4B
 ```
 
 <!-- snippet: Images#z-image -->
@@ -303,7 +387,7 @@ try (var images = new DiffusionModel(config)) {
 ```
 
 The catalogue knows it as `z-image-turbo`, so `fornax image z-image-turbo "..."`, the OpenAI-compatible server and
-Fornax Studio use these settings (8 steps, CFG 1.0) unless told otherwise.
+Fornax4j Studio use these settings (8 steps, CFG 1.0) unless told otherwise.
 
 ## ERNIE-Image-Turbo
 
@@ -311,8 +395,7 @@ Baidu's ERNIE-Image-Turbo (Apache-2.0) is distilled like Z-Image Turbo: 8 steps 
 that klein uses and a Ministral 3 3B text encoder, here both as GGUFs:
 
 ```sh
-fornax pull ernie-image-turbo     # or: hf download unsloth/ERNIE-Image-Turbo-GGUF ernie-image-turbo-Q8_0.gguf, and
-                                  #     unsloth/Ministral-3-3B-Instruct-2512-GGUF Ministral-3-3B-Instruct-2512-Q8_0.gguf
+fornax pull ernie-image-turbo     # the diffusion model, the FLUX.2 VAE and Ministral 3 3B, from three repos
 fornax image ernie-image-turbo "a brick kiln at dusk in the Australian outback, warm light, photograph"
 ```
 
@@ -326,7 +409,8 @@ else that stable-diffusion.cpp accepts goes in the request's `extra` map, under 
 [C API guide](https://github.com/leejet/stable-diffusion.cpp/blob/master/docs/guides/c_api.md)). Values can be
 `Boolean`, `Integer` or `Long` (set as an integer), any other `Number` (set as a float), `String` or `float[]`.
 The engine doesn't convert between them, so a float option needs a floating-point value: `"strength", 1.0`, not
-`"strength", 1`.
+`"strength", 1`. The prompt, and a `negative_prompt` here, may be at most 4000 characters, as a server takes; a
+longer one is refused with an `IllegalArgumentException`.
 
 <!-- snippet: Images#extra -->
 ```java
@@ -349,18 +433,45 @@ var config = DiffusionModel.Config.builder()
         .build();
 ```
 
+Flash attention is on unless the `Config` sets `flash_attn_mode` (or the older `flash_attn` or
+`diffusion_flash_attn`, or stable-diffusion.cpp's `attn_type`, which overrides them all), so the same request and seed
+draw the same picture every time: left to itself, stable-diffusion.cpp would choose it by timing it as the model loads.
+`"auto"` there restores that timing, except on Metal, where stable-diffusion.cpp turns it on without timing.
+
 A key or value the engine rejects fails with an `Sd.SdException` that names the key. A Java type Fornax4j can't pass
 (anything but `Boolean`, `Integer`, `Long`, another `Number`, `String` or `float[]`) fails with an
 `IllegalArgumentException`.
 
 ## Progress and logs
 
-The engine reports each sampling step. `onProgress` and `onLog` are process-wide.
+With fornax-api, `generateAsync(request, progress)` (and `editAsync(request, progress)`) tells you how far a call has
+got, as a `Progress` shaped like MCP's progress notification: `progress()` of `total()` and a `message()` to show. The
+total is the steps of every image asked for, so four images of 20 steps are 80. Before the first step it says what the
+call waits on: "Waiting for the model", "Loading the model", or "Rewriting the prompt" for an upsampled request.
+`remaining()` is about how long the steps left will take: from the call's own pace once it has run a step, and before
+that from the pace the model kept in its earlier calls in this process (null before the model's first step). Only the
+calls that tell progress, `generateAsync` and `editAsync`, keep that pace. The time to wait for the model or load it
+isn't counted.
+
+<!-- snippet: FornaxApi#image-progress -->
+```java
+List<Image> images = fornax.imageMaker("flux2-klein")
+        .generateAsync(ImageRequest.of("a fornax at dusk").withN(4).withSteps(4), p ->
+                System.out.printf("%.0f%% %s%n", p.fraction() * 100, p.message()))   // 31% Image 2 of 4, step 1 of 4
+        .join();
+```
+
+From a Fornax4j Server the call is [streamed](/docs/guides/openai-server/#streamed-images), and the server's progress
+is told the same way; cancelling the future then stops the server's drawing too. A server too old to stream images
+answers whole, and tells nothing.
+
+On `DiffusionModel` itself, `generate(request, onStep)` and `generateAsync(request, onStep)` tell that run's own
+sink each step. `onProgress` and `onLog` are process-wide.
 
 <!-- snippet: Images#progress -->
 ```java
 DiffusionModel.onProgress((step, steps, seconds) -> System.out.printf("step %d/%d (%.2f s/it)%n", step, steps, seconds));
-DiffusionModel.onLog((level, text) -> System.err.print(text));    // levels: 0 debug, 1 info, 2 warn, 3 error
+DiffusionModel.onLog((level, text) -> System.err.print(text));    // levels: 0 debug, 1 verbose, 2 info, 3 warn, 4 error
 ```
 
 `modelVersion()` names the model stable-diffusion.cpp detected, which is a quick check that the files are the ones

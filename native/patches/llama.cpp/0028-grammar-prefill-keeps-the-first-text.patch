@@ -1,0 +1,72 @@
+The grammar prefill feeds the chat template's generation prompt to an output-format or tool-call grammar, which begins
+with that prompt, so that generation starts past it. The grammar matches the prompt's token pieces as text, so they must
+spell it exactly. llama.cpp dropped the first token whenever its piece started with whitespace the prompt doesn't. That
+is right for a space the tokenizer added as a token of its own. A SentencePiece tokenizer with add_space_prefix folds the
+space into the first run of text, though. TinyLlama's "<|assistant|>\n" is plain text there and tokenizes as "▁<", "|",
+"ass", ..., so dropping "▁<" lost the "<". Keeping it would feed the grammar a space. Either way the grammar refused the
+prompt, and every json_schema or tool-call request to such a model failed (#403).
+
+A whitespace-only first token is still dropped. When the space comes with real text, the prompt is tokenized again after
+a newline, so that the space prefix goes in front of the newline rather than the prompt's first character. The tokens
+after the newline are used when their pieces spell the prompt exactly. Otherwise the first token is dropped, as before.
+Upstream master has the same rule, and could take this change as it is.
+
+--- a/common/sampling.cpp
++++ b/common/sampling.cpp
+@@ -189,6 +189,37 @@ std::string common_params_sampling::print() const {
+     return std::string(result);
+ }
+ 
++// The generation prompt's tokens for the grammar prefill. The grammar matches their pieces as text, so they must spell
++// the prompt exactly, and a tokenizer may add a space at the start that the prompt does not have. When that space is a
++// token of its own, it is dropped. A SentencePiece tokenizer with a space prefix can instead fold it into a token that
++// also holds the prompt's first characters: "<|assistant|>" in plain text tokenizes as "▁<", "|", ..., where dropping
++// the token loses the "<" and keeping it feeds the grammar a space. The prompt is then tokenized after a newline, so
++// that the prefix goes in front of the newline rather than the prompt's first character, and the tokens after the
++// newline are used if they spell the prompt. Otherwise the first token is dropped, as before.
++static std::vector<llama_token> common_prefill_tokenize(const llama_vocab * vocab, const std::string & prompt) {
++    auto is_space = [](unsigned char c) { return std::isspace(c) != 0; };
++    std::vector<llama_token> tokens = common_tokenize(vocab, prompt, false, true);
++    if (tokens.empty() || is_space(prompt[0])) {
++        return tokens;
++    }
++    const std::string first = common_token_to_piece(vocab, tokens[0], true);
++    if (first.empty() || !is_space(first[0])) {
++        return tokens;
++    }
++    if (!std::all_of(first.begin(), first.end(), is_space)) {
++        const std::vector<llama_token> after = common_tokenize(vocab, "\n" + prompt, false, true);
++        std::string tail;
++        for (size_t i = after.size(); i-- > 0 && tail.size() < prompt.size();) {
++            tail.insert(0, common_token_to_piece(vocab, after[i], true));
++            if (tail == prompt) {
++                return std::vector<llama_token>(after.begin() + i, after.end());
++            }
++        }
++    }
++    tokens.erase(tokens.begin());
++    return tokens;
++}
++
+ struct common_sampler * common_sampler_init(
+         const struct llama_model * model,
+         struct common_params_sampling & params) {
+@@ -301,15 +332,9 @@ struct common_sampler * common_sampler_init(
+     std::vector<llama_token> prefill_tokens;
+     if (!params.generation_prompt.empty()) {
+         GGML_ASSERT(vocab != nullptr);
+-        auto tokens = common_tokenize(vocab, params.generation_prompt, false, true);
+-        for (size_t i = 0; i < tokens.size(); i++) {
+-            std::string piece = common_token_to_piece(vocab, tokens[i], true);
+-            if (i == 0 && std::isspace(piece[0]) && !std::isspace(params.generation_prompt[0])) {
+-                // Some tokenizers will add a space before the first special token, need to exclude
+-                continue;
+-            }
+-            LOG_DBG("%s: prefill token: %d = %s\n", __func__, tokens[i], piece.c_str());
+-            prefill_tokens.push_back(tokens[i]);
++        prefill_tokens = common_prefill_tokenize(vocab, params.generation_prompt);
++        for (const auto & token : prefill_tokens) {
++            LOG_DBG("%s: prefill token: %d = %s\n", __func__, token, common_token_to_piece(vocab, token, true).c_str());
+         }
+     }
+ 

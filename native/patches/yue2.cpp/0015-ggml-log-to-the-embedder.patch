@@ -1,0 +1,44 @@
+yue2.cpp: ggml's log goes on to the one the library embedding the engine set.
+
+backend_load replaced ggml's log callback with yue2.cpp's own, which collapses repeated lines and prints the rest to
+stderr as they come, the first time a backend was set up in each source file: as a model loads, in a run as well as
+when the engine opens. Fornax's shim sets ggml's log once, when the engine first opens, to make each line printable (a
+GGUF's errors name its keys, which a file a stranger made may fill with escape sequences), and from then on its lines
+reached the terminal raw. The engine's callback now sends each line on to the callback that was set before it, the shim's,
+and prints to stderr itself only when there was none. What is shown, and when, is as before.
+
+--- a/src/backend.h
++++ b/src/backend.h
+@@ -61,6 +61,11 @@
+ 
+ // Collapse exact consecutive duplicate ggml log lines and report the total
+ // count when the run ends (tames the CUDA graph capture "reused" flood).
++// Fornax: each line goes on to the log that the library embedding the engine set before (one that makes it
++// printable), not straight to stderr.
++static ggml_log_callback yue2_ggml_log_next      = nullptr;
++static void *            yue2_ggml_log_next_data = nullptr;
++
+ static void yue2_ggml_log(enum ggml_log_level level, const char * text, void * user_data) {
+     (void) user_data;
+     // Debug chatter (CUDA graph reuse and friends) stays silent
+@@ -79,7 +84,11 @@
+         fprintf(stderr, "[Dedup] Previous line repeated %d times total\n", count);
+     }
+ 
+-    fputs(text, stderr);
++    if (yue2_ggml_log_next) {
++        yue2_ggml_log_next(level, text, yue2_ggml_log_next_data);
++    } else {
++        fputs(text, stderr);
++    }
+     strncpy(last, text, sizeof(last) - 1);
+     last[sizeof(last) - 1] = 0;
+     count                  = 1;
+@@ -93,6 +102,7 @@
+ // Install the log callback and load every backend, once per process.
+ static void backend_load(void) {
+     static const bool loaded = [] {
++        ggml_log_get(&yue2_ggml_log_next, &yue2_ggml_log_next_data);
+         ggml_log_set(yue2_ggml_log, nullptr);
+         ggml_backend_load_all();
+         return true;

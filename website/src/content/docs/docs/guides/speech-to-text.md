@@ -1,6 +1,6 @@
 ---
 title: Speech to text
-description: Transcribe audio from Java or the fornax command with Whisper through whisper.cpp, with a start, end and probability for every word, and write word timings, SRT or WebVTT subtitles; or with Qwen3-ASR through llama.cpp, faster, as text alone.
+description: Transcribe audio from Java or the fornax command with Whisper through whisper.cpp, with a start, end and probability for every word, and write word timings, SRT or WebVTT subtitles; or with Qwen3-ASR or LFM3-Audio through llama.cpp, faster, as text alone.
 ---
 
 `fornax-whisper` turns speech into text through [whisper.cpp](https://github.com/ggml-org/whisper.cpp). Every word comes
@@ -10,14 +10,14 @@ The class is `WhisperModel`.
 ## Transcribe a file
 
 ```sh
-hf download ggerganov/whisper.cpp ggml-large-v3-turbo-q5_0.bin
+fornax pull whisper-large-v3-turbo    # by the name in Fornax4j's catalogue
 ```
 
 <!-- snippet: SpeechToText#transcribe -->
 ```java
-import org.liberationdata.fornax.Audio;
-import org.liberationdata.fornax.whisper.Transcript;
-import org.liberationdata.fornax.whisper.WhisperModel;
+import org.fornax4j.Audio;
+import org.fornax4j.whisper.Transcript;
+import org.fornax4j.whisper.WhisperModel;
 
 import java.io.File;
 
@@ -91,7 +91,7 @@ speed: about 50% longer than without DTW in the test above.
 
 `WhisperModel.Weights` names the files from whisper.cpp's own repository on Hugging Face (`ggerganov/whisper.cpp`).
 `new WhisperModel(Weights)` finds the file in the Hugging Face cache; if it isn't there, it fails with the
-`hf download` command that fetches it. `Weights.named("base.en")` finds one by name.
+command that fetches it. `Weights.named("base.en")` finds one by name.
 
 The path can also be a [model reference](/docs/guides/models/#by-reference) or a catalogue alias, downloaded on first
 use. One that names a `Weights` file gets that entry's alignment:
@@ -156,10 +156,12 @@ for the next window.
 Voice activity detection (VAD) fixes this at the source. [Silero VAD](https://github.com/snakers4/silero-vad) finds the
 speech first, and Whisper hears only that: the speech segments joined, with 0.1 s of silence between them. Times in
 the `Transcript` are still on the original audio. Fornax4j maps the DTW word times back itself, because whisper.cpp maps
-only its own timestamps. The VAD model is under 1 MB and runs on the CPU:
+only its own timestamps. The VAD model is under 1 MB and runs on the CPU. It is the catalogue's `silero-vad`, and
+`fornax transcribe --vad` uses it, pulling it first if need be:
 
 ```sh
-hf download ggml-org/whisper-vad ggml-silero-v6.2.0.bin
+fornax pull silero-vad
+fornax transcribe interview.wav --vad
 ```
 
 <!-- snippet: SpeechToText#vad -->
@@ -217,6 +219,96 @@ The last word of a streamed segment may end a little later in the returned trans
 next segment. `cancel()`, from another thread (or from the listener), stops a call, which then throws
 `CancellationException`. An exception thrown by the listener stops the call too, and comes back as the cause.
 
+With fornax-api, `transcribeAsync(samples, sampleRate, language, progress)` tells a `Progress` in seconds of the audio
+heard, of its whole length ("34 s of 120 s"), with the time left at the call's own pace, from Whisper's percent or
+the pieces Qwen3-ASR and LFM3-Audio hear; before that, while it waits for the model or loads it. Cancelling the future
+stops the transcription. From a Fornax4j Server it is the same: the server streams the transcription
+([Streamed transcriptions](/docs/guides/openai-server/#streamed-transcriptions)), so its progress reaches you and a
+cancel stops the server's work. A server from before that answers whole: then nothing is told, and a cancel only
+hangs up.
+
+## Live transcription
+
+`Transcriber.listen` writes down speech as it arrives, from a microphone or a call, for captions, dictation and voice
+agents, where waiting for the whole recording is too late. You feed it audio in pieces, at any rate (20 ms at a time
+is usual), and a callback is told what is heard:
+
+- **`SpeechStarted`** and **`SpeechEnded`**, as soon as the voice detector hears them. Silero VAD runs on every 32 ms
+  frame, on the CPU, so silence is never given to Whisper.
+- **`Partial`**: Whisper's best guess while speech goes on, read again about every 400 ms (turn them off with
+  `withInterim(false)`). A slow callback gets the latest one; the ones it missed are dropped.
+- **`Final`**: a settled piece, with its words timed and each with its probability. Every Final is given.
+- **`Failed`**: the model failed, or the stream fell too far behind the audio. It is the last event.
+
+Every time is in seconds from the start of the stream, counted in the audio fed, not the clock.
+
+<!-- snippet: SpeechToText#listen -->
+```java
+import org.fornax4j.api.Fornax;
+import org.fornax4j.api.FornaxConfig;
+import org.fornax4j.api.ListenEvent;
+import org.fornax4j.api.ListenOptions;
+import org.fornax4j.api.TranscriptionStream;
+
+import javax.sound.sampled.AudioFormat;
+import javax.sound.sampled.AudioSystem;
+import javax.sound.sampled.TargetDataLine;
+import java.util.List;
+
+var format = new AudioFormat(48_000, 16, 1, true, false);   // the microphone: 48 kHz, 16-bit, mono
+try (Fornax fornax = Fornax.open(FornaxConfig.local());     // in-process: a server can't listen yet
+     TargetDataLine mic = AudioSystem.getTargetDataLine(format)) {
+    mic.open(format);
+    mic.start();
+    var options = ListenOptions.of(48_000).withLanguage("en").withVocabulary(List.of("Fornax4j", "Vulkan"));
+    try (TranscriptionStream stream = fornax.transcriber("whisper-base.en").listen(options, event -> {
+        switch (event) {
+            case ListenEvent.Partial p -> System.out.print("\r... " + p.text());
+            case ListenEvent.Final f -> System.out.println("\r" + f.transcription().text()
+                    + (f.endOfSpeech() ? "   [your turn]" : ""));
+            case ListenEvent.Failed x -> x.error().printStackTrace();
+            default -> { }   // SpeechStarted, SpeechEnded
+        }
+    })) {
+        byte[] pcm = new byte[48_000 / 50 * 2];   // 20 ms
+        int read;
+        while (!stopped() && (read = mic.read(pcm, 0, pcm.length)) > 0) {
+            float[] samples = new float[read / 2];   // a short read at the end: only what came
+            for (int i = 0; i < samples.length; i++)
+                samples[i] = (short) ((pcm[2 * i + 1] << 8) | (pcm[2 * i] & 0xff)) / 32768f;
+            stream.feed(samples);
+        }
+        stream.finish().join();   // what was said since the last Final
+    }
+}
+```
+
+**Endpointing.** After `endpointingMs` of silence (500 by default), the speech so far is settled as a Final with
+`endOfSpeech` true: for a voice agent, the speaker's turn is over. Whisper read it once, ahead of time, as the
+silence began, so the Final comes as soon as the silence is long enough. `withEndpointingMs(null)` turns endpointing
+off: speech is then settled only when 30 s of it fill Whisper's window (cut at the end of a word, with `endOfSpeech`
+false) and when you call `finish()`.
+
+**Finishing a turn.** `finish()` settles what has been fed so far, as a Final with `endOfSpeech` false, and its future
+completes once your callback has had it. The stream goes on, so call it at the end of each turn your application
+decides on itself (a push-to-talk button let go), and once more before `close()` to keep the last words. `close()`
+drops whatever is under way.
+
+**Language and vocabulary.** `withLanguage("en")` fixes the language; without it (or with `"auto"`) Whisper detects
+it, and keeps the one it heard in the first Final with two seconds of speech. `withVocabulary` lists names and terms
+to spell as given: they go into Whisper's prompt after the text said so far, so they are a hint, not a rule.
+
+**Memory.** An open stream holds its window and up to 30 s of audio it hasn't read yet against the `Fornax`'s memory
+budget, as a call holds its own memory (about 19 MB at 16 kHz, 27 MB at 48 kHz, beside the model), and gives it back
+when it closes. Between readings the model is free for other calls. A stream that falls 30 s behind fails rather
+than grow without bound.
+
+**What it needs.** The Whisper models only, and in-process only for now: a Fornax4j Server's client refuses `listen`
+with `UnsupportedByServerException`, and Qwen3-ASR and LFM3-Audio with `UnsupportedCapabilityException`. The voice
+detector is the catalogue's `silero-vad` (under 1 MB), downloaded with the model where downloads are allowed; where
+they aren't, `fornax pull silero-vad` first. Every reading is greedy (a beam of one), so Partials and Finals come from
+the same decoder and settle quickly.
+
 ## Speed
 
 On the Radeon 8060S with Vulkan, large-v3-turbo transcribes 55 s of narration (107 words) in about 1.8 s with a beam
@@ -230,13 +322,13 @@ language model with an audio encoder in its mmproj. `LlamaModel` loads it like a
 carries `Audio` instead of an image. It gives text only: no word timings, segments or subtitles.
 
 ```sh
-hf download ggml-org/Qwen3-ASR-0.6B-GGUF Qwen3-ASR-0.6B-Q8_0.gguf mmproj-Qwen3-ASR-0.6B-Q8_0.gguf
+fornax pull qwen3-asr-0.6b    # the model and its mmproj, the audio encoder
 ```
 
 <!-- snippet: SpeechToText#qwen3asr -->
 ```java
-import org.liberationdata.fornax.llama.LlamaModel;
-import org.liberationdata.fornax.llama.LlamaModel.Message;
+import org.fornax4j.llama.LlamaModel;
+import org.fornax4j.llama.LlamaModel.Message;
 
 import java.util.List;
 
@@ -266,11 +358,12 @@ for (Audio piece : talk.splitAtPauses(240))     // at most 4 minutes each, cut w
     text.append(asr.chat(List.of(Message.user("Transcribe audio to text", piece)), greedy).text().strip()).append(' ');
 ```
 
-That is what `fornax transcribe` and Fornax Studio do with Qwen3-ASR, through `SpeechRecognition` in `fornax-llama`,
+That is what `fornax transcribe` and Fornax4j Studio do with Qwen3-ASR, through `SpeechRecognition` in `fornax-llama`,
 which your code can call too: `SpeechRecognition.transcribe(asr, talk, null).text()`, with the model loaded at
-`SpeechRecognition.CONTEXT`. On the explainer's seven narration clips joined
-twice over (4.4 minutes, two pieces), Qwen3-ASR 0.6B's word error rate was 8.3%, against 9.2% for the clips one at a
-time (below), in 8.8 s on the Radeon 8060S: cutting at a pause cost nothing here. `TranscribeIT` in `fornax-cli`
+`SpeechRecognition.CONTEXT`. On the seven speech clips of the tests (`testdata/speech`, Kokoro's speech) joined twice
+over (4.3 minutes, two pieces), Qwen3-ASR 0.6B's word error rate was 5.1%, against 2.9% for the clips one at a time
+(below), in 7.3 s on the Radeon 8060S. Most of the difference is one word: over the long audio it heard "Fornax" as
+"Fornac" each time. `TranscribeIT` in `fornax-cli`
 runs it (`./gradlew :fornax-cli:test --tests '*TranscribeIT' -Pfornax.backend=vulkan`, with the model downloaded).
 
 `new LlamaModel("qwen3-asr-0.6b")` loads it by its catalogue alias, with its mmproj, as `fornax pull qwen3-asr-0.6b`
@@ -296,44 +389,97 @@ at `audioSampleRate()` (for instance 5 samples at 44.1 kHz), which llama.cpp can
 
 ### Against Whisper
 
-The seven clips of narration in Fornax4j's explainer video (2.2 minutes, 336 words of synthesized American English) were
-transcribed with each model and scored against their scripts: word error rate in lower case, without punctuation. The
-scripts spell names as the voice says them ("Comfy U.I.", "Embaybel", "four J dot org"), and no model writes "Fornax"
-as it should, so about half of every model's errors are names. Times are per clip, warm, without loading; Radeon
-8060S (Strix Halo), Vulkan.
+The tests' seven speech clips (`testdata/speech`, 2.2 minutes, 342 words of American English spoken by Fornax4j's own
+Kokoro, voice `af_heart`) were transcribed with each model and scored against their scripts: word error rate in lower
+case, without punctuation. The numbers are measured on Kokoro's speech, which is clearer than most recordings, so
+expect higher rates on your own audio. The scripts spell names as the voice says them ("Comfy U.I.", "Embaybel", "four
+J dot org"), and most of every model's errors are names: "Fornax" in the last clip, "Embaybel", and "Comfy U.I." written as
+"Comfy UI". Times are per clip,
+warm, without loading; Radeon 8060S (Strix Halo), Vulkan.
 
 | Model | WER | Time per clip | Speed |
 |---|---|---|---|
-| Whisper large-v3-turbo (q5_0), beam 5, word timings | 8.0% (27 words) | 1.25 s | 15× real time |
-| Whisper large-v3-turbo (q5_0), greedy, word timings | 8.0% (27 words) | 1.21 s | 16× real time |
-| Qwen3-ASR 0.6B (Q8_0) | 9.2% (31 words) | 0.59 s | 32× real time |
-| Qwen3-ASR 1.7B (Q8_0) | 8.9% (30 words) | 1.07 s | 18× real time |
+| Whisper large-v3-turbo (q5_0), beam 5, word timings | 3.5% (12 words) | 1.09 s | 17× real time |
+| Whisper large-v3-turbo (q5_0), greedy, word timings | 3.5% (12 words) | 0.92 s | 20× real time |
+| Qwen3-ASR 0.6B (Q8_0) | 2.9% (10 words) | 0.51 s | 36× real time |
+| Qwen3-ASR 1.7B (Q8_0) | 4.1% (14 words) | 1.01 s | 18× real time |
 
-Whisper stays the default: it is as accurate here, and it times every word. Qwen3-ASR 0.6B is about twice as fast, but
-more of its errors are ordinary words ("a plain negative call", "stall the GPU"), where Whisper's are mostly names;
-Whisper, though, dropped the last sentence of the final clip. Whisper's times include its DTW word timing, which costs
+Whisper stays the default: it is about as accurate here, and it times every word. Qwen3-ASR 0.6B is about twice as
+fast and made two fewer errors; on both, nearly all errors are names, and the few ordinary words missed are of the
+kind of "weights" heard as "waits". Whisper's times include its DTW word timing, which costs
 it about a third (see [How words are timed](#how-words-are-timed)). On the same files, Fornax4j's Qwen3-ASR transcripts
 are the same as `llama-mtmd-cli`'s at temperature 0. To rerun the comparison, from the repository root, with ffmpeg
 on the `PATH` and the models downloaded:
 
 ```sh
 native/build.sh vulkan llama whisper
-./gradlew :fornax-core:jar :fornax-llama:jar :fornax-whisper:jar
-V=0.3.5-SNAPSHOT
-CP=fornax-core/build/libs/fornax-core-$V.jar:fornax-llama/build/libs/fornax-llama-$V.jar:fornax-whisper/build/libs/fornax-whisper-$V.jar
+./gradlew :fornax-api:jar :fornax-core:jar :fornax-llama:jar :fornax-whisper:jar
+V=0.4.4-SNAPSHOT
+CP=fornax-api/build/libs/fornax-api-$V.jar:fornax-core/build/libs/fornax-core-$V.jar:fornax-llama/build/libs/fornax-llama-$V.jar:fornax-whisper/build/libs/fornax-whisper-$V.jar
 J="java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=$PWD/build/native/linux-x86_64-vulkan -cp $CP scripts/AsrEval.java"
 $J whisper large-v3-turbo        # beam 5; add 1 for greedy
 $J llama qwen3-asr-0.6b          # or qwen3-asr-1.7b
 ```
 
+## LFM3-Audio through llama.cpp
+
+LiquidAI's LFM3-Audio 2B (`LlamaModel.Weights.LFM3_AUDIO`, Q8_0 with its F16 mmproj) is an audio chat model that both
+hears and speaks; the catalogue offers its hearing as `lfm3-audio-asr` (Fornax4j Studio's `transcription:lfm3-audio`),
+and its voice as the speech set `lfm3-audio` ([Text to speech](/docs/guides/speech/)), from the same two files. Like
+Qwen3-ASR it gives text alone, with no word times. Its weights are under the LFM Open License v1.0, which isn't open
+source: no commercial use by an organisation with US$10M or more in annual revenue.
+
+```sh
+fornax pull lfm3-audio-asr                                  # the model and its mmproj
+fornax transcribe talk.wav --model lfm3-audio-asr
+fornax transcribe talk.wav --model lfm3-audio-asr --language de
+```
+
+It isn't asked as Qwen3-ASR is. Asked "Transcribe audio to text", it answers "Sure! Please provide the audio you'd like
+me to transcribe." Its own prompt, the one llama.cpp's `common_chat_get_asr_prompt` builds for it, is a system turn,
+"Perform ASR." (or "Perform ASR in German." when it is told the language), with the audio alone in the user turn. Its
+audio encoder streams, and drops the first word of a clip that starts with speech, so each piece is heard after half a
+second of silence. Both belong to the model rather than to the caller: each `LlamaModel.Weights` has a
+`SpeechRecognition.Recogniser` (`recogniser()`), `LFM3` for LFM3-Audio and `DEFAULT` (Qwen3-ASR's, as above) for the
+rest, and `Recogniser.of(set)` finds a catalogue set's. `SpeechRecognition.transcribe(asr, recogniser, talk, language,
+null)` asks each piece as its recogniser does, and `recogniser.ask(piece, language)` gives the messages for one piece,
+its lead-in included. A language is a code (`de`, or `de-AT`: the region is ignored) or a name (`German`), in any
+case, and blank or `auto` is none; LFM3-Audio knows Arabic, Chinese, Danish, Dutch, English, Finnish, French, German,
+Greek, Hebrew, Italian, Japanese, Korean, Polish, Portuguese, Spanish, Swedish and Turkish, and refuses any other before
+the model loads. `takesLanguage()` says whether a recogniser takes one, and Qwen3-ASR's refuses it; `languages()` lists
+the ones it knows, code to name in order of name (none for Qwen3-ASR's), for a choice a person makes. `leadInSeconds()` is how much later a time read from a padded piece is than in the audio given;
+nothing here reads times from it yet, as it gives text alone.
+
+## Gemma 4 E4B: chat about a recording
+
+Gemma 4 E4B (`LlamaModel.Weights.GEMMA4_E4B`, the catalogue's `gemma4-e4b`) is a chat model whose mmproj has an audio
+encoder as well as a vision one, so a message can carry a recording and a question about it, as with an image. It
+listens, then answers: what a caller wants, what a meeting decided.
+
+<!-- snippet: SpeechToText#gemma4 -->
+```java
+try (var gemma = new LlamaModel(LlamaModel.Weights.GEMMA4_E4B)) {
+    var o = LlamaModel.Options.DEFAULT.withTemperature(0).withMaxTokens(512).withThinking(false);
+    Audio call = Audio.readWav(new File("call.wav"));
+    String answer = gemma.chat(List.of(Message.user("What does the caller want, and by when?", call)), o).text();
+    System.out.println(answer);
+}
+```
+
+It also transcribes when asked to, but less accurately than Qwen3-ASR: on the tests' first clip (Kokoro's speech) its
+word error rate was 0.036 (1 edit to 28 words: "Forenx"), where Qwen3-ASR's is 0. Use it when you want an answer about the audio rather than its words.
+It takes about 12 GB with Vulkan on an AMD Strix Halo (Radeon 8060S) with unified memory and writes about 30 tokens a
+second there. Like Qwen3-ASR, it takes the whole clip into its context, so give a long recording a context to match.
+
 ## Which to use
 
-| | Whisper | Qwen3-ASR |
-|---|---|---|
-| Gives | text, each word's start, end and probability, segments, SRT and WebVTT | text alone |
-| Speed (above) | large-v3-turbo: 1.2 s a clip, 16× real time | 0.6B: 0.59 s a clip, 32× real time |
-| Languages | 99 (large-v3-turbo), or English (base.en); give one or it's detected | 30, always detected |
-| Long audio | any length, in 30 s windows | cut at pauses into pieces of up to 4 minutes |
+| | Whisper | Qwen3-ASR | LFM3-Audio |
+|---|---|---|---|
+| Gives | text, each word's start, end and probability, segments, SRT and WebVTT | text alone | text alone |
+| Speed (above) | large-v3-turbo: 1.09 s a clip, 17× real time | 0.6B: 0.51 s a clip, 36× real time | not measured here |
+| Languages | 99 (large-v3-turbo), or English (base.en); give one or it's detected | 30, always detected | 18; give one or it's detected |
+| Long audio | any length, in 30 s windows | cut at pauses into pieces of up to 4 minutes | as Qwen3-ASR |
+| License | MIT | Apache-2.0 | LFM Open License v1.0, not open source |
 
 Whisper is the default everywhere: it is as accurate, and it times every word, which captions, subtitles and editing
 need. Take Qwen3-ASR 0.6B when only the words matter and speed does, such as a quick transcript to read or search.
@@ -344,16 +490,42 @@ From the command line, `fornax transcribe` takes either, Whisper by default
 ```sh
 fornax transcribe talk.wav                                     # whisper-base.en
 fornax transcribe talk.wav --model whisper-large-v3-turbo --words
-fornax transcribe talk.wav --model qwen3-asr-0.6b              # text only: --words and --language are refused
+fornax transcribe talk.wav --model qwen3-asr-0.6b              # text only: --words, --language and --vad are refused
+fornax transcribe talk.wav --model lfm3-audio-asr --language en # text only: --words and --vad are refused
 ```
 
-Fornax Studio's backend transcribes with the same four models and the same limits (`POST /api/transcribe`, a WAV in):
+Fornax4j Studio's backend transcribes with the same five models and the same limits (`POST /api/transcribe`, a WAV in):
 Whisper large-v3-turbo by default, with each word's times when asked, Whisper base.en, and Qwen3-ASR 0.6B, marked as
-the fast one, or 1.7B, for text alone, long audio cut at pauses as above
-([Fornax Studio](/docs/getting-started/#fornax-studio)). A request is at most 128 MB, about 50 minutes of 16 kHz mono
+the fast one, 1.7B or LFM3-Audio, for text alone (LFM3-Audio in one of its 18 languages if asked, which its preset's
+`languages` default lists, `[{"code", "name"}]`; one it doesn't know is refused before it loads), long audio cut at pauses as above
+([Fornax4j Studio](/docs/getting-started/#fornax4j-studio)). A request is at most 128 MB, about 50 minutes of 16 kHz mono
 WAV in base64 (8 minutes of 48 kHz stereo); 16 kHz mono is what the models hear. A longer one is refused (413). Its
 `done` event's `cutShort` is true when a piece of Qwen3-ASR's transcript may be cut short, where `fornax transcribe`
-warns; it is always false from Whisper.
+warns; it is always false from Whisper. Connected to a Fornax4j Server, Studio transcribes there instead, with no
+`progress` events and a null `cutShort`, as the server doesn't say; word times, when asked for, are the server's, with a
+null `probability`.
+
+Fornax4j Server's `/v1/audio/transcriptions` takes both as well ([The OpenAI-compatible server](/docs/guides/openai-server/#speech-and-transcription)):
+Qwen3-ASR answers `json`, `text` and `verbose_json` with the text alone (no `segments` or `words`, and `language` null),
+and refuses `srt`, `vtt`, `timestamp_granularities`, `language` and `prompt` with a 400 that says why. Through fornax-api,
+`Fornax.open().transcriber("qwen3-asr-0.6b")` transcribes with it in-process (fornax-llama on the classpath) or on a
+server alike: a `Transcription` whose `language` is null and whose `words` are empty, and a language asked for is
+refused. `lfm3-audio-asr` answers alike, but takes a language in-process (`transcriber("lfm3-audio-asr")`) and with
+`fornax transcribe --language`, and on a server, whose route passes `language` through to its prompt (one it
+doesn't know is a 400 naming `language`). A Whisper model's `Transcription` has each word in `words()`, a `Transcription.Word` with its `text`, `start`
+and `end` in seconds: in-process the words `WhisperModel` gives, on a server those of its `verbose_json`, so the two
+are the same.
+
+To know before a run whether a model times its words, look for its `WORD_TIMES` trait rather than at its name:
+`fornax.models(Capability.WORD_TIMES)` lists the transcription models that do, in-process or on a server, and a
+server's `GET /v1/models` lists `word_times` in their `capabilities`. Whisper's sets and any whisper.cpp file have it;
+Qwen3-ASR's and LFM3-Audio's haven't. An empty `words()` after a run doesn't tell you, as a clip with no speech gives none too. A server
+from before the trait lists it for no model, so its absence means "no, or not known": there, only a run's words say.
+
+Whether a model takes a language is its `LANGUAGE` trait, listed the same way (`language` on a server):
+Whisper's sets, any whisper.cpp file and LFM3-Audio's have it; Qwen3-ASR's, which detect the language themselves and
+refuse one, haven't. An application that passes a language on can leave it out for a model without the trait rather
+than catch the refusal. Which languages a model knows isn't listed: one it doesn't know is still refused.
 
 ## Try it
 

@@ -1,0 +1,435 @@
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -73,6 +73,7 @@
+ #include <sstream>
+ #include <utility>
+ #include <memory>
++#include <atomic>
+ #include <limits>
+ #include <map>
+ #include <set>
+@@ -708,6 +709,10 @@
+ 
+ struct vk_device_struct {
+     std::recursive_mutex mutex;
++    // Fornax (0025): the device was lost, or a wait for its queues (0023's, or a failed synchronous copy's repair) failed
++    // or didn't finish in time: every model on it refuses (fornax_vk_device_check) until the process restarts, since a
++    // lost VkDevice can't be used again. Set only by fornax_vk_mark_lost, which marks the library too.
++    std::atomic<bool> fornax_lost {false};
+     std::mutex queue_submit_mutex;
+ 
+     // Guards compile_pending, all_pipelines, and the dynamic pipeline maps
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-common.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-common.h
+@@ -83,6 +83,11 @@
+ vk_context ggml_vk_create_temporary_context(vk_command_pool& p);
+ void ggml_vk_command_pool_cleanup(vk_device& device, vk_command_pool& p);
+ void ggml_vk_queue_command_pools_cleanup(vk_device& device);
++// Fornax (0025): how long a wait for a queue to finish what it was given may take before the device is taken for lost.
++constexpr uint64_t FORNAX_VK_IDLE_TIMEOUT_NS = 60ull * 1000 * 1000 * 1000;
++bool ggml_vk_queue_wait_idle_for(vk_device & device, vk_queue * q, uint64_t timeout_ns);
++void fornax_vk_device_check(const vk_device & device);
++void fornax_vk_mark_lost(const vk_device & device);
+ vk_subbuffer ggml_vk_subbuffer(const ggml_backend_vk_context* ctx, const vk_buffer& buf, size_t offset = 0);
+ void ggml_vk_sync_buffers(ggml_backend_vk_context* ctx, vk_context& subctx);
+ void ggml_vk_set_event(vk_context& ctx, vk::Event& event);
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -14098,27 +14098,70 @@
+     ctx->descriptor_set_idx = 0;
+ }
+ 
+-// Fornax (0023): waits until a queue has finished all it was given, holding its locks as a submit does: no other
+-// submit may touch it meanwhile (vkQueueWaitIdle). A lost device throws, and the caller frees nothing.
+-static void ggml_vk_queue_wait_idle(vk_queue * q) {
+-    std::unique_lock<std::mutex> device_guard;
+-    if (q->handle->device_submit_mutex) {
+-        device_guard = std::unique_lock<std::mutex>(*q->handle->device_submit_mutex);
++// Fornax (0025): waits until q has finished what it was given, for at most timeout_ns, and says whether it did. An empty
++// submit with a fence of its own signals once everything submitted to q before it has completed; unlike vkQueueWaitIdle,
++// the wait has an end. A device already marked lost throws at once, so no wait is repeated on a queue that didn't
++// finish (nor a fence leaked each time); a lost device throws too. A fence still pending when the wait ends is left
++// alive, as destroying it would be invalid; the device is then taken for lost anyway.
++bool ggml_vk_queue_wait_idle_for(vk_device & device, vk_queue * q, uint64_t timeout_ns) {
++    fornax_vk_device_check(device);
++    vk::Fence fence = device->device.createFence({});
++    try {
++        q->handle->submit({}, fence);   // takes the queue's submit locks
++    } catch (...) {
++        device->device.destroyFence(fence);
++        throw;
+     }
+-    q->handle->lock();
++    const vk::Result r = device->device.waitForFences({ fence }, true, timeout_ns);   // eSuccess or eTimeout; errors throw
++    if (r != vk::Result::eSuccess) {
++        return false;
++    }
++    device->device.destroyFence(fence);
++    return true;
++}
++
++// Fornax (0025): throws, before anything is recorded or submitted, on a device that was lost.
++extern "C" void fornax_compute_note(const char * why);   // ggml-backend.cpp's (0025)
++void fornax_vk_device_check(const vk_device & device) {
++    if (device->fornax_lost) {
++        static const char * const LOST = "ggml_vulkan: the GPU device was lost; restart the application (an isolation worker restarts itself)";
++        fornax_compute_note(LOST);   // the engine may catch what is thrown here: the shim reads this instead
++        throw std::runtime_error(LOST);
++    }
++}
++
++// Fornax (0025): the one way a device is marked lost. The library is marked with it (ggml-backend.cpp's flag), so a
++// shim, or sd.cpp's Java caller, learns of the loss without knowing of Vulkan, even where the engine went on as if
++// nothing had failed: once a device is marked, its waits, frees and synchronous copies return without doing anything
++// (reads give zeros), so that the engines' destructors, which wait and copy, don't end the process. Only work that
++// starts throws.
++extern "C" void fornax_compute_set_lost(void);   // ggml-backend.cpp's (0025)
++void fornax_vk_mark_lost(const vk_device & device) {
++    device->fornax_lost = true;
++    fornax_compute_set_lost();
++}
++
++// 0023's wait, bounded (0025): a queue that doesn't finish in time marks the device lost, and throws.
++static void ggml_vk_queue_wait_idle(vk_device & device, vk_queue * q) {
++    bool idle = false;
+     try {
+-        q->handle->queue.waitIdle();
++        idle = ggml_vk_queue_wait_idle_for(device, q, FORNAX_VK_IDLE_TIMEOUT_NS);
+     } catch (...) {
+-        q->handle->unlock();
++        fornax_vk_mark_lost(device);
+         throw;
+     }
+-    q->handle->unlock();
++    if (!idle) {
++        fornax_vk_mark_lost(device);
++        fornax_vk_device_check(device);
++    }
+ }
+ 
+ // Fornax (0023): for a backend whose work failed part-way. What it had half recorded, and the copies waiting on a submit,
+ // belong to the call that failed: they are dropped, never submitted. The device's queues are then waited for, so nothing
+ // of the backend's is in use when it is freed. That waits for other backends' work on the device too, which is acceptable
+-// at free time. Should a wait throw (a lost device), the throw is the caller's, and nothing is freed.
++// at free time. Should a wait throw (a lost device, or one that didn't finish in time), the throw is the caller's, and
++// nothing is freed. On a device already marked lost (0025) the work is dropped and nothing waited for: the waits would
++// only throw again, from a synchronize or a free that an engine's destructor makes, and end the process.
+ static void ggml_vk_discard_and_idle(ggml_backend_vk_context * ctx) {
+     ctx->compute_ctx.reset();
+     ctx->transfer_ctx.reset();
+@@ -14126,9 +14169,12 @@
+     ctx->gc.contexts.clear();   // the half-recorded contexts, with their in_memcpys, out_memcpys and memsets
+     ctx->submit_pending = false;
+     ctx->almost_ready_fence_pending = false;
+-    ggml_vk_queue_wait_idle(ctx->device->compute_queue.get());
++    if (ctx->device->fornax_lost) {
++        return;   // 0025: and the fences and pools are left as they are, as work that didn't finish may use them
++    }
++    ggml_vk_queue_wait_idle(ctx->device, ctx->device->compute_queue.get());
+     if (ctx->device->transfer_queue && ctx->device->transfer_queue->handle != ctx->device->compute_queue->handle) {
+-        ggml_vk_queue_wait_idle(ctx->device->transfer_queue.get());
++        ggml_vk_queue_wait_idle(ctx->device, ctx->device->transfer_queue.get());
+     }
+     // a wait that threw may have left either signalled
+     ctx->device->device.resetFences({ ctx->fence, ctx->almost_ready_fence });
+@@ -14144,11 +14190,24 @@
+     // discard any unsubmitted command buffers
+     ctx->compute_ctx.reset();
+     // wait for any pending command buffers to finish
+-    if (ctx->fornax_failed) {
+-        ggml_vk_discard_and_idle(ctx);   // Fornax (0023): a synchronize would submit what the failed work left
++    // Fornax (0023): a synchronize would submit what the failed work left; (0025) or submit, and wait without end, on a
++    // device marked lost, where the discard waits for nothing
++    if (ctx->fornax_failed || ctx->device->fornax_lost) {
++        ggml_vk_discard_and_idle(ctx);
+     } else {
+         ggml_vk_synchronize(ctx);
+     }
++    // Fornax (0025): on a device marked lost, work that didn't finish may still use the backend's buffers, fences,
++    // pools, semaphores and events. The buffers are kept (ggml_vk_destroy_buffer keeps them), the rest is left to the
++    // process's exit, and the free goes on without a throw: an engine frees its backend from a destructor.
++    if (ctx->device->fornax_lost) {
++        ggml_vk_destroy_buffer(ctx->prealloc_x);
++        ggml_vk_destroy_buffer(ctx->prealloc_y);
++        ggml_vk_destroy_buffer(ctx->prealloc_split_k);
++        ggml_vk_destroy_buffer(ctx->prealloc_add_rms_partials);
++        ggml_vk_destroy_buffer(ctx->sync_staging);
++        return;
++    }
+ 
+     ggml_vk_graph_cleanup(ctx);
+ 
+@@ -16521,10 +16580,15 @@
+ // Fornax (0023): the interface's entries that record, submit or wait, guarded. On a backend whose work failed part-way
+ // they refuse (throw) before recording anything, and an exception out of one marks the backend failed (fornax_vk_fail).
+ // synchronize on a failed backend drops what it had half recorded and waits for the device's queues, as its free does:
+-// so a caller that waits for it before freeing never submits that work.
++// so a caller that waits for it before freeing never submits that work. On a device marked lost (0025) the entries that
++// start work refuse, and synchronize, a wait, drops what was half recorded and returns, waiting for nothing: an engine
++// synchronizes from destructors. What a synchronous copy was to read back is zeros; an asynchronous read still pending
++// is dropped with the rest, its destination left as it was, which may be an earlier call's. Either way the library's
++// flag (fornax_compute_lost) tells the caller its result is gone.
+ template <class F>
+ static auto fornax_vk_guarded(ggml_backend_t backend, F && f) -> decltype(f()) {
+     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
++    fornax_vk_device_check(ctx->device);   // 0025: a lost device refuses every model on it
+     if (ctx->fornax_failed) {
+         throw std::runtime_error("ggml_vulkan: work on this backend failed part-way earlier, so it runs nothing more");
+     }
+@@ -16555,7 +16619,7 @@
+ }
+ static void fornax_vk_synchronize(ggml_backend_t backend) {
+     ggml_backend_vk_context * ctx = (ggml_backend_vk_context *)backend->context;
+-    if (ctx->fornax_failed) {
++    if (ctx->fornax_failed || ctx->device->fornax_lost) {
+         ggml_vk_discard_and_idle(ctx);
+         return;
+     }
+@@ -17519,6 +17583,14 @@
+ 
+     vk_event *vkev = (vk_event *)event->context;
+ 
++    // Fornax (0025): on a device marked lost, work that didn't finish in time may still wait on or signal the event's
++    // semaphore and events: they are left to the process's exit rather than destroyed under it.
++    if (device->fornax_lost) {
++        delete vkev;
++        delete event;
++        return;
++    }
++
+     device->device.destroySemaphore(vkev->tl_semaphore.s);
+     for (auto& event : vkev->events_free) {
+         device->device.destroyEvent(event);
+@@ -17537,6 +17609,11 @@
+     VK_LOG_DEBUG("ggml_backend_vk_device_event_synchronize(backend=" << dev << ", event=" << event << ")");
+     ggml_backend_vk_device_context * ctx = (ggml_backend_vk_device_context *)dev->context;
+     auto device = ggml_vk_get_device(ctx->device);
++    // Fornax (0025): on a device marked lost the wait below might never end: it returns, and the library's flag
++    // (fornax_compute_lost) tells the caller that what the event marked didn't finish
++    if (device->fornax_lost) {
++        return;
++    }
+     vk_event *vkev = (vk_event *)event->context;
+ 
+     // Only do something if the event has actually been used
+@@ -17898,6 +17975,11 @@
+     if (!device) {
+         return;
+     }
++    // Fornax (0025): a device marked lost may still be running work that didn't finish in time, on its pipelines and
++    // pools: they are left to the process's exit rather than destroyed under it.
++    if (fornax_lost) {
++        return;
++    }
+ 
+     VK_LOG_DEBUG("destroy device " << name);
+ 
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-buffers.cpp
+@@ -256,8 +256,18 @@
+     return buf;
+ }
+ 
++// Fornax (0025): on a device marked lost, work that didn't finish in time may still be using the buffer, so its memory
++// is kept (one reference leaked, read the mark once) rather than freed under that work. Says whether it was kept.
++static bool fornax_vk_keep_if_lost(vk_buffer & buf) {
++    if (buf == nullptr || buf->device == nullptr || !buf->device->fornax_lost) {
++        return false;
++    }
++    (void) new vk_buffer(std::move(buf));
++    return true;
++}
++
+ void ggml_vk_destroy_buffer(vk_buffer& buf) {
+-    if (buf == nullptr) {
++    if (buf == nullptr || fornax_vk_keep_if_lost(buf)) {
+         return;
+     }
+ 
+@@ -345,10 +355,12 @@
+         vk_instance.host_allocations.erase(vk_instance.host_allocations.begin() + index);
+     }
+ 
++    bool kept = false;   // Fornax (0025): a view kept on a lost device keeps the host memory imported under it too
+     for (auto & view : entry.views) {
++        kept = fornax_vk_keep_if_lost(view) || kept;
+         ggml_vk_destroy_buffer(view);
+     }
+-    if (vk_instance.multi_device) {
++    if (vk_instance.multi_device && !kept) {
+         portable_aligned_free(entry.base);
+     }
+ }
+@@ -405,11 +417,45 @@
+ }
+ 
+ static vk_context ggml_vk_begin_sync_ctx(vk_device & device, vk_command_pool & pool) {
++    fornax_vk_device_check(device);   // 0025: nothing is recorded on a lost device
+     vk_context subctx = ggml_vk_create_temporary_context(pool);
+     ggml_vk_ctx_begin(device, subctx);
+     return subctx;
+ }
+ 
++// Fornax (0025): a synchronous copy whose wait threw left the device's shared state as it was mid-copy: device->fence
++// not reset, the copy maybe still using device->sync_staging, the queues' pools not cleaned. Repaired here, under
++// device->mutex (held by every caller): the queues are waited for (bounded), then the fence reset and the pools cleaned,
++// so the next model's copy is sound and only the caller fails. If the repair fails or doesn't finish in time, the device
++// is taken for lost, and every model on it refuses from then on (fornax_vk_device_check).
++static void fornax_vk_repair_sync(vk_device & device) noexcept {
++    try {
++        bool idle = ggml_vk_queue_wait_idle_for(device, device->compute_queue.get(), FORNAX_VK_IDLE_TIMEOUT_NS);
++        if (idle && device->transfer_queue && device->transfer_queue->handle != device->compute_queue->handle) {
++            idle = ggml_vk_queue_wait_idle_for(device, device->transfer_queue.get(), FORNAX_VK_IDLE_TIMEOUT_NS);
++        }
++        if (!idle) {
++            fornax_vk_mark_lost(device);
++            return;
++        }
++        device->device.resetFences({ device->fence });
++        ggml_vk_queue_command_pools_cleanup(device);
++    } catch (...) {
++        fornax_vk_mark_lost(device);
++    }
++}
++
++// Fornax (0025): a synchronous copy that starts on a device already marked lost does nothing: its wait would throw,
++// and engines copy from destructors (a residency sync, a segment's end), where a throw ends the process. What it was to
++// read is zeros, never the stale bytes of the destination or of a host-visible buffer; the library's flag
++// (fornax_compute_lost) tells the caller the result is gone. The copy that finds a device lost still throws
++// (fornax_vk_repair_sync).
++static void fornax_vk_zero_2d(void * dst, size_t dpitch, size_t width, size_t height) {
++    for (size_t i = 0; i < height; i++) {
++        memset((uint8_t *) dst + i * dpitch, 0, width);
++    }
++}
++
+ static void ggml_vk_submit_sync(vk_device & device, vk_context & subctx) {
+     ggml_vk_ctx_end(subctx);
+ 
+@@ -422,7 +468,12 @@
+     }
+ 
+     ggml_vk_submit(subctx, device->fence);
+-    VK_CHECK(device->device.waitForFences({ device->fence }, true, UINT64_MAX), "vk_submit_sync waitForFences", device);
++    try {
++        VK_CHECK(device->device.waitForFences({ device->fence }, true, UINT64_MAX), "vk_submit_sync waitForFences", device);
++    } catch (...) {
++        fornax_vk_repair_sync(device);   // 0025: only this copy fails, unless the device is lost
++        throw;
++    }
+     device->device.resetFences({ device->fence });
+     ggml_vk_queue_command_pools_cleanup(device);
+ 
+@@ -603,6 +654,9 @@
+ 
+ void ggml_vk_buffer_write_2d(vk_buffer& dst, size_t offset, const void * src, size_t spitch, size_t dpitch, size_t width, size_t height) {
+     VK_LOG_DEBUG("ggml_vk_buffer_write_2d(" << width << ", " << height << ")");
++    if (dst->device->fornax_lost) {
++        return;   // Fornax (0025): see fornax_vk_zero_2d
++    }
+     // Buffer is already mapped
+     if(dst->memory_property_flags & vk::MemoryPropertyFlagBits::eHostVisible) {
+         GGML_ASSERT(dst->memory_property_flags & vk::MemoryPropertyFlagBits::eHostCoherent);
+@@ -720,6 +774,10 @@
+ 
+ void ggml_vk_buffer_read_2d(vk_buffer& src, size_t offset, void * dst, size_t spitch, size_t dpitch, size_t width, size_t height) {
+     VK_LOG_DEBUG("ggml_vk_buffer_read_2d(" << src->buffer << ", " << offset << ", " << width << ", " << height << ")");
++    if (src->device->fornax_lost) {
++        fornax_vk_zero_2d(dst, dpitch, width, height);   // Fornax (0025): zeros, not what the buffer holds
++        return;
++    }
+ 
+     if (ggml_vk_buffer_host_read_direct(src)) {
+         GGML_ASSERT(src->memory_property_flags & vk::MemoryPropertyFlagBits::eHostCoherent);
+@@ -768,6 +826,9 @@
+ }
+ 
+ void ggml_vk_buffer_copy(vk_buffer& dst, size_t dst_offset, vk_buffer& src, size_t src_offset, size_t size) {
++    if (src->device->fornax_lost || dst->device->fornax_lost) {
++        return;   // Fornax (0025): see fornax_vk_zero_2d
++    }
+     if (src->device == dst->device) {
+         std::lock_guard<std::recursive_mutex> guard(src->device->mutex);
+         VK_LOG_DEBUG("ggml_vk_buffer_copy(SINGLE_DEVICE, " << size << ")");
+@@ -802,6 +863,9 @@
+ 
+ void ggml_vk_buffer_memset(vk_buffer& dst, size_t offset, uint32_t c, size_t size) {
+     VK_LOG_DEBUG("ggml_vk_buffer_memset(" << offset << ", " << c << ", " << size << ")");
++    if (dst->device->fornax_lost) {
++        return;   // Fornax (0025): see fornax_vk_zero_2d
++    }
+ 
+     if (dst->memory_property_flags & vk::MemoryPropertyFlagBits::eHostVisible &&
+         dst->device->uma) {
+@@ -925,6 +989,9 @@
+         if (r.size == 0) {
+             continue;
+         }
++        if (r.buf->device->fornax_lost) {
++            continue;   // Fornax (0025): see fornax_vk_zero_2d
++        }
+         if (r.buf->memory_property_flags & vk::MemoryPropertyFlagBits::eHostVisible) {
+             GGML_ASSERT(r.buf->memory_property_flags & vk::MemoryPropertyFlagBits::eHostCoherent);
+             memcpy((uint8_t *) r.buf->ptr + r.offset, r.host, r.size);
+@@ -965,6 +1032,10 @@
+         if (r.size == 0) {
+             continue;
+         }
++        if (r.buf->device->fornax_lost) {
++            memset(r.host, 0, r.size);   // Fornax (0025): zeros, not what the buffer holds
++            continue;
++        }
+         GGML_ASSERT((direct.empty() && pending.empty()) || r.buf->device == (direct.empty() ? pending[0] : direct[0]).buf->device);
+         if (ggml_vk_buffer_host_read_direct(r.buf)) {
+             GGML_ASSERT(r.buf->memory_property_flags & vk::MemoryPropertyFlagBits::eHostCoherent);
+@@ -1025,6 +1096,9 @@
+         if (r.size == 0) {
+             continue;
+         }
++        if (r.src->device->fornax_lost || r.dst->device->fornax_lost) {
++            continue;   // Fornax (0025): see fornax_vk_zero_2d
++        }
+         if (r.src->device != r.dst->device) {
+             ggml_vk_buffer_copy(r.dst, r.dst_offset, r.src, r.src_offset, r.size);
+             continue;
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-comm.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-comm.cpp
+@@ -518,6 +518,7 @@
+             return false;
+         }
+         const ggml_backend_vk_context * ctx = comm->devs[i].ctx;
++        fornax_vk_device_check(ctx->device);   // 0025: nothing is recorded on a lost device
+         if (!ctx->compute_ctx.expired() && !ctx->compute_ctx.lock()->out_memcpys.empty()) {
+             return false;
+         }
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -28,11 +28,27 @@
+ // Fornax: whether an exception has left a compute, a copy or a wait on this thread since fornax_compute_mark(). After one
+ // the device may still be at work on the caller's memory, which the caller must know even where the engine catches it.
+ static thread_local bool fornax_threw = false;
++static thread_local std::string fornax_cause;   // 0025: see fornax_compute_note
+ // A call marks at its start, and restores what mark gave at its end, so a call made inside another's callback, on the same
+ // thread, neither clears nor sets the outer one's.
+-extern "C" bool fornax_compute_mark(void)  { const bool outer = fornax_threw; fornax_threw = false; return outer; }
++extern "C" bool fornax_compute_mark(void)  { const bool outer = fornax_threw; fornax_threw = false; fornax_cause.clear(); return outer; }
+ extern "C" void fornax_compute_restore(bool outer) { fornax_threw = outer; }
+ extern "C" bool fornax_compute_threw(void) { return fornax_threw; }
++// Fornax (0025): why the computation failed, when a backend said (a lost device's "restart the application"), for the
++// shim's message: the engine may catch the exception and return a code, so its message would be lost. Cleared by
++// fornax_compute_mark with the flag, kept as first noted.
++extern "C" void fornax_compute_note(const char * why) {
++    try { if (fornax_cause.empty() && why) fornax_cause = why; } catch (...) {}
++}
++extern "C" const char * fornax_compute_cause(void) { return fornax_cause.c_str(); }
++// Fornax (0025): whether a device of this library's was found lost (the Vulkan backend's fornax_vk_mark_lost). The
++// library's, not a call's, and never cleared: from then on a backend's waits, frees and synchronous copies on that
++// device do nothing, and a read gives zeros, so whatever is computed may be wrong while nothing throws. A shim, or
++// sd.cpp's Java caller, reads it to refuse every later call and load, and to drop a result a call made.
++#include <atomic>
++static std::atomic<bool> fornax_lost_flag {false};
++extern "C" void fornax_compute_set_lost(void) { fornax_lost_flag.store(true); }
++extern "C" bool fornax_compute_lost(void) { return fornax_lost_flag.load(); }
+ // Until the call ends, then, its thread starts no other work, waits for none (a wait would submit what is half recorded),
+ // and frees nothing of the device's: what unwinds owns buffers, schedulers and contexts, and would.
+ static void fornax_refuse() { if (fornax_threw) throw std::runtime_error("a computation failed earlier in this call"); }

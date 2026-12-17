@@ -24,12 +24,12 @@ reply = client.chat.completions.create(model="qwen3-4b", messages=[{"role": "use
 print(reply.choices[0].message.content)
 ```
 
-It is the module `fornax-server`, JDK only (`com.sun.net.httpserver`, no framework), which an app can also start
-itself:
+It is the module `fornax-server`, on the JDK's `com.sun.net.httpserver` with no framework (its one other dependency is
+`org.tukaani:xz`, through fornax-core, to unpack the natives jar), which an app can also start itself:
 
 <!-- snippet: OpenAiServer#start -->
 ```java
-import org.liberationdata.fornax.server.FornaxServer;
+import org.fornax4j.server.FornaxServer;
 
 try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().start()) {
     System.out.println("OpenAI base URL: " + server.url());   // http://127.0.0.1:54154/v1
@@ -37,33 +37,210 @@ try (var server = FornaxServer.builder().port(54154).model("qwen3-4b").build().s
 }
 ```
 
+An app that runs a server inside itself and calls its models too takes `server.fornax()`: a `Fornax` over the server's
+own engines and model pool, in-process, without HTTP or keys, so a model is loaded once for both. The server owns it:
+its `close()` does nothing, and the server's `close` ends it.
+
 ## Endpoints
 
 | Endpoint | What it does |
 |---|---|
 | `POST /v1/chat/completions` | chat with a language or vision model, streamed or not |
-| `GET /v1/models` | the models it was started with, those loaded, and those downloaded |
+| `GET /v1/models` | the models it was started with, those loaded, and those downloaded: catalogue models, and every GGUF model in the Hugging Face cache by `org/name:file` reference ([below](#what-get-v1models-lists)) |
+| `POST /v1/models/{id}/load` | loads a model on disk ahead of its first request ([below](#load-unload-and-pin)) |
+| `POST /v1/models/{id}/unload` | unloads it once its requests are done, and unpins it |
+| `POST /v1/models/{id}/pin`, `DELETE /v1/models/{id}/pin` | keeps it loaded, or lets it go |
+| `GET /v1/models/{id}/estimate?context_length=N` | what loading a language model with each context size would take, and whether it fits ([below](#context-size)) |
+| `POST /v1/models/{id}/download`, `DELETE /v1/models/{id}/download` | downloads a model to the server's cache, or stops it ([below](#downloading-a-model)) |
 | `POST /v1/embeddings` | embeddings, as floats or base64 |
+| `POST /v1/rerank` | documents scored against a query by a reranker, best first ([below](#rerank)) |
+| `POST /v1/decide` | a chat model's choice among labels for each input, every label's probability as its answer ([below](#decide)) |
 | `POST /v1/images/generations` | images, as base64 PNGs (`b64_json`) |
-| `POST /v1/audio/speech` | text to speech, as a WAV |
-| `POST /v1/audio/transcriptions` | speech to text, from a WAV file |
+| `POST /v1/images/edits` | images edited as a prompt says, from PNGs or JPEGs (multipart), as base64 PNGs ([below](#image-edits)) |
+| `POST /v1/audio/speech` | text to speech, as a WAV, or streamed a sentence at a time (`stream_format`) |
+| `POST /v1/audio/transcriptions` | speech to text, from a WAV file, streamed with its progress if asked (`stream`) |
+| `POST /v1/audio/stems` | a song split into stems (vocals, drums, bass, other), each a base64 WAV ([below](#stems)) |
+| `POST /v1/audio/songs` | a song from a style and lyrics, by ACE-Step or YuE2, as a base64 WAV ([below](#songs)) |
+| `POST /v1/videos`, `GET /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content`, `DELETE /v1/videos/{id}` | a clip with sound by LTX-2.5, as a job: asked for, polled, its mp4 fetched, deleted ([below](#video)) |
+| `POST /v1/detections` | boxes round the things in a PNG or JPEG: what labels name, by Grounding DINO, or with no labels what Florence-2 finds and names ([below](#detections)) |
 
-`GET /health` answers `{"status": "ok"}`. Errors are OpenAI's: the HTTP status and
+Each model in `GET /v1/models` has a `title` to show people: a language, embedding or reranking model's own name, as
+its GGUF's header gives it (`general.name`, "BGE M3"), read with the rest of the header below and kept until the file
+changes, else its `id` (also for a name with a control or format character, such as a right-to-left override, or longer than 256 characters). A
+request still names a model by its `id`. Each has `kind`, `state`, `loaded`, `resident_bytes`, `size_bytes`, `disk_bytes`, `pinned` and `capabilities`: what a request can ask of it here
+(`chat`, `vision`, `tools`, `thinking`, `decide`, `embedding`, `rerank`, `image`, `image_edit`, `speech`, `transcription`, `word_times`, `language`, `stems`, `song`, `video`, `detection`). A reranker is
+listed with `rerank` alone (its `kind` is `rerank`), never as a chat model, and a stem-separation model with `stems`
+alone (its `kind` is `stems`). For a language, embedding or reranking
+model whose GGUF is on disk, the file's header also gives, without loading the model, `max_context_length`, the
+longest context it was trained for, and, for an embedding model, `dimensions`, the width of its vectors; beside it,
+`context_length` is the context the model has here (below). A speech model whose voices its files list (`kokoro`,
+`zonos3-mini`) has `voices`, read from its mmproj's header without loading it, in the order the model has them (its
+default first): each with its `id`, the `voice` a speech request takes, and its `language` (BCP 47, `en-GB`) and
+`gender` (`female`, `male`) where the model says them, as Kokoro's names do (`bm_george` is British English, male),
+each left out where it doesn't. A model whose voices aren't known without loading it has no `voices`:
+
+```json
+{"id": "qwen3-embedding-0.6b", "object": "model", "created": 0, "owned_by": "fornax", "title": "Qwen3 Embedding 0.6b", "kind": "embedding",
+ "loaded": false, "state": {"status": "not_loaded"}, "resident_bytes": 0, "size_bytes": 639153184,
+ "disk_bytes": 639153184, "pinned": false, "dimensions": 1024, "context_length": 8192, "max_context_length": 32768,
+ "capabilities": ["embedding"]}
+```
+
+```json
+{"id": "kokoro", "object": "model", "kind": "speech", ...,
+ "voices": [{"id": "af_heart", "language": "en-US", "gender": "female"},
+            {"id": "bm_george", "language": "en-GB", "gender": "male"}, ...],
+ "capabilities": ["speech"]}
+```
+
+`resident_bytes` is what a model loading or loaded holds of `--budget-gb`, as the pool counts it (its files' size,
+plus a llama.cpp chat model's KV cache, or a song model's working memory), and 0 otherwise, so a host can show what is
+using the memory. `size_bytes` is what loading the model takes of `--budget-gb`, loaded or not, and `disk_bytes` its
+files' size: they differ for a llama.cpp chat model, whose KV cache for its context (`context_length`) and its slots
+(`--parallel`) counts too, and for a song model, whose working memory making a song of the longest `duration` (600 seconds),
+`lyrics` (8192 characters) and `prompt` (2048 characters) counts too: its lyric LM's KV cache, the encoders' and the
+engine's activations and the VAE's buffers, about 8–10 GiB besides its files, so that `ace-step`'s 8.1 GB of files is
+sized at about 17 GiB. They are worked out
+without loading anything (from the GGUFs' headers, read once a file), so a client can order models by size, or warn that one won't fit in the memory
+free, before it loads one: `size_bytes` is the figure a load is held to, and the one the `insufficient_memory`
+(`needed_bytes`) and `model_not_loaded` (`size_bytes`) 409s give. Both are left out for a model not wholly on disk
+(being downloaded, or one started with `-m` that isn't downloaded yet), and for one whose header can't be read. `pinned` says whether it is [pinned](#load-unload-and-pin).
+
+`state.status` is `loaded`, `loading`, `downloading` ([below](#downloading-a-model)) or `not_loaded`. A model is `loading` from when any request, or the server's
+start, begins to load it, so an app can show a load that another client started. While a language or embedding model
+loads, `state.progress` says how far it has got, from 0 to 1, as llama.cpp reports it; the other engines don't say, and
+it is left out for them, as it is for a model loaded in a worker process (`-Dfornax.isolation=process`). `loaded` is `true` exactly when `state.status` is `loaded`, kept for the clients that read it.
+
+`max_context_length` is what the model was trained for. `context_length` is what the server gives it, each slot's: for
+a model loaded, the context it was loaded with; for one not loaded, what a load without a size would give it, its
+saved pin's size if it has one, else `--ctx`, never past `max_context_length` (`--ctx 0` is the whole of it). A load
+or pin may ask for another ([below](#context-size)). A field the file doesn't state, or whose header is damaged, is left out, as is one for a model not downloaded yet. So is
+`dimensions` for a model with dense layers after its pooling, which may change its width. A song set has neither context
+field, though `ace-step`, `ace-step-xl` and `yue2` have a language model: its context is the engine's own (8192 tokens
+for ACE-Step's lyric LM, 24,576 for YuE2's), no load changes it, and besides the prompt and lyrics it holds what the LM
+writes and the song's own tokens, so it isn't a length a client can hold lyrics to. A song too long for it is refused
+with that limit in words ([below](#songs)). A chat model lists `tools`
+when its chat template has a tool-call format (or has none: see `generic_tools` below), and `thinking` when the
+template accepts thinking on or off (`enable_thinking`). A catalogue model lists what Fornax4j's catalogue declares
+for it, downloaded or not: what its template gives, as a test checks against the real GGUFs, less what the model hasn't
+got (`qwen3-4b`, Qwen3 4B Instruct 2507, has a template that takes `enable_thinking` but never thinks, so it doesn't
+list `thinking`), and what no file says: `ocr` for a model made to read pages, `translation` for one made to translate,
+and `audio_input` for one that hears audio in a chat (`gemma4-e4b`). The DeepSeek-R1 distills list `thinking` but
+reason whatever `enable_thinking` says. Any other GGUF lists what llama.cpp reads from the template in its header,
+without loading the model, once it is downloaded: until then it isn't known to call tools, so their absence doesn't
+mean it can't. With
+`--engine jitllm`, which runs no tools, they aren't listed. A model whose template has no tool-call format lists
+`tools` and `generic_tools`: Fornax4j calls its tools through a generic format of its own (see
+[Chat completions](#chat-completions)). A request with `tools` for a model whose template can't be read is a 400 on
+`tools`, rather than an answer with the tools dropped. A `tool_choice` of `"none"` isn't refused. Reading the template of a GGUF that isn't the catalogue's, or sizing a chat model's KV cache from its header for
+`size_bytes`, loads the llama engine library, so on a GPU
+build the first listing that does runs the library's GPU device check, though it starts no GPU backend: only a model's load does.
+With `-Dfornax.isolation=process` the templates and headers are read in a short-lived helper process instead, which skips that
+check, so the server's own JVM doesn't load the library to list models ([isolation](/docs/guides/isolation/)).
+`capabilities` are empty for a model this server lists but can't run a
+request on: a vision model with `--engine jitllm`. An image set that edits has `image_edit` (`/v1/images/edits`):
+`flux2-klein` and `flux3-klein` with `image`, as they draw from a prompt alone too, and `qwen-image-edit` alone, as it needs a picture.
+A transcription model that times each word lists `word_times` beside `transcription`: Whisper's sets and any
+whisper.cpp file, whose `verbose_json` has `words`, but not Qwen3-ASR's, which give text alone and refuse a request for
+times ([below](#speech-and-transcription)). A server from before `word_times` lists it for no model, so a client should
+read its absence as "no, or not known", not "no". A transcription model that takes a `language` lists `language` too:
+Whisper's sets, any whisper.cpp file and `lfm3-audio-asr`, but not Qwen3-ASR's, which detect it themselves and refuse
+one with a 400; a client that sends a language by habit can leave it out for those, and read the trait's absence the
+same way.
+
+Fornax4j Studio lists these same `capabilities` for each model it shows from a server (its `GET /api/models`), and the
+same traits, worked out the same way, for the models on its own computer and the catalogue's sets, so its Tools segment
+holds the chat models that list `tools`, and its Word times option is offered for the transcription models that list
+`word_times`.
+
+`GET /health` answers `{"status": "ok", "load": "on-request", "downloads": true, "context_sizes": true,
+"idle_minutes": 15, "devices": [...], "video": true, "detection": true, "budget": {...}, "plugins": [...],
+"gpu": {...}}`: `load` is
+how models load ([`--load`](#loading-only-when-told-to---load-explicit)), `on-request` or `explicit`, `downloads`
+whether a client may [download a model](#downloading-a-model), `context_sizes` that a load or pin takes a
+[context size](#context-size) and the estimate route answers, `idle_minutes` how long a model stays loaded unused
+before it is unloaded (`--idle-minutes`; `null` for `--idle-minutes 0`, which never unloads one for being idle), and
+`video` whether it makes [video](#video) (fornax-sd's engine is in it and ffmpeg is installed), and `detection` whether
+it runs [detections](#detections) (ONNX Runtime's library was found and loaded).
+`budget` is the [model budget](/docs/guides/model-pool/#the-default-budget) and where it came from: `bytes`, `source`
+(`set` by `--budget-gb`, `machine` when worked out from this machine, or `default`, 24 GB, where its memory can't be
+read) and `reason`, the figures it came from, as the server's first lines say it too:
+`{"bytes": 69515984896, "source": "machine", "reason": "the GPU's share of it (VRAM and GTT), 64.7 GB, within this
+machine's 121.5 GB less the 16 GB floor"}`.
+`gpu` is each device's [GPU gate](/docs/guides/model-pool/#sharing-the-gpu), by its key (`"0"`): `state`, what runs on
+it now (`idle`, `live`, `interactive`, `batch`, `batch parked`, `background` or `background parked`), `live_running`,
+`interactive_running`, `batch_running`, `batch_parked`, `batch_waiting`, `background_running`, `background_parked` (a
+background call that handed the turn to a batch call is parked but not running) and `background_waiting`, the turns
+of each class so far (`live_turns`, `interactive_turns`, `batch_turns`, `background_turns`), batch and background
+work's parks: `parks`, `yields` (those of them between two steps of a call,
+not at its start), `parked_ms` in all, `longest_park_ms`, and `max_park_steps`, the steps a long park let a batch call
+run, and `last_job`, the last batch or background call's yields, once it is done: `{"what": "IMAGE:flux2-klein", "yield_points": 16, "yields": 5, "waited_ms":
+3200.0, "longest_park_ms": 1100.0, "max_park_steps": 0}` (`null` before the first).
+`plugins` lists the [plugins](/docs/guides/server-plugins/) it runs, each `{"name", "version", "url"}` (`url` where
+its own listener serves, `null` for none; `version` `null` where it doesn't say), `[]` for none.
+`devices` names the devices models run on, as `fornax info` does, each as
+
+```json
+{"name": "Vulkan0", "description": "AMD Radeon 8060S Graphics (RADV STRIX_HALO)", "backend": "Vulkan",
+ "type": "integrated_gpu", "driver": {"name": "radv", "info": "Mesa 26.2.8"}, "memory_total": 69516578816,
+ "memory_free": 64285470720, "label": "AMD Radeon 8060S Graphics (RADV STRIX_HALO) (Vulkan, radv Mesa 26.2.8, 70 GB)"}
+```
+
+`backend` is `Vulkan`, `Metal`, `HIP`, `CUDA` or `CPU` (or another ggml names, such as `BLAS`); `type` is `gpu`,
+`integrated_gpu`, `cpu`, `accelerator` or `other`; `driver` is `null` where the backend can't say (only Vulkan's is
+read, and only when it can be told which physical device ggml took); memory is in bytes, the free memory read on each
+request (ggml counts all of the CPU's as free, but on Windows). The list is in ggml's order, and empty only when they
+can't be listed (the engine library can't be loaded, or the helper process failed): ggml always lists the CPU. Like
+every route, `/health` needs the server's key when it has [keys](#api-keys). Listing them starts the GPU's runtime in the server, or with
+`fornax.isolation=process` in the [helper process](/docs/guides/isolation/#how-it-works), but loads no model. A
+server from before each field leaves it out. Errors are OpenAI's: the HTTP status and
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work
 (`openai.NotFoundError` for a model that isn't there, for one). A prompt longer than the context (`--ctx`) is a 400
 with OpenAI's code, `context_length_exceeded`.
 
+### Background work: `X-Fornax-Priority`
+
+Each request's work on the GPU has a [class](/docs/guides/model-pool/#sharing-the-gpu), from what it does: speech is
+live, images, video, songs and stems are batch, the rest interactive. A request can lower its own with the header
+`X-Fornax-Priority: live`, `interactive`, `batch` or `background` (in any case), on any route that runs a model: an
+index's `POST /v1/embeddings` with `X-Fornax-Priority: background` makes way for anyone's chat or dictation, and waits
+for images being drawn. A video job keeps its request's class while it is made. The header only ever lowers: each engine
+call runs at the lower of its own class and the header's, so a header asking for more is no error but changes nothing
+(`live` on an image request leaves it batch), and a client can send one header on every request it makes. Sent more
+than once, or as a list, it is the lowest of its values, so a proxy can add `background` after a client's own. Any other
+value, on any route, is a `400` whose `param` is `X-Fornax-Priority`. A server from before the header ignores it. fornax-api's
+`RemoteServer` sends it for calls made inside `Priority.where(...)`.
+
 ### Chat completions
 
 Chat runs [`LlamaModel.chatJson`](/docs/guides/language-models/) underneath: the model's own chat template and
-tool-call format, with llama-server's templates and parsers. A request takes:
+tool-call format, with llama-server's templates and parsers (or Fornax4j's generic format for tools, where the template
+has none). A request takes:
 
 - `messages`, with `system`, `user`, `assistant` and `tool` roles, as OpenAI sends them
-- `tools` and `tool_choice` (`auto`, `none`, `required`, or a function by name); the reply's `tool_calls` and
-  `finish_reason: "tool_calls"` come back as OpenAI's, and the tool results go back as `tool` messages
+- `tools`, `tool_choice` (`auto`, `none`, `required`, a function by name, or `allowed_tools`, as OpenAI's Java SDK and
+  so Spring AI send it: its `mode` with its tools alone) and `parallel_tool_calls` (`false`: one call a turn), both
+  kept to by the grammar, not asked for in the prompt; beside a `response_format`, the schema is the answer's: a required call is the reply, and under `auto` the reply is a call or the schema's answer; a required call comes first, after any reasoning, and a tool
+  named that isn't among `tools` is a 400 naming it, as is `required` with no `tools`. The reply's `tool_calls`
+  (every call of the turn, each with an id of its own) and `finish_reason: "tool_calls"` come back as OpenAI's, and the tool results go back as `tool` messages. Tools are
+  for a model that lists `tools` in `GET /v1/models`: one whose chat template can't be read is a 400. A model that
+  lists `generic_tools` too has no tool-call format in its template, so the tools go through Fornax4j's generic
+  format: the reply is held to a JSON schema of a call to one of the tools or (unless `tool_choice` is `required` or
+  a function) an answer, and a system note lists the tools. Earlier calls and their results go back as text, so a
+  template where user and assistant must take turns (Gemma's) still takes them; so they do in a request that calls no
+  tools (`tool_choice: "none"`, or no `tools`). It does less than a template's own
+  format: one tool call a turn; with `stream: true` the answer comes in one piece at the end, as it is JSON until the
+  reply is complete; a request with both `tools` and `response_format` is a 400 on `tools`; and a reply cut off by
+  `max_tokens` before its call or answer is complete is a 400 that says so (finish reason `length`), rather than the
+  JSON written so far passed off as an answer
 - `response_format`: `json_schema` (the reply is constrained to the schema) or `json_object`. An object in a schema,
   here or in a tool's parameters, can have at most 256 optional properties (a 400 says so), as llama.cpp's grammar can't take more
 - `temperature`, `top_p`, `seed`, `max_tokens` (or `max_completion_tokens`), and `top_k` and `min_p` beyond OpenAI's
+- `frequency_penalty` and `presence_penalty` (-2 to 2), counted over the last 64 tokens generated, as llama-server
+  counts them; and `logit_bias`, an object from token ids (the model's tokenizer's) to a bias from -100 to 100 added to
+  that token's logit. A key that isn't a whole number in plain digits (no sign, space or leading 0), or a bias out of range, is a 400 on `logit_bias` before the
+  model loads; a token id the model hasn't got is a 400 too, once it is loaded (llama-server drops it), rather than a
+  reply made without it. jitllm refuses all three (a 400), but for penalties of 0 and `{}`
 - `stop`: a string or a list; the reply ends before the first one, and the model stops there
 - `stream: true`: server-sent events in OpenAI's chunk format, ending with `data: [DONE]`;
   `stream_options: {"include_usage": true}` adds the token counts in a last chunk
@@ -71,16 +248,44 @@ tool-call format, with llama-server's templates and parsers. A request takes:
   `data:` URI of a PNG, JPEG, GIF or BMP, up to 67 megapixels (8192 x 8192) in all a request; the server doesn't fetch URLs
 - `chat_template_kwargs: {"enable_thinking": false}` turns a reasoning model's thinking off; its other keys go to the
   chat template as variables, as llama-server passes them
-- `reasoning_effort` (`low`, `medium` or `high`) sets how long a model whose template takes it (gpt-oss) reasons
+- `reasoning_effort` (`low`, `medium` or `high`) sets how long a model whose template takes it (gpt-oss) reasons.
+  `none` or `minimal` turns thinking off, as `enable_thinking: false` does, when the request has no `enable_thinking`
+  of its own (which wins): for an OpenAI client that can't send `enable_thinking` or `chat_template_kwargs`
 
-A reasoning model's thinking comes back in `reasoning_content`, apart from `content`. When streaming, the content
-arrives as it is generated; the thinking and the tool calls (each call with its `index`) come at the end, before the finish reason. A tool
-call's `id` is unique to it, for the `tool` message that answers it.
-`n` must be 1, and there are no logprobs.
+A reasoning model's thinking comes back in `reasoning_content`, apart from `content`. When streaming, the content and
+the thinking (as `reasoning_content` deltas) arrive as they are generated, and so do the tool calls, as OpenAI streams
+them: a call's `index`, `id`, `type` and `name` first, then its `arguments` in pieces, one call's pieces all before the
+next call's (some clients, LangChain4j's among them, refuse calls whose pieces are interleaved). With jitllm as the
+language engine, or tools in the generic format, the thinking and the calls come whole after the content, each call
+in one delta. A tool call's `id` is unique to it, for the `tool` message that answers it.
+`logprobs: true` gives each token of the reply's content with its log-probability, in `choices[].logprobs.content`
+as OpenAI's, and `top_logprobs` (0 to 20; above 0 only with `logprobs: true`, as OpenAI's) its likeliest alternatives too:
+`{"token", "logprob", "bytes", "top_logprobs": [{"token", "logprob", "bytes"}, ...]}`, likeliest first. Streamed, each
+chunk of content has its tokens in its own `logprobs.content`. The probabilities are the model's own, over its whole
+vocabulary, before temperature, `top_p`, `top_k`, `min_p`, the penalties and `logit_bias`, as OpenAI's and
+llama-server's are: the chosen token may be less likely than an alternative when the reply is sampled. Only the
+content's tokens are listed, not the reasoning's or a tool call's (OpenAI has nowhere for them). `bytes` are the token's
+own; a token holding part of a character (an emoji is often several tokens) has a `token` without the bytes it doesn't
+finish, and U+FFFD for those an earlier token began, as llama-server's, so join the `bytes` for the exact text, unless a
+token's bytes aren't UTF-8: the content has U+FFFD for those, and leaves out (with its tokens) a character it ends
+inside of. A token a `stop` sequence cut goes with what it cut. jitllm refuses `logprobs: true` (a 400), and so does a
+model whose template has no tool-call format, with tools: they go through Fornax4j's generic format, whose tokens are
+JSON around the answer.
 
-A stream's status goes out with its first event, or with a keep-alive comment (`: keep-alive`, every 3 seconds while
-the model loads or thinks), so a failure after that (a model that won't load, an engine error) can't be a status: it
-comes as OpenAI's error event, `data: {"error": {...}}`, with no `[DONE]`, which the OpenAI clients raise as an error.
+`n` must be 1. A request that asks for what the server doesn't do yet is a 400 naming the parameter, rather than a
+reply made without it: audio out (`modalities` other than `["text"]`, or `audio`; speech is
+[`/v1/audio/speech`](#speech-and-transcription)). Their values that ask for nothing (`["text"]`, a null `audio`, and
+`top_logprobs: 0` without `logprobs: true`) pass, as OpenAI's SDKs may send them.
+
+A request that loads its model says so first, in comments, before any data: `: fornax loading` as the load begins
+and `: fornax loaded 3.214` (the seconds it took) once it is done. OpenAI's clients skip comments, as server-sent events
+have them; fornax-api's client gives them to its caller ([While the model loads](/docs/guides/fornax-api/#while-the-model-loads)).
+
+A stream's status goes out with its first event or comment: a load's, or a keep-alive (`: keep-alive`, every 3 seconds
+while the model loads or thinks). So a failure after that (a model that fails as it loads, an engine error) can't be a
+status: it comes as OpenAI's error event, `data: {"error": {...}}`, with no `[DONE]`, which the OpenAI clients raise as
+an error. A model the server won't load at all (one it doesn't serve, or one that won't fit) is still refused with a
+status.
 
 When a client disconnects mid-stream, the generation stops, so the model is free for the next request. A
 non-streaming request runs to the end.
@@ -88,11 +293,120 @@ non-streaming request runs to the end.
 ### Embeddings
 
 `input` is a string or a list of up to 2048 (as OpenAI's), none empty (token arrays aren't taken). The model is `qwen3-embedding-0.6b` (Qwen3-Embedding
-0.6B, 1024 dimensions) unless a request names another embedding GGUF by `org/name:TAG` or path (one the server was
-started with, or any with `--allow-downloads`). `dimensions` keeps
-the first n and normalises them again, which Qwen3-Embedding is trained for. `encoding_format: "base64"`, which the
+0.6B, 1024 dimensions) unless a request names another: `bge-m3` (multilingual, 1024 dimensions; the llama.cpp engine runs it, `--engine jitllm` doesn't, as jitllm has no
+BERT models, though it downloads one it doesn't have before refusing it), `nomic-embed-text-v1.5` (English,
+768 dimensions; a BERT model too: llama.cpp engine only; see
+[nomic-embed-text](/docs/guides/embeddings/#nomic-embed-text)), the smaller English `all-minilm-l6-v2` and
+`bge-small-en-v1.5` (384 dimensions, BERT models too; see [MiniLM and BGE small](/docs/guides/embeddings/#minilm-and-bge-small)),
+or an embedding GGUF
+by `org/name:TAG` or path (one the server was started with, or any with `--allow-downloads`). `dimensions` keeps
+the first n and normalises them again, which Qwen3-Embedding and nomic-embed-text (512, 256, 128 or 64) are trained
+for; bge-m3, MiniLM and BGE small aren't, so leave `dimensions` out for them. `encoding_format: "base64"`, which the
 OpenAI clients ask for by default, is supported. Vectors are normalised, so a dot product is the cosine similarity.
 `usage` counts the tokens the texts took, as OpenAI's does (`prompt_tokens` and `total_tokens`, the same).
+
+### Rerank
+
+`POST /v1/rerank` scores how well each document answers a query, with a reranker such as Qwen3-Reranker, in the shape
+llama-server, Jina and Cohere use, so their clients work unchanged:
+
+```bash
+curl http://127.0.0.1:54154/v1/rerank -H "Content-Type: application/json" -d '{
+  "model": "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF:qwen3-reranker-0.6b-q8_0.gguf",
+  "query": "How hot does a kiln get?",
+  "documents": ["Nashville is the capital of Tennessee.", "A pottery kiln fires stoneware at around 1250 C."],
+  "top_n": 1}'
+```
+
+```json
+{"model": "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF:qwen3-reranker-0.6b-q8_0.gguf",
+ "results": [{"index": 1, "relevance_score": 0.7825}],
+ "usage": {"prompt_tokens": 182, "total_tokens": 182}}
+```
+
+`results` are best first: each is its document's `index` in `documents` and its `relevance_score` (for Qwen3-Reranker,
+the probability, 0 to 1, that the document answers the query). `top_n` keeps that many of the best; left out, or more
+than there are documents, every document is in the results. It must be 1 or more.
+
+- `model` is the catalogue's reranker by name (`qwen3-reranker-0.6b`, the file above, pinned to a commit), or a
+  reranker GGUF by `org/name:TAG` or path: one the server was started with (`-m`), or any with
+  `--allow-downloads`. A request that names none gets the first reranker the server was started with, else
+  `qwen3-reranker-0.6b`, as embeddings get `qwen3-embedding-0.6b`: a default downloads nothing, so until it is
+  downloaded (`fornax pull qwen3-reranker-0.6b`), or with `--allow-downloads`, such a request is the same `404` as one
+  naming it. A chat, vision or embedding model is a `400` on
+  `model`, as a reranker is on the chat and embeddings routes. The llama.cpp engine reranks; `--engine jitllm` doesn't.
+- `query` is a non-empty string of up to 32768 characters (a `400` on `query` past it), a cap on the work of reading
+  it that doesn't change with the context (`--ctx`): it is about 8k tokens of English. A query too long for the
+  context with the reranker's prompt template around it, whatever the document, is a `400` on `query` too, refused
+  without tokenizing each document. (For a reranker whose template can't be split between query and document, such
+  as one with a vocabulary other than byte-level BPE, each pair is checked whole, and such a query is a `400` on
+  `documents`.)
+- `documents` is a list of up to 1000 (Cohere's limit), each a string or an object with a `text` string (Cohere's and
+  Jina's form; its other fields are ignored). A document may be empty: its pair with the query is still scored. A
+  query and document longer than the context (`--ctx`) together is a `400` on `documents`.
+- `usage` counts the tokens the reranker read (`prompt_tokens` and `total_tokens`, the same): each pair whole, the query
+  and the document in the reranker's prompt template, so the query is counted once for every document.
+
+A request for a reranker that isn't loaded loads it, or is refused with `model_not_loaded` under
+[`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
+any model. ONNX Runtime failing part-way through a detection (an allocation that failed, say) is a 503 `model_failed`,
+its own words only in the server's log, and the next request loads the set again. `/v1/models/{id}/load`, `/pin` and `/unload` take a reranker too.
+
+### Decide
+
+`POST /v1/decide` asks a chat model to choose among labels: each label is scored as the model's whole answer, in one
+pass rather than sampled, so the answer is always one of the labels, and says how sure the model was.
+
+```bash
+curl http://127.0.0.1:54154/v1/decide -H "Content-Type: application/json" -d '{
+  "model": "qwen3-4b",
+  "instruction": "Classify the issue by its kind.",
+  "labels": ["bug", "feature", "question"],
+  "inputs": ["The app crashes when I click save.", "Please add a dark mode."]}'
+```
+
+```json
+{"object": "list",
+ "data": [{"index": 0, "label": "bug",
+           "labels": [{"label": "bug", "logprob": -0.05, "probability": 0.9691},
+                      {"label": "feature", "logprob": -3.9, "probability": 0.0206},
+                      {"label": "question", "logprob": -4.6, "probability": 0.0102}],
+           "coverage": 0.9815, "prompt_tokens": 41},
+          {"index": 1, "label": "feature",
+           "labels": [{"label": "bug", "logprob": -2.6, "probability": 0.0795},
+                      {"label": "feature", "logprob": -0.2, "probability": 0.8768},
+                      {"label": "question", "logprob": -3.2, "probability": 0.0437}],
+           "coverage": 0.9338, "prompt_tokens": 39}],
+ "usage": {"prompt_tokens": 80, "total_tokens": 86}}
+```
+
+The model reads a system message, the `system` prompt if given, then the `instruction`, then "Answer with exactly one
+of: " and the labels, and each input as the user's message, with thinking off. Each label is scored as the model's
+answer followed by the end of its turn, so labels that share a beginning ("bug", "bug report") stand apart. All the
+inputs of a request go to the engine as one call, which reads the system message once.
+
+- `model` is any chat or vision model the llama.cpp engine runs (`--engine jitllm` doesn't decide, nor does a model
+  loaded with slots, `--parallel` above 1: each is a `400` on `model`). A request that names none gets the first chat
+  model the server was started with. Each such model lists `decide` in its `capabilities`.
+- `instruction` is a non-empty string of up to 32768 characters, and `system`, if given, one too.
+- `labels` is 2 to 64 distinct non-empty strings, each of up to 256 characters; the engine refuses a label of more
+  than 64 tokens, a `400`.
+- `input` is one non-empty string of up to 32768 characters, with its `images` beside it if any; or `inputs`, an array
+  of up to 256, each such a string or an object with a `text` string and its `images`. An image is a base64 data: URI
+  (PNG, JPEG, GIF or BMP), at most 64 megapixels for an input's images in all, for a vision model alone. Each field
+  refused is a `400` naming it, before anything is loaded.
+- Each of `data` is an input's decision, by its `index`: its best `label`, and every label in the order given, with its
+  `logprob` (the natural log of the model's probability of answering with exactly that label) and its `probability`
+  (its share of the labels': they add up to 1). `coverage` is how much of the model's probability the labels had
+  between them, from 0 to 1: well below 1, the model wanted to say something else, such as for an input none of the
+  labels fits. `prompt_tokens` is the input's prompt, its system message included.
+- `usage` counts the tokens: `prompt_tokens` every input's prompt, each whole as its `prompt_tokens` says (the
+  system message the engine read once is counted with each), and `total_tokens` those and the labels' tokens the
+  engine read.
+
+fornax-api's `Decider` (`fornax.decider(id)`) sends a `DecideRequest` here, or runs it in-process alike. A server from
+before this route lists no `decide` for its models, so fornax-api refuses them as any missing trait
+(`UnsupportedCapabilityException`) before anything is sent.
 
 ### Images
 
@@ -103,11 +417,119 @@ r = client.images.generate(model="flux2-klein", prompt="a brick kiln at dusk", s
 open("kiln.png", "wb").write(base64.b64decode(r.data[0].b64_json))
 ```
 
-`model` is an image alias (`flux2-klein`, `qwen-image`, `z-image-turbo`, `ernie-image-turbo`); `size` is `WIDTHxHEIGHT` in multiples of 16, up to 4096 a side and 4
+`model` is an image alias (`flux2-klein`, `flux3-klein`, `qwen-image`, `z-image-turbo`, `ernie-image-turbo`); `size` is `WIDTHxHEIGHT` in multiples of 16, up to 4096 a side and 4
 megapixels (2048x2048, or 4096x1024; default 1024x1024); `n` makes up to 8, with seeds counting up from `seed`.
-Beyond OpenAI's: `seed`, `steps` (default 20, 8 for the two Turbos; at most 100)
-and `cfg_scale` (4.0 for flux2-klein, 2.5 for the Qwen-Image models, 1.0 for z-image-turbo and ernie-image-turbo). Images come back as `b64_json` PNGs; the
-server keeps no files, so `response_format: "url"` is refused.
+Beyond OpenAI's: `seed`, `steps` (default 20, 8 for the two Turbos, 16 for flux3-klein; at most 100)
+and `cfg_scale` (4.0 for flux2-klein, 2.5 for the Qwen-Image models, 1.0 for flux3-klein, z-image-turbo and ernie-image-turbo). Images come back as `b64_json` PNGs; the
+server keeps no files, so `response_format: "url"` is refused. The reply comes when every image is drawn, so a client
+that hangs up before then doesn't stop the drawing: the server can't tell it has gone until it writes. With
+`stream: true` it can (see [below](#streamed-images)).
+`qwen-image-edit` needs a picture to edit, which this route doesn't take: it is refused here, and runs at
+[`/v1/images/edits`](#image-edits).
+
+`text_encoder`, Fornax4j's own too, loads the set with another text encoder in place of its own, as
+`fornax image --text-encoder` does: a fine-tune of the language model the image model was trained with, which changes
+how it reads a prompt. It names a model in the server's cache by an `org/name[@commit][:TAG]` reference or a chat
+model's alias (`qwen3-vl-4b`); a path is a `400`, as a client names models, not files on the server's disk. It must be
+downloaded already: the server never downloads a text encoder for a
+request, whether or not it was started with `--allow-downloads`, so one it can't find is a `404` on `text_encoder`
+(`model_not_found`); `fornax pull` it first. Its header is checked against the set's own encoder before anything loads:
+a file of another architecture, width or number of layers, or one that is no text encoder Fornax4j can read, is a
+`400` on `text_encoder` that names both. The set loaded with it is another model in memory from the set with its own,
+kept and unloaded as any model is, but not listed by `/v1/models`: unloading the set
+(`POST /v1/models/{id}/unload`) unloads it too; under
+[`--load explicit`](#loading-only-when-told-to---load-explicit) a request can't load it, so it is `model_not_loaded`.
+
+`upsample`, Fornax4j's own too, `true` or `false` (anything else is a `400` on `upsample`), has the set's
+[prompt upsampler](/docs/guides/images/#the-prompt-upsampler) rewrite the prompt first, as `fornax image --upsample`
+does: FLUX 3 Image Klein's (`flux3-klein`), which turns a short request into the detailed caption the model was trained
+on. Each image of the reply then has the caption it was drawn from as `revised_prompt`, OpenAI's name for it (an image
+not upsampled has none):
+
+```python
+r = client.images.generate(model="flux3-klein", prompt="a man walking his dog, afternoon sun",
+                           extra_body={"upsample": True})
+print(r.data[0].revised_prompt)
+```
+
+A set without an upsampler is a `400` on `upsample` that names the sets with one. The upsampler must be downloaded
+already (`fornax pull flux3-klein --with pup`): the server never downloads it for a request, whether or not it was
+started with `--allow-downloads`, as it is larger than the image model, so one it hasn't is a `404` on `upsample`
+(`model_not_found`). Both are refused before anything loads. The upsampler is loaded once the set is on disk, asked,
+and freed before the set is leased or loaded for this request; the memory it takes is held from the server's budget
+while it runs, beside a set that is already loaded, unloading idle models to make room as a load does (none with
+`--load explicit`; `insufficient_memory` if it can't).
+A caption longer than an image prompt may be (4000 characters) is a `500` on `upsample`
+(`upsampled_prompt_too_long`): the request was valid and the model's answer wasn't, but the upsampler decodes
+greedily, so the same request gets the same caption again; leave `upsample` out for it.
+
+#### Streamed images
+
+`stream: true` (on `/v1/images/edits`, the form's text `true`; anything but `true` or `false` is a `400` on `stream`)
+answers with server-sent events, as OpenAI streams images. As the images are drawn, the server sends comments that say
+how far it has got, in the shape of an MCP progress notification:
+
+```
+: fornax progress {"progress":5.0,"total":16.0,"message":"Image 2 of 4, step 1 of 4","remaining":33.6}
+```
+
+`total` is the steps of every image asked for (0 while it isn't known), `progress` never goes down, and before the first
+step the message says what it waits on ("Waiting for the model", "Loading the model", "Rewriting the prompt").
+`remaining` is about how many seconds the steps left will take, from the request's own pace once it has run a step and
+from the model's pace in the server's earlier requests before that; it is left out where there is nothing to go by.
+OpenAI's clients skip comments. Then each image is an event of its own, in order of its seed, of type
+`image_generation.completed` (`image_edit.completed` for an edit) with its PNG as `b64_json`, `revised_prompt` where
+upsampled, `created`, `size` and `output_format`, and the stream ends with `data: [DONE]`. A request refused before
+anything is sent is refused with its status, as a reply that isn't streamed is; a failure after, with an error event.
+A client that hangs up stops the drawing at its next step. fornax-api's `generateAsync` and `editAsync` stream, and give
+the progress to their caller ([Progress and logs](/docs/guides/images/#progress-and-logs)).
+
+### Image edits
+
+`POST /v1/images/edits` edits images as its prompt says, in OpenAI's multipart shape, so its clients' `images.edit`
+works unchanged:
+
+```python
+import base64
+r = client.images.edit(model="qwen-image-edit", image=open("kiln.png", "rb"), prompt="make it night",
+                       extra_body={"seed": 7, "steps": 20})
+open("night.png", "wb").write(base64.b64decode(r.data[0].b64_json))
+```
+
+or with curl:
+
+```sh
+curl http://127.0.0.1:54154/v1/images/edits -F model=qwen-image-edit -F prompt="make it night" \
+  -F image=@kiln.png -F seed=7 | jq -r '.data[0].b64_json' | base64 -d > night.png
+```
+
+- `image`: the picture to edit, a PNG or JPEG of at most 50 MB (OpenAI's own limit) and 16 megapixels (read from its
+  header before it is decoded, as a small file can be a vast image). A model that takes several references takes
+  several images, each sent as `image` again or as `image[]` (OpenAI's clients send either): `qwen-image-edit` takes
+  up to 3, `flux2-klein` up to 4, `flux3-klein` up to 10, and more is a `400` on `image`. Each one larger than 4 megapixels is scaled down to
+  that, keeping its shape, before the model reads it. A JPEG stored on its side with an EXIF orientation (a phone's
+  photo) is turned upright first, so its size and the edit are the way it is seen. WebP isn't read yet (the JDK has no WebP decoder): convert it first
+  (`ffmpeg -i in.webp in.png`); it is a `400` on `image` that says so, as is any other type.
+- `prompt`: what to change, as `/v1/images/generations` takes it: at most 4000 characters, a longer one a `400` on
+  `prompt` before any image is read or any model looked up.
+- `model`: an image set that edits, `qwen-image-edit`, `flux2-klein` or `flux3-klein`; there is no default but the first of them the
+  server was started with. Another image model is a `400` on `model` that names these.
+- `mask`: none of these models takes one (they edit the whole picture as the prompt says, and stable-diffusion.cpp's
+  mask marks what to repaint of a starting image, which they don't start from), so a mask is a `400` on `mask` rather
+  than dropped: say in the prompt what to change.
+- `n`, `size`, `seed`, `steps`, `cfg_scale`, `text_encoder`, `upsample` and `stream` (each the form's text `true` or
+  `false`; [streamed](#streamed-images) as a draw is) and
+  `response_format` (`b64_json` only), as `/v1/images/generations` takes them and with its limits, each a `400` (a
+  `404` for a text encoder or an upsampler not on disk) on its own name. An upsampled edit's prompt is rewritten around
+  the images, which the upsampler is shown. `size` left out (or `auto`) is the first image's,
+  scaled down to 4 megapixels and to multiples of 16 where it isn't, and within 64 to 4096 a side.
+
+The reply is `/v1/images/generations`' own: `b64_json` PNGs (with `revised_prompt` where upsampled), `output_format`
+and `size`. One edit at a time decodes its
+images and runs; others wait with just their bytes. Its model loads as an image model does, so one loaded `flux2-klein`
+draws and edits alike: a request for one not loaded is refused with `model_not_loaded` under
+[`--load explicit`](#loading-only-when-told-to---load-explicit), one that doesn't fit is `insufficient_memory`, and
+`/v1/models/{id}/load`, `/pin` and `/unload` take an edit model too.
 
 ### Speech and transcription
 
@@ -116,37 +538,757 @@ model's voices (`fornax speak --list-voices`); OpenAI's voice names (`alloy`, `n
 Any other voice is refused, and so is a file (`@clip.wav`).
 `voxcpm2` has no voices: describe one in parentheses at the start of `input` (`"(A warm Australian woman)G'day."`).
 The reply is a WAV, so ask for `response_format: "wav"` (an OpenAI client asking for MP3 gets an error).
+It comes at the model's own rate (24 kHz for Kokoro) unless `sample_rate`, beyond OpenAI's, asks for another, a whole
+number from 8000 to 48000 (16 kHz for telephony, 48 kHz for a browser's audio context); the server resamples it, as
+`Speaker.speak` does in-process.
+
+`speed`, as OpenAI's, is from 0.25 to 4 times the model's pace (1, or leaving it out, is its own), and is never
+ignored: Kokoro paces itself to it, and another model's speech is stretched to it, keeping its pitch. The reply's
+`X-Fornax-Speed-Method` header says which: `own`, `native` or `stretch` (exposed to a page `--cors` allows). The speech
+is checked word-perfect, and its length within 5% of the speed asked for, from 0.8 to 1.3 on every catalogue speech model;
+outside that it is made the same way, without that check.
+
+`stream_format`, as OpenAI's, streams the speech, so that a conversation's first words play while the rest is still
+being made: the server speaks `input` a sentence at a time (a first sentence over 60 characters is cut at its first
+clause at least 15 characters in, so the first audio comes quickly), as fornax-api's `Speaker.speakAsync` does in-process, and sends each
+as soon as it is spoken. Each piece is spoken as a whole request's speech is, on the same model. Without
+`stream_format` the reply is the one WAV, as above.
+
+- `"sse"`: server-sent events of OpenAI's speech stream, each piece's speech in one
+  `data: {"type": "speech.audio.delta", "audio": "<base64>", "text": "Hello there.", "piece": 1, "pieces": 3}`
+  (16-bit little-endian mono PCM). `text`, the piece it speaks, `piece` and `pieces`, which piece it is (from 1)
+  of how many, and `speed_method`, as the header's, are Fornax4j's own, for captions and progress; OpenAI's clients
+  pass over them. Then
+  `data: {"type": "speech.audio.done"}`, with no `[DONE]`. `response_format` is `pcm` or left out.
+- `"audio"`: the raw audio, chunked: `response_format: "pcm"` is 16-bit little-endian mono PCM (`audio/pcm`), and
+  `"wav"` (the default) a WAV whose two sizes say `0xFFFFFFFF` ("to the end", as a streamed WAV's do), then its
+  samples, stereo as the whole WAV is. Raw audio is samples alone, with nowhere to say a piece's text or number: use
+  `"sse"` for those.
+
+Either way the reply's `X-Sample-Rate` header says the rate: the model's own, or `sample_rate` (exposed to a page
+`--cors` allows, which could not read it otherwise). A `stream_format` other
+than these, or a `response_format` it can't stream, is a 400 naming it, before anything is spoken. The status goes out
+with the first piece's speech, so a model that isn't there or a voice it hasn't is still an error status; a failure
+after that is an error event (`"sse"`), as a chat stream's is, or a reply cut off unended (`"audio"`), which a client
+can't take for whole. A client that hangs up stops the speech: the server notices when it next writes, and speaks no
+more pieces.
 
 `/v1/audio/transcriptions` takes a WAV `file` (multipart, as the clients send it; convert other formats first,
 `ffmpeg -i in.mp3 in.wav`) at 8 to 384 kHz, with `whisper-base.en` unless `model` names another (`whisper-large-v3-turbo` for 99
 languages), and `language` and `prompt`. `response_format` is `json` (the default), `text`, `srt`, `vtt` or
 `verbose_json`, which has the segments, each word's start and end, and the language spoken by its English name
-(`english`), as OpenAI gives it. The server transcribes with Whisper only: `qwen3-asr-0.6b` and `qwen3-asr-1.7b`, which
-give text without word times, are refused (`fornax transcribe --model qwen3-asr-0.6b` runs them).
+(`english`), as OpenAI gives it. A `language` whisper doesn't know is a 400 naming `language`, and audio too long to
+resample to whisper's 16 kHz a 400 naming `file`, as fornax-api's in-process transcriber refuses them.
+
+#### Streamed transcriptions
+
+`stream` (the form's text `true`; anything but `true` or `false` is a `400` on `stream`) answers with server-sent
+events, as [streamed images](#streamed-images) do. As the audio is heard, the server sends comments that say how far it
+has got, in seconds of the audio:
+
+```
+: fornax progress {"progress":34.0,"total":120.0,"message":"34 s of 120 s","remaining":41.2}
+```
+
+`total` is the audio's length, `progress` never goes down, and before the model hears anything the message says what it
+waits on ("Waiting for the model", "Loading the model"). `remaining` is about how many seconds the rest will take at the
+request's own pace, left out until it has heard some. Whisper tells it as its percent rises, Qwen3-ASR and LFM3-Audio
+after each piece of the audio they hear. OpenAI's clients skip comments. Then one event,
+`transcript.text.done` (the name of OpenAI's last event of a streamed transcription), carries `text` and the rest of what
+the `response_format` asked for would: `json`'s `text` alone, or `verbose_json`'s `task`, `language`, `duration`,
+`segments` and `words`; then `data: [DONE]`. `text`, `srt` and `vtt` can't be streamed, as the event is JSON: with
+`stream` they are a `400` on `response_format`.
+
+A request refused before anything is sent is refused with its status, as one that isn't streamed is; a failure after,
+with an error event. The status goes out with the first comment, so a file that waited its turn behind another
+transcription long enough for a keep-alive, and then turns out not to be a WAV, is refused in an error event. A client
+that hangs up stops the transcription once the server next writes to it (a progress comment, or a keep-alive every
+few seconds): Whisper at its next computation step, Qwen3-ASR and LFM3-Audio in the piece under way.
+fornax-api's `transcribeAsync` streams, and gives the progress to its caller
+([Progress and streaming](/docs/guides/speech-to-text/#progress-and-streaming)).
+
+`qwen3-asr-0.6b`, `qwen3-asr-1.7b` and `lfm3-audio-asr` transcribe too, through llama.cpp, as [text alone](/docs/guides/speech-to-text/#qwen3-asr-through-llamacpp):
+faster, but with no times, and the language detected but not said. They are listed with `kind: transcription` and
+`capabilities: ["transcription"]` (`["transcription", "language"]` for `lfm3-audio-asr`), where Whisper's sets list `["transcription", "word_times", "language"]`, and load, pin and count against the memory budget as any model does (their GGUF,
+their audio mmproj and an 8192-token KV cache). For them `json` and `text` are as Whisper's, and `verbose_json` is
+OpenAI's shape without its optional `segments` and `words`, which a model with no times can't fill, and with
+`language: null`:
+
+```json
+{"task": "transcribe", "language": null, "duration": 4.2, "text": "Hello there."}
+```
+
+What needs times or what they don't take is a 400 naming why, before the audio is decoded: `response_format` `srt` or
+`vtt`, `timestamp_granularities`, `language` for the Qwen3-ASR sets (they detect it themselves, as
+`fornax transcribe --language` is refused for them) and `prompt`. `lfm3-audio-asr` takes a `language`: its prompt names
+the language spoken, a code (`de`) or a name (`German`) it knows, or `auto` for none, as in-process and
+`fornax transcribe --language`; one it doesn't know is a 400 naming `language`, before anything loads. Its
+`verbose_json` still says `language: null`: the model doesn't say what it heard.
+
+### Stems
+
+`POST /v1/audio/stems` splits a song into its stems with a [stems.cpp](/docs/guides/stem-separation/) model such as
+HTDemucs. It takes its file the way `/v1/audio/transcriptions` does, multipart:
+
+```bash
+fornax server -m thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf
+curl http://127.0.0.1:54154/v1/audio/stems -F file=@song.wav -F model=thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf
+```
+
+```json
+{"model": "thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf", "sample_rate": 44100, "channels": 2,
+ "stems": {"drums": "UklGR...", "bass": "UklGR...", "other": "UklGR...", "vocals": "UklGR..."}}
+```
+
+Each stem is a base64 16-bit WAV of the song's sample rate and length, named as the model names it and in the model's
+order: `drums`, `bass`, `other`, `vocals` for HTDemucs, then `guitar` and `piano` for `htdemucs_6s`. `sample_rate` is
+the file's (the model runs at 44.1 kHz, and its stems come back at the file's rate) and `channels` is 2: the stems are
+stereo, a mono file's with each side the same. Decode one with `base64 -d`, or in Python:
+
+```python
+import base64, requests
+r = requests.post("http://127.0.0.1:54154/v1/audio/stems", files={"file": open("song.wav", "rb")},
+                  data={"model": "thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32.gguf"}).json()
+for name, wav in r["stems"].items():
+    open(f"song-{name}.wav", "wb").write(base64.b64decode(wav))
+```
+
+- `file` is a WAV at 8 to 384 kHz, of at most 15 minutes, and above 48 kHz of at most as many samples as 15 minutes
+  at 48 kHz (the stems are made at the file's rate); a longer one is a 400 on `file` that names the limit, and is
+  refused before the model loads, so split it (or resample it to 48 kHz) first. A file larger than the body limit
+  (64 MB, `maxBodyBytes`; about 6 minutes of 44.1 kHz 16-bit stereo) is a 413.
+- What separating takes beside the model, the song's copy for the engine and each stem twice (about 2.7 GB for 15
+  minutes into four stereo stems), counts in the memory budget while it runs, as a model's load does: idle models are
+  unloaded to make room (none with `--load explicit`), and one that doesn't fit is a 409 `insufficient_memory`, its
+  model left loaded. Whisper's transcriptions count theirs the same way (about 1.2 GB for an hour of 48 kHz audio).
+- `model` is a stems.cpp GGUF by `org/name:TAG` or path: one the server was started with (`-m`), or any with
+  `--allow-downloads`. A request that names none gets the first one the server was started with; with none, the request
+  must name one, as no stems model is downloaded by default. Any other kind of model is a `400` on `model`, as a stems
+  model is on every other route.
+- `response_format` is `wav`, the default and, for now, the only one: the server has no FLAC or MP3 encoder yet, and
+  another value is a 400 on `response_format`. The field is there so that compressed formats can be added: once they
+  are, they are the way to keep a reply small.
+
+A reply is large: base64 is 4/3 of the bytes, and each stem is as large as the song as a WAV, so four stems of a
+4-minute 44.1 kHz stereo song (about 42 MB as a WAV) come to about 226 MB. The server writes the stems out as it
+encodes them, one at a time, and splits one song at a time (others wait with their bytes, which the
+[buffering limit](#limits) counts); a client should read the reply as a stream if it can, rather than whole. As
+it is sent before it is all made, a reply that fails partway (the server out of memory for a stem) can't become an
+error status: the server closes the connection before the reply's end instead, so a client sees a broken reply, never
+JSON cut short that looks whole. The
+separation itself runs as [Stem separation](/docs/guides/stem-separation/) describes: one deterministic pass, with
+HTDemucs' own overlap (`DemucsModel.Options` isn't taken by the route).
+
+A request for a stems model that isn't loaded loads it, or is refused with `model_not_loaded` under
+[`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
+any model. ONNX Runtime failing part-way through a detection (an allocation that failed, say) is a 503 `model_failed`,
+its own words only in the server's log, and the next request loads the set again. `/v1/models/{id}/load`, `/pin` and `/unload` take a stems model too.
+
+### Songs
+
+`POST /v1/audio/songs` makes a song with one of the catalogue's [song models](/docs/guides/songs/): ACE-Step 1.5
+(`ace-step-turbo`, `ace-step`, `ace-step-xl-turbo`, `ace-step-xl`) or YuE2 (`yue2`). OpenAI has no such route, so this
+one is Fornax4j's own:
+
+```bash
+fornax pull ace-step
+fornax server -m ace-step
+curl http://127.0.0.1:54154/v1/audio/songs -H 'Content-Type: application/json' \
+  -d '{"model": "ace-step", "prompt": "upbeat acoustic folk, guitar and fiddle, warm male vocal", "duration": 60, "seed": 42}'
+```
+
+```json
+{"model": "ace-step", "response_format": "wav", "sample_rate": 48000, "channels": 2, "duration": 60.0, "seed": 42,
+ "audio": "UklGR..."}
+```
+
+`audio` is the song as a base64 16-bit stereo WAV at 48 kHz, `duration` its length in seconds, and `seed` the one it
+was made with: send it again, with the same request, for the same song (on the same machine and backend).
+
+- `model` is a catalogue song set, by its name or alias: one the server was started with (`-m`), a downloaded one, or
+  any with `--allow-downloads`. A request that names none gets the first one the server was started with; with none,
+  the request must name one, as no song model is downloaded by default. A song model is a set of files, so a reference
+  or path is a 400 on `model`, as any other kind of model is; a song model is refused on every other route.
+- `prompt` (required) is the song's style: genre, mood, instruments, voice, at most 2048 characters. It is ACE-Step's
+  caption and YuE2's style.
+- `lyrics` are the words to sing, with section tags such as `[Verse]` and `[Chorus]`, at most 8192 characters. Leave
+  them out and a set with a lyric LM (`ace-step`, `ace-step-xl`, `yue2`) writes its own; the turbo sets without one
+  (`ace-step-turbo`, `ace-step-xl-turbo`) make an instrumental. `[Instrumental]` asks any set for one.
+- `duration` is the length in whole seconds, 1 to 600 (acestep.cpp's own limit); 30 by default, as `fornax song`'s.
+- `seed` is 0 to 4294967295 (yue2.cpp seeds its noise with 32 bits); random by default, and given back either way.
+- `steps` is the diffusion steps, 1 to 100; by default the set's own (8 for ACE-Step's turbo DiT, yue2.cpp's for YuE2).
+- `response_format` is `wav`, the default and, for now, the only one: the server has no FLAC or MP3 encoder yet, and
+  another value is a 400 on `response_format`.
+
+Each value past its bound is a 400 naming it, before any model loads; a request the engine itself refuses is a 400
+too, with its reason, and one whose prompt and lyrics don't fit the set's language model's context has the code
+`context_length_exceeded`, as a chat prompt too long has, and a message that names the limit:
+
+```json
+{"error": {"message": "the song fills the language model's context: ACE-Step's lyric LM has a context of 8192 tokens, shared by the prompt and lyrics, the plan it writes and the song's audio codes, up to 5 a second and 100 more (3100 for 600 seconds): shorten the lyrics or the prompt, or ask for a shorter song",
+  "type": "invalid_request_error", "param": null, "code": "context_length_exceeded"}}
+```
+
+A set with a language model runs the prompt, the lyrics, what it writes from them and the song's own tokens through
+that one context. ACE-Step's lyric LM (`ace-step`, `ace-step-xl`) has 8192 tokens: the prompt and lyrics, the plan it
+writes (the song's caption as it reads it, its tempo, key and the like) and up to 5 audio codes a second of song and 100
+more, 3100 for 600 seconds. YuE2's has 24,576: the style and lyrics, the score it writes (up to 4096 tokens) and 25
+frames a second, 15,000 for 600 seconds. The sets without one (`ace-step-turbo`,
+`ace-step-xl-turbo`) have no such limit. English lyrics within the bounds
+above fit at any `duration`: ACE-Step's LM reads about 3 to 4 characters of English as a token, so 8192 characters are
+about 2,500 tokens. Chinese, Japanese and Korean take about 0.5 to 0.65 tokens a character, and rare characters up to 3,
+so long lyrics in those with a long song can fill ACE-Step's, whose room for the prompt and lyrics is about
+8192 − (5 × `duration` + 100) tokens, less the plan's few hundred (the prompt counts about twice: the plan restates it). A client
+can't count them exactly (that takes the LM's own tokenizer and template, and what the LM writes isn't known before it
+runs), which is why `GET /v1/models` gives a song set no `context_length`; when refused, send shorter lyrics or a
+shorter prompt, or ask for a shorter song. A song takes from seconds to minutes, by the
+model, its length and the machine, and the request waits for it: the server never times out a reply, so give the
+client a long timeout. One song is made and sent at a time; other song requests wait. YuE2's weights are CC BY-NC 4.0:
+no commercial use of them or of what they make.
+
+A request for a song model that isn't loaded loads it, or is refused with `model_not_loaded` under
+[`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
+any model. ONNX Runtime failing part-way through a detection (an allocation that failed, say) is a 503 `model_failed`,
+its own words only in the server's log, and the next request loads the set again. `/v1/models/{id}/load`, `/pin` and `/unload` take a song model too.
+
+### Video
+
+`POST /v1/videos` makes a clip, with sound, with one of the catalogue's [video sets](/docs/guides/video/), LTX-2.5
+(`ltx-2.5-distilled`, `ltx-2.5-dev`). A clip takes minutes, longer than a request should be held open, so it is a job,
+as OpenAI's own videos API has it: the POST answers at once with the job, which the client polls by its id until it is
+`completed`, and then fetches its mp4.
+
+```bash
+fornax pull ltx-2.5-distilled
+fornax server -m ltx-2.5-distilled --budget-gb 64
+curl http://127.0.0.1:54154/v1/videos -H 'Content-Type: application/json' \
+  -d '{"model": "ltx-2.5-distilled", "prompt": "a potter at a wheel, clay rising, warm light", "seed": 42}'
+curl http://127.0.0.1:54154/v1/videos/video_3f2a...      # until "status" is "completed"
+curl -o clip.mp4 http://127.0.0.1:54154/v1/videos/video_3f2a.../content
+```
+
+The job, from the POST and from `GET /v1/videos/{id}`:
+
+```json
+{"id": "video_3f2a9c0d41e7b5a86c1d0e2f", "object": "video", "model": "ltx-2.5-distilled",
+ "status": "in_progress", "progress": 37, "phase": "generating", "step": 3, "steps": 8, "stage": 1, "stages": 2,
+ "queue_position": 0, "created_at": 1796774400, "completed_at": null, "expires_at": null,
+ "size": "1344x896", "draft_size": "672x448", "frames": 49, "fps": 24, "seconds": 2.0416666666666665, "seed": 42,
+ "audio": true, "remaining_seconds": 141.2, "error": null}
+```
+
+- `status` is `queued`, `in_progress`, `completed` or `failed`. While queued, `queue_position` is its place in the line,
+  from 1 (next); else 0.
+- While in progress, `phase` is `loading` (the set downloading where the server may, loading, or waiting for a load
+  another request started), `generating` or `encoding` (the mp4 being written), else `null`; `step` of `steps` counts
+  within the `stage`, of
+  `stages` (the distilled set's two-stage recipe drafts in stage 1 and refines in stage 2; dev has one); `progress` is
+  the share of all the steps done, 0 to 100. `remaining_seconds`, Fornax4j's own, is about how long the clip will take
+  from there: each stage's steps left at the clip's own pace in that stage once it has timed one, else at the pace the
+  model kept in that stage in the server's earlier clips, with the decode and the mp4's encoding at the pace they kept
+  in the model's earlier clips. It is `null` where there is nothing to go by yet (a stage the model hasn't run since the
+  server started, or the encoding of its first clip), and once the job is done.
+- `size` is the clip's: the distilled set refines its draft at twice its size, so its clip is twice `draft_size`, the
+  size asked for (each side rounded to a multiple of 32 first, halves up). `seconds` is `frames` / `fps`, and `seed` the
+  one it is made with, picked where none was asked for, so that the same request with it makes the same clip.
+- `created_at`, `completed_at` and `expires_at` are Unix seconds. A job is kept an hour after it is completed or
+  failed, then deleted with its mp4.
+- `error`, once failed, has the `code` and `message` the request would have been refused with: `model_not_loaded`,
+  `insufficient_memory`, `model_failed`, `invalid_request` (a first frame that doesn't decode) or `server_error`.
+
+The request's fields:
+
+- `model` is a catalogue video set, by its name: one the server was started with (`-m`), a downloaded one, or any with
+  `--allow-downloads`. A request that names none gets the first video set the server was started with.
+- `prompt` (required), at most 4000 characters, as an image's.
+- `size` is the draft's, `WIDTHxHEIGHT`, each side a multiple of 16 from 128 to 1536; 672x448 by default.
+- `frames` is 8n + 1 (LTX's own rule) from 9 to 313, the longest clip Fornax4j has rendered, 49 by default; and
+  width × height × frames is at most 1536 × 1536 × 49, since every frame is held whole before the mp4 is made, so a
+  large size is a short clip (672x448 reaches 313 frames). `fps` is 1 to 60, 24 by default.
+- `steps` and `cfg_scale` are the set's own by default (the distilled recipe's sigmas and a cfg of 1, which is all it
+  takes; dev's 20 steps at 3).
+- `seed` is 0 or more; random by default, and said in the job.
+- `input_reference` is the first frame, a PNG, as base64 or a `data:image/png;base64,` URL, checked as an image to edit
+  is (at most 50 MB and 16 megapixels); it is cropped about its centre to the clip's shape.
+- `audio` is `true` by default; `false` leaves the sound out of the mp4.
+
+Everything is checked before the job is queued, each value past its bound a 400 naming it; the model (a 404 for one
+that names nothing, a 400 for one of another kind, a 409 `model_not_loaded` under
+[`--load explicit`](#loading-only-when-told-to---load-explicit)); and ffmpeg, which writes the mp4: without it on the
+`PATH` (or where Homebrew puts it), a clip is a 400 with the code `ffmpeg_not_found`, and `GET /health` says `"video": false`,
+so that a client can hide video before anyone asks.
+
+`GET /v1/videos` lists every job, newest first (`{"object": "list", "data": [...], "has_more": false}`).
+`GET /v1/videos/{id}/content` is the completed clip, `video/mp4` (a 409 `video_not_ready` before then; OpenAI's
+`variant` may be `video`, the only one made). `DELETE /v1/videos/{id}` deletes the job and its mp4, and stops one being
+made between the engine's steps, or while its set downloads (what was downloaded is kept for the set's next pull);
+the next clip starts once its set is free. A client that hangs up doesn't stop its
+job: it is made, and kept for the hour. A deleted or expired job is a 404 (`video_not_found`). Every key sees every job.
+
+One clip is made at a time, in the order asked; 4 more may wait their turn, and a fifth is a 429 (`video_queue_full`,
+with `Retry-After: 60`). The clips kept take at most 2 GB: past that a new one is a 429 (`video_storage_full`) whose
+`Retry-After` is when the first kept one expires; deleting one makes room. So, too, past 100 jobs kept (queued, in
+progress, completed or failed: one that failed at once has no mp4, yet is kept its hour), a new one is a 429
+(`video_jobs_full`) whose `Retry-After` is when the first done expires. Jobs live in memory and go when the server
+stops. Their mp4s are kept in a folder of the server's own in `--data-dir`'s `videos` folder, locked while it runs and
+deleted when it stops, so servers sharing a data directory (the default one is shared) keep their own clips; a server
+that didn't stop cleanly leaves its folder, which the next server to start deletes. An embedded server without a data
+directory keeps its clips in a temporary directory, which on some systems is in memory (tmpfs): set a data directory
+for real use.
+
+A set is about 40 GB of weights, and a clip at the default size takes about 45 GB in all, which the budget must hold
+beside what else the server serves: where the budget worked out from the machine (`budget` in `GET /health`) is less,
+start the server with `--budget-gb` raised to fit it. A request for a set that isn't loaded loads it, as for any model; `/v1/models/{id}/load`, `/pin` and `/unload`
+take a video set too (a pin also needs `--pin-cap-gb`, half the budget by default, raised to fit it). fornax-api's `VideoMaker` for a model on a server makes its clip through these routes
+([video guide](/docs/guides/video/)).
+
+### Detections
+
+`POST /v1/detections` finds things in an image, with a catalogue detection set ([Detection](/docs/guides/detection/)).
+There are two kinds:
+
+- Grounding DINO (`grounding-dino-tiny`) finds what labels name. It takes any words, not a fixed list of classes, and
+  scores each find.
+- Florence-2 (`florence-2-base`) takes no labels. It finds the things in the image and names them itself (its `<OD>`
+  task), with no score.
+
+It takes JSON:
+
+```bash
+fornax pull grounding-dino-tiny
+fornax server -m grounding-dino-tiny
+curl http://127.0.0.1:54154/v1/detections -H 'Content-Type: application/json' -d '{
+  "model": "grounding-dino-tiny",
+  "image": "'"$(base64 -w0 aerial.jpg)"'",
+  "labels": ["roof", "swimming pool", "solar panel"],
+  "threshold": 0.3
+}'
+```
+
+```json
+{"model": "grounding-dino-tiny", "width": 1024, "height": 768,
+ "detections": [{"label": "roof", "score": 0.71, "box": [112.4, 80.0, 530.9, 402.6]},
+                {"label": "swimming pool", "score": 0.52, "box": [600.2, 410.7, 702.0, 488.3]}],
+ "timings": {"waited_ms": 0.0, "loaded_ms": 1840.2, "elapsed_ms": 2391.5}}
+```
+
+Each detection is a `label` (one of those asked for), a `score` from 0 to 1, and a `box`, `[x0, y0, x1, y1]`: left,
+top, right and bottom in the image's own pixels, as `width` and `height` give its size. They come best first, at most
+`max_detections` of them. `timings` says where the call's time went, in milliseconds: `waited_ms` for the model (its
+slot in use, or another call loading it), `loaded_ms` loading it for this call (0 when it was loaded already), and
+`elapsed_ms` the whole call. The model runs once for each label, with the image prepared once, so three labels take
+about three times one.
+
+With Florence-2, leave `labels` out (or send `[]`):
+
+```bash
+fornax pull florence-2-base
+fornax server -m florence-2-base
+curl http://127.0.0.1:54154/v1/detections -H 'Content-Type: application/json' -d '{
+  "model": "florence-2-base",
+  "image": "'"$(base64 -w0 photo.jpg)"'"
+}'
+```
+
+```json
+{"model": "florence-2-base", "width": 1536, "height": 512,
+ "detections": [{"label": "human face", "score": null, "box": [297.0, 79.0, 390.0, 181.0]},
+                {"label": "man", "score": null, "box": [867.0, 26.0, 1363.0, 511.0]}],
+ "timings": {"waited_ms": 0.2, "loaded_ms": 0.0, "elapsed_ms": 3241.9}}
+```
+
+Each `label` is Florence-2's own name for what it found. Its `score` is `null`: Florence-2 writes its boxes as text and
+says nothing about how sure it is, so there is no number to give. The detections come in the order the model wrote
+them, not best first, and a detection takes one to three seconds on eight CPU threads, as the model writes its answer a
+token at a time.
+
+- `image` is a PNG or JPEG, as base64 or a `data:` URL (`data:image/jpeg;base64,...`), of at most 50 MB and 16
+  megapixels, as for [image edits](#image-edits); its size is read from its header and checked before anything
+  decodes it. A JPEG that a camera stored turned (its EXIF orientation) is looked at upright, and its boxes are in the
+  upright picture's pixels. WebP isn't taken yet: the JDK doesn't read it, so convert it first
+  (`ffmpeg -i in.webp in.png`). As base64 is 4/3 of the bytes, an image of more than about 48 MB is over the body limit
+  (64 MB, `maxBodyBytes`), a 413.
+- `labels` are what to look for: up to 64 of them, each a word or a short phrase of at most 256 characters, not blank.
+  Grounding DINO needs at least one; Florence-2 takes none. Grounding DINO's tokenizer reads a '.' as the end of a
+  label, so a label with one in it is a 400 on `labels`, once the model is loaded.
+- `threshold` (default 0.3) is the lowest score kept, `nms_iou` (default 0.5) how much two boxes of a label may overlap
+  before the better is kept alone, each above 0 and at most 1; `max_detections` (default 100) is the most returned.
+  Florence-2 gives no scores and merges no boxes, so it takes no `threshold` or `nms_iou`; `max_detections` keeps the
+  first it wrote (by default, all of them).
+- `model` is a catalogue detection set on disk: one the server was started with (`-m`), or any downloaded one. A
+  request that names none gets the first one the server was started with; with none, the request must name one.
+
+A request that breaks one of these is a 400 on its field, in the same words fornax-api's `Detector` uses in-process,
+before any model is looked up; any other kind of model is a 400 on `model`. What the model can't use is a 400 on its
+field too, before the model is loaded: no `labels` for Grounding DINO, and `labels`, `threshold` or `nms_iou` for
+Florence-2. They are refused rather than ignored, so a request never seems to do something it doesn't:
+
+```json
+{"error": {"message": "labels aren't taken by Florence-2 base: it finds the things in an image and names them itself, so send none; to look for what labels name, use a model that takes them (Grounding DINO)",
+           "type": "invalid_request_error", "param": "labels", "code": null}}
+```
+
+A request for a set that isn't loaded loads it, or is refused with `model_not_loaded` under
+[`--load explicit`](#loading-only-when-told-to---load-explicit); one that doesn't fit is `insufficient_memory`, as for
+any model. ONNX Runtime failing part-way through a detection (an allocation that failed, say) is a 503 `model_failed`,
+its own words only in the server's log, and the next request loads the set again. `/v1/models/{id}/load`, `/pin` and `/unload` take a
+detection set too. One image is decoded and looked through at a time; others wait with their bytes. In the model
+budget a detection set counts its files and what ONNX Runtime and decoding a large image take besides, as measured on
+the CPU: 719 MB and 3 GB for `grounding-dino-tiny`, and 1,038 MB and 4 GB for `florence-2-base`.
+
+Detection runs on [ONNX Runtime](/docs/guides/onnx/), on the CPU, not on the engines the other routes use. The
+`fornax` command carries ONNX Runtime's library for Linux and macOS; a server without it (on Windows, or an embedded
+server without a `fornax-onnxruntime` jar) still starts and serves everything else. There, `GET /health` says
+`"detection": false`, a detection set is listed with no `capabilities`, and a detection, or a load of a detection set,
+is a 400 with the code `onnxruntime_unavailable`:
+
+```json
+{"error": {"message": "this server can't detect objects: detection runs on ONNX Runtime, whose library wasn't found where the server runs, or didn't load (the server's log says which). Give the server the fornax-onnxruntime natives jar for its platform, or name the library with -Dfornax.onnxruntime.lib",
+           "type": "invalid_request_error", "param": "model", "code": "onnxruntime_unavailable"}}
+```
+
+The server's log says why, once: the library not found, and where it was looked for, or found and refused.
+fornax-api's `Detector` for a model on a server asks this route ([fornax-api](/docs/guides/fornax-api/)).
 
 ## Models
 
 A request's `model` is one of the `-m` models, or a [catalogue model](/docs/guides/models/#the-catalogue) that is
-already downloaded (`fornax pull`), as is `qwen3-embedding-0.6b`. Any other is refused with a 404 (`model_not_found`, whose message says how to
-allow it), so that whoever can call the server can't make it download many gigabytes. `--allow-downloads`
+already downloaded (`fornax pull`), the embedding models `all-minilm-l6-v2`, `bge-small-en-v1.5`,
+`nomic-embed-text-v1.5`, `qwen3-embedding-0.6b` and `bge-m3` among them
+(`fornax pull bge-m3`), or a GGUF model already in the Hugging Face cache, by `org/name:TAG` reference
+(`fornax pull org/name:Q4_K_M`, or any Hugging Face tool). So what is in the server's cache is what it serves, not only
+what it was started with or asked to download: to keep a model from being served, remove it from the cache, or give
+the server a cache of its own (`HF_HUB_CACHE`); a reference on a branch or tag (`@main`), whose file only the Hub can
+name, is served only by `-m` or `--allow-downloads`. Any other is refused with a 404 (`model_not_found`, whose message says how to
+allow it), so that a request naming a model can't quietly make the server download many gigabytes (a client can
+still [download a model](#downloading-a-model) on purpose, unless `--no-download-route`). `--allow-downloads`
 (`.allowDownloads(true)`) lets a request name anything Fornax4j loads: a catalogue alias, an `org/name[:TAG]` reference
 or a path to a GGUF, downloaded the first time it's asked for. A model file is trusted as a native library is
-([trusting a model file](/docs/guides/models/#trusting-a-model-file)): with `--allow-downloads` and callers you don't
-trust, run the server with `FORNAX_ISOLATION=process`.
+([trusting a model file](/docs/guides/models/#trusting-a-model-file)), and a caller may load any GGUF in the cache:
+with GGUFs there from repos you don't trust, or with `--allow-downloads` and callers you don't trust, run the server
+with `FORNAX_ISOLATION=process`.
 
 An alias in any case (`QWEN3-4B`) is the same model as its catalogue id (`qwen3-4b`), loaded once; an
 `org/name:TAG` reference or a path is taken as given, as the Hub and the filesystem may care about its case.
 
-A model is loaded on first use and kept loaded in a [`ModelPool`](/docs/guides/model-pool/): within `--budget-gb` (models' file sizes, plus the KV cache of a model with slots), the least recently used are
-unloaded to make room, and a model unused for `--idle-minutes` is unloaded. A model answers one request at a time;
-others wait for it, unless it has slots (below).
+A model is loaded on first use (unless [`--load explicit`](#loading-only-when-told-to---load-explicit)) and kept loaded in a [`ModelPool`](/docs/guides/model-pool/): within `--budget-gb` (models' file sizes, plus a llama.cpp chat model's KV cache for its context and slots), the least recently used are
+unloaded to make room, and a model unused for `--idle-minutes` is unloaded. If the models in use still leave too little
+of the budget, a model goes over it only while the machine keeps a free-memory floor (an eighth of its memory, or of
+a container's limit in one, and at least 16 GiB, but at most a quarter); otherwise the request gets a `409` with code `insufficient_memory`, whose
+message says what the model needs, what is free and which models hold the rest, and whose `x-should-retry: false`
+header keeps OpenAI's clients from sending it again by themselves: it goes through only once memory is freed. A `--budget-gb` over the machine's
+memory less that floor (120 on a 121 GB machine, whose floor is 16 GB) is allowed, but the server logs a warning at
+start: loads within the budget aren't held to the floor, so they can leave less than it free. A model answers one
+request at a time; others wait for it, unless it has slots (below).
+
+### What `GET /v1/models` lists
+
+`GET /v1/models` lists every model a request may name here, each once, whether or not it is loaded: the `-m` models;
+those loaded or loading; the catalogue's models that are downloaded, by alias; the embedding models and rerankers
+known by name that are downloaded; models downloaded or loaded through the routes, by the name they were asked for;
+and every other GGUF model in the server's Hugging Face cache, by the `org/name:file` reference `fornax pull`'s "Try
+it" line gives (`unsloth/Qwen3-4B-GGUF:Qwen3-4B-Q4_K_M.gguf`), with its `kind` read from its header. So a model pulled
+with `fornax pull org/name:TAG`, or fetched by `hf download` or another Hugging Face tool, is listed and served at once,
+with no `-m` or restart, and stays listed once unloaded, as a catalogue model does.
+
+From the cache, only a model a request can run by reference is listed. Left out are:
+
+- a download still under way, and a split GGUF (`-00001-of-00003.gguf`) until every part is there, listed then once,
+  by its first part;
+- a vision or audio projector (`mmproj`), which loads only beside its model;
+- a file a catalogue set uses, listed as that set, by its alias, once the whole set is downloaded;
+- a file whose GGUF header can't be read;
+- a file that is no model to run on its own: an encoder for another model (a text encoder image and video models
+  use), an embedding model's encoder that sets no pooling type, an image, video or speech model's weights, or one
+  whose header doesn't say what it is for;
+- a file listed already by another name: the same file, loaded or asked for as `org/name:Q4_K_M`, is listed once,
+  by that name.
+
+Headers are read once per file and kept until the file changes, so listing a cache of many models again costs a walk
+of its folders, not a read of every file.
+
+### Load, unload and pin
+
+A host (a desktop app, Studio in server mode) can load a model before the first request needs it, keep it loaded, and
+free it again:
+
+| Route | What it does |
+|---|---|
+| `POST /v1/models/{id}/load` | loads the model unless it is loaded; again is fine |
+| `POST /v1/models/{id}/unload` | unloads it once the requests running on it have finished, and unpins it |
+| `POST /v1/models/{id}/pin` | loads it unless it is loaded, and keeps it loaded until it is unpinned or unloaded |
+| `DELETE /v1/models/{id}/pin` | unpins it: it stays loaded, and is unloaded as any other model is |
+
+`{id}` is a model as `GET /v1/models` names it, an `org/name:TAG` reference included
+(`POST /v1/models/someone/some-model-GGUF:Q4_K_M/load`). They need the server's key, as every `/v1` route does when
+one is set, and take no body, but for a load's or pin's optional context size ([below](#context-size)). They work only on models already on disk and never download: a name that names nothing
+here, or a model that isn't downloaded, is a 404 (`model_not_found`), except for an unpin or unload of a saved pin
+(below). A reference on a branch or tag (`@main`) is
+one too, as only the Hub can say which file it names now: name it without the revision, or at a commit.
+A model on disk that no route here runs (a model the language engine refuses, a reranker with `--engine jitllm`) is
+a 400 on `model`, as a request for it is: loading it would only hold memory.
+
+A load reports `loading` and then `loaded` in `GET /v1/models` as a request's load does, and logs the same lines; the
+route answers once it has loaded. Nothing is unloaded to make room for a load or a pin: either fits in the budget and
+keeps the free-memory floor as things are, or it is a `409` (`insufficient_memory`) whose message says what the model
+needs, what is free and which models hold the rest, the pinned ones included. Pinned models may take at most
+`--pin-cap-gb` together (`.pinCapBytes(...)`; by default half the budget, and never more than all of it, which the
+server refuses at start): a pin past that is a `409` too, naming the pinned models. Only a request's load unloads idle models
+to make room, never pinned ones, least recently used first.
+
+An unload never stops a reply under way: it waits for the model's running requests (a stream runs to its end), then
+unloads it. A request that comes meanwhile waits for the unload, then loads the model again. Unloading a pinned model
+unpins it; the server doesn't ask, so a UI that wants to (Studio: "qwen3-4b is pinned. Unload it anyway?") asks first.
+
+Each answer is the model as `GET /v1/models` lists it, so a `200` and every error say `id` and `pinned`; an error has
+them beside OpenAI's `error`. An `insufficient_memory` 409, from these routes or any request, also has its figures
+there, so a client needn't read them from the message: `needed_bytes`, `budget_bytes` (the whole budget),
+`available_bytes` (of the budget, or of the pin
+cap for a pin refused by that) and the `holders`, largest first, each with its `id`, `resident_bytes`, `pinned` and
+`in_use`. A pin refused for the pin cap has `pin_cap_bytes` too, the cap, which no other refusal has: its code is
+still `insufficient_memory`, and that field is how a client tells it apart (unpinning a model makes room for it,
+unloading one doesn't):
+
+```json
+{"error": {"message": "flux2-klein can't be pinned: it needs 7.6 GB, and 3.5 GB of the 12 GB pin cap is free: qwen3-4b (pinned, 8.5 GB) holds it. Unpin a model first, or raise the pin cap",
+  "type": "invalid_request_error", "param": "model", "code": "insufficient_memory"},
+ "id": "flux2-klein", "pinned": false, "needed_bytes": 8160437862, "available_bytes": 3758096384,
+ "budget_bytes": 25769803776, "pin_cap_bytes": 12884901888,
+ "holders": [{"id": "qwen3-4b", "resident_bytes": 9126805504, "pinned": true, "in_use": false}]}
+```
+
+fornax-api's `Fornax.load`, `unload`, `pin` and `unpin` call these routes when `fornax.server` names the server, and do
+the same in-process otherwise ([fornax-api](/docs/guides/fornax-api/#loading-unloading-and-pinning)). Fornax4j Studio
+connected to a server, in server mode or as a workspace in a Desk host, loads, unloads and pins through them, from its
+Models window, every kind of model the server lists alike: chat, vision, embedding, image, song, speech, transcription,
+stems and rerank (one loaded there that Studio doesn't run on a server yet, such as an embedding or speech model, is for
+the server's other clients, such as the host's apps): it offers them when `GET /health` says how the server loads (`load`), as a server with these routes
+does, and shows each refusal as the server's, under its name (fornax-api's own words about it, such as a reply it couldn't read, as fornax-api's, naming the server).
+
+```sh
+curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qwen3-4b/pin
+```
+
+Pins outlast a restart. The server saves the pinned models in its data directory, as `pins.json`
+(`{"pinned": ["qwen3-4b"]}`, each by its id, and `"context_lengths": {"qwen3-4b": 16384}` for those pinned with a
+size, which they are pinned with again (with `--engine jitllm`, which takes no size, at the default, the size kept); a file without sizes, as older servers wrote, pins each at the default), after
+every pin and unpin, and every unload of a pinned model. At
+start, before the `-m` models load and before it listens, it pins each saved model again, as `POST /pin` would, with
+either `--load`. The pins come first, so they win the budget: an `-m` model that doesn't fit beside them fails the
+start, as it would with no room, and its message names the pinned models holding the memory.
+
+A pin is saved with the `context_length` it asked for; a pin without one, of a model loaded with a size other than
+the default, with that size; a model pinned again without one keeps the size saved with it. Any other pin is saved
+without a size, and follows `--ctx` at the next start, a model loaded with a size equal to the default and then
+pinned without one included: once loaded, nothing tells that size from the default. A load with a size of a pinned
+model (one that failed, loaded anew with it) saves that size too. A pin that is refused saves nothing.
+
+Pins are absolute, so the file says what you pinned, not only what is pinned now. A saved pin that can't be honoured
+at start (the model isn't on disk, say on a disk not mounted yet or while it is downloaded again; its name names
+nothing here; it doesn't fit the pin cap or the budget; or its load fails) is logged with the reason and kept, and the
+server starts without it. The next start that can pins it again. Meanwhile `GET /v1/models` lists it, if its model is
+on disk, with `"pinned": true` and state `not_loaded`, and so does every model route's answer, errors included, and
+a request's `model_not_loaded` 409 with `--load explicit`. A load
+of it is a pin, so the pin is honoured as soon as it can be: `POST /load`, a request's load with `--load on-request`
+(one it downloads first, with `--allow-downloads`, too), or an `-m` model at start pins it, through the same checks as `POST /pin` (the pin cap and the budget, nothing
+unloaded to make room). If that pin fails, the load fails with it (a 409 that says why, or a start that fails for an
+`-m` model), and the pin stays saved: unpin it to load the model unpinned. Only an unpin or an unload lets a saved pin go. For a saved
+pin whose model isn't on disk, or isn't known, either one answers `200` instead of the `404` it gives any other such
+name: the model's listing if there is one, else just its id, `"pinned": false` and state `not_loaded`. A
+`pins.json` that can't be read is logged, and the server starts with nothing pinned; the next pin or unpin replaces
+the file.
+
+Each save writes a temporary file beside it and renames it into place, so a crash never leaves half a file. A save
+that fails (a read-only or full disk) is logged as a warning, and the route still answers `200`: the pin holds until
+the server stops, and the next pin or unpin saves the whole set again.
+
+Models named by Hub reference outlast a restart too, by the name they were asked for. Every GGUF model in the cache
+is listed and served by its `org/name:file` reference whether or not it was asked for
+([below](#what-get-v1models-lists)), but a model downloaded with [`POST /download`](#downloading-a-model), or loaded
+or pinned with `POST /load` or `/pin`, by another reference to the same file (`org/name:Q8_0`) is listed by that one
+instead, and kept so across a restart: the server saves each such model in the same data
+directory, as `requested.json` (`{"requested": ["org/name:Q8_0"]}`, each by its id as `GET /v1/models` lists it),
+once its download has finished or its load has succeeded; a download that fails or is stopped, or a load that is
+refused, saves nothing, and neither does a model given with `-m`, which is served whenever it is given. At start,
+before the pins are restored and before it listens, the server serves each saved model again whose files are in the
+model cache, with either `--load` and without `--allow-downloads`: listed as `not_loaded`, and loadable by
+`POST /load` or `/pin` (or by a request, with `--load on-request`). An unload or an unpin doesn't remove a model from
+the file: it is still on disk. Deleting its files does: the server has no route that deletes a model, so a start that
+doesn't find a saved model's files drops it from the file, logs that it did, and doesn't list it, as a catalogue model
+that isn't on disk isn't listed. Download it again to bring it back. A `requested.json` that can't be read is logged,
+and the server starts without those models; the next one saved replaces the file. Saves are written as `pins.json`'s
+are, and one that fails is logged as a warning, with the model served until the server stops.
+
+The data directory is `--data-dir DIR`, by default `FORNAX_DATA_DIR` if set, else `fornax/server` in the platform's
+place for an application's data: `~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, and
+`$XDG_DATA_HOME` (`~/.local/share`) on Linux. In Java, `.dataDir(path)` sets it; without one (the builder's default)
+nothing is saved, and pins, and models named by reference, last until the server stops.
+
+### Context size
+
+A language model's KV cache grows with its context, so the context it is loaded with is much of what it takes of the
+budget. A load or a pin of a chat model may say the context it wants, each slot's, in its body; without one it is
+loaded as `context_length` in `GET /v1/models` says:
+
+```sh
+curl -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+     -d '{"context_length": 16384}' http://127.0.0.1:54154/v1/models/qwen3-4b/load
+```
+
+The answer, as every model route's, is the model as listed, its `context_length` the size it now has. A size counts
+its KV cache in what the load takes, as a load without one counts the default's, so it is held to the budget as any load is. `context_length` is
+a whole number of 1 or more; any other is a `400` on `context_length`. One past the model's trained window is a `400`
+too, `context_too_large`, with `max_context_length` beside the error; one for a model a size means nothing to (an
+embedding model, a reranker, an image, speech, transcription, stems or song model), and any with `--engine jitllm`,
+whose KV cache can't be sized ahead of a load to hold it to the budget, is a `400`, `context_length_unsupported`. A size that doesn't fit is the `insufficient_memory` 409, with `budget_bytes` (the
+budget it was refused within) and the model's `max_context_length` beside its figures, so a client can offer a smaller
+one. A model loaded (or loading) with another size is a `409`, `context_mismatch`, with the `context_length` it has,
+and it is kept as it is: unload it first, then load it with the new size. A model that [failed](/docs/troubleshooting/#a-computation-in-this-model-failed) has no size
+to keep: a load with one loads it anew with that size. Of two loads under way at once asking for
+different sizes, or a load with a size while one without (a request's, say) is loading the model with another, the
+second is that `409` too, as it would be once the first had loaded. The same size again, or a load without one,
+answers the model as it is.
+
+A server from before context sizes ignores the body: it loads the model at its `--ctx` and answers `200`, the size
+dropped without a word. So a client checks first that `GET /health` says `"context_sizes": true`, and offers a size
+only then; fornax-api does, and refuses a sized load, pin or estimate against a server that doesn't say it
+([`UnsupportedByServerException`](/docs/guides/fornax-api/#loading-unloading-and-pinning)) rather than send it.
+
+Before a load or pin, a client can ask what each size would take:
+
+```sh
+curl -H "Authorization: Bearer $KEY" \
+     'http://127.0.0.1:54154/v1/models/qwen3-4b/estimate?context_length=8192&context_length=32768&context_length=65536'
+```
+
+```json
+[{"context_length": 8192, "memory_bytes": 3833856000, "fits": true, "budget_bytes": 25769803776,
+  "available_bytes": 5368709120, "pin_fits": false, "pin_reason": "pin_cap_exceeded",
+  "pin_cap_bytes": 12884901888, "pinned_bytes": 9126805504},
+ {"context_length": 32768, "memory_bytes": 7054548992, "fits": false, "budget_bytes": 25769803776,
+  "available_bytes": 5368709120, "reason": "insufficient_memory", "pin_fits": false,
+  "pin_reason": "pin_cap_exceeded", "pin_cap_bytes": 12884901888, "pinned_bytes": 9126805504},
+ {"context_length": 65536, "memory_bytes": 10275241984, "fits": false, "budget_bytes": 25769803776,
+  "available_bytes": 5368709120, "reason": "context_too_large", "pin_fits": false,
+  "pin_reason": "context_too_large", "pin_cap_bytes": 12884901888, "pinned_bytes": 9126805504}]
+```
+
+One entry for each `context_length` asked, in order: at least one, at most 16, each a whole number of 1 or more, or the
+route is a `400` on `context_length`. `memory_bytes` is what a load with that size takes of the budget, worked out as
+the load itself works it out, without loading anything; `-1` for a size past the window so large that it can't be
+sized at all. `budget_bytes` is the whole budget and `available_bytes` what
+is free of it now, as an `insufficient_memory` 409 names them, the model's own memory counted as free if it is loaded
+(as it would be unloaded before a load with another size). `fits` says whether a load would be let in now: past the
+window it isn't, else as a load is held (`memory_bytes` within `available_bytes`, and the free-memory floor kept). `reason` says why one doesn't fit: `context_too_large` (past `max_context_length`) or
+`insufficient_memory`.
+
+`pin_fits` says the same for a pin, by the pin's own check: a load that fits, and `memory_bytes` beside
+`pinned_bytes` (what the other pinned models hold) within `pin_cap_bytes` (the pin cap, `--pin-cap-gb`), the model's
+own pin counted as free if it is pinned. So a size may fit for a load and not for a pin, as 8192 tokens don't above,
+beside an 8.5 GB pinned model. `pin_reason` says why a pin wouldn't be let in, as the pin checks, in this order:
+`context_too_large`, `pin_cap_exceeded` (its refusal is the `insufficient_memory` 409 with `pin_cap_bytes`), then
+`insufficient_memory`. A model not on disk is a `404`, and one that takes no size a `400`, as for a load. Nothing is
+loaded or unloaded.
+
+### Downloading a model
+
+`POST /v1/models/{id}/download` downloads a model to the server's model cache in the background, and doesn't load it,
+so that a client (an app that embeds the server, or Fornax4j Studio connected to it) can offer to get a model without
+anyone running `fornax pull` on the server's machine. It takes what `fornax pull` takes: a catalogue alias, an
+`org/name:TAG` reference or `org/name@<commit>:TAG` (never a path or a URL), with the same file checks (the sha256 a
+reference pins too). Like the other model routes, it takes no body and needs the server's key. It answers `202` with
+the model as `GET /v1/models` lists it, downloading; a model on disk already is a `200`, and nothing is downloaded.
+`--allow-downloads` isn't needed: the route is an explicit, keyed action, not a request quietly fetching the model it
+names, and a model downloaded so is served after, as an `-m` model is, and after a restart too while its files are on
+disk, if the server has a data directory ([below the pins](#load-unload-and-pin)). A catalogue model no
+route here serves (a segmentation model), a reranker with `--engine jitllm`, a path or a URL is a `400`, and a name that names no model a
+`404` (`model_not_found`), before anything is downloaded.
+
+While it runs, the listing says how far it has got, so one poll of `GET /v1/models` shows every download:
+
+```json
+{"id": "qwen3-4b", "object": "model", "kind": "chat", "loaded": false,
+ "state": {"status": "downloading", "progress": 0.42, "downloaded_bytes": 1063256064, "total_bytes": 2497281120},
+ "resident_bytes": 0, "pinned": false, "capabilities": ["chat"]}
+```
+
+It has no `size_bytes` or `disk_bytes` until it is done: its files aren't all there to size.
+
+The bytes count only the files still missing (a model partly downloaded resumes where it was), and are left out where
+not known yet. Once it is done the model is `not_loaded`; one that failed says why in `state.error`, until its next
+download or until the model is on disk some other way (the `202` itself says so for one that failed before the server answered):
+
+```json
+"state": {"status": "not_loaded", "error": {"code": "checksum_mismatch", "message": "..."}}
+```
+
+One model downloads once at a time: a second `POST` joins the download under way. Two download at once; more wait
+their turn, listed as downloading from what is on disk already. Before it starts, the free disk is checked against what it will download
+(less the reserve Fornax keeps free), and a model that doesn't fit is a `409`, with nothing downloaded:
+
+```json
+{"error": {"message": "qwen3-4b needs 2.3 GB more in hub, which has 1.1 GB free. Free some space, evict a model, or point HF_HUB_CACHE at a bigger disk.",
+  "type": "invalid_request_error", "param": "model", "code": "insufficient_disk"}}
+```
+
+The Hub's refusals are its codes: a reference the Hub hasn't is a `404` (`model_not_found`); a gated repo the server's
+token can't read, a rate limit, a hash that doesn't match, or a Hub that can't be reached is a `502`
+(`hub_access_denied`, `hub_rate_limited`, `checksum_mismatch`, `hub_unreachable`, `hub_error`); a server with
+`HF_HUB_OFFLINE` set is a `503` (`hub_offline`); and a cache it can't write a `500` (`cache_not_writable`). A failure
+after it started gives the same code in `state.error`. Messages never name the server's directories.
+
+`DELETE /v1/models/{id}/download` stops the download and deletes its partial files (those a failed download left
+too), and answers `200` with the model as listed after, whether or not one was under way (a path, which nothing
+downloads to, is a `400`).
+
+A host that manages models another way starts the server with `--no-download-route` (`.downloadRoute(false)`): both
+routes are then a `404` (`download_route_off`), and `/health` says `"downloads": false` (else `true`), so a client
+can hide its "get this model" before anyone asks. fornax-api's `Fornax.download` calls this route when `fornax.server`
+names the server ([fornax-api guide](/docs/guides/fornax-api/#downloading-a-model)). A catalogue set of several files
+(an image model's diffusion model, VAE and text encoder; ACE-Step with its LM) is one download by its id: every part
+not on disk yet, the listing's bytes the whole set's. Fornax4j Studio connected to the server offers the catalogue's
+sets of every kind the server serves from its Get models (chat, vision, embedding, rerank, image, song, speech and
+transcription, Qwen3-ASR's, the embedding sets `all-minilm-l6-v2`, `bge-small-en-v1.5`, `nomic-embed-text-v1.5`,
+`qwen3-embedding-0.6b` and `bge-m3` and the reranker `qwen3-reranker-0.6b` among them; not video yet, which
+Studio makes on its own computer), and gets them through this route by their ids, with its progress, cancel and
+refusals as for a chat model.
+
+```sh
+curl -X POST -H "Authorization: Bearer $KEY" http://127.0.0.1:54154/v1/models/qwen3-4b/download
+```
+
+### Loading only when told to: `--load explicit`
+
+By default (`--load on-request`) a request that names a model on disk but not loaded loads it, unloading idle models
+to make room. A host that shares the machine with other work (a desktop app) can start the server with
+`--load explicit` (`.loading(LocalRuntime.Loading.EXPLICIT)`) so that no client quietly loads a 20 GB model: only
+`POST /v1/models/{id}/load` and `/pin` load one then, and the `-m` models still load at start. A request for a model
+that isn't loaded, of any kind (chat, embeddings, reranking, images, image edits, speech, transcription, stems, songs,
+video), is a `409` and loads nothing:
+
+```json
+{"error": {"message": "qwen3-4b is not loaded; load it first (it needs 2.5 GB). This server loads a model only when told to: POST /v1/models/{id}/load or /pin",
+  "type": "invalid_request_error", "param": "model", "code": "model_not_loaded"},
+ "id": "qwen3-4b", "pinned": false, "size_bytes": 2684354560}
+```
+
+`size_bytes` is what loading it takes of `--budget-gb` (the `resident_bytes` it will have), for a host weighing
+whether to load it: the same as its `size_bytes` in `GET /v1/models`. Like `insufficient_memory`, the 409 has `x-should-retry: false`, so OpenAI's SDKs don't send it
+again by themselves. A model loaded or pinned answers as ever. A request for a model that a `/load` or `/pin` is
+loading waits for that load and runs on it, or, if the load fails, is refused. Once a model is unloaded (with
+`/unload`, after `--idle-minutes`, or after it failed), requests for it are refused again until it is loaded.
+
+Nothing is downloaded for a request either, `--allow-downloads` or not: a model not on disk is a 404 that says to
+download it (`fornax pull`) and then load it. With `--load explicit`, `--allow-downloads` only lets requests and the
+model routes name any model on disk (an `org/name:TAG` reference, a path), not just the `-m` ones and catalogue models.
+`GET /health` says which way the server loads (`"load": "explicit"`).
 
 ### Many clients at once: `--parallel`
 
 `--parallel N` (`.parallel(N)`) loads each language model with N
 [slots](/docs/guides/language-models/#many-requests-at-once-slots): it answers N chat requests at once, decoding them
 together in one batch (continuous batching, as llama-server's `-np` does), and more wait for a free slot. Each slot has
-its own `--ctx` tokens, so the context takes N times the memory, and `--budget-gb` counts it (the KV cache's size, from
+its own context (`--ctx` tokens, or a load's `context_length`), so the context takes N times the memory, and `--budget-gb` counts it (the KV cache's size, from
 the model's header, besides its files). A client that hangs up, or whose deadline passes, stops only its own request.
 A streaming client that reads more slowly than the model generates is never waited for, which would hold up every
 slot: once it falls a whole buffer behind (1024 pieces), its request stops with an error event
@@ -158,10 +1300,32 @@ and one with slots batches there. The
 
 The `-m` models are downloaded first if need be (after the port is taken, so a port in use or a bad `--host` is said
 before any download) and loaded before the server starts answering. The first chat model
-answers a request that names none. A reference or path is loaded for embeddings when its GGUF header says it is an
-embedding model (its pooling type is mean, CLS or last token, as Qwen3-Embedding's and bge-m3's are), and for chat when
-it says otherwise (a chat model's has none; a reranker's is rank). A header that doesn't say (no pooling type) leaves it
-to the name: one with "embed" in it is loaded for embeddings, any other for chat.
+answers a request that names none. A reference or path is loaded for stem separation when its GGUF header is
+stems.cpp's (it has `stems.model`, as HTDemucs' has), for reranking when its header says it is a
+reranker (its pooling type is rank, as Qwen3-Reranker's is), for embeddings when it says it is an embedding model (its
+pooling type is mean, CLS or last token, as Qwen3-Embedding's and bge-m3's are), and for chat only when it is a
+language model llama.cpp's chat path loads: its header has a tokenizer (`tokenizer.ggml.model`), and its architecture
+is none of those known to be something else. A language model's header without a pooling type leaves it to the name:
+one with "embed" in it is loaded for embeddings, any other for chat. An embedding or reranking model's encoder (`bert`,
+`nomic-bert`, `jina-bert-v2`, `modern-bert` and the like) without one, as older conversions of MiniLM and BGE are, is
+neither: llama.cpp pools nothing with it, so it is refused, saying so, and isn't listed; a conversion that sets its
+pooling type runs. Only a header says a GGUF is a reranker, as
+llama.cpp reranks by it alone; the name (its file or repository name, with "rerank" in it) says so only until a
+reference is downloaded, as a name with "demucs" in it says a GGUF is for stem separation, and a reference not yet
+downloaded is taken for chat by its name until its header is here to read.
+
+A GGUF that is no model to run on its own is loaded for nothing, and isn't listed: a request that names it, a `-m` or
+a load is refused, a `400` on `model` saying what it is. That is an encoder for another model (its architecture is
+`t5encoder`, a text encoder that image and video models use, such as UMT5-XXL, or `clip`, a projector or an image
+model's text encoder: "a text encoder that image and video models use (t5encoder), not a model to run on its own"); an
+image or video model's weights (`flux`, `sd1`, `sdxl`, `sd3`, `lumina2`, `qwen_image`, `ltxv`, `wan` and the like),
+which run only as part of their catalogue set, beside its text encoder and VAE; a text-to-speech model's language model
+(`qwen3tts`, `zonos3`, `kokoro`, `tiny-voca` and the like, or a chat model's architecture whose model card tags say
+`text-to-speech` and not chat, as Chatterbox's and Soprano's do, or one beside a projector that makes speech), which
+speaks only with its projector, as a catalogue set; a speech-recognition model's language model (a chat model's
+architecture beside a projector that only hears speech), which transcribes only as a catalogue set;
+and a GGUF whose header has no tokenizer and names none of these, which Fornax4j can't tell, rather than take for chat.
+This is read from the file each time, so a file downloaded before is listed by what it is now.
 
 ## Options
 
@@ -171,8 +1335,29 @@ fornax server [-m MODEL]... [options]
   --port N             default 54154
   --host ADDR          default 127.0.0.1 (this machine only); 0.0.0.0 for every interface, with an API key
   --api-key K          require Authorization: Bearer K (default FORNAX_API_KEY, if set)
+  --keys FILE          take the named keys in FILE, made with fornax server keys add (default
+                       FORNAX_KEYS_FILE, if set); with --api-key, either works
   --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
-  --budget-gb N        memory for loaded models, by their files' size (default 24)
+  --plugins FILE       load the plugins FILE lists, each jar pinned by its SHA-256, into this process,
+                       sharing its models (default: plugins/plugins.properties in --data-dir, if it
+                       is there); the file and its folders must be root's or the server's user's,
+                       written by no one else; see the server guide's Plugins
+  --voice-plugin NAME  serve voice on this computer through the plugin NAME (one that listens and
+                       speaks): GET /api/voice, and voice-only keys per user at /api/voice/keys,
+                       beside /v1 and under its keys; see the server guide's Plugins
+  --budget-gb N        memory for loaded models: their files and the KV caches of llama.cpp chat
+                       models, Qwen3-ASR and LFM3-Audio (default: this machine's memory less the
+                       free-memory floor, within what its GPU may hold; 24 where it can't be read)
+  --pin-cap-gb N       the most of --budget-gb pinned models may take together (default half of it;
+                       at most all of it)
+  --load WHEN          on-request (default): a request naming a model not loaded loads it; explicit:
+                       it is refused (409) and only POST /v1/models/ID/load or /pin load a model, so no
+                       client quietly loads a large one (the -m models still load at start)
+  --data-dir DIR       where the pinned models, and those downloaded or loaded by reference, are saved,
+                       to come back at the next start (default FORNAX_DATA_DIR, if set, else
+                       $XDG_DATA_HOME/fornax/server or ~/.local/share/fornax/server); its videos
+                       folder keeps the video jobs' mp4s, a folder per server, deleted
+                       when it stops (or at a later start, if it didn't stop cleanly)
   --idle-minutes N     unload a model unused this long (default 15; 0 = never)
   --ctx N              context size for language and embedding models (default 8192; 0 = the model's own;
                        jitllm's embedding models: at most 2048)
@@ -180,13 +1365,83 @@ fornax server [-m MODEL]... [options]
                        (default 1); each gets its own --ctx, which --budget-gb counts. Vision models: 1
   --engine E           what runs language and embedding models: llama.cpp (default) or jitllm, a Java
                        engine on the GPU through TornadoVM (needs TORNADOVM_HOME; no tools, JSON
-                       schemas, images or --parallel)
+                       schemas, images, --parallel or BERT embedding models such as bge-m3)
   --allow-downloads    let a request name any model, downloading it on first use (default: only the -m
-                       models and catalogue models already downloaded)
+                       models and models already downloaded: catalogue models, and GGUFs in the cache
+                       by org/name:TAG); with --load explicit, any model on disk, as nothing is
+                       downloaded then but the -m models
+  --no-download-route  refuse POST /v1/models/ID/download (404): for a host that manages its models
+                       another way
+  --exit-on-stdin-eof  stop when stdin ends: for a program that starts the server with a pipe to its
+                       stdin, which closes when that program ends, however it ends. A terminal,
+                       /dev/null or a file as stdin is refused (Linux and macOS)
+  --shutdown-seconds N how long stopping (Ctrl-C, a signal, --exit-on-stdin-eof) waits for a model's
+                       load or call under way before it exits anyway, naming the model in the log
+                       (default 10)
+  --progress-file F    write how far startup has got to F, replaced whole at each step, for a program
+                       that shows a bar: {"schema":1,"done":D,"next":N}, 0 <= D <= N <= 1; D = N = 1
+                       just before the URL is printed
 ```
 
-`FornaxServer.builder()` has the same settings, plus the hub to download with, a download progress listener, a
-log line consumer, the largest request body (`maxBodyBytes`) and the most request body held at once
+`fornax server keys add|revoke|list` manages the keys file (see [API keys](#api-keys)).
+
+A port in use stops `fornax server` at start (`can't listen on 127.0.0.1:54154 …; try another --port`), before any
+model is downloaded or loaded. The server inside Fornax4j Studio's backend (`FORNAX_STUDIO_ENGINE=server`) also
+listens on 54154, and when that is taken (by a `fornax server`, or a second Studio) it listens on a free port instead,
+on 127.0.0.1 still: its log and Studio's `GET /api/placement` give the address. An app that embeds the server can do
+the same: a busy port fails `FornaxServer.Builder.build()` with a `java.net.BindException`, leaving nothing running,
+and `port(0)` then picks a free port, which `port()` and `url()` give.
+
+### Run it as a child process: `--exit-on-stdin-eof`
+
+An app that starts `fornax server` itself (a desktop app bundling it, say) wants it gone when the app goes. If the app
+is killed (SIGKILL, a crash), its own clean-up never runs, and the server would be left holding its port and its
+models. With `--exit-on-stdin-eof`, the server reads its stdin, ignoring whatever is written there, and when stdin
+ends it logs `stdin closed: shutting down`, stops as Ctrl-C would (requests in flight are stopped and the models
+unloaded) and exits with status 0. The app starts it with a pipe to its stdin, keeps that pipe open and writes nothing;
+the operating system closes the pipe when the app ends, however it ends:
+
+```text
+fornax server -m qwen3-4b --port 0 --exit-on-stdin-eof   # the first line on stdout is the URL to use
+```
+
+Java's `ProcessBuilder` gives the child a pipe by default; so do Node's `spawn` (a socket, which works as well) and
+Python's `subprocess.Popen(..., stdin=subprocess.PIPE)`. On Linux and macOS the server refuses to start with the flag
+when its stdin can't do this: a terminal (which doesn't end when the app does), `/dev/null` (which ends at once) or a
+file (which ends once read); leave the flag out to run it by hand. On Windows stdin isn't checked: the end of whatever
+stdin is stops the server.
+
+However it is stopped (stdin's end, Ctrl-C or a signal), the server waits at most `--shutdown-seconds` (10 by default)
+for the models' loads and calls under way before it unloads them. A load stuck in native code can't be cancelled, so
+when the time runs out the server logs which model it stopped waiting for (`stopped waiting after 10 s for qwen3-4b
+(chat) to finish loading`) and exits anyway: the process's end frees the model's memory.
+
+### Show its startup: `--progress-file`
+
+An app that starts the server has nothing to show until the URL is printed, which, with `-m` models to download and
+load, can take minutes. With `--progress-file F`, the server writes how far its start has got to `F` after each step,
+for the app to draw a bar from:
+
+```json
+{"schema": 1, "done": 0.42, "next": 0.97}
+```
+
+`done` is the fraction of the start finished, and `next` is where the step under way ends: a bar can fill to `done`
+and creep towards `next` while it waits. `0 <= done <= next <= 1`, and neither goes down. Each report replaces the file
+whole (it is written beside it, then renamed over it), so a reader never sees half of one, and the file holds nothing
+else: no keys, no paths, nothing of the models.
+
+The steps are the JVM's start, the server made (its keys read, its port bound), each `-m` catalogue model downloaded if
+it isn't here, and each `-m` model loaded. Each is weighted by the seconds it is expected to take, measured: a load by
+its files' size, a download by its size at a nominal 50 MB/s once the Hub says how big it is. While a download runs,
+`done` follows its bytes, and while a language or embedding model loads, llama.cpp's own report of its load. The last
+report, written just before the URL is printed, is `done = next = 1`. A start that fails leaves its last report there,
+and the process exits with its message, as without the flag. The format is Embabel Worlds' own for its startup bar.
+
+After the start, `GET /v1/models` says which models are loading, and how far ([above](#endpoints)).
+
+`FornaxServer.builder()` has the same settings (`keysFile(Path)` for `--keys`), plus the hub to download with, a download progress listener, a
+listener told which `-m` model loads next and how far it has got (`preloading`), a log line consumer, the largest request body (`maxBodyBytes`) and the most request body held at once
 (`maxBufferedBytes`).
 
 ## Limits
@@ -194,19 +1449,43 @@ log line consumer, the largest request body (`maxBodyBytes`) and the most reques
 So that one request can't take all the memory, or a model for days, a request beyond these is refused (400, or 413
 for the body):
 
-- the body: 64 MB (`maxBodyBytes`), with JSON nested at most 128 levels deep
+- the body: 64 MB (`maxBodyBytes`), with JSON nested at most 128 levels deep, and a multipart form of at most 100
+  parts
 - chat: images of up to 67 megapixels in all; 4 `stop` sequences of up to 256 characters each; the reply is at most
   the context (`--ctx`), less the prompt
 - embeddings: 2048 inputs, each within the context
-- images: 4 megapixels each, 8 a request, 100 steps
+- rerank: a query of 32768 characters; 1000 documents, each within the context together with the query
+- images: 4 megapixels each, 8 a request, 100 steps; a prompt of up to 4000 characters, as OpenAI's
+- image edits: as images, and each file sent a PNG or JPEG of at most 50 MB and 16 megapixels, as many as the model
+  takes (3 or 4); one edit is decoded and run at a time, others wait with just their bytes. An edit refused for its
+  fields, its prompt, its model, its number of images, its mask, or a file's type, bytes or pixels (read from its
+  header) is refused before it waits; a file whose header reads but whose image doesn't decode is refused only in its
+  turn, as it is decoded then
 - speech: 4096 characters
 - transcription: a WAV at 8 to 384 kHz (the body limit is about 35 minutes of 16 kHz 16-bit mono). Decoded, a WAV
   is several times its size, so one is decoded at a time, while it is transcribed; others wait with just their bytes
+- stems: a WAV at 8 to 384 kHz, of at most 15 minutes, and above 48 kHz as many samples as 15 minutes at 48 kHz (the
+  body limit is about 6 minutes of 44.1 kHz 16-bit stereo). One song is decoded, separated and sent at a time; others
+  wait with just their bytes
+- songs: 600 seconds, 100 steps, 8192 characters of lyrics, 2048 characters of prompt; one song is made and sent at a
+  time
+- video: sides of 128 to 1536, 313 frames (and width × height × frames at most 1536 × 1536 × 49), 60 fps, 100 steps, a prompt of 4000 characters, a first frame as an image edit's; one
+  clip is made at a time and 4 more may wait (a fifth is a 429); the clips kept take at most 2 GB, and at most 100 jobs
+  are kept, for an hour each
 
 A request's body is read whole before it waits for its model, and kept until it is answered. So that many at once
 can't fill the heap, the bodies held at once are limited to 256 MB in all (`maxBufferedBytes`, at least
 `maxBodyBytes`): past that, a request is answered 503 (`server_busy`, with `Retry-After: 1`) rather than queued, and
 the OpenAI clients retry it.
+
+A request whose model [failed](/docs/troubleshooting/#a-computation-in-this-model-failed) while it computed is answered 503
+with the code `model_failed`, and a header (`x-should-retry: false`) by which OpenAI's clients don't send it again by
+themselves: the same request may make the model fail again. The model is freed, and the next request loads it anew. If
+the GPU device was lost, the message says to restart the application (here, the server), and every request that needs a model loaded is answered
+so, with that message, until it is. The message is one of two fixed sentences (fornax-api's
+`ModelFailedException.FAILED` and `DEVICE_LOST`, which its client throws as a `ModelFailedException`, as in-process),
+deliberately short: what failed, and where (a model's path, a worker's pid, the backend's own words), goes to the
+server's log, not to the client.
 
 A refused request's body (a 413, a 503, a 403) is read to its end first, up to 64 KB more of it, so that the client
 gets the error rather than a reset connection. Past that, the error says `Connection: close`, and a client still
@@ -226,6 +1505,13 @@ FORNAX_OPTS=-Dsun.net.httpserver.maxReqTime=600 fornax server -m qwen3-4b
 Leave `sun.net.httpserver.maxRspTime` unset: its clock runs from the request's end to the reply's, so it would cut
 off a long stream, or a request waiting for a model to load.
 
+## Plugins
+
+A plugin runs inside the server's process and uses the server's loaded models and memory budget, rather than a second
+process that loads the same models again: a protocol or an endpoint added without forking the server. Nothing loads
+unless the plugins file lists it, with its jar's SHA-256: `plugins/plugins.properties` in the data directory
+(`--data-dir`), or the file `--plugins FILE` names. See [Server plugins](/docs/guides/server-plugins/).
+
 ## Who may call it
 
 The server listens on 127.0.0.1 unless `--host` says otherwise, so only programs on the same machine can reach it.
@@ -237,8 +1523,205 @@ That alone doesn't keep out the web pages open in your browser, which can send r
 - **A request from a web page is refused** (403): browsers send an `Origin` with every cross-origin request.
   `--cors https://app.example` allows that origin, which then gets CORS headers, its preflight answered and the
   response readable (a refusal too, so a page can tell a missing API key). `--cors '*'` allows any origin.
-- **`--api-key`** (or `FORNAX_API_KEY`) makes every request need `Authorization: Bearer <key>` (401 otherwise), which
+- **`--keys FILE`** or **`--api-key`** makes every request need `Authorization: Bearer <key>` (401 otherwise), which
   is what the OpenAI clients send as their `api_key`. Set one before listening on another address: the `Host` check
-  is off then, as other machines reach it by other names.
+  is off then, as other machines reach it by other names. See [API keys](#api-keys).
 - **A server error (500) names the file that failed, not its directory**, so a caller doesn't learn the machine's
   paths.
+
+## API keys
+
+A server that other machines can reach needs keys. `fornax server keys` makes named ones, kept in a file that the
+server reads with `--keys FILE` (or `FORNAX_KEYS_FILE`; `FornaxServer.builder().keysFile(path)` in Java):
+
+```sh
+fornax server keys add laptop --file ~/.config/fornax/keys     # prints the key, once
+fornax server keys add ci --file ~/.config/fornax/keys
+fornax server keys list --file ~/.config/fornax/keys           # names and dates, never keys or hashes
+fornax server --host 0.0.0.0 --keys ~/.config/fornax/keys
+fornax server keys revoke laptop --file ~/.config/fornax/keys  # refused within a second, no restart
+```
+
+`add` makes `~/.config/fornax` (0700) if it is missing, but not inside a directory its group may write: under a
+umask of 002 (Ubuntu's, for a user with a group of their own), `~/.config` is 0775, so run `chmod g-w ~/.config`
+first, which `add` tells you to do if it is needed. The server, and `add` and `revoke` on a file already there, refuse
+it too, as they refuse any directory on the path that group or others may write.
+
+`--file` defaults to `FORNAX_KEYS_FILE`; with neither, `keys` refuses rather than guess a place. A client sends its
+key as `Authorization: Bearer <key>`, which an OpenAI client does with `api_key="fxk_..."`. fornax-api's client throws
+a key the server refuses (a 401 or 403) as a `ServerRefusedException`, naming the server and the status, never the key
+([When it fails](/docs/guides/fornax-api/#when-it-fails)).
+
+- **Making one.** `add NAME` makes a key, `fxk_` and 32 random bytes (base64url), adds its line to the file (making
+  the file, and its directory, if missing), and prints the key to stdout, once, with "Shown once: store it now." on stderr. Nothing
+  keeps the key: lost, revoke it and add another. A key that can't be printed (stdout closed) isn't added. A name is 1 to 64 of `a-z 0-9 . _ -`, starting with a letter or
+  digit (but not `fxk_`, which would put the key prefix in the log), and is unique in the file; `default` is `--api-key`'s.
+- **The file** holds one line per key, `NAME sha256:<hash> created=<date>`, with blank lines and `#` comments
+  allowed. It holds the key's SHA-256, never the key, so reading it gives no key away and grants no access. It does
+  let its reader impersonate the server to clients that check
+  [attestation](#checking-its-your-server), since the hash is what the server answers with: keep the file private.
+  A fast hash is right for a
+  key of 256 random bits, where a slow one, as a password needs, would protect nothing and cost every request.
+  `add` and `revoke` write it through a temporary file and a rename, so a server never reads half of one, under a
+  lock file (`FILE.lock`) so that two at once keep both their changes, and flush the directory after the rename, so
+  a crash can't bring a revoked key back. A file they make is readable by its owner alone (0600, and a directory
+  `add` makes for it 0700, on POSIX); one they rewrite keeps its permissions and, where the user running them may set
+  it, its group. A group they can't keep gets no access, rather than the old group's going to theirs. A file over
+  1 MiB isn't a keys file, and is refused.
+- **Where the file lives.** Keep it in a directory only its owner can write, such as `~/.config/fornax` (0700), which
+  `add` makes so if it is missing, in a directory of the user's that neither its group nor others can write. Every
+  directory above it, up to `/`, must be root's or yours, and not writable by group or others, except a sticky one
+  such as `/tmp` (others can't rename what isn't theirs in it); links on the way must be root's or yours too. That is
+  sshd's StrictModes rule: whoever could write a directory on the path could rename the keys file's directory away
+  and put their own in its place. Since `add` and `revoke` are often run as root, on POSIX they refuse to work in a
+  directory that its group or others may write (`/tmp` included), or that the user running them doesn't own, or
+  under a path that breaks that rule, and they refuse a keys file that is a symbolic link or isn't a regular file:
+  give the path of the file itself. Links in the directory's own path (`~/.config` linked into a dotfiles
+  repository) are fine when they and their directories are yours. Once checked, they work in the directory by its
+  file descriptor, so a rename on its path afterwards can't move the write elsewhere. Run them as the owner of the file and its directory
+  (for a service user's file, `sudo -u fornax fornax server keys revoke …`): they refuse a file or directory someone
+  else owns, as the rewrite would become theirs and the server could no longer read it, and `sudo fornax server keys
+  add` would otherwise make a root-owned file the service can't read.
+- **Names are labels, not permissions.** Every key may do everything. A name says in the log who called, and is what
+  `revoke` takes.
+- **Revoking** takes effect without a restart: the server looks at the file again at most once a second (comparing
+  a hash of its content, so two saves in one second at the same size are still seen), and refuses the key from
+  then on. A request already under way when its key is revoked runs to its end: a long streaming chat can outlive
+  its key.
+- **`--api-key`** still works, alone or with `--keys`: its key is one more, named `default`, held only as its
+  SHA-256. For anything reachable from a network, prefer `keys add`: a key you choose by hand is as strong as your
+  choice, while `add`'s is 256 random bits; and each client's own key can be revoked without changing the others'.
+
+What the log says: an authorised request's line ends with `key=NAME` (`POST /v1/chat/completions 200 1.20s
+key=laptop`); a refused one logs `refused: invalid API key from 192.0.2.7`, the address alone; the keys in use are
+logged at start and when the file changes (`API keys: 2 (laptop, ci)`). The `Authorization` header, the key, any
+part of it and its hash are never logged. Without keys, the log is as it was. In code, the server's own key, its
+client's (fornax-api's `FornaxConfig`) and the Hub download's token are held as an `org.fornax4j.api.Secret`, whose
+`toString()` is only its kind and a marker (`fxk_…[hidden]`, `hf_…[hidden]`, or `[hidden]` alone), so a config or a
+record printed into your own log shows no key either; `reveal()` gives the value where it is used.
+
+It fails closed:
+
+- **A server started with `--keys` never runs open.** An empty file, or one with only comments, refuses every
+  request (401), rather than being taken for "no keys".
+- **A bad file at start stops it**, with the reason: missing, unreadable, malformed (by line number), a duplicate
+  name, the same key under two names (revoking one would leave it working), the name `default`, a hash tag other
+  than `sha256:`, over 1 MiB, or not a regular file (a FIFO would hold the server's read for ever). So, on POSIX, does
+  a file that its group or others may write, or that is in a directory they may write (for a link, each link's
+  directory too), or that has a directory on its path, up to `/`, that they may write (sticky ones such as `/tmp`
+  aside): they could add a key of their own. So does a file, or a directory or link on its path, that isn't owned by
+  root or by the user the server runs as: a root-owned file, group `fornax`, 0640, read by a server running as
+  `fornax`, is fine. The error says which, and the `chmod` that fixes it (`chmod go-w ~/.config/fornax/keys`), or,
+  for a shared directory such as `/tmp`, to move the file.
+- **A file that turns bad while it runs** (deleted, unreadable, edited into something malformed, replaced by a FIFO,
+  or made writable by others, or a directory above it) makes every request a 503 (`server_error`, "the server's API keys couldn't be read"), and logs the
+  reason once, not per request. Once the file is good again, the server takes its keys at the next look.
+- **A file that stops answering** (a hung network or FUSE mount) doesn't keep old keys working: once a look at it
+  has gone 5 seconds without an answer, every request is a 503 until it answers, and that is logged once.
+
+On POSIX systems (Linux, macOS), the server also warns at start when the file is readable by its group or others, and
+says which bits to take away (`chmod o-r`, say); leave the group's if the server reads the file through its group.
+These checks are POSIX only, as are keeping a rewritten file's group and refusing a directory or file someone else
+owns, and so is working in the directory by its file descriptor: on Windows they are skipped, and a file `add` makes there gets the directory's usual permissions. A keys file
+that is a symbolic link is refused by `add` and `revoke` everywhere.
+
+Not yet: keys that expire, keys limited to some endpoints or models (scopes), throttling a caller that keeps sending
+wrong keys, and cutting off a request under way when its key is revoked.
+
+## Checking it's your server
+
+A client that starts a server, such as a desktop app, talks to it on a loopback port. If the server crashes, another
+local process can take that port, and the client would send it the API key and the user's prompts. A client that
+holds a key can ask the server to prove it holds the key too, before it trusts the reply. This is Desk's
+hosted-backend attestation, with Fornax4j's labels.
+
+On each request, the client sends one header:
+
+```text
+X-Desk-Challenge: <nonce>.<mac>
+K     = SHA-256(the API key's UTF-8)                                      32 bytes
+nonce = base64url(16 random bytes, new for every request)                 22 characters
+mac   = base64url(HMAC-SHA256(K, "fornax-challenge.v1." + nonce))         43 characters
+```
+
+If the challenge was made with one of the server's keys (`--keys`' or `--api-key`'s), every response to that request
+carries the answer, which the client checks against its own computation, comparing in constant time:
+
+```text
+X-Desk-Attestation: base64url(HMAC-SHA256(K, "fornax-attest.v1." + nonce))
+```
+
+base64url is unpadded everywhere, and both MACs are compared as text. K is the SHA-256 the keys file stores, so a
+named key needs nothing new, and the server never holds a key itself.
+
+The client takes a response as its server's only if it carries exactly one `X-Desk-Attestation`, equal to the answer
+for the nonce it sent on that request. A response with no answer, two, or a wrong one is from something else (or a
+server that no longer has the key): drop it, and stop using the server. Treating a missing answer as "this server
+doesn't attest" would let any process that took the port pass, as it only has to leave the header out.
+
+The answer protects responses, not the key a request carries, which has gone out before the answer comes back. So:
+
+1. **Put a challenge on every request**, each with a new nonce, not only on the first.
+2. **Probe right before the key's first request**: `GET /health` with the challenge and no `Authorization` is
+   refused (401) and answered, and the key hasn't left the client.
+3. **Send the key on the connection that answer came on**, where the client can pin one (keep-alive; the 401 leaves
+   it open). A process that took the port after a crash can only be reached on a new connection.
+4. **Drop any response without the right answer, and stop using the server**: no more requests, and no key, until
+   the client has started it again or probed it anew.
+
+What is left: a request that carries the key on a new connection (the old one closed, or a client that can't choose
+its connection) can still reach an impostor that took the port after the probe; the client sees it only from the
+missing answer, after the key has gone. That is why the probe comes right before, on the same connection.
+
+- **Every response is answered**: 401s, 404s, 405s, 413s, 503s, other error bodies, streams, CORS preflights,
+  `/health` and `/v1/models`. The answer is set as soon as the request passes the `Host` and `Origin` checks, before
+  anything else is written; the server's only 403s are those checks' refusals, which get none (below).
+- **No answer**, and the request is served as if it carried no challenge, when the challenge is missing, malformed
+  (not 22 base64url characters, a dot, and 43), sent twice, or made with no key the server has. A request refused for
+  its `Host` or `Origin` gets no answer: it was meant for some other server, or sent from a web page. A server with no
+  keys gives no answer, nor does one whose keys file can't be read (while it answers 503), nor a key whose hash is
+  the empty string's.
+- **Requests the JDK's HTTP server refuses before Fornax4j sees them carry no answer**: a malformed request line or
+  URI (400), a header name with illegal characters (400), a bad or conflicting `Content-Length` or
+  `Transfer-Encoding` (400, 501), a target that isn't a path, such as `OPTIONS *` (404), and headers over the JDK's
+  limits (`sun.net.httpserver.maxReqHeaderSize`, `maxReqHeaders`), whose connection is closed with no reply at all.
+  The `100 Continue` the JDK sends to `Expect: 100-continue` carries none either; the final response does.
+- **The labels keep the MACs apart.** An answer is never taken for a challenge, and Desk's own MACs, made with
+  `desk-challenge.v1.` and `desk-attest.v1.`, get no answer here.
+- **The server compares the mac with every key's**, in constant time and with no early exit, as it does a bearer
+  token, so the time taken doesn't show which key made it.
+
+What it proves, and what it doesn't:
+
+- **It proves the server holds a key's hash, to a client that holds the key.** Only a key holder can check the
+  answer, so it proves nothing to anyone else. A fresh nonce on every request means an answer copied from one
+  response is useless for the next.
+- **It isn't authentication.** A request still needs `Authorization: Bearer <key>`: a challenge can't make a refused
+  request succeed. A client learns the server is genuine even from a 401, so it can check before it sends its key
+  (the probe above). A revoked key's challenge gets no answer, as the server no longer holds its hash.
+- **Answered responses carry `Cache-Control: no-store`**, so no cache keeps an answer to a nonce already used.
+- **A leaked keys file grants no access, but lets its reader impersonate the server** to clients that check
+  attestation, since the stored hash is K. That follows from storing hashes and not keys. Keep the file private: the
+  server warns when others may read it, and refuses a file on a path others may write.
+- **It doesn't encrypt anything.** On loopback nothing else sees the traffic; across a network, put TLS in front.
+
+Test vectors, computed with Python's `hmac` and again with `openssl dgst -sha256 -mac HMAC`; Fornax4j's tests check
+them (`AttestationTest`):
+
+| | |
+|---|---|
+| key | `fxk_test` |
+| K (hex) | `b8cc9f62f66bc25ef9a193f05f6415698a5677af06fb81f9efb0fa55f98c319c` |
+| nonce | `AAECAwQFBgcICQoLDA0ODw` (bytes 0x00 to 0x0f) |
+| challenge | `AAECAwQFBgcICQoLDA0ODw.YDLHsHeuoVeCMhzX3yG8YehDnNrZrN9SNkYtIvMdydY` |
+| answer | `R5BgXi6zCQY19u-cX1EYgpvgBFRrddk4vyTF4GdG9Ls` |
+
+| | |
+|---|---|
+| K (hex) | `0707070707070707070707070707070707070707070707070707070707070707` (Desk's test secret) |
+| nonce | `AAECAwQFBgcICQoLDA0ODw` |
+| challenge | `AAECAwQFBgcICQoLDA0ODw.kIt4LnPmMg6rs_xlXuyJg0J9FPR6bAeRJtWC2_yyU40` |
+| answer | `yTq0zDMv9qcDfqYfS70Iw0TuX-Ubpqv78Mb9tiX7Wrk` |
+
+With the second K, Desk's own challenge for the same nonce
+(`AAECAwQFBgcICQoLDA0ODw.zQw3csr8rrxwtjPoKo_8-sc6u8YnQhMmfNBtE2saLyQ`) gets no answer, as its label differs.
