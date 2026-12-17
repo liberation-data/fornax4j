@@ -1,5 +1,6 @@
 package org.fornax4j.studio;
 
+import org.fornax4j.hub.FineTuneOffer;
 import org.fornax4j.hub.FineTunePlan;
 import org.fornax4j.hub.FineTuneRef;
 import org.fornax4j.hub.FornaxHub;
@@ -73,12 +74,18 @@ final class Anatomy {
     }
 
     /**
-     * The plan of a fine-tune ({@link FornaxHub#planFineTune}) as an anatomy: each part its base's or the repo's, with
-     * the repo's {@code choices} for it and the one {@code chosen}; a refusal beside the parts, nothing downloaded.
+     * The plan of a fine-tune ({@link FornaxHub#offerFineTune}) as an anatomy: each part its base's or the repo's, with
+     * the repo's {@code choices} for it and the one {@code chosen}; a refusal beside the parts, nothing downloaded. Each
+     * choice that is one of the offer's variants says, as {@code fornax pull}'s offer does (#976), whether it fits this
+     * machine ({@code room}), why not, what its set takes and whether it is downloaded; beside the parts, the variant
+     * recommended and the notes to show before the download is asked.
      */
-    Map<String, Object> plan(FineTunePlan plan) {
+    Map<String, Object> plan(FineTuneOffer offer) {
         FornaxHub h = hub.get();
+        FineTunePlan plan = offer.plan();
         ModelSet base = plan.base();
+        String offered = offer.role() != null ? offer.role() : base.parts().get(0).role();
+        FineTuneOffer.Option recommended = offer.recommended().orElse(null);
         Pipelines.Pipeline pipeline = pipeline(plan.set() != null ? plan.set() : base, false);
         List<Object> parts = new ArrayList<>();
         for (FineTunePlan.RoleChoices rc : plan.roles()) {
@@ -101,9 +108,18 @@ final class Anatomy {
                 if (p.get("sizeBytes") == null && listedSize != null) p.put("sizeBytes", listedSize);
             }
             List<Object> choices = new ArrayList<>();
-            for (FineTunePlan.Choice c : rc.choices())
-                choices.add(Json.obj("repo", c.repo(), "file", c.file(), "precision", c.precision(), "sizeBytes", c.sizeBytes(),
-                        "fits", c.fits(), "why", c.why(), "variant", c.variant()));
+            for (FineTunePlan.Choice c : rc.choices()) {
+                var choice = Json.obj("repo", c.repo(), "file", c.file(), "precision", c.precision(), "sizeBytes", c.sizeBytes(),
+                        "fits", c.fits(), "why", c.why(), "variant", c.variant());
+                if (rc.role().equals(offered)) option(offer, offered, c).ifPresent(o -> {
+                    choice.put("room", room(o));
+                    choice.put("roomWhy", o.why());
+                    choice.put("setBytes", o.plan().refusal() == null ? o.setBytes() : null);
+                    choice.put("downloaded", o.downloaded());
+                    choice.put("recommended", o == recommended);
+                });
+                choices.add(choice);
+            }
             p.put("choices", choices);
             p.put("chosen", rc.chosen());
             parts.add(p);
@@ -118,7 +134,29 @@ final class Anatomy {
         out.put("keep", plan.keep());
         out.put("license", plan.license());
         out.put("gated", plan.gated());
+        out.put("baseLicense", offer.baseLicense());
+        out.put("recommended", recommended == null ? null : recommended.variant());
+        out.put("notes", offer.notes());
         return out;
+    }
+
+    /** The offer's option a role's choice is: the one that takes its file, or that its variant names. */
+    private static Optional<FineTuneOffer.Option> option(FineTuneOffer offer, String role, FineTunePlan.Choice c) {
+        return offer.options().stream().filter(o -> c.file().equals(o.plan().role(role).map(FineTunePlan.RoleChoices::chosen).orElse(null))
+                || c.variant() != null && c.variant().equalsIgnoreCase(o.variant())).findFirst();
+    }
+
+    /**
+     * How an option stands on this machine, in the plan's words: {@code fits}, {@code tight} (little room left) or
+     * {@code no} (it can't be run here); null where free memory isn't known (with a server, say) and nothing refuses it.
+     */
+    static String room(FineTuneOffer.Option o) {
+        if (o.plan().refusal() == null && o.fit() == org.fornax4j.MemoryCheck.Fit.UNKNOWN) return null;
+        return switch (o.mark()) {
+            case FITS -> "fits";
+            case LITTLE_ROOM -> "tight";
+            case NO -> "no";
+        };
     }
 
     // ---- naming ----

@@ -5,7 +5,6 @@ import org.fornax4j.api.Capability;
 import org.fornax4j.hub.FineTuneOffer;
 import org.fornax4j.hub.FineTuneRef;
 import org.fornax4j.hub.PullPlan;
-import org.fornax4j.sd.VideoGeneration;
 import org.fornax4j.hub.GgufFiles;
 import org.fornax4j.hub.GgufHeader;
 import org.fornax4j.cli.Args.UsageException;
@@ -307,18 +306,15 @@ final class Pull {
         return 0;
     }
 
-    /** The native library that loads a fine-tune's set: every fine-tunable set is an image or video model's. */
-    static final String SD_LIBRARY = "stable-diffusion";
-
     /**
      * Whether a fine-tune's set of so many bytes, its working memory included, fits this machine now: a test's own
      * answer in place of this machine's.
      */
-    java.util.function.LongFunction<org.fornax4j.MemoryCheck.Fit> fit = b -> org.fornax4j.MemoryCheck.fit(SD_LIBRARY, b);
+    java.util.function.LongFunction<org.fornax4j.MemoryCheck.Fit> fit = b -> org.fornax4j.MemoryCheck.fit(org.fornax4j.sd.FineTuneMemory.LIBRARY, b);
 
     /** The working memory a fine-tune's set needs beside its files, where it is measured: a video model's. */
     long working(FineTuneRef ref) {
-        return hub.fineTuneBaseOf(ref).map(b -> b.kind() == Kind.VIDEO ? VideoGeneration.ACTIVATION_BYTES : 0L).orElse(0L);
+        return hub.fineTuneBaseOf(ref).map(b -> org.fornax4j.sd.FineTuneMemory.working(b.kind())).orElse(0L);
     }
 
     /**
