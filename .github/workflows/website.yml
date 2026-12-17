@@ -41,9 +41,10 @@ jobs:
             - run: npm test
               working-directory: website
             # The footer's elements strip is a copy of the Liberation Data site's shared/elements-footer/ (README.md).
+            # A copy that differs fails a pull request; on a push or a schedule it only warns, as when it can't check.
             - name: The elements strip matches its source
               working-directory: website
-              run: node scripts/check-elements-footer.mjs src/components/elements-footer/ElementsFooter.astro
+              run: node scripts/check-elements-footer.mjs --ci src/components/elements-footer/ElementsFooter.astro
             # The docs zip and single file each release attaches (RELEASING.md), as the release builds them: it fails,
             # naming the page, on any page it can't flatten to Markdown, such as one with a component it doesn't know.
             - name: Build a release's docs
