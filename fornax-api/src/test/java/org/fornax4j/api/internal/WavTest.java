@@ -194,9 +194,9 @@ class WavTest {
     }
 
     /**
-     * A WAV's data size past an int's is refused, not wrapped: 2^30 stereo frames' 2^32 bytes were 0 in an int, a header
-     * saying the WAV is empty, and 2^29's 2^31 were negative. Checked before anything is allocated, so a header for
-     * that many frames is tested without the samples.
+     * A WAV's data size past an int's is refused, saying so, not wrapped: 2^30 stereo frames' 2^32 bytes were 0 in an
+     * int (a buffer that overflowed as the samples went in), and 2^29's 2^31 were negative (a negative capacity). Checked
+     * before anything is allocated, so a header for that many frames is tested without the samples.
      */
     @Test
     void aDataSizePastAnArraysIsRefusedNotWrapped() {
