@@ -209,6 +209,9 @@ final class SavedPins {
         }
     }
 
+    /** The saved pins that are pinned now, as {@link #restore} and {@link #pinLoaded} left them: what a warm-up runs on. */
+    synchronized List<String> pinned(Engines engines) { return ids.stream().filter(engines::pinned).toList(); }
+
     /** The server is closing: a {@link #restore} under way stops, and saves nothing, nor does a route that fails. */
     void close() { closed = true; }
 

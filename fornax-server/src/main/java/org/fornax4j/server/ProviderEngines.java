@@ -323,6 +323,44 @@ final class ProviderEngines implements Engines {
         catch (IllegalArgumentException | UncheckedIOException e) { throw apiError(e); }
     }
 
+    /**
+     * {@code --warm-up} (#1001): after {@link #warm} has loaded them, runs one small request on each model the server was
+     * started with, then on each of {@code pinned} (the saved pins pinned again at this start) not among them, through
+     * the methods its routes call, so that the first client's request doesn't pay the engine's
+     * first-run costs (the GPU's pipelines built, its first buffers allocated), which a load alone doesn't: the native
+     * wrappers switch llama.cpp's own warm-up off. Each kind gets the smallest request of its own
+     * ({@link WarmUp#run}); songs, video, image edits, stems and detectors get none, logged as such, as the smallest
+     * of theirs is no small request; nor does one the start has unloaded again to make room for a later one, which a
+     * warm-up would load again, unloading another. Each is logged with its time.
+     *
+     * @throws IllegalStateException naming the model, for a warm-up that fails: a model that can't answer this
+     *                               can't answer a client either, so the start fails
+     */
+    void warmUp(List<String> pinned, Consumer<String> log) {
+        Set<String> done = new java.util.HashSet<>();
+        List<String> names = new ArrayList<>(configured);
+        names.addAll(pinned);
+        for (String name : names) {
+            String id = canonical(name);
+            if (!done.add(id)) continue;
+            Capability use = models.use(name);
+            ModelPool.Entry entry = pooled().get(LocalModels.key(use, id));
+            if (entry == null || !entry.loaded()) {   // run, it would load again, unloading another (under explicit, refused)
+                log.accept("no warm-up for " + id + " (not loaded: the start unloaded it to make room for another)");
+                continue;
+            }
+            boolean draws = use == Capability.IMAGE && serves(name, Capability.IMAGE);
+            long t0 = System.nanoTime();
+            boolean ran;
+            try { ran = WarmUp.run(this, id, use, draws); }
+            catch (RuntimeException e) {
+                throw new IllegalStateException("warming up " + id + " failed: " + (e.getMessage() == null ? e : e.getMessage()), e);
+            }
+            log.accept(ran ? String.format(Locale.ROOT, "warmed up %s in %.1fs", id, (System.nanoTime() - t0) / 1e9)
+                    : "no warm-up for " + id + " (" + WarmUp.none(use) + ")");
+        }
+    }
+
     /** What a model is for: {@link LocalModels#use(String)}. */
     Capability use(String name) { return models.use(name); }
 

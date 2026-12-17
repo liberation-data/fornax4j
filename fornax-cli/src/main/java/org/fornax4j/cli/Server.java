@@ -28,7 +28,7 @@ import java.util.Set;
  */
 final class Server {
     static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file", "shutdown-seconds", "plugins", "voice-plugin");
-    static final Set<String> FLAGS = Set.of("allow-downloads", "no-download-route", "exit-on-stdin-eof");
+    static final Set<String> FLAGS = Set.of("allow-downloads", "no-download-route", "exit-on-stdin-eof", "warm-up");
     static final Map<String, String> SHORT = Map.of("m", "model");
 
     static final String USAGE = """
@@ -65,6 +65,11 @@ final class Server {
             in GET /v1/models; DELETE stops it.
 
               -m, --model M        a model to load at start (repeat for more): an alias, org/name:TAG or a path
+              --warm-up            once the -m models (and the saved pins) are loaded, run one small request on
+                                   each (a one-token chat, a second of silence transcribed, a short sentence
+                                   spoken, one image in one step) before serving, so the first client's request
+                                   doesn't pay the engine's first-run costs; logs each one's time. Songs, video,
+                                   image edits, stems and detectors get none
               --port N             default %d
               --host ADDR          default 127.0.0.1 (this machine only); 0.0.0.0 for every interface, with an API key
               --api-key K          require Authorization: Bearer K (default FORNAX_API_KEY, if set)
@@ -250,7 +255,7 @@ final class Server {
                 .plugins(pluginsFile(plugins, dataDir)).voicePlugin(voicePlugin)
                 .idleTimeout(idle == 0 ? null : Duration.ofMinutes(idle)).contextSize(ctx).parallel(parallel)
                 .languageEngine(engine)
-                .allowDownloads(a.has("allow-downloads"))
+                .allowDownloads(a.has("allow-downloads")).warmUp(a.has("warm-up"))
                 .downloadRoute(!a.has("no-download-route"))
                 .pullListener(new PullLine(err, terminal)).log(s -> err.println("[fornax] " + Fmt.name(s)));
         for (String origin : a.all("cors")) b.corsOrigin(origin);

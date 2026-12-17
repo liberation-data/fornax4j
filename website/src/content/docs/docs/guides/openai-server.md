@@ -1332,6 +1332,11 @@ This is read from the file each time, so a file downloaded before is listed by w
 ```text
 fornax server [-m MODEL]... [options]
   -m, --model M        a model to load at start (repeat for more): an alias, org/name:TAG or a path
+  --warm-up            once the -m models (and the saved pins) are loaded, run one small request on
+                       each (a one-token chat, a second of silence transcribed, a short sentence
+                       spoken, one image in one step) before serving, so the first client's request
+                       doesn't pay the engine's first-run costs; logs each one's time. Songs, video,
+                       image edits, stems and detectors get none
   --port N             default 54154
   --host ADDR          default 127.0.0.1 (this machine only); 0.0.0.0 for every interface, with an API key
   --api-key K          require Authorization: Bearer K (default FORNAX_API_KEY, if set)
@@ -1440,8 +1445,27 @@ and the process exits with its message, as without the flag. The format is Embab
 
 After the start, `GET /v1/models` says which models are loading, and how far ([above](#endpoints)).
 
+### Warm the models up: `--warm-up`
+
+Loading a model doesn't run it, so the first request to each pays the engine's first-run costs: the GPU's pipelines
+built and its first buffers allocated. On Vulkan, Whisper large-v3-turbo's first partial took about 0.78 s, against
+0.62 s once warm. With `--warm-up`, the server runs one small request on each `-m` model, and on each saved pin it
+pinned again, before it prints its URL: a one-token chat, one text embedded, one document ranked, a second of silence
+transcribed, `Hi.` spoken, or one image drawn in one step. It logs each one's time:
+
+```text
+[fornax] warmed up whisper-large-v3-turbo in 0.4s
+```
+
+Songs, video, image edits, stem separation and detectors get no warm-up, as their smallest request is no small one;
+nor does a model the start unloaded again to make room for a later one (more `-m` models than the budget holds), which
+a warm-up would load again; the log says so. A warm-up that fails stops the start, as a model that won't load does: a model that can't answer it
+couldn't answer a client either. With `--progress-file`, the bar waits at the loads' end while the warm-ups run.
+`FornaxServer.builder().warmUp(true)` does the same in-process. It is off by default, so the start takes no longer
+than the loads.
+
 `FornaxServer.builder()` has the same settings (`keysFile(Path)` for `--keys`), plus the hub to download with, a download progress listener, a
-listener told which `-m` model loads next and how far it has got (`preloading`), a log line consumer, the largest request body (`maxBodyBytes`) and the most request body held at once
+listener told which `-m` model loads next and how far it has got (`preloading`), a log line consumer, whether to warm the models up (`warmUp`), the largest request body (`maxBodyBytes`) and the most request body held at once
 (`maxBufferedBytes`).
 
 ## Limits
