@@ -13,7 +13,11 @@ npm test          # src/lib's tests (node:test)
 
 - `src/pages/index.astro` is the whole landing page: content, styles and the little script for tabs and copy buttons.
   Its footer ends with the elements strip, Liberation Data's projects as the four elements of Embabel Worlds
-  (Fire: Fornax, lit here); drivine.org's landing page has the same strip, so a change to one goes to both.
+  (Fire: Fornax4j, lit here). `src/components/elements-footer/` is a copy of the strip's one source, the Liberation
+  Data site's `shared/elements-footer/` (its README says how to copy it again): change it there, not here.
+  `scripts/check-elements-footer.mjs`, run by `.github/workflows/website.yml`, fails a pull request while the copy
+  differs from the source on its `master` in the line, the links, the names or the marks; on a push or the daily build
+  it only warns, so the deploy goes ahead.
   The top bar's crumb home to liberation-data.com is the same on drivine.org and Desk: a change to one goes to all three.
 - The docs are Markdown in `src/content/docs/docs/`, served at `/docs/`; the sidebar is in `astro.config.mjs`.
   `src/styles/docs.css` gives Starlight the landing page's palette, and `src/components/docs/` holds its overrides:
