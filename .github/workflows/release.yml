@@ -33,7 +33,7 @@ on:
         type: boolean
         default: true
       version:
-        description: "Dry run only: the version the release will carry, for checks keyed on it (default: gradle.properties' version without -SNAPSHOT)"
+        description: "Dry run only: the version the release will carry, which the dry run builds as (default: gradle.properties' version without -SNAPSHOT)"
         type: string
         required: false
 
@@ -62,15 +62,23 @@ jobs:
       version: ${{ steps.v.outputs.version }}
       dry_run: ${{ steps.v.outputs.dry_run }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - id: v
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          INTENDED_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             version="${GITHUB_REF_NAME#v}"
           elif [ "$DRY_RUN" = true ]; then
-            version="0.0.0-dryrun"
+            # the version the release will carry, so the dry run builds, mirrors and checks what the release will (#998):
+            # nothing is published from a dry run, which has no release environment and skips every upload
+            version="${INTENDED_VERSION:-$(sed -n 's/^version=//p' gradle.properties)}"
+            version="${version%-SNAPSHOT}"
+            [ -n "$version" ] || { echo "::error::no version for the dry run: give the version input"; exit 1; }
           else
             echo "::error::a release must be on a v* tag (this is $GITHUB_REF)"; exit 1
           fi
@@ -79,27 +87,15 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
           echo "Fornax $version (dry run: $DRY_RUN)"
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
       # jbang-catalog.json (copied to the fornax4j/jbang-catalog repo after the release) runs this release's CLI. Checked
       # first, so a missed bump fails in seconds, before the natives build and long before the approval. A dry run
-      # builds as 0.0.0-dryrun, so it checks against the version the release will carry: the `version` input, or
-      # gradle.properties' version without -SNAPSHOT.
+      # builds as the version the release will carry (the `version` input, or gradle.properties' without -SNAPSHOT).
       - name: JBang catalog runs this release's CLI
         env:
           VERSION: ${{ steps.v.outputs.version }}
-          DRY_RUN: ${{ steps.v.outputs.dry_run }}
-          INTENDED_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           released="$VERSION"
-          if [ "$DRY_RUN" = true ]; then
-            released="${INTENDED_VERSION:-$(sed -n 's/^version=//p' gradle.properties)}"
-            released="${released%-SNAPSHOT}"
-            [ -n "$released" ] || { echo "::error::no version to check jbang-catalog.json against: give the version input"; exit 1; }
-            echo "A dry run for $released"
-          fi
           # Every alias's script-ref, parsed (not grepped by line), so a missing file, alias or ref fails it too.
           refs=$(jq -r '.aliases[]."script-ref"' jbang-catalog.json | sort -u)
           [ "$refs" = "org.fornax4j:fornax-cli:$released" ] \
