@@ -47,6 +47,17 @@ class ImageTest {
     }
 
     @Test
+    void decodesAGreyPngAtTheLevelsItStores() throws Exception {
+        var grey = new BufferedImage(2, 1, BufferedImage.TYPE_BYTE_GRAY);
+        grey.getRaster().setSample(0, 0, 0, 100);
+        grey.getRaster().setSample(1, 0, 0, 200);
+        var png = new ByteArrayOutputStream();
+        ImageIO.write(grey, "png", png);
+
+        assertArrayEquals(new byte[] {100, 100, 100, (byte) 200, (byte) 200, (byte) 200}, Image.decode(png.toByteArray()).rgb());
+    }
+
+    @Test
     void decodesPngBytesAndFiles(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
         var png = new ByteArrayOutputStream();
         ImageIO.write(twoPixels(), "png", png);
