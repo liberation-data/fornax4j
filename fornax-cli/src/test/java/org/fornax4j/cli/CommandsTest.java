@@ -844,4 +844,11 @@ class CommandsTest {
         Speak.list(List.of(), "x\u001b.gguf", ps, ps);
         assertEquals("[fornax] x?.gguf has no predefined voices", err.toString(StandardCharsets.UTF_8).strip());
     }
+
+    /** The done line says how a speed was made, and nothing at the model's own pace. */
+    @Test void speakNamesHowTheSpeedWasMade() {
+        assertEquals("", Speak.speedNote(1, org.fornax4j.api.SpeedMethod.OWN));
+        assertEquals(", speed 1.15 (the model's own pacing)", Speak.speedNote(1.15f, org.fornax4j.api.SpeedMethod.NATIVE));
+        assertEquals(", speed 0.5 (stretched)", Speak.speedNote(0.5f, org.fornax4j.api.SpeedMethod.STRETCH));
+    }
 }

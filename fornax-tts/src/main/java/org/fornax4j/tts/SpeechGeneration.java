@@ -18,6 +18,18 @@ public final class SpeechGeneration {
     /** A catalogue speech set's model: its GGUF and its mmproj (the voices and the audio decoder). */
     public static TtsModel load(Found f) { return new TtsModel(f.file("gguf").toString(), f.file("mmproj").toString()); }
 
+    /**
+     * The architectures whose speed is the model's own pacing, made the rate asked for: Kokoro, whose phonemes' durations
+     * are scaled (Fornax's engine patch carries their rounding along, so the whole is the rate). ZONOS3 has a pace of
+     * its own too, but a coarse one that comes out unreliably (#993), so its speed is a stretch, as for models without.
+     */
+    private static final java.util.Set<String> NATIVE_PACE = java.util.Set.of("kokoro");
+
+    /** Whether a GGUF header names an architecture in {@link #NATIVE_PACE}; one without the key (or unreadable) doesn't. */
+    static boolean paces(java.util.Map<String, Object> header) {
+        return header.get("general.architecture") instanceof String a && NATIVE_PACE.contains(a);
+    }
+
     /** Speech made at a speed, and how: the model's own pace, its own pacing, or a stretch. */
     public record Spoken(Audio audio, SpeedMethod method) {}
 

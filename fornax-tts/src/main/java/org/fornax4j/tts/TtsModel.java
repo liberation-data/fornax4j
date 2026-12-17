@@ -219,7 +219,7 @@ public final class TtsModel implements FailableModel, GpuWork {
         } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         voiceDetails = Voices.described(GgufHeader.read(Path.of(mmprojPath)).get(Voices.PROJECTOR) instanceof String p
                 ? p : null, voices);
-        pacesNatively = NATIVE_PACE.contains(GgufHeader.read(Path.of(modelPath)).get("general.architecture"));
+        pacesNatively = SpeechGeneration.paces(GgufHeader.read(Path.of(modelPath)));
         MemorySegment h = handle;
         thread = new ModelThread(java.nio.file.Path.of(modelPath).getFileName().toString(), () -> {
             try {
@@ -237,13 +237,6 @@ public final class TtsModel implements FailableModel, GpuWork {
     public TtsModel(String alias) { this(alias, null, -1, 0); }
 
     public TtsModel(Weights w) { this(w.model(), w.mmproj()); }
-
-    /**
-     * The architectures whose speed is the model's own pacing, made the rate asked for: Kokoro, whose phonemes' durations
-     * are scaled (Fornax's engine patch carries their rounding along, so the whole is the rate). ZONOS3 has a pace of
-     * its own too, but a coarse one that comes out unreliably (#993), so its speed is a stretch, as for models without.
-     */
-    static final java.util.Set<String> NATIVE_PACE = java.util.Set.of("kokoro");
 
     /**
      * Whether a speed is the model's own pacing ({@link Options#speed} goes to the engine): only for a model whose pace
