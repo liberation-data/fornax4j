@@ -2597,6 +2597,56 @@ class ProviderEnginesTest {
         }
     }
 
+    /**
+     * --warm-up (#1001): once loaded, each model it started with runs a small request of its kind through the in-process
+     * server's own request path, logged with its time; a pinned model it started with too is run once; a song set gets none, logged.
+     */
+    @Test void warmUpRunsASmallRequestOnEachModel() throws Exception {
+        List<String> logged = new CopyOnWriteArrayList<>();
+        downloaded("ace-step-turbo");
+        var started = List.of("qwen3-0.6b", "flux2-klein", "kokoro", "whisper-base.en", "ace-step-turbo");
+        try (var e = faked(started, logged::add)) {
+            e.warm();
+            int heard = fake.transcripts.get();
+            e.warmUp(List.of("qwen3-0.6b"), logged::add);
+            assertEquals(heard + 1, fake.transcripts.get(), "a second of silence transcribed");
+            for (String id : List.of("qwen3-0.6b", "flux2-klein", "kokoro", "whisper-base.en", "e5-embed.gguf", "scorer.gguf"))
+                assertEquals(1, logged.stream().filter(l -> l.matches("warmed up (\\S*/)?" + id.replace(".", "\\.") + " in \\d+\\.\\ds")).count(),
+                        id + " warmed up once: " + logged);
+            assertTrue(logged.contains("no warm-up for ace-step-turbo (a song's smallest request is a whole song)"), logged.toString());
+        }
+    }
+
+    /**
+     * The server warms up only when told (FornaxServer.Builder.warmUp), at start, before it answers: the models it starts
+     * with, and a saved pin it pins again (kokoro here, not one it was started with).
+     */
+    @Test void theServerWarmsUpWhenToldTo() throws Exception {
+        for (boolean on : List.of(false, true)) {
+            List<String> logged = new CopyOnWriteArrayList<>();
+            Path data = Files.createDirectories(dir.resolve("data-" + on));
+            SavedPins.write(data.resolve(SavedPins.FILE), Set.of("kokoro"), Map.of());
+            try (var server = FornaxServer.builder().port(0).engines(faked(List.of("qwen3-0.6b"), s -> {})).dataDir(data)
+                    .warmUp(on).log(logged::add).build().start()) {
+                for (String id : List.of("qwen3-0.6b", "kokoro"))
+                    assertEquals(on, logged.stream().anyMatch(l -> l.matches("warmed up " + id.replace(".", "\\.") + " in \\d+\\.\\ds")),
+                            id + ", warm-up " + on + ": " + logged);
+            }
+        }
+    }
+
+    /** A warm-up that fails fails the start, naming the model: one that can't answer it can't answer a client. */
+    @Test void aWarmUpThatFailsNamesTheModel() throws Exception {
+        try (var e = faked(List.of("kokoro"), s -> {})) {
+            e.warm();
+            fake.failure = new IllegalStateException("the engine fell over");
+            var x = assertThrows(IllegalStateException.class,
+                    () -> e.warmUp(List.of(), s -> {}));
+            assertTrue(x.getMessage().startsWith("warming up kokoro failed: "), x.getMessage());
+            assertTrue(x.getMessage().contains("the engine fell over"), x.getMessage());
+        }
+    }
+
     /** What the lookup refuses at start fails as before: the HTTP error, which start() reports by its message. */
     @Test void warmFailsAsARequestWould() throws Exception {
         try (var e = faked(List.of("qwen3-0.6b"), s -> {})) {   // the language engine's check, before anything loads

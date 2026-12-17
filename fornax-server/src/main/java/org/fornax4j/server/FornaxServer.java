@@ -236,6 +236,8 @@ public final class FornaxServer implements AutoCloseable {
     /** The KB of {@link #buffering} each request in hand holds, given back when it is answered. */
     private final Map<HttpExchange, Integer> held = new java.util.concurrent.ConcurrentHashMap<>();
     private final Runnable warm;
+    /** {@link Builder#warmUp}: a small request on each model it starts with, once loaded, before it answers. */
+    private final boolean warmUp;
     /** The pins saved in the data directory ({@link Builder#dataDir}), restored at start; null for none. */
     private final SavedPins pins;
     /**
@@ -312,6 +314,7 @@ public final class FornaxServer implements AutoCloseable {
             // a test's own ProviderEngines too, with the models its settings start with, as the server's own are
             this.warm = engines instanceof ProviderEngines provided
                     ? () -> provided.warm(b.preloading == null ? WarmListener.NONE : b.preloading::loading) : () -> {};
+            this.warmUp = b.warmUp;
             // a request's load of a model saved as pinned is a pin, wherever the request comes in (InProcessProvider.call)
             // and with the context it was pinned with, if any: the size the pin is honoured with
             if (pins != null && engines instanceof ProviderEngines provided)
@@ -394,6 +397,8 @@ public final class FornaxServer implements AutoCloseable {
             if (pins != null) pins.restore(engines);
             warm.run();
             if (pins != null) pins.pinLoaded(engines);   // a model it starts with that is saved as pinned loads as a pin
+            if (warmUp && engines instanceof ProviderEngines provided)
+                provided.warmUp(pins == null ? List.of() : pins.pinned(engines), log);
             // once the models it starts with are loaded, before requests come; one that fails stops the start
             plugins.start(new Plugins.Host(engines.providers(), origins, keys, log, pluginAudio::decoder));
         }
@@ -2381,6 +2386,7 @@ public final class FornaxServer implements AutoCloseable {
         private LocalRuntime.Loading loading = LocalRuntime.Loading.ON_REQUEST;
         private LanguageEngine languageEngine = LanguageEngine.LLAMA_CPP;
         private Preloading preloading;
+        private boolean warmUp;
         private Engines engines;
         /** The models given to {@link #standIn}, in order. */
         private final List<Model> standIns = new ArrayList<>();
@@ -2692,6 +2698,17 @@ public final class FornaxServer implements AutoCloseable {
          * load has got: for a startup progress bar.
          */
         public Builder preloading(Preloading listener) { this.preloading = Objects.requireNonNull(listener); return this; }
+
+        /**
+         * Whether {@link FornaxServer#start}, once it has loaded the models given to {@link #model} and pinned the saved
+         * pins again, runs one small request on each of them (a one-token chat, a second of silence transcribed, a short
+         * sentence spoken, one image in one step, and so on), logging each one's time, before it answers requests: so
+         * that the first client's request doesn't pay the engine's first-run costs, which loading alone doesn't (on
+         * Vulkan, Whisper's first partial took about 0.78 s cold against 0.62 s warm). Songs, video, image edits, stems
+         * and detectors get none, as their smallest request is no small one. A warm-up that fails fails the start.
+         * Default false: the start takes no longer than the loads.
+         */
+        public Builder warmUp(boolean warmUp) { this.warmUp = warmUp; return this; }
 
         /** A line per request, and models loading (default: {@code System.Logger} {@code org.fornax4j.server}, INFO). */
         public Builder log(Consumer<String> log) { this.log = Objects.requireNonNull(log); return this; }
