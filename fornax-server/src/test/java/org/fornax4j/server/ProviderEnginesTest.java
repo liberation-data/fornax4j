@@ -2667,6 +2667,17 @@ class ProviderEnginesTest {
         }
     }
 
+    /** A warm-up that fails fails FornaxServer.start, with the model named, and closes the server (#1001). */
+    @Test void aFailingWarmUpFailsTheServersStart() throws Exception {
+        try (var e = faked(List.of("qwen3-0.6b"), s -> {})) {
+            fake.failure = new IllegalStateException("the engine fell over");
+            var x = assertThrows(RuntimeException.class,
+                    () -> FornaxServer.builder().port(0).engines(e).warmUp(true).build().start());
+            assertTrue(x.getMessage().contains("warming up qwen3-0.6b failed"), x.getMessage());
+            assertTrue(x.getMessage().contains("the engine fell over"), x.getMessage());
+        }
+    }
+
     /** What the lookup refuses at start fails as before: the HTTP error, which start() reports by its message. */
     @Test void warmFailsAsARequestWould() throws Exception {
         try (var e = faked(List.of("qwen3-0.6b"), s -> {})) {   // the language engine's check, before anything loads
