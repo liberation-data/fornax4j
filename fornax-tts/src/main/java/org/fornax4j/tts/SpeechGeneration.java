@@ -2,6 +2,8 @@ package org.fornax4j.tts;
 
 import org.fornax4j.Audio;
 import org.fornax4j.LocalModels.Found;
+import org.fornax4j.api.SpeedMethod;
+import org.fornax4j.api.internal.TimeStretch;
 
 /**
  * Speaking text with a catalogue speech set, as Fornax4j Server's {@code /v1/audio/speech} and fornax-api's in-process
@@ -16,14 +18,33 @@ public final class SpeechGeneration {
     /** A catalogue speech set's model: its GGUF and its mmproj (the voices and the audio decoder). */
     public static TtsModel load(Found f) { return new TtsModel(f.file("gguf").toString(), f.file("mmproj").toString()); }
 
+    /** Speech made at a speed, and how: the model's own pace, its own pacing, or a stretch. */
+    public record Spoken(Audio audio, SpeedMethod method) {}
+
     /**
      * The text spoken by the model in {@code voice}, the engine's for the request's
-     * ({@link org.fornax4j.api.internal.Requests#voice(String, java.util.List, String)}), at {@code speed}
-     * (0 for its own pace). Not streamed, as a server's isn't: the engine decodes it in one go, which a cancel can't stop
-     * part-way.
+     * ({@link org.fornax4j.api.internal.Requests#voice(String, java.util.List, String)}), at {@code speed}: 0 or 1 for
+     * its own pace; another (0.25 to 4) is never ignored. A model that paces itself ({@link TtsModel#pacesNatively})
+     * is given it; another speaks at its own pace and its speech is stretched to the speed, keeping its pitch
+     * ({@link TimeStretch}). Not streamed, as a server's isn't: the engine decodes it in one go, which a cancel can't
+     * stop part-way.
      */
-    public static Audio speak(TtsModel tts, String text, String voice, float speed) {
-        TtsModel.Options o = speed > 0 ? TtsModel.Options.DEFAULT.withSpeed(speed) : TtsModel.Options.DEFAULT;
-        return tts.speak(text, voice, o, null);
+    public static Spoken speak(TtsModel tts, String text, String voice, float speed) {
+        return speak(tts, text, voice, speed, TtsModel.Options.DEFAULT);
+    }
+
+    /**
+     * {@link #speak(TtsModel, String, String, float)} with these options for the rest (a seed, a language); their own
+     * speed is set by {@code speed}, as there.
+     */
+    public static Spoken speak(TtsModel tts, String text, String voice, float speed, TtsModel.Options options) {
+        TtsModel.Options own = options.withSpeed(0);
+        if (speed <= 0 || speed == 1) return new Spoken(tts.speak(text, voice, own, null), SpeedMethod.OWN);
+        if (tts.pacesNatively()) return new Spoken(tts.speak(text, voice, own.withSpeed(speed), null), SpeedMethod.NATIVE);
+        Audio a = tts.speak(text, voice, own, null);
+        float[] left = TimeStretch.stretch(a.left(), a.sampleRate(), speed);
+        float[] right = a.right() == a.left() || java.util.Arrays.equals(a.left(), a.right()) ? left.clone()
+                : TimeStretch.stretch(a.right(), a.sampleRate(), speed);
+        return new Spoken(new Audio(left, right, a.sampleRate()), SpeedMethod.STRETCH);
     }
 }

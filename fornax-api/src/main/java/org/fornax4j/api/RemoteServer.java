@@ -725,6 +725,19 @@ final class RemoteServer {
         return b;
     }
 
+    /** A speech reply's WAV as {@link Speech}, with the {@link SpeedMethod} its header says, or its error status's exception. */
+    private Speech speechReply(HttpRequest req) {
+        HttpResponse<InputStream> res = open(req);
+        byte[] b = whole(req, res);
+        if (res.statusCode() / 100 != 2) reply(res.statusCode(), new String(b, StandardCharsets.UTF_8));
+        return wavSpeech(b).withSpeedMethod(speedMethod(res));
+    }
+
+    /** The {@link SpeedMethod} a speech reply's header says; null without one (a server from before it said). */
+    private static SpeedMethod speedMethod(HttpResponse<?> res) {
+        return res.headers().firstValue(SpeedMethod.HEADER).flatMap(SpeedMethod::fromWire).orElse(null);
+    }
+
     /** {@code res}'s body read whole, and closed. */
     private byte[] whole(HttpRequest req, HttpResponse<InputStream> res) {
         try (InputStream in = res.body()) { return in.readAllBytes(); }
@@ -957,10 +970,10 @@ final class RemoteServer {
     private CompletableFuture<Void> speechStream(HttpRequest req, String text, SpeechStream out) {
         return streamed(req, out, "fornax-speech-stream", () -> {}, (res, in) -> {
             if (res.headers().firstValue("Content-Type").orElse("").startsWith("text/event-stream")) {
-                speechEvents(in, sampleRate(res), out);
+                speechEvents(in, sampleRate(res), speedMethod(res), out);
             } else {
                 Speech whole = wavSpeech(bounded(res, in, maxEvent, "speech"));
-                out.give(new SpeechChunk(whole.samples(), whole.sampleRate(), text.strip(), 1, 1));
+                out.give(new SpeechChunk(whole.samples(), whole.sampleRate(), text.strip(), 1, 1, speedMethod(res)));
             }
             return null;
         });
@@ -988,7 +1001,7 @@ final class RemoteServer {
      * caller's progress bar must never go back. Returns early once the future is done (cancelled, or failed by the
      * callback).
      */
-    void speechEvents(InputStream in, int rate, SpeechStream out) throws IOException {
+    void speechEvents(InputStream in, int rate, SpeedMethod method, SpeechStream out) throws IOException {
         var events = sse(in);
         int last = 0;
         int count = -1;   // the stream's number of pieces, once its first delta says it
@@ -1010,7 +1023,9 @@ final class RemoteServer {
                 throw new UnexpectedReplyException(shown, "streamed a piece of speech out of order or out of range");
             count = pieces;
             last = piece;
-            if (!out.give(new SpeechChunk(samples, rate, e.get("text") instanceof String t ? t : "", piece, pieces))) return;
+            // each delta's own method, else the stream's header's
+            SpeedMethod m = e.get("speed_method") instanceof String w ? SpeedMethod.fromWire(w).orElse(method) : method;
+            if (!out.give(new SpeechChunk(samples, rate, e.get("text") instanceof String t ? t : "", piece, pieces, m))) return;
         }
         throw new IOException("the speech ended before speech.audio.done");
     }
@@ -1625,7 +1640,7 @@ final class RemoteServer {
             need(Capability.SPEECH);
             Map<String, Object> body = speechBody(text, voice, speed, sampleRate);
             body.put("response_format", "wav");
-            return wavSpeech(bytes(post("audio/speech", body)));
+            return speechReply(post("audio/speech", body));
         }
 
         /**

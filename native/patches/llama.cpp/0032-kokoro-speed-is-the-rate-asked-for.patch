@@ -1,0 +1,37 @@
+Kokoro's speed comes out as the rate asked for. The duration predictor's frames for each token are divided by the speed
+and rounded, each alone (as the PyTorch reference does, torch.round then a floor of 1), so a short phone keeps its
+length until the speed crosses its rounding edge: a 2-frame phone stays 2 frames until 1.34, then halves. Measured on
+3 voices and 3 passages, 1.15 gave 1.10 times the pace, 1.3 gave 1.26, and 1.4 jumped to 1.52, a different amount
+for each passage (#993). Now, at a speed other than 1, each token takes its share of the running total divided by the
+speed, rounded, so the remainder of one is carried into the next and the utterance's length is the rate asked for, at
+every speed and on every passage; the floor of one frame still holds. At speed 1 nothing changes: the reference's
+rounding, bit for bit.
+
+diff --git a/tools/mtmd/models/kokoro.cpp b/tools/mtmd/models/kokoro.cpp
+--- a/tools/mtmd/models/kokoro.cpp
++++ b/tools/mtmd/models/kokoro.cpp
+@@ -381,14 +381,22 @@
+     std::vector<int32_t> dur(n_tok);
+     std::vector<float> logits(n_bins);
+     int n_frames = 0;
++    double scaled = 0.0;   // the durations so far divided by the speed, unrounded
+     for (int t = 0; t < n_tok; t++) {
+         kokoro_matvec(proj_w.data(), y.data() + (size_t) t * n_h, n_bins, n_h, logits.data());
+         float sum = 0.0f;
+         for (int j = 0; j < n_bins; j++) {
+             sum += kokoro_sigmoid(logits[j] + proj_b[j]);
+         }
+-        // round half to even, like torch.round
+-        dur[t] = std::max(1, (int) nearbyintf(sum / speed));
++        if (speed == 1.0f) {
++            // round half to even, like torch.round
++            dur[t] = std::max(1, (int) nearbyintf(sum));
++        } else {
++            // each token's share of the rounded total, its remainder carried on, so the whole utterance is the rate
++            // asked for: rounding each alone keeps a short phone (2 frames) as it is until the speed passes 1.34
++            scaled += (double) sum / speed;
++            dur[t] = std::max(1, (int) std::nearbyint(scaled) - n_frames);
++        }
+         n_frames += dur[t];
+     }
+ 

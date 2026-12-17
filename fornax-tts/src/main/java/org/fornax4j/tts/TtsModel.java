@@ -157,7 +157,9 @@ public final class TtsModel implements FailableModel, GpuWork {
 
     /**
      * lang null = the model's default. temperature &lt; 0 = the model's default. seed -1 = random.
-     * speed &lt;= 0 = the model's own pace (most models take no other value). maxFrames &lt;= 0 = the model's limit.
+     * speed &lt;= 0 = the model's own pace; another is the engine's own pacing, which only some models have, and which
+     * a model without it refuses ({@link #pacesNatively}; {@link SpeechGeneration#speak} gives every model a speed, and
+     * Kokoro's as the rate asked for). maxFrames &lt;= 0 = the model's limit.
      */
     public record Options(String lang, float temperature, int seed, float speed, int maxFrames) {
         public static final Options DEFAULT = new Options(null, -1, -1, 0, 0);
@@ -173,6 +175,8 @@ public final class TtsModel implements FailableModel, GpuWork {
     private final List<String> voices;
     /** {@link #voices}, each with what the model says of it ({@link Voices#described}). */
     private final List<Voice> voiceDetails;
+    /** Whether a speed goes to the model itself ({@link #pacesNatively}). */
+    private final boolean pacesNatively;
     private final ModelThread thread;
     /** What the shim said when a computation in this model failed part-way; null while none has. Set on the model's thread. */
     private volatile String failure;
@@ -215,6 +219,7 @@ public final class TtsModel implements FailableModel, GpuWork {
         } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         voiceDetails = Voices.described(GgufHeader.read(Path.of(mmprojPath)).get(Voices.PROJECTOR) instanceof String p
                 ? p : null, voices);
+        pacesNatively = NATIVE_PACE.contains(GgufHeader.read(Path.of(modelPath)).get("general.architecture"));
         MemorySegment h = handle;
         thread = new ModelThread(java.nio.file.Path.of(modelPath).getFileName().toString(), () -> {
             try {
@@ -232,6 +237,19 @@ public final class TtsModel implements FailableModel, GpuWork {
     public TtsModel(String alias) { this(alias, null, -1, 0); }
 
     public TtsModel(Weights w) { this(w.model(), w.mmproj()); }
+
+    /**
+     * The architectures whose speed is the model's own pacing, made the rate asked for: Kokoro, whose phonemes' durations
+     * are scaled (Fornax's engine patch carries their rounding along, so the whole is the rate). ZONOS3 has a pace of
+     * its own too, but a coarse one that comes out unreliably (#993), so its speed is a stretch, as for models without.
+     */
+    static final java.util.Set<String> NATIVE_PACE = java.util.Set.of("kokoro");
+
+    /**
+     * Whether a speed is the model's own pacing ({@link Options#speed} goes to the engine): only for a model whose pace
+     * comes out as the rate asked for. Otherwise {@link SpeechGeneration#speak} stretches its speech.
+     */
+    public boolean pacesNatively() { return pacesNatively; }
 
     public int sampleRate() { return sampleRate; }
 

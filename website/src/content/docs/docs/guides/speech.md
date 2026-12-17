@@ -116,7 +116,7 @@ its default.
 var options = TtsModel.Options.DEFAULT
         .withSeed(7)            // -1 (the default) is random
         .withTemperature(0.6f)  // below 0 is the model's default
-        .withSpeed(1.1f)        // 0 or less is the model's own pace; most models take no other value
+        .withSpeed(1.1f)        // 0 or less is the model's own pace; another is Kokoro's own pacing
         .withMaxFrames(0);      // 0 or less is the model's limit
 ```
 
@@ -176,6 +176,24 @@ Every `Speaker` streams, an in-process one or a [Fornax4j Server](/docs/guides/o
 which streams it with `stream_format: "sse"` and stops when the client hangs up. A server from before streamed speech
 sends the whole WAV instead: it arrives as one chunk, with the whole text, piece 1 of 1. One from before the pieces
 were numbered streams chunks whose `piece` and `pieces` are 0, unknown.
+
+## Speed
+
+`speak(text, voice, speed)` takes a speed from 0.25 to 4 times the model's pace (0, or 1, is its own), and every
+model honours it. Kokoro paces itself: its phonemes' durations are scaled, so the speech is the asked rate with its
+pitch untouched. ZONOS3, VoxCPM2 and LFM3-Audio speak at their own pace, and the speech is then stretched to the speed
+(WSOLA), keeping its pitch. `Speech.speedMethod()` (and each `SpeechChunk`'s) says which: `OWN`, `NATIVE` or `STRETCH`;
+a [server](/docs/guides/openai-server/#speech-and-transcription) says it in its `X-Fornax-Speed-Method` header. A
+streamed text's sentences are each stretched alone, starting and ending on their own samples, so they join as unstretched
+ones do. From 0.8 to 1.3 the speech is tested word-perfect, its length within 5% of the speed asked for, on every catalogue
+speech model; outside that it is made the same way, without that check.
+
+```sh
+fornax speak --speed 1.15 "Your table by the window is ready."
+```
+
+`TtsModel.Options.withSpeed` is the engine's own pacing alone: Kokoro takes it, and a model without (`pacesNatively()`
+false) refuses one other than its own.
 
 ## Try it
 

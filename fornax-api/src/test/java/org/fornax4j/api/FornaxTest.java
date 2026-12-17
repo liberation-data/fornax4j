@@ -1867,7 +1867,7 @@ class FornaxTest {
             server.speechEvents(sse(": keep-alive\n\nevent: x\nid: 1\ndata: {\"type\":\"speech.audio.delta\",\n"
                     + "data: \"audio\":\"" + one + "\",\"text\":\"Hi.\"}\n\ndata: {\"type\":\"other\"}\n\ndata: null\n\n"
                     + "data: {\"type\":\"speech.audio.done\"}\n\ndata: {\"type\":\"speech.audio.delta\"}\n\n"),
-                    16000, new SpeechStream(chunks::add));
+                    16000, null, new SpeechStream(chunks::add));
             assertEquals(1, chunks.size(), "nothing after speech.audio.done is read");
             assertArrayEquals(new float[] {16384 / 32768f, -32767 / 32768f}, chunks.getFirst().samples());
             assertEquals(16000, chunks.getFirst().sampleRate());
@@ -1878,18 +1878,18 @@ class FornaxTest {
             String delta = "data: {\"type\":\"speech.audio.delta\",\"audio\":\"" + one + "\"}\n\n";
             assertEquals(ModelFailedException.FAILED, assertThrows(ModelFailedException.class, () -> server.speechEvents(sse(delta
                     + "data: {\"error\":{\"message\":\"" + ModelFailedException.FAILED + "\",\"code\":\"model_failed\"}}\n\n"),
-                    16000, new SpeechStream(c -> {}))).getMessage());
+                    16000, null, new SpeechStream(c -> {}))).getMessage());
             for (String bad : List.of("data: <html>\n\n", "data: {\"type\":\"speech.audio.delta\"}\n\n",
                     "data: {\"type\":\"speech.audio.delta\",\"audio\":\"not base64!\"}\n\n",
                     "data: {\"type\":\"speech.audio.delta\",\"audio\":\"AAAA\"}\n\n")) {   // three bytes: not 16-bit samples
-                var e = assertThrows(UnexpectedReplyException.class, () -> server.speechEvents(sse(bad), 16000, new SpeechStream(c -> {})), bad);
+                var e = assertThrows(UnexpectedReplyException.class, () -> server.speechEvents(sse(bad), 16000, null, new SpeechStream(c -> {})), bad);
                 assertFalse(e.getMessage().contains("<html>"), "in this client's words, not the reply's");
             }
-            assertThrows(IOException.class, () -> server.speechEvents(sse(delta), 16000, new SpeechStream(c -> {})),
+            assertThrows(IOException.class, () -> server.speechEvents(sse(delta), 16000, null, new SpeechStream(c -> {})),
                     "ended before speech.audio.done: a lost connection, not the whole speech");
             var stopped = new SpeechStream(c -> {});
             stopped.cancel(true);
-            server.speechEvents(sse(delta), 16000, stopped);   // done already: it returns at the first chunk, as nothing is wanted
+            server.speechEvents(sse(delta), 16000, null, stopped);   // done already: it returns at the first chunk, as nothing is wanted
         } finally { server.close(); }
     }
 
@@ -1908,12 +1908,12 @@ class FornaxTest {
                     + (piece == null ? "" : ",\"piece\":" + piece) + (pieces == null ? "" : ",\"pieces\":" + pieces) + "}\n\n";
             String done = "data: {\"type\":\"speech.audio.done\"}\n\n";
             List<SpeechChunk> chunks = new java.util.concurrent.CopyOnWriteArrayList<>();
-            server.speechEvents(sse(delta.apply(1, 2) + delta.apply(2.0, 2) + done), 16000, new SpeechStream(chunks::add));
+            server.speechEvents(sse(delta.apply(1, 2) + delta.apply(2.0, 2) + done), 16000, null, new SpeechStream(chunks::add));
             assertEquals(List.of(new Progress(1, 2, "Part 1 of 2"), new Progress(2, 2, "Part 2 of 2")),
                     chunks.stream().map(SpeechChunk::progress).toList());
 
             chunks.clear();
-            server.speechEvents(sse(delta.apply(1, null) + delta.apply(2, null) + done), 16000, new SpeechStream(chunks::add));
+            server.speechEvents(sse(delta.apply(1, null) + delta.apply(2, null) + done), 16000, null, new SpeechStream(chunks::add));
             assertEquals(List.of("1/0", "2/0"), chunks.stream().map(c -> c.piece() + "/" + c.pieces()).toList(),
                     "a piece's number without their count");
 
@@ -1923,7 +1923,7 @@ class FornaxTest {
                     delta.apply(1, 2) + delta.apply(null, null), delta.apply(2, null) + delta.apply(1, null),
                     delta.apply(1, null) + delta.apply(null, null))) {
                 var e = assertThrows(UnexpectedReplyException.class,
-                        () -> server.speechEvents(sse(bad + done), 16000, new SpeechStream(c -> {})), bad);
+                        () -> server.speechEvents(sse(bad + done), 16000, null, new SpeechStream(c -> {})), bad);
                 assertFalse(e.getMessage().contains("Hi."), "in this client's words, not the reply's");
             }
         } finally { server.close(); }
@@ -1939,7 +1939,7 @@ class FornaxTest {
         var server = new RemoteServer(url, null, FornaxConfig.Timeouts.DEFAULT, 64);
         try {
             var e = assertThrows(UnexpectedReplyException.class, () -> server.speechEvents(sse("data: {\"type\":\"speech.audio.delta\","
-                    + "\"audio\":\"" + audio + "\"}\n\ndata: {\"type\":\"speech.audio.done\"}\n\n"), 16000, new SpeechStream(c -> {})));
+                    + "\"audio\":\"" + audio + "\"}\n\ndata: {\"type\":\"speech.audio.done\"}\n\n"), 16000, null, new SpeechStream(c -> {})));
             assertTrue(e.getMessage().contains("more than 64 bytes"), e.getMessage());
         } finally { server.close(); }
         try (Fornax fornax = Fornax.open(FornaxConfig.builder().server(url, "k1").maxStreamEvent(32).build())) {
