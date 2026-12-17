@@ -33,7 +33,7 @@ on:
         type: boolean
         default: true
       version:
-        description: "Dry run only: the version the release will carry, for checks keyed on it (default: gradle.properties' version without -SNAPSHOT)"
+        description: "Dry run only: the version the release will carry, which the dry run builds as (default: gradle.properties' version without -SNAPSHOT)"
         type: string
         required: false
 
