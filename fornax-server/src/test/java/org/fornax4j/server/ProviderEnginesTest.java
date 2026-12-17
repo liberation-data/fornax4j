@@ -2599,12 +2599,13 @@ class ProviderEnginesTest {
 
     /**
      * --warm-up (#1001): once loaded, each model it started with runs a small request of its kind through the in-process
-     * server's own request path, logged with its time; a pinned model it started with too is run once; a song set gets none, logged.
+     * server's own request path, logged with its time; a pinned model it started with too is run once; a song set, and an
+     * image set that only edits, get none, logged.
      */
     @Test void warmUpRunsASmallRequestOnEachModel() throws Exception {
         List<String> logged = new CopyOnWriteArrayList<>();
-        downloaded("ace-step-turbo");
-        var started = List.of("qwen3-0.6b", "flux2-klein", "kokoro", "whisper-base.en", "ace-step-turbo");
+        downloaded("ace-step-turbo", "qwen-image-edit");
+        var started = List.of("qwen3-0.6b", "flux2-klein", "kokoro", "whisper-base.en", "ace-step-turbo", "qwen-image-edit");
         try (var e = faked(started, logged::add)) {
             e.warm();
             int heard = fake.transcripts.get();
@@ -2614,6 +2615,7 @@ class ProviderEnginesTest {
                 assertEquals(1, logged.stream().filter(l -> l.matches("warmed up (\\S*/)?" + id.replace(".", "\\.") + " in \\d+\\.\\ds")).count(),
                         id + " warmed up once: " + logged);
             assertTrue(logged.contains("no warm-up for ace-step-turbo (a song's smallest request is a whole song)"), logged.toString());
+            assertTrue(logged.contains("no warm-up for qwen-image-edit (an image edit needs an image to edit)"), logged.toString());
         }
     }
 
@@ -2632,6 +2634,24 @@ class ProviderEnginesTest {
                     assertEquals(on, logged.stream().anyMatch(l -> l.matches("warmed up " + id.replace(".", "\\.") + " in \\d+\\.\\ds")),
                             id + ", warm-up " + on + ": " + logged);
             }
+        }
+    }
+
+    /**
+     * A model the start loaded and then unloaded to make room for a later one (-m models more than the budget holds)
+     * gets no warm-up, logged: one would load it again, unloading another, and under --load explicit fail the start.
+     */
+    @Test void aWarmUpSkipsAModelTheStartUnloaded() throws Exception {
+        List<String> logged = new CopyOnWriteArrayList<>();
+        try (var e = faked(List.of("qwen3-0.6b", "kokoro"), logged::add)) {
+            fake.extra = f -> f.id().equals("qwen3-0.6b") || f.id().equals("kokoro") ? 600L << 20 : 0;
+            e.warm();
+            List<String> loads = List.copyOf(fake.loaded);
+            e.warmUp(List.of(), logged::add);
+            assertEquals(loads, fake.loaded, "nothing loaded again");
+            assertTrue(logged.contains("no warm-up for qwen3-0.6b (not loaded: the start unloaded it to make room for another)"),
+                    logged.toString());
+            assertTrue(logged.stream().anyMatch(l -> l.matches("warmed up kokoro in \\d+\\.\\ds")), logged.toString());
         }
     }
 

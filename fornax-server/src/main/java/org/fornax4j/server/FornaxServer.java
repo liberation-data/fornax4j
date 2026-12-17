@@ -381,8 +381,9 @@ public final class FornaxServer implements AutoCloseable {
      * The pins first: they are absolute, so they win the memory budget, and a model given to start with that doesn't fit
      * beside them fails the start, its message naming the pinned models that hold the memory; as does one saved as
      * pinned whose pin couldn't be honoured and still can't be once it is loaded (over the pin cap): its load is a pin.
-     * Then it starts its plugins ({@link Builder#plugins}, {@link Builder#plugin}), in the order of their names. Returns
-     * this.
+     * With {@link Builder#warmUp}, it then runs a small request on each of those models ({@link ProviderEngines#warmUp}),
+     * one that fails failing the start. Then it starts its plugins ({@link Builder#plugins}, {@link Builder#plugin}), in
+     * the order of their names. Returns this.
      *
      * @throws RuntimeException as the engines throw, when a model won't download or load (the server is closed then)
      * @throws IllegalStateException naming the plugin, for one whose {@code start} throws (the server is closed then,
@@ -2705,7 +2706,8 @@ public final class FornaxServer implements AutoCloseable {
          * sentence spoken, one image in one step, and so on), logging each one's time, before it answers requests: so
          * that the first client's request doesn't pay the engine's first-run costs, which loading alone doesn't (on
          * Vulkan, Whisper's first partial took about 0.78 s cold against 0.62 s warm). Songs, video, image edits, stems
-         * and detectors get none, as their smallest request is no small one. A warm-up that fails fails the start.
+         * and detectors get none, as their smallest request is no small one, nor does a model the start unloaded again to
+         * make room for a later one, which a warm-up would load again. A warm-up that fails fails the start.
          * Default false: the start takes no longer than the loads.
          */
         public Builder warmUp(boolean warmUp) { this.warmUp = warmUp; return this; }

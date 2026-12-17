@@ -1458,7 +1458,8 @@ transcribed, `Hi.` spoken, or one image drawn in one step. It logs each one's ti
 ```
 
 Songs, video, image edits, stem separation and detectors get no warm-up, as their smallest request is no small one;
-the log says so. A warm-up that fails stops the start, as a model that won't load does: a model that can't answer it
+nor does a model the start unloaded again to make room for a later one (more `-m` models than the budget holds), which
+a warm-up would load again; the log says so. A warm-up that fails stops the start, as a model that won't load does: a model that can't answer it
 couldn't answer a client either. With `--progress-file`, the bar waits at the loads' end while the warm-ups run.
 `FornaxServer.builder().warmUp(true)` does the same in-process. It is off by default, so the start takes no longer
 than the loads.

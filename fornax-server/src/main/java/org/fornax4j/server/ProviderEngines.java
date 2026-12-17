@@ -330,7 +330,8 @@ final class ProviderEngines implements Engines {
      * first-run costs (the GPU's pipelines built, its first buffers allocated), which a load alone doesn't: the native
      * wrappers switch llama.cpp's own warm-up off. Each kind gets the smallest request of its own
      * ({@link WarmUp#run}); songs, video, image edits, stems and detectors get none, logged as such, as the smallest
-     * of theirs is no small request. Each is logged with its time.
+     * of theirs is no small request; nor does one the start has unloaded again to make room for a later one, which a
+     * warm-up would load again, unloading another. Each is logged with its time.
      *
      * @throws IllegalStateException naming the model, for a warm-up that fails: a model that can't answer this
      *                               can't answer a client either, so the start fails
@@ -343,6 +344,11 @@ final class ProviderEngines implements Engines {
             String id = canonical(name);
             if (!done.add(id)) continue;
             Capability use = models.use(name);
+            ModelPool.Entry entry = pooled().get(LocalModels.key(use, id));
+            if (entry == null || !entry.loaded()) {   // run, it would load again, unloading another (under explicit, refused)
+                log.accept("no warm-up for " + id + " (not loaded: the start unloaded it to make room for another)");
+                continue;
+            }
             boolean draws = use == Capability.IMAGE && serves(name, Capability.IMAGE);
             long t0 = System.nanoTime();
             boolean ran;
