@@ -566,6 +566,13 @@ class AnatomyTest {
             assertEquals(planned.stream().map(p -> (String) p.get("chosen")).filter(java.util.Objects::nonNull).sorted().toList(),
                     w.filter(f -> !Files.isDirectory(f)).map(f -> snapshot.relativize(f).toString().replace('\\', '/')).sorted().toList());
         }
+        // planned again once pulled, its variant says it is downloaded (#976)
+        server.fineTuneFit = (kind, bytes) -> MemoryCheck.Fit.FITS;
+        var again = Json.object(call("POST", "/api/models/finetune/plan",
+                "{\"base\": \"video:ltx-2.5-distilled\", \"repo\": \"acme/Tune\", \"variant\": \"Q8_0\", \"keep\": [\"llm\"]}").body());
+        var q8 = choices(again, "diffusion_model").stream().filter(c -> "q8_0".equals(c.get("variant"))).findFirst().orElseThrow();
+        assertEquals(true, q8.get("downloaded"), q8.toString());
+        assertEquals("fits", q8.get("room"));
     }
 
     /** A refused plan has nothing to pull: no reference, no keep. Each choice's variant plans it chosen. */

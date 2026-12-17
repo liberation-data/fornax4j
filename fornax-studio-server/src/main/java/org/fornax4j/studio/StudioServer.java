@@ -139,7 +139,7 @@ import java.util.regex.Pattern;
  *                                  (every variant, or with a variant named or one file only, the one chosen) adds room (fits, tight: little room left, no: its plan is
  *                                  refused or it can't be run here, or null where free memory isn't known and nothing refuses it, with a server always),
  *                                  roomWhy (why, in a few words, or null), setBytes (what its whole set takes on disk, null where refused), downloaded and recommended (the largest that fits),
- *                                  and beside the parts recommended (that variant, or null), baseLicense (the base's licence, null for none stated, or "couldn't be read here") and notes
+ *                                  and beside the parts recommended (that variant's word to send back, or null where none fits or it has none: the choice marked recommended says which), baseLicense (the base's licence, null for none stated, or "couldn't be read here") and notes
  *                                  (the licences to check and what a community fine-tune of its kind may do, lines to show before the download is asked);
  *                                  in a 200, nothing downloaded. 400 for a missing base or repo, a repo, revision
  *                                  or variant that isn't one, a base no fine-tune can be of, or a role to keep the base hasn't; 404 (code model_not_found, field base) for a base that is no set; the Hub's
