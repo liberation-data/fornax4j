@@ -173,3 +173,24 @@ test('a used-up rate limit says so, when it resets, and that GITHUB_TOKEN raises
     limited(403, '17');
     await assert.rejects((await load()).githubJson(CLI), (e: Error) => e.message === `GitHub answered 403 for ${CLI}`);
 });
+
+test('the Linux installs add the package repository, with the single file as the alternative', async () => {
+    const { studioInstalls, PACKAGES } = await load();
+    const rpm = 'https://github.com/liberation-data/fornax-studio/releases/download/v0.4.4/fornax-studio-linux-x86_64.rpm';
+    const deb = 'https://github.com/liberation-data/fornax-studio/releases/download/v0.4.4/fornax-studio-linux-amd64.deb';
+    const installs = studioInstalls({ version: '0.4.4', url: 'https://example.test/r', mac: {},
+        linux: [{ url: rpm, size: '180 MB' }, { url: deb, size: '232 MB' }] } as any);
+    assert.equal(PACKAGES, 'https://packages.liberation-data.com');
+    assert.deepEqual(installs.map((it) => [it.kind, it.distro, it.file, it.url, it.size]), [
+        ['rpm', 'Fedora / RHEL', 'fornax-studio-linux-x86_64.rpm', rpm, '180 MB'],
+        ['deb', 'Debian / Ubuntu', 'fornax-studio-linux-amd64.deb', deb, '232 MB'],
+    ]);
+    assert.equal(installs[0].command,
+        'sudo curl -fsSLo /etc/yum.repos.d/liberation-data.repo https://packages.liberation-data.com/liberation-data.repo'
+        + ' && sudo dnf install fornax-studio');
+    assert.equal(installs[1].command,
+        'sudo curl -fsSLo /etc/apt/keyrings/liberation-data.asc https://packages.liberation-data.com/liberation-data.asc'
+        + ' && sudo curl -fsSLo /etc/apt/sources.list.d/liberation-data.sources https://packages.liberation-data.com/liberation-data.sources'
+        + ' && sudo apt update && sudo apt install fornax-studio');
+    assert.deepEqual(studioInstalls(undefined), []);
+});

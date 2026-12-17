@@ -130,23 +130,40 @@ export function cliRelease(): Promise<CliRelease | undefined> {
     return cli;
 }
 
+/** Liberation Data's package repository: signed dnf and apt repositories that carry Fornax4j Studio's releases. */
+export const PACKAGES = 'https://packages.liberation-data.com';
+
 /** An installer for Linux and the terminal command that installs it. */
 export interface LinuxInstall {
     kind: 'rpm' | 'deb';
     distro: string;
+    /** Adds the package repository and installs from it, so `dnf upgrade` / `apt upgrade` bring later releases. */
     command: string;
+    /** The single file, for a machine that shouldn't add the repository. */
     url: string;
     file: string;
     size: string;
 }
 
-/** Copy-and-paste installs for Linux: dnf installs straight from a URL; apt needs the file first. */
+/**
+ * Copy-and-paste installs for Linux, one line each: add the package repository (its .repo file for dnf; the key in
+ * /etc/apt/keyrings and a deb822 .sources file for apt), then install. A release's own .rpm / .deb stays the download
+ * alternative.
+ */
 export function studioInstalls(release: StudioRelease | undefined): LinuxInstall[] {
     return (release?.linux ?? []).flatMap((d): LinuxInstall[] => {
         const file = d.url.split('/').pop() ?? '';
         const it = { url: d.url, file, size: d.size };
-        if (file.endsWith('.rpm')) return [{ ...it, kind: 'rpm', distro: 'Fedora / RHEL', command: `sudo dnf install ${d.url}` }];
-        if (file.endsWith('.deb')) return [{ ...it, kind: 'deb', distro: 'Debian / Ubuntu', command: `curl -LO ${d.url} && sudo apt install ./${file}` }];
+        if (file.endsWith('.rpm')) {
+            const command = `sudo curl -fsSLo /etc/yum.repos.d/liberation-data.repo ${PACKAGES}/liberation-data.repo && sudo dnf install fornax-studio`;
+            return [{ ...it, kind: 'rpm', distro: 'Fedora / RHEL', command }];
+        }
+        if (file.endsWith('.deb')) {
+            const command = `sudo curl -fsSLo /etc/apt/keyrings/liberation-data.asc ${PACKAGES}/liberation-data.asc`
+                + ` && sudo curl -fsSLo /etc/apt/sources.list.d/liberation-data.sources ${PACKAGES}/liberation-data.sources`
+                + ' && sudo apt update && sudo apt install fornax-studio';
+            return [{ ...it, kind: 'deb', distro: 'Debian / Ubuntu', command }];
+        }
         return [];
     });
 }

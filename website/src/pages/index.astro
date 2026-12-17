@@ -955,7 +955,7 @@ const theme = 'vitesse-dark';
                                                         <code>{it.command}</code>
                                                         <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H6a2 2 0 0 0-2 2v12h2V3h10zm3 4H10a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H10V7h9z" fill="currentColor" /></svg>
                                                     </button>
-                                                    <p class="pick-file">Paste it into a terminal. Or <a href={it.url} data-thanks>download {it.file} ({it.size})</a>.</p>
+                                                    <p class="pick-file">Paste it into a terminal: it adds Liberation Data's package repository, so {it.kind === 'rpm' ? 'dnf upgrade' : 'apt upgrade'} keeps Studio up to date. Or <a href={it.url} data-thanks>download {it.file} ({it.size})</a>.</p>
                                                 </div>
                                             ))}
                                         </fieldset>
