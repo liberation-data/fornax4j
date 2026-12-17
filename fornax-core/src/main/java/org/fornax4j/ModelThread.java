@@ -1,6 +1,7 @@
 package org.fornax4j;
 
 import org.fornax4j.gpu.GpuGate;
+
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;

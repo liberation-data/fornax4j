@@ -1,6 +1,5 @@
 package org.fornax4j;
 
-import org.fornax4j.gpu.GpuGate;
 import org.fornax4j.LocalModels.Found;
 import org.fornax4j.api.CallTiming;
 import org.fornax4j.api.Capability;
@@ -15,6 +14,7 @@ import org.fornax4j.api.TranscriptionStream;
 import org.fornax4j.api.UnsupportedCapabilityException;
 import org.fornax4j.api.Voice;
 import org.fornax4j.api.spi.LocalProvider;
+import org.fornax4j.gpu.GpuGate;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelRef;
 import org.fornax4j.hub.ModelSet;

@@ -1,6 +1,7 @@
 package org.fornax4j;
 
 import org.fornax4j.gpu.GpuGate;
+
 /**
  * A model whose engine calls yield to more urgent GPU work ({@link GpuGate}): {@link InProcessProvider} binds the
  * call's turn to it while the call runs, and its engine's yield points ({@link Call#checkpoint()}) park there. The turn

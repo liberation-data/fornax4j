@@ -54,9 +54,9 @@ are; `-Pfornax.natives.pack=true` packs them into one `natives.tar.xz`, as a rel
 
 ## What we decline, however good the code
 
-- **Runtime dependencies in the library modules.** `fornax-api`, `fornax-core` and the engine modules (`fornax-llama`,
-  `fornax-sd`, and the rest) depend only on the JDK and the native engines. Tooling that isn't published, like
-  `fornax-bench`, can use libraries.
+- **Runtime dependencies in the library modules.** `fornax-api`, `fornax-gpu-arbiter`, `fornax-core` and the engine
+  modules (`fornax-llama`, `fornax-sd`, and the rest) depend only on the JDK and the native engines. Tooling that isn't
+  published, like `fornax-bench`, can use libraries.
 - **Options nobody asked for.** Every option is a promise to keep it working. Add one when a user needs it, with that
   need in the issue.
 

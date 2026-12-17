@@ -1,6 +1,7 @@
 package org.fornax4j;
 
 import org.fornax4j.gpu.GpuGate;
+
 /**
  * One call into a model's engine: whether it has been asked to stop, and the first exception a callback threw during
  * it. {@link ModelThread} makes one for each call; the engine bindings read it from their upcalls.

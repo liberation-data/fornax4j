@@ -267,12 +267,12 @@ jobs:
           export PATH="$(python3 -m site --user-base)/bin:$PATH"
           hf download Qwen/Qwen3-0.6B-GGUF Qwen3-0.6B-Q8_0.gguf
 
-      # The Java side from this commit, at the release's version: fornax-llama needs only fornax-core, which needs fornax-api.
+      # The Java side from this commit, at the release's version: fornax-llama needs only fornax-core, which needs fornax-api and fornax-gpu-arbiter.
       - name: Chat on Metal
         run: |
           set -euo pipefail
-          ./gradlew --no-daemon -q :fornax-api:jar :fornax-core:jar :fornax-llama:jar -Pversion="$VERSION"
-          .github/metal-smoke/check.sh "fornax-api/build/libs/fornax-api-$VERSION.jar:fornax-core/build/libs/fornax-core-$VERSION.jar:fornax-llama/build/libs/fornax-llama-$VERSION.jar" \
+          ./gradlew --no-daemon -q :fornax-api:jar :fornax-gpu-arbiter:jar :fornax-core:jar :fornax-llama:jar -Pversion="$VERSION"
+          .github/metal-smoke/check.sh "fornax-api/build/libs/fornax-api-$VERSION.jar:fornax-gpu-arbiter/build/libs/fornax-gpu-arbiter-$VERSION.jar:fornax-core/build/libs/fornax-core-$VERSION.jar:fornax-llama/build/libs/fornax-llama-$VERSION.jar" \
               build/native/macos-arm64-metal
 
   # ONNX Runtime's natives jars, fornax-onnxruntime-<os>-<arch>, are published at artifact.version

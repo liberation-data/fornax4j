@@ -413,9 +413,9 @@ on the `PATH` and the models downloaded:
 
 ```sh
 native/build.sh vulkan llama whisper
-./gradlew :fornax-api:jar :fornax-core:jar :fornax-llama:jar :fornax-whisper:jar
+./gradlew :fornax-api:jar :fornax-gpu-arbiter:jar :fornax-core:jar :fornax-llama:jar :fornax-whisper:jar
 V=0.4.4-SNAPSHOT
-CP=fornax-api/build/libs/fornax-api-$V.jar:fornax-core/build/libs/fornax-core-$V.jar:fornax-llama/build/libs/fornax-llama-$V.jar:fornax-whisper/build/libs/fornax-whisper-$V.jar
+CP=fornax-api/build/libs/fornax-api-$V.jar:fornax-gpu-arbiter/build/libs/fornax-gpu-arbiter-$V.jar:fornax-core/build/libs/fornax-core-$V.jar:fornax-llama/build/libs/fornax-llama-$V.jar:fornax-whisper/build/libs/fornax-whisper-$V.jar
 J="java --enable-native-access=ALL-UNNAMED -Dfornax.library.path=$PWD/build/native/linux-x86_64-vulkan -cp $CP scripts/AsrEval.java"
 $J whisper large-v3-turbo        # beam 5; add 1 for greedy
 $J llama qwen3-asr-0.6b          # or qwen3-asr-1.7b

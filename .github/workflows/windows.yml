@@ -197,9 +197,9 @@ jobs:
             New-Item -ItemType Directory -Force "$env:RUNNER_TEMP/models" | Out-Null
             curl.exe -fsSL --retry 3 -o $gguf https://huggingface.co/ggml-org/models/resolve/main/tinyllamas/stories15M-q4_0.gguf
           }
-          ./gradlew --no-daemon :fornax-api:jar :fornax-llama:jar
+          ./gradlew --no-daemon :fornax-api:jar :fornax-gpu-arbiter:jar :fornax-llama:jar
           $jar = { param($m) (Get-ChildItem "$m/build/libs/$m-*.jar" | Where-Object { $_.Name -notmatch 'sources|javadoc' } | Select-Object -First 1).FullName }
-          $cp = (& $jar fornax-api) + ';' + (& $jar fornax-core) + ';' + (& $jar fornax-llama)
+          $cp = (& $jar fornax-api) + ';' + (& $jar fornax-gpu-arbiter) + ';' + (& $jar fornax-core) + ';' + (& $jar fornax-llama)
           $layers = if ('${{ matrix.backend }}' -eq 'vulkan') { '-1' } else { '0' }
           $env:FORNAX_VERBOSE = '1'   # the engines' log, which names the Vulkan device
           # ggml skips a CPU-type Vulkan device, which lavapipe is, unless it's named: device 0, the only one there.
