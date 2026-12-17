@@ -1464,10 +1464,10 @@ class InProcessProviderTest {
         } finally { p.close(); }
     }
 
-    /** What {@link Engine#bindings} records for an unbinding (a list can't hold null). */
     /** The turn's class, as the Fornax4j class of the same name ({@link GpuClasses#of} the other way). */
     static Priority classOf(GpuGate.Turn t) { return Priority.valueOf(t.priority().name()); }
 
+    /** What {@link Engine#bindings} records for an unbinding (a list can't hold null). */
     static final GpuGate.Turn NO_TURN = new GpuGate("none", Duration.ZERO, Duration.ZERO).enter(WorkClass.LIVE, "none");
 
     /**
