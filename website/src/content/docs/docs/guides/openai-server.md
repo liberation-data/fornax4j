@@ -1496,7 +1496,7 @@ for the body):
   wait with just their bytes
 - songs: 600 seconds, 100 steps, 8192 characters of lyrics, 2048 characters of prompt; one song is made and sent at a
   time
-- video: sides of 128 to 1536, 313 frames (and width × height × frames at most 1536 × 1536 × 49), 60 fps, 100 steps, a prompt of 4000 characters, a first frame as an image edit's; one
+- video: sides of 128 to 1536, 313 frames (and width × height × frames at most 1536 × 1536 × 49), 60 fps, 100 steps, a prompt of 4000 characters, a first and an end frame as an image edit's; one
   clip is made at a time and 4 more may wait (a fifth is a 429); the clips kept take at most 2 GB, and at most 100 jobs
   are kept, for an hour each
 
