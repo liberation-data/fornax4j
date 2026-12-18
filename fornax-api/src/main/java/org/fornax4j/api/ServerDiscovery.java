@@ -240,7 +240,7 @@ public final class ServerDiscovery {
      * own {@code withdraw}, which then leaves its file behind as it stops; clients still pass such a file over, as
      * {@link #find}'s stale check finds no live server that holds its token.
      */
-    private static final ThreadPoolExecutor READER = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+    static final ThreadPoolExecutor READER = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
             new LinkedBlockingQueue<>(), ServerDiscovery::readerThread);
 
     /**

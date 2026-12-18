@@ -280,6 +280,7 @@ class ServerDiscoveryTest {
             for (int i = 0; i < 5; i++)
                 assertTrue(ServerDiscovery.read(good, me, StrictModes.processUid(), Duration.ofMillis(100)).isEmpty(),
                         "waits behind the stuck read, and gives up");
+            assertTrue(ServerDiscovery.READER.getQueue().isEmpty(), "no queued task left behind");
             assertEquals(1, Thread.getAllStackTraces().keySet().stream()
                     .filter(t -> t.getName().equals("fornax-discovery-read")).count(), "one reader thread");
             Thread.currentThread().interrupt();
@@ -287,6 +288,7 @@ class ServerDiscoveryTest {
                 assertThrows(java.io.InterruptedIOException.class,
                         () -> ServerDiscovery.within(ServerDiscovery.READ_TIMEOUT, () -> 1));
                 assertTrue(Thread.currentThread().isInterrupted(), "the interrupt kept");
+                assertTrue(ServerDiscovery.READER.getQueue().isEmpty(), "nor an interrupted caller's");
             } finally {
                 Thread.interrupted();
             }
