@@ -361,6 +361,7 @@ class DiscoveryTest {
     @Test void onlyALoopbackUrlIsEverWritten() throws Exception {
         var any = start(builder().host("0.0.0.0").apiKey("sk-own-key-123"));
         assertEquals("http://127.0.0.1:" + any.port(), ServerDiscovery.read(file()).orElseThrow().url().toString());
+        assertTrue(ServerDiscovery.find(data).isPresent(), "a file that exists names a server that answers, on 127.0.0.1 too");
         any.close();
         InetAddress lan = NetworkInterface.networkInterfaces().filter(i -> {
                     try { return i.isUp() && !i.isLoopback(); } catch (java.net.SocketException e) { return false; }
