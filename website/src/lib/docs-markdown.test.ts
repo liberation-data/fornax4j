@@ -235,6 +235,8 @@ test('a screenshot in both themes, a pair of <img>, becomes its light image alon
         '![The switch, on](https://fornax4j.org/guides/a-light.webp)',
         '## Then restart',
     ].join('\n'));
+    // An attribute is matched by its whole name: data-src is not src, and one after a newline still counts.
+    assert.equal(body(flatten(page('<img data-src="/bad.webp"\n src="/good.webp" alt="a" />'), ctx())), '![a](https://fornax4j.org/good.webp)');
 });
 
 test('what it can\'t flatten is an error, never dropped text', () => {
