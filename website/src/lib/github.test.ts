@@ -173,3 +173,17 @@ test('a used-up rate limit says so, when it resets, and that GITHUB_TOKEN raises
     limited(403, '17');
     await assert.rejects((await load()).githubJson(CLI), (e: Error) => e.message === `GitHub answered 403 for ${CLI}`);
 });
+
+test('each Linux installer has a copy command, and a command for the file the download button saves', async () => {
+    github({
+        'repos/liberation-data/fornax-studio': [200, { private: false }],
+        'repos/liberation-data/fornax-studio/releases/latest': [200, { tag_name: '0.3.1', html_url: 'https://example.test/', assets: [asset('fornax-studio.deb'), asset('fornax-studio.rpm')] }],
+    });
+    const { studioInstalls, studioRelease } = await load();
+    const installs = studioInstalls(await studioRelease());
+    const by = Object.fromEntries(installs.map((it) => [it.kind, it]));
+    assert.equal(by.rpm.command, 'sudo dnf install https://example.test/fornax-studio.rpm');
+    assert.equal(by.rpm.fileCommand, 'sudo dnf install ./fornax-studio.rpm');
+    assert.equal(by.deb.command, 'curl -LO https://example.test/fornax-studio.deb && sudo apt install ./fornax-studio.deb');
+    assert.equal(by.deb.fileCommand, 'sudo apt install ./fornax-studio.deb');
+});
