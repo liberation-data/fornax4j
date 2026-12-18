@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests the Vulkan submit budget (patch 0033, fornax4j#1014) on the first Vulkan GPU: submit_budget_test.cpp runs long
-# mul_mat (f32, f16, q4_0, q8_0 with ragged tails, batched, one tile of rows), conv_2d, conv_3d, im2col_3d (two batch
-# items), and im2col_3d into mul_mat as
+# mul_mat (f32, f16, q4_0, q8_0 with ragged tails, batched, one tile of rows), conv_2d (on the halo kernel, its filter
+# copied, and of few positions, read in place), conv_3d, im2col_3d (two batch items), and im2col_3d into mul_mat as
 # stable-diffusion.cpp decodes a video, four times:
 #   1. no budget (GGML_VK_SUBMIT_BUDGET_MS unset): today's ggml-vulkan;
 #   2. a budget so large that it splits nothing, only times each submission: each op must take longer than 3's budget,

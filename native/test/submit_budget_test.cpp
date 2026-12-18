@@ -272,6 +272,14 @@ int main(int argc, char ** argv) {
         return ggml_conv_2d_direct(ctx, k, x, 1, 1, 1, 1, 1, 1);
     });
 
+    // conv_2d of few output positions (64 x 64, under the 8K at which the halo kernel copies the filter): on the halo
+    // kernel it reads the f16 filter in place, so each piece moves its filter window instead of copying it
+    run("conv_2d_in_place", [](ggml_context * ctx, std::vector<ggml_tensor *> & in) {
+        ggml_tensor * k = input(ctx, in, GGML_TYPE_F16, 3, 3, 2048, 2048);
+        ggml_tensor * x = input(ctx, in, GGML_TYPE_F32, 64, 64, 2048, 1);
+        return ggml_conv_2d_direct(ctx, k, x, 1, 1, 1, 1, 1, 1);
+    });
+
     // conv_3d direct: kernel [3, 3, 3, 64 * 1024], input [64, 64, 8, 64]. It splits by whole channel tiles, so many
     // output channels for its length.
     run("conv_3d", [](ggml_context * ctx, std::vector<ggml_tensor *> & in) {

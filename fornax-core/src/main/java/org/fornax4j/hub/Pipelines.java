@@ -368,7 +368,7 @@ public final class Pipelines {
         b.role(role, r.category(), r.label(), r.about());
         for (int i = 0; i < io.length - 2; i += 2) b.edge(io[i], role, null);
         b.edge(role, io[io.length - 2], null);
-        for (String m : more) b.supporting(m, DATA, role, "More of the model", "More of the model's weights, split across files");
+        for (String m : more) b.supporting(m, DATA, role, MORE_OF_THE_MODEL.label(), MORE_OF_THE_MODEL.about());
         return b.build().pipeline();
     }
 
