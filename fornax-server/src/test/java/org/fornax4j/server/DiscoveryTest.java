@@ -453,9 +453,10 @@ class DiscoveryTest {
      */
     @Test void missingFoldersAreMadeOwnerOnlyAndAnExistingOneIsNeverChanged(@TempDir Path scratch) throws Exception {
         assumeTrue(ApiKeys.posix() && ApiKeys.processUid() >= 0);
-        Path data = scratch.resolve("data"), made = data.resolve("host");
+        Path data = scratch.resolve("data"), made = ServerDiscovery.hostDir(data, "host");
+        assertEquals(data.resolve("hosts").resolve("host"), made);
         Discovery.ownFolder(made);
-        for (Path p : List.of(made, data)) assertEquals(0700, mode(p), p.toString());
+        for (Path p : List.of(made, made.getParent(), data)) assertEquals(0700, mode(p), p.toString());
         Files.setAttribute(made, "unix:mode", 02750);
         Discovery.ownFolder(made);
         assertEquals(02750, mode(made), "readable by its group, setgid or not, is safe, and not changed");
@@ -473,6 +474,26 @@ class DiscoveryTest {
         assertTrue(e.getMessage().contains("can be written by group"), e.getMessage());
         assertTrue(e.getMessage().contains("; to fix every folder on the path: chmod g-w " + made.toRealPath() + "; "),
                 e.getMessage());
+    }
+
+    /**
+     * hosts/ is a folder on the path like any other: one made by hand that its group may write refuses the start, with
+     * the chmod for it, and is never changed (#1047).
+     */
+    @Test void aHostsFolderItsGroupMayWriteRefusesTheStart(@TempDir Path scratch) throws Exception {
+        assumeTrue(ApiKeys.posix() && ApiKeys.processUid() >= 0);
+        Path data = Files.createDirectories(scratch.resolve("data")), made = ServerDiscovery.hostDir(data, "host");
+        Path hosts = Files.createDirectories(made.getParent());
+        Files.setAttribute(hosts, "unix:mode", 0775);
+        var e = assertThrows(java.io.IOException.class, () -> Discovery.ownFolder(made));
+        assertTrue(e.getMessage().startsWith("the discovery folder " + made + " has a directory on its path, "
+                + hosts.toRealPath() + ", that group can write"), e.getMessage());
+        assertTrue(e.getMessage().endsWith("; to fix every folder on the path: chmod g-w " + hosts.toRealPath()
+                + "; or start the server with --no-discovery"), e.getMessage());
+        assertEquals(0775, mode(hosts), "never changed");
+        Files.setAttribute(hosts, "unix:mode", 0755);
+        Discovery.ownFolder(made);
+        assertEquals(0700, mode(made));
     }
 
     /**
@@ -560,19 +581,43 @@ class DiscoveryTest {
 
     /**
      * A data directory two machines share (a home folder on NFS) gives each its own server: the lock and the file are
-     * in a folder named for the machine, and pins stay in the data directory.
+     * in a folder named for the machine, in hosts/, and pins stay in the data directory.
      */
     @Test void eachHostSharingADataDirHasItsOwnServer() throws Exception {
         var alpha = start(builder().discoveryHost("Alpha.local"));
         var beta = start(builder().discoveryHost("beta"));
-        assertTrue(Files.exists(data.resolve("alpha").resolve("server.json")));
-        assertTrue(Files.exists(data.resolve("alpha").resolve("server.lock")));
-        assertTrue(Files.exists(data.resolve("beta").resolve("server.json")));
+        Path hosts = data.resolve("hosts");
+        assertTrue(Files.exists(hosts.resolve("alpha").resolve("server.json")));
+        assertTrue(Files.exists(hosts.resolve("alpha").resolve("server.lock")));
+        assertTrue(Files.exists(hosts.resolve("beta").resolve("server.json")));
         assertFalse(Files.exists(data.resolve("server.json")), "not in the data directory itself");
+        assertFalse(Files.exists(data.resolve("alpha")), "nor in a folder of the data directory's own");
+        if (ApiKeys.posix())
+            for (Path p : List.of(hosts, hosts.resolve("alpha"), hosts.resolve("beta")))
+                assertEquals(0700, mode(p), p.toString());
         assertEquals(alpha.port(), ServerDiscovery.find(data, "alpha").orElseThrow().port());
         assertEquals(beta.port(), ServerDiscovery.find(data, "beta").orElseThrow().port());
         var e = assertThrows(AlreadyRunningException.class, () -> builder().discoveryHost("alpha.lan").build());
         assertEquals(alpha.port(), e.url().orElseThrow().getPort(), "one server per machine still");
+    }
+
+    /**
+     * A machine named for a folder the server keeps in its data directory (videos/, plugins/) has its folder in hosts/,
+     * never that one: a group-writable videos/ an older version made under umask 002, which discovery would refuse as
+     * a machine's folder, is left alone, and the server starts and is found (#1047).
+     */
+    @Test void aMachineNamedForAServerFolderKeepsToHosts() throws Exception {
+        for (String name : List.of("videos", "plugins")) {
+            Path own = Files.createDirectories(data.resolve(name));
+            if (ApiKeys.posix()) Files.setAttribute(own, "unix:mode", 0775);
+            var server = start(builder().discoveryHost(name));
+            assertEquals(data.resolve("hosts").resolve(name), ServerDiscovery.hostDir(data, name));
+            assertTrue(Files.exists(data.resolve("hosts").resolve(name).resolve("server.json")), name);
+            assertFalse(Files.exists(own.resolve("server.json")), name + "/ is the server's own");
+            assertFalse(Files.exists(own.resolve("server.lock")), name + "/ is the server's own");
+            if (ApiKeys.posix()) assertEquals(0775, mode(own), "never changed");
+            assertEquals(server.port(), ServerDiscovery.find(data, name).orElseThrow().port(), name);
+        }
     }
 
     /**
