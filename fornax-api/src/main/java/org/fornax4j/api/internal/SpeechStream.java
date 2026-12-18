@@ -4,6 +4,7 @@ import org.fornax4j.api.Priority;
 import org.fornax4j.api.Speaker;
 import org.fornax4j.api.Speech;
 import org.fornax4j.api.SpeechChunk;
+import org.fornax4j.api.UsageMeter;
 
 import java.util.List;
 import java.util.Objects;
@@ -40,9 +41,10 @@ public final class SpeechStream extends CompletableFuture<Void> {
     /**
      * {@code speaker}'s default {@link Speaker#speakAsync}: checked here as {@link Speaker#speak(String, String, float,
      * int)} checks a call, then cut into pieces ({@link SpeechPieces}) and spoken one after another, each by that
-     * method, on a virtual thread of its own, at the class asked for as it is called ({@link Priority#where}), as a
-     * {@link Speaker} that has nothing to stop part-way (a model speaks a piece in one go) runs one. Each chunk says its
-     * piece's number, and how many there are, as the pieces are all known before the first is spoken.
+     * method, on a virtual thread of its own, at the class asked for as it is called ({@link Priority#where}) and
+     * counted by the meter set then ({@link UsageMeter#where}), as a {@link Speaker} that has nothing to stop part-way (a
+     * model speaks a piece in one go) runs one. Each chunk says its piece's number, and how many there are, as the
+     * pieces are all known before the first is spoken.
      *
      * @throws IllegalArgumentException as {@link Speaker#speak(String, String, float, int)} throws it for the call, here
      *         and not from the future
@@ -52,7 +54,8 @@ public final class SpeechStream extends CompletableFuture<Void> {
         List<String> pieces = check(text, voice, speed, sampleRate);
         var out = new SpeechStream(onChunk);
         Priority asked = Priority.requested().orElse(null);   // as it is made: the thread below has none (Priority#where)
-        Thread.ofVirtual().name("fornax-speech-stream").start(() -> {
+        UsageMeter meter = UsageMeter.current().orElse(null);   // and its meter, the same way
+        Thread.ofVirtual().name("fornax-speech-stream").start(() -> UsageMeter.where(meter, () -> {
             try {
                 for (int i = 0; i < pieces.size(); i++) {
                     if (out.isDone()) return;   // cancelled: the next piece isn't started
@@ -63,7 +66,7 @@ public final class SpeechStream extends CompletableFuture<Void> {
                 }
                 out.complete(null);
             } catch (Throwable t) { out.completeExceptionally(t); }
-        });
+        }));
         return out;
     }
 

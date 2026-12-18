@@ -49,7 +49,7 @@ public final class Main {
               transcribe <audio.wav>   speech to text (whisper-base.en)
               see <model> <image>      ask a vision model about an image (qwen3-vl-4b, ...)
               server [-m model]...     serve models over an OpenAI-compatible HTTP API
-              server keys add|revoke|list   the API keys a server takes with --keys
+              key create|set|revoke|list    the API keys a server takes with --keys (also: server keys)
               test <model>             load, generate a little, report speed
               info                     native libraries, Java and cache locations
 
@@ -62,7 +62,8 @@ public final class Main {
             Map.entry("pull", Pull.USAGE), Map.entry("list", Listing.USAGE), Map.entry("rm", Remove.USAGE),
             Map.entry("chat", Chat.USAGE), Map.entry("image", Image.USAGE), Map.entry("video", Video.USAGE), Map.entry("song", Song.USAGE),
             Map.entry("speak", Speak.USAGE), Map.entry("transcribe", Transcribe.USAGE), Map.entry("see", See.USAGE),
-            Map.entry("server", Server.USAGE), Map.entry("test", SmokeTest.USAGE), Map.entry("info", Info.USAGE));
+            Map.entry("server", Server.USAGE), Map.entry("key", Keys.USAGE), Map.entry("test", SmokeTest.USAGE),
+            Map.entry("info", Info.USAGE));
 
     public static void main(String[] argv) {
         Server.httpLimits();   // before any HTTP server class loads
@@ -140,9 +141,10 @@ public final class Main {
             out.println("fornax " + (v == null ? "dev" : v));
             return 0;
         }
-        // fornax server keys ...: a command of its own under server's name, with its own options and help
-        boolean keys = cmd.equals("server") && !rest.isEmpty() && rest.get(0).equals("keys");
-        if (keys) { cmd = "server keys"; rest = rest.subList(1, rest.size()); }
+        // fornax key ...; and fornax server keys ..., its older name: a command of its own under server's name, with its
+        // own options and help
+        boolean keys = cmd.equals("key") || cmd.equals("server") && !rest.isEmpty() && rest.get(0).equals("keys");
+        if (keys && cmd.equals("server")) { cmd = "server keys"; rest = rest.subList(1, rest.size()); }
         String help = keys ? Keys.USAGE : COMMAND_USAGE.get(cmd);
         if (help == null) { err.println("fornax: unknown command " + cmd + "\n\n" + usage()); return 2; }
         try {
@@ -220,6 +222,7 @@ public final class Main {
             case "transcribe" -> Transcribe.OPTIONS;
             case "see" -> See.OPTIONS;
             case "server" -> Server.OPTIONS;
+            case "key" -> Keys.OPTIONS;
             case "test" -> SmokeTest.OPTIONS;
             default -> Set.of();
         };

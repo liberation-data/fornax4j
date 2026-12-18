@@ -1,6 +1,7 @@
 package org.fornax4j.server;
 
 import org.fornax4j.api.Priority;
+import org.fornax4j.api.UsageMeter;
 import org.fornax4j.api.Video;
 import org.fornax4j.api.VideoProgress;
 import org.fornax4j.internal.Stopper;
@@ -192,6 +193,8 @@ final class VideoJobs implements AutoCloseable {
          * request's thread, for the maker's thread, which has none, to make the clip at.
          */
         final Priority priority = Priority.requested().orElse(null);
+        /** Its request's meter ({@link UsageMeter#where}), taken here as its class is, for the maker's thread. */
+        final UsageMeter meter = UsageMeter.current().orElse(null);
         /** Told by {@link #retire}: stops the clip between its steps. */
         final Stopper stop = new Stopper();
         Status status = Status.QUEUED;
@@ -440,8 +443,9 @@ final class VideoJobs implements AutoCloseable {
         Video clip = null;
         Path file = null;
         try {
-            clip = job.priority == null ? engines.video(plan, p -> progress(job, p), job.stop)
-                    : Priority.where(job.priority, () -> engines.video(plan, p -> progress(job, p), job.stop));
+            clip = UsageMeter.where(job.meter, () -> job.priority == null
+                    ? engines.video(plan, p -> progress(job, p), job.stop)
+                    : Priority.where(job.priority, () -> engines.video(plan, p -> progress(job, p), job.stop)));
             synchronized (folder) {
                 file = dir().resolve(job.id + ".mp4");
                 Files.write(file, clip.mp4());

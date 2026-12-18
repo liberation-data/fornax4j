@@ -198,4 +198,55 @@ class KeysServerTest {
             }
         }
     }
+
+    HttpResponse<String> embed(String key, String priority) throws Exception {
+        var b = HttpRequest.newBuilder(URI.create(server.url() + "/embeddings")).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"input\": \"a\"}"));
+        if (key != null) b.header("Authorization", "Bearer " + key);
+        if (priority != null) b.header("X-Fornax-Priority", priority);
+        return http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    /**
+     * A key's class is its requests' default (#940): a request that sends no {@code X-Fornax-Priority} runs at it, one
+     * that sends one runs at its own instead; either way a call's own kind's class is never raised (an embedding is
+     * interactive, so a live key's embeddings stay interactive). A key without one, as before. Changed in the file, it
+     * holds from the server's next look.
+     */
+    @Test void aKeysPriorityIsItsRequestsDefaultAndARequestsOwnWins() throws Exception {
+        Path f = dir.resolve("keys");
+        String indexer = ApiKeys.create(f, "indexer", org.fornax4j.api.Priority.BATCH).reveal();
+        String voice = ApiKeys.create(f, "voice", org.fornax4j.api.Priority.LIVE).reveal();
+        String plain = ApiKeys.add(f, "plain");
+        start(FornaxServer.builder().keysFile(f));
+        var at = new java.util.LinkedHashMap<String, org.fornax4j.api.Priority>();
+        String[][] asked = {
+                {indexer, null}, {indexer, "interactive"}, {indexer, "background"},
+                {voice, null}, {voice, "batch"}, {plain, null}, {plain, "batch"}};
+        for (String[] a : asked) {
+            engines.embedClasses.clear();
+            assertEquals(200, embed(a[0], a[1]).statusCode());
+            at.put((a[0].equals(indexer) ? "indexer" : a[0].equals(voice) ? "voice" : "plain") + "/" + a[1],
+                    engines.embedClasses.getFirst());
+        }
+        var expected = new java.util.LinkedHashMap<String, org.fornax4j.api.Priority>();
+        expected.put("indexer/null", org.fornax4j.api.Priority.BATCH);   // the key's
+        expected.put("indexer/interactive", org.fornax4j.api.Priority.INTERACTIVE);   // the request's own, over the key's
+        expected.put("indexer/background", org.fornax4j.api.Priority.BACKGROUND);
+        expected.put("voice/null", org.fornax4j.api.Priority.INTERACTIVE);   // live raises nothing: an embedding's own
+        expected.put("voice/batch", org.fornax4j.api.Priority.BATCH);
+        expected.put("plain/null", org.fornax4j.api.Priority.INTERACTIVE);   // none: as before
+        expected.put("plain/batch", org.fornax4j.api.Priority.BATCH);
+        assertEquals(expected, at);
+
+        ApiKeys.setPriority(f, "plain", org.fornax4j.api.Priority.BATCH);
+        ApiKeys.setPriority(f, "indexer", null);
+        waitForALook();
+        engines.embedClasses.clear();
+        assertEquals(200, embed(plain, null).statusCode());
+        assertEquals(200, embed(indexer, null).statusCode());
+        assertEquals(List.of(org.fornax4j.api.Priority.BATCH, org.fornax4j.api.Priority.INTERACTIVE), engines.embedClasses,
+                "changed while it runs, from the next look");
+        assertNeverLogged(logged, indexer, voice, plain);
+    }
 }

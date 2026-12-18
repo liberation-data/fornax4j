@@ -61,7 +61,7 @@ class MainTest {
         assertEquals(0, run("server", "keys", "--help", "--no-color"));
         out.reset();
         assertEquals(0, run("server", "--no-color", "keys", "--help"));
-        assertTrue(out.toString().startsWith("usage: fornax server keys"), out.toString());
+        assertTrue(out.toString().startsWith("usage: fornax key"), out.toString());
     }
 
     /** An option's value may be --no-color: it is that value, not the option (#929). */

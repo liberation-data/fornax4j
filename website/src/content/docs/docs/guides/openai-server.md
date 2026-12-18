@@ -63,6 +63,7 @@ its `close()` does nothing, and the server's `close` ends it.
 | `POST /v1/audio/songs` | a song from a style and lyrics, by ACE-Step or YuE2, as a base64 WAV ([below](#songs)) |
 | `POST /v1/videos`, `GET /v1/videos`, `GET /v1/videos/{id}`, `GET /v1/videos/{id}/content`, `DELETE /v1/videos/{id}` | a clip with sound by LTX-2.5, as a job: asked for, polled, its mp4 fetched, deleted ([below](#video)) |
 | `POST /v1/detections` | boxes round the things in a PNG or JPEG: what labels name, by Grounding DINO, or with no labels what Florence-2 finds and names ([below](#detections)) |
+| `GET /v1/apps` | which app, by the name of its key, used what since the server started: requests, GPU time, the models it loaded and their memory ([below](#which-app-used-what-get-v1apps)) |
 
 Each model in `GET /v1/models` has a `title` to show people: a language, embedding or reranking model's own name, as
 its GGUF's header gives it (`general.name`, "BGE M3"), read with the rest of the header below and kept until the file
@@ -210,6 +211,10 @@ call runs at the lower of its own class and the header's, so a header asking for
 than once, or as a list, it is the lowest of its values, so a proxy can add `background` after a client's own. Any other
 value, on any route, is a `400` whose `param` is `X-Fornax-Priority`. A server from before the header ignores it. fornax-api's
 `RemoteServer` sends it for calls made inside `Priority.where(...)`.
+
+A request that sends no header runs at its [key's priority](#api-keys), if its key has one (`fornax key create indexer
+--priority batch`): the key's class is its requests' default, and the header, when one is sent, is taken instead. Either
+way the same rule holds, a call's own class is never raised: a `live` key leaves its chat interactive.
 
 ### Chat completions
 
@@ -1343,7 +1348,7 @@ fornax server [-m MODEL]... [options]
   --port N             default 54154
   --host ADDR          default 127.0.0.1 (this machine only); 0.0.0.0 for every interface, with an API key
   --api-key K          require Authorization: Bearer K (default FORNAX_API_KEY, if set)
-  --keys FILE          take the named keys in FILE, made with fornax server keys add (default
+  --keys FILE          take the named keys in FILE, made with fornax key create (default
                        FORNAX_KEYS_FILE, if set); with --api-key, either works
   --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
   --plugins FILE       load the plugins FILE lists, each jar pinned by its SHA-256, into this process,
@@ -1396,7 +1401,8 @@ fornax server [-m MODEL]... [options]
                        the one running
 ```
 
-`fornax server keys add|revoke|list` manages the keys file (see [API keys](#api-keys)).
+`fornax key create|set|revoke|list` (or `fornax server keys`, its older name) manages the keys file (see
+[API keys](#api-keys)).
 
 A port in use stops `fornax server` at start (`can't listen on 127.0.0.1:54154 …; try another --port`), before any
 model is downloaded or loaded. The server inside Fornax4j Studio's backend (`FORNAX_STUDIO_ENGINE=server`) also
@@ -1694,66 +1700,76 @@ That alone doesn't keep out the web pages open in your browser, which can send r
 
 ## API keys
 
-A server that other machines can reach needs keys. `fornax server keys` makes named ones, kept in a file that the
-server reads with `--keys FILE` (or `FORNAX_KEYS_FILE`; `FornaxServer.builder().keysFile(path)` in Java):
+A server that other machines can reach needs keys. `fornax key` makes named ones, kept in a file that the server
+reads with `--keys FILE` (or `FORNAX_KEYS_FILE`; `FornaxServer.builder().keysFile(path)` in Java). `fornax server keys`
+is the same command by its older name, and `add` the same as `create`:
 
 ```sh
-fornax server keys add laptop --file ~/.config/fornax/keys     # prints the key, once
-fornax server keys add ci --file ~/.config/fornax/keys
-fornax server keys list --file ~/.config/fornax/keys           # names and dates, never keys or hashes
+fornax key create laptop --file ~/.config/fornax/keys                 # prints the key, once
+fornax key create indexer --priority batch --file ~/.config/fornax/keys
+fornax key list --file ~/.config/fornax/keys                          # names, dates, priorities; never keys or hashes
 fornax server --host 0.0.0.0 --keys ~/.config/fornax/keys
-fornax server keys revoke laptop --file ~/.config/fornax/keys  # refused within a second, no restart
+fornax key set indexer --priority interactive --file ~/.config/fornax/keys
+fornax key revoke laptop --file ~/.config/fornax/keys                 # refused within a second, no restart
 ```
 
-`add` makes `~/.config/fornax` (0700) if it is missing, but not inside a directory its group may write: under a
+`create` makes `~/.config/fornax` (0700) if it is missing, but not inside a directory its group may write: under a
 umask of 002 (Ubuntu's, for a user with a group of their own), `~/.config` is 0775, so run `chmod g-w ~/.config`
-first, which `add` tells you to do if it is needed. The server, and `add` and `revoke` on a file already there, refuse
-it too, as they refuse any directory on the path that group or others may write.
+first, which `create` tells you to do if it is needed. The server, and `create`, `set` and `revoke` on a file already
+there, refuse it too, as they refuse any directory on the path that group or others may write.
 
 `--file` defaults to `FORNAX_KEYS_FILE`; with neither, `keys` refuses rather than guess a place. A client sends its
 key as `Authorization: Bearer <key>`, which an OpenAI client does with `api_key="fxk_..."`. fornax-api's client throws
 a key the server refuses (a 401 or 403) as a `ServerRefusedException`, naming the server and the status, never the key
 ([When it fails](/docs/guides/fornax-api/#when-it-fails)).
 
-- **Making one.** `add NAME` makes a key, `fxk_` and 32 random bytes (base64url), adds its line to the file (making
+- **Making one.** `create NAME` (or `create --name NAME`) makes a key, `fxk_` and 32 random bytes (base64url), adds its line to the file (making
   the file, and its directory, if missing), and prints the key to stdout, once, with "Shown once: store it now." on stderr. Nothing
-  keeps the key: lost, revoke it and add another. A key that can't be printed (stdout closed) isn't added. A name is 1 to 64 of `a-z 0-9 . _ -`, starting with a letter or
+  keeps the key: lost, revoke it and create another. A key that can't be printed (stdout closed) isn't added. A name is 1 to 64 of `a-z 0-9 . _ -`, starting with a letter or
   digit (but not `fxk_`, which would put the key prefix in the log), and is unique in the file; `default` is `--api-key`'s.
-- **The file** holds one line per key, `NAME sha256:<hash> created=<date>`, with blank lines and `#` comments
-  allowed. It holds the key's SHA-256, never the key, so reading it gives no key away and grants no access. It does
+- **A key's priority.** `--priority live`, `interactive` or `batch` gives the key a default
+  [class](#background-work-x-fornax-priority) for its requests: one that sends no `X-Fornax-Priority` runs at it, one
+  that sends the header runs at the header's instead. A mail client's indexing key might be `batch`, so its embeddings
+  make way for a desktop app's chat without the client sending anything. As with the header, a class only lowers a
+  call's own: `batch` lowers chat and embeddings, `interactive` lowers speech, and `live` changes nothing, as no call is
+  raised. `set NAME --priority CLASS` changes it on a key already made, and `--priority none` takes it away; `list`
+  shows it. A key without one runs each call at its own kind's class, as before keys had priorities.
+- **The file** holds one line per key, `NAME sha256:<hash> created=<date>`, and `priority=<class>` after the date for
+  a key that has one, with blank lines and `#` comments allowed. A `priority=` other than `live`, `interactive` or
+  `batch` (in lower case) makes the file malformed, as an unknown hash tag does. It holds the key's SHA-256, never the key, so reading it gives no key away and grants no access. It does
   let its reader impersonate the server to clients that check
   [attestation](#checking-its-your-server), since the hash is what the server answers with: keep the file private.
   A fast hash is right for a
   key of 256 random bits, where a slow one, as a password needs, would protect nothing and cost every request.
-  `add` and `revoke` write it through a temporary file and a rename, so a server never reads half of one, under a
+  `create`, `set` and `revoke` write it through a temporary file and a rename, so a server never reads half of one, under a
   lock file (`FILE.lock`) so that two at once keep both their changes, and flush the directory after the rename, so
   a crash can't bring a revoked key back. A file they make is readable by its owner alone (0600, and a directory
-  `add` makes for it 0700, on POSIX); one they rewrite keeps its permissions and, where the user running them may set
+  `create` makes for it 0700, on POSIX); one they rewrite keeps its permissions and, where the user running them may set
   it, its group. A group they can't keep gets no access, rather than the old group's going to theirs. A file over
   1 MiB isn't a keys file, and is refused.
 - **Where the file lives.** Keep it in a directory only its owner can write, such as `~/.config/fornax` (0700), which
-  `add` makes so if it is missing, in a directory of the user's that neither its group nor others can write. Every
+  `create` makes so if it is missing, in a directory of the user's that neither its group nor others can write. Every
   directory above it, up to `/`, must be root's or yours, and not writable by group or others, except a sticky one
   such as `/tmp` (others can't rename what isn't theirs in it); links on the way must be root's or yours too. That is
   sshd's StrictModes rule: whoever could write a directory on the path could rename the keys file's directory away
-  and put their own in its place. Since `add` and `revoke` are often run as root, on POSIX they refuse to work in a
+  and put their own in its place. Since `create`, `set` and `revoke` are often run as root, on POSIX they refuse to work in a
   directory that its group or others may write (`/tmp` included), or that the user running them doesn't own, or
   under a path that breaks that rule, and they refuse a keys file that is a symbolic link or isn't a regular file:
   give the path of the file itself. Links in the directory's own path (`~/.config` linked into a dotfiles
   repository) are fine when they and their directories are yours. Once checked, they work in the directory by its
   file descriptor, so a rename on its path afterwards can't move the write elsewhere. Run them as the owner of the file and its directory
-  (for a service user's file, `sudo -u fornax fornax server keys revoke …`): they refuse a file or directory someone
-  else owns, as the rewrite would become theirs and the server could no longer read it, and `sudo fornax server keys
-  add` would otherwise make a root-owned file the service can't read.
-- **Names are labels, not permissions.** Every key may do everything. A name says in the log who called, and is what
-  `revoke` takes.
+  (for a service user's file, `sudo -u fornax fornax key revoke …`): they refuse a file or directory someone
+  else owns, as the rewrite would become theirs and the server could no longer read it, and `sudo fornax key
+  create` would otherwise make a root-owned file the service can't read.
+- **Names are labels, not permissions.** Every key may do everything. A name says in the log who called, is what
+  `revoke` takes, and is the app that [`GET /v1/apps`](#which-app-used-what-get-v1apps) counts.
 - **Revoking** takes effect without a restart: the server looks at the file again at most once a second (comparing
   a hash of its content, so two saves in one second at the same size are still seen), and refuses the key from
   then on. A request already under way when its key is revoked runs to its end: a long streaming chat can outlive
   its key.
 - **`--api-key`** still works, alone or with `--keys`: its key is one more, named `default`, held only as its
-  SHA-256. For anything reachable from a network, prefer `keys add`: a key you choose by hand is as strong as your
-  choice, while `add`'s is 256 random bits; and each client's own key can be revoked without changing the others'.
+  SHA-256, with no priority. For anything reachable from a network, prefer `fornax key create`: a key you choose by hand is as strong as your
+  choice, while `create`'s is 256 random bits; and each client's own key can be revoked without changing the others'.
 
 What the log says: an authorised request's line ends with `key=NAME` (`POST /v1/chat/completions 200 1.20s
 key=laptop`); a refused one logs `refused: invalid API key from 192.0.2.7`, the address alone; the keys in use are
@@ -1785,11 +1801,42 @@ It fails closed:
 On POSIX systems (Linux, macOS), the server also warns at start when the file is readable by its group or others, and
 says which bits to take away (`chmod o-r`, say); leave the group's if the server reads the file through its group.
 These checks are POSIX only, as are keeping a rewritten file's group and refusing a directory or file someone else
-owns, and so is working in the directory by its file descriptor: on Windows they are skipped, and a file `add` makes there gets the directory's usual permissions. A keys file
-that is a symbolic link is refused by `add` and `revoke` everywhere.
+owns, and so is working in the directory by its file descriptor: on Windows they are skipped, and a file `create` makes there gets the directory's usual permissions. A keys file
+that is a symbolic link is refused by `create`, `set` and `revoke` everywhere.
 
 Not yet: keys that expire, keys limited to some endpoints or models (scopes), throttling a caller that keeps sending
-wrong keys, and cutting off a request under way when its key is revoked.
+wrong keys, and cutting off a request under way when its key is revoked. Per-app keys minted when an app joins, with
+the person's approval, are the rest of [#940](https://github.com/liberation-data/fornax4j/issues/940).
+
+### Which app used what: `GET /v1/apps`
+
+`GET /v1/apps` lists each app by the name of the key it calls with, and what it used since the server started:
+
+```json
+{"object": "list", "data": [
+  {"name": "indexer", "requests": 1840, "gpu_ms": 95210,
+   "models": [{"id": "qwen3-embedding-0.6b", "kind": "embedding", "memory_bytes": 1240000000}],
+   "memory_bytes": 1240000000, "last_used": "2026-12-19T10:15:30.112Z"},
+  {"name": "laptop", "requests": 0, "gpu_ms": 0, "models": [], "memory_bytes": 0, "last_used": null}]}
+```
+
+- **Who is listed:** every key the server takes now, whether or not it has called, and every name that has called
+  since the start, a key revoked since included, by name. `--api-key`'s key is `default`, the discovery token is
+  `(discovery)`, and a server without keys lists all its callers as one app, `(open)`.
+- **`requests`:** the requests it was let in for, whatever their answer; a refused one (401) is no app's, and a CORS
+  preflight isn't counted.
+- **`gpu_ms`:** the time its calls held the GPU: each engine call's turn of the
+  [GPU gate](/docs/guides/model-pool/#sharing-the-gpu), wall time from asking for the turn to giving it back, less what
+  it waited for the turn or was parked for other work. It is not the device's own busy time, which no engine reports. A
+  model on the CPU holds no GPU time. A video job's and a streamed reply's calls count for the request that began them.
+- **`models`:** each model its calls loaded that is loaded (or loading) now, with its `id`, its `kind` and the
+  `memory_bytes` it takes of the server's budget; `memory_bytes` beside them is their sum. A model is the app's whose
+  call loaded it last; one loaded at start (`-m`, a pin restored) belongs to no app, and one unloaded since drops out.
+- **`last_used`:** when its last request was answered, or `null`.
+
+It is in memory only: a restart starts it again, and nothing is written. It is read-only, behind the same checks as
+every route (with keys, a key), and lists names and figures, never a key or a hash. As every key may do everything, any
+key may read it.
 
 ## Checking it's your server
 

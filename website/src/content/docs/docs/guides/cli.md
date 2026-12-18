@@ -385,7 +385,7 @@ and `->` in place of the symbols. On Windows, colour is shown in Windows Termina
 ```sh
 fornax server -m qwen3-4b                                 # http://127.0.0.1:54154/v1
 fornax server -m qwen3-4b -m qwen3-embedding-0.6b --port 8080 --budget-gb 32
-fornax server keys add laptop --file ~/.config/fornax/keys  # prints a new key, once
+fornax key create laptop --file ~/.config/fornax/keys       # prints a new key, once
 fornax server --host 0.0.0.0 --keys ~/.config/fornax/keys  # reachable from other machines, with keys
 ```
 
@@ -395,8 +395,10 @@ base URL at it. The `-m` models are downloaded if need be and loaded first; a re
 model already downloaded, or any GGUF model in the Hugging Face cache by `org/name:TAG` reference, which is loaded on
 first use and kept loaded within `--budget-gb`. Any other is refused
 (404) unless `--allow-downloads` lets requests name any model, downloaded on first use. A client may also download a model to the server's cache with `POST /v1/models/ID/download` ([downloading a model](/docs/guides/openai-server/#downloading-a-model)), unless `--no-download-route` turns that off. It listens on 127.0.0.1 only, and refuses web
-pages unless `--cors` allows their origin. `fornax server keys add|revoke|list` manages the named keys that `--keys`
-takes (or `--api-key K`, one key you choose). With `--exit-on-stdin-eof`, it stops when its stdin ends, for an app
+pages unless `--cors` allows their origin. `fornax key create|set|revoke|list` (also `fornax server keys`, its older
+name, where `add` is `create`) manages the named keys that `--keys` takes (or `--api-key K`, one key you choose), each
+with a default priority for its requests if given one (`--priority live|interactive|batch`); `GET /v1/apps` says which
+key's app used what ([API keys](/docs/guides/openai-server/#api-keys)). With `--exit-on-stdin-eof`, it stops when its stdin ends, for an app
 that starts it as a child process with a pipe to its stdin ([run it as a child
 process](/docs/guides/openai-server/#run-it-as-a-child-process---exit-on-stdin-eof)), and with `--progress-file F` it
 writes how far its start has got to `F`, for that app's bar ([show its

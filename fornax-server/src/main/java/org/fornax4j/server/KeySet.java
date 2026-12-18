@@ -1,5 +1,7 @@
 package org.fornax4j.server;
 
+import org.fornax4j.api.Priority;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -8,8 +10,8 @@ import javax.crypto.Mac;
 
 /**
  * The keys a server takes, as names and SHA-256 digests (never the keys themselves): {@link FornaxServer.Builder#apiKey}'s
- * as {@value ApiKeys#DEFAULT_NAME}, and a keys file's ({@link ApiKeys}). Immutable, so a request reads one whole set
- * while a reload makes the next.
+ * as {@value ApiKeys#DEFAULT_NAME}, and a keys file's ({@link ApiKeys}), each with the class its requests run at when
+ * they ask for none (null for none). Immutable, so a request reads one whole set while a reload makes the next.
  */
 final class KeySet {
     /** The empty string's SHA-256: a key anyone can compute, so it neither lets a request in nor answers a challenge. */
@@ -17,37 +19,53 @@ final class KeySet {
 
     private final String[] names;
     private final byte[][] digests;
+    private final Priority[] priorities;
 
-    private KeySet(List<String> names, List<byte[]> digests) {
+    private KeySet(List<String> names, List<byte[]> digests, List<Priority> priorities) {
         this.names = names.toArray(String[]::new);
         this.digests = digests.toArray(byte[][]::new);
+        this.priorities = priorities.toArray(Priority[]::new);
     }
 
     /** {@code defaultDigest} (null for none) as {@value ApiKeys#DEFAULT_NAME}, then the file's keys in its order. */
     static KeySet of(byte[] defaultDigest, List<ApiKeys.Line> lines) {
         List<String> names = new ArrayList<>();
         List<byte[]> digests = new ArrayList<>();
-        if (defaultDigest != null) { names.add(ApiKeys.DEFAULT_NAME); digests.add(defaultDigest.clone()); }
+        List<Priority> priorities = new ArrayList<>();   // ArrayList: it holds nulls
+        if (defaultDigest != null) { names.add(ApiKeys.DEFAULT_NAME); digests.add(defaultDigest.clone()); priorities.add(null); }
         for (ApiKeys.Line l : lines)
-            if (l.name() != null) { names.add(l.name()); digests.add(l.digest().clone()); }
-        return new KeySet(names, digests);
+            if (l.name() != null) { names.add(l.name()); digests.add(l.digest().clone()); priorities.add(l.priority()); }
+        return new KeySet(names, digests, priorities);
     }
 
     /**
      * This set and one key more, {@code name} with the SHA-256 {@code digest}, after the others: the discovery file's
-     * token ({@link Discovery#admitting}), which a request may carry beside the API key and the file's keys.
+     * token ({@link Discovery#admitting}), which a request may carry beside the API key and the file's keys. It has no
+     * class of its own.
      */
     KeySet plus(String name, byte[] digest) {
         List<String> n = new ArrayList<>(List.of(names));
         List<byte[]> d = new ArrayList<>(List.of(digests));
+        List<Priority> p = new ArrayList<>(java.util.Arrays.asList(priorities));
         n.add(name);
         d.add(digest.clone());
-        return new KeySet(n, d);
+        p.add(null);
+        return new KeySet(n, d, p);
     }
 
     int size() { return names.length; }
 
     List<String> names() { return List.of(names); }
+
+    /**
+     * The class the key named {@code name} gives its requests when they ask for none, or null: none, or no such key. By
+     * its name, once {@link #match} has found it: a name is no secret, and is unique in a set (the file's are, and
+     * neither {@value ApiKeys#DEFAULT_NAME} nor the discovery token's can be one of them).
+     */
+    Priority priority(String name) {
+        for (int i = 0; i < names.length; i++) if (names[i].equals(name)) return priorities[i];
+        return null;
+    }
 
     /**
      * The name of the key {@code token} is, or null. The token is hashed and its digest compared with every key's in

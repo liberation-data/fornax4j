@@ -35,7 +35,7 @@ final class Server {
 
     static final String USAGE = """
             usage: fornax server [-m MODEL]... [options]
-                   fornax server keys add|revoke|list ...   (API keys: fornax server keys --help)
+                   fornax key create|set|revoke|list ...   (API keys: fornax key --help)
 
             Serves models over an OpenAI-compatible HTTP API, for any OpenAI client, agent framework or tool:
               POST /v1/chat/completions (streaming, tools, JSON schemas, images for a vision model)
@@ -75,7 +75,7 @@ final class Server {
               --port N             default %d
               --host ADDR          default 127.0.0.1 (this machine only); 0.0.0.0 for every interface, with an API key
               --api-key K          require Authorization: Bearer K (default FORNAX_API_KEY, if set)
-              --keys FILE          take the named keys in FILE, made with fornax server keys add (default
+              --keys FILE          take the named keys in FILE, made with fornax key create (default
                                    FORNAX_KEYS_FILE, if set); with --api-key, either works
               --cors ORIGIN        let web pages from ORIGIN call it (repeat for more; * for any)
               --plugins FILE       load the plugins FILE lists, each jar pinned by its SHA-256, into this process,

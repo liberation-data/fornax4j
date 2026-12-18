@@ -1112,6 +1112,8 @@ final class ProviderEngines implements Engines {
         return null;
     }
 
+    @Override public List<ModelPool.Entry> poolEntries() { return pool.entries(); }
+
     /** The pool's models by key: one that isn't there is not loaded. */
     private Map<String, ModelPool.Entry> pooled() {
         Map<String, ModelPool.Entry> out = new java.util.HashMap<>();

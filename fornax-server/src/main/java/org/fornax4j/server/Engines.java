@@ -404,6 +404,12 @@ interface Engines extends AutoCloseable {
     @Override void close();
 
     /**
+     * The model pool's entries now ({@link ModelPool#entries}), by its keys ({@code CHAT:qwen3-4b}): what
+     * {@code GET /v1/apps} finds each app's models' memory in. None for engines with no pool.
+     */
+    default List<ModelPool.Entry> poolEntries() { return List.of(); }
+
+    /**
      * {@link #close()}, but waiting at most {@code timeout} for the models' loads and calls under way
      * ({@link ModelPool#close(Duration)}): for a server whose process is about to exit. A stand-in with no pool closes
      * as {@code close()} does.

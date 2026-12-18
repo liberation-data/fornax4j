@@ -521,7 +521,7 @@ models and models already downloaded, which `GET /v1/models` lists: catalogue mo
 Hugging Face cache by `org/name:TAG` (with `--allow-downloads`, any model Fornax loads: alias,
 `org/name:TAG` or path, downloaded on first use), kept loaded in a `ModelPool` within `--budget-gb`; with
 `--load explicit`, a request loads nothing (a model not loaded is a 409) and only `/load` and `/pin` load one. It listens on 127.0.0.1, refuses a foreign `Host` (DNS rebinding) and web pages unless `--cors`
-allows their origin, and with `--keys` (named keys, made with `fornax server keys add`) or `--api-key` needs
+allows their origin, and with `--keys` (named keys, made with `fornax key create`) or `--api-key` needs
 `Authorization: Bearer`, and answers a key holder's challenge so a client can tell it's the real server. With
 `--voice-plugin NAME`, beside `/v1` and under the same keys, it serves voice on this computer for an app beside it,
 through the plugin NAME, one that listens and speaks (such as [Mauna](https://github.com/liberation-data/mauna)):

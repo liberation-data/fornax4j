@@ -1,5 +1,6 @@
 package org.fornax4j;
 
+import org.fornax4j.api.UsageMeter;
 import org.fornax4j.internal.LoadProgress;
 
 import java.io.IOException;
@@ -513,6 +514,7 @@ public final class ModelPool implements AutoCloseable {
                         progress.close();
                     }
                     lent = loaded;
+                    UsageMeter.modelLoaded(key, sizeBytes);   // the caller's meter, if it set one: this call loaded it
                 }
             } finally { slot.loading.unlock(); }
             slot.lastUsed = Instant.now();

@@ -50,7 +50,7 @@ class KeysFileTest {
         Path f = dir.resolve("keys");
         assertEquals("the API keys file " + f + " doesn't exist", startError(f));
         write(f, "laptop\n");
-        assertEquals("the API keys file " + f + " is malformed: line 1: expected NAME sha256:HASH created=DATE", startError(f));
+        assertEquals("the API keys file " + f + " is malformed: line 1: expected NAME sha256:HASH created=DATE [priority=CLASS]", startError(f));
         write(f, ApiKeysTest.line("a", "1") + "\n" + ApiKeysTest.line("a", "2") + "\n");
         assertTrue(startError(f).endsWith("line 2: a duplicate name: line 1 has it too"));
         write(f, ApiKeysTest.line("default", "1") + "\n");

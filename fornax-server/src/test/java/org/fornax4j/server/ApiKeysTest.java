@@ -75,8 +75,10 @@ class ApiKeysTest {
 
     @Test void eachMalformedLineIsRefusedByNumberWithoutQuotingIt() {
         String h = hex("a");
-        assertEquals("line 1: expected NAME sha256:HASH created=DATE", reason("laptop sha256:" + h));
-        assertEquals("line 1: expected NAME sha256:HASH created=DATE", reason("laptop sha256:" + h + " created=2026-12-06 extra"));
+        assertEquals("line 1: expected NAME sha256:HASH created=DATE [priority=CLASS]", reason("laptop sha256:" + h));
+        assertEquals("line 1: expected priority=CLASS after the date", reason("laptop sha256:" + h + " created=2026-12-06 extra"));
+        assertEquals("line 1: expected NAME sha256:HASH created=DATE [priority=CLASS]",
+                reason("laptop sha256:" + h + " created=2026-12-06 priority=batch extra"));
         assertTrue(reason("Laptop sha256:" + h + " created=2026-12-06").startsWith("line 1: a name is"));
         assertTrue(reason("x".repeat(65) + " sha256:" + h + " created=2026-12-06").startsWith("line 1: a name is"));
         assertTrue(reason("-x sha256:" + h + " created=2026-12-06").startsWith("line 1: a name is"));
@@ -775,5 +777,107 @@ class ApiKeysTest {
             assertEquals(why, assertThrows(IllegalArgumentException.class, () -> ApiKeys.revoke(fifo, "a")).getMessage());
             assertEquals(why, assertThrows(IllegalArgumentException.class, () -> ApiKeys.list(fifo)).getMessage());
         });
+    }
+
+    // ---- a key's priority (#940) ----
+
+    @Test void aLineMayEndWithTheKeysPriority() {
+        String text = line("laptop", "a") + "\n" + line("indexer", "b") + " priority=batch\n"
+                + line("voice", "c") + "\tpriority=live\n" + line("chat", "d") + " priority=interactive\n";
+        var lines = ApiKeys.parse(text.getBytes(StandardCharsets.UTF_8));
+        assertNull(lines.get(0).priority(), "none: its calls' own classes, as before keys had one");
+        assertEquals(org.fornax4j.api.Priority.BATCH, lines.get(1).priority());
+        assertEquals(org.fornax4j.api.Priority.LIVE, lines.get(2).priority());
+        assertEquals(org.fornax4j.api.Priority.INTERACTIVE, lines.get(3).priority());
+        assertEquals("Line[indexer, created 2026-12-06, batch]", lines.get(1).toString(), "never the hash");
+        assertEquals("Line[laptop, created 2026-12-06]", lines.get(0).toString());
+    }
+
+    /** A class this version doesn't know makes the file malformed, as an unknown hash tag does: never a key read some other way. */
+    @Test void anUnknownPriorityMakesTheFileMalformedWithoutQuotingIt() {
+        String l = line("a", "1");
+        for (String bad : List.of("priority=urgent", "priority=BATCH", "priority=Batch", "priority=background",
+                "priority=", "priority=batch,live", "priority=fxk_" + "A".repeat(43))) {
+            String why = reason(l + " " + bad);
+            assertEquals("line 1: priority= is live, interactive or batch", why, bad);
+        }
+        assertEquals("line 1: expected priority=CLASS after the date", reason(l + " prio=batch"));
+        assertEquals("line 2: priority= is live, interactive or batch", reason(line("b", "2") + "\n" + l + " priority=x"));
+    }
+
+    @Test void keyPriorityTakesTheThreeKeyClassesByTheirLowerCaseNames() {
+        assertEquals(org.fornax4j.api.Priority.LIVE, ApiKeys.keyPriority("live"));
+        assertEquals(org.fornax4j.api.Priority.INTERACTIVE, ApiKeys.keyPriority("interactive"));
+        assertEquals(org.fornax4j.api.Priority.BATCH, ApiKeys.keyPriority("batch"));
+        for (String bad : new String[]{"background", "Live", " live", "", null, "none"})
+            assertEquals("a key's priority is live, interactive or batch",
+                    assertThrows(IllegalArgumentException.class, () -> ApiKeys.keyPriority(bad)).getMessage(), bad);
+        assertEquals(java.util.Set.of(org.fornax4j.api.Priority.LIVE, org.fornax4j.api.Priority.INTERACTIVE,
+                org.fornax4j.api.Priority.BATCH), ApiKeys.KEY_PRIORITIES);
+    }
+
+    /** Made with a class, changed, taken away and revoked: each a rewrite that leaves every other line as it was. */
+    @Test void aKeysPriorityRoundTripsThroughCreateSetAndRevoke() throws Exception {
+        Path f = dir.resolve("keys");
+        Files.writeString(f, "# who may call\n\n" + line("old", "k0") + "\n");
+        if (ApiKeys.posix()) Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("rw-------"));
+        String key = ApiKeys.create(f, "indexer", org.fornax4j.api.Priority.BATCH).reveal();
+        String today = LocalDate.now().toString();
+        String made = "indexer sha256:" + hex(key) + " created=" + today;
+        assertEquals("# who may call\n\n" + line("old", "k0") + "\n" + made + " priority=batch\n", Files.readString(f));
+        assertEquals(List.of(new ApiKeys.Entry("old", LocalDate.of(2026, 12, 6)),
+                new ApiKeys.Entry("indexer", LocalDate.now(), org.fornax4j.api.Priority.BATCH)), ApiKeys.list(f));
+        ApiKeys.add(f, "plain");
+        assertNull(ApiKeys.list(f).get(2).priority(), "add makes one without");
+
+        ApiKeys.setPriority(f, "indexer", org.fornax4j.api.Priority.LIVE);
+        String after = Files.readString(f);
+        assertTrue(after.startsWith("# who may call\n\n" + line("old", "k0") + "\n" + made + " priority=live\n"), after);
+        assertEquals(org.fornax4j.api.Priority.LIVE, ApiKeys.list(f).get(1).priority());
+        ApiKeys.setPriority(f, "old", org.fornax4j.api.Priority.INTERACTIVE);
+        assertTrue(Files.readString(f).contains(line("old", "k0") + " priority=interactive\n"), Files.readString(f));
+        ApiKeys.setPriority(f, "indexer", null);
+        assertTrue(Files.readString(f).contains(made + "\n"), "taken away: the line as add writes it");
+        assertNull(ApiKeys.list(f).get(1).priority());
+        assertEquals(KeySet.of(null, ApiKeys.parse(Files.readAllBytes(f))).match(key), "indexer", "the same key, still");
+        if (ApiKeys.posix())
+            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(f)), "its permissions kept");
+
+        ApiKeys.revoke(f, "old");
+        assertEquals(List.of("indexer", "plain"), ApiKeys.list(f).stream().map(ApiKeys.Entry::name).toList());
+        try (var leftovers = Files.list(dir)) {
+            assertEquals(List.of("keys", "keys.lock"), leftovers.map(p -> p.getFileName().toString()).sorted().toList(),
+                    "no temporary file left");
+        }
+    }
+
+    @Test void setAndCreateRefuseWhatTheFileCouldntHold() throws Exception {
+        Path f = dir.resolve("keys");
+        assertThrows(NoSuchFileException.class, () -> ApiKeys.setPriority(f, "a", org.fornax4j.api.Priority.BATCH));
+        ApiKeys.add(f, "a");
+        String before = Files.readString(f);
+        assertEquals("there is no key of that name in " + f, assertThrows(IllegalArgumentException.class,
+                () -> ApiKeys.setPriority(f, "b", org.fornax4j.api.Priority.BATCH)).getMessage());
+        assertEquals("a key's priority is live, interactive or batch, not background", assertThrows(IllegalArgumentException.class,
+                () -> ApiKeys.setPriority(f, "a", org.fornax4j.api.Priority.BACKGROUND)).getMessage());
+        assertEquals("a key's priority is live, interactive or batch, not background", assertThrows(IllegalArgumentException.class,
+                () -> ApiKeys.create(f, "c", org.fornax4j.api.Priority.BACKGROUND)).getMessage());
+        assertEquals(before, Files.readString(f), "nothing written");
+        Files.writeString(f, before + "garbage\n");
+        assertEquals("line 2: expected NAME sha256:HASH created=DATE [priority=CLASS]", assertThrows(IllegalArgumentException.class,
+                () -> ApiKeys.setPriority(f, "a", org.fornax4j.api.Priority.BATCH)).getMessage());
+    }
+
+    /** set works through the same checked, held directory as add and revoke: a link to a keys file is refused. */
+    @Test void setRefusesALinkAsAddAndRevokeDo() throws Exception {
+        Path real = dir.resolve("real");
+        ApiKeys.add(real, "a");
+        String before = Files.readString(real);
+        Path link;
+        try { link = Files.createSymbolicLink(dir.resolve("keys"), real); }
+        catch (UnsupportedOperationException | java.io.IOException e) { assumeTrue(false, "no symbolic links here"); return; }
+        var e = assertThrows(IllegalArgumentException.class, () -> ApiKeys.setPriority(link, "a", org.fornax4j.api.Priority.BATCH));
+        assertTrue(e.getMessage().contains("is a symbolic link"), e.getMessage());
+        assertEquals(before, Files.readString(real));
     }
 }
