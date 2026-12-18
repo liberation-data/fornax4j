@@ -545,7 +545,11 @@ public final class ServerDiscovery {
         return s.substring(start, end);
     }
 
-    private static boolean blank(String s) { return s == null || s.isBlank(); }
+    /**
+     * Whether a host name read is missing: null, or nothing but ASCII whitespace. Not {@code isBlank()}, whose Unicode
+     * spaces (U+3000, U+2028) the contract keeps, as {@code -}: such a name is the machine's, not a failed read.
+     */
+    private static boolean blank(String s) { return s == null || stripAscii(s).isEmpty(); }
 
     /** The file's first line, without ASCII whitespace at its ends ({@link #stripAscii}); null when it can't be read. */
     static String firstLine(Path file) {

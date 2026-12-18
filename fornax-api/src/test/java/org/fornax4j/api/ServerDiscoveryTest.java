@@ -127,6 +127,9 @@ class ServerDiscoveryTest {
         assertEquals("b-ro-pc-7", ServerDiscovery.hostName("Windows 11", env::get, () -> "Büro-PC-7"));
         assertEquals("box-15", ServerDiscovery.hostName("Windows 11", env::get, () -> null));
         assertEquals("box-15", ServerDiscovery.hostName("Windows 11", env::get, () -> " "));
+        // only ASCII whitespace makes a name blank: one of only a Unicode space is the contract's "-", not a fallback
+        assertEquals("-", ServerDiscovery.hostName("Windows 11", env::get, () -> "\u3000"));
+        assertEquals("--", ServerDiscovery.hostName("Windows 11", env::get, () -> "\u2028\u001C"));
         assertEquals("localhost", ServerDiscovery.hostName("Windows 11", Map.of("HOSTNAME", "msys")::get, () -> null));
         String os = System.getProperty("os.name");
         if (!os.toLowerCase(java.util.Locale.ROOT).startsWith("windows"))
