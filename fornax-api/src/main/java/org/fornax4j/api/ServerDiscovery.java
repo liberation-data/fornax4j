@@ -116,7 +116,7 @@ public final class ServerDiscovery {
      * The server a discovery file names, without the stale check: empty when there is no file, it is a link, is another
      * user's or (on POSIX) one its group or others may read or write, or it can't be read, isn't JSON, isn't
      * {@code "format": 1}, lacks a field, has a {@code token} that isn't a bearer token's characters, or has a
-     * {@code url} that isn't a loopback {@code http} one on its {@code port}. Fields it doesn't know are ignored.
+     * {@code url} that isn't a loopback {@code http} one on its {@code port}, with nothing after the port. Fields it doesn't know are ignored.
      */
     public static Optional<RunningServer> read(Path file) {
         UserPrincipal me = Me.PRINCIPAL;
@@ -206,9 +206,11 @@ public final class ServerDiscovery {
         } catch (java.net.URISyntaxException | DateTimeParseException e) {
             return Optional.empty();
         }
-        // a url elsewhere would send the token there: not one a server writes
+        // a url elsewhere would send the token there: not one a server writes; nor is one with more than a scheme, host
+        // and port, as a client appends paths to it (a fragment would swallow "/health" and "/v1")
         if (!"http".equals(uri.getScheme()) || uri.getPort() != port || !loopback(uri.getHost())
-                || uri.getRawPath() != null && !uri.getRawPath().isEmpty() || uri.getRawQuery() != null)
+                || uri.getRawPath() != null && !uri.getRawPath().isEmpty() || uri.getRawQuery() != null
+                || uri.getRawFragment() != null || uri.getRawUserInfo() != null)
             return Optional.empty();
         return Optional.of(new RunningServer(uri, port.intValue(), pid, version, Secret.of(token), at, pidAt));
     }

@@ -272,6 +272,64 @@ class DiscoveryTest {
         for (String l : logged) assertFalse(l.contains(token) || l.contains(token.substring(0, 12)), l);
     }
 
+    /**
+     * With a keys file, the token stays a key across the file's reloads: a key added is taken beside it, one revoked
+     * isn't, and the token is still let in.
+     */
+    @Test void theTokenOutlastsAKeysFilesReload() throws Exception {
+        Path f = data.resolve("keys");
+        String laptop = ApiKeys.add(f, "laptop");
+        var now = new java.util.concurrent.atomic.AtomicLong(1_000_000_000_000L);
+        var server = start(builder().keysFile(f).nanos(now::get));
+        String token = ServerDiscovery.read(file()).orElseThrow().token().reveal();
+        assertEquals(200, chat(server, "Bearer " + token).statusCode());
+        assertEquals(200, chat(server, "Bearer " + laptop).statusCode());
+        String phone = ApiKeys.add(f, "phone");
+        ApiKeys.revoke(f, "laptop");
+        now.addAndGet(KeysFile.INTERVAL_NANOS);
+        assertEquals(200, chat(server, "Bearer " + phone).statusCode());
+        assertEquals(401, chat(server, "Bearer " + laptop).statusCode());
+        assertEquals(200, chat(server, "Bearer " + token).statusCode());
+    }
+
+    /**
+     * A thread waiting on another's lock that is interrupted stops waiting (an IOException, its interrupt kept: as it
+     * sleeps between looks, an InterruptedIOException naming the lock), and leaves the lock free to take.
+     */
+    @Test void anInterruptedWaitForTheLockStops() throws Exception {
+        var thrown = new java.util.concurrent.CompletableFuture<Throwable>();
+        try (var ch = FileChannel.open(data.resolve("server.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             var lock = ch.lock()) {
+            var waiter = Thread.ofVirtual().start(() -> {
+                try { builder().discoveryWait(Duration.ofSeconds(30)).build().close(); thrown.complete(null); }
+                catch (Throwable t) { thrown.complete(Thread.currentThread().isInterrupted() ? t : new AssertionError("interrupt lost", t)); }
+            });
+            Thread.sleep(300);
+            waiter.interrupt();
+            Throwable t = thrown.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            assertInstanceOf(java.io.IOException.class, t);
+            if (t instanceof java.io.InterruptedIOException)
+                assertEquals("interrupted waiting for the server holding " + data.resolve("server.lock"), t.getMessage());
+        }
+        start(builder());
+        assertTrue(Files.exists(file()));
+    }
+
+    /** A file that can't be deleted as the server stops is logged, and the stop goes on: the lock is let go. */
+    @Test void aFileThatCantBeDeletedIsLoggedAndTheLockLetGo() throws Exception {
+        assumeTrue(ApiKeys.posix());
+        var server = start(builder());
+        Files.setPosixFilePermissions(data, PosixFilePermissions.fromString("r-x------"));
+        try {
+            assumeTrue(!Files.isWritable(data), "this user writes to any folder (root)");
+            server.close();
+        } finally {
+            Files.setPosixFilePermissions(data, PosixFilePermissions.fromString("rwx------"));
+        }
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("warning: couldn't delete " + file() + " (")), logged.toString());
+        start(builder());   // the lock is free
+    }
+
     /** Without keys, the server takes every request, as before: the token adds none, which would lock out the rest. */
     @Test void withoutKeysTheServerStaysOpen() throws Exception {
         var server = start(builder());

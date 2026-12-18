@@ -1529,7 +1529,7 @@ A client reads the file only if it is the user's own: not a symbolic link (read 
 the user the client runs as, and on POSIX not readable or writable by its group or others. Anything else is no server,
 since in a data directory others can write to (a shared `FORNAX_DATA_DIR`) it could be a file another user put there,
 naming their own server on loopback, which would then be sent this user's requests. So is a file that isn't
-`"format": 1`, or whose `url` isn't `http` on a loopback address with its `port` given explicitly. A `pidStarted`
+`"format": 1`, or whose `url` isn't `http` on a loopback address with its `port` given explicitly and nothing after it. A `pidStarted`
 that isn't a time is no server either. The client then treats the file as stale (ignores it, without deleting it: the
 next server replaces it) unless the `pid` is alive, the process with that pid started within 1 second of `pidStarted`
 when the file has one, and only then `GET <url>/health` with the token answers 200 within 2 seconds. A process that

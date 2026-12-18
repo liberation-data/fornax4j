@@ -110,6 +110,9 @@ class ServerDiscoveryTest {
                 file("http://example.com:54154", 54154, 41237, ""),        // a name, never looked up
                 file("https://127.0.0.1:54154", 54154, 41237, ""),
                 file("http://127.0.0.1:54154/v1", 54154, 41237, ""),
+                file("http://127.0.0.1:54154?v=1", 54154, 41237, ""),
+                file("http://127.0.0.1:54154#v1", 54154, 41237, ""),        // url + "/health" would be the fragment
+                file("http://me@127.0.0.1:54154", 54154, 41237, ""),
                 file("http://127.0.0.1:70000", 70000, 41237, ""),
                 file("http://127.0.0.1", 80, 41237, ""),                   // no port of its own
                 good.replace("}", ", \"pidStarted\": \"soon\"}"),
