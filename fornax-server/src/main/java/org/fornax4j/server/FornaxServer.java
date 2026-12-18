@@ -228,6 +228,10 @@ public final class FornaxServer implements AutoCloseable {
     /** How long stopping waits for the plugins, at most ({@link Plugins#STOP_TIMEOUT}). */
     private final Duration pluginStopTimeout;
     private final Consumer<String> log;
+    /** The discovery file's lock, token and file ({@link Builder#discovery}); null without one. */
+    private final Discovery discovery;
+    /** What the discovery file's {@code started} is read from. */
+    private final java.time.InstantSource clock;
     private final long maxBody;
     /** The request bodies held at once, in KB: past it, a request is answered 503 rather than buffered too. */
     private final java.util.concurrent.Semaphore buffering;
@@ -265,15 +269,18 @@ public final class FornaxServer implements AutoCloseable {
     private final Object closing = new Object();
     private boolean closed, unloaded;   // guarded by closing
 
-    private FornaxServer(Builder b) throws IOException {
+    private FornaxServer(Builder b, Discovery discovery) throws IOException {
         InetAddress address = InetAddress.getByName(b.host);
         this.log = b.log;
+        this.discovery = discovery;
+        this.clock = b.clock;
         this.pluginAudio = new PluginAudio(log);
         this.loading = b.loading;
         this.downloadRoute = b.downloadRoute;
         this.pins = b.dataDir == null ? null : new SavedPins(b.dataDir, log);
         // a bad keys file: before the port is taken
-        this.keys = keys(b.apiKey, b.keysFile, log, b.nanos);
+        var given = keys(b.apiKey, b.keysFile, log, b.nanos);
+        this.keys = discovery == null ? given : discovery.admitting(given);
         this.origins = Set.copyOf(b.cors);
         this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys);
         this.pluginStopTimeout = b.pluginStopTimeout;
@@ -409,7 +416,23 @@ public final class FornaxServer implements AutoCloseable {
             http.start();
             started = running = true;
         }
+        if (discovery != null) publish();
         return this;
+    }
+
+    /**
+     * Writes the discovery file, now that the server answers ({@link Builder#discovery}). One that can't be written is
+     * logged, and the server serves on: its clients are those told its URL, as without one.
+     */
+    private void publish() {
+        String v = FornaxServer.class.getPackage().getImplementationVersion();
+        try {
+            discovery.write(origin(), port(), v == null ? "dev" : v, clock.instant());
+            log.accept("wrote " + discovery.file() + ", where clients on this machine find this server");
+        } catch (IOException | RuntimeException e) {
+            log.accept("warning: couldn't write " + discovery.file() + " (" + DataFiles.reason(e)
+                    + "): clients can't find this server by it");
+        }
     }
 
     /**
@@ -453,12 +476,18 @@ public final class FornaxServer implements AutoCloseable {
     public int port() { return http.getAddress().getPort(); }
 
     /** The API's base URL, as an OpenAI client's base URL: {@code http://127.0.0.1:54154/v1}. */
-    public String url() {
+    public String url() { return origin() + "/v1"; }
+
+    /**
+     * Its scheme, host and port, {@code http://127.0.0.1:54154}: the discovery file's {@code url}. Listening on every
+     * interface, it answers on 127.0.0.1 too, so that is the address given.
+     */
+    private String origin() {
         InetAddress a = http.getAddress().getAddress();
         // ::1 as [::1], not [0:0:0:0:0:0:0:1]: the Host check takes the short form
         String host = a.isAnyLocalAddress() ? "127.0.0.1" : a.isLoopbackAddress() && a instanceof java.net.Inet6Address ? "[::1]"
                 : a instanceof java.net.Inet6Address ? "[" + a.getHostAddress() + "]" : a.getHostAddress();
-        return "http://" + host + ":" + port() + "/v1";
+        return "http://" + host + ":" + port();
     }
 
     /** Waits until the server is closed (from another thread, or a shutdown hook). */
@@ -499,6 +528,7 @@ public final class FornaxServer implements AutoCloseable {
 
     private boolean stopOnce(Duration timeout) {
         long t0 = System.nanoTime();
+        if (discovery != null) discovery.withdraw(log);   // first: no client is sent to a server on its way out
         if (pins != null) pins.close();   // first: nothing is saved of what the engines refuse as they close
         // the listening socket is only released by the server's dispatcher, so one never started (a model that
         // wouldn't load) is started to be stopped, or its port stays taken
@@ -526,7 +556,11 @@ public final class FornaxServer implements AutoCloseable {
             for (ModelPool.Entry e : stuck) log.accept(stuckWords(e, timeout.isNegative() ? Duration.ZERO : timeout));
             return stuck.isEmpty();
         } finally {   // await() returns whatever the engines' close threw, or a caller waiting on it would wait for ever
-            plugins.close();
+            try { plugins.close(); }
+            finally {
+                // last, once the models are unloaded: the next server for the data directory starts with their memory free
+                if (discovery != null) discovery.release();
+            }
             synchronized (stopped) { running = false; stopped.notifyAll(); }
         }
     }
@@ -2403,6 +2437,8 @@ public final class FornaxServer implements AutoCloseable {
         /** The routes given to {@link #route}, by path. */
         private final Map<String, AppRoute> appRoutes = new LinkedHashMap<>();
         private String voicePlugin;
+        private boolean discovery;
+        private Duration discoveryWait = Discovery.WAIT;
 
         private Builder() {}
 
@@ -2455,6 +2491,27 @@ public final class FornaxServer implements AutoCloseable {
          * directory, which on some systems is in memory (tmpfs), so give one where clips are made for real.
          */
         public Builder dataDir(java.nio.file.Path dir) { this.dataDir = dir; return this; }
+
+        /**
+         * Whether clients on this machine may find the server through the discovery file in its {@link #dataDir}
+         * ({@link org.fornax4j.api.ServerDiscovery}), off by default; {@code fornax server} turns it on unless
+         * {@code --no-discovery}. With it, {@link #build} takes an exclusive lock on {@code server.lock} there, held until
+         * the server has closed, so one data directory has one server: when another server holds it, the build waits up
+         * to 10 seconds for that one's {@code server.json} and fails with an {@link AlreadyRunningException} naming it
+         * (or saying it is starting). Once the server answers, {@link FornaxServer#start} writes {@code server.json},
+         * owner-only, with its loopback URL, port, process, version, the time it started and a token made for this
+         * start, which it takes as {@code Authorization: Bearer <token>} beside the {@link #apiKey} and the
+         * {@link #keysFile}'s keys (a server with neither takes every request, the token's included). The token is never
+         * logged. Closing deletes the file if it still names this process. A server listening on an address other than
+         * loopback or every interface (0.0.0.0) doesn't answer at a loopback URL, so it writes no file and takes no lock,
+         * and says so in the log.
+         *
+         * @throws IllegalArgumentException at {@link #build}, when there is no {@link #dataDir}
+         */
+        public Builder discovery(boolean on) { this.discovery = on; return this; }
+
+        /** How long {@link #build} waits for the server holding the lock to write its file ({@link #discovery}): tests. */
+        Builder discoveryWait(Duration wait) { this.discoveryWait = Objects.requireNonNull(wait, "wait"); return this; }
 
         /**
          * The plugins file: which plugins to load ({@link org.fornax4j.api.plugin.ServerPlugin}), each
@@ -2799,9 +2856,10 @@ public final class FornaxServer implements AutoCloseable {
 
         /**
          * Reads the {@link #keysFile} and binds the port (failing here if it is in use); {@link FornaxServer#start}
-         * downloads, loads and serves.
+         * downloads, loads and serves. With {@link #discovery}, takes the data directory's lock first.
          *
          * @throws IllegalArgumentException as well for a keys file that can't be read or is malformed, with the reason
+         * @throws AlreadyRunningException  with {@link #discovery}, when another server holds the data directory
          */
         public FornaxServer build() throws IOException {
             // here, before the server makes its model pool, whose reaper thread a refused build would leave running
@@ -2824,7 +2882,27 @@ public final class FornaxServer implements AutoCloseable {
             // jitllm's TornadoVM SDK is checked before any model is downloaded
             if (engines == null && standInProvider == null && languageEngine == LanguageEngine.JITLLM)
                 org.fornax4j.jitllm.JitLlmModel.checkRuntime();
-            return new FornaxServer(this);
+            Discovery found = discovery();
+            try { return new FornaxServer(this, found); }
+            catch (IOException | RuntimeException | Error e) {
+                if (found != null) found.release();
+                throw e;
+            }
+        }
+
+        /**
+         * The data directory's lock, last of the checks, so that a refused build never holds it ({@link #discovery});
+         * null without discovery, or for a server that won't answer at a loopback URL.
+         */
+        private Discovery discovery() throws IOException {
+            if (!discovery) return null;
+            if (dataDir == null)
+                throw new IllegalArgumentException("discovery needs a data directory, where its server.json is written: set dataDir");
+            InetAddress address = InetAddress.getByName(host);
+            if (address.isLoopbackAddress() || address.isAnyLocalAddress()) return Discovery.take(dataDir, discoveryWait);
+            log.accept("not writing " + org.fornax4j.api.ServerDiscovery.FILE_NAME + ": listening on " + host
+                    + ", not loopback, the server doesn't answer at a loopback URL; clients find it by its URL");
+            return null;
         }
 
         private static Consumer<String> logger() {

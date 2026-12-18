@@ -1386,6 +1386,11 @@ fornax server [-m MODEL]... [options]
   --progress-file F    write how far startup has got to F, replaced whole at each step, for a program
                        that shows a bar: {"schema":1,"done":D,"next":N}, 0 <= D <= N <= 1; D = N = 1
                        just before the URL is printed
+  --no-discovery       don't write server.json in --data-dir, the file apps on this machine find the
+                       server by (its URL and a token it takes as a key), and don't take the data
+                       directory's lock: for a server run privately, such as a second one on purpose.
+                       Without it, a second server for the same --data-dir exits with code 3, naming
+                       the one running
 ```
 
 `fornax server keys add|revoke|list` manages the keys file (see [API keys](#api-keys)).
@@ -1464,8 +1469,79 @@ couldn't answer a client either. With `--progress-file`, the bar waits at the lo
 `FornaxServer.builder().warmUp(true)` does the same in-process. It is off by default, so the start takes no longer
 than the loads.
 
+### Find the running server: `server.json`
+
+Several apps on one machine can share one server, and its models, rather than each starting its own and loading the
+same models again. `fornax server` writes a discovery file, `server.json`, in its data directory (`--data-dir`) once
+it is listening, and an app that finds it there joins that server:
+
+| OS | Path |
+|---|---|
+| Linux and others | `$XDG_DATA_HOME/fornax/server/server.json`, or `~/.local/share/fornax/server/server.json` when `XDG_DATA_HOME` is unset or not absolute |
+| macOS | `~/Library/Application Support/fornax/server/server.json` |
+| Windows | `%LOCALAPPDATA%\fornax\server\server.json`, or `%USERPROFILE%\AppData\Local\fornax\server\server.json` without `LOCALAPPDATA` |
+
+`FORNAX_DATA_DIR`, or `--data-dir`, moves the whole folder, so a client honours `FORNAX_DATA_DIR` the same way. One
+data directory means one shared server.
+
+```json
+{
+  "format": 1,
+  "url": "http://127.0.0.1:54154",
+  "port": 54154,
+  "pid": 41237,
+  "version": "0.4.5",
+  "token": "kM3v...43 characters, base64url, no padding",
+  "started": "2026-12-18T05:12:09Z"
+}
+```
+
+- `url` is what a client calls (add `/v1` for an OpenAI client). It is always a loopback one, and `port` is the port
+  actually bound, so `--port 0` works.
+- `token` is fresh for each start: 32 random bytes. The server takes it as `Authorization: Bearer <token>` beside any
+  `--api-key` or `--keys` (a server with neither takes every request anyway). It is never logged, and never in a URL;
+  a request that used it is logged as `key=(discovery)`.
+- `version` is the server's Fornax4j version.
+- Later versions only add fields: a client ignores the fields it doesn't know, and a field's meaning never changes
+  within `"format": 1`.
+
+How the server keeps it right:
+
+1. At start it takes an exclusive lock on `server.lock` in the same folder and holds it until it exits. The operating
+   system lets the lock go when the process dies, so a crash never leaves it held.
+2. If the lock is taken, another server for this data directory is running or starting. The new one waits up to
+   10 seconds for that server's `server.json`, then exits with code 3 and `a Fornax4j server is already running at
+   <url> (pid <pid>)`, or `a Fornax4j server is starting` if no file appeared in time. Two apps that start a server at
+   once therefore end up on the same one.
+3. Once it is listening, it writes `server.json.tmp`, readable by its owner alone (0600, or an owner-only ACL on
+   Windows), and renames it over `server.json`, so a reader never sees half a file.
+4. On a clean exit it deletes `server.json`, but only if the file still names its own pid. The lock file stays.
+
+A server that listens on every interface (`--host 0.0.0.0`) answers on 127.0.0.1 too, which its file names. One that
+listens on another address only (`--host 192.168.1.5`) doesn't answer at a loopback URL, so it writes no file, takes no
+lock and says so in its log. `--no-discovery` turns all of this off, for a server that runs privately: a test, or a
+second server on purpose.
+
+A client reads the file, and treats it as stale (ignores it, without deleting it: the next server replaces it) unless
+the `pid` is alive and `GET <url>/health` with the token answers 200 within 2 seconds. In Java, fornax-api's
+`ServerDiscovery` does both:
+
+<!-- snippet: OpenAiServer#discover -->
+```java
+import org.fornax4j.api.ServerDiscovery;
+
+ServerDiscovery.find().ifPresentOrElse(
+        server -> System.out.println("joining " + server.openAiBase() + " (Fornax4j " + server.version() + ")"),
+        () -> System.out.println("no server running: start one"));
+```
+
+`find()` looks in `FORNAX_DATA_DIR`, or the platform's folder above; `find(dataDir)` in another, and `read(file)`
+parses a file without the stale check. A server's token is `server.token().reveal()`, as a `Secret` that prints as
+`[hidden]`. In-process, `FornaxServer.builder().discovery(true)` with a `dataDir` does what `fornax server` does; it
+is off by default there, and a second server's `build()` throws an `AlreadyRunningException` naming the first.
+
 `FornaxServer.builder()` has the same settings (`keysFile(Path)` for `--keys`), plus the hub to download with, a download progress listener, a
-listener told which `-m` model loads next and how far it has got (`preloading`), a log line consumer, whether to warm the models up (`warmUp`), the largest request body (`maxBodyBytes`) and the most request body held at once
+listener told which `-m` model loads next and how far it has got (`preloading`), a log line consumer, whether to warm the models up (`warmUp`), whether to write the discovery file (`discovery`, off by default), the largest request body (`maxBodyBytes`) and the most request body held at once
 (`maxBufferedBytes`).
 
 ## Limits

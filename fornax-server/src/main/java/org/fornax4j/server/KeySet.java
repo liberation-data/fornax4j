@@ -33,6 +33,18 @@ final class KeySet {
         return new KeySet(names, digests);
     }
 
+    /**
+     * This set and one key more, {@code name} with the SHA-256 {@code digest}, after the others: the discovery file's
+     * token ({@link Discovery#admitting}), which a request may carry beside the API key and the file's keys.
+     */
+    KeySet plus(String name, byte[] digest) {
+        List<String> n = new ArrayList<>(List.of(names));
+        List<byte[]> d = new ArrayList<>(List.of(digests));
+        n.add(name);
+        d.add(digest.clone());
+        return new KeySet(n, d);
+    }
+
     int size() { return names.length; }
 
     List<String> names() { return List.of(names); }

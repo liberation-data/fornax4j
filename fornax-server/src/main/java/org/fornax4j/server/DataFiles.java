@@ -10,8 +10,19 @@ import java.nio.file.Files;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.LinkOption;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryPermission;
+import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.AclFileAttributeView;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.EnumSet;
+import java.util.List;
+import java.util.Set;
 
 /**
  * The JSON files a server keeps in its data directory ({@link FornaxServer.Builder#dataDir}): the pins
@@ -53,19 +64,75 @@ final class DataFiles {
         Path tmp = Files.createTempFile(dir, "." + file.getFileName() + ".", ".tmp");
         try {
             try (FileChannel ch = FileChannel.open(tmp, StandardOpenOption.WRITE, StandardOpenOption.TRUNCATE_EXISTING)) {
-                ByteBuffer b = ByteBuffer.wrap((Json.write(json) + "\n").getBytes(StandardCharsets.UTF_8));
-                while (b.hasRemaining()) ch.write(b);
-                ch.force(true);
+                put(ch, json);
             }
-            try {
-                Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
-            }
-            ApiKeys.syncDirectory(dir);
+            replace(tmp, file, dir);
         } finally {
             Files.deleteIfExists(tmp);
         }
+    }
+
+    /**
+     * {@link #write}, for a file that holds a secret (the discovery file's token, {@link Discovery}): readable and
+     * writable by its owner alone from the moment it exists, 0600 on POSIX and an ACL naming only its owner on Windows,
+     * before anything is written to it, and written as {@code <name>.tmp} beside it, a name a reader can count on
+     * never to be the file itself. The caller holds the lock that makes it the one writer, so a {@code .tmp} left by a
+     * crash is its own to replace. A file system that has neither POSIX permissions nor ACLs gets no file: there is no
+     * keeping the secret from other users there.
+     *
+     * @throws IOException as well when the file can't be made owner-only
+     */
+    static void writeOwnerOnly(Path file, Object json) throws IOException {
+        Path dir = file.toAbsolutePath().getParent();
+        Files.createDirectories(dir);
+        Path tmp = dir.resolve(file.getFileName() + ".tmp");
+        Files.deleteIfExists(tmp);
+        boolean posix = Files.getFileStore(dir).supportsFileAttributeView(PosixFileAttributeView.class);
+        FileAttribute<?>[] mode = posix
+                ? new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))}
+                : new FileAttribute<?>[0];
+        try {
+            try (FileChannel ch = FileChannel.open(tmp, Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE,
+                    LinkOption.NOFOLLOW_LINKS), mode)) {
+                if (!posix) ownerOnlyAcl(tmp);
+                put(ch, json);
+            }
+            replace(tmp, file, dir);
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    /**
+     * Gives {@code file} an ACL with one entry, its owner's, replacing what it inherited from its directory, so that no
+     * one else may open it: Windows' owner-only, as 0600 is POSIX's.
+     *
+     * @throws IOException when the file system has no ACLs
+     */
+    static void ownerOnlyAcl(Path file) throws IOException {
+        AclFileAttributeView acl = Files.getFileAttributeView(file, AclFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+        if (acl == null || !Files.getFileStore(file).supportsFileAttributeView(AclFileAttributeView.class))
+            throw new IOException("can't make " + file + " readable by its owner alone: its file system has neither "
+                    + "POSIX permissions nor ACLs");
+        acl.setAcl(List.of(AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(acl.getOwner())
+                .setPermissions(EnumSet.allOf(AclEntryPermission.class)).build()));
+    }
+
+    /** The JSON, with a line's end, written whole to {@code ch} and flushed to disk. */
+    private static void put(FileChannel ch, Object json) throws IOException {
+        ByteBuffer b = ByteBuffer.wrap((Json.write(json) + "\n").getBytes(StandardCharsets.UTF_8));
+        while (b.hasRemaining()) ch.write(b);
+        ch.force(true);
+    }
+
+    /** Renames {@code tmp} over {@code file}, atomically where the platform can, then flushes the directory. */
+    private static void replace(Path tmp, Path file, Path dir) throws IOException {
+        try {
+            Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException e) {
+            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+        }
+        ApiKeys.syncDirectory(dir);
     }
 
     /** An exception's reason, for a log line: its class and message. */

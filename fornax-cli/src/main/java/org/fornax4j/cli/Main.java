@@ -23,10 +23,16 @@ import java.util.Set;
 public final class Main {
     private Main() {}
 
-    /** A failure with a message meant for people: printed without a stack trace, exit code 1. */
+    /**
+     * A failure with a message meant for people: printed without a stack trace, exit code 1, or another that a program
+     * running fornax tells apart ({@code fornax server}'s 3, {@link Server#ALREADY_RUNNING}). 2 is a usage mistake's.
+     */
     static final class Failure extends RuntimeException {
         private static final long serialVersionUID = 1L;
-        Failure(String message) { super(message); }
+        /** The exit code. */
+        final int code;
+        Failure(String message) { this(message, 1); }
+        Failure(String message, int code) { super(message); this.code = code; }
     }
 
     static final String USAGE = """
@@ -167,7 +173,7 @@ public final class Main {
             return 2;
         } catch (Failure | HubException | IllegalArgumentException e) {   // IAE: a bad --revision, say
             err.println(style.refusal("fornax " + cmd + ": " + Fmt.message(e.getMessage())));
-            return 1;
+            return e instanceof Failure f ? f.code : 1;
         } catch (LinkageError e) {   // the engine's native library is missing or wouldn't load
             Throwable root = e;
             while (root.getCause() != null) root = root.getCause();

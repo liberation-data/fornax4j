@@ -1,0 +1,167 @@
+package org.fornax4j.server;
+
+import org.fornax4j.api.Secret;
+import org.fornax4j.api.ServerDiscovery;
+
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.FileLock;
+import java.nio.channels.OverlappingFileLockException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Base64;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+/**
+ * The server's side of the discovery file ({@link ServerDiscovery}, #939), with {@link FornaxServer.Builder#discovery}:
+ * the lock on {@value #LOCK_NAME} in the data directory, held from {@link FornaxServer.Builder#build} until the server
+ * has closed, so that two servers starting at once for one data directory can't both run; the token clients use
+ * ({@link #admitting}); and {@value ServerDiscovery#FILE_NAME}, written once the server answers ({@link #write}) and
+ * deleted as it stops ({@link #withdraw}). The lock is the operating system's, so a process that dies loses it, and a
+ * crash never leaves a data directory locked; the lock file stays, to be locked again.
+ */
+final class Discovery {
+    /** The lock file's name, in the data directory. */
+    static final String LOCK_NAME = "server.lock";
+
+    /** How long a second server waits for the first one's discovery file before it gives up on it as still starting. */
+    static final Duration WAIT = Duration.ofSeconds(10);
+
+    /**
+     * The name the token goes by among the server's keys, as a request's log line says it ({@code key=(discovery)}):
+     * one a keys file's key can't have, so the two are never confused.
+     */
+    static final String KEY_NAME = "(discovery)";
+
+    /** How often a second server looks for the first one's discovery file, and tries the lock again. */
+    private static final Duration POLL = Duration.ofMillis(100);
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    private final Path dir;
+    private final FileChannel channel;
+    private final FileLock lock;
+    private final Secret token = newToken();
+    private final long pid = ProcessHandle.current().pid();
+
+    private Discovery(Path dir, FileChannel channel, FileLock lock) {
+        this.dir = dir;
+        this.channel = channel;
+        this.lock = lock;
+    }
+
+    /**
+     * Takes the data directory's lock, made with the directory if need be. When another process (or another server in
+     * this JVM) holds it, waits up to {@code wait} for that server's discovery file, trying the lock again meanwhile,
+     * as the holder may be a server on its way out.
+     *
+     * @throws AlreadyRunningException naming the server that holds it once its file names a live process, or as one
+     *                                 starting when no such file appears in time
+     */
+    static Discovery take(Path dir, Duration wait) throws IOException {
+        Files.createDirectories(dir);
+        FileChannel ch = FileChannel.open(dir.resolve(LOCK_NAME), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        try {
+            long deadline = System.nanoTime() + wait.toNanos();
+            long own = ProcessHandle.current().pid();
+            while (true) {
+                FileLock lock = tryLock(ch);
+                if (lock != null) return new Discovery(dir, ch, lock);
+                // a file left by a server that crashed names a process that is gone: the holder is still starting
+                var running = ServerDiscovery.read(ServerDiscovery.file(dir))
+                        .filter(s -> s.pid() == own || ProcessHandle.of(s.pid()).map(ProcessHandle::isAlive).orElse(false));
+                if (running.isPresent()) throw new AlreadyRunningException(running.get().url(), running.get().pid());
+                if (System.nanoTime() - deadline >= 0) throw new AlreadyRunningException(null, 0);
+                try { Thread.sleep(POLL); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new InterruptedIOException("interrupted waiting for the server holding " + dir.resolve(LOCK_NAME));
+                }
+            }
+        } catch (IOException | RuntimeException | Error e) {
+            ch.close();
+            throw e;
+        }
+    }
+
+    /** The lock, or null when someone holds it: another process, or another channel in this JVM. */
+    private static FileLock tryLock(FileChannel ch) throws IOException {
+        try { return ch.tryLock(); }
+        catch (OverlappingFileLockException e) { return null; }
+    }
+
+    /** 32 random bytes, as base64url without padding: 43 characters. */
+    private static Secret newToken() {
+        byte[] b = new byte[32];
+        RANDOM.nextBytes(b);
+        return Secret.of(Base64.getUrlEncoder().withoutPadding().encodeToString(b));
+    }
+
+    /**
+     * {@code keys} with the token among them, as {@value #KEY_NAME}: null when {@code keys} is (a server without keys
+     * lets every request in, the token's too, and adding one would lock out every client that has none). The set is
+     * made again only when {@code keys} gives a new one, as a keys file's reload does.
+     */
+    Supplier<KeySet> admitting(Supplier<KeySet> keys) {
+        if (keys == null) return null;
+        byte[] digest = ApiKeys.digest(token);
+        AtomicReference<KeySet[]> last = new AtomicReference<>(new KeySet[2]);   // {from, made}
+        return () -> {
+            KeySet set = keys.get();
+            if (set == null) return null;
+            KeySet[] l = last.get();
+            if (l[0] == set) return l[1];
+            KeySet made = set.plus(KEY_NAME, digest);
+            last.set(new KeySet[]{set, made});
+            return made;
+        };
+    }
+
+    /**
+     * Writes the discovery file, owner-only and at once ({@link DataFiles#writeOwnerOnly}): called once the server
+     * answers at {@code url}, so that a file that exists names a server that answers.
+     *
+     * @param url the loopback URL, without {@code /v1}
+     */
+    void write(String url, int port, String version, Instant started) throws IOException {
+        DataFiles.writeOwnerOnly(file(), Json.obj("format", ServerDiscovery.FORMAT, "url", url, "port", port, "pid", pid,
+                "version", version, "token", token.reveal(), "started", started.truncatedTo(ChronoUnit.SECONDS).toString()));
+    }
+
+    /**
+     * Deletes the discovery file if it still names this process, as the server stops; another's (one written by a
+     * server that took the directory over) is left. A failure is logged: the stop goes on.
+     */
+    void withdraw(Consumer<String> log) {
+        Path file = file();
+        try {
+            if (ServerDiscovery.read(file).filter(s -> s.pid() == pid).isPresent()) Files.deleteIfExists(file);
+        } catch (IOException e) {
+            log.accept("warning: couldn't delete " + file + " (" + DataFiles.reason(e) + ")");
+        }
+    }
+
+    /** Lets the lock go, once the server has stopped: the next server for the data directory may start. */
+    void release() {
+        try {
+            lock.release();
+        } catch (IOException e) {
+            // closing the channel releases it too
+        }
+        try { channel.close(); }
+        catch (IOException e) { /* the process's end releases it */ }
+    }
+
+    /** The discovery file. */
+    Path file() { return ServerDiscovery.file(dir); }
+
+    /** The token, for tests: never logged. */
+    Secret token() { return token; }
+}
