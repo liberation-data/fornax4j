@@ -376,12 +376,24 @@ class DiscoveryTest {
         assumeTrue(lan != null, "no address but loopback here");
         var other = start(builder().host(lan.getHostAddress()).apiKey("sk-own-key-123"));
         assertFalse(Files.exists(file()));
-        assertTrue(logged.contains("not writing server.json: listening on " + lan.getHostAddress() + ", not loopback, the "
-                + "server doesn't answer at a loopback URL; clients find it by its URL"), logged.toString());
+        assertTrue(logged.contains("not writing server.json: listening on " + lan.getHostAddress() + ", not 127.0.0.1 or "
+                + "::1, the server doesn't answer where clients look; clients find it by its URL"), logged.toString());
         // and no lock: a server on loopback for the same directory starts
         start(builder());
         assertTrue(Files.exists(file()));
         other.close();
+    }
+
+    /**
+     * Another 127.x.y.z is loopback but not a URL a reader takes (127.0.0.1 or [::1] only), so no file for it either.
+     * Linux answers on all of 127/8; other systems need the address configured.
+     */
+    @Test void anotherLoopbackAddressWritesNoFile() throws Exception {
+        assumeTrue(System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).startsWith("linux"), "127/8 is Linux's");
+        start(builder().host("127.0.0.2").apiKey("sk-own-key-123"));
+        assertFalse(Files.exists(file()));
+        assertTrue(logged.contains("not writing server.json: listening on 127.0.0.2, not 127.0.0.1 or ::1, the server "
+                + "doesn't answer where clients look; clients find it by its URL"), logged.toString());
     }
 
     /**

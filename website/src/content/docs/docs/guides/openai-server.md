@@ -1487,10 +1487,20 @@ gives each machine its own, as a server only answers on its own machine's loopba
 other data stay in the data directory itself.
 
 `<host>` is the machine's host name as `gethostname()` gives it (Node's `os.hostname()`, Python's
-`socket.gethostname()`; never a DNS lookup), normalised so every language gets the same folder: the first label only
-(before the first `.`, since macOS changes the rest with the network), ASCII letters lowercased, then every code point
-outside `[a-z0-9-]` replaced by one `-`, and `localhost` if nothing is left. `Jaspers-Mac-mini.local` is
-`jaspers-mac-mini`. In Java, `ServerDiscovery.hostName()` and `normalizeHost(name)` do this.
+`socket.gethostname()`; never a DNS lookup). On Windows that is the Win32 function
+`GetComputerNameExW(ComputerNamePhysicalDnsHostname)`, read in UTF-16 (not `hostname.exe`, which prints in the
+console's code page). It's normalised so every language gets the same folder:
+
+1. strip leading and trailing ASCII whitespace, exactly U+0009 to U+000D and U+0020 and nothing else (JavaScript's
+   `trim()` and Python's `str.strip()` each strip more, and differently);
+2. keep the first label, before the first `.` (macOS changes the rest with the network);
+3. lowercase the ASCII letters;
+4. replace each code point outside `[a-z0-9-]` with one `-`;
+5. if nothing is left, use `localhost`.
+
+`Jaspers-Mac-mini.local` is `jaspers-mac-mini`, `Café-Box.lan` is `caf--box`, and `\u3000ws` (an ideographic space,
+not stripped) is `-ws`. In Java, `ServerDiscovery.hostName()` and `normalizeHost(name)` do this; the test vectors are in
+fornax-api's `ServerDiscoveryTest`.
 
 ```json
 {
@@ -1505,8 +1515,8 @@ outside `[a-z0-9-]` replaced by one `-`, and `localhost` if nothing is left. `Ja
 }
 ```
 
-- `url` is what a client calls (add `/v1` for an OpenAI client). It is always a loopback one, and `port` is the port
-  actually bound, so `--port 0` works.
+- `url` is what a client calls (add `/v1` for an OpenAI client). Its host is always `127.0.0.1` or `[::1]`, and
+  `port` is the port actually bound, so `--port 0` works.
 - `token` is fresh for each start: 32 random bytes. The server takes it as `Authorization: Bearer <token>` beside any
   `--api-key` or `--keys` (a server with neither takes every request anyway). It is never logged, and never in a URL;
   a request that used it is logged as `key=(discovery)`.
@@ -1535,15 +1545,17 @@ How the server keeps it right:
 4. On a clean exit it deletes `server.json`, but only if the file still names its own pid. The lock file stays.
 
 A server that listens on every interface (`--host 0.0.0.0`) answers on 127.0.0.1 too, which its file names. One that
-listens on another address only (`--host 192.168.1.5`) doesn't answer at a loopback URL, so it writes no file, takes no
-lock and says so in its log. `--no-discovery` turns all of this off, for a server that runs privately: a test, or a
+listens on another address only (`--host 192.168.1.5`, or another loopback address such as `127.0.0.2`) doesn't answer
+where clients look, so it writes no file, takes no lock and says so in its log. `--no-discovery` turns all of this off, for a server that runs privately: a test, or a
 second server on purpose.
 
 A client reads the file only if it is the user's own: not a symbolic link (read without following links), owned by
 the user the client runs as, and on POSIX not readable or writable by its group or others. Anything else is no server,
 since in a data directory others can write to (a shared `FORNAX_DATA_DIR`) it could be a file another user put there,
 naming their own server on loopback, which would then be sent this user's requests. So is a file that isn't
-`"format": 1`, or whose `url` isn't `http` on a loopback address with its `port` given explicitly and nothing after it. A `pidStarted`
+`"format": 1`, or whose `url` isn't `http` on `127.0.0.1` or `[::1]`, spelled exactly so, with its `port` given explicitly
+and nothing after it. A name, `localhost` included, is no server: a name is resolved again on each connection, so the
+address the token went to could differ from the one checked, and a server only ever writes the literal. A `pidStarted`
 that isn't a time is no server either.
 
 The client then treats the file as stale (ignores it, without deleting it: the next server replaces it) unless both:

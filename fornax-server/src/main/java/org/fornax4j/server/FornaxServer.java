@@ -2905,18 +2905,22 @@ public final class FornaxServer implements AutoCloseable {
 
         /**
          * The data directory's lock, last of the checks, so that a refused build never holds it ({@link #discovery});
-         * null without discovery, or for a server that won't answer at a loopback URL.
+         * null without discovery, or for a server that won't answer at a URL a client takes: {@code 127.0.0.1} or
+         * {@code [::1]}, the only hosts a reader accepts ({@link org.fornax4j.api.ServerDiscovery#read}). Listening on
+         * every interface counts, as it answers on 127.0.0.1 too; another 127.x.y.z doesn't.
          */
         private Discovery discovery() throws IOException {
             if (!discovery) return null;
             if (dataDir == null)
                 throw new IllegalArgumentException("discovery needs a data directory, where its server.json is written: set dataDir");
             InetAddress address = InetAddress.getByName(host);
-            if (address.isLoopbackAddress() || address.isAnyLocalAddress())
+            boolean literal = address.isAnyLocalAddress() || address.isLoopbackAddress()
+                    && (address instanceof java.net.Inet6Address || "127.0.0.1".equals(address.getHostAddress()));
+            if (literal)
                 return Discovery.take(dataDir, discoveryHost != null ? discoveryHost
                         : org.fornax4j.api.ServerDiscovery.hostName(), discoveryWait);
             log.accept("not writing " + org.fornax4j.api.ServerDiscovery.FILE_NAME + ": listening on " + host
-                    + ", not loopback, the server doesn't answer at a loopback URL; clients find it by its URL");
+                    + ", not 127.0.0.1 or ::1, the server doesn't answer where clients look; clients find it by its URL");
             return null;
         }
 

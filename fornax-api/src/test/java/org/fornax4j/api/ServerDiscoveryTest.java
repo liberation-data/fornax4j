@@ -92,6 +92,46 @@ class ServerDiscoveryTest {
         assertEquals(Path.of("/srv/fornax", "box"), ServerDiscovery.hostDir(Path.of("/srv/fornax"), "Box.lan"));
     }
 
+    /**
+     * Vectors for every language's client to copy: name as the OS gives it, then its folder. Only ASCII whitespace is
+     * stripped (U+0009 to U+000D and U+0020), as Java's strip(), JavaScript's trim() and Python's str.strip() differ
+     * past it; any other whitespace is a code point like the rest, so a dash.
+     */
+    @Test void theHostFolderMatchesTheContractsVectors() {
+        String[][] vectors = {
+                {" Host-A.local \n", "host-a"},
+                {"\t\u000B\u000Chost\r\n", "host"},     // tab, vertical tab, form feed, CR, LF: stripped
+                {"\u3000ws", "-ws"},                       // ideographic space: kept, so one dash
+                {"\u00A0ws\u00A0", "-ws-"},                // no-break space: kept (JS's trim() strips it)
+                {"\u0085ws", "-ws"},                       // NEL: kept (Python's strip() strips it)
+                {"\u001Cws", "-ws"},                       // file separator: kept (Java's and Python's strip() strip it)
+                {"Café-Box.lan", "caf--box"},
+                {"\u5DE5\u4F5C\u7AD9-1", "----1"},          // 工作站-1: three code points, three dashes, then -1
+                {"DESKTOP-7Q2X", "desktop-7q2x"},
+                {"\uD83D\uDE42pc", "-pc"},                  // 🙂pc: one code point (a surrogate pair), one dash
+                {"", "localhost"},
+                {".", "localhost"},
+                {" \t\n", "localhost"},
+        };
+        for (String[] v : vectors) assertEquals(v[1], ServerDiscovery.normalizeHost(v[0]), v[0]);
+    }
+
+    /**
+     * On Windows the name is GetComputerNameExW's; when that call fails, COMPUTERNAME, then localhost, never HOSTNAME
+     * (which an MSYS shell may set to something else). Only the Windows branch calls it.
+     */
+    @Test void windowsTakesTheWin32NameThenComputerNameThenLocalhost() {
+        Map<String, String> env = Map.of("COMPUTERNAME", "BOX-15", "HOSTNAME", "msys");
+        assertEquals("b-ro-pc-7", ServerDiscovery.hostName("Windows 11", env::get, () -> "Büro-PC-7"));
+        assertEquals("box-15", ServerDiscovery.hostName("Windows 11", env::get, () -> null));
+        assertEquals("box-15", ServerDiscovery.hostName("Windows 11", env::get, () -> " "));
+        assertEquals("localhost", ServerDiscovery.hostName("Windows 11", Map.of("HOSTNAME", "msys")::get, () -> null));
+        String os = System.getProperty("os.name");
+        if (!os.toLowerCase(java.util.Locale.ROOT).startsWith("windows"))
+            assertEquals(ServerDiscovery.hostName(), ServerDiscovery.hostName(os, System::getenv,
+                    () -> { throw new AssertionError("the Win32 call on " + os); }));
+    }
+
     /** This machine's name is the system's, normalised, never looked up: on Linux, the kernel's. */
     @Test void theHostNameIsTheSystemsAndNeverEmpty() throws IOException {
         String name = ServerDiscovery.hostName();
@@ -116,7 +156,6 @@ class ServerDiscoveryTest {
         assertEquals(Instant.parse("2026-12-18T05:12:07.412Z"), ServerDiscovery.parse(file("http://127.0.0.1:54154", 54154,
                 41237, ", \"pidStarted\": \"2026-12-18T05:12:07.412Z\"")).orElseThrow().pidStarted());
         assertTrue(ServerDiscovery.parse(file("http://[::1]:8080", 8080, 7, "")).isPresent(), "IPv6 loopback");
-        assertTrue(ServerDiscovery.parse(file("http://localhost:8080", 8080, 7, "")).isPresent());
     }
 
     /** No server: another format, a field missing or of another type, or a url a server never writes. */
@@ -138,6 +177,12 @@ class ServerDiscoveryTest {
                 file("http://127.0.0.1:54155", 54154, 41237, ""),          // not its port
                 file("http://192.168.1.5:54154", 54154, 41237, ""),        // not loopback: the token would go there
                 file("http://example.com:54154", 54154, 41237, ""),        // a name, never looked up
+                file("http://localhost:54154", 54154, 41237, ""),          // a name too: resolved again on each connection
+                file("http://LOCALHOST:54154", 54154, 41237, ""),
+                file("http://127.0.0.2:54154", 54154, 41237, ""),          // loopback, but not a literal a server writes
+                file("http://127.1:54154", 54154, 41237, ""),              // 127.0.0.1 spelled another way
+                file("http://[0:0:0:0:0:0:0:1]:54154", 54154, 41237, ""),  // ::1 spelled another way
+                file("http://[::ffff:127.0.0.1]:54154", 54154, 41237, ""),
                 file("https://127.0.0.1:54154", 54154, 41237, ""),
                 file("http://127.0.0.1:54154/v1", 54154, 41237, ""),
                 file("http://127.0.0.1:54154?v=1", 54154, 41237, ""),

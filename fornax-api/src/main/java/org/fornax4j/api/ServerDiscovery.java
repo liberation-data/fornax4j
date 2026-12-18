@@ -3,10 +3,14 @@ package org.fornax4j.api;
 import org.fornax4j.api.internal.Json;
 
 import java.io.IOException;
+import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
+import java.lang.foreign.Linker;
+import java.lang.foreign.MemorySegment;
+import java.lang.foreign.SymbolLookup;
+import java.lang.invoke.MethodHandle;
 import java.io.InputStream;
-import java.net.InetAddress;
 import java.net.URI;
-import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -34,9 +38,14 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+
+import static java.lang.foreign.ValueLayout.ADDRESS;
+import static java.lang.foreign.ValueLayout.JAVA_CHAR;
+import static java.lang.foreign.ValueLayout.JAVA_INT;
 
 /**
  * Finds the Fornax4j Server already running for this user, so that an app joins it rather than starting a second one
@@ -149,7 +158,8 @@ public final class ServerDiscovery {
      * The server a discovery file names, without the stale check: empty when there is no file, it is a link, is another
      * user's or (on POSIX) one its group or others may read or write, or it can't be read, isn't JSON, isn't
      * {@code "format": 1}, lacks a field, has a {@code token} that isn't a bearer token's characters, or has a
-     * {@code url} that isn't a loopback {@code http} one on its {@code port}, with nothing after the port. Fields it doesn't know are ignored.
+     * {@code url} that isn't {@code http} on {@code 127.0.0.1} or {@code [::1]} (literally: never a name such as
+     * {@code localhost}) on its {@code port}, with nothing after the port. Fields it doesn't know are ignored.
      */
     public static Optional<RunningServer> read(Path file) {
         UserPrincipal me = Me.PRINCIPAL;
@@ -248,15 +258,13 @@ public final class ServerDiscovery {
         return Optional.of(new RunningServer(uri, port.intValue(), pid, version, Secret.of(token), at, pidAt));
     }
 
-    /** Whether {@code host} is {@code localhost} or a loopback address literal; a name is never looked up. */
-    static boolean loopback(String host) {
-        if (host == null) return false;
-        if (host.equalsIgnoreCase("localhost")) return true;
-        String h = host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
-        if (!h.contains(":") && !h.matches("[0-9.]+")) return false;   // a name, which would be looked up
-        try { return InetAddress.getByName(h).isLoopbackAddress(); }
-        catch (UnknownHostException e) { return false; }
-    }
+    /**
+     * Whether {@code host} is one of the two loopback literals a server writes, {@code 127.0.0.1} or {@code [::1]},
+     * spelled exactly so. Never a name, {@code localhost} included: a name is resolved again on each connection (by a
+     * hosts file or resolver another program may change), so the address the token goes to wouldn't be the one checked.
+     * Nor another spelling or another {@code 127.x.y.z}, which no server writes.
+     */
+    static boolean loopback(String host) { return "127.0.0.1".equals(host) || "[::1]".equals(host); }
 
     /**
      * The stale check: whether the server's process is {@code alive} (a pid no process has is stale at once, with no
@@ -341,36 +349,109 @@ public final class ServerDiscovery {
      * This machine's name, as the folder its discovery file is in has it: the operating system's host name, as C's
      * {@code gethostname()} gives it (Node's {@code os.hostname()}, Python's {@code socket.gethostname()}), normalised
      * ({@link #normalizeHost}). Never looked up in DNS ({@code InetAddress.getLocalHost()} may, and throws when the
-     * name doesn't resolve): on Linux {@code /proc/sys/kernel/hostname}; on macOS and Windows the system's
-     * {@code hostname} command, which prints {@code gethostname()}, with a 2-second bound (on Windows
-     * {@code COMPUTERNAME} is the NetBIOS name, cut to 15 characters, so only a fallback); then {@code HOSTNAME};
-     * then {@code localhost}. Read each time, not kept: it is a few milliseconds, and a server reads it once as it starts.
+     * name doesn't resolve):
+     * <ul>
+     *   <li>on Linux, {@code /proc/sys/kernel/hostname};
+     *   <li>on macOS, {@code /bin/hostname}, which prints {@code gethostname()}, with a 2-second bound;
+     *   <li>on Windows, the Win32 function {@code GetComputerNameExW(ComputerNamePhysicalDnsHostname)}, read in UTF-16
+     *       through the JDK's foreign function API: what Node (libuv's {@code GetHostNameW}) and Python get, non-ASCII
+     *       names included. {@code hostname.exe} prints in the console's code page, so a non-ASCII name would differ.
+     *       If the call fails, or native access is denied ({@code --illegal-native-access=deny} without
+     *       {@code --enable-native-access}), {@code COMPUTERNAME}, the NetBIOS name, which is the same for an ASCII
+     *       name of up to 15 characters; then {@code localhost};
+     *   <li>elsewhere (the BSDs), {@code /bin/hostname}, then {@code HOSTNAME}.
+     * </ul>
+     * Then {@code localhost}. Read each time, not kept: it is a few milliseconds, and a server reads it once as it
+     * starts.
      */
     public static String hostName() {
-        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        return hostName(System.getProperty("os.name", ""), System::getenv, WindowsHostName::read);
+    }
+
+    /**
+     * {@link #hostName()} with the OS's name, the environment and the Win32 call given, for tests: Windows' call runs
+     * only when {@code osName} is Windows, so elsewhere kernel32 is never looked up.
+     */
+    static String hostName(String osName, UnaryOperator<String> env, Supplier<String> windowsName) {
+        String os = osName.toLowerCase(Locale.ROOT);
         String name = null;
+        if (os.startsWith("windows")) {
+            name = windowsName.get();
+            if (blank(name)) name = env.apply("COMPUTERNAME");
+            return normalizeHost(name);
+        }
         if (os.startsWith("linux")) name = firstLine(Path.of("/proc/sys/kernel/hostname"));
         else if (os.startsWith("mac")) name = command("/bin/hostname");
-        else if (os.startsWith("windows")) {
-            String root = System.getenv("SystemRoot");
-            if (root != null && !root.isBlank()) name = command(Path.of(root, "System32", "hostname.exe").toString());
-            if (blank(name)) name = System.getenv("COMPUTERNAME");
-        }
         if (blank(name)) name = command("/bin/hostname");   // the BSDs and others: where it is, it prints gethostname()
-        if (blank(name)) name = System.getenv("HOSTNAME");
+        if (blank(name)) name = env.apply("HOSTNAME");
         return normalizeHost(name);
     }
 
     /**
-     * A host name as a folder's name, the same in every language that reads the file: the first label (before the
-     * first {@code .}, as macOS changes the rest with the network, {@code .local} or {@code .lan}), ASCII letters
-     * lowercased, then every code point outside {@code [a-z0-9-]} replaced by one {@code -}; {@code localhost} when
-     * nothing is left. Only ASCII is lowercased, as languages lowercase the rest differently (the Kelvin sign is
-     * {@code k} to some), and it becomes {@code -} anyway. Never a path's {@code .} or {@code ..}, nor a separator.
+     * Windows' host name from kernel32's {@code GetComputerNameExW(ComputerNamePhysicalDnsHostname, ...)}
+     * (<a href="https://learn.microsoft.com/windows/win32/api/sysinfoapi/nf-sysinfoapi-getcomputernameexw">Win32</a>),
+     * the DNS host name of this machine, not of a cluster it serves, in UTF-16. A class of its own so that only a call
+     * on Windows loads it and looks kernel32 up.
+     */
+    private static final class WindowsHostName {
+        /** {@code COMPUTER_NAME_FORMAT}'s {@code ComputerNamePhysicalDnsHostname}. */
+        private static final int PHYSICAL_DNS_HOSTNAME = 5;
+        /** {@code GetComputerNameExW}, or null where it can't be had (no kernel32, or native access denied). */
+        private static final MethodHandle GET_COMPUTER_NAME_EX_W = lookup();
+
+        private static MethodHandle lookup() {
+            try {
+                Linker linker = Linker.nativeLinker();
+                return SymbolLookup.libraryLookup("kernel32", Arena.global()).find("GetComputerNameExW")
+                        .map(f -> linker.downcallHandle(f, FunctionDescriptor.of(JAVA_INT, JAVA_INT, ADDRESS, ADDRESS)))
+                        .orElse(null);
+            } catch (Throwable e) {
+                return null;
+            }
+        }
+
+        /** The name, or null if the call fails. */
+        static String read() {
+            if (GET_COMPUTER_NAME_EX_W == null) return null;
+            try (Arena a = Arena.ofConfined()) {
+                int chars = 256;   // a DNS name's label is at most 63; a bigger need is said, and tried once more
+                for (int attempt = 0; attempt < 2; attempt++) {
+                    MemorySegment buffer = a.allocate(JAVA_CHAR, chars), size = a.allocate(JAVA_INT);
+                    size.set(JAVA_INT, 0, chars);   // in: the buffer's size in chars; out: the name's, without the NUL
+                    int ok = (int) GET_COMPUTER_NAME_EX_W.invokeExact(PHYSICAL_DNS_HOSTNAME, buffer, size);
+                    int n = size.get(JAVA_INT, 0);
+                    if (ok != 0) return n > 0 && n < chars ? new String(buffer.asSlice(0, 2L * n).toArray(JAVA_CHAR)) : null;
+                    if (n <= chars) return null;   // failed for a reason other than ERROR_MORE_DATA
+                    chars = n;
+                }
+                return null;
+            } catch (Throwable e) {
+                return null;
+            }
+        }
+    }
+
+    /**
+     * A host name as a folder's name, the same in every language that reads the file:
+     * <ol>
+     *   <li>leading and trailing ASCII whitespace stripped, exactly U+0009 to U+000D and U+0020 and nothing else, as
+     *       Java's {@code strip()}, JavaScript's {@code trim()} and Python's {@code str.strip()} each strip a different
+     *       set (U+001C to U+001F, U+0085, U+00A0, U+3000 among them);
+     *   <li>the first label kept, before the first {@code .}, as macOS changes the rest with the network
+     *       ({@code .local} or {@code .lan});
+     *   <li>ASCII letters lowercased;
+     *   <li>every code point outside {@code [a-z0-9-]} replaced by one {@code -};
+     *   <li>{@code localhost} when nothing is left.
+     * </ol>
+     * Only ASCII is lowercased, as languages lowercase the rest differently (the Kelvin sign is {@code k} to some), and
+     * it becomes {@code -} anyway. Never a path's {@code .} or {@code ..}, nor a separator.
      */
     public static String normalizeHost(String name) {
         if (name == null) return "localhost";
-        String s = name.strip();
+        int start = 0, end = name.length();
+        while (start < end && asciiSpace(name.charAt(start))) start++;
+        while (end > start && asciiSpace(name.charAt(end - 1))) end--;
+        String s = name.substring(start, end);
         int dot = s.indexOf('.');
         if (dot >= 0) s = s.substring(0, dot);
         var b = new StringBuilder();
@@ -380,6 +461,9 @@ public final class ServerDiscovery {
         });
         return b.isEmpty() ? "localhost" : b.toString();
     }
+
+    /** U+0009 to U+000D (tab, line feed, vertical tab, form feed, carriage return) and U+0020 (space). */
+    private static boolean asciiSpace(char c) { return c == ' ' || c >= '\t' && c <= '\r'; }
 
     private static boolean blank(String s) { return s == null || s.isBlank(); }
 
