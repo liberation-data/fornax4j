@@ -1,6 +1,7 @@
 package org.fornax4j.api;
 
 import org.fornax4j.api.internal.Json;
+import org.fornax4j.api.internal.StrictModes;
 
 import java.io.IOException;
 import java.lang.foreign.Arena;
@@ -10,6 +11,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -35,6 +37,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
@@ -109,6 +115,15 @@ public final class ServerDiscovery {
     static final int MAX_BYTES = 64 << 10;
 
     /**
+     * How long finding and reading the file may take, its folder walk included: a FIFO in its place, or a folder on a
+     * hung network mount, would block it for good, so one that takes longer is given up.
+     */
+    static final Duration READ_TIMEOUT = Duration.ofSeconds(2);
+
+    /** What a refusal of the discovery file's folder ({@link StrictModes#ownFolder}) calls a file in it. */
+    static final String FOLDER_FILE = "a discovery file";
+
+    /**
      * A running server, as its discovery file names it.
      *
      * @param url     what a client calls: {@code http://127.0.0.1:PORT} (no {@code /v1}), always loopback
@@ -156,38 +171,116 @@ public final class ServerDiscovery {
 
     /**
      * The server a discovery file names, without the stale check: empty when there is no file, it is a link, is another
-     * user's or (on POSIX) one its group or others may read or write, or it can't be read, isn't JSON, isn't
-     * {@code "format": 1}, lacks a field, has a {@code token} that isn't a bearer token's characters, or has a
-     * {@code url} that isn't {@code http} on {@code 127.0.0.1} or {@code [::1]} (literally: never a name such as
-     * {@code localhost}) on its {@code port}, with nothing after the port. Fields it doesn't know are ignored.
+     * user's or (on POSIX) one its group or others may read or write, is in a folder that isn't this user's or that its group or others may write, or on
+     * a path someone else could change (on POSIX, {@link StrictModes#walk}), takes over 2 seconds to read, or it can't be
+     * read, isn't JSON, isn't {@code "format": 1}, lacks a field, has a {@code token} that isn't a bearer token's
+     * characters, or has a {@code url} that isn't {@code http} on {@code 127.0.0.1} or {@code [::1]} (literally: never a
+     * name such as {@code localhost}) on its {@code port}, with nothing after the port. Fields it doesn't know are
+     * ignored.
      */
     public static Optional<RunningServer> read(Path file) {
         UserPrincipal me = Me.PRINCIPAL;
-        return me == null ? Optional.empty() : read(file, me);
+        return me == null ? Optional.empty() : read(file, me, StrictModes.processUid(), READ_TIMEOUT);
     }
 
     /**
-     * {@link #read(Path)}, for a file that has to be {@code me}'s own. A file in a data directory others can write to
-     * (a {@code FORNAX_DATA_DIR} on a shared folder) could be one another user planted, naming their own server on
-     * loopback, which would then be sent this user's requests: so a link, a file of another owner, or on POSIX one that
-     * its group or others may read or write, is no server. The file is opened without following links, and its
-     * attributes looked at again after reading, so one swapped in meanwhile is refused too.
+     * {@link #read(Path)}, for a file that has to be {@code me}'s own ({@code uid}, on POSIX). A file in a data directory
+     * others can write to (a {@code FORNAX_DATA_DIR} on a shared folder) could be one another user planted, naming their
+     * own server on loopback, which would then be sent this user's requests. So on POSIX, as sshd's StrictModes has it,
+     * every directory and link on the way to the file's folder is root's or {@code uid}'s and written by no one else
+     * ({@link StrictModes#walk}, which lets a sticky {@code /tmp} be passed through), and the folder itself is
+     * {@code uid}'s and neither its group nor others may write it, sticky or not ({@link StrictModes#ownFolder}): whoever else could change one could
+     * swap in a file of theirs between the checks and the read, then put the real one back. The file is then read
+     * through the folder's real path: a link, a file of another owner, or on POSIX one that its group or others may read
+     * or write, is no server. It is opened without following links, and its attributes looked at again after reading,
+     * so one swapped in meanwhile by the user's own processes is refused too. The whole of it, walk included, runs on
+     * one reader thread ({@link #within}) and is given up after {@code limit}: a FIFO put in the file's place, whose
+     * open waits for a writer, or a folder on a hung network mount, leaves that one daemon thread blocked, and every
+     * later read in this JVM, for any data directory, waits behind it and gives up at its own limit ({@link #READER}).
+     * Off POSIX (Windows, where {@code %LOCALAPPDATA%} is the user's alone) the path isn't walked.
      */
-    static Optional<RunningServer> read(Path file, UserPrincipal me) {
+    static Optional<RunningServer> read(Path file, UserPrincipal me, int uid, Duration limit) {
         try {
-            var before = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!before.isRegularFile() || !ownerOnly(file, me)) return Optional.empty();
-            byte[] content;
-            try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
-                content = in.readNBytes(MAX_BYTES + 1);
+            return within(limit, () -> readNow(file, me, uid));
+        } catch (IOException e) {
+            return Optional.empty();
+        }
+    }
+
+    /** {@link #read(Path, UserPrincipal, int, Duration)}'s checks and read, on the calling thread, without a limit. */
+    private static Optional<RunningServer> readNow(Path file, UserPrincipal me, int uid) {
+        try {
+            Path at = file, abs = file.toAbsolutePath();
+            if (abs.getParent() == null) return Optional.empty();   // a root: no folder, no file
+            if (file.getFileSystem().supportedFileAttributeViews().contains("unix")) {
+                at = StrictModes.ownFolder(abs.getParent(), uid, FOLDER_FILE).resolve(abs.getFileName());
             }
-            var after = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            var before = Files.readAttributes(at, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!before.isRegularFile() || !ownerOnly(at, me)) return Optional.empty();
+            byte[] content;
+            try (InputStream in = Files.newInputStream(at, LinkOption.NOFOLLOW_LINKS)) { content = in.readNBytes(MAX_BYTES + 1); }
+            var after = Files.readAttributes(at, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (content.length > MAX_BYTES || !after.isRegularFile() || !Objects.equals(before.fileKey(), after.fileKey())
-                    || !before.lastModifiedTime().equals(after.lastModifiedTime()) || !ownerOnly(file, me))
+                    || !before.lastModifiedTime().equals(after.lastModifiedTime()) || !ownerOnly(at, me))
                 return Optional.empty();
             return parse(new String(content, StandardCharsets.UTF_8));
-        } catch (IOException | UnsupportedOperationException | SecurityException e) {
+        } catch (IOException | IllegalArgumentException | UnsupportedOperationException | SecurityException e) {
             return Optional.empty();
+        }
+    }
+
+    /**
+     * The one thread that runs discovery reads, a daemon: the whole read, the folder walk included, as a folder on a
+     * hung network mount blocks a walk as surely as a FIFO in the file's place blocks its open, and neither can be
+     * interrupted. One thread, so a read stuck for good holds one thread, never one per caller or per poll: reads
+     * behind it wait their turn and give up at their own limit ({@link #within}).
+     *
+     * <p>What that costs: once a read is stuck for good, every later discovery read in this JVM, for any data
+     * directory, gives up after its limit and finds no server, until the stuck one returns. That includes a server's
+     * own {@code withdraw}, which then leaves its file behind as it stops; clients still pass such a file over, as
+     * {@link #find}'s stale check finds no live server that holds its token.
+     */
+    static final ThreadPoolExecutor READER = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+            new LinkedBlockingQueue<>(), ServerDiscovery::readerThread);
+
+    /**
+     * {@link #READER}'s thread, which outlives whoever first read: so it takes neither that caller's context class
+     * loader nor its inheritable thread-locals, which would keep an app's class loader alive in a container long after
+     * the app is gone.
+     */
+    static Thread readerThread(Runnable r) {
+        Thread t = Thread.ofPlatform().daemon().name("fornax-discovery-read").inheritInheritableThreadLocals(false)
+                .unstarted(r);
+        t.setContextClassLoader(null);
+        return t;
+    }
+
+    /**
+     * {@code task}'s result, run on {@link #READER} and waited for up to {@code limit}. A task that hasn't finished by
+     * then is cancelled (interrupted, if it started, which a blocked open or stat ignores) and taken off the queue if
+     * it hadn't, so callers that keep polling while a read is stuck leave nothing behind.
+     *
+     * @throws IOException when it took longer than {@code limit}, or failed: with an {@code IOException} as itself, with
+     *                     any other exception wrapped in one
+     * @throws InterruptedIOException when the calling thread is interrupted while it waits
+     * @throws Error when the task threw one (an {@code OutOfMemoryError}), as itself, never mistaken for no server
+     */
+    static <T> T within(Duration limit, Callable<T> task) throws IOException {
+        Future<T> f = READER.submit(task);
+        try {
+            return f.get(limit.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            f.cancel(true);
+            READER.purge();
+            throw new IOException("discovery read took over " + limit.toMillis() + " ms");
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof Error err) throw err;
+            throw e.getCause() instanceof IOException io ? io : new IOException(e.getCause());
+        } catch (InterruptedException e) {
+            f.cancel(true);
+            READER.purge();
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("interrupted waiting for a discovery read");
         }
     }
 
@@ -448,10 +541,7 @@ public final class ServerDiscovery {
      */
     public static String normalizeHost(String name) {
         if (name == null) return "localhost";
-        int start = 0, end = name.length();
-        while (start < end && asciiSpace(name.charAt(start))) start++;
-        while (end > start && asciiSpace(name.charAt(end - 1))) end--;
-        String s = name.substring(start, end);
+        String s = stripAscii(name);
         int dot = s.indexOf('.');
         if (dot >= 0) s = s.substring(0, dot);
         var b = new StringBuilder();
@@ -465,11 +555,27 @@ public final class ServerDiscovery {
     /** U+0009 to U+000D (tab, line feed, vertical tab, form feed, carriage return) and U+0020 (space). */
     private static boolean asciiSpace(char c) { return c == ' ' || c >= '\t' && c <= '\r'; }
 
-    private static boolean blank(String s) { return s == null || s.isBlank(); }
+    /**
+     * {@code s} without ASCII whitespace (U+0009 to U+000D, U+0020) at either end: the contract's strip, never Java's
+     * {@code strip()}, which takes other code points too (U+3000, U+001C to U+001F) that the contract turns into
+     * {@code -}.
+     */
+    static String stripAscii(String s) {
+        int start = 0, end = s.length();
+        while (start < end && asciiSpace(s.charAt(start))) start++;
+        while (end > start && asciiSpace(s.charAt(end - 1))) end--;
+        return s.substring(start, end);
+    }
 
-    /** The file's first line, stripped; null when it can't be read. */
-    private static String firstLine(Path file) {
-        try (var lines = Files.lines(file)) { return lines.findFirst().map(String::strip).orElse(null); }
+    /**
+     * Whether a host name read is missing: null, or nothing but ASCII whitespace. Not {@code isBlank()}, whose Unicode
+     * spaces (U+3000, U+2028) the contract keeps, as {@code -}: such a name is the machine's, not a failed read.
+     */
+    private static boolean blank(String s) { return s == null || stripAscii(s).isEmpty(); }
+
+    /** The file's first line, without ASCII whitespace at its ends ({@link #stripAscii}); null when it can't be read. */
+    static String firstLine(Path file) {
+        try (var lines = Files.lines(file)) { return lines.findFirst().map(ServerDiscovery::stripAscii).orElse(null); }
         catch (IOException | RuntimeException e) { return null; }
     }
 
@@ -484,9 +590,9 @@ public final class ServerDiscovery {
             p = new ProcessBuilder(program).redirectError(ProcessBuilder.Redirect.DISCARD).start();
             p.getOutputStream().close();
             if (!p.waitFor(2, TimeUnit.SECONDS) || p.exitValue() != 0) return null;
-            String out = new String(p.getInputStream().readNBytes(1024), StandardCharsets.UTF_8).strip();
+            String out = stripAscii(new String(p.getInputStream().readNBytes(1024), StandardCharsets.UTF_8));
             int nl = out.indexOf('\n');
-            return nl < 0 ? out : out.substring(0, nl).strip();
+            return nl < 0 ? out : stripAscii(out.substring(0, nl));
         } catch (IOException | RuntimeException e) {
             return null;
         } catch (InterruptedException e) {

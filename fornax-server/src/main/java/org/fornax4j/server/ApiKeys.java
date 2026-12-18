@@ -1,6 +1,7 @@
 package org.fornax4j.server;
 
 import org.fornax4j.api.Secret;
+import org.fornax4j.api.internal.StrictModes;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -423,8 +424,7 @@ public final class ApiKeys {
      * Unknown (a runtime without the {@code jdk.security.auth} module): root alone is trusted, refusing more, never less.
      */
     static int processUid() {
-        try { return (int) new com.sun.security.auth.module.UnixSystem().getUid(); }
-        catch (LinkageError | RuntimeException e) { return -1; }
+        return StrictModes.processUid();
     }
 
     /**

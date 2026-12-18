@@ -229,7 +229,9 @@ main() {
     else base=$REPO/releases/latest/download
     fi
 
-    mkdir -p "$home" "$bin"
+    # Folders it makes are its user's alone, whatever the umask: a server refuses to start with discovery on when a
+    # folder on its data path, such as ~/.local/share, is one others could change.
+    (umask 077 && mkdir -p "$home" "$bin")
     home=$(cd "$home" && pwd -P)
 
     # Refuse before downloading anything to replace a fornax this script didn't put there (Fornax4j Studio's launcher,
