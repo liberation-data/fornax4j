@@ -53,6 +53,7 @@ class ServerRunsTest {
         served.put("whisper-base.en", List.of("transcription", "word_times", "language"));
         served.put("qwen3-asr-0.6b", List.of("transcription"));
         served.put("lfm3-audio-asr", List.of("transcription", "language"));
+        served.put("htdemucs", List.of("stems"));
         remote.served = served;
         // every kind stubbed here, so that a run on this computer would answer rather than fail: none must
         studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
@@ -340,6 +341,51 @@ class ServerRunsTest {
         } finally {
             Sse.keepAliveMillis = was;
         }
+    }
+
+    // ---- stems (fornax4j#1031) ----
+
+    @Test void aTrackIsSplitIntoItsStemsOnTheServer() throws Exception {
+        String s = post("/api/stems", Json.obj("model", "stems:htdemucs", "audio", wav(2))).body();
+        var sent = remote.work.getFirst();
+        assertEquals("/v1/audio/stems", sent.get("path"));
+        assertEquals("htdemucs", sent.get("model"));
+        assertEquals("wav", sent.get("response_format"));
+        assertEquals(Json.obj("sampleRate", 16000L, "frames", 32000L), sent.get("file"), "the track, at its own rate");
+        assertEquals("generating", event(s, "status").get("state"));
+        var done = event(s, "done");
+        assertEquals(2.0, done.get("audioSeconds"));
+        assertEquals(false, done.get("stub"));
+        assertEquals(remote.url(), done.get("ranOn"));
+        @SuppressWarnings("unchecked") var stems = (List<Map<String, Object>>) done.get("stems");
+        assertEquals(List.of("drums", "bass", "other", "vocals"), stems.stream().map(m -> m.get("name")).toList(),
+                "in the model's order");
+        for (var stem : stems) {
+            assertTrue(String.valueOf(stem.get("url")).matches("/api/outputs/stems-.*-" + stem.get("name") + "\\.wav"), stem.toString());
+            assertEquals(2.0, Audio.readWav(Files.readAllBytes(Path.of(String.valueOf(stem.get("file"))))).seconds(), 1e-9);
+        }
+    }
+
+    @Test void aTrackTheServerWouldRefuseIsA400BeforeItIsSent() throws Exception {
+        for (var body : List.of(Json.obj("model", "stems:htdemucs"), Json.obj("model", "stems:htdemucs", "audio", "not base64!"),
+                Json.obj("model", "stems:htdemucs", "audio", java.util.Base64.getEncoder().encodeToString("plain text".getBytes())),
+                Json.obj("model", "stems:htdemucs", "audio", wavAt(4000, 1)))) {
+            var r = post("/api/stems", body);
+            assertEquals(400, r.statusCode(), r.body());
+        }
+        assertTrue(remote.work.isEmpty());
+    }
+
+    @Test void stemsFromAModelTheServerDoesntServeAreRefusedNamingIt() throws Exception {
+        var r = post("/api/stems", Json.obj("model", "stems:acme/splitter", "audio", wav(1)));
+        assertEquals(409, r.statusCode(), r.body());
+        assertTrue(remote.work.isEmpty());
+    }
+
+    /** A silent mono WAV of {@code seconds} at {@code rate}, in base64. */
+    private static String wavAt(int rate, double seconds) {
+        float[] silence = new float[(int) (rate * seconds)];
+        return java.util.Base64.getEncoder().encodeToString(new org.fornax4j.api.Track(silence, silence, rate).wav());
     }
 
     // ---- transcription ----

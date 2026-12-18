@@ -47,15 +47,18 @@ class PlacementTest {
      * token) isn't supported.
      */
     static final Map<String, Object> SERVER_FEATURES = Json.obj("chat", "server", "tools", "server", "inspect", "server",
-            "image", "server", "song", "server", "video", "unsupported", "transcription", "server",
+            "image", "server", "song", "server", "video", "unsupported", "transcription", "server", "stems", "server",
             "load", "server", "pull", "server", "hubToken", "unsupported");
 
-    /** With no server, every feature runs here, and the table names each. */
+    /**
+     * With no server, every feature runs here, and the table names each; but splitting a track into stems, which
+     * Studio's own pool has no engine for yet (fornax4j#1031), needs a server.
+     */
     @Test void withNoServerEveryFeatureRunsHere() {
         try (var p = Placement.here()) {
             var features = Features.of(p, p.health());
             assertEquals(Features.Feature.values().length, features.size());
-            features.forEach((k, v) -> assertEquals("local", v, k));
+            features.forEach((k, v) -> assertEquals(k.equals("stems") ? "needsServer" : "local", v, k));
             assertEquals(features, p.status().get("features"));
             assertFalse(p.status().containsKey("idleMinutes"), "no server, no idle timeout to say");
         }

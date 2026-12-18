@@ -24,6 +24,9 @@ import org.fornax4j.api.Reply;
 import org.fornax4j.api.Song;
 import org.fornax4j.api.SongMaker;
 import org.fornax4j.api.SongRequest;
+import org.fornax4j.api.StemSeparator;
+import org.fornax4j.api.Stems;
+import org.fornax4j.api.Track;
 import org.fornax4j.api.Transcriber;
 import org.fornax4j.api.Transcription;
 import org.fornax4j.hub.FornaxHub;
@@ -121,6 +124,7 @@ import java.util.regex.Pattern;
  *                                  has ended, with the time it took (#899); a page ignores events it doesn't know until then
  * POST /api/inspect                asks a vision model about an image, free text or to a JSON schema (status, token, done | error)
  * POST /api/transcribe             speech to text from a WAV, with Whisper or Qwen3-ASR (status, progress, done | error); with a server, there (status, done | error)
+ * POST /api/stems                  splits a WAV into its stems on the server (status, done | error); with no server, refused (needs a server)
  * GET  /api/outputs/{file}         an image, song or video made, from the studio's home
  * GET  /api/catalogue              Fornax's model sets: what of each is on disk (with a server, on its disk), capabilities (as the catalogue declares them), licence, gated, downloading; and following, the references being downloaded
  * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, or (reason TOKEN_REFUSED) a token the Hub refused for a repo that isn't gated, 503 (reason OFFLINE) under HF_HUB_OFFLINE for one not on disk, 502 for another answer from the Hub
@@ -351,6 +355,7 @@ public final class StudioServer {
         route("/api/video", "POST", Feature.VIDEO, this::video);
         route("/api/inspect", "POST", Feature.INSPECT, this::inspect);
         route("/api/transcribe", "POST", Feature.TRANSCRIPTION, this::transcribe);
+        route("/api/stems", "POST", Feature.STEMS, this::stems);
         http.createContext("/api/outputs/", ex -> handle(ex, "GET", this::output));
         route("/api/catalogue", "GET", ex -> json(ex, 200, Json.obj("models", downloads().catalogue(), "following", downloads().following())));
         route("/api/models/plan", "POST", Feature.PULL, ex -> {
@@ -1790,6 +1795,74 @@ public final class StudioServer {
         for (var w : heard.words())
             timings.add(Json.obj("start", w.start(), "end", w.end(), "text", w.text(), "probability", null));
         return timings;
+    }
+
+    /**
+     * {"model", "audio" (a data: URL or base64 of a WAV, at any rate the server takes, mono or stereo)}: the track split
+     * into its stems on the server (fornax4j#1031), through its {@code /v1/audio/stems} (fornax-api's
+     * {@code StemSeparator}), on the stems model it serves. Each stem is written to the outputs as a WAV at the track's
+     * rate and length. Streams status, then done: "stems" ([{"name", "url", "file"}], in the model's order: drums, bass,
+     * other and vocals for HTDemucs), "seconds" (the server's, its load and any wait for its turn there included),
+     * "audioSeconds", "realtime", "license", "stub" (false) and "ranOn" (the server's URL). With no server it is
+     * refused ({@link Features.Use#NEEDS_SERVER}): Studio's own pool has no stems engine yet. A request over
+     * {@link #MAX_TRANSCRIBE_BYTES} is a 413, as a transcription's is; a track the server would refuse (over 15
+     * minutes, a rate outside 8 to 384 kHz, samples that aren't sound) is a 400 before anything is sent. A page that
+     * leaves hangs up, and the server stops with it.
+     */
+    private void stems(HttpExchange ex) throws IOException {
+        Map<String, Object> req = body(ex, maxTranscribeBytes);
+        var m = serverModels.known(Json.str(req, "model", ""), Catalog.Kind.stems);
+        byte[] wav = wavBytes(Json.str(req, "audio", ""));
+        req.remove("audio");   // not held while it is split
+        if (wav == null) throw new IllegalArgumentException("no audio");
+        Track track;
+        try {
+            track = Track.of(wav);
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException("the audio is not a WAV (" + e.getMessage()
+                    + "); convert other formats first, e.g. ffmpeg -i in.mp3 in.wav", e);
+        }
+        Requests.stems(track);   // as the server checks it: a 400 here, not an error in the stream
+        var where = place(m, Capability.STEMS);
+        try (var sse = new Sse(ex)) {
+            try {
+                sse.send("status", Json.obj("state", "generating", "ranOn", where.ranOn()));
+                long t0 = System.nanoTime();
+                Stems split = onServer(sse, () -> started(() -> placement.remote(where, StemSeparator.class).separate(track)));
+                double seconds = (System.nanoTime() - t0) / 1e9;
+                String name = "stems-" + stamp();
+                List<Object> stems = new ArrayList<>();
+                for (String stem : split.names()) {
+                    String file = name + "-" + safeName(stem) + ".wav";
+                    Files.write(studio.outputs().resolve(file), split.get(stem).wav());
+                    stems.add(Json.obj("name", stem, "url", "/api/outputs/" + file,
+                            "file", studio.outputs().resolve(file).toString()));
+                }
+                sse.send("done", Json.obj("stems", stems, "seconds", seconds, "audioSeconds", track.seconds(),
+                        "realtime", track.seconds() / Math.max(1e-9, seconds), "license", m.license(), "stub", false,
+                        "ranOn", where.ranOn()));
+                used(m.id(), null);
+            } catch (RuntimeException | LinkageError e) {
+                sse.send("error", failed(e));
+            }
+        }
+    }
+
+    /** A stem's name as part of a file's: letters, digits, {@code -} and {@code _} kept, anything else {@code _}. */
+    static String safeName(String stem) {
+        String s = stem.replaceAll("[^A-Za-z0-9_-]", "_");
+        return s.isEmpty() ? "stem" : s;
+    }
+
+    /** A data: URL's or base64's bytes, or null for none: the WAV a request sends. */
+    private static byte[] wavBytes(String data) {
+        if (data.isBlank()) return null;
+        String b64 = data.startsWith("data:") ? data.substring(data.indexOf(',') + 1) : data;
+        try {
+            return java.util.Base64.getMimeDecoder().decode(b64);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("the audio is not base64");
+        }
     }
 
     /**

@@ -273,6 +273,21 @@ class PlacementRoutesTest {
         assertEquals(400, off.statusCode(), off.body());
     }
 
+    /**
+     * With no server, splitting a track into stems is refused, in words that say what runs it (fornax4j#1031): Studio's
+     * own pool has no stems engine yet.
+     */
+    @Test void withNoServerStemsAreRefusedSayingWhatRunsThem() throws Exception {
+        serve(Placement.here());
+        var r = call("POST", "/api/stems", "{\"model\": \"stems:htdemucs\", \"audio\": \"\"}");
+        assertEquals(409, r.statusCode(), r.body());
+        var refusal = Json.object(r.body());
+        assertEquals(Features.NEEDS_SERVER_CODE, refusal.get("code"));
+        assertEquals("stems", refusal.get("feature"));
+        assertTrue(String.valueOf(refusal.get("error")).contains("Settings → Other apps"), r.body());
+        assertEquals(0, remote.requests.get(), "no server was asked");
+    }
+
     /** With no server, models here off refuse every model, a 400 rather than a feature not supported. */
     @Test void withNoServerAndLocalOffEveryModelIsRefused() throws Exception {
         serve(new Placement(null, null, false, false));
