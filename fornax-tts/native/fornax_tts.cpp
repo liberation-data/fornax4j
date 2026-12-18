@@ -11,6 +11,7 @@
 #include "common.h"
 #include "llama.h"
 #include "log.h"
+#include "fornax_llama_load.h"
 #include "fornax_llama_vocab.h"
 #include "mtmd.h"
 #include "mtmd-helper.h"
@@ -103,6 +104,7 @@ fornax_tts * fornax_tts_create(const char * model_path, const char * mmproj_path
     if (!inited) {
         // Quiet by default: only errors, unless FORNAX_VERBOSE is set; made printable either way (fornax_log.h).
         llama_log_set([](ggml_log_level level, const char * text, void *) {
+            fornax_load::note(level >= GGML_LOG_LEVEL_ERROR, text);   // why a load fails (fornax_llama_load.h)
             if (level >= GGML_LOG_LEVEL_ERROR || fornax_log::verbose()) fornax_log::print(text);
         }, nullptr);
         // mtmd's: with FORNAX_VERBOSE, through common's logger, which prints them made printable (patch 0015 to
@@ -137,6 +139,7 @@ fornax_tts * fornax_tts_create(const char * model_path, const char * mmproj_path
     // A model whose vocabulary would end the process is refused (fornax_llama_vocab.h): before llama.cpp loads it, when
     // its header says so, or after.
     if (std::string why = fornax_vocab::header_refusal(model_path); !why.empty()) { g_err = why; delete h; return nullptr; }
+    fornax_load::scope noting;   // llama.cpp's reason, for a model it can't load (fornax_llama_load.h)
     try {
         h->init = common_init_from_params(p);
     } catch (const std::exception & e) {
@@ -146,7 +149,8 @@ fornax_tts * fornax_tts_create(const char * model_path, const char * mmproj_path
     }
     h->model = h->init ? h->init->model() : nullptr;
     h->lctx  = h->init ? h->init->context() : nullptr;
-    if (!h->model || !h->lctx) { g_err = std::string("unable to load model: ") + model_path; discard(h); return nullptr; }
+    if (!h->model) { g_err = fornax_load::refusal(noting.errors(), model_path); discard(h); return nullptr; }
+    if (!h->lctx) { g_err = std::string("unable to load model: ") + model_path; discard(h); return nullptr; }
     if (std::string why = fornax_vocab::loaded_refusal(llama_model_get_vocab(h->model), model_path); !why.empty()) {
         g_err = why;
         discard(h);

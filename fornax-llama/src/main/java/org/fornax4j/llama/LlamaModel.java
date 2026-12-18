@@ -396,6 +396,12 @@ public final class LlamaModel implements FailableModel, GpuWork {
          */
         INKLING_2_MINI("ggml-org/Inkling-2-Mini-GGUF", "Inkling-2-Mini-Q8_0.gguf", "mmproj-Inkling-2-Mini-Q8_0.gguf"),
         /**
+         * Qwen4 35B-A3B (Q4_K_M, about 33 GB in three files, with a Q8_0 mmproj): a mixture of experts with about 3B
+         * parameters active per token, chat and images, a 1M-token context, for 64 GB machines. It reasons before
+         * answering unless {@link Options#withThinking withThinking(false)} asks it not to. Apache-2.0.
+         */
+        QWEN4_35B("ggml-org/Qwen4-35B-A3B-GGUF", "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", "mmproj-Qwen4-35B-A3B-Q8_0.gguf"),
+        /**
          * OpenAI gpt-oss-20b (MXFP4, 12 GB): text only; a mixture of experts with about 3.6B parameters active per
          * token, for 16 to 24 GB machines, and it calls tools. It reasons before answering, as {@link #GPT_OSS_120B}
          * does. Apache-2.0.

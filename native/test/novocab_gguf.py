@@ -16,6 +16,10 @@
 #   --bert-str-types   tokenizer "bert" with token types of text, not numbers: the same
 #   --inf-v            tokenizer "llama" with a BOS, and weights that give token "d" (7) an infinite V in an f16 cache
 #                      but a finite K, and every other token a finite V (for zeroed_cells.sh)
+#   --unknown-pre      tokenizer "gpt2" (BPE) with a pre-tokenizer no llama.cpp knows: llama.cpp refuses it, as an older one
+#                      refuses a newer model's (Qwen4's "qwen4" before ggml-org/llama.cpp#33626)
+#   --unknown-tokenizer  a tokenizer model no llama.cpp knows: the same
+#   --unknown-arch     an architecture no llama.cpp knows, its vocabulary as the default's: the same
 #   novocab_gguf.py <llama.cpp/gguf-py> <out> [one of the above]
 import struct
 import sys
@@ -54,13 +58,18 @@ tokens = {"--no-bos": TOKENS[:1], "--no-bos-unadded": TOKENS[:1], "--no-eos": TO
           "--rwkv-gap": RWKV[:5] + ["\\nx"], "--rwkv": RWKV, "--speech": TOKENS + ["<|speech_0|>"],
           "--speech-mtl": TOKENS + [f"t{i}" for i in range(248)] + ["<|speech_0|>"]}.get(mode, TOKENS)
 V = len(tokens)
-w = gguf.GGUFWriter(out, "llama")
+w = gguf.GGUFWriter(out, "fornax-unknown-arch" if mode == "--unknown-arch" else "llama")
 hparams(w)
 if mode.startswith("--no-vocab"):
     w.add_tokenizer_model(mode[len("--no-vocab="):] if mode.startswith("--no-vocab=") else "no_vocab")
     w.add_uint32("llama.vocab_size", V)
 elif mode.startswith("--rwkv"):
     w.add_tokenizer_model("rwkv"); w.add_token_list(tokens)
+elif mode == "--unknown-pre":
+    w.add_tokenizer_model("gpt2"); w.add_tokenizer_pre("fornax-unknown-pre"); w.add_token_list(tokens)
+    w.add_token_merges(["a b"])
+elif mode == "--unknown-tokenizer":
+    w.add_tokenizer_model("fornax-unknown-tokenizer"); w.add_token_list(tokens)
 elif mode == "--tokens-int":
     w.add_tokenizer_model("llama"); w.add_array("tokenizer.ggml.tokens", list(range(V)))
 elif mode in ("--bert", "--bert-byte", "--bert-str-types"):

@@ -4,15 +4,15 @@
   "segments" : [ {
     "id" : "chat",
     "label" : "Chat",
-    "count" : 22
+    "count" : 23
   }, {
     "id" : "tools",
     "label" : "Tools",
-    "count" : 22
+    "count" : 23
   }, {
     "id" : "vision",
     "label" : "Vision",
-    "count" : 16
+    "count" : 17
   }, {
     "id" : "image",
     "label" : "Image",
@@ -894,6 +894,60 @@
       "bytes" : 32953136579,
       "basis" : "measured",
       "note" : "peak measured, AMD Strix Halo, 128 GB, HIP"
+    }
+  }, {
+    "id" : "qwen4-35b",
+    "aliases" : [ "vision:qwen4-35b" ],
+    "title" : "Qwen4 35B-A3B",
+    "kind" : "vision",
+    "engine" : {
+      "id" : "llama.cpp",
+      "name" : "llama.cpp",
+      "module" : "fornax-llama"
+    },
+    "line" : "Chat and images with a 1M-token context, a mixture of experts. For 64 GB.",
+    "capabilities" : [ "chat", "vision", "tools", "thinking" ],
+    "segments" : [ "chat", "tools", "vision" ],
+    "featured" : false,
+    "gated" : false,
+    "license" : {
+      "name" : "apache-2.0",
+      "note" : null
+    },
+    "hf" : {
+      "repo" : "ggml-org/Qwen4-35B-A3B-GGUF",
+      "revision" : "3491e7cd686ae33d406931faf76db98fc6cb9c06"
+    },
+    "files" : [ {
+      "role" : "gguf",
+      "repo" : "ggml-org/Qwen4-35B-A3B-GGUF",
+      "file" : "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+      "revision" : "3491e7cd686ae33d406931faf76db98fc6cb9c06",
+      "bytes" : 10948032
+    }, {
+      "role" : "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf",
+      "repo" : "ggml-org/Qwen4-35B-A3B-GGUF",
+      "file" : "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf",
+      "revision" : "3491e7cd686ae33d406931faf76db98fc6cb9c06",
+      "bytes" : 27989660224
+    }, {
+      "role" : "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf",
+      "repo" : "ggml-org/Qwen4-35B-A3B-GGUF",
+      "file" : "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf",
+      "revision" : "3491e7cd686ae33d406931faf76db98fc6cb9c06",
+      "bytes" : 4897230240
+    }, {
+      "role" : "mmproj",
+      "repo" : "ggml-org/Qwen4-35B-A3B-GGUF",
+      "file" : "mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+      "revision" : "3491e7cd686ae33d406931faf76db98fc6cb9c06",
+      "bytes" : 614194208
+    } ],
+    "downloadBytes" : 33512032704,
+    "memory" : {
+      "bytes" : 40214439245,
+      "basis" : "estimate",
+      "note" : "estimate: 1.2 × the download"
     }
   }, {
     "id" : "all-minilm-l6-v2",
@@ -2552,6 +2606,15 @@
       "files" : {
         "Qwen3.8-27B-Q4_K_M.gguf" : 19403678976,
         "mmproj-Qwen3.8-27B-Q8_0.gguf" : 629247008
+      }
+    },
+    "ggml-org/Qwen4-35B-A3B-GGUF@3491e7cd686ae33d406931faf76db98fc6cb9c06" : {
+      "license" : "apache-2.0",
+      "files" : {
+        "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf" : 10948032,
+        "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf" : 27989660224,
+        "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf" : 4897230240,
+        "mmproj-Qwen4-35B-A3B-Q8_0.gguf" : 614194208
       }
     },
     "ggml-org/VoxCPM2-GGUF@7ea3060b0878d56dc14325b24daadd18de7a943c" : {

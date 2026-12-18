@@ -102,6 +102,7 @@ public final class ModelCatalog {
     private static final At GEMMA4_E4B = new At("ggml-org/gemma-4-E4B-it-GGUF", "8903cb408c7df39cde2ed15fac397e6d7be92951");
     private static final At QWEN3_8_27B = new At("ggml-org/Qwen3.8-27B-GGUF", "04022f64f79dd60cc01a1916a0021683f6bf5a06");
     private static final At INKLING_2_MINI = new At("ggml-org/Inkling-2-Mini-GGUF", "0bdc580634ceac4c4d921f452777bf44228de9af");
+    private static final At QWEN4_35B = new At("ggml-org/Qwen4-35B-A3B-GGUF", "3491e7cd686ae33d406931faf76db98fc6cb9c06");
     private static final At GROUNDING_DINO_TINY = new At("onnx-community/grounding-dino-tiny-ONNX", "ff690b0a8050566c290287545bd059350f3e9096");
     private static final At SAM2_1_TINY = new At("onnx-community/sam2.1-hiera-tiny-ONNX", "b9034919d2d898944252ac8984061e0efa48ed21");
     private static final At SAM2_1_SMALL = new At("onnx-community/sam2.1-hiera-small-ONNX", "e0218acf80c8609ba2c7e53ef9666927653193fa");
@@ -212,6 +213,7 @@ public final class ModelCatalog {
             Map.entry("gemma4-26b", EnumSet.of(CHAT, VISION, TOOLS, THINKING)),
             Map.entry("qwen3.8-27b", EnumSet.of(CHAT, VISION, TOOLS, THINKING)),
             Map.entry("inkling-2-mini", EnumSet.of(CHAT, VISION, TOOLS, THINKING)),
+            Map.entry("qwen4-35b", EnumSet.of(CHAT, VISION, TOOLS, THINKING)),
             Map.entry("all-minilm-l6-v2", EnumSet.of(EMBEDDING)),
             Map.entry("bge-small-en-v1.5", EnumSet.of(EMBEDDING)),
             Map.entry("nomic-embed-text-v1.5", EnumSet.of(EMBEDDING)),
@@ -537,6 +539,16 @@ public final class ModelCatalog {
                         INKLING_2_MINI.part("gguf", "Inkling-2-Mini-Q8_0.gguf", "d57542f8aea5d7639beba5fc4ae7f584754916f63ac5d5a69328c27f652f45da"),
                         INKLING_2_MINI.part("mmproj", "mmproj-Inkling-2-Mini-Q8_0.gguf", "233287272ec5ac39b4168677aba54a4c024f202410f5629fac1830e1059f8abb"))))
             l.add(ModelSet.of(v.id(), Kind.VISION, v.title(), "llama.cpp", v.gguf(), v.mmproj()).withAliases("vision:" + v.id()));
+        // Qwen4 35B-A3B (Q4_K_M, about 33 GB, for 64 GB machines): a mixture of experts with about 3B parameters active
+        // per token, chat and images, a 1M-token context. Its GGUF is split in three, each file a part under its own
+        // name (as a split GGUF's later files are, FornaxHub.refSet), and llama.cpp loads the rest beside the first.
+        String qwen4 = "Qwen4-35B-A3B-Q4_K_M-0000%d-of-00003.gguf";
+        l.add(ModelSet.of("qwen4-35b", Kind.VISION, "Qwen4 35B-A3B", "llama.cpp",
+                QWEN4_35B.part("gguf", qwen4.formatted(1), "3541f3a49fa532033534566924d059f408365636fb0bb7e43743e3a1868e972c"),
+                QWEN4_35B.part(qwen4.formatted(2), qwen4.formatted(2), "5adee87dac6970b651dae0221d822f8ffbe99f3dbd49b9f654c750ae091a0634"),
+                QWEN4_35B.part(qwen4.formatted(3), qwen4.formatted(3), "70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7"),
+                QWEN4_35B.part("mmproj", "mmproj-Qwen4-35B-A3B-Q8_0.gguf", "a9a7a9f782a7865bf7df063814d0c7914d4c726979c397f9bcad7bd8a79cc491"))
+                .withAliases("vision:qwen4-35b"));
 
         // embeddings (llama.cpp, pooled): LlamaModel.Weights.ALL_MINILM_L6_V2, BGE_SMALL_EN_V1_5,
         // NOMIC_EMBED_TEXT_V1_5, QWEN3_EMBEDDING_0_6B and BGE_M3, which LocalRuntime.EMBEDDINGS reads from here;

@@ -60,6 +60,20 @@ class PipelinesTest {
                 "The instructions the prompt upsampler was trained with", "pup"), pup.role("pup-prompts").orElseThrow());
     }
 
+    /** Qwen4 35B-A3B's GGUF is split in three: its later files are the language model's data, drawn as no flow of their own. */
+    @Test void aSplitGgufsLaterFilesAreDataOfTheModel() {
+        var p = Pipelines.of(ModelCatalog.require("qwen4-35b")).orElseThrow();
+        String second = "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf", third = "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf";
+        assertEquals(List.of("gguf", second, third, "mmproj"), List.copyOf(p.roles().keySet()));
+        for (String f : List.of(second, third)) {
+            assertEquals(Pipelines.DATA, p.roles().get(f).category(), f);
+            assertEquals("gguf", p.roles().get(f).of(), f);
+        }
+        assertTrue(Pipelines.laterSplitPart(second));
+        assertFalse(Pipelines.laterSplitPart("Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf"));   // the first is the model
+        assertFalse(Pipelines.laterSplitPart("gguf"));
+    }
+
     @Test void aRoleTheTableHasntIsUncovered() {
         ModelSet odd = ModelSet.of("odd", Kind.IMAGE, "Odd", "stable-diffusion.cpp",
                 Part.of("diffusion_model", "a/b", "d.safetensors"), Part.of("clip_l", "a/b", "c.safetensors"));

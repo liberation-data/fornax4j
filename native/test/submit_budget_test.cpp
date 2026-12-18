@@ -264,10 +264,11 @@ int main(int argc, char ** argv) {
         return ggml_mul_mat(ctx, w, x);
     });
 
-    // conv_2d direct: kernel [3, 3, 256, 512], input [192, 192, 256, 1]
+    // conv_2d direct: kernel [3, 3, 256, 512], input [256, 256, 256, 1]: longer than the budget on ggml-vulkan's halo
+    // kernel too (about 8 ms on a Radeon 8060S), which a device with cooperative matrices runs it on, split or not
     run("conv_2d", [](ggml_context * ctx, std::vector<ggml_tensor *> & in) {
         ggml_tensor * k = input(ctx, in, GGML_TYPE_F16, 3, 3, 256, 512);
-        ggml_tensor * x = input(ctx, in, GGML_TYPE_F32, 192, 192, 256, 1);
+        ggml_tensor * x = input(ctx, in, GGML_TYPE_F32, 256, 256, 256, 1);
         return ggml_conv_2d_direct(ctx, k, x, 1, 1, 1, 1, 1, 1);
     });
 

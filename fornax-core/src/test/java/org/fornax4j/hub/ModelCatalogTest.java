@@ -126,6 +126,16 @@ class ModelCatalogTest {
         assertFalse(ModelCatalog.thinksTooLong("gemma4-26b"));
         assertFalse(ModelCatalog.thinksTooLong("qwen3-coder-30b"));   // no reasoning to turn off
         assertFalse(ModelCatalog.thinksTooLong("qwen3.8-27b"));   // with thinking on, it reasons briefly, then answers
+        // Qwen4 35B-A3B: its Q4_K_M in three files, each a part, which pulling it fetches; reasons briefly too
+        ModelSet qwen4 = ModelCatalog.require("vision:qwen4-35b");
+        assertEquals(Kind.VISION, qwen4.kind());
+        assertEquals(List.of("gguf", "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf", "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf",
+                "mmproj"), roles("qwen4-35b"));
+        assertEquals("Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", qwen4.part("gguf").orElseThrow().primary().file());
+        assertNull(qwen4.license());   // Apache-2.0: nothing to flag
+        assertEquals(Set.of(Capability.CHAT, Capability.VISION, Capability.TOOLS, Capability.THINKING),
+                ModelCatalog.declared(qwen4));
+        assertFalse(ModelCatalog.thinksTooLong("qwen4-35b"));
         assertFalse(ModelCatalog.thinksTooLong(null));
         assertFalse(ModelCatalog.thinksTooLong("nope"));
     }

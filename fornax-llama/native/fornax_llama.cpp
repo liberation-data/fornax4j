@@ -8,6 +8,7 @@
 #include "mtmd-helper.h"
 #include "sampling.h"
 #include "gguf.h"
+#include "fornax_llama_load.h"
 #include "fornax_llama_vocab.h"
 #include "fornax_log.h"
 #include "unicode.h"         // common_parse_utf8_codepoint: how the chat parser reads bytes
@@ -482,10 +483,10 @@ int tokenize_chat(fornax_llama * h, const common_chat_prompt & prompt, const std
     for (const auto & part : prompt.parts) {
         size_t start = 0, at;
         while ((at = part.text.find(marker, start)) != std::string::npos) {
-            segs.push_back({part.text.substr(start, at - start), !part.is_input, next++});
+            segs.push_back({part.text.substr(start, at - start), !part.is_input(), next++});
             start = at + marker.size();
         }
-        segs.push_back({part.text.substr(start), !part.is_input, -1});
+        segs.push_back({part.text.substr(start), !part.is_input(), -1});
     }
     if (next != (int) bmps.size())
         return fail("the chat template placed " + std::to_string(next) + " of " + std::to_string(bmps.size()) + " media", 9);
@@ -531,8 +532,12 @@ common_chat_templates_inputs chat_inputs(const common_json & req) {
     common_chat_templates_inputs in;
     in.messages = common_chat_msgs_parse_oaicompat(req.at("messages"));
     if (req.contains("tools") && !req.at("tools").is_null()) in.tools = common_chat_tools_parse_oaicompat(req.at("tools"));
-    if (req.contains("tool_choice") && req.at("tool_choice").is_string())
-        in.tool_choice = common_chat_tool_choice_parse_oaicompat(req.at("tool_choice").get<std::string>());
+    if (req.contains("tool_choice") && req.at("tool_choice").is_string()) {
+        // auto, none or required; llama.cpp's parser takes an object (a named tool) too, which a request doesn't send here
+        const std::string choice = req.at("tool_choice").get<std::string>();
+        if (choice != "auto" && choice != "none" && choice != "required") throw std::invalid_argument("Invalid tool_choice: " + choice);
+        in.tool_choice = common_chat_tool_choice_parse_oaicompat(choice, in.tools);
+    }
     in.parallel_tool_calls = req.value("parallel_tool_calls", true);
     in.enable_thinking     = req.value("enable_thinking", true);
     if (req.contains("chat_template_kwargs") && req.at("chat_template_kwargs").is_object()) {
@@ -755,7 +760,7 @@ std::vector<llama_token> chat_tokens(const llama_vocab * vocab, const common_cha
     std::vector<llama_token> prompt;
     bool first = true;
     for (const auto & part : session.prompt().parts) {
-        auto t = common_tokenize(vocab, part.text, first, !part.is_input);
+        auto t = common_tokenize(vocab, part.text, first, !part.is_input());
         prompt.insert(prompt.end(), t.begin(), t.end());
         first = false;
     }
@@ -1195,6 +1200,7 @@ std::atomic<bool> g_backend_started{false};
 
 // llama.cpp's and mtmd's log: quiet by default (only errors), all of it with FORNAX_VERBOSE; made printable either way.
 void log_line(ggml_log_level level, const char * text, void *) {
+    fornax_load::note(level >= GGML_LOG_LEVEL_ERROR, text);   // why a load fails (fornax_llama_load.h)
     if (level >= GGML_LOG_LEVEL_ERROR || fornax_log::verbose()) fornax_log::print(text);
 }
 
@@ -1229,8 +1235,9 @@ fornax_llama * load_model(const char * model_path, int n_gpu_layers) {
     } else if (!getenv("FORNAX_VERBOSE")) {
         mp.progress_callback = [](float, void *) { return true; };  // no loading dots
     }
+    fornax_load::scope noting;   // llama.cpp's reason, for a model it can't load (fornax_llama_load.h)
     h->model = llama_model_load_from_file(model_path, mp);
-    if (!h->model) { g_err = std::string("unable to load model: ") + model_path; delete h; return nullptr; }
+    if (!h->model) { g_err = fornax_load::refusal(noting.errors(), model_path); delete h; return nullptr; }
     h->vocab = llama_model_get_vocab(h->model);
     if (std::string why = fornax_vocab::loaded_refusal(h->vocab, model_path); !why.empty()) {
         g_err = why;
