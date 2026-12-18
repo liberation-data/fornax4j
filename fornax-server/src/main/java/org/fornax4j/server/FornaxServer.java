@@ -784,8 +784,8 @@ public final class FornaxServer implements AutoCloseable {
      * this one where this one is lower ({@link Priority#forCall}), never raised: one header can go on every request a
      * client makes, and only lowers what it may. A request that sends none runs at its key's class
      * ({@code priority=} in the keys file, {@link ApiKeys}), if its key has one, in {@link #handle}: a key's class is
-     * its requests' default, and a request that says otherwise is taken at its word, lowered or raised, but never past
-     * its calls' own kinds' classes either way. Sent more than once, or as a list ({@code live, background}), it is the
+     * its requests' default, and a request that says otherwise is taken at its word, lowered or raised, though a
+     * call is still never raised past its own kind's class. Sent more than once, or as a list ({@code live, background}), it is the
      * lowest of them, not the first: a proxy that adds the header to lower a client's requests adds it after the
      * client's own, which mustn't undo it.
      */
