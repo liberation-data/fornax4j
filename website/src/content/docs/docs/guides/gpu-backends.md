@@ -53,16 +53,25 @@ Everything on the [Introduction](/docs/#status)'s results table ran on Vulkan, o
 [Installing GPU drivers](/docs/gpu-drivers/) if not. Fornax4j won't quietly fall back to the CPU: with no GPU it stops and
 says what to install.
 
-**The driver's compute timeout.** A GPU driver resets a GPU that runs one piece of work for too long. ggml's Vulkan
-backend puts up to 100 graph nodes in each submission to the GPU, and a big decode can then run past the timeout and
-lose the device. Lower it:
+**The driver's compute timeout.** A GPU driver resets a GPU that runs one piece of work for too long (amdgpu: 2 s),
+and the work in flight is lost. Fornax4j gives ggml's Vulkan backend a time budget per submission to the GPU,
+`-Dfornax.gpu.submitBudgetMs`, 300 ms by default. ggml times each submission on the GPU and learns how fast this GPU runs
+each kind of heavy op, then sizes its submissions to fit in the budget. A single op predicted to run longer (a large
+matrix product, a convolution, or im2col, as in a video decode) is recorded as several pieces over parts of its output,
+each submitted on its own. The output is the same, bit for bit, as without the budget. The extra submissions cost a few
+percent of throughput at most; `0` turns the budget off:
+
+```sh
+java -Dfornax.gpu.submitBudgetMs=150 ...            # sets GGML_VK_SUBMIT_BUDGET_MS for the engines
+```
+
+Not every op can be split: a matrix product that already splits its inner dimension (a small output over a long
+one), a convolution over fewer output channels than its tile, and attention (which stable-diffusion.cpp splits itself)
+run whole. The older setting still applies too, and caps the graph nodes in each submission:
 
 ```sh
 java -Dfornax.vulkan.maxNodesPerSubmit=8 ...        # sets GGML_VK_MAX_NODES_PER_SUBMIT for the engines
 ```
-
-This is most likely on a power-limited GPU, such as a laptop on battery, and for video. A single very long dispatch
-(attention over a long video clip) can't be split at all; use [HIP](#hip-rocm) for those.
 
 **bf16 on RADV.** The Mesa driver for the Radeon 8060S reports no bf16 support, so bf16 work falls back to the CPU. A
 checkpoint that mixes bf16 and f32 can then abort. See [Troubleshooting](/docs/troubleshooting/#bf16-checkpoints-on-amd-vulkan-radv).
@@ -146,6 +155,7 @@ yourself always wins.
 |---|---|---|
 | `-Dfornax.gpu.graphs` | `false` | ggml's CUDA and HIP graph capture; `false` sets `GGML_CUDA_DISABLE_GRAPHS=1` |
 | `-Dfornax.vulkan.maxNodesPerSubmit` | ggml's (100) | graph nodes per Vulkan submission; sets `GGML_VK_MAX_NODES_PER_SUBMIT` |
+| `-Dfornax.gpu.submitBudgetMs` | `300` | GPU time per Vulkan submission, in ms; longer ops are split, with the same output. `0`: off. Sets `GGML_VK_SUBMIT_BUDGET_MS` |
 
 And these the engines read themselves:
 
@@ -154,6 +164,8 @@ And these the engines read themselves:
 | `FORNAX_VERBOSE` | unset | `1` shows the engines' own logs; `debug` (for stable-diffusion.cpp) shows everything |
 | `FORNAX_ACESTEP_VAE_CHUNK` | `512` | frames per ACE-Step VAE decode tile; smaller means shorter GPU dispatches |
 | `GGML_VK_MAX_NODES_PER_SUBMIT` | 100 | as `-Dfornax.vulkan.maxNodesPerSubmit` |
+| `GGML_VK_SUBMIT_BUDGET_MS` | `300` (set by Fornax4j) | as `-Dfornax.gpu.submitBudgetMs` |
+| `GGML_VK_SUBMIT_BUDGET_LOG` | unset | set: ggml logs each timed submission and each op it splits, through ggml's log |
 | `GGML_CUDA_DISABLE_GRAPHS` | `1` (set by Fornax4j) | as `-Dfornax.gpu.graphs` |
 
 Where your app finds the libraries (`-Dfornax.library.path` and the rest) is on

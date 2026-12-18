@@ -46,6 +46,10 @@ import java.util.Optional;
  *   Sets {@code GGML_CUDA_DISABLE_GRAPHS}.</li>
  *   <li>{@code fornax.vulkan.maxNodesPerSubmit} (no default): graph nodes per Vulkan submission. Lower it (8) when long
  *   submissions hit the GPU driver's timeout. Sets {@code GGML_VK_MAX_NODES_PER_SUBMIT}.</li>
+ *   <li>{@code fornax.gpu.submitBudgetMs} (default {@code 300}): the GPU time, in ms, one Vulkan submission may take.
+ *   ggml times its submissions and sizes them to fit, and records a single op longer than that (a large matmul,
+ *   convolution or im2col) in pieces with the same output, so no submission nears the GPU driver's timeout (amdgpu's
+ *   is 2 s). {@code 0} turns it off. Sets {@code GGML_VK_SUBMIT_BUDGET_MS}.</li>
  *   <li>{@code fornax.onnxruntime.telemetry} (default {@code false}): ONNX Runtime's telemetry. Microsoft's own builds
  *   (1.29 on) send trace events to Microsoft by default, Linux and macOS included, and only a variable read as the
  *   library initialises stops all of them. Sets {@code ORT_DISABLE_TELEMETRY}.</li>
@@ -177,6 +181,9 @@ public final class NativeLibrary {
 
     /** Engine settings passed as environment variables, set once, before any engine reads them. */
     static final class Tunables {
+        /** fornax.gpu.submitBudgetMs's default: well inside amdgpu's 2 s job timeout, a few percent of throughput (#1014). */
+        static final String DEFAULT_SUBMIT_BUDGET_MS = "300";
+
         private static boolean applied;
 
         static synchronized void apply() {
@@ -193,6 +200,7 @@ public final class NativeLibrary {
             if (!Boolean.parseBoolean(properties.getProperty("fornax.gpu.graphs", "false"))) set.accept("GGML_CUDA_DISABLE_GRAPHS", "1");
             String nodes = properties.getProperty("fornax.vulkan.maxNodesPerSubmit");
             if (nodes != null) set.accept("GGML_VK_MAX_NODES_PER_SUBMIT", nodes);
+            set.accept("GGML_VK_SUBMIT_BUDGET_MS", properties.getProperty("fornax.gpu.submitBudgetMs", DEFAULT_SUBMIT_BUDGET_MS));
             if (!Boolean.parseBoolean(properties.getProperty("fornax.onnxruntime.telemetry", "false"))) set.accept("ORT_DISABLE_TELEMETRY", "1");
         }
 

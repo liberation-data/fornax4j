@@ -531,7 +531,7 @@ project(':fornax-examples') {
             // -Pmodel=... -Psteps=... etc. become system properties (only ones given on the command line), and so do
             // NativeLibrary's tunables, which the forked JVM would not see as -D on gradlew
             def cli = gradle.startParameter.projectProperties
-            ['fornax.gpu.graphs', 'fornax.vulkan.maxNodesPerSubmit', 'fornax.allowCpu', 'model', 'mmproj', 'llm', 'steps', 'width', 'height', 'seed', 'repeat', 'dit', 'lm', 'quant', 'frames', 'fps', 'cfg', 'ltx.dir', 'recipe', 'audio', 'preprocess', 'hires', 'upscaler', 'refine', 'strength', 'schema',
+            ['fornax.gpu.graphs', 'fornax.vulkan.maxNodesPerSubmit', 'fornax.gpu.submitBudgetMs', 'fornax.allowCpu', 'model', 'mmproj', 'llm', 'steps', 'width', 'height', 'seed', 'repeat', 'dit', 'lm', 'quant', 'frames', 'fps', 'cfg', 'ltx.dir', 'recipe', 'audio', 'preprocess', 'hires', 'upscaler', 'refine', 'strength', 'schema',
              'mask', 'lora', 'ref', 'shift', 'sampler', 'scheduler', 'factor', 'tile', 'control', 'controlnet', 'controlStrength', 'k', 'rerank', 'song', 'song.start'].each { p ->
                 if (cli.containsKey(p)) systemProperty p, cli[p]
             }
@@ -968,7 +968,7 @@ project(':fornax-bench') {
         systemProperty 'fornax.library.path', nativeDir.absolutePath
         systemProperty 'fornax.backend', findProperty('fornax.backend')  // so results.json names the natives it ran
         def cli = gradle.startParameter.projectProperties
-        ['ltx.dir', 'xbench.video.warm', 'xbench.commit', 'fornax.vulkan.maxNodesPerSubmit'].each { p -> if (cli.containsKey(p)) systemProperty p, cli[p] }
+        ['ltx.dir', 'xbench.video.warm', 'xbench.commit', 'fornax.vulkan.maxNodesPerSubmit', 'fornax.gpu.submitBudgetMs'].each { p -> if (cli.containsKey(p)) systemProperty p, cli[p] }
     }
 }
 

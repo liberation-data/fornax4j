@@ -54,6 +54,10 @@ ComfyUI never hits this, because PyTorch on ROCm launches many small kernels ins
 
 **Fixes:**
 
+- Lower the time budget per submission: `-Dfornax.gpu.submitBudgetMs=150` (the default is 300; or
+  `GGML_VK_SUBMIT_BUDGET_MS`). ggml then submits less at a time, and splits a single long op (an LTX video decode's
+  large matrix product) into pieces with the same output. See
+  [GPU backends](/docs/guides/gpu-backends/#vulkan).
 - Put fewer nodes in each submission: `-Dfornax.vulkan.maxNodesPerSubmit=8` (or `GGML_VK_MAX_NODES_PER_SUBMIT=8`).
   That fixed the LTX audio decode.
 - Decode in tiles: `vae_tiling.enabled` in a `fornax-sd` request.
@@ -121,8 +125,10 @@ for other backends, and `0` (or a negative or unparsable value) turns it off:
 - `SD_FF_CHUNK_FLOPS` for each matmul of a linear layer: the default, 4e11, is about 0.2 s for LTX's int8
   feed-forward on the 8060S (0.27 s at worst).
 
-Both leave several times the margin to 2 s; lower them for a slower GPU. Keep `-Dfornax.vulkan.maxNodesPerSubmit` low
-too (1 or 2 for long video), since a submission of several chunks is still one job. HIP has no such timeout and is
+Both leave several times the margin to 2 s; lower them for a slower GPU. A submission of several chunks is still one
+job: the submit budget (`-Dfornax.gpu.submitBudgetMs`, on by default) keeps attention chunks apart, but it can't estimate
+the int8 feed-forward matmuls (stable-diffusion.cpp's own ops), so keep `-Dfornax.vulkan.maxNodesPerSubmit` low too (1
+or 2 for long video). HIP has no such timeout and is
 also faster (see [the video guide](/docs/guides/video/#long-clips)).
 
 **Fallback: raise the timeout.** amdgpu takes the timeout as a kernel parameter, in milliseconds, for the graphics,

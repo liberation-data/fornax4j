@@ -298,7 +298,8 @@ example).
 On Vulkan, a long clip can lose the GPU. A 13 s LTX clip (313 frames) refined at 1344×896 lost the device on its first
 refine step: its attention and feed-forward layers over 47,040 tokens each ran as one GPU dispatch, longer than the
 amdgpu driver's 2 s compute timeout. Fornax4j's stable-diffusion.cpp now splits that work into short chunks with the
-same output, by default only on Vulkan (`SD_FA_CHUNK_FLOPS`, `SD_FF_CHUNK_FLOPS`); for a long clip on Vulkan also pass
+same output, by default only on Vulkan (`SD_FA_CHUNK_FLOPS`, `SD_FF_CHUNK_FLOPS`). The submit budget
+(`-Dfornax.gpu.submitBudgetMs`) can't estimate the int8 feed-forward chunks, so for a long clip on Vulkan also pass
 `-Dfornax.vulkan.maxNodesPerSubmit=1`. See [Troubleshooting](/docs/troubleshooting/#device-lost-or-ring-timeout-on-long-video).
 
 Long clips used to come out wrong on Vulkan: from 257 frames at 1344×896 the two-stage recipe gave a hazy, mottled
@@ -313,8 +314,10 @@ queues that the timeout doesn't cover. It was also about 2.7× faster per LTX st
 [Choosing a GPU backend](/docs/guides/gpu-backends/#hip-rocm). Fornax4j turns off ggml's HIP graphs by default, which
 would otherwise overflow a JVM thread's stack on LTX.
 
-For shorter clips on Vulkan, tiled VAE decoding and `-Dfornax.vulkan.maxNodesPerSubmit=8` (`-Pfornax.vulkan.maxNodesPerSubmit=8`
-on `./gradlew video`) keep each GPU submission short enough. See [Troubleshooting](/docs/troubleshooting/#long-gpu-work-loses-the-device).
+For shorter clips on Vulkan, the submit budget (`-Dfornax.gpu.submitBudgetMs`, 300 ms by default; lower it, say to 150,
+if the device is still lost) keeps each GPU submission short, splitting a VAE decode's long matrix products and
+convolutions. Tiled VAE decoding and `-Dfornax.vulkan.maxNodesPerSubmit=8` (`-Pfornax.vulkan.maxNodesPerSubmit=8` on
+`./gradlew video`) help too. See [Troubleshooting](/docs/troubleshooting/#long-gpu-work-loses-the-device).
 
 ## Render small first
 

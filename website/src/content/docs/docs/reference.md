@@ -415,6 +415,7 @@ used end to end.
 | `-Dfornax.cache.dir`, `FORNAX_CACHE_DIR` | where natives jars' libraries are unpacked to |
 | `-Dfornax.gpu.graphs` | ggml's CUDA and HIP graphs; `false` by default |
 | `-Dfornax.vulkan.maxNodesPerSubmit` | graph nodes per Vulkan submission |
+| `-Dfornax.gpu.submitBudgetMs` | GPU time per Vulkan submission, in ms (300; `0` off); longer ops are split, with the same output |
 | `-Dfornax.onnxruntime.telemetry` | ONNX Runtime's telemetry, which Microsoft's builds send by default; `false` by default (see [Maven and Gradle](/docs/maven-and-gradle/#onnx-models)) |
 | `-Dfornax.memoryCheck`, `FORNAX_MEMORY_CHECK` | `off` loads a model without checking that it fits in memory first (see [When a model may not fit](/docs/guides/cli/#when-a-model-may-not-fit)) |
 | `FORNAX_VERBOSE` | the engines' own logs; `debug` for everything from stable-diffusion.cpp |
