@@ -24,6 +24,13 @@ reply = client.chat.completions.create(model="qwen3-4b", messages=[{"role": "use
 print(reply.choices[0].message.content)
 ```
 
+:::tip[A client that may give up: stream, and close]
+A request the client gives up on keeps the model busy unless the server can tell the client has gone. Send
+`stream: true` and close the connection when you give up: the server then stops the work within about 3 seconds,
+whether it is still waiting its turn or already generating. A request that isn't streamed runs to the end. See
+[Callers that may give up](#callers-that-may-give-up-stream-and-close).
+:::
+
 It is the module `fornax-server`, on the JDK's `com.sun.net.httpserver` with no framework (its one other dependency is
 `org.tukaani:xz`, through fornax-core, to unpack the natives jar), which an app can also start itself:
 
@@ -197,6 +204,20 @@ server from before each field leaves it out. Errors are OpenAI's: the HTTP statu
 `{"error": {"message": ..., "type": ..., "param": ..., "code": ...}}`, so a client's own exceptions work
 (`openai.NotFoundError` for a model that isn't there, for one). A prompt longer than the context (`--ctx`) is a 400
 with OpenAI's code, `context_length_exceeded`.
+
+### Callers that may give up: stream, and close
+
+A client with its own time limit (an agent step that gives up after a few minutes, a user who cancels) should send
+`stream: true` and close the connection when it gives up. A streamed request sends a keep-alive comment every 3
+seconds while it waits for a slot, a load or its turn of the GPU, so the server notices within about 3 seconds that its
+client has gone, and the request never starts. Once generating, it stops at the next token. Either way the model is
+free for the next request. A request that isn't streamed can't be noticed this way, as the server has nothing to
+write until its answer is ready, so it runs to the end even if its client has gone. The OpenAI clients stream with
+`stream=True` (Python) or `stream: true` (JavaScript), and close the stream when the loop over it is left early or
+the stream is closed.
+
+Background work that can wait (an index's embeddings, a batch of summaries) should also say so with
+`X-Fornax-Priority: background`, below, so it never holds up anyone's chat, speech or images.
 
 ### Background work: `X-Fornax-Priority`
 
