@@ -20,6 +20,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.attribute.UserPrincipal;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
@@ -74,8 +75,8 @@ final class DataFiles {
 
     /**
      * {@link #write}, for a file that holds a secret (the discovery file's token, {@link Discovery}): readable and
-     * writable by its owner alone from the moment it exists, 0600 on POSIX and an ACL naming only its owner on Windows,
-     * before anything is written to it, and written as {@code <name>.tmp} beside it, a name a reader can count on
+     * writable by its owner alone from the moment it exists, 0600 on POSIX and an ACL naming only its owner on Windows
+     * (given as it is made, {@link #ownerOnlyAclAtCreation}), before anything is written to it, and written as {@code <name>.tmp} beside it, a name a reader can count on
      * never to be the file itself. The caller holds the lock that makes it the one writer, so a {@code .tmp} left by a
      * crash is its own to replace. A file system that has neither POSIX permissions nor ACLs gets no file: there is no
      * keeping the secret from other users there.
@@ -90,7 +91,7 @@ final class DataFiles {
         boolean posix = Files.getFileStore(dir).supportsFileAttributeView(PosixFileAttributeView.class);
         FileAttribute<?>[] mode = posix
                 ? new FileAttribute<?>[]{PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))}
-                : new FileAttribute<?>[0];
+                : ownerOnlyAclAtCreation(dir);
         try {
             try (FileChannel ch = FileChannel.open(tmp, Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE,
                     LinkOption.NOFOLLOW_LINKS), mode)) {
@@ -104,6 +105,37 @@ final class DataFiles {
     }
 
     /**
+     * The owner-only ACL as an attribute the file is made with, naming the user this process runs as: Windows checks
+     * access as a file is opened, and a handle another user opened in the moment between the file's making and
+     * {@link #ownerOnlyAcl} would keep it, to read the secret written after. {@link #ownerOnlyAcl} still follows, with
+     * the owner Windows recorded, so a user name that can't be looked up here gives no attribute rather than no file.
+     *
+     * @throws IOException when the file system has no ACLs
+     */
+    private static FileAttribute<?>[] ownerOnlyAclAtCreation(Path dir) throws IOException {
+        if (!Files.getFileStore(dir).supportsFileAttributeView(AclFileAttributeView.class))
+            throw new IOException("can't make a file in " + dir + " readable by its owner alone: its file system has "
+                    + "neither POSIX permissions nor ACLs");
+        UserPrincipal me;
+        try {
+            me = dir.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName(System.getProperty("user.name"));
+        } catch (IOException | UnsupportedOperationException e) {
+            return new FileAttribute<?>[0];
+        }
+        List<AclEntry> entries = List.of(ownerEntry(me));
+        return new FileAttribute<?>[]{new FileAttribute<List<AclEntry>>() {
+            @Override public String name() { return "acl:acl"; }
+            @Override public List<AclEntry> value() { return entries; }
+        }};
+    }
+
+    /** Every permission, for {@code owner} alone. */
+    private static AclEntry ownerEntry(UserPrincipal owner) {
+        return AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(owner)
+                .setPermissions(EnumSet.allOf(AclEntryPermission.class)).build();
+    }
+
+    /**
      * Gives {@code file} an ACL with one entry, its owner's, replacing what it inherited from its directory, so that no
      * one else may open it: Windows' owner-only, as 0600 is POSIX's.
      *
@@ -114,8 +146,7 @@ final class DataFiles {
         if (acl == null || !Files.getFileStore(file).supportsFileAttributeView(AclFileAttributeView.class))
             throw new IOException("can't make " + file + " readable by its owner alone: its file system has neither "
                     + "POSIX permissions nor ACLs");
-        acl.setAcl(List.of(AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(acl.getOwner())
-                .setPermissions(EnumSet.allOf(AclEntryPermission.class)).build()));
+        acl.setAcl(List.of(ownerEntry(acl.getOwner())));
     }
 
     /** The JSON, with a line's end, written whole to {@code ch} and flushed to disk. */

@@ -60,23 +60,23 @@ final class Discovery {
     /**
      * Takes the data directory's lock, made with the directory if need be. When another process (or another server in
      * this JVM) holds it, waits up to {@code wait} for that server's discovery file, trying the lock again meanwhile,
-     * as the holder may be a server on its way out.
+     * as the holder may be a server on its way out. A file counts once it passes a client's stale check
+     * ({@link ServerDiscovery#find(Path)}), so one a crash left isn't taken for the holder's.
      *
-     * @throws AlreadyRunningException naming the server that holds it once its file names a live process, or as one
-     *                                 starting when no such file appears in time
+     * @throws AlreadyRunningException naming the server that holds it once its file names a server that answers, or
+     *                                 as one starting when no such file appears in time
      */
     static Discovery take(Path dir, Duration wait) throws IOException {
         Files.createDirectories(dir);
         FileChannel ch = FileChannel.open(dir.resolve(LOCK_NAME), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
         try {
             long deadline = System.nanoTime() + wait.toNanos();
-            long own = ProcessHandle.current().pid();
             while (true) {
                 FileLock lock = tryLock(ch);
                 if (lock != null) return new Discovery(dir, ch, lock);
-                // a file left by a server that crashed names a process that is gone: the holder is still starting
-                var running = ServerDiscovery.read(ServerDiscovery.file(dir))
-                        .filter(s -> s.pid() == own || ProcessHandle.of(s.pid()).map(ProcessHandle::isAlive).orElse(false));
+                // checked as a client checks it: a file a crash left names a process gone, or one under a pid used
+                // again that doesn't answer its token; the holder is still starting then
+                var running = ServerDiscovery.find(dir);
                 if (running.isPresent()) throw new AlreadyRunningException(running.get().url(), running.get().pid());
                 if (System.nanoTime() - deadline >= 0) throw new AlreadyRunningException(null, 0);
                 try { Thread.sleep(POLL); }
@@ -131,8 +131,13 @@ final class Discovery {
      * @param url the loopback URL, without {@code /v1}
      */
     void write(String url, int port, String version, Instant started) throws IOException {
-        DataFiles.writeOwnerOnly(file(), Json.obj("format", ServerDiscovery.FORMAT, "url", url, "port", port, "pid", pid,
-                "version", version, "token", token.reveal(), "started", started.truncatedTo(ChronoUnit.SECONDS).toString()));
+        var doc = Json.obj("format", ServerDiscovery.FORMAT, "url", url, "port", port, "pid", pid, "version", version,
+                "token", token.reveal(), "started", started.truncatedTo(ChronoUnit.SECONDS).toString());
+        // when this process started, so a client tells it from a later process given its pid; left out when the
+        // system won't say
+        ProcessHandle.current().info().startInstant()
+                .ifPresent(at -> doc.put("pidStarted", at.truncatedTo(ChronoUnit.MILLIS).toString()));
+        DataFiles.writeOwnerOnly(file(), doc);
     }
 
     /**

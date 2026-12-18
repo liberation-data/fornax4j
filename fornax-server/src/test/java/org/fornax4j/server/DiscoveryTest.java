@@ -59,7 +59,12 @@ class DiscoveryTest {
         var server = start(builder());
         @SuppressWarnings("unchecked")
         var doc = (Map<String, Object>) org.fornax4j.Json.parse(Files.readString(file()));
-        assertEquals(List.of("format", "url", "port", "pid", "version", "token", "started"), List.copyOf(doc.keySet()));
+        var began = ProcessHandle.current().info().startInstant();
+        assertEquals(began.isPresent() ? List.of("format", "url", "port", "pid", "version", "token", "started", "pidStarted")
+                : List.of("format", "url", "port", "pid", "version", "token", "started"), List.copyOf(doc.keySet()),
+                "pidStarted after started, when the system says when this process started");
+        began.ifPresent(at -> assertEquals(at.truncatedTo(java.time.temporal.ChronoUnit.MILLIS),
+                Instant.parse((String) doc.get("pidStarted"))));
         assertEquals(1L, doc.get("format"));
         assertEquals("http://127.0.0.1:" + server.port(), doc.get("url"));
         assertEquals(server.url(), doc.get("url") + "/v1");
@@ -108,7 +113,7 @@ class DiscoveryTest {
 
     /** The lock held but no file in time: the holder is starting, and the message says so; a stale file doesn't count. */
     @Test void aLockHeldWithoutAFileIsAServerStarting() throws Exception {
-        Files.writeString(file(), "{\"format\":1,\"url\":\"http://127.0.0.1:9\",\"port\":9,\"pid\":" + deadPid()
+        ownerOnly(file(), "{\"format\":1,\"url\":\"http://127.0.0.1:9\",\"port\":9,\"pid\":" + deadPid()
                 + ",\"version\":\"0.1.0\",\"token\":\"t\",\"started\":\"2026-01-01T00:00:00Z\"}");
         try (var ch = FileChannel.open(data.resolve("server.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              var lock = ch.lock()) {
@@ -118,6 +123,86 @@ class DiscoveryTest {
             assertTrue(e.url().isEmpty() && e.pid().isEmpty());
             assertTrue(System.nanoTime() - t0 >= 300_000_000L, "waited for the file");
         }
+    }
+
+    /**
+     * The lock held, and a file a crash left that names a live process (a pid used again, here this one) at a port
+     * that doesn't answer: not the holder's file, so it waits for that one, and then says it is starting.
+     */
+    @Test void aStaleFileNamingALiveProcessIsntTheHoldersFile() throws Exception {
+        int port;
+        try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
+        ownerOnly(file(), "{\"format\":1,\"url\":\"http://127.0.0.1:" + port + "\",\"port\":" + port + ",\"pid\":"
+                + ProcessHandle.current().pid() + ",\"version\":\"0.1.0\",\"token\":\"t\",\"started\":\"2026-01-01T00:00:00Z\"}");
+        try (var ch = FileChannel.open(data.resolve("server.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+             var lock = ch.lock()) {
+            var e = assertThrows(AlreadyRunningException.class, () -> builder().discoveryWait(Duration.ofMillis(300)).build());
+            assertEquals("a Fornax4j server is starting", e.getMessage());
+        }
+    }
+
+    /** A start that fails (a plugin's, here) closes the server: no file is left, and the lock is free. */
+    @Test void aStartThatFailsLeavesNoFileAndLetsTheLockGo() throws Exception {
+        var failing = new org.fornax4j.api.plugin.ServerPlugin() {
+            @Override public String name() { return "bad"; }
+            @Override public void start(org.fornax4j.api.plugin.PluginContext context) { throw new IllegalStateException("no"); }
+            @Override public void stop() {}
+        };
+        var server = builder().plugin(failing, null, Map.of()).build();
+        assertThrows(IllegalStateException.class, server::start);
+        assertFalse(Files.exists(file()));
+        start(builder());
+        assertTrue(Files.exists(file()));
+    }
+
+    /**
+     * A close on another thread while the file is being written (as a shutdown hook's might be) still deletes it:
+     * a file left would name a server gone, written after its lock was let go, over the next server's own.
+     */
+    @Test void aCloseWhileTheFileIsWrittenStillDeletesIt() throws Exception {
+        var server = new FornaxServer[1];
+        var closer = new Thread[1];
+        server[0] = builder().clock(() -> {   // read as the file is written: the close comes then
+            closer[0] = Thread.ofVirtual().start(() -> server[0].close());
+            try { closer[0].join(3000); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            return Instant.now();
+        }).build();
+        server[0].start();
+        closer[0].join();
+        assertFalse(Files.exists(file()), "written after the close");
+        start(builder());
+        assertTrue(Files.exists(file()));
+    }
+
+    /**
+     * A file that can't be written (here a server.json.tmp that is a folder with something in it) is logged without the
+     * token, and the server serves on, holding the lock: a second one is told it is starting.
+     */
+    @Test void aFileThatCantBeWrittenIsLoggedAndTheServerServesOn() throws Exception {
+        Files.writeString(Files.createDirectories(data.resolve("server.json.tmp")).resolve("x"), "x");
+        var server = start(builder());
+        assertFalse(Files.exists(file()));
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("warning: couldn't write " + file() + " (")
+                && l.endsWith("): clients can't find this server by it")), logged.toString());
+        assertEquals(200, chat(server, null).statusCode());
+        var e = assertThrows(AlreadyRunningException.class, () -> builder().discoveryWait(Duration.ofMillis(200)).build());
+        assertEquals("a Fornax4j server is starting", e.getMessage());
+    }
+
+    /** Links planted at server.json.tmp or server.json are replaced, never written through. */
+    @Test void linksInTheDataDirAreNeverWrittenThrough(@TempDir Path elsewhere) throws Exception {
+        Path victim = Files.writeString(elsewhere.resolve("victim"), "mine");
+        try {
+            Files.createSymbolicLink(data.resolve("server.json.tmp"), victim);
+            Files.createSymbolicLink(file(), victim);
+        } catch (UnsupportedOperationException | java.io.IOException e) {
+            assumeTrue(false, "no symbolic links here: " + e);
+        }
+        DataFiles.writeOwnerOnly(file(), Json.obj("format", 1));
+        assertEquals("mine", Files.readString(victim));
+        assertFalse(Files.isSymbolicLink(file()));
+        assertEquals("{\"format\":1}\n", Files.readString(file()));
+        assertFalse(Files.exists(data.resolve("server.json.tmp"), java.nio.file.LinkOption.NOFOLLOW_LINKS));
     }
 
     /** A server that lets the lock go while the second one waits: the second takes it and starts. */
@@ -237,6 +322,26 @@ class DiscoveryTest {
         var b = HttpRequest.newBuilder(URI.create(server.url() + "/chat/completions")).POST(HttpRequest.BodyPublishers.ofString(CHAT));
         if (authorization != null) b.header("Authorization", authorization);
         return http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** {@code content} written as a server writes its file: this user's, and on POSIX 0600, so a client reads it. */
+    static void ownerOnly(Path file, String content) throws Exception {
+        Files.writeString(file, content);
+        if (ApiKeys.posix()) Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+    }
+
+    /**
+     * The lock held, and a file others could have planted (one its group may read, here) naming a server that answers:
+     * not the holder's, as a client wouldn't take it either, so it waits, and says the holder is starting.
+     */
+    @Test void aFileOthersCouldHavePlantedIsntTheHolders() throws Exception {
+        assumeTrue(ApiKeys.posix());
+        var first = start(builder());
+        Files.setPosixFilePermissions(file(), PosixFilePermissions.fromString("rw-r-----"));
+        var e = assertThrows(AlreadyRunningException.class, () -> builder().discoveryWait(Duration.ofMillis(300)).build());
+        assertEquals("a Fornax4j server is starting", e.getMessage());
+        Files.setPosixFilePermissions(file(), PosixFilePermissions.fromString("rw-------"));
+        assertEquals(first.port(), assertThrows(AlreadyRunningException.class, () -> builder().build()).url().orElseThrow().getPort());
     }
 
     /** A pid no process has: a short-lived child's, once it has ended. */

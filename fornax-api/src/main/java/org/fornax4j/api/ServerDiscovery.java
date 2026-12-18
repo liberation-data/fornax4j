@@ -13,7 +13,11 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.LinkOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.UserPrincipal;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -24,7 +28,7 @@ import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.function.LongPredicate;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 
 /**
@@ -34,14 +38,15 @@ import java.util.function.UnaryOperator;
  *
  * <pre>{@code
  * {"format": 1, "url": "http://127.0.0.1:54154", "port": 54154, "pid": 41237, "version": "0.4.5",
- *  "token": "...", "started": "2026-12-18T05:12:09Z"}
+ *  "token": "...", "started": "2026-12-18T05:12:09Z", "pidStarted": "2026-12-18T05:12:07.412Z"}
  * }</pre>
  *
  * The file is a contract that other apps, in other languages, code against: within {@code "format": 1} a field's
  * meaning never changes and fields are only ever added, so {@link #read} ignores the ones it doesn't know. The
  * {@code url} is always a loopback one; the {@code token} is fresh for each start, and the server takes it as
  * {@code Authorization: Bearer <token>} beside any key it was given. The file is the user's alone (0600, or an
- * owner-only ACL on Windows), which is what keeps the token from other users of the machine.
+ * owner-only ACL on Windows), which is what keeps the token from other users of the machine; and {@link #read} takes
+ * no other, so that a file another user planted in a shared data directory can't send this user's requests to theirs.
  *
  * <p>A file left by a server that crashed names a process that is gone, or one that no longer answers: {@link #find}
  * checks both, and passes such a file over without deleting it, as the next server to start replaces it under its
@@ -63,6 +68,9 @@ public final class ServerDiscovery {
     /** How long the stale check waits for {@code GET /health}: a server that takes longer isn't one to join. */
     static final Duration HEALTH_TIMEOUT = Duration.ofSeconds(2);
 
+    /** How far a process's start may be from the file's {@code pidStarted} and still be its server's. */
+    static final Duration PID_START_SLACK = Duration.ofSeconds(1);
+
     /** The most of the file read: far more than a discovery file takes, so a huge file is refused, not read whole. */
     static final int MAX_BYTES = 64 << 10;
 
@@ -75,8 +83,11 @@ public final class ServerDiscovery {
      * @param version its Fornax4j version
      * @param token   what it takes as {@code Authorization: Bearer <token>}; prints as {@code [hidden]}
      * @param started when it started
+     * @param pidStarted when its process started, as the operating system says it: what tells it from another process
+     *                   given the same pid later; null in a file without it (the system wouldn't say)
      */
-    public record RunningServer(URI url, int port, long pid, String version, Secret token, Instant started) {
+    public record RunningServer(URI url, int port, long pid, String version, Secret token, Instant started,
+                                Instant pidStarted) {
         public RunningServer {
             Objects.requireNonNull(url, "url");
             Objects.requireNonNull(version, "version");
@@ -89,7 +100,8 @@ public final class ServerDiscovery {
     }
 
     /**
-     * The running server for this user's data directory ({@link #dataDir()}), checked: its process is alive and its
+     * The running server for this user's data directory ({@link #dataDir()}), checked: its process is alive (and the
+     * one that started at {@code pidStarted}, when the file says) and its
      * {@code GET /health} answers 200 to its token within 2 seconds. Empty when there is no file, it isn't format 1, or
      * it is stale.
      */
@@ -101,19 +113,72 @@ public final class ServerDiscovery {
     }
 
     /**
-     * The server a discovery file names, unchecked: empty when there is no file, or it can't be read, isn't JSON, isn't
-     * {@code "format": 1}, lacks a field or has a {@code url} that isn't a loopback {@code http} one on its
-     * {@code port}. Fields it doesn't know are ignored.
+     * The server a discovery file names, without the stale check: empty when there is no file, it is a link, is another
+     * user's or (on POSIX) one its group or others may read or write, or it can't be read, isn't JSON, isn't
+     * {@code "format": 1}, lacks a field, has a {@code token} that isn't a bearer token's characters, or has a
+     * {@code url} that isn't a loopback {@code http} one on its {@code port}. Fields it doesn't know are ignored.
      */
     public static Optional<RunningServer> read(Path file) {
+        UserPrincipal me = Me.PRINCIPAL;
+        return me == null ? Optional.empty() : read(file, me);
+    }
+
+    /**
+     * {@link #read(Path)}, for a file that has to be {@code me}'s own. A file in a data directory others can write to
+     * (a {@code FORNAX_DATA_DIR} on a shared folder) could be one another user planted, naming their own server on
+     * loopback, which would then be sent this user's requests: so a link, a file of another owner, or on POSIX one that
+     * its group or others may read or write, is no server. The file is opened without following links, and its
+     * attributes looked at again after reading, so one swapped in meanwhile is refused too.
+     */
+    static Optional<RunningServer> read(Path file, UserPrincipal me) {
         try {
-            if (!Files.readAttributes(file, BasicFileAttributes.class).isRegularFile()) return Optional.empty();
+            var before = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!before.isRegularFile() || !ownerOnly(file, me)) return Optional.empty();
             byte[] content;
-            try (InputStream in = Files.newInputStream(file)) { content = in.readNBytes(MAX_BYTES + 1); }
-            if (content.length > MAX_BYTES) return Optional.empty();
+            try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+                content = in.readNBytes(MAX_BYTES + 1);
+            }
+            var after = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (content.length > MAX_BYTES || !after.isRegularFile() || !Objects.equals(before.fileKey(), after.fileKey())
+                    || !before.lastModifiedTime().equals(after.lastModifiedTime()) || !ownerOnly(file, me))
+                return Optional.empty();
             return parse(new String(content, StandardCharsets.UTF_8));
-        } catch (IOException e) {
+        } catch (IOException | UnsupportedOperationException | SecurityException e) {
             return Optional.empty();
+        }
+    }
+
+    /** Whether {@code file} is {@code me}'s, and on POSIX neither its group nor others may read or write it. */
+    private static boolean ownerOnly(Path file, UserPrincipal me) throws IOException {
+        if (!me.equals(Files.getOwner(file, LinkOption.NOFOLLOW_LINKS))) return false;
+        if (!Files.getFileStore(file).supportsFileAttributeView(PosixFileAttributeView.class)) return true;
+        var mode = Files.getPosixFilePermissions(file, LinkOption.NOFOLLOW_LINKS);
+        return !mode.contains(PosixFilePermission.GROUP_READ) && !mode.contains(PosixFilePermission.GROUP_WRITE)
+                && !mode.contains(PosixFilePermission.OTHERS_READ) && !mode.contains(PosixFilePermission.OTHERS_WRITE);
+    }
+
+    /**
+     * The user this process runs as, as the file system records owners: the owner of a file it makes (in the temporary
+     * folder, then deleted), which is what a server running as this user makes its discovery file with, on Windows too
+     * (where an elevated process's files may be its administrators' group's); else its {@code user.name} looked up;
+     * null when neither works, when no file is taken as this user's. Once per JVM.
+     */
+    private static final class Me {
+        static final UserPrincipal PRINCIPAL = find();
+
+        private static UserPrincipal find() {
+            try {
+                Path probe = Files.createTempFile("fornax-owner-", ".tmp");
+                try { return Files.getOwner(probe, LinkOption.NOFOLLOW_LINKS); }
+                finally { Files.deleteIfExists(probe); }
+            } catch (IOException | UnsupportedOperationException | SecurityException e) {
+                try {
+                    return java.nio.file.FileSystems.getDefault().getUserPrincipalLookupService()
+                            .lookupPrincipalByName(System.getProperty("user.name"));
+                } catch (IOException | UnsupportedOperationException | SecurityException e2) {
+                    return null;
+                }
+            }
         }
     }
 
@@ -127,12 +192,17 @@ public final class ServerDiscovery {
                 || !(doc.get("pid") instanceof Long pid) || !(doc.get("version") instanceof String version)
                 || !(doc.get("token") instanceof String token) || !(doc.get("started") instanceof String started))
             return Optional.empty();
-        if (port < 1 || port > 65535 || pid < 1 || token.isEmpty()) return Optional.empty();
+        Object since = doc.get("pidStarted");   // optional, but no server when it is there and isn't a time
+        if (doc.containsKey("pidStarted") && !(since instanceof String)) return Optional.empty();
+        // the token goes into a header as it is: one that isn't RFC 6750's b64token (a server never writes one) could
+        // break the request, or add a header to it
+        if (port < 1 || port > 65535 || pid < 1 || !token.matches("[A-Za-z0-9._~+/-]+=*")) return Optional.empty();
         URI uri;
-        Instant at;
+        Instant at, pidAt;
         try {
             uri = new URI(url);
             at = Instant.parse(started);
+            pidAt = since == null ? null : Instant.parse((String) since);
         } catch (java.net.URISyntaxException | DateTimeParseException e) {
             return Optional.empty();
         }
@@ -140,7 +210,7 @@ public final class ServerDiscovery {
         if (!"http".equals(uri.getScheme()) || uri.getPort() != port || !loopback(uri.getHost())
                 || uri.getRawPath() != null && !uri.getRawPath().isEmpty() || uri.getRawQuery() != null)
             return Optional.empty();
-        return Optional.of(new RunningServer(uri, port.intValue(), pid, version, Secret.of(token), at));
+        return Optional.of(new RunningServer(uri, port.intValue(), pid, version, Secret.of(token), at, pidAt));
     }
 
     /** Whether {@code host} is {@code localhost} or a loopback address literal; a name is never looked up. */
@@ -154,12 +224,14 @@ public final class ServerDiscovery {
     }
 
     /**
-     * The stale check: whether the server's process is {@code alive}, and then whether its {@code GET /health} answers
-     * 200 to its token within {@code timeout}, all told. A process alive under a reused pid fails the second.
+     * The stale check: whether the server's process is {@code alive} ({@link #alive(RunningServer)}), and only then
+     * whether its {@code GET /health} answers 200 to its token within {@code timeout}, all told. Never
+     * through a proxy, which the JVM's default proxy selector may name for loopback too (an {@code http.nonProxyHosts}
+     * set without it): the token goes to the loopback address and nowhere else.
      */
-    static boolean answers(RunningServer s, LongPredicate alive, Duration timeout) {
-        if (!alive.test(s.pid())) return false;
-        try (HttpClient http = HttpClient.newBuilder().connectTimeout(timeout).build()) {
+    static boolean answers(RunningServer s, Predicate<RunningServer> alive, Duration timeout) {
+        if (!alive.test(s)) return false;
+        try (HttpClient http = HttpClient.newBuilder().connectTimeout(timeout).proxy(HttpClient.Builder.NO_PROXY).build()) {
             var request = HttpRequest.newBuilder(URI.create(s.url() + "/health")).timeout(timeout)
                     .header("Authorization", "Bearer " + s.token().reveal()).GET().build();
             var reply = http.sendAsync(request, HttpResponse.BodyHandlers.discarding());
@@ -169,8 +241,18 @@ public final class ServerDiscovery {
         }
     }
 
-    /** Whether the process {@code pid} is alive. */
-    static boolean alive(long pid) { return ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false); }
+    /**
+     * Whether the server's process is alive and, when the file says when it started ({@code pidStarted}), is the one
+     * that started then, to within {@link #PID_START_SLACK}: a crashed server's pid given to another process, which may
+     * be another user's listening on the same port, is never sent the token. Without {@code pidStarted}, the pid alone.
+     */
+    static boolean alive(RunningServer s) {
+        var process = ProcessHandle.of(s.pid()).filter(ProcessHandle::isAlive);
+        if (process.isEmpty()) return false;
+        if (s.pidStarted() == null) return true;
+        return process.get().info().startInstant()
+                .filter(at -> Duration.between(at, s.pidStarted()).abs().compareTo(PID_START_SLACK) <= 0).isPresent();
+    }
 
     /** The discovery file of the data directory {@code dataDir}. */
     public static Path file(Path dataDir) { return dataDir.resolve(FILE_NAME); }

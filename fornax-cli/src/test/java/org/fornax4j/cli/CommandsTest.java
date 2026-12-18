@@ -687,7 +687,6 @@ class CommandsTest {
             assertThrows(Args.UsageException.class, () -> Server.loading(args(Set.of("load"), "--load", bad)), bad);
     }
 
-    /** Each platform's place for an application's data, and {@code $XDG_DATA_HOME} only when it is a full path. */
     /** {@code --data-dir} wins over {@code FORNAX_DATA_DIR}; the platform's place is ServerDiscoveryTest's. */
     @Test
     void theDataDirOptionWinsOverFornaxDataDir() {

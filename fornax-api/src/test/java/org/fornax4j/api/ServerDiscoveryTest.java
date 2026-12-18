@@ -7,9 +7,12 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.attribute.UserPrincipal;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
@@ -27,6 +30,8 @@ class ServerDiscoveryTest {
     @TempDir Path tmp;
     HttpServer health;
     final CountDownLatch release = new CountDownLatch(1);
+    /** The requests the stand-in /health has had. */
+    final java.util.concurrent.atomic.AtomicInteger hits = new java.util.concurrent.atomic.AtomicInteger();
 
     @AfterEach void stop() {
         release.countDown();
@@ -77,6 +82,9 @@ class ServerDiscoveryTest {
         assertEquals(TOKEN, s.token().reveal());
         assertEquals(Instant.parse("2026-12-18T05:12:09Z"), s.started());
         assertFalse(s.toString().contains(TOKEN), "the token prints hidden: " + s);
+        assertNull(s.pidStarted(), "optional");
+        assertEquals(Instant.parse("2026-12-18T05:12:07.412Z"), ServerDiscovery.parse(file("http://127.0.0.1:54154", 54154,
+                41237, ", \"pidStarted\": \"2026-12-18T05:12:07.412Z\"")).orElseThrow().pidStarted());
         assertTrue(ServerDiscovery.parse(file("http://[::1]:8080", 8080, 7, "")).isPresent(), "IPv6 loopback");
         assertTrue(ServerDiscovery.parse(file("http://localhost:8080", 8080, 7, "")).isPresent());
     }
@@ -94,6 +102,8 @@ class ServerDiscoveryTest {
                 good.replace("\"pid\": 41237", "\"pid\": \"41237\""),
                 good.replace("\"pid\": 41237", "\"pid\": 0"),
                 good.replace("\"token\": \"" + TOKEN + "\"", "\"token\": \"\""),
+                good.replace(TOKEN, TOKEN + "\\r\\nX-Other: 1"),           // would add a header to the request
+                good.replace(TOKEN, "two words"),
                 good.replace("2026-12-18T05:12:09Z", "yesterday"),
                 file("http://127.0.0.1:54155", 54154, 41237, ""),          // not its port
                 file("http://192.168.1.5:54154", 54154, 41237, ""),        // not loopback: the token would go there
@@ -101,6 +111,10 @@ class ServerDiscoveryTest {
                 file("https://127.0.0.1:54154", 54154, 41237, ""),
                 file("http://127.0.0.1:54154/v1", 54154, 41237, ""),
                 file("http://127.0.0.1:70000", 70000, 41237, ""),
+                file("http://127.0.0.1", 80, 41237, ""),                   // no port of its own
+                good.replace("}", ", \"pidStarted\": \"soon\"}"),
+                good.replace("}", ", \"pidStarted\": 1734498729}"),
+                good.replace("}", ", \"pidStarted\": null}"),
                 "[1]", "{", "", "null"})
             assertTrue(ServerDiscovery.parse(bad).isEmpty(), bad);
     }
@@ -108,11 +122,51 @@ class ServerDiscoveryTest {
     @Test void aMissingUnreadableOrHugeFileIsNoServer() throws IOException {
         assertTrue(ServerDiscovery.read(tmp.resolve("server.json")).isEmpty());
         assertTrue(ServerDiscovery.read(Files.createDirectories(tmp.resolve("dir"))).isEmpty());
-        Path huge = Files.writeString(tmp.resolve("huge.json"), file("http://127.0.0.1:1", 1, 1,
+        Path huge = ownerOnly(tmp.resolve("huge.json"), file("http://127.0.0.1:1", 1, 1,
                 ", \"pad\": \"" + "x".repeat(ServerDiscovery.MAX_BYTES) + "\""));
         assertTrue(ServerDiscovery.read(huge).isEmpty());
-        Path ok = Files.writeString(tmp.resolve("server.json"), file("http://127.0.0.1:1", 1, 1, ""));
+        Path ok = ownerOnly(tmp.resolve("server.json"), file("http://127.0.0.1:1", 1, 1, ""));
         assertTrue(ServerDiscovery.read(ok).isPresent());
+    }
+
+    /** {@code content} written to {@code file} as a server writes it: this user's, and on POSIX 0600. */
+    static Path ownerOnly(Path file, String content) throws IOException {
+        Files.writeString(file, content);
+        if (posix(file)) Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+        return file;
+    }
+
+    static boolean posix(Path file) throws IOException {
+        return Files.getFileStore(file).supportsFileAttributeView(java.nio.file.attribute.PosixFileAttributeView.class);
+    }
+
+    /**
+     * A file anyone but this user could have put there is no server: one in a shared data directory might name another
+     * user's server on loopback, which would be sent this user's requests. So a link to a good file is refused, as is
+     * a file its group or others may read or write, and one of another owner.
+     */
+    @Test void aFileThatIsntThisUsersAloneIsNoServer() throws IOException {
+        Path good = ownerOnly(tmp.resolve("good.json"), file("http://127.0.0.1:1", 1, 1, ""));
+        assertTrue(ServerDiscovery.read(good).isPresent());
+        Path link = tmp.resolve("server.json");
+        try { Files.createSymbolicLink(link, good); }
+        catch (UnsupportedOperationException | IOException e) { link = null; }
+        if (link != null) assertTrue(ServerDiscovery.read(link).isEmpty(), "a link");
+        if (posix(good)) {
+            for (String mode : new String[]{"rw-r-----", "rw--w----", "rw----r--", "rw-----w-"}) {
+                Files.setPosixFilePermissions(good, PosixFilePermissions.fromString(mode));
+                assertTrue(ServerDiscovery.read(good).isEmpty(), mode);
+            }
+            Files.setPosixFilePermissions(good, PosixFilePermissions.fromString("r--------"));
+            assertTrue(ServerDiscovery.read(good).isPresent(), "read-only for its owner is fine");
+        }
+        UserPrincipal someoneElse;
+        try { someoneElse = good.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName("root"); }
+        catch (IOException | UnsupportedOperationException e) { someoneElse = null; }
+        if (someoneElse != null && !someoneElse.equals(Files.getOwner(good))) {
+            assertTrue(ServerDiscovery.read(good, someoneElse).isEmpty(), "another user's");
+            assertTrue(ServerDiscovery.read(good, Files.getOwner(good)).isPresent());
+        }
     }
 
     /** A stand-in /health: 200 for the token, 401 for anything else; stalls when told to. */
@@ -120,6 +174,7 @@ class ServerDiscoveryTest {
         health = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         health.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         health.createContext("/health", ex -> {
+            hits.incrementAndGet();
             if (stall) { try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
             int status = ("Bearer " + TOKEN).equals(ex.getRequestHeaders().getFirst("Authorization")) ? 200 : 401;
             ex.sendResponseHeaders(status, -1);
@@ -131,7 +186,7 @@ class ServerDiscoveryTest {
 
     @Test void aLiveServerThatAnswersItsTokenIsFound() throws IOException {
         int port = serve(false);
-        Files.writeString(ServerDiscovery.file(tmp), file("http://127.0.0.1:" + port, port, ProcessHandle.current().pid(), ""));
+        ownerOnly(ServerDiscovery.file(tmp), file("http://127.0.0.1:" + port, port, ProcessHandle.current().pid(), ""));
         assertEquals(port, ServerDiscovery.find(tmp).orElseThrow().port());
     }
 
@@ -144,7 +199,7 @@ class ServerDiscoveryTest {
         var other = ServerDiscovery.parse(file("http://127.0.0.1:" + port, port, 41237, "")
                 .replace(TOKEN, "another-start-" + TOKEN)).orElseThrow();
         assertFalse(ServerDiscovery.answers(other, pid -> true, Duration.ofSeconds(2)), "401");
-        Path f = Files.writeString(ServerDiscovery.file(tmp), file("http://127.0.0.1:" + port, port, Long.MAX_VALUE, ""));
+        Path f = ownerOnly(ServerDiscovery.file(tmp), file("http://127.0.0.1:" + port, port, Long.MAX_VALUE, ""));
         assertTrue(ServerDiscovery.find(tmp).isEmpty(), "no process has that pid");
         assertTrue(Files.exists(f), "left for the next server to replace");
     }
@@ -155,6 +210,55 @@ class ServerDiscoveryTest {
         long t0 = System.nanoTime();
         assertFalse(ServerDiscovery.answers(s, pid -> true, Duration.ofMillis(300)));
         assertTrue(System.nanoTime() - t0 < 5_000_000_000L, "within its bound");
+    }
+
+    /**
+     * A file whose pidStarted isn't when its pid's process started names a process that has the pid now but isn't the
+     * server (a pid used again): stale, and no request is made, so the token goes nowhere. Within a second, the server.
+     */
+    @Test void aPidWhoseProcessStartedAnotherTimeIsStaleAndNeverAsked() throws IOException {
+        int port = serve(false);
+        var me = ProcessHandle.current();
+        Instant began = me.info().startInstant().orElse(null);
+        org.junit.jupiter.api.Assumptions.assumeTrue(began != null, "the system doesn't say when a process started");
+        String url = "http://127.0.0.1:" + port;
+        ownerOnly(ServerDiscovery.file(tmp), file(url, port, me.pid(), ", \"pidStarted\": \"" + began.minusSeconds(3600) + "\""));
+        assertTrue(ServerDiscovery.find(tmp).isEmpty());
+        assertEquals(0, hits.get(), "asked before its process was checked");
+        ownerOnly(ServerDiscovery.file(tmp), file(url, port, me.pid(), ", \"pidStarted\": \"" + began.plusMillis(900) + "\""));
+        assertEquals(port, ServerDiscovery.find(tmp).orElseThrow().port());
+        assertEquals(1, hits.get());
+    }
+
+    /** A file whose token can't go in a header is no server: find() says so rather than throwing. */
+    @Test void aTokenThatIsntOneIsNoServerToFind() throws IOException {
+        int port = serve(false);
+        ownerOnly(ServerDiscovery.file(tmp), file("http://127.0.0.1:" + port, port, ProcessHandle.current().pid(), "")
+                .replace(TOKEN, TOKEN + "\\r\\nX-Other: 1"));
+        assertTrue(ServerDiscovery.find(tmp).isEmpty());
+    }
+
+    /**
+     * The token goes to the loopback address and nowhere else, even where the JVM's default proxy selector would
+     * proxy loopback (an http.nonProxyHosts set without it): a proxy is never asked.
+     */
+    @Test void theStaleCheckNeverGoesThroughAProxy() throws IOException {
+        int port = serve(false);
+        var asked = new java.util.concurrent.atomic.AtomicInteger();
+        var proxied = ProxySelector.getDefault();
+        try (var proxy = new java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> {
+                while (!proxy.isClosed()) {
+                    try { proxy.accept().close(); asked.incrementAndGet(); } catch (IOException e) { return; }
+                }
+            });
+            ProxySelector.setDefault(ProxySelector.of(new InetSocketAddress("127.0.0.1", proxy.getLocalPort())));
+            var s = ServerDiscovery.parse(file("http://127.0.0.1:" + port, port, 41237, "")).orElseThrow();
+            assertTrue(ServerDiscovery.answers(s, pid -> true, Duration.ofSeconds(2)));
+            assertEquals(0, asked.get(), "the proxy was asked");
+        } finally {
+            ProxySelector.setDefault(proxied);
+        }
     }
 
     /** Nothing listening on the port: stale, at once. */

@@ -1492,7 +1492,8 @@ data directory means one shared server.
   "pid": 41237,
   "version": "0.4.5",
   "token": "kM3v...43 characters, base64url, no padding",
-  "started": "2026-12-18T05:12:09Z"
+  "started": "2026-12-18T05:12:09Z",
+  "pidStarted": "2026-12-18T05:12:07.412Z"
 }
 ```
 
@@ -1502,6 +1503,8 @@ data directory means one shared server.
   `--api-key` or `--keys` (a server with neither takes every request anyway). It is never logged, and never in a URL;
   a request that used it is logged as `key=(discovery)`.
 - `version` is the server's Fornax4j version.
+- `pidStarted` is when the server's process started, as the operating system says it, in UTC to the millisecond. It
+  tells the server from another process given the same pid later. It is left out where the system won't say.
 - Later versions only add fields: a client ignores the fields it doesn't know, and a field's meaning never changes
   within `"format": 1`.
 
@@ -1522,9 +1525,16 @@ listens on another address only (`--host 192.168.1.5`) doesn't answer at a loopb
 lock and says so in its log. `--no-discovery` turns all of this off, for a server that runs privately: a test, or a
 second server on purpose.
 
-A client reads the file, and treats it as stale (ignores it, without deleting it: the next server replaces it) unless
-the `pid` is alive and `GET <url>/health` with the token answers 200 within 2 seconds. In Java, fornax-api's
-`ServerDiscovery` does both:
+A client reads the file only if it is the user's own: not a symbolic link (read without following links), owned by
+the user the client runs as, and on POSIX not readable or writable by its group or others. Anything else is no server,
+since in a data directory others can write to (a shared `FORNAX_DATA_DIR`) it could be a file another user put there,
+naming their own server on loopback, which would then be sent this user's requests. So is a file that isn't
+`"format": 1`, or whose `url` isn't `http` on a loopback address with its `port` given explicitly. A `pidStarted`
+that isn't a time is no server either. The client then treats the file as stale (ignores it, without deleting it: the
+next server replaces it) unless the `pid` is alive, the process with that pid started within 1 second of `pidStarted`
+when the file has one, and only then `GET <url>/health` with the token answers 200 within 2 seconds. A process that
+started at another time had the pid given to it later, so it is never sent the token. A server waiting on another's lock checks its file the
+same way. In Java, fornax-api's `ServerDiscovery` does all of this:
 
 <!-- snippet: OpenAiServer#discover -->
 ```java

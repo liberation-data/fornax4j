@@ -416,7 +416,9 @@ public final class FornaxServer implements AutoCloseable {
             http.start();
             started = running = true;
         }
-        if (discovery != null) publish();
+        // under the close's lock: a close on another thread either comes after, and deletes the file, or came before,
+        // and let the lock go, when the file isn't this server's to write (the next server's may be there)
+        if (discovery != null) synchronized (closing) { if (!closed) publish(); }
         return this;
     }
 
