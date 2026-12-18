@@ -27,7 +27,9 @@ public interface UsageMeter {
 
     /**
      * A call loaded a model, or pinned one that wasn't loaded: the model pool's key for it ({@code CHAT:qwen3-4b}), and
-     * the bytes of the budget it takes. Told once the load has succeeded; a model loaded already tells nothing.
+     * the bytes of the budget it takes. Told once the load has succeeded; a model loaded already tells nothing. Told
+     * while the pool still holds the model and its lock on the model's loads, so that no later load of it is told
+     * first: a meter that loads, pins or unloads that model here waits for ever.
      */
     default void loaded(String model, long bytes) {}
 
