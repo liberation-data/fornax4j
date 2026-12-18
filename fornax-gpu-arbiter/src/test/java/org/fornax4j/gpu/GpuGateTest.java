@@ -87,7 +87,8 @@ class GpuGateTest {
         batch.close();
         assertEquals("idle", g.stats().state());
         assertEquals(new GpuGate.Stats("test", "idle", 0, 0, false, false, 0, false, false, 0, 2, 1, 1, 0, 0, 0,
-                Duration.ZERO, Duration.ZERO, 0, new GpuGate.Job("an image", 0, 0, Duration.ZERO, Duration.ZERO, 0)),
+                Duration.ZERO, Duration.ZERO, 0, 0,
+                new GpuGate.Job("an image", 0, 0, Duration.ZERO, Duration.ZERO, 0, 0)),
                 g.stats());
     }
 
@@ -181,6 +182,216 @@ class GpuGateTest {
         long took = resumed.get(5, TimeUnit.SECONDS);
         assertEquals(1, g.stats().maxParkSteps(), "let go for maxPark, though interactive work runs and in the linger");
         assertTrue(took >= TimeUnit.MILLISECONDS.toNanos(1000));
+    }
+
+    // ---- the starvation bound (#1045) ----
+
+    /** The starvation window of the bound's tests: a call parked more than half of it, 500 ms, is starved. */
+    static final Duration WINDOW = Duration.ofSeconds(1);
+
+    /** A gate with this linger and starvation window, its maxPark a minute: out of the way of the tests below. */
+    static GpuGate starving(String device, Duration linger, Duration window) {
+        return new GpuGate(device, linger, Duration.ofSeconds(60), window);
+    }
+
+    /**
+     * Steady higher work, as an open transcription stream deciding noise was speech made it: a call of this class for
+     * {@code busy}, the next {@code gap} after it, far inside the linger, so batch work never goes on for the linger,
+     * until stopped.
+     */
+    static CompletableFuture<Void> steady(GpuGate g, WorkClass priority, Duration busy, Duration gap,
+                                          AtomicBoolean stop) {
+        return runOnItsOwn(() -> {
+            try {
+                while (!stop.get()) {
+                    try (var t = g.enter(priority, "steady")) { Thread.sleep(busy); }
+                    Thread.sleep(gap);
+                }
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+        });
+    }
+
+    /** A batch call's job once done, and how long it took from entering the gate. */
+    record Ran(GpuGate.Job job, long nanos) {}
+
+    /** A batch call of {@code steps} steps of {@code step} each, on a thread of its own, a yield point after each. */
+    static CompletableFuture<Ran> batchJob(GpuGate g, int steps, Duration step) {
+        return supplyOnItsOwn(() -> {
+            long t0 = System.nanoTime();
+            var batch = g.enter(WorkClass.BATCH, "IMAGE:a starved one");
+            try (batch) {
+                for (int i = 0; i < steps; i++) {
+                    Thread.sleep(step);
+                    batch.yieldPoint(() -> false);
+                }
+            } catch (InterruptedException e) {
+                throw new AssertionError(e);
+            }
+            return new Ran(batch.job(), System.nanoTime() - t0);
+        });
+    }
+
+    /**
+     * Under steady live work that never lets the linger lapse, a batch call still finishes, in bounded time: starved,
+     * its steps go in the gaps between live calls, and it gets about half the device's time, where maxPark alone gave
+     * it one step a minute (#1045).
+     */
+    @Test
+    void aBatchCallStarvedByLiveWorkStillFinishes() throws Exception {
+        assertAStarvedCallFinishes(WorkClass.LIVE);
+    }
+
+    /** The same under steady interactive work: a park for it counts as for live work, and it doesn't hold a step. */
+    @Test
+    void aBatchCallStarvedByInteractiveWorkStillFinishes() throws Exception {
+        assertAStarvedCallFinishes(WorkClass.INTERACTIVE);
+    }
+
+    /**
+     * The stated bound, with R the call's run time alone (steps × step) and W the window: in any window its parks take
+     * at most W/2, plus the higher call running when that half came due, and a little for the threads to wake; so it
+     * ends within 2R + W, and a margin for that, rather than in steps × maxPark.
+     */
+    void assertAStarvedCallFinishes(WorkClass higher) throws Exception {
+        GpuGate g = starving("test", LINGER, WINDOW);
+        Duration busy = Duration.ofMillis(30), gap = Duration.ofMillis(20), step = Duration.ofMillis(50);
+        int steps = 10;
+        long wake = TimeUnit.MILLISECONDS.toNanos(50);   // a thread's wake on a loaded test machine
+        var stop = new AtomicBoolean();
+        var load = steady(g, higher, busy, gap, stop);
+        try {
+            Thread.sleep(100);   // the load under way: the call parks at its start
+            Ran ran = batchJob(g, steps, step).get(30, TimeUnit.SECONDS);
+            var job = ran.job();
+            long run = steps * step.toNanos(), window = WINDOW.toNanos(), parked = job.waited().toNanos();
+            long share = (ran.nanos() / window + 1) * (window / 2 + busy.toNanos() + wake);
+            assertTrue(parked <= share, "parked " + parked / 1e6 + " ms in " + ran.nanos() / 1e6
+                    + " ms, more than half of each window and a call: " + job);
+            long bound = 2 * run + window + steps * (busy.toNanos() + wake);
+            assertTrue(ran.nanos() <= bound, "took " + ran.nanos() / 1e6 + " ms, over " + bound / 1e6 + " ms: " + job);
+            assertTrue(job.starvedSteps() > 0, job.toString());
+            assertTrue(job.starvedSteps() <= job.yields() + 1, "a step at most per park: " + job);
+            assertEquals(0, job.maxParkSteps(), "the starvation bound, not maxPark: " + job);
+            assertEquals(job.starvedSteps(), g.stats().starvedSteps());
+            assertTrue(job.longestPark().toNanos() <= window / 2 + busy.toNanos() + wake, job.toString());
+        } finally {
+            stop.set(true);
+            load.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /**
+     * Live work goes first at a starved call's step boundary, and runs beside its step rather than behind it: a live
+     * call running when the step comes due holds it until done (then it goes at once, not after the linger); one that
+     * comes while the step runs enters at once, the gate's own lock its only wait, and both run on the device.
+     */
+    @Test
+    void liveWorkGoesFirstAtAStarvedStepAndBesideIt() throws Exception {
+        long linger = TimeUnit.SECONDS.toNanos(1);
+        GpuGate g = starving("test", Duration.ofNanos(linger), Duration.ofMillis(400));   // starved at 200 ms parked
+        var batch = closed(g.enter(WorkClass.BATCH, "IMAGE:klein"));
+        step(batch);
+        var live = g.enter(WorkClass.LIVE, "a voice turn");
+        var resumed = yieldingAt(batch, () -> false);
+        awaitParked(g);
+        Thread.sleep(500);
+        assertFalse(resumed.isDone(), "starved, but a live call runs at its step boundary, and goes first");
+        long closedAt = System.nanoTime();
+        live.close();
+        resumed.get(5, TimeUnit.SECONDS);
+        long after = System.nanoTime() - closedAt;
+        assertTrue(after < linger / 2, "went on " + after / 1e6 + " ms after the live call, not after the linger");
+        assertEquals(1, g.stats().starvedSteps());
+
+        // its step runs now: live calls that come meanwhile enter at once, beside it
+        long worst = 0;
+        for (int i = 0; i < 100; i++) {
+            long t0 = System.nanoTime();
+            var next = g.enter(WorkClass.LIVE, "the next voice turn");
+            worst = Math.max(worst, System.nanoTime() - t0);
+            var s = g.stats();
+            assertTrue(s.batchRunning() && !s.batchParked() && s.liveRunning() == 1, "both on the device: " + s);
+            next.close();
+        }
+        assertTrue(worst < TimeUnit.MILLISECONDS.toNanos(50), "a live call waited " + worst / 1e6 + " ms to enter");
+
+        // and at its next step boundary, a live call running goes first again
+        var turn = g.enter(WorkClass.LIVE, "a voice turn");
+        var again = yieldingAt(batch, () -> false);
+        awaitParked(g);
+        Thread.sleep(200);
+        assertFalse(again.isDone(), "a live call at the boundary goes first, starved or not");
+        closedAt = System.nanoTime();
+        turn.close();
+        again.get(5, TimeUnit.SECONDS);
+        after = System.nanoTime() - closedAt;
+        assertTrue(after < linger / 2, "still starved: went on " + after / 1e6 + " ms after the live call");
+        assertEquals(2, batch.job().starvedSteps());
+        assertEquals(0, batch.job().maxParkSteps());
+    }
+
+    /**
+     * No change for a call that isn't starved: an occasional live call parks it until the linger after it, as ever, and
+     * the bound never kicks in.
+     */
+    @Test
+    void anOccasionalLiveCallParksABatchCallAsBefore() throws Exception {
+        GpuGate g = starving("test", LINGER, WINDOW);
+        var batch = closed(g.enter(WorkClass.BATCH, "an image"));
+        step(batch);
+        var live = g.enter(WorkClass.LIVE, "a decode");
+        var resumed = yieldingAt(batch, () -> false);
+        awaitParked(g);
+        Thread.sleep(100);
+        long closedAt = System.nanoTime();
+        live.close();
+        resumed.get(5, TimeUnit.SECONDS);
+        long after = System.nanoTime() - closedAt;
+        assertTrue(after >= LINGER.toNanos() - TimeUnit.MILLISECONDS.toNanos(5), "went on " + after / 1e6
+                + " ms after the live call, inside the linger");
+        for (int i = 0; i < 5; i++) step(batch);
+        var job = batch.job();
+        assertEquals(1, job.yields());
+        assertEquals(0, job.starvedSteps(), job.toString());
+        assertEquals(0, g.stats().starvedSteps());
+    }
+
+    /**
+     * Background work has no bound: a background call kept parked by interactive work for four windows runs no step,
+     * where a batch call would have run one at half a window.
+     */
+    @Test
+    void aBackgroundCallIsNeverStarved() throws Exception {
+        GpuGate g = starving("test", LINGER, Duration.ofMillis(200));
+        var index = closed(g.enter(WorkClass.BACKGROUND, "an index"));
+        step(index);
+        var chat = g.enter(WorkClass.INTERACTIVE, "a long chat");
+        var resumed = yieldingAt(index, () -> false);
+        awaitParked(g);
+        Thread.sleep(800);
+        assertFalse(resumed.isDone(), "background work stays parked for as long as higher work runs");
+        chat.close();
+        resumed.get(5, TimeUnit.SECONDS);
+        assertEquals(0, index.job().starvedSteps());
+        assertEquals(0, g.stats().starvedSteps());
+    }
+
+    /** A window of zero turns the bound off: a batch call parked for four of what would be windows runs no step. */
+    @Test
+    void aZeroWindowTurnsTheBoundOff() throws Exception {
+        GpuGate g = starving("test", LINGER, Duration.ZERO);
+        var batch = closed(g.enter(WorkClass.BATCH, "an image"));
+        step(batch);
+        var chat = g.enter(WorkClass.INTERACTIVE, "a long chat");
+        var resumed = yieldingAt(batch, () -> false);
+        awaitParked(g);
+        Thread.sleep(800);
+        assertFalse(resumed.isDone(), "no bound but maxPark, a minute");
+        chat.close();
+        resumed.get(5, TimeUnit.SECONDS);
+        assertEquals(0, batch.job().starvedSteps());
     }
 
     /** One batch call per device: the others wait, in the order they came, for its turn before they start. */
@@ -750,9 +961,15 @@ class GpuGateTest {
     void aJobsSummary() {
         assertEquals("IMAGE:flux2-klein: 16 yield points, yielded 5×, waited 3.2 s (longest park 1.1 s), 0 maxPark "
                 + "steps", new GpuGate.Job("IMAGE:flux2-klein", 16, 5, Duration.ofMillis(3210), Duration.ofMillis(1090),
-                0).summary());
+                0, 0).summary());
         assertEquals("VIDEO:ltx: 1 yield point, yielded 1×, waited 61.0 s (longest park 61.0 s), 1 maxPark step",
-                new GpuGate.Job("VIDEO:ltx", 1, 1, Duration.ofSeconds(61), Duration.ofSeconds(61), 1).summary());
+                new GpuGate.Job("VIDEO:ltx", 1, 1, Duration.ofSeconds(61), Duration.ofSeconds(61), 1, 0).summary());
+        assertEquals("IMAGE:flux2-klein: 20 yield points, yielded 19×, waited 310.4 s (longest park 30.2 s), 0 maxPark "
+                + "steps, 18 starved steps", new GpuGate.Job("IMAGE:flux2-klein", 20, 19, Duration.ofMillis(310_400),
+                Duration.ofMillis(30_200), 0, 18).summary());
+        assertEquals("a song: 3 yield points, yielded 1×, waited 30.1 s (longest park 30.1 s), 0 maxPark steps, "
+                + "1 starved step", new GpuGate.Job("a song", 3, 1, Duration.ofMillis(30_100),
+                Duration.ofMillis(30_100), 0, 1).summary());
     }
 
     /** A park of a second or more is logged at INFO, with the step it parked after, as a slow render's reason. */
@@ -775,6 +992,84 @@ class GpuGateTest {
         assertEquals(2, said.size(), said.toString());
         assertTrue(said.get(0).matches("INFO GPU counted: IMAGE:a test's parked \\d+\\.\\d s at step 2 for live work"),
                 said.get(0));
+    }
+
+    /**
+     * A starved step is said at INFO with the call's share of the window, the first of a starved spell; the rest of the
+     * spell at DEBUG, as they may come a step each; and the call's summary counts them.
+     */
+    @Test
+    void aStarvedStepIsLoggedAndCounted() {
+        GpuGate g = starving("counted", LINGER, Duration.ofMillis(400));
+        var said = logged(() -> {
+            try (var batch = g.enter(WorkClass.BATCH, "IMAGE:a test's")) {
+                step(batch);
+                try (var chat = g.enter(WorkClass.INTERACTIVE, "a long chat")) {
+                    step(batch);   // starved at 200 ms: an interactive call doesn't hold its step
+                    step(batch);   // parked again, still in the spell
+                }
+            }
+        });
+        assertEquals(3, said.size(), said.toString());
+        assertTrue(said.get(0).matches("INFO GPU counted: IMAGE:a test's parked 0\\.\\d s at step 2 for interactive "
+                + "work; starved, parked 0\\.\\d s of the last 0\\.4 s, it runs its next step"), said.get(0));
+        assertTrue(said.get(1).matches("FINE GPU counted: IMAGE:a test's parked 0\\.\\d s at step 3 for interactive "
+                + "work; starved, .*"), said.get(1));
+        var job = g.stats().lastJob();
+        assertEquals(2, job.starvedSteps(), job.toString());
+        assertEquals(2, g.stats().starvedSteps());
+        assertEquals("INFO GPU counted: " + job.summary(), said.get(2));
+        assertTrue(job.summary().endsWith(", 0 maxPark steps, 2 starved steps"), job.summary());
+    }
+
+    /**
+     * A park's line names every class that held it, in the order they came, not only the highest: a park for a long
+     * chat that a live decode joined for a moment is for both, not "for live work" as if live work held it throughout
+     * (#1045, where a minute's park for interactive work read as one for live work).
+     */
+    @Test
+    void aParkNamesEveryClassThatHeldIt() {
+        GpuGate g = new GpuGate("counted", LINGER, Duration.ZERO);
+        var said = logged(() -> {
+            try (var batch = g.enter(WorkClass.BATCH, "IMAGE:a test's")) {
+                step(batch);
+                var chat = g.enter(WorkClass.INTERACTIVE, "a long chat");
+                var resumed = yieldingAt(batch, () -> false);
+                awaitParked(g);
+                g.enter(WorkClass.LIVE, "a decode").close();
+                chat.close();
+                resumed.get(5, TimeUnit.SECONDS);
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        assertTrue(said.get(0).matches(
+                "FINE GPU counted: IMAGE:a test's yielded at step 2 for interactive and live work, waited \\d+ ms"),
+                said.toString());
+    }
+
+    /**
+     * A park that starts in the linger after a turn closed is for that turn's class: one starting 50 ms after a live
+     * decode is for live work, not "interactive" as it was when the linger was taken to be interactive work's.
+     */
+    @Test
+    void aParkInTheLingerIsForTheClassThatJustClosed() {
+        for (var higher : List.of(WorkClass.LIVE, WorkClass.INTERACTIVE)) {
+            GpuGate g = new GpuGate("counted", LINGER, Duration.ZERO);
+            var said = logged(() -> {
+                try (var batch = g.enter(WorkClass.BATCH, "IMAGE:a test's")) {
+                    step(batch);
+                    g.enter(higher, "a call").close();
+                    Thread.sleep(50);   // in the linger, which is 200 ms
+                    step(batch);
+                } catch (Exception e) {
+                    throw new AssertionError(e);
+                }
+            });
+            String name = higher.name().toLowerCase(java.util.Locale.ROOT);
+            assertTrue(said.get(0).matches("FINE GPU counted: IMAGE:a test's yielded at step 2 for " + name
+                    + " work, waited \\d+ ms"), said.toString());
+        }
     }
 
     /** A long park at a call's start is logged at INFO too, with no step: none of the call's has run. */

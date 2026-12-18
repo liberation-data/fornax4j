@@ -818,7 +818,9 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=another | background turns=1 waiting=1"
                                 + " queue=[BACKGROUND]",
-                        List.of("FINE an index yielded at step 1 for interactive work, waited \\d+ ms"), r -> {
+                        // batch work held its park, then interactive work too: the line names both, in that order
+                        List.of("FINE an index yielded at step 1 for batch and interactive work, waited \\d+ "
+                                + "ms"), r -> {
                             var t = r.later(r.g.enter(WorkClass.BACKGROUND, "an index"));
                             var p = handedOver(r, t, () -> false);
                             var image = r.g.batchTurn();
@@ -832,12 +834,12 @@ class GpuGateStateTest {
                             assertSame(t, r.g.batchTurn());
                             return t;
                         }),
-                row(State.HANDED_OVER, "live work came and went: it takes the turn back, its park for live work",
+                row(State.HANDED_OVER, "live work came and went: it takes the turn back, its park for both",
                         State.RUNNING,
                         "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=another | background turns=1 waiting=0"
                                 + " queue=[]",
-                        List.of("FINE an index yielded at step 1 for live work, waited \\d+ ms"), r -> {
+                        List.of("FINE an index yielded at step 1 for batch and live work, waited \\d+ ms"), r -> {
                             var t = r.later(r.g.enter(WorkClass.BACKGROUND, "an index"));
                             var p = handedOver(r, t, () -> false);
                             var image = r.g.batchTurn();

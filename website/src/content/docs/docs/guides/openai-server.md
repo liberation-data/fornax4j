@@ -180,9 +180,11 @@ it now (`idle`, `live`, `interactive`, `batch`, `batch parked`, `background` or 
 background call that handed the turn to a batch call is parked but not running) and `background_waiting`, the turns
 of each class so far (`live_turns`, `interactive_turns`, `batch_turns`, `background_turns`), batch and background
 work's parks: `parks`, `yields` (those of them between two steps of a call,
-not at its start), `parked_ms` in all, `longest_park_ms`, and `max_park_steps`, the steps a long park let a batch call
-run, and `last_job`, the last batch or background call's yields, once it is done: `{"what": "IMAGE:flux2-klein", "yield_points": 16, "yields": 5, "waited_ms":
-3200.0, "longest_park_ms": 1100.0, "max_park_steps": 0}` (`null` before the first).
+not at its start), `parked_ms` in all, `longest_park_ms`, `max_park_steps`, the steps a long park let a batch call
+run, and `starved_steps`, the steps a starved batch call ran
+([batch work's bound](/docs/guides/model-pool/#sharing-the-gpu)), and `last_job`, the last batch or background
+call's yields, once it is done: `{"what": "IMAGE:flux2-klein", "yield_points": 16, "yields": 5, "waited_ms":
+3200.0, "longest_park_ms": 1100.0, "max_park_steps": 0, "starved_steps": 0}` (`null` before the first).
 `plugins` lists the [plugins](/docs/guides/server-plugins/) it runs, each `{"name", "version", "url"}` (`url` where
 its own listener serves, `null` for none; `version` `null` where it doesn't say), `[]` for none.
 `devices` names the devices models run on, as `fornax info` does, each as

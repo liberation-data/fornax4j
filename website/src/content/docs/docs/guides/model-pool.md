@@ -233,19 +233,26 @@ the gate. A batch call parks at its next step while a higher class runs, and goe
 (`-Dfornax.gpu.lingerMs`), so the gap between one decode and the next is no room for another step. It keeps its memory
 meanwhile. One batch call runs on a device at a time; the others wait their turn, in the order they came, before they
 start. Background calls wait for the same turn, after every batch call waiting, so a batch call that comes later
-still goes first; and they park at their steps as batch work does. So that a long chat or an hour of dictation can't
-freeze a render, a batch call parked for 60 s
-(`-Dfornax.gpu.maxParkMs`, 0 for never) runs one step, and then parks again; but never while live work runs. That is
-batch work's bound on how long it can be held off: in any window of maxPark plus one step, it advances at least one
-step, unless live work runs throughout, and that step runs only while no live call does. There is no cap on how often
-it yields, which would make live work wait just when there is most of it.
+still goes first; and they park at their steps as batch work does.
+
+So that a long chat, an hour of dictation or an open microphone can't freeze a render, batch work has a bound. A batch
+call parked more than half of the last 60 s (`-Dfornax.gpu.starveWindowMs`, 0 for never) is starved: its next step
+waits only for the live calls running, not for the 300 ms after them, nor for interactive work. Live work still goes
+first at each step: a decode running when the step comes due runs to its end before the step starts. A decode that
+comes while the step runs starts at once, as always, and shares the GPU with that one step rather than wait for it, so
+the gate never makes a live call wait. Once its parks are back under half the minute, the call parks as before; so
+under steady live or interactive work a render gets about half the GPU's time, and takes at most about twice as long
+as it would alone, plus a minute, rather than a step a minute. An occasional decode never makes a call starved. Behind
+that, a batch call parked for 60 s (`-Dfornax.gpu.maxParkMs`, 0 for never) runs one step, and then parks again; but
+never while live work runs. There is no cap on how often it yields, which would make live work wait just when there is
+most of it.
 
 Background work has no such bound: it stays parked for as long as live or interactive work keeps coming. And it gives
 way to batch work too: a background call holding the turn parks at its next step while a batch call waits, and, parked,
 hands the turn to it. So a batch call waits for one step of a background call at most, never for the whole of it, nor
 for as long as live work keeps a background call parked; that is, where the background call's engine has steps (below):
 one with none, an embedding or a chat, holds the turn for its whole call. The batch call then runs as batch work does:
-it parks for live work, with maxPark as its bound. The background call stays parked, and takes the turn back once no
+it parks for live work, with batch work's bound. The background call stays parked, and takes the turn back once no
 batch call holds it or waits for it and no live or interactive work is pending; cancelled meanwhile, or its thread
 interrupted, it stops there instead, without taking the turn back or running another step. A park keeps its memory, so
 meanwhile both calls' models are on the device; a parked call's memory isn't given back to make room yet.
@@ -257,8 +264,10 @@ first: a decode that comes mid-step shares the GPU until the step ends, and runs
 `CallTiming.gpuWaited()` is how long a call waited for the GPU, and the server's
 [`/health`](/docs/guides/openai-server/) says each gate's state, parks and the last batch or background call's yields
 (`gpu`). The log says a park of a second or more, and each batch or background call's yields when it is done, as
-`GPU 0: IMAGE:flux2-klein: 16 yield points, yielded 5×, waited 3.2 s (longest park 1.1 s), 0 maxPark steps`; at DEBUG,
-each shorter yield as it happens, and the summary of a call that never yielded.
+`GPU 0: IMAGE:flux2-klein: 16 yield points, yielded 5×, waited 3.2 s (longest park 1.1 s), 0 maxPark steps`, with
+`, 9 starved steps` after it for a call that was starved; a park that ends as the call is starved, at the first of a
+run of them or after a second or more; at DEBUG, each shorter yield as it happens, and the summary of a call that never
+yielded.
 
 ## Isolated models
 
