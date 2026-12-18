@@ -1004,19 +1004,19 @@ class GpuGateTest {
      */
     @Test
     void aStarvedStepIsLoggedAndCounted() {
-        GpuGate g = starving("counted", LINGER, Duration.ofMillis(400));
+        GpuGate g = starving("counted", LINGER, Duration.ofSeconds(1));
         var said = logged(() -> {
             try (var batch = g.enter(WorkClass.BATCH, "IMAGE:a test's")) {
                 step(batch);
                 try (var chat = g.enter(WorkClass.INTERACTIVE, "a long chat")) {
-                    step(batch);   // starved at 200 ms: an interactive call doesn't hold its step
+                    step(batch);   // starved at 500 ms: an interactive call doesn't hold its step
                     step(batch);   // parked again, still in the spell
                 }
             }
         });
         assertEquals(3, said.size(), said.toString());
         assertTrue(said.get(0).matches("INFO GPU counted: IMAGE:a test's parked 0\\.\\d s at step 2 for interactive "
-                + "work; starved, parked 0\\.\\d s of the last 0\\.4 s, it runs its next step"), said.get(0));
+                + "work; starved, parked 0\\.\\d s of the last 1\\.0 s, it runs its next step"), said.get(0));
         assertTrue(said.get(1).matches("FINE GPU counted: IMAGE:a test's parked 0\\.\\d s at step 3 for interactive "
                 + "work; starved, .*"), said.get(1));
         var job = g.stats().lastJob();
