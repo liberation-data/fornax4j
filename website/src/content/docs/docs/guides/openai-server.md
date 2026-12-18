@@ -794,7 +794,7 @@ The job, from the POST and from `GET /v1/videos/{id}`:
 - `created_at`, `completed_at` and `expires_at` are Unix seconds. A job is kept an hour after it is completed or
   failed, then deleted with its mp4.
 - `error`, once failed, has the `code` and `message` the request would have been refused with: `model_not_loaded`,
-  `insufficient_memory`, `model_failed`, `invalid_request` (a first frame that doesn't decode) or `server_error`.
+  `insufficient_memory`, `model_failed`, `invalid_request` (a first or end frame that doesn't decode) or `server_error`.
 
 The request's fields:
 
@@ -809,7 +809,10 @@ The request's fields:
   takes; dev's 20 steps at 3).
 - `seed` is 0 or more; random by default, and said in the job.
 - `input_reference` is the first frame, a PNG, as base64 or a `data:image/png;base64,` URL, checked as an image to edit
-  is (at most 50 MB and 16 megapixels); it is cropped about its centre to the clip's shape.
+  is (at most 50 MB and 16 megapixels); it is cropped about its centre to the clip's shape. Each side is at least 64,
+  and the longer at most 2.4 times the other.
+- `end_image` is the end frame, the clip's last, taken and checked as `input_reference` is, with a first frame or
+  without. OpenAI's API has no end frame, so the name is Fornax4j's own. The same picture for both makes a loop.
 - `audio` is `true` by default; `false` leaves the sound out of the mp4.
 
 Everything is checked before the job is queued, each value past its bound a 400 naming it; the model (a 404 for one
@@ -1493,7 +1496,7 @@ for the body):
   wait with just their bytes
 - songs: 600 seconds, 100 steps, 8192 characters of lyrics, 2048 characters of prompt; one song is made and sent at a
   time
-- video: sides of 128 to 1536, 313 frames (and width × height × frames at most 1536 × 1536 × 49), 60 fps, 100 steps, a prompt of 4000 characters, a first frame as an image edit's; one
+- video: sides of 128 to 1536, 313 frames (and width × height × frames at most 1536 × 1536 × 49), 60 fps, 100 steps, a prompt of 4000 characters, a first and an end frame as an image edit's; one
   clip is made at a time and 4 more may wait (a fifth is a 429); the clips kept take at most 2 GB, and at most 100 jobs
   are kept, for an hour each
 

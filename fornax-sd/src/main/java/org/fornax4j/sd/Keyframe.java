@@ -6,7 +6,7 @@ import java.awt.color.ColorSpace;
 import java.awt.image.BufferedImage;
 
 /**
- * A clip's first frame, made the clip's size before the engine has it. The engine would crop it the same way and
+ * A clip's first or end frame, made the clip's size before the engine has it. The engine would crop it the same way and
  * scale it with Lanczos too (patch 0032; upstream scales by nearest neighbour), but this also whitens what is
  * transparent and reads a large picture a row at a time. Part of the video recipe ({@link VideoGeneration#keyframe}).
  */
@@ -14,13 +14,12 @@ final class Keyframe {
     private Keyframe() {}
 
     /**
-     * Cropped about its centre to the shape of width x height, and scaled to it; what is transparent is white.
-     *
-     * @throws IllegalArgumentException for a picture of a shape no clip is made from ({@link Requests#firstFrameSize})
+     * Cropped about its centre to the shape of width x height, and scaled to it; what is transparent is white. Its shape
+     * is the caller's to check first ({@link Requests#keyframeSize}, as {@link VideoGeneration#keyframe} does), which
+     * names the frame.
      */
     static BufferedImage cover(BufferedImage img, int width, int height) {
         int w = img.getWidth(), h = img.getHeight();
-        Requests.firstFrameSize(w, h);
         double cw = Math.min(w, (double) h * width / height), ch = Math.min(h, (double) w * height / width);
         double[][] xs = weights((w - cw) / 2, cw, w, width), ys = weights((h - ch) / 2, ch, h, height);
 

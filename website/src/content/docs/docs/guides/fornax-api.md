@@ -244,7 +244,7 @@ Stems stems = fornax.stemSeparator("thepatch/htdemucs-GGUF:htdemucs-42M-v1.0-F32
 Files.write(Path.of("vocals.wav"), stems.get("vocals").wav());
 ```
 
-A `VideoMaker` makes a clip with sound from a prompt and, if given, a first frame, handed back as an mp4: in-process
+A `VideoMaker` makes a clip with sound from a prompt and, if given, a first or end frame, handed back as an mp4: in-process
 (`fornax-sd`) or on a server, as a job there that fornax-api polls, and it needs ffmpeg installed where it runs. See
 [Video](/docs/guides/video/#with-fornax-api) and [on a server](/docs/guides/video/#on-a-server).
 

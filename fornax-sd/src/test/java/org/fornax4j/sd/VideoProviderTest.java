@@ -205,6 +205,8 @@ class VideoProviderTest {
             assertEquals("LTX-2.5 22B (recommended) is made for a guidance (cfg) of 1, and this is 3.0", guidance.getMessage());
             var tooSmall = assertThrows(IllegalArgumentException.class, () -> m.video(VideoRequest.of("a").withImage(png(500, 60))));
             assertTrue(tooSmall.getMessage().startsWith("the first frame is too small"), tooSmall.getMessage());
+            var endTooLong = assertThrows(IllegalArgumentException.class, () -> m.video(VideoRequest.of("a").withEndImage(png(64, 160))));
+            assertTrue(endTooLong.getMessage().startsWith("the end frame is too long"), endTooLong.getMessage());
             assertThrows(UnsupportedCapabilityException.class, () -> p.open(DISTILLED).as(org.fornax4j.api.ImageMaker.class));
             assertEquals(List.of(), loaded);
         }
@@ -289,6 +291,7 @@ class VideoProviderTest {
             assertEquals(8, r.steps());
             assertEquals(7, r.seed());
             assertNull(r.initImage());
+            assertNull(r.endImage());
             assertEquals(List.of(DISTILLED), loaded);
 
             assertEquals(Phase.LOADING, told.getFirst().phase(), "it loaded the set");
@@ -309,12 +312,18 @@ class VideoProviderTest {
             assertEquals(9 / 8.0, v.seconds());
             assertEquals(7, v.seed());
             assertTrue(v.audio());
+
+            // an end frame alone is made the refine's size, as a first frame is: the engine halves it for the draft
+            p.open(DISTILLED).as(VideoMaker.class).video(request.withEndImage(png(300, 200)));
+            var end = asked.get(1);
+            assertNull(end.initImage());
+            assertEquals("256x256", end.endImage().getWidth() + "x" + end.endImage().getHeight(), "the refine's size");
         }
     }
 
     /**
      * Dev's one pass at its own steps and guidance; without sound, the loaded set is the same one, its track left out of
-     * the mp4; a first frame made the clip's size; and a random seed when none is asked for.
+     * the mp4; a first and an end frame each made the clip's size; and a random seed when none is asked for.
      */
     @Test
     void devRunsOnePassAndWithoutSoundKeepsTheSetAndDropsTheTrack() throws Exception {
@@ -323,7 +332,7 @@ class VideoProviderTest {
         try (var p = provider()) {
             VideoMaker m = p.open(DEV).as(VideoMaker.class);
             var request = VideoRequest.of("rain").withSize(144, 128).withFrames(9).withFps(8).withAudio(false)
-                    .withImage(png(300, 200));
+                    .withImage(png(300, 200)).withEndImage(png(200, 300));
             Video v = m.video(request);
             DiffusionModel.VideoRequest r = asked.getFirst();
             assertEquals(20, r.steps());
@@ -332,12 +341,15 @@ class VideoProviderTest {
             assertNull(r.extra().get("hires.enabled"));
             assertNull(r.extra().get("sample.sigmas"));
             assertEquals("160x128", r.initImage().getWidth() + "x" + r.initImage().getHeight(), "LTX's multiples of 32");
+            assertEquals("160x128", r.endImage().getWidth() + "x" + r.endImage().getHeight(), "the end frame as the first");
             assertFalse(v.audio());
             assertFalse(has(v.mp4(), "mp4a"), "no sound track");
             assertEquals(List.of(144, 128), List.of(v.width(), v.height()));
             assertTrue(v.seed() >= 0 && v.seed() < Integer.MAX_VALUE, "" + v.seed());
 
             m.video(request.withAudio(true).withImage(null).withSteps(4).withCfgScale(2.5).withSeed(3));
+            assertNull(asked.get(1).initImage());
+            assertNotNull(asked.get(1).endImage(), "an end frame without a first");
             assertEquals(List.of(DEV), loaded, "the same set, with sound or without");
             assertEquals(4, asked.get(1).steps());
             assertEquals(2.5, asked.get(1).cfg());

@@ -292,6 +292,7 @@ fornax image flux2-klein "a fox" --width 768 --height 512 --steps 12 --seed 42 -
 fornax image qwen-image-edit "make it night" --ref kiln.png
 fornax video ltx-2.5-distilled "a fox in the snow at dusk"                  # 1344x896, 49 frames with sound -> clip.mp4
 fornax video ltx-2.5-distilled "the fox turns its head" --first fox.png --size 512x320 --frames 25 -o fox.mp4
+fornax video ltx-2.5-distilled "the fox walks a circle in the snow" --first fox.png --last fox.png -o loop.mp4
 fornax song ace-step-turbo "acoustic folk, fingerpicked guitar, warm male vocal" --lyrics words.txt --seconds 60
 fornax song ace-step "upbeat synth pop about a robot"     # with its lyric LM, it writes the words too
 fornax speak "Hello from Fornax"                          # kokoro, voice af_heart -> speech.wav
@@ -328,7 +329,8 @@ chat model and names the image models.
   needs ffmpeg (it is looked for before anything is downloaded). `ltx-2.5-distilled` drafts at `--size` (default
   672x448) in 8 steps and refines that to twice the size, so the default clip is 1344x896; `ltx-2.5-dev` makes one
   pass of 20 steps at a guidance of 3, at `--size`. `--frames` is 8n + 1 (default 49, about 2 seconds at 24 fps), and
-  `--first` starts the clip from a picture, cropped to its shape. The size, frames, rate and prompt are checked as a
+  `--first` starts the clip from a picture, cropped to its shape; `--last` ends it on one, taken the same way, with a
+  first frame or without (the same picture for both makes a loop). The size, frames, rate and prompt are checked as a
   server checks them. On a terminal it shows the stage, the step and about how long is left; Ctrl+C stops it between
   steps, writing nothing. The memory check counts what a clip takes besides the files, about 6 GB at the default
   size ([Video](/docs/guides/video/)).

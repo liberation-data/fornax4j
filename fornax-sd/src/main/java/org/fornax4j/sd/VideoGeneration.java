@@ -2,6 +2,7 @@ package org.fornax4j.sd;
 
 import org.fornax4j.LocalModels.Found;
 import org.fornax4j.api.VideoRequest;
+import org.fornax4j.api.internal.Requests;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelSet;
 
@@ -15,15 +16,15 @@ import java.util.function.Function;
 /**
  * Making a clip with a catalogue video set (LTX-2.5), as fornax-api's in-process {@link
  * org.fornax4j.api.VideoMaker} ({@link VideoProvider}) and Fornax Studio's backend both do it: the same
- * files loaded, each set's recommended recipe with the same defaults, the same first frame, and the same progress, so
- * the two render the same clip for the same request.
+ * files loaded, each set's recommended recipe with the same defaults, the same first and end frames, and the same
+ * progress, so the two render the same clip for the same request.
  *
  * <p>The recipes are VideoClip's (docs/engine-notes.md, and the video guide's "The two-stage recipe"):
  * <ul>
  *   <li><b>two-stage</b>, the distilled set's: a draft at the request's size with ComfyUI's manual sigmas
  *       ({@link #DRAFT_SIGMAS}), the latent upscaled x2 by LTX's learned upscaler, and a refine at twice the size
- *       ({@link #REFINE_SIGMAS}), the first frame through one H.264 frame at CRF 18 first, as LTXVPreprocess does, and
- *       the VAE decoded in tiles, so the clip is twice the request's size;</li>
+ *       ({@link #REFINE_SIGMAS}), the first and end frames each through one H.264 frame at CRF 18 first, as
+ *       LTXVPreprocess does, and the VAE decoded in tiles, so the clip is twice the request's size;</li>
  *   <li><b>one pass</b>, dev's: its steps at its guidance, at the request's size. Two-stage's sigmas are the distilled
  *       model's, and leave dev unfinished.</li>
  * </ul>
@@ -37,7 +38,7 @@ public final class VideoGeneration {
     private static final float[] DRAFT_SIGMAS = {1.0f, 0.99375f, 0.9875f, 0.98125f, 0.975f, 0.909375f, 0.725f, 0.421875f, 0.0f};
     /** The refine's. */
     private static final float[] REFINE_SIGMAS = {0.85f, 0.725f, 0.4219f, 0.0f};
-    /** The CRF of the H.264 frame a two-stage first frame goes through, as LTXVPreprocess's 18. */
+    /** The CRF of the H.264 frame a two-stage first or end frame goes through, as LTXVPreprocess's 18. */
     static final int KEYFRAME_CRF = 18;
     /**
      * What a clip takes besides the set's files: the most memory (the GPU's and the process's, at one instant) that
@@ -55,7 +56,8 @@ public final class VideoGeneration {
      *
      * @param twoStage whether the set has the two-stage recipe, and runs it by default
      * @param cfgFixed whether the set takes no guidance but 1
-     * @param strength how strongly the draft holds the first frame in two-stage (ComfyUI's LTXVImgToVideoInplace)
+     * @param strength how strongly the draft holds the first and end frames in two-stage (ComfyUI's
+     *                 LTXVImgToVideoInplace)
      */
     public record Defaults(int width, int height, int frames, int fps, int steps, double cfg, double strength,
                            boolean twoStage, boolean cfgFixed) {}
@@ -104,8 +106,8 @@ public final class VideoGeneration {
 
     /**
      * The engine's request for a clip by the recipe: two-stage's sigmas, its strength, the learned upscaler
-     * ({@code upscaler}: the set's {@code upscaler} file) and a tiled decode, or one pass's steps. Without a first frame;
-     * {@link #keyframe} makes one to give it.
+     * ({@code upscaler}: the set's {@code upscaler} file) and a tiled decode, or one pass's steps. Without a first or end
+     * frame; {@link #keyframe} makes each to give it.
      *
      * @throws IllegalArgumentException for a prompt the engine refuses ({@link DiffusionModel.VideoRequest})
      */
@@ -129,17 +131,19 @@ public final class VideoGeneration {
     }
 
     /**
-     * The first frame as the engine gets it: at the clip's size, so that the engine scales nothing. Two-stage's is the
-     * refine's size, which the engine halves for the draft, and goes through one H.264 frame first, as LTX was trained
-     * on compressed frames (with {@code ffmpeg}; as it is without one). LTX's sizes are multiples of 32, and the engine
-     * rounds others to them (halves up), so this does too.
+     * A first or end frame as the engine gets it: at the clip's size, so that the engine scales nothing. Two-stage's is
+     * the refine's size, which the engine halves for the draft, and goes through one H.264 frame first, as LTX was
+     * trained on compressed frames (with {@code ffmpeg}; as it is without one). LTX's sizes are multiples of 32, and the
+     * engine rounds others to them (halves up), so this does too. Both frames are made alike: the engine fits and
+     * conditions on each the same way.
      *
-     * @throws IllegalArgumentException for a picture of a shape no clip is made from
-     *         ({@link org.fornax4j.api.internal.Requests#firstFrameSize})
+     * @param frame which frame it is, as a refusal names it: {@link Requests#FIRST_FRAME} or {@link Requests#END_FRAME}
+     * @throws IllegalArgumentException for a picture of a shape no clip is made from ({@link Requests#keyframeSize})
      */
-    public static BufferedImage keyframe(BufferedImage first, int width, int height, boolean twoStage, String ffmpeg)
-            throws IOException {
-        BufferedImage cover = Keyframe.cover(first, clipSide(width, twoStage), clipSide(height, twoStage));
+    public static BufferedImage keyframe(String frame, BufferedImage picture, int width, int height, boolean twoStage,
+                                         String ffmpeg) throws IOException {
+        Requests.keyframeSize(frame, picture.getWidth(), picture.getHeight());
+        BufferedImage cover = Keyframe.cover(picture, clipSide(width, twoStage), clipSide(height, twoStage));
         return twoStage ? Mp4.preprocess(cover, KEYFRAME_CRF, ffmpeg) : cover;
     }
 

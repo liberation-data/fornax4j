@@ -1,6 +1,6 @@
 ---
 title: Video
-description: Generate video with sound from Java with LTX-2.5 through stable-diffusion.cpp - a one-stage draft, the two-stage recipe, first and last frames, and long clips.
+description: Generate video with sound from Java with LTX-2.5 through stable-diffusion.cpp - a one-stage draft, the two-stage recipe, first and last frames, loops, and long clips.
 ---
 
 `DiffusionModel` makes video as well as [images](/docs/guides/images/), through stable-diffusion.cpp's video
@@ -27,6 +27,7 @@ and writes an mp4 (it needs ffmpeg):
 ```sh
 fornax video ltx-2.5-distilled "a fox in the snow at dusk"                 # clip.mp4, 1344x896 with sound
 fornax video ltx-2.5-distilled "a fox in the snow" --size 512x320 --frames 25   # small and short first
+fornax video ltx-2.5-distilled "a koi pond, ripples" --first pond.png --last pond.png   # a loop
 ```
 
 [The fornax command](/docs/guides/cli/#making-things) has its options.
@@ -37,7 +38,7 @@ experiments: in our few comparisons it wasn't the better one, and its sound was 
 
 ## With fornax-api
 
-`VideoMaker` makes a clip in a few lines, as Fornax4j Studio does: you give a prompt (and, if you like, a first frame),
+`VideoMaker` makes a clip in a few lines, as Fornax4j Studio does: you give a prompt (and, if you like, a first or end frame),
 and get an mp4 back. It runs each set's recommended recipe: the distilled set's [two-stage recipe](#the-two-stage-recipe)
 and dev's one pass, with Studio's defaults. Add `org.fornax4j:fornax-sd` (or `org.fornax4j:fornax`), and install
 **ffmpeg**, which makes the mp4 (on the `PATH`, or where Homebrew puts it). Without ffmpeg a call fails at once, naming
@@ -76,6 +77,9 @@ try (Fornax fornax = Fornax.open()) {
   fixed by the two-stage recipe's sigmas (8 for the draft, 3 for the refine); dev takes 20 unless you ask.
 - **A first frame** (`withImage`, a PNG) is cropped about its centre to the clip's shape and scaled to its size, and for
   two-stage passed through one H.264 frame first, as described [below](#sing-to-a-song-audio-to-video).
+- **An end frame** (`withEndImage`, a PNG) pins the clip's last frame, with a first frame or without. It is made the
+  clip's as the first is, and checked the same way: each side at least 64, and the longer at most 2.4 times the other.
+  See [Loops](#loops).
 - **Without sound** (`withAudio(false)`), the same model runs as it was trained, and the track is left out of the mp4.
 - **Progress.** `videoAsync` tells you where the clip is as it goes: `QUEUED` while it waits its turn for the model
   (one clip at a time; its `queuePosition()` is its place in the line where that is known, -1 where it isn't, as
@@ -91,6 +95,23 @@ The sets are about 40 GB of weights, more than [`Fornax`'s default memory budget
 on many machines, and a set's size in the pool
 counts what a clip takes besides. A call still loads it when the machine has that much memory free, as any call may go
 past the budget, unloading idle models first; `Fornax.load` and `pin`, which stay within the budget, refuse it.
+
+### Loops
+
+Give the same picture as the first frame and the end frame, and the clip ends where it began: played on repeat, it
+loops without a cut.
+
+<!-- snippet: Video#loop -->
+```java
+var still = Image.of(Files.readAllBytes(Path.of("pond.png")));
+var request = VideoRequest.of("a koi pond, ripples spreading and settling, a leaf drifting across")
+        .withImage(still)       // the first frame
+        .withEndImage(still);   // and the last: the clip ends where it began, so it loops
+Files.write(Path.of("loop.mp4"), maker.video(request).mp4());
+```
+
+Describe motion that can come back to where it started (ripples, a flame, a slow pan that returns). A prompt that
+moves somewhere new, such as a walk down a road, has to undo itself in the last frames, which shows.
 
 ### On a server
 
@@ -169,7 +190,7 @@ stable-diffusion.cpp loads the one that broke the run, the keyframe position emb
 
 ## First and last frames
 
-Pin the first frame, the last frame, or both, with an image:
+Pin the first frame, the last frame, or both, with an image (`VideoMaker`'s `withImage` and `withEndImage` do the same):
 
 <!-- snippet: Video#keyframes -->
 ```java
@@ -184,6 +205,11 @@ var request = new DiffusionModel.VideoRequest("the vase turns slowly on the whee
 
 The `VideoRequest` methods return a new request each time (it is a record), so chain them. `withRefAudio` passes a
 reference clip to models that are driven by speech (such as Wan2.2 S2V).
+
+LTX-2.5 takes a first frame, an end frame or both, and so do Wan's image-to-video models. Not every model
+stable-diffusion.cpp runs does: Wan2.2 S2V refuses an end frame (`generateVideo` throws, with the engine's message
+naming the model), while Wan's text-to-video and VACE models leave it out, as they leave out a first frame.
+`VideoMaker`, a server, `fornax video` and Studio run the catalogue's LTX-2.5 sets alone, which take both.
 
 ## Sing to a song (audio to video)
 

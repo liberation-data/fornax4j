@@ -1443,7 +1443,8 @@ public final class StudioServer {
 
     /**
      * {"model", "prompt", "image" (the first frame: a data: URL or base64 of a PNG or JPEG, of any size: it is cropped about
-     * its centre to the clip's shape. Not one with a side under 64, or over 2.4 times the other), "width", "height",
+     * its centre to the clip's shape. Not one with a side under 64, or over 2.4 times the other), "endImage" (the end
+     * frame, the clip's last, taken as the first is; the same picture for both makes a loop), "width", "height",
      * "frames", "fps", "steps", "cfg", "seed", "audio" (true), "twoStage" (the model's own), "strength"}: the preset's defaults for those left
      * out. The recipe is fornax-sd's ({@link VideoGeneration}), as fornax-api's {@code VideoMaker} renders it: two-stage
      * drafts at width x height with manual sigmas, upscales the latent x2 with the learned upscaler and refines, so the
@@ -1468,11 +1469,15 @@ public final class StudioServer {
         Requests.videoSize(width, height);
         Requests.videoFrames(frames);
         Requests.videoFps(fps);
-        BufferedImage first = image(Json.str(req, "image", ""));
+        BufferedImage first = image(Json.str(req, "image", "")), end = image(Json.str(req, "endImage", ""));
+        // both shapes before any work: a bad end frame must not follow a first frame's trip through ffmpeg
+        if (first != null) Requests.keyframeSize(Requests.FIRST_FRAME, first.getWidth(), first.getHeight());
+        if (end != null) Requests.keyframeSize(Requests.END_FRAME, end.getWidth(), end.getHeight());
 
         var request = VideoGeneration.request(prompt, width, height, frames, fps, steps, cfg, seed, twoStage,
                 Json.dbl(req, "strength", Json.dbl(d, "strength", 0.7)), twoStage ? m.path("upscaler") : null);
-        if (first != null) request = request.withInitImage(keyframe(first, width, height, twoStage));
+        if (first != null) request = request.withInitImage(keyframe(Requests.FIRST_FRAME, first, width, height, twoStage));
+        if (end != null) request = request.withEndImage(keyframe(Requests.END_FRAME, end, width, height, twoStage));
         var model = audio ? m : studio.silent(m);
 
         try (var sse = new Sse(ex)) {
@@ -1886,12 +1891,13 @@ public final class StudioServer {
     static final long MAX_IMAGE_PIXELS = 64_000_000L;
 
     /**
-     * The first frame as the engine gets it: at the clip's size, so that the engine scales nothing. Two-stage's is the
-     * refine's size, which the engine halves for the draft. LTX's sizes are multiples of 32, and the engine rounds others
-     * to them (halves up), so this does too.
+     * A first or end frame as the engine gets it ({@link VideoGeneration#keyframe}): at the clip's size, so that the
+     * engine scales nothing. Two-stage's is the refine's size, which the engine halves for the draft. LTX's sizes are
+     * multiples of 32, and the engine rounds others to them (halves up), so this does too. {@code frame} names it in a
+     * refusal of its shape ({@code Requests.FIRST_FRAME}, {@code Requests.END_FRAME}).
      */
-    BufferedImage keyframe(BufferedImage first, int width, int height, boolean twoStage) throws IOException {
-        return VideoGeneration.keyframe(first, width, height, twoStage, ffmpeg);
+    BufferedImage keyframe(String frame, BufferedImage picture, int width, int height, boolean twoStage) throws IOException {
+        return VideoGeneration.keyframe(frame, picture, width, height, twoStage, ffmpeg);
     }
 
     /**
