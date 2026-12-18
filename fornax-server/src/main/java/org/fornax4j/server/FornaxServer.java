@@ -2513,8 +2513,8 @@ public final class FornaxServer implements AutoCloseable {
          * with neither takes every request, the token's included), and answers a challenge with
          * ({@code X-Desk-Challenge}, keys or not), so a client can prove the server before sending it. The token is never
          * logged. Closing deletes the file if it still names this process. A server listening on an address other than
-         * loopback or every interface (0.0.0.0) doesn't answer at a loopback URL, so it writes no file and takes no lock,
-         * and says so in the log.
+         * 127.0.0.1, ::1 or every interface (0.0.0.0, ::), another 127.x.y.z included, doesn't answer where clients look,
+         * so it writes no file and takes no lock, and says so in the log.
          *
          * @throws IllegalArgumentException at {@link #build}, when there is no {@link #dataDir}
          */
