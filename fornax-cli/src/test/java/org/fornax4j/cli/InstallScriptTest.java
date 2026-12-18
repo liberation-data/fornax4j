@@ -727,6 +727,12 @@ class InstallScriptTest {
         assertEquals(0, r.code(), r.output());
         assertEquals("755", mode(xdg.resolve("server")));
         assertEquals("775", mode(data().resolve("server")));
+
+        // one that isn't a full path the server doesn't take, so the default is fixed
+        Run relative = install(Map.of("XDG_DATA_HOME", "share", "FORNAX_HOME", tmp.resolve("versions").toString(),
+                "FORNAX_BIN_DIR", tmp.resolve("bin").toString()));
+        assertEquals(0, relative.code(), relative.output());
+        assertEquals("755", mode(data().resolve("server")));
     }
 
     @Test
