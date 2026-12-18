@@ -2509,8 +2509,9 @@ public final class FornaxServer implements AutoCloseable {
 
         /**
          * Whether clients on this machine may find the server through the discovery file in this machine's folder of
-         * its {@link #dataDir} ({@link org.fornax4j.api.ServerDiscovery#hostDir}), off by default; {@code fornax server}
-         * turns it on unless {@code --no-discovery}. With it, {@link #build} takes an exclusive lock on
+         * its {@link #dataDir}, {@code <dataDir>/hosts/<host>} ({@link org.fornax4j.api.ServerDiscovery#hostDir}),
+         * apart from the folders the server keeps there; off by default; {@code fornax server} turns it on unless
+         * {@code --no-discovery}. With it, {@link #build} takes an exclusive lock on
          * {@code server.lock} there, held until the server has closed, so one data directory has one server on each
          * machine: when another server holds it, the build waits up to 10 seconds for that one's {@code server.json}
          * and fails with an {@link AlreadyRunningException} naming it (or saying it is starting). Once the server
@@ -2522,9 +2523,10 @@ public final class FornaxServer implements AutoCloseable {
          * logged. Closing deletes the file if it still names this process. A server listening on an address other than
          * 127.0.0.1, ::1 or every interface (0.0.0.0, ::), another 127.x.y.z included, doesn't answer where clients look,
          * so it writes no file and takes no lock, and says so in the log. On POSIX the build first makes this machine's
-         * folder, each missing level 0700, never changing a folder that is there already, and fails with an
-         * {@code IOException} saying why, with the {@code chmod} that fixes it when one of this user's can, when the
-         * folder or one on the way could be changed by another user, as clients take the file only from a path no one else could change.
+         * folder, each missing level 0700 ({@code hosts} included), never changing a folder that is there already,
+         * and fails with an {@code IOException} saying why, with the {@code chmod} that fixes it when one of this
+         * user's can, when the folder or one on the way could be changed by another user, as clients take the file
+         * only from a path no one else could change.
          *
          * @throws IllegalArgumentException at {@link #build}, when there is no {@link #dataDir}
          */

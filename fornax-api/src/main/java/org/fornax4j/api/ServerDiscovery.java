@@ -56,8 +56,8 @@ import static java.lang.foreign.ValueLayout.JAVA_INT;
 /**
  * Finds the Fornax4j Server already running for this user, so that an app joins it rather than starting a second one
  * that loads the same models again (#939). A server started by {@code fornax server} writes {@value #FILE_NAME} in a
- * folder named for this machine ({@link #hostName()}) in its data directory once it is listening, and deletes it when it
- * stops:
+ * folder named for this machine ({@link #hostName()}) in the {@value #HOSTS_DIR} folder of its data directory,
+ * {@code <data dir>/hosts/<host>/server.json}, once it is listening, and deletes it when it stops:
  *
  * <pre>{@code
  * {"format": 1, "url": "http://127.0.0.1:54154", "port": 54154, "pid": 41237, "version": "0.4.5",
@@ -76,7 +76,9 @@ import static java.lang.foreign.ValueLayout.JAVA_INT;
  * ever sent, and passes such a file over without deleting it, as the next server to start replaces it under its lock.
  * The data directory is the one place a server keeps what outlasts it ({@link #dataDir}), so one data directory means
  * one shared server on each machine: the file and the lock are in the machine's own folder there, so a data directory
- * that machines share (a home folder on NFS) gives each its own.
+ * that machines share (a home folder on NFS) gives each its own. The machines' folders are all in {@value #HOSTS_DIR},
+ * the only folder in the data directory that isn't the server's own, so no folder the server keeps there (such as
+ * {@code videos} or {@code plugins}, or one a later version adds) can be a machine's.
  */
 public final class ServerDiscovery {
     private ServerDiscovery() {}
@@ -86,6 +88,13 @@ public final class ServerDiscovery {
 
     /** The discovery file's name, in this machine's folder of the data directory ({@link #hostDir}). */
     public static final String FILE_NAME = "server.json";
+
+    /**
+     * The folder of the data directory that holds each machine's folder ({@link #hostDir}): the only folder there
+     * that isn't the server's own, so a folder the server keeps, now or in a later version, can't collide with a
+     * machine's name.
+     */
+    public static final String HOSTS_DIR = "hosts";
 
     /** The one format there is so far: a file with another is no server, as a later format may mean other things. */
     public static final int FORMAT = 1;
@@ -422,21 +431,28 @@ public final class ServerDiscovery {
         return ProcessHandle.of(s.pid()).filter(ProcessHandle::isAlive).isPresent();
     }
 
-    /** The discovery file of the data directory {@code dataDir}, for this machine ({@link #hostDir(Path)}). */
+    /**
+     * The discovery file of the data directory {@code dataDir}, for this machine:
+     * {@code <dataDir>/hosts/<host>/server.json} ({@link #hostDir(Path)}).
+     */
     public static Path file(Path dataDir) { return file(dataDir, hostName()); }
 
     /** The discovery file of the data directory {@code dataDir} for the machine {@code host} names ({@link #hostName()}). */
     public static Path file(Path dataDir, String host) { return hostDir(dataDir, host).resolve(FILE_NAME); }
 
     /**
-     * This machine's folder in the data directory {@code dataDir}, {@code <dataDir>/<host>}, where its server's
+     * This machine's folder in the data directory {@code dataDir}, {@code <dataDir>/hosts/<host>}, where its server's
      * discovery file and lock are: a data directory machines share (a home folder on NFS) gives each machine its own
      * server, as a server's loopback URL only answers on its own machine. Pins and the rest stay in {@code dataDir}.
+     * The machines' folders are in {@value #HOSTS_DIR}, the only folder in the data directory that isn't the server's
+     * own, so a machine named {@code videos} or {@code plugins} never shares a folder the server keeps.
      */
     public static Path hostDir(Path dataDir) { return hostDir(dataDir, hostName()); }
 
     /** {@link #hostDir(Path)} for the machine {@code host} names; {@code host} is normalised ({@link #normalizeHost}). */
-    public static Path hostDir(Path dataDir, String host) { return dataDir.resolve(normalizeHost(host)); }
+    public static Path hostDir(Path dataDir, String host) {
+        return dataDir.resolve(HOSTS_DIR).resolve(normalizeHost(host));
+    }
 
     /**
      * This machine's name, as the folder its discovery file is in has it: the operating system's host name, as C's

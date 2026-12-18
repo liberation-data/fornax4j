@@ -32,7 +32,8 @@ import java.util.function.Supplier;
 
 /**
  * The server's side of the discovery file ({@link ServerDiscovery}, #939), with {@link FornaxServer.Builder#discovery}:
- * the lock on {@value #LOCK_NAME} in this machine's folder of the data directory ({@link ServerDiscovery#hostDir}),
+ * the lock on {@value #LOCK_NAME} in this machine's folder of the data directory, {@code <data dir>/hosts/<host>}
+ * ({@link ServerDiscovery#hostDir}), apart from the folders the server keeps there,
  * held from {@link FornaxServer.Builder#build} until the server has closed, so that two servers starting at once for
  * one data directory on one machine can't both run; the token clients use ({@link #admitting}), and prove the server
  * by ({@link #attesting}); and {@value ServerDiscovery#FILE_NAME} beside the lock, written once the server answers
@@ -40,7 +41,10 @@ import java.util.function.Supplier;
  * crash never leaves a data directory locked; the lock file stays, to be locked again.
  */
 final class Discovery {
-    /** The lock file's name, beside the discovery file in this machine's folder of the data directory. */
+    /**
+     * The lock file's name, beside the discovery file in this machine's folder of the data directory:
+     * {@code <data dir>/hosts/<host>/server.lock}.
+     */
     static final String LOCK_NAME = "server.lock";
 
     /** How long a second server waits for the first one's discovery file before it gives up on it as still starting. */
@@ -83,10 +87,11 @@ final class Discovery {
 
     /**
      * Takes the lock of the data directory {@code dataDir} for the machine {@code host} names
-     * ({@link ServerDiscovery#hostName()}), made with its folder if need be. When another process (or another server
-     * in this JVM) holds it, waits up to {@code wait} for that server's discovery file, trying the lock again
-     * meanwhile, as the holder may be a server on its way out. A file counts once it passes a client's stale check
-     * ({@link ServerDiscovery#find(Path, String)}), so one a crash left isn't taken for the holder's.
+     * ({@link ServerDiscovery#hostName()}), in {@code <dataDir>/hosts/<host>} ({@link ServerDiscovery#hostDir}), made
+     * with that folder, and {@code hosts} too, if need be (each 0700, {@link #ownFolder}). When another process (or
+     * another server in this JVM) holds it, waits up to {@code wait} for that server's discovery file, trying the lock
+     * again meanwhile, as the holder may be a server on its way out. A file counts once it passes a client's stale
+     * check ({@link ServerDiscovery#find(Path, String)}), so one a crash left isn't taken for the holder's.
      *
      * @throws AlreadyRunningException naming the server that holds it once its file names a server that answers, or
      *                                 as one starting when no such file appears in time

@@ -1476,23 +1476,26 @@ than the loads.
 
 Several apps on one machine can share one server, and its models, rather than each starting its own and loading the
 same models again. `fornax server` writes a discovery file, `server.json`, in a folder named for the machine
-(`<host>`) in its data directory (`--data-dir`) once it is listening, and an app that finds it there joins that server:
+(`<host>`) in the `hosts` folder of its data directory (`--data-dir`) once it is listening, and an app that finds it
+there joins that server:
 
 | OS | Data directory | Discovery file |
 |---|---|---|
-| Linux and others | `$XDG_DATA_HOME/fornax/server`, or `~/.local/share/fornax/server` when `XDG_DATA_HOME` is unset or not absolute | `<data directory>/<host>/server.json` |
-| macOS | `~/Library/Application Support/fornax/server` | `<data directory>/<host>/server.json` |
-| Windows | `%LOCALAPPDATA%\fornax\server`, or `%USERPROFILE%\AppData\Local\fornax\server` without `LOCALAPPDATA` | `<data directory>\<host>\server.json` |
+| Linux and others | `$XDG_DATA_HOME/fornax/server`, or `~/.local/share/fornax/server` when `XDG_DATA_HOME` is unset or not absolute | `<data directory>/hosts/<host>/server.json` |
+| macOS | `~/Library/Application Support/fornax/server` | `<data directory>/hosts/<host>/server.json` |
+| Windows | `%LOCALAPPDATA%\fornax\server`, or `%USERPROFILE%\AppData\Local\fornax\server` without `LOCALAPPDATA` | `<data directory>\hosts\<host>\server.json` |
 
 `FORNAX_DATA_DIR`, or `--data-dir`, moves the whole folder, so a client honours `FORNAX_DATA_DIR` the same way. One
 data directory means one shared server on each machine: a data directory that machines share (a home folder on NFS)
 gives each machine its own, as a server only answers on its own machine's loopback address. Pins and the server's
-other data stay in the data directory itself.
+other data stay in the data directory itself. `hosts` is the only folder there that isn't the server's own, so a
+machine named for one of the server's folders, such as `videos` or `plugins`, or one a later version adds, still gets
+a folder of its own.
 
 `<host>` is the machine's host name as `gethostname()` gives it (Node's `os.hostname()`, Python's
 `socket.gethostname()`; never a DNS lookup). On Windows that is the Win32 function
 `GetComputerNameExW(ComputerNamePhysicalDnsHostname)`, read in UTF-16 (not `hostname.exe`, which prints in the
-console's code page). It's normalised so every language gets the same folder:
+console's code page). It's normalised so every language gets the same folder in `hosts`:
 
 1. strip leading and trailing ASCII whitespace, exactly U+0009 to U+000D and U+0020 and nothing else (JavaScript's
    `trim()` and Python's `str.strip()` each strip more, and differently);
@@ -1533,13 +1536,12 @@ fornax-api's `ServerDiscoveryTest`.
 
 How the server keeps it right:
 
-1. At start it makes the machine's folder, and any missing folder above it, 0700 on POSIX, and checks the path as a
-   client will (see below). It never changes a folder that is there already, which may be shared on purpose. If the
-   folder or one on the way could be changed by someone else, it doesn't start: it says why, gives the `chmod` for
-   each of the user's folders that others may write (none when a folder on the way is someone else's, which no
-   `chmod` of the user's fixes), and says that `--no-discovery` starts it anyway, rather than
-   write a file no client would take. A data directory an older version made under a umask of 002 needs that
-   `chmod` once.
+1. At start it makes the machine's folder, and any missing folder above it (`hosts` included), 0700 on POSIX, and
+   checks the path as a client will (see below). It never changes a folder that is there already, which may be shared
+   on purpose. If the folder or one on the way could be changed by someone else, it doesn't start: it says why, gives
+   the `chmod` for each of the user's folders that others may write (none when a folder on the way is someone else's,
+   which no `chmod` of the user's fixes), and says that `--no-discovery` starts it anyway, rather than write a file no
+   client would take. A data directory an older version made under a umask of 002 needs that `chmod` once.
 2. It takes an exclusive lock on `server.lock` beside `server.json` and holds it until it exits. The operating
    system lets the lock go when the process dies, so a crash never leaves it held.
 3. If the lock is taken, another server for this data directory is running or starting. The new one waits up to

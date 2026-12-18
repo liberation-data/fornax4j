@@ -68,7 +68,7 @@ class ServerDiscoveryTest {
     /** FORNAX_DATA_DIR moves the whole folder, the file with it, as --data-dir does for the server; blank is unset. */
     @Test void fornaxDataDirMovesTheFile() {
         assertEquals(Path.of("/srv/fornax"), ServerDiscovery.dataDir(Map.of("FORNAX_DATA_DIR", "/srv/fornax")::get, "Linux", "/home/jb"));
-        assertEquals(Path.of("/srv/fornax", ServerDiscovery.hostName(), "server.json"), ServerDiscovery.file(Path.of("/srv/fornax")));
+        assertEquals(Path.of("/srv/fornax", "hosts", ServerDiscovery.hostName(), "server.json"), ServerDiscovery.file(Path.of("/srv/fornax")));
         assertEquals(Path.of("/home/jb/.local/share/fornax/server"),
                 ServerDiscovery.dataDir(Map.of("FORNAX_DATA_DIR", " ")::get, "Linux", "/home/jb"));
         assertEquals(Path.of("/Users/jb/Library/Application Support/fornax/server"),
@@ -90,8 +90,10 @@ class ServerDiscoveryTest {
         assertEquals("host", ServerDiscovery.normalizeHost("  host\n"));
         for (String empty : new String[]{"", " ", ".local", ".", null})
             assertEquals("localhost", ServerDiscovery.normalizeHost(empty), String.valueOf(empty));
-        assertEquals(Path.of("/srv/fornax", "box", "server.json"), ServerDiscovery.file(Path.of("/srv/fornax"), "Box.lan"));
-        assertEquals(Path.of("/srv/fornax", "box"), ServerDiscovery.hostDir(Path.of("/srv/fornax"), "Box.lan"));
+        assertEquals(Path.of("/srv/fornax", "hosts", "box", "server.json"), ServerDiscovery.file(Path.of("/srv/fornax"), "Box.lan"));
+        assertEquals(Path.of("/srv/fornax", "hosts", "box"), ServerDiscovery.hostDir(Path.of("/srv/fornax"), "Box.lan"));
+        assertEquals(Path.of("/srv/fornax", "hosts", "videos"), ServerDiscovery.hostDir(Path.of("/srv/fornax"), "Videos"),
+                "apart from the server's own folders");
     }
 
     /**
