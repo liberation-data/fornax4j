@@ -26,10 +26,11 @@ import java.util.function.Supplier;
 
 /**
  * The server's side of the discovery file ({@link ServerDiscovery}, #939), with {@link FornaxServer.Builder#discovery}:
- * the lock on {@value #LOCK_NAME} in the data directory, held from {@link FornaxServer.Builder#build} until the server
- * has closed, so that two servers starting at once for one data directory can't both run; the token clients use
- * ({@link #admitting}); and {@value ServerDiscovery#FILE_NAME}, written once the server answers ({@link #write}) and
- * deleted as it stops ({@link #withdraw}). The lock is the operating system's, so a process that dies loses it, and a
+ * the lock on {@value #LOCK_NAME} in this machine's folder of the data directory ({@link ServerDiscovery#hostDir}),
+ * held from {@link FornaxServer.Builder#build} until the server has closed, so that two servers starting at once for
+ * one data directory on one machine can't both run; the token clients use ({@link #admitting}), and prove the server
+ * by ({@link #attesting}); and {@value ServerDiscovery#FILE_NAME} beside the lock, written once the server answers
+ * ({@link #write}) and deleted as it stops ({@link #withdraw}). The lock is the operating system's, so a process that dies loses it, and a
  * crash never leaves a data directory locked; the lock file stays, to be locked again.
  */
 final class Discovery {
@@ -54,9 +55,11 @@ final class Discovery {
      * The lock files a server of this JVM holds, by their real path. Another server of this JVM for one of them never
      * opens it: closing any channel to a file may let go of every lock the process holds on it (see {@link FileLock}),
      * which would free the running server's for other processes. As {@code FornaxHub}'s blob locks do.
+     * Per class loader: a server loaded by another class loader in this JVM has a set of its own.
      */
     private static final Set<Path> HELD = ConcurrentHashMap.newKeySet();
 
+    /** This machine's folder in the data directory, where the lock and the file are. */
     private final Path dir;
     /** Its lock file's real path, in {@link #HELD}. */
     private final Path key;
@@ -73,15 +76,18 @@ final class Discovery {
     }
 
     /**
-     * Takes the data directory's lock, made with the directory if need be. When another process (or another server in
-     * this JVM) holds it, waits up to {@code wait} for that server's discovery file, trying the lock again meanwhile,
-     * as the holder may be a server on its way out. A file counts once it passes a client's stale check
-     * ({@link ServerDiscovery#find(Path)}), so one a crash left isn't taken for the holder's.
+     * Takes the lock of the data directory {@code dataDir} for the machine {@code host} names
+     * ({@link ServerDiscovery#hostName()}), made with its folder if need be. When another process (or another server
+     * in this JVM) holds it, waits up to {@code wait} for that server's discovery file, trying the lock again
+     * meanwhile, as the holder may be a server on its way out. A file counts once it passes a client's stale check
+     * ({@link ServerDiscovery#find(Path, String)}), so one a crash left isn't taken for the holder's.
      *
      * @throws AlreadyRunningException naming the server that holds it once its file names a server that answers, or
      *                                 as one starting when no such file appears in time
+     * @throws IOException             saying so, when the file system can't lock files at all
      */
-    static Discovery take(Path dir, Duration wait) throws IOException {
+    static Discovery take(Path dataDir, String host, Duration wait) throws IOException {
+        Path dir = ServerDiscovery.hostDir(dataDir, host);
         Files.createDirectories(dir);
         Path key = dir.toRealPath().resolve(LOCK_NAME);
         long deadline = System.nanoTime() + wait.toNanos();
@@ -89,10 +95,10 @@ final class Discovery {
             Discovery taken = tryTake(dir, key);
             if (taken != null) return taken;
             // checked as a client checks it: a file a crash left names a process gone, or one under a pid used
-            // again that doesn't answer its token; the holder is still starting then
-            var running = ServerDiscovery.find(dir);
+            // again that can't prove it holds the token; the holder is still starting then
+            var running = ServerDiscovery.find(dataDir, host);
             if (running.isPresent()) throw new AlreadyRunningException(running.get().url(), running.get().pid());
-            if (System.nanoTime() - deadline >= 0) throw new AlreadyRunningException(null, 0);
+            if (System.nanoTime() - deadline >= 0) throw new AlreadyRunningException(dir.resolve(LOCK_NAME), wait);
             try { Thread.sleep(POLL); }
             catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -114,6 +120,7 @@ final class Discovery {
             FileLock lock;
             try { lock = ch.tryLock(); }
             catch (OverlappingFileLockException e) { lock = null; }
+            catch (IOException e) { throw noLocks(key, e); }
             if (lock != null) return new Discovery(dir, key, ch, lock);
             ch.close();
             HELD.remove(key);
@@ -122,6 +129,17 @@ final class Discovery {
             try { if (ch != null) ch.close(); } finally { HELD.remove(key); }
             throw e;
         }
+    }
+
+    /**
+     * The failure for a lock the file system refused, rather than found taken (ENOLCK: an NFS mount without its lock
+     * service, some FUSE and network file systems): without a lock, two servers could run for one data directory, so
+     * the server doesn't start, and says what to do instead.
+     */
+    static IOException noLocks(Path lockFile, IOException e) {
+        return new IOException("can't lock " + lockFile + " (" + DataFiles.reason(e) + "): its file system may not "
+                + "support file locks; start the server with --no-discovery, or keep its data in another folder "
+                + "(FORNAX_DATA_DIR or --data-dir) on a local disk", e);
     }
 
     /** 32 random bytes, as base64url without padding: 43 characters. */
@@ -152,18 +170,28 @@ final class Discovery {
     }
 
     /**
+     * The token alone, as a key that answers a challenge ({@link Attestation}) but lets nothing in: for a server
+     * without keys, which takes every request and so has no keys to answer with. A client still has to tell it from
+     * another process on its pid or port before it is sent anything ({@link ServerDiscovery#find}), and this is what it
+     * proves itself with. Admitting is left as it was: a keyless server stays open, and the token isn't required.
+     */
+    KeySet attesting() { return KeySet.of(null, java.util.List.of()).plus(KEY_NAME, ApiKeys.digest(token)); }
+
+    /**
      * Writes the discovery file, owner-only and at once ({@link DataFiles#writeOwnerOnly}): called once the server
      * answers at {@code url}, so that a file that exists names a server that answers.
      *
      * @param url the loopback URL, without {@code /v1}
      */
     void write(String url, int port, String version, Instant started) throws IOException {
-        var doc = Json.obj("format", ServerDiscovery.FORMAT, "url", url, "port", port, "pid", pid, "version", version,
-                "token", token.reveal(), "started", started.truncatedTo(ChronoUnit.SECONDS).toString());
-        // when this process started, so a client tells it from a later process given its pid; left out when the
-        // system won't say
+        var doc = Json.obj(ServerDiscovery.FIELD_FORMAT, ServerDiscovery.FORMAT, ServerDiscovery.FIELD_URL, url,
+                ServerDiscovery.FIELD_PORT, port, ServerDiscovery.FIELD_PID, pid, ServerDiscovery.FIELD_VERSION, version,
+                ServerDiscovery.FIELD_TOKEN, token.reveal(),
+                ServerDiscovery.FIELD_STARTED, started.truncatedTo(ChronoUnit.SECONDS).toString());
+        // when this process started, for clients that want it; left out when the system won't say. Format 1 has it,
+        // so it stays, though ServerDiscovery proves the server by its token rather than by this
         ProcessHandle.current().info().startInstant()
-                .ifPresent(at -> doc.put("pidStarted", millis(at)));
+                .ifPresent(at -> doc.put(ServerDiscovery.FIELD_PID_STARTED, millis(at)));
         DataFiles.writeOwnerOnly(file(), doc);
     }
 
@@ -199,7 +227,7 @@ final class Discovery {
     }
 
     /** The discovery file. */
-    Path file() { return ServerDiscovery.file(dir); }
+    Path file() { return dir.resolve(ServerDiscovery.FILE_NAME); }
 
     /** The token, for tests: never logged. */
     Secret token() { return token; }

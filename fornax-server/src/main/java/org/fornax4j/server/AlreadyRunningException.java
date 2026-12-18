@@ -2,6 +2,8 @@ package org.fornax4j.server;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.file.Path;
+import java.time.Duration;
 import java.util.Optional;
 import java.util.OptionalLong;
 
@@ -18,11 +20,24 @@ public final class AlreadyRunningException extends IOException {
     private final URI url;
     private final long pid;
 
+    /** One running at {@code url}, as its discovery file names it. */
     AlreadyRunningException(URI url, long pid) {
-        super(url == null ? "a Fornax4j server is starting"
-                : "a Fornax4j server is already running at " + url + " (pid " + pid + ")");
+        super("a Fornax4j server is already running at " + url + " (pid " + pid + ")");
         this.url = url;
         this.pid = pid;
+    }
+
+    /**
+     * One starting: it holds {@code lock} but wrote no discovery file that answers within {@code waited}. Usually it is
+     * still loading; when it isn't, the message says what else it may be and what to do, as nothing else will.
+     */
+    AlreadyRunningException(Path lock, Duration waited) {
+        super("a Fornax4j server is starting: one holds " + lock + " but hasn't written a server.json that answers in "
+                + (waited.toSeconds() >= 1 ? waited.toSeconds() + " s" : waited.toMillis() + " ms") + ". If none is starting (a server that hangs as it starts, or this data "
+                + "directory shared with another machine of the same host name), start this one with --no-discovery, "
+                + "or keep its data in another folder (FORNAX_DATA_DIR or --data-dir)");
+        this.url = null;
+        this.pid = 0;
     }
 
     /** The URL of the server running, as its discovery file names it; empty for one that is starting. */

@@ -698,8 +698,10 @@ class CommandsTest {
     @Test
     void theDataDirDefaultsToFornaxDataDir() {
         assertEquals(tmp.resolve("e"), Server.dataDir(args(Set.of("data-dir")), Map.of(Server.DATA_DIR_ENV, tmp.resolve("e").toString())::get));
-        assertEquals(ServerDiscovery.defaultDataDir(System.getProperty("os.name"), System::getenv, System.getProperty("user.home")),
-                Server.dataDir(args(Set.of("data-dir")), Map.of(Server.DATA_DIR_ENV, " ")::get), "blank: none");
+        Map<String, String> env = Map.of(Server.DATA_DIR_ENV, " ", "XDG_DATA_HOME", tmp.resolve("x").toString(),
+                "LOCALAPPDATA", tmp.resolve("x").toString());
+        assertEquals(ServerDiscovery.defaultDataDir(System.getProperty("os.name"), env::get, System.getProperty("user.home")),
+                Server.dataDir(args(Set.of("data-dir")), env::get), "blank: none; the platform's place from the env given");
     }
 
     /**

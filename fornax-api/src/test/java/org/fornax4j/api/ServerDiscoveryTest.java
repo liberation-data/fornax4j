@@ -22,9 +22,9 @@ import java.util.concurrent.Executors;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The client's side of the discovery file (#939): where it is on each platform, what of it is read (format 1, unknown
- * fields ignored, anything a server doesn't write refused), and the stale check (a live process that answers its
- * token at /health within the time).
+ * The client's side of the discovery file (#939): where it is on each platform and machine, what of it is read (format
+ * 1, unknown fields ignored, anything a server doesn't write refused), and the stale check (a live process that proves
+ * it holds the token at /health within the time, before the token is ever sent).
  */
 class ServerDiscoveryTest {
     @TempDir Path tmp;
@@ -32,6 +32,8 @@ class ServerDiscoveryTest {
     final CountDownLatch release = new CountDownLatch(1);
     /** The requests the stand-in /health has had. */
     final java.util.concurrent.atomic.AtomicInteger hits = new java.util.concurrent.atomic.AtomicInteger();
+    /** The Authorization headers the stand-in /health was sent: none, ever, if the token stays with the client. */
+    final java.util.List<String> authorizations = new java.util.concurrent.CopyOnWriteArrayList<>();
 
     @AfterEach void stop() {
         release.countDown();
@@ -64,11 +66,39 @@ class ServerDiscoveryTest {
     /** FORNAX_DATA_DIR moves the whole folder, the file with it, as --data-dir does for the server; blank is unset. */
     @Test void fornaxDataDirMovesTheFile() {
         assertEquals(Path.of("/srv/fornax"), ServerDiscovery.dataDir(Map.of("FORNAX_DATA_DIR", "/srv/fornax")::get, "Linux", "/home/jb"));
-        assertEquals(Path.of("/srv/fornax", "server.json"), ServerDiscovery.file(Path.of("/srv/fornax")));
+        assertEquals(Path.of("/srv/fornax", ServerDiscovery.hostName(), "server.json"), ServerDiscovery.file(Path.of("/srv/fornax")));
         assertEquals(Path.of("/home/jb/.local/share/fornax/server"),
                 ServerDiscovery.dataDir(Map.of("FORNAX_DATA_DIR", " ")::get, "Linux", "/home/jb"));
         assertEquals(Path.of("/Users/jb/Library/Application Support/fornax/server"),
                 ServerDiscovery.dataDir(Map.<String, String>of()::get, "Mac OS X", "/Users/jb"));
+    }
+
+    /**
+     * Each machine has its own folder in a data directory, named so that Java, Node's os.hostname() and Python's
+     * socket.gethostname() give the same: the first label, ASCII lowercased, anything but [a-z0-9-] a dash.
+     */
+    @Test void theHostFolderIsTheHostNamesFirstLabelNormalised() {
+        assertEquals("jaspers-mac-mini", ServerDiscovery.normalizeHost("Jaspers-Mac-mini.local"));
+        assertEquals("sidepiece", ServerDiscovery.normalizeHost("sidepiece.tail8c7b6f.ts.net"));
+        assertEquals("build-07", ServerDiscovery.normalizeHost("BUILD-07"));
+        assertEquals("my-box-1", ServerDiscovery.normalizeHost("my_box 1"));
+        assertEquals("caf-", ServerDiscovery.normalizeHost("Café"), "non-ASCII is a dash, not lowercased");
+        assertEquals("a-b", ServerDiscovery.normalizeHost("a\uD83D\uDE00b"), "one dash per code point");
+        assertEquals("-", ServerDiscovery.normalizeHost("\u212A"), "the Kelvin sign isn't k");
+        assertEquals("host", ServerDiscovery.normalizeHost("  host\n"));
+        for (String empty : new String[]{"", " ", ".local", ".", null})
+            assertEquals("localhost", ServerDiscovery.normalizeHost(empty), String.valueOf(empty));
+        assertEquals(Path.of("/srv/fornax", "box", "server.json"), ServerDiscovery.file(Path.of("/srv/fornax"), "Box.lan"));
+        assertEquals(Path.of("/srv/fornax", "box"), ServerDiscovery.hostDir(Path.of("/srv/fornax"), "Box.lan"));
+    }
+
+    /** This machine's name is the system's, normalised, never looked up: on Linux, the kernel's. */
+    @Test void theHostNameIsTheSystemsAndNeverEmpty() throws IOException {
+        String name = ServerDiscovery.hostName();
+        assertTrue(name.matches("[a-z0-9-]+"), name);
+        Path kernel = Path.of("/proc/sys/kernel/hostname");
+        if (System.getProperty("os.name").toLowerCase(java.util.Locale.ROOT).startsWith("linux") && Files.isReadable(kernel))
+            assertEquals(ServerDiscovery.normalizeHost(Files.readString(kernel).strip()), name);
     }
 
     @Test void aFormat1FileIsReadAndItsUnknownFieldsIgnored() {
@@ -134,6 +164,7 @@ class ServerDiscoveryTest {
 
     /** {@code content} written to {@code file} as a server writes it: this user's, and on POSIX 0600. */
     static Path ownerOnly(Path file, String content) throws IOException {
+        Files.createDirectories(file.toAbsolutePath().getParent());
         Files.writeString(file, content);
         if (posix(file)) Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
         return file;
@@ -172,43 +203,80 @@ class ServerDiscoveryTest {
         }
     }
 
-    /** A stand-in /health: 200 for the token, 401 for anything else; stalls when told to. */
-    int serve(boolean stall) throws IOException {
+    /** How the stand-in /health answers. */
+    enum Stub {
+        /** As a server holding {@link #TOKEN} does: 200, and the challenge answered. */
+        ATTESTS,
+        /** As some other program on the port might: 200, and no answer to the challenge. */
+        IMPOSTOR,
+        /** Not until the test ends. */
+        STALLS
+    }
+
+    /**
+     * A stand-in /health: answers a well-formed challenge whose mac {@link #TOKEN}'s key made as fornax-server does,
+     * computed here independently of {@link ServerDiscovery}, or doesn't, or stalls. It records every Authorization
+     * header it is sent.
+     */
+    int serve(Stub how) throws IOException {
         health = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         health.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
         health.createContext("/health", ex -> {
             hits.incrementAndGet();
-            if (stall) { try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
-            int status = ("Bearer " + TOKEN).equals(ex.getRequestHeaders().getFirst("Authorization")) ? 200 : 401;
-            ex.sendResponseHeaders(status, -1);
+            var auth = ex.getRequestHeaders().get("Authorization");
+            if (auth != null) authorizations.addAll(auth);
+            if (how == Stub.STALLS) { try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
+            String challenge = ex.getRequestHeaders().getFirst("X-Desk-Challenge");
+            if (how == Stub.ATTESTS && challenge != null && challenge.matches("[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43}")) {
+                String nonce = challenge.substring(0, 22);
+                if (mac(TOKEN, "fornax-challenge.v1.", nonce).equals(challenge.substring(23)))
+                    ex.getResponseHeaders().set("X-Desk-Attestation", mac(TOKEN, "fornax-attest.v1.", nonce));
+            }
+            ex.sendResponseHeaders(200, -1);
             ex.close();
         });
         health.start();
         return health.getAddress().getPort();
     }
 
-    @Test void aLiveServerThatAnswersItsTokenIsFound() throws IOException {
-        int port = serve(false);
-        ownerOnly(ServerDiscovery.file(tmp), file("http://127.0.0.1:" + port, port, ProcessHandle.current().pid(), ""));
-        assertEquals(port, ServerDiscovery.find(tmp).orElseThrow().port());
+    /** base64url(HMAC-SHA256(SHA-256(token), label + nonce)), unpadded: the attestation's MAC, as the server makes it. */
+    static String mac(String token, String label, String nonce) {
+        try {
+            byte[] key = java.security.MessageDigest.getInstance("SHA-256").digest(token.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var hmac = javax.crypto.Mac.getInstance("HmacSHA256");
+            hmac.init(new javax.crypto.spec.SecretKeySpec(key, "HmacSHA256"));
+            return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+                    hmac.doFinal((label + nonce).getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
+        } catch (java.security.GeneralSecurityException e) {
+            throw new AssertionError(e);
+        }
     }
 
-    /** Stale: its process gone, a 401 (another server, or another start's token on the port), or no answer in time. */
+    /** A live server that proves it holds the token is found, with a file that has no pidStarted too. */
+    @Test void aLiveServerThatAttestsIsFoundWithoutPidStarted() throws IOException {
+        int port = serve(Stub.ATTESTS);
+        ownerOnly(ServerDiscovery.file(tmp), file("http://127.0.0.1:" + port, port, ProcessHandle.current().pid(), ""));
+        assertEquals(port, ServerDiscovery.find(tmp).orElseThrow().port());
+        assertEquals(java.util.List.of(), authorizations, "the token is never sent to prove a server");
+    }
+
+    /** Stale: its process gone (and then nothing is asked), or a server that can't prove it holds this file's token. */
     @Test void aStaleFileIsPassedOverAndKept() throws IOException {
-        int port = serve(false);
+        int port = serve(Stub.ATTESTS);
         var s = ServerDiscovery.parse(file("http://127.0.0.1:" + port, port, 41237, "")).orElseThrow();
         assertFalse(ServerDiscovery.answers(s, pid -> false, Duration.ofSeconds(2)), "its process is gone");
+        assertEquals(0, hits.get(), "asked though its process is gone");
         assertTrue(ServerDiscovery.answers(s, pid -> true, Duration.ofSeconds(2)));
         var other = ServerDiscovery.parse(file("http://127.0.0.1:" + port, port, 41237, "")
                 .replace(TOKEN, "another-start-" + TOKEN)).orElseThrow();
-        assertFalse(ServerDiscovery.answers(other, pid -> true, Duration.ofSeconds(2)), "401");
+        assertFalse(ServerDiscovery.answers(other, pid -> true, Duration.ofSeconds(2)), "another start's server");
         Path f = ownerOnly(ServerDiscovery.file(tmp), file("http://127.0.0.1:" + port, port, Long.MAX_VALUE, ""));
         assertTrue(ServerDiscovery.find(tmp).isEmpty(), "no process has that pid");
         assertTrue(Files.exists(f), "left for the next server to replace");
     }
 
     @Test void aServerThatDoesntAnswerInTimeIsStale() throws IOException {
-        int port = serve(true);
+        int port = serve(Stub.STALLS);
         var s = ServerDiscovery.parse(file("http://127.0.0.1:" + port, port, 41237, "")).orElseThrow();
         long t0 = System.nanoTime();
         assertFalse(ServerDiscovery.answers(s, pid -> true, Duration.ofMillis(300)));
@@ -216,26 +284,34 @@ class ServerDiscoveryTest {
     }
 
     /**
-     * A file whose pidStarted isn't when its pid's process started names a process that has the pid now but isn't the
-     * server (a pid used again): stale, and no request is made, so the token goes nowhere. Within a second, the server.
+     * A file whose pidStarted is an hour off its live process's start (a wall-clock step since, which moves the start
+     * time Linux reports, or a reader in another pid namespace) still names the server, which proves itself.
      */
-    @Test void aPidWhoseProcessStartedAnotherTimeIsStaleAndNeverAsked() throws IOException {
-        int port = serve(false);
+    @Test void aPidStartedOffByAnHourIsStillFoundByAttestation() throws IOException {
+        int port = serve(Stub.ATTESTS);
         var me = ProcessHandle.current();
-        Instant began = me.info().startInstant().orElse(null);
-        org.junit.jupiter.api.Assumptions.assumeTrue(began != null, "the system doesn't say when a process started");
-        String url = "http://127.0.0.1:" + port;
-        ownerOnly(ServerDiscovery.file(tmp), file(url, port, me.pid(), ", \"pidStarted\": \"" + began.minusSeconds(3600) + "\""));
-        assertTrue(ServerDiscovery.find(tmp).isEmpty());
-        assertEquals(0, hits.get(), "asked before its process was checked");
-        ownerOnly(ServerDiscovery.file(tmp), file(url, port, me.pid(), ", \"pidStarted\": \"" + began.plusMillis(900) + "\""));
+        Instant began = me.info().startInstant().orElse(Instant.parse("2026-12-18T05:12:07.412Z"));
+        ownerOnly(ServerDiscovery.file(tmp), file("http://127.0.0.1:" + port, port, me.pid(),
+                ", \"pidStarted\": \"" + began.minusSeconds(3600) + "\""));
         assertEquals(port, ServerDiscovery.find(tmp).orElseThrow().port());
-        assertEquals(1, hits.get());
+        assertEquals(java.util.List.of(), authorizations);
+    }
+
+    /**
+     * Another program on the port (the server crashed, and its pid and port went to others) that answers 200 but can't
+     * prove it holds the token is stale, and is never sent the token.
+     */
+    @Test void anImpostorThatCantAttestIsStaleAndNeverSentTheToken() throws IOException {
+        int port = serve(Stub.IMPOSTOR);
+        ownerOnly(ServerDiscovery.file(tmp), file("http://127.0.0.1:" + port, port, ProcessHandle.current().pid(), ""));
+        assertTrue(ServerDiscovery.find(tmp).isEmpty());
+        assertEquals(1, hits.get(), "asked once, to prove itself");
+        assertEquals(java.util.List.of(), authorizations, "the token went to an impostor");
     }
 
     /** A file whose token can't go in a header is no server: find() says so rather than throwing. */
     @Test void aTokenThatIsntOneIsNoServerToFind() throws IOException {
-        int port = serve(false);
+        int port = serve(Stub.ATTESTS);
         ownerOnly(ServerDiscovery.file(tmp), file("http://127.0.0.1:" + port, port, ProcessHandle.current().pid(), "")
                 .replace(TOKEN, TOKEN + "\\r\\nX-Other: 1"));
         assertTrue(ServerDiscovery.find(tmp).isEmpty());
@@ -246,7 +322,7 @@ class ServerDiscoveryTest {
      * proxy loopback (an http.nonProxyHosts set without it): a proxy is never asked.
      */
     @Test void theStaleCheckNeverGoesThroughAProxy() throws IOException {
-        int port = serve(false);
+        int port = serve(Stub.ATTESTS);
         var asked = new java.util.concurrent.atomic.AtomicInteger();
         var proxied = ProxySelector.getDefault();
         try (var proxy = new java.net.ServerSocket(0, 50, java.net.InetAddress.getLoopbackAddress())) {

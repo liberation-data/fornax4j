@@ -27,8 +27,8 @@ import java.util.regex.Pattern;
  * </ul>
  * The reasons are generic, and never repeat what was sent.
  *
- * <p>A request that passes the Host and Origin checks, to a server with keys it can read, also has its challenge
- * answered ({@link Attestation}), whatever its bearer token: the answer lets no one in, and a client that holds a key
+ * <p>A request that passes the Host and Origin checks, to a server with keys it can read (or, without keys, one
+ * that wrote a discovery file, with its token), also has its challenge answered ({@link Attestation}), whatever its bearer token: the answer lets no one in, and a client that holds a key
  * can then check this is its server before it sends the key, with a first request that carries the challenge alone
  * (refused, 401, and answered). A revoked key's challenge gets no answer, its hash being gone. One refused for its
  * Host or Origin gets no answer, as Desk's rule has it: it was meant for some other server, or sent by a page.
@@ -39,6 +39,8 @@ final class Guard {
     private final boolean checkHost;
     private final Set<String> origins;   // "*" allows any
     private final Supplier<KeySet> keys;   // null for none; gives null while the keys file can't be read
+    /** Without keys: what answers a challenge though it admits nothing (the discovery token's); null for nothing. */
+    private final KeySet attesting;
 
     /**
      * A request's admission: why it is refused (null when it isn't), the name of the key it carried (null for none), and
@@ -58,10 +60,19 @@ final class Guard {
      * @param keys      the keys every request must carry one of as a bearer token, as each request is checked (null
      *                  for none: anyone may call; a supplier that gives null refuses every request with a 503)
      */
-    Guard(boolean checkHost, Set<String> origins, Supplier<KeySet> keys) {
+    Guard(boolean checkHost, Set<String> origins, Supplier<KeySet> keys) { this(checkHost, origins, keys, null); }
+
+    /**
+     * {@link #Guard(boolean, Set, Supplier)}, and with no {@code keys}, {@code attesting}'s keys to answer a challenge
+     * with (null for none): a server without keys lets every request in, but one that wrote a discovery file still
+     * proves to a client that it holds the file's token ({@link Discovery#attesting}). Admission and attestation are
+     * kept apart, so answering a challenge never makes the token required. With keys, they answer, as before.
+     */
+    Guard(boolean checkHost, Set<String> origins, Supplier<KeySet> keys, KeySet attesting) {
         this.checkHost = checkHost;
         this.origins = Set.copyOf(origins);
         this.keys = keys;
+        this.attesting = attesting;
     }
 
     /**
@@ -79,7 +90,7 @@ final class Guard {
         if (h.containsKey("Origin") && allowedOrigin(h) == null)
             return new Verdict(forbidden("requests from web pages are refused unless their origin is allowed "
                     + "(start the server with --cors ORIGIN)"), null, null);
-        if (keys == null) return Verdict.IN;
+        if (keys == null) return attesting == null ? Verdict.IN : new Verdict(null, null, Attestation.answer(h, attesting));
         KeySet set = keys.get();
         // keys it can't read: no answer (there is nothing to answer with), and every request but a preflight refused
         if (set == null) {

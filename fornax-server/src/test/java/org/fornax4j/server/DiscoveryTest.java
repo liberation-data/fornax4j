@@ -52,7 +52,13 @@ class DiscoveryTest {
 
     @AfterEach void stop() { servers.forEach(FornaxServer::close); }
 
-    Path file() { return data.resolve("server.json"); }
+    /** This machine's folder in the data directory, where the lock and the file are; made, for a test's own files. */
+    Path dir() {
+        try { return Files.createDirectories(ServerDiscovery.hostDir(data)); }
+        catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+    }
+
+    Path file() { return dir().resolve("server.json"); }
 
     @Test void serverJsonNamesTheServerAsTheContractSays() throws Exception {
         Instant before = Instant.now().minusSeconds(1);
@@ -77,8 +83,8 @@ class DiscoveryTest {
         String started = (String) doc.get("started");
         assertTrue(started.matches("\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\dZ"), started);
         assertFalse(Instant.parse(started).isBefore(before.truncatedTo(java.time.temporal.ChronoUnit.SECONDS)), started);
-        assertFalse(Files.exists(data.resolve("server.json.tmp")), "renamed over it");
-        assertTrue(Files.exists(data.resolve("server.lock")));
+        assertFalse(Files.exists(dir().resolve("server.json.tmp")), "renamed over it");
+        assertTrue(Files.exists(dir().resolve("server.lock")));
         if (ApiKeys.posix())
             assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file())));
         // as a client reads it, and checks it: alive and answering its token
@@ -114,11 +120,11 @@ class DiscoveryTest {
     @Test void aLockHeldWithoutAFileIsAServerStarting() throws Exception {
         ownerOnly(file(), "{\"format\":1,\"url\":\"http://127.0.0.1:9\",\"port\":9,\"pid\":" + deadPid()
                 + ",\"version\":\"0.1.0\",\"token\":\"t\",\"started\":\"2026-01-01T00:00:00Z\"}");
-        try (var ch = FileChannel.open(data.resolve("server.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        try (var ch = FileChannel.open(dir().resolve("server.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              var lock = ch.lock()) {
             long t0 = System.nanoTime();
             var e = assertThrows(AlreadyRunningException.class, () -> builder().discoveryWait(Duration.ofMillis(300)).build());
-            assertEquals("a Fornax4j server is starting", e.getMessage());
+            assertStarting(e);
             assertTrue(e.url().isEmpty() && e.pid().isEmpty());
             assertTrue(System.nanoTime() - t0 >= 300_000_000L, "waited for the file");
         }
@@ -133,10 +139,10 @@ class DiscoveryTest {
         try (var socket = new java.net.ServerSocket(0)) { port = socket.getLocalPort(); }
         ownerOnly(file(), "{\"format\":1,\"url\":\"http://127.0.0.1:" + port + "\",\"port\":" + port + ",\"pid\":"
                 + ProcessHandle.current().pid() + ",\"version\":\"0.1.0\",\"token\":\"t\",\"started\":\"2026-01-01T00:00:00Z\"}");
-        try (var ch = FileChannel.open(data.resolve("server.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        try (var ch = FileChannel.open(dir().resolve("server.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              var lock = ch.lock()) {
             var e = assertThrows(AlreadyRunningException.class, () -> builder().discoveryWait(Duration.ofMillis(300)).build());
-            assertEquals("a Fornax4j server is starting", e.getMessage());
+            assertStarting(e);
         }
     }
 
@@ -178,21 +184,21 @@ class DiscoveryTest {
      * token, and the server serves on, holding the lock: a second one is told it is starting.
      */
     @Test void aFileThatCantBeWrittenIsLoggedAndTheServerServesOn() throws Exception {
-        Files.writeString(Files.createDirectories(data.resolve("server.json.tmp")).resolve("x"), "x");
+        Files.writeString(Files.createDirectories(dir().resolve("server.json.tmp")).resolve("x"), "x");
         var server = start(builder());
         assertFalse(Files.exists(file()));
         assertTrue(logged.stream().anyMatch(l -> l.startsWith("warning: couldn't write " + file() + " (")
                 && l.endsWith("): clients can't find this server by it")), logged.toString());
         assertEquals(200, chat(server, null).statusCode());
         var e = assertThrows(AlreadyRunningException.class, () -> builder().discoveryWait(Duration.ofMillis(200)).build());
-        assertEquals("a Fornax4j server is starting", e.getMessage());
+        assertStarting(e);
     }
 
     /** Links planted at server.json.tmp or server.json are replaced, never written through. */
     @Test void linksInTheDataDirAreNeverWrittenThrough(@TempDir Path elsewhere) throws Exception {
         Path victim = Files.writeString(elsewhere.resolve("victim"), "mine");
         try {
-            Files.createSymbolicLink(data.resolve("server.json.tmp"), victim);
+            Files.createSymbolicLink(dir().resolve("server.json.tmp"), victim);
             Files.createSymbolicLink(file(), victim);
         } catch (UnsupportedOperationException | java.io.IOException e) {
             assumeTrue(false, "no symbolic links here: " + e);
@@ -201,7 +207,7 @@ class DiscoveryTest {
         assertEquals("mine", Files.readString(victim));
         assertFalse(Files.isSymbolicLink(file()));
         assertEquals("{\"format\":1}\n", Files.readString(file()));
-        assertFalse(Files.exists(data.resolve("server.json.tmp"), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+        assertFalse(Files.exists(dir().resolve("server.json.tmp"), java.nio.file.LinkOption.NOFOLLOW_LINKS));
     }
 
     /**
@@ -212,7 +218,7 @@ class DiscoveryTest {
         start(builder());
         assertThrows(AlreadyRunningException.class, () -> builder().build());
         assertThrows(AlreadyRunningException.class, () -> builder().discoveryWait(Duration.ofMillis(200)).build());
-        assertTrue(VideoJobsTest.lockedElsewhere(data.resolve("server.lock"), scratch), "another process could take it");
+        assertTrue(VideoJobsTest.lockedElsewhere(dir().resolve("server.lock"), scratch), "another process could take it");
     }
 
     /** pidStarted always has its milliseconds, .000 too, as the contract says: a strict reader elsewhere expects them. */
@@ -223,7 +229,7 @@ class DiscoveryTest {
 
     /** A server that lets the lock go while the second one waits: the second takes it and starts. */
     @Test void aLockLetGoWhileWaitingIsTaken() throws Exception {
-        var ch = FileChannel.open(data.resolve("server.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        var ch = FileChannel.open(dir().resolve("server.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
         var lock = ch.lock();
         Thread.ofVirtual().start(() -> {
             try { Thread.sleep(300); lock.release(); ch.close(); }
@@ -238,7 +244,7 @@ class DiscoveryTest {
         assertTrue(Files.exists(file()));
         server.close();
         assertFalse(Files.exists(file()));
-        assertTrue(Files.exists(data.resolve("server.lock")), "kept, to be locked again");
+        assertTrue(Files.exists(dir().resolve("server.lock")), "kept, to be locked again");
         start(builder());   // the lock is free
         assertTrue(Files.exists(file()));
     }
@@ -314,7 +320,7 @@ class DiscoveryTest {
      */
     @Test void anInterruptedWaitForTheLockStops() throws Exception {
         var thrown = new java.util.concurrent.CompletableFuture<Throwable>();
-        try (var ch = FileChannel.open(data.resolve("server.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+        try (var ch = FileChannel.open(dir().resolve("server.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
              var lock = ch.lock()) {
             var waiter = Thread.ofVirtual().start(() -> {
                 try { builder().discoveryWait(Duration.ofSeconds(30)).build().close(); thrown.complete(null); }
@@ -325,7 +331,7 @@ class DiscoveryTest {
             Throwable t = thrown.get(10, java.util.concurrent.TimeUnit.SECONDS);
             assertInstanceOf(java.io.IOException.class, t);
             if (t instanceof java.io.InterruptedIOException)
-                assertEquals("interrupted waiting for the server holding " + data.resolve("server.lock"), t.getMessage());
+                assertEquals("interrupted waiting for the server holding " + dir().resolve("server.lock"), t.getMessage());
         }
         start(builder());
         assertTrue(Files.exists(file()));
@@ -335,12 +341,12 @@ class DiscoveryTest {
     @Test void aFileThatCantBeDeletedIsLoggedAndTheLockLetGo() throws Exception {
         assumeTrue(ApiKeys.posix());
         var server = start(builder());
-        Files.setPosixFilePermissions(data, PosixFilePermissions.fromString("r-x------"));
+        Files.setPosixFilePermissions(dir(), PosixFilePermissions.fromString("r-x------"));
         try {
-            assumeTrue(!Files.isWritable(data), "this user writes to any folder (root)");
+            assumeTrue(!Files.isWritable(dir()), "this user writes to any folder (root)");
             server.close();
         } finally {
-            Files.setPosixFilePermissions(data, PosixFilePermissions.fromString("rwx------"));
+            Files.setPosixFilePermissions(dir(), PosixFilePermissions.fromString("rwx------"));
         }
         assertTrue(logged.stream().anyMatch(l -> l.startsWith("warning: couldn't delete " + file() + " (")), logged.toString());
         start(builder());   // the lock is free
@@ -384,12 +390,12 @@ class DiscoveryTest {
      */
     @Test void theFileIsWrittenOwnerOnlyAndAtOnce() throws Exception {
         Path f = file();
-        Files.writeString(data.resolve("server.json.tmp"), "half a fi");
+        Files.writeString(dir().resolve("server.json.tmp"), "half a fi");
         Files.writeString(f, "{\"old\": true}");
         if (ApiKeys.posix()) Files.setPosixFilePermissions(f, PosixFilePermissions.fromString("rw-r--r--"));
         DataFiles.writeOwnerOnly(f, Json.obj("format", 1));
         assertEquals("{\"format\":1}\n", Files.readString(f));
-        assertFalse(Files.exists(data.resolve("server.json.tmp")));
+        assertFalse(Files.exists(dir().resolve("server.json.tmp")));
         if (ApiKeys.posix()) assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(f)));
     }
 
@@ -414,9 +420,125 @@ class DiscoveryTest {
         var first = start(builder());
         Files.setPosixFilePermissions(file(), PosixFilePermissions.fromString("rw-r-----"));
         var e = assertThrows(AlreadyRunningException.class, () -> builder().discoveryWait(Duration.ofMillis(300)).build());
-        assertEquals("a Fornax4j server is starting", e.getMessage());
+        assertStarting(e);
         Files.setPosixFilePermissions(file(), PosixFilePermissions.fromString("rw-------"));
         assertEquals(first.port(), assertThrows(AlreadyRunningException.class, () -> builder().build()).url().orElseThrow().getPort());
+    }
+
+    /**
+     * The message for a server holding the lock but with no file: it is starting, and if it isn't, what to do (a data
+     * directory shared with a machine of the same name, a server hung starting), as nothing else will say.
+     */
+    void assertStarting(AlreadyRunningException e) {
+        assertTrue(e.getMessage().startsWith("a Fornax4j server is starting: one holds " + dir().resolve("server.lock")
+                + " but hasn't written a server.json that answers in "), e.getMessage());
+        assertTrue(e.getMessage().endsWith("start this one with --no-discovery, or keep its data in another folder "
+                + "(FORNAX_DATA_DIR or --data-dir)"), e.getMessage());
+        assertTrue(e.getMessage().contains("shared with another machine of the same host name"), e.getMessage());
+    }
+
+    /**
+     * A data directory two machines share (a home folder on NFS) gives each its own server: the lock and the file are
+     * in a folder named for the machine, and pins stay in the data directory.
+     */
+    @Test void eachHostSharingADataDirHasItsOwnServer() throws Exception {
+        var alpha = start(builder().discoveryHost("Alpha.local"));
+        var beta = start(builder().discoveryHost("beta"));
+        assertTrue(Files.exists(data.resolve("alpha").resolve("server.json")));
+        assertTrue(Files.exists(data.resolve("alpha").resolve("server.lock")));
+        assertTrue(Files.exists(data.resolve("beta").resolve("server.json")));
+        assertFalse(Files.exists(data.resolve("server.json")), "not in the data directory itself");
+        assertEquals(alpha.port(), ServerDiscovery.find(data, "alpha").orElseThrow().port());
+        assertEquals(beta.port(), ServerDiscovery.find(data, "beta").orElseThrow().port());
+        var e = assertThrows(AlreadyRunningException.class, () -> builder().discoveryHost("alpha.lan").build());
+        assertEquals(alpha.port(), e.url().orElseThrow().getPort(), "one server per machine still");
+    }
+
+    /**
+     * A server without keys proves it holds the file's token, answering a challenge as a keyed server does, and still
+     * lets every request in: the token isn't required. Without discovery it answers nothing, having no key.
+     */
+    @Test void aKeylessDiscoveryServerAttestsAndStaysOpen() throws Exception {
+        var server = start(builder());
+        String token = ServerDiscovery.read(file()).orElseThrow().token().reveal();
+        String nonce = "AAAAAAAAAAAAAAAAAAAAAA";
+        byte[] k = ApiKeys.digest(token);
+        var hmac = Attestation.hmac();
+        String challenge = nonce + "." + new String(Attestation.mac(hmac, k, Attestation.CHALLENGE_LABEL, nonce),
+                java.nio.charset.StandardCharsets.US_ASCII);
+        var reply = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/health"))
+                .header(Attestation.CHALLENGE, challenge).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, reply.statusCode(), "no token needed");
+        assertEquals(new String(Attestation.mac(hmac, k, Attestation.ANSWER_LABEL, nonce), java.nio.charset.StandardCharsets.US_ASCII),
+                reply.headers().firstValue(Attestation.ANSWER).orElseThrow());
+        assertEquals("no-store", reply.headers().firstValue("Cache-Control").orElseThrow());
+        assertEquals(200, chat(server, null).statusCode());
+        assertTrue(ServerDiscovery.find(data).isPresent(), "as a client checks it");
+        server.close();
+        var plain = start(FornaxServer.builder().port(0).engines(new StubEngines()).log(logged::add));
+        var none = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + plain.port() + "/health"))
+                .header(Attestation.CHALLENGE, challenge).build(), HttpResponse.BodyHandlers.ofString());
+        assertTrue(none.headers().firstValue(Attestation.ANSWER).isEmpty(), "no discovery, no keys: nothing to answer with");
+    }
+
+    /** A file system that refuses locks (ENOLCK) fails the start with a message that says so, and what to do. */
+    @Test void aFileSystemWithoutLocksSaysSo() {
+        var e = Discovery.noLocks(Path.of("/nfs/home/fornax/server/box/server.lock"), new java.io.IOException("No locks available"));
+        assertEquals("can't lock /nfs/home/fornax/server/box/server.lock (IOException: No locks available): its file "
+                + "system may not support file locks; start the server with --no-discovery, or keep its data in another "
+                + "folder (FORNAX_DATA_DIR or --data-dir) on a local disk", e.getMessage().replace('\\', '/'));
+        assertInstanceOf(java.io.IOException.class, e.getCause());
+    }
+
+    /**
+     * A rename refused for a moment (on Windows, a reader holding the file open without FILE_SHARE_DELETE: a sharing
+     * violation, or access denied) is tried again after 20 ms, then 40, ..., up to 5 tries; the last failure is
+     * thrown. One that waiting won't fix (no such file, a folder in the way) fails at once.
+     */
+    @Test void aRenameRefusedForAMomentIsTriedAgain() throws Exception {
+        Path from = data.resolve("a"), to = data.resolve("b");
+        List<Duration> paused = new ArrayList<>();
+        int[] tries = {0};
+        DataFiles.moveRetrying(from, to, (f, t) -> {
+            if (++tries[0] < 3) throw new java.nio.file.AccessDeniedException(t.toString());
+        }, paused::add);
+        assertEquals(3, tries[0]);
+        assertEquals(List.of(Duration.ofMillis(20), Duration.ofMillis(40)), paused);
+
+        tries[0] = 0;
+        paused.clear();
+        var sharing = new java.nio.file.FileSystemException(to.toString(), null,
+                "The process cannot access the file because it is being used by another process");
+        var thrown = assertThrows(java.nio.file.FileSystemException.class, () -> DataFiles.moveRetrying(from, to, (f, t) -> {
+            tries[0]++;
+            throw sharing;
+        }, paused::add));
+        assertSame(sharing, thrown);
+        assertEquals(DataFiles.MOVE_TRIES, tries[0]);
+        assertEquals(List.of(Duration.ofMillis(20), Duration.ofMillis(40), Duration.ofMillis(80), Duration.ofMillis(160)), paused);
+
+        for (var once : List.<java.io.IOException>of(new java.nio.file.NoSuchFileException("a"),
+                new java.nio.file.DirectoryNotEmptyException("b"), new java.io.IOException("disk"))) {
+            tries[0] = 0;
+            assertSame(once, assertThrows(java.io.IOException.class, () -> DataFiles.moveRetrying(from, to, (f, t) -> {
+                tries[0]++;
+                throw once;
+            }, d -> fail("paused for " + once))));
+            assertEquals(1, tries[0], once.toString());
+        }
+    }
+
+    /** Interrupted between tries, the rename stops, its interrupt kept. */
+    @Test void anInterruptedRenameStops() {
+        try {
+            var e = assertThrows(java.io.InterruptedIOException.class, () -> DataFiles.moveRetrying(data.resolve("a"),
+                    data.resolve("b"), (f, t) -> { throw new java.nio.file.AccessDeniedException("b"); },
+                    d -> { throw new InterruptedException(); }));
+            assertTrue(e.getMessage().startsWith("interrupted renaming "), e.getMessage());
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     /** A pid no process has: a short-lived child's, once it has ended. */

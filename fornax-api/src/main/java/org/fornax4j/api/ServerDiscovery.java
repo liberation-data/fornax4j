@@ -11,6 +11,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.LinkOption;
@@ -21,6 +24,8 @@ import java.nio.file.attribute.UserPrincipal;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
+import java.util.Base64;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -30,11 +35,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Finds the Fornax4j Server already running for this user, so that an app joins it rather than starting a second one
- * that loads the same models again (#939). A server started by {@code fornax server} writes {@value #FILE_NAME} in its
- * data directory once it is listening, and deletes it when it stops:
+ * that loads the same models again (#939). A server started by {@code fornax server} writes {@value #FILE_NAME} in a
+ * folder named for this machine ({@link #hostName()}) in its data directory once it is listening, and deletes it when it
+ * stops:
  *
  * <pre>{@code
  * {"format": 1, "url": "http://127.0.0.1:54154", "port": 54154, "pid": 41237, "version": "0.4.5",
@@ -48,10 +56,12 @@ import java.util.function.UnaryOperator;
  * owner-only ACL on Windows), which is what keeps the token from other users of the machine; and {@link #read} takes
  * no other, so that a file another user planted in a shared data directory can't send this user's requests to theirs.
  *
- * <p>A file left by a server that crashed names a process that is gone, or one that no longer answers: {@link #find}
- * checks both, and passes such a file over without deleting it, as the next server to start replaces it under its
- * lock. The data directory is the one place a server keeps what outlasts it ({@link #dataDir}), so one data directory
- * means one shared server.
+ * <p>A file left by a server that crashed names a process that is gone, or one that isn't that server: {@link #find}
+ * checks both, the second by asking the process to prove it holds the token ({@link #answers}) before the token is
+ * ever sent, and passes such a file over without deleting it, as the next server to start replaces it under its lock.
+ * The data directory is the one place a server keeps what outlasts it ({@link #dataDir}), so one data directory means
+ * one shared server on each machine: the file and the lock are in the machine's own folder there, so a data directory
+ * that machines share (a home folder on NFS) gives each its own.
  */
 public final class ServerDiscovery {
     private ServerDiscovery() {}
@@ -65,11 +75,26 @@ public final class ServerDiscovery {
     /** The one format there is so far: a file with another is no server, as a later format may mean other things. */
     public static final int FORMAT = 1;
 
+    /**
+     * The file's fields, by name: what the server writes and {@link #read} takes, named once here so the two can't
+     * drift apart. The format is a contract other languages read too, so a name here never changes.
+     */
+    public static final String FIELD_FORMAT = "format", FIELD_URL = "url", FIELD_PORT = "port", FIELD_PID = "pid",
+            FIELD_VERSION = "version", FIELD_TOKEN = "token", FIELD_STARTED = "started", FIELD_PID_STARTED = "pidStarted";
+
+    /**
+     * The request header a client challenges the server with, and the response header the server answers in: Desk's
+     * names, as fornax-server's attestation has them for its API keys. {@link #answers} checks the server with them.
+     */
+    static final String CHALLENGE_HEADER = "X-Desk-Challenge", ANSWER_HEADER = "X-Desk-Attestation";
+
+    /** What is MACed with the nonce, by the client and the server: kept apart so an answer is never a challenge. */
+    static final String CHALLENGE_LABEL = "fornax-challenge.v1.", ANSWER_LABEL = "fornax-attest.v1.";
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+
     /** How long the stale check waits for {@code GET /health}: a server that takes longer isn't one to join. */
     static final Duration HEALTH_TIMEOUT = Duration.ofSeconds(2);
-
-    /** How far a process's start may be from the file's {@code pidStarted} and still be its server's. */
-    static final Duration PID_START_SLACK = Duration.ofSeconds(1);
 
     /** The most of the file read: far more than a discovery file takes, so a huge file is refused, not read whole. */
     static final int MAX_BYTES = 64 << 10;
@@ -83,8 +108,11 @@ public final class ServerDiscovery {
      * @param version its Fornax4j version
      * @param token   what it takes as {@code Authorization: Bearer <token>}; prints as {@code [hidden]}
      * @param started when it started
-     * @param pidStarted when its process started, as the operating system says it: what tells it from another process
-     *                   given the same pid later; null in a file without it (the system wouldn't say)
+     * @param pidStarted when its process started, as the operating system says it; null in a file without it (the
+     *                   system wouldn't say). Written for clients, but not what {@link #find} checks a live pid by: a
+     *                   start time computed again later moves with the wall clock (Linux derives it from the boot
+     *                   time, which a clock step shifts) and differs inside a pid namespace, so {@link #answers} asks
+     *                   the server to prove itself instead
      */
     public record RunningServer(URI url, int port, long pid, String version, Secret token, Instant started,
                                 Instant pidStarted) {
@@ -100,16 +128,21 @@ public final class ServerDiscovery {
     }
 
     /**
-     * The running server for this user's data directory ({@link #dataDir()}), checked: its process is alive (and the
-     * one that started at {@code pidStarted}, when the file says) and its
-     * {@code GET /health} answers 200 to its token within 2 seconds. Empty when there is no file, it isn't format 1, or
-     * it is stale.
+     * The running server for this user's data directory ({@link #dataDir()}) on this machine, checked: its process is
+     * alive, and it proves it holds the file's token ({@link #answers}) within 2 seconds. Empty when there is no file,
+     * it isn't format 1, or it is stale.
      */
     public static Optional<RunningServer> find() { return find(dataDir()); }
 
     /** {@link #find()} for the server of the data directory {@code dataDir} (a {@code --data-dir}). */
-    public static Optional<RunningServer> find(Path dataDir) {
-        return read(file(dataDir)).filter(s -> answers(s, ServerDiscovery::alive, HEALTH_TIMEOUT));
+    public static Optional<RunningServer> find(Path dataDir) { return find(dataDir, hostName()); }
+
+    /**
+     * {@link #find(Path)} for the machine {@code host} names, as {@link #hostName()} gives it: the server's own side
+     * (which takes the host name once, as it starts), and tests.
+     */
+    public static Optional<RunningServer> find(Path dataDir, String host) {
+        return read(file(dataDir, host)).filter(s -> answers(s, ServerDiscovery::alive, HEALTH_TIMEOUT));
     }
 
     /**
@@ -187,13 +220,13 @@ public final class ServerDiscovery {
         Map<String, Object> doc;
         try { doc = Json.map(Json.parse(json)); }
         catch (IllegalArgumentException e) { return Optional.empty(); }
-        if (doc == null || !(doc.get("format") instanceof Long format) || format != FORMAT) return Optional.empty();
-        if (!(doc.get("url") instanceof String url) || !(doc.get("port") instanceof Long port)
-                || !(doc.get("pid") instanceof Long pid) || !(doc.get("version") instanceof String version)
-                || !(doc.get("token") instanceof String token) || !(doc.get("started") instanceof String started))
+        if (doc == null || !(doc.get(FIELD_FORMAT) instanceof Long format) || format != FORMAT) return Optional.empty();
+        if (!(doc.get(FIELD_URL) instanceof String url) || !(doc.get(FIELD_PORT) instanceof Long port)
+                || !(doc.get(FIELD_PID) instanceof Long pid) || !(doc.get(FIELD_VERSION) instanceof String version)
+                || !(doc.get(FIELD_TOKEN) instanceof String token) || !(doc.get(FIELD_STARTED) instanceof String started))
             return Optional.empty();
-        Object since = doc.get("pidStarted");   // optional, but no server when it is there and isn't a time
-        if (doc.containsKey("pidStarted") && !(since instanceof String)) return Optional.empty();
+        Object since = doc.get(FIELD_PID_STARTED);   // optional, but no server when it is there and isn't a time
+        if (doc.containsKey(FIELD_PID_STARTED) && !(since instanceof String)) return Optional.empty();
         // the token goes into a header as it is: one that isn't RFC 6750's b64token (a server never writes one) could
         // break the request, or add a header to it
         if (port < 1 || port > 65535 || pid < 1 || !token.matches("[A-Za-z0-9._~+/-]+=*")) return Optional.empty();
@@ -226,38 +259,159 @@ public final class ServerDiscovery {
     }
 
     /**
-     * The stale check: whether the server's process is {@code alive} ({@link #alive(RunningServer)}), and only then
-     * whether its {@code GET /health} answers 200 to its token within {@code timeout}, all told. Never
-     * through a proxy, which the JVM's default proxy selector may name for loopback too (an {@code http.nonProxyHosts}
-     * set without it): the token goes to the loopback address and nowhere else.
+     * The stale check: whether the server's process is {@code alive} (a pid no process has is stale at once, with no
+     * call), and only then whether the process listening at its {@code url} proves it holds the file's token, within
+     * {@code timeout} all told. It is challenged, not sent the token: a crashed server's pid given to another process,
+     * or its port taken by another program (another user's, even), must never be handed it. So
+     * {@code GET <url>/health} goes without {@code Authorization}, with
+     * {@code X-Desk-Challenge: <nonce>.<mac>}: 16 fresh random bytes and {@code HMAC-SHA256(K, "fornax-challenge.v1." +
+     * nonce)}, both unpadded base64url, K being {@code SHA-256(token)}. The server is the file's only if the reply, of
+     * any status (one with API keys refuses the request, 401, and answers it anyway), carries one
+     * {@code X-Desk-Attestation} equal to {@code base64url(HMAC-SHA256(K, "fornax-attest.v1." + nonce))}, compared in
+     * constant time. This replaces checking the process's start time against {@code pidStarted}: computed again later,
+     * that moves with the wall clock (Linux derives it from the boot time, which a clock step such as chrony's makestep
+     * or WSL's resync shifts) and differs inside a pid namespace (a Flatpak or Snap client), which would call a live
+     * server stale for the rest of its life. Never through a proxy, which the JVM's default proxy selector may name for
+     * loopback too (an {@code http.nonProxyHosts} set without it).
      */
     static boolean answers(RunningServer s, Predicate<RunningServer> alive, Duration timeout) {
         if (!alive.test(s)) return false;
+        byte[] key = sha256(s.token().reveal());
+        byte[] raw = new byte[16];
+        RANDOM.nextBytes(raw);
+        String nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
+        String challenge = nonce + "." + new String(mac(key, CHALLENGE_LABEL, nonce), StandardCharsets.US_ASCII);
         try (HttpClient http = HttpClient.newBuilder().connectTimeout(timeout).proxy(HttpClient.Builder.NO_PROXY).build()) {
             var request = HttpRequest.newBuilder(URI.create(s.url() + "/health")).timeout(timeout)
-                    .header("Authorization", "Bearer " + s.token().reveal()).GET().build();
+                    .header(CHALLENGE_HEADER, challenge).GET().build();
             var reply = http.sendAsync(request, HttpResponse.BodyHandlers.discarding());
-            try { return reply.get(timeout.toNanos(), TimeUnit.NANOSECONDS).statusCode() == 200; }
+            List<String> answer;
+            try { answer = reply.get(timeout.toNanos(), TimeUnit.NANOSECONDS).headers().allValues(ANSWER_HEADER); }
             catch (TimeoutException | ExecutionException e) { reply.cancel(true); return false; }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+            // one answer, as the server sends: more could each name a different nonce
+            return answer.size() == 1 && MessageDigest.isEqual(mac(key, ANSWER_LABEL, nonce),
+                    answer.get(0).strip().getBytes(StandardCharsets.US_ASCII));
         }
     }
 
-    /**
-     * Whether the server's process is alive and, when the file says when it started ({@code pidStarted}), is the one
-     * that started then, to within {@link #PID_START_SLACK}: a crashed server's pid given to another process, which may
-     * be another user's listening on the same port, is never sent the token. Without {@code pidStarted}, the pid alone.
-     */
-    static boolean alive(RunningServer s) {
-        var process = ProcessHandle.of(s.pid()).filter(ProcessHandle::isAlive);
-        if (process.isEmpty()) return false;
-        if (s.pidStarted() == null) return true;
-        return process.get().info().startInstant()
-                .filter(at -> Duration.between(at, s.pidStarted()).abs().compareTo(PID_START_SLACK) <= 0).isPresent();
+    /** {@code base64url(HMAC-SHA256(key, label + nonce))}, unpadded, as ASCII: the form the server sends and compares. */
+    private static byte[] mac(byte[] key, String label, String nonce) {
+        try {
+            Mac hmac = Mac.getInstance("HmacSHA256");
+            hmac.init(new SecretKeySpec(key, "HmacSHA256"));
+            return Base64.getUrlEncoder().withoutPadding()
+                    .encode(hmac.doFinal((label + nonce).getBytes(StandardCharsets.US_ASCII)));
+        } catch (GeneralSecurityException e) {
+            throw new IllegalStateException("every JDK has HmacSHA256", e);
+        }
     }
 
-    /** The discovery file of the data directory {@code dataDir}. */
-    public static Path file(Path dataDir) { return dataDir.resolve(FILE_NAME); }
+    /** The token's SHA-256, of its UTF-8: the key both sides MAC with, as the server keeps only keys' digests. */
+    private static byte[] sha256(String token) {
+        try { return MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)); }
+        catch (GeneralSecurityException e) { throw new IllegalStateException("every JDK has SHA-256", e); }
+    }
+
+    /**
+     * Whether the server's process is alive: a file whose pid no process has is stale, and nothing is asked. A live
+     * pid may still be another process's, which {@link #answers} finds out.
+     */
+    static boolean alive(RunningServer s) {
+        return ProcessHandle.of(s.pid()).filter(ProcessHandle::isAlive).isPresent();
+    }
+
+    /** The discovery file of the data directory {@code dataDir}, for this machine ({@link #hostDir(Path)}). */
+    public static Path file(Path dataDir) { return file(dataDir, hostName()); }
+
+    /** The discovery file of the data directory {@code dataDir} for the machine {@code host} names ({@link #hostName()}). */
+    public static Path file(Path dataDir, String host) { return hostDir(dataDir, host).resolve(FILE_NAME); }
+
+    /**
+     * This machine's folder in the data directory {@code dataDir}, {@code <dataDir>/<host>}, where its server's
+     * discovery file and lock are: a data directory machines share (a home folder on NFS) gives each machine its own
+     * server, as a server's loopback URL only answers on its own machine. Pins and the rest stay in {@code dataDir}.
+     */
+    public static Path hostDir(Path dataDir) { return hostDir(dataDir, hostName()); }
+
+    /** {@link #hostDir(Path)} for the machine {@code host} names; {@code host} is normalised ({@link #normalizeHost}). */
+    public static Path hostDir(Path dataDir, String host) { return dataDir.resolve(normalizeHost(host)); }
+
+    /**
+     * This machine's name, as the folder its discovery file is in has it: the operating system's host name, as C's
+     * {@code gethostname()} gives it (Node's {@code os.hostname()}, Python's {@code socket.gethostname()}), normalised
+     * ({@link #normalizeHost}). Never looked up in DNS ({@code InetAddress.getLocalHost()} may, and throws when the
+     * name doesn't resolve): on Linux {@code /proc/sys/kernel/hostname}; on macOS and Windows the system's
+     * {@code hostname} command, which prints {@code gethostname()}, with a 2-second bound (on Windows
+     * {@code COMPUTERNAME} is the NetBIOS name, cut to 15 characters, so only a fallback); then {@code HOSTNAME};
+     * then {@code localhost}. Read each time, not kept: it is a few milliseconds, and a server reads it once as it starts.
+     */
+    public static String hostName() {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        String name = null;
+        if (os.startsWith("linux")) name = firstLine(Path.of("/proc/sys/kernel/hostname"));
+        else if (os.startsWith("mac")) name = command("/bin/hostname");
+        else if (os.startsWith("windows")) {
+            String root = System.getenv("SystemRoot");
+            if (root != null && !root.isBlank()) name = command(Path.of(root, "System32", "hostname.exe").toString());
+            if (blank(name)) name = System.getenv("COMPUTERNAME");
+        }
+        if (blank(name)) name = command("/bin/hostname");   // the BSDs and others: where it is, it prints gethostname()
+        if (blank(name)) name = System.getenv("HOSTNAME");
+        return normalizeHost(name);
+    }
+
+    /**
+     * A host name as a folder's name, the same in every language that reads the file: the first label (before the
+     * first {@code .}, as macOS changes the rest with the network, {@code .local} or {@code .lan}), ASCII letters
+     * lowercased, then every code point outside {@code [a-z0-9-]} replaced by one {@code -}; {@code localhost} when
+     * nothing is left. Only ASCII is lowercased, as languages lowercase the rest differently (the Kelvin sign is
+     * {@code k} to some), and it becomes {@code -} anyway. Never a path's {@code .} or {@code ..}, nor a separator.
+     */
+    public static String normalizeHost(String name) {
+        if (name == null) return "localhost";
+        String s = name.strip();
+        int dot = s.indexOf('.');
+        if (dot >= 0) s = s.substring(0, dot);
+        var b = new StringBuilder();
+        s.codePoints().forEach(c -> {
+            if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+            b.append(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' ? (char) c : '-');
+        });
+        return b.isEmpty() ? "localhost" : b.toString();
+    }
+
+    private static boolean blank(String s) { return s == null || s.isBlank(); }
+
+    /** The file's first line, stripped; null when it can't be read. */
+    private static String firstLine(Path file) {
+        try (var lines = Files.lines(file)) { return lines.findFirst().map(String::strip).orElse(null); }
+        catch (IOException | RuntimeException e) { return null; }
+    }
+
+    /**
+     * What a command prints, its first line stripped, if it exits 0 within 2 seconds; else null. Its output is a line,
+     * which fits the pipe, so it is read after it exits.
+     */
+    private static String command(String program) {
+        if (!Files.isExecutable(Path.of(program))) return null;
+        Process p = null;
+        try {
+            p = new ProcessBuilder(program).redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            p.getOutputStream().close();
+            if (!p.waitFor(2, TimeUnit.SECONDS) || p.exitValue() != 0) return null;
+            String out = new String(p.getInputStream().readNBytes(1024), StandardCharsets.UTF_8).strip();
+            int nl = out.indexOf('\n');
+            return nl < 0 ? out : out.substring(0, nl).strip();
+        } catch (IOException | RuntimeException e) {
+            return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return null;
+        } finally {
+            if (p != null) p.destroyForcibly();
+        }
+    }
 
     /**
      * The data directory a server uses unless told otherwise, and so where its discovery file is: {@value #DATA_DIR_ENV}
@@ -267,8 +421,11 @@ public final class ServerDiscovery {
         return dataDir(System::getenv, System.getProperty("os.name"), System.getProperty("user.home"));
     }
 
-    /** {@link #dataDir()} with the environment, the OS's name and the home directory given, for a test. */
-    static Path dataDir(UnaryOperator<String> env, String osName, String home) {
+    /**
+     * {@link #dataDir()} with the environment, the OS's name and the home directory given: for {@code fornax server}'s
+     * default {@code --data-dir}, which has its own environment, and tests.
+     */
+    public static Path dataDir(UnaryOperator<String> env, String osName, String home) {
         String dir = env.apply(DATA_DIR_ENV);
         return dir != null && !dir.isBlank() ? Path.of(dir) : defaultDataDir(osName, env, home);
     }

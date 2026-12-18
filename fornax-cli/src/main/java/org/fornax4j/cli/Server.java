@@ -155,14 +155,15 @@ final class Server {
     static final String DATA_DIR_ENV = ServerDiscovery.DATA_DIR_ENV;
 
     /**
-     * {@code --data-dir}: {@value #DATA_DIR_ENV} if set, else the platform's place for an application's own data
-     * ({@link ServerDiscovery#defaultDataDir}, which a client finds the server's discovery file by too).
+     * {@code --data-dir}, else what a client looks in ({@link ServerDiscovery#dataDir}: {@value #DATA_DIR_ENV} if set
+     * and not blank, else the platform's place for an application's own data), read from {@code env}, the
+     * environment this command was given: the server and its clients find the discovery file by the same rule.
      */
     static Path dataDir(Args a, java.util.function.UnaryOperator<String> env) {
-        String dir = a.option("data-dir", blankAsNone(env.apply(DATA_DIR_ENV)));
+        String dir = a.option("data-dir", null);
         if (dir != null && dir.isBlank()) throw new UsageException("--data-dir needs a directory");
         return dir != null ? Path.of(dir)
-                : ServerDiscovery.defaultDataDir(System.getProperty("os.name"), System::getenv, System.getProperty("user.home"));
+                : ServerDiscovery.dataDir(env, System.getProperty("os.name"), System.getProperty("user.home"));
     }
 
     /** The default data directory, as the usage says it for this platform. */

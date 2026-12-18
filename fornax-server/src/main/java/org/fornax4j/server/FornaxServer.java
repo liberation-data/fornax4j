@@ -157,7 +157,8 @@ import java.util.function.Function;
  * or a {@link Builder#keysFile}, it refuses a request without {@code Authorization: Bearer <key>} for one of them. With
  * keys, it also answers a key holder's {@code X-Desk-Challenge} on every response to a request past the Host and
  * Origin checks ({@code X-Desk-Attestation}, with {@code Cache-Control: no-store}), so that a client can tell it from
- * another process that took its port before sending its key. Errors are OpenAI's: {@code {"error": {"message",
+ * another process that took its port before sending its key; with {@link Builder#discovery}, the discovery file's
+ * token answers too, keys or not. Errors are OpenAI's: {@code {"error": {"message",
  * "type", "param", "code"}}} with the HTTP status; a 500's message has each local path cut to its file name (the
  * {@link Builder#log} keeps it). A refused request's body is read first, up to 64 KB more of it, so that its client
  * gets the error rather than a reset; past that, the error says {@code Connection: close}.
@@ -282,7 +283,10 @@ public final class FornaxServer implements AutoCloseable {
         var given = keys(b.apiKey, b.keysFile, log, b.nanos);
         this.keys = discovery == null ? given : discovery.admitting(given);
         this.origins = Set.copyOf(b.cors);
-        this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys);
+        // a keyless server answers a challenge with the token too, so a client can prove it before joining; it still
+        // lets every request in (with keys, the token is one of them, which answers as the others do)
+        this.guard = new Guard(address.isLoopbackAddress(), b.cors, keys,
+                discovery != null && given == null ? discovery.attesting() : null);
         this.pluginStopTimeout = b.pluginStopTimeout;
         Map<String, AppRoute> routes = new LinkedHashMap<>(b.appRoutes);
         this.voice = b.voicePlugin != null;
@@ -2441,6 +2445,8 @@ public final class FornaxServer implements AutoCloseable {
         private String voicePlugin;
         private boolean discovery;
         private Duration discoveryWait = Discovery.WAIT;
+        /** The machine's name for the discovery folder; null for {@link org.fornax4j.api.ServerDiscovery#hostName()}. */
+        private String discoveryHost;
 
         private Builder() {}
 
@@ -2495,15 +2501,17 @@ public final class FornaxServer implements AutoCloseable {
         public Builder dataDir(java.nio.file.Path dir) { this.dataDir = dir; return this; }
 
         /**
-         * Whether clients on this machine may find the server through the discovery file in its {@link #dataDir}
-         * ({@link org.fornax4j.api.ServerDiscovery}), off by default; {@code fornax server} turns it on unless
-         * {@code --no-discovery}. With it, {@link #build} takes an exclusive lock on {@code server.lock} there, held until
-         * the server has closed, so one data directory has one server: when another server holds it, the build waits up
-         * to 10 seconds for that one's {@code server.json} and fails with an {@link AlreadyRunningException} naming it
-         * (or saying it is starting). Once the server answers, {@link FornaxServer#start} writes {@code server.json},
-         * owner-only, with its loopback URL, port, process, version, the time it started and a token made for this
-         * start, which it takes as {@code Authorization: Bearer <token>} beside the {@link #apiKey} and the
-         * {@link #keysFile}'s keys (a server with neither takes every request, the token's included). The token is never
+         * Whether clients on this machine may find the server through the discovery file in this machine's folder of
+         * its {@link #dataDir} ({@link org.fornax4j.api.ServerDiscovery#hostDir}), off by default; {@code fornax server}
+         * turns it on unless {@code --no-discovery}. With it, {@link #build} takes an exclusive lock on
+         * {@code server.lock} there, held until the server has closed, so one data directory has one server on each
+         * machine: when another server holds it, the build waits up to 10 seconds for that one's {@code server.json}
+         * and fails with an {@link AlreadyRunningException} naming it (or saying it is starting). Once the server
+         * answers, {@link FornaxServer#start} writes {@code server.json}, owner-only, with its loopback URL, port,
+         * process, version, the time it started and a token made for this start, which it takes as
+         * {@code Authorization: Bearer <token>} beside the {@link #apiKey} and the {@link #keysFile}'s keys (a server
+         * with neither takes every request, the token's included), and answers a challenge with
+         * ({@code X-Desk-Challenge}, keys or not), so a client can prove the server before sending it. The token is never
          * logged. Closing deletes the file if it still names this process. A server listening on an address other than
          * loopback or every interface (0.0.0.0) doesn't answer at a loopback URL, so it writes no file and takes no lock,
          * and says so in the log.
@@ -2514,6 +2522,9 @@ public final class FornaxServer implements AutoCloseable {
 
         /** How long {@link #build} waits for the server holding the lock to write its file ({@link #discovery}): tests. */
         Builder discoveryWait(Duration wait) { this.discoveryWait = Objects.requireNonNull(wait, "wait"); return this; }
+
+        /** The machine's name its discovery folder is named by, in place of this one's ({@link #discovery}): tests. */
+        Builder discoveryHost(String host) { this.discoveryHost = Objects.requireNonNull(host, "host"); return this; }
 
         /**
          * The plugins file: which plugins to load ({@link org.fornax4j.api.plugin.ServerPlugin}), each
@@ -2901,7 +2912,9 @@ public final class FornaxServer implements AutoCloseable {
             if (dataDir == null)
                 throw new IllegalArgumentException("discovery needs a data directory, where its server.json is written: set dataDir");
             InetAddress address = InetAddress.getByName(host);
-            if (address.isLoopbackAddress() || address.isAnyLocalAddress()) return Discovery.take(dataDir, discoveryWait);
+            if (address.isLoopbackAddress() || address.isAnyLocalAddress())
+                return Discovery.take(dataDir, discoveryHost != null ? discoveryHost
+                        : org.fornax4j.api.ServerDiscovery.hostName(), discoveryWait);
             log.accept("not writing " + org.fornax4j.api.ServerDiscovery.FILE_NAME + ": listening on " + host
                     + ", not loopback, the server doesn't answer at a loopback URL; clients find it by its URL");
             return null;
