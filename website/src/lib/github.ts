@@ -135,6 +135,8 @@ export interface LinuxInstall {
     kind: 'rpm' | 'deb';
     distro: string;
     command: string;
+    /** Installs the file once downloaded, from the folder it is in. */
+    fileCommand: string;
     url: string;
     file: string;
     size: string;
@@ -145,8 +147,8 @@ export function studioInstalls(release: StudioRelease | undefined): LinuxInstall
     return (release?.linux ?? []).flatMap((d): LinuxInstall[] => {
         const file = d.url.split('/').pop() ?? '';
         const it = { url: d.url, file, size: d.size };
-        if (file.endsWith('.rpm')) return [{ ...it, kind: 'rpm', distro: 'Fedora / RHEL', command: `sudo dnf install ${d.url}` }];
-        if (file.endsWith('.deb')) return [{ ...it, kind: 'deb', distro: 'Debian / Ubuntu', command: `curl -LO ${d.url} && sudo apt install ./${file}` }];
+        if (file.endsWith('.rpm')) return [{ ...it, kind: 'rpm', distro: 'Fedora / RHEL', command: `sudo dnf install ${d.url}`, fileCommand: `sudo dnf install ./${file}` }];
+        if (file.endsWith('.deb')) return [{ ...it, kind: 'deb', distro: 'Debian / Ubuntu', command: `curl -LO ${d.url} && sudo apt install ./${file}`, fileCommand: `sudo apt install ./${file}` }];
         return [];
     });
 }

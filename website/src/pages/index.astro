@@ -971,7 +971,7 @@ const theme = 'vitesse-dark';
                                                     <code>{it.command}</code>
                                                     <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H6a2 2 0 0 0-2 2v12h2V3h10zm3 4H10a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H10V7h9z" fill="currentColor" /></svg>
                                                 </button>
-                                                <p class="pick-file">Paste it into a terminal to download and install in one step. If you used the button, install the file with <code>sudo {it.kind === 'deb' ? 'apt' : 'dnf'} install ./{it.file}</code> where it downloaded: a software centre can't open a local package by double-click.</p>
+                                                <p class="pick-file">Paste it into a terminal to download and install in one step. If you used the button, install the file with <code>{it.fileCommand}</code> in the folder it downloaded to: a software centre can't open a local package by double-click.</p>
                                             </div>
                                         ))}
                                         <p class="install-hint">It needs your GPU's Vulkan driver.</p>
