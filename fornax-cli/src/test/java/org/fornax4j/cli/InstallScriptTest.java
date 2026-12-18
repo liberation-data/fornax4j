@@ -588,6 +588,29 @@ class InstallScriptTest {
     }
 
     @Test
+    void fixesFornaxAndSaysWhatItCantFixInAServerThatIsntTheUsers() throws Exception {
+        // id's calls: the folder that holds fornax, fornax, then server
+        oldDataDir(data());
+        Run r = install(someoneElseAfter(2));
+        assertEquals(0, r.code(), r.output());
+        assertEquals("1755", mode(data()));
+        assertEquals("775", mode(data().resolve("server")));
+        assertTrue(r.output().contains("Fixed:   chmod go-w \"" + data() + "\""), r.output());
+        assertTrue(r.output().contains("left " + data().resolve("server") + " as it is, as it isn't yours"),
+                r.output());
+    }
+
+    @Test
+    void fixesFornaxWithoutAServerFolder() throws Exception {
+        folder(data(), "775");
+        Run r = install();
+        assertEquals(0, r.code(), r.output());
+        assertEquals("755", mode(data()));
+        assertFalse(Files.exists(data().resolve("server")));
+        assertFalse(r.output().contains("left "), r.output());
+    }
+
+    @Test
     void goesIntoNoFolderOfSomeoneElses() throws Exception {
         // fornax needs no change, but whoever it belongs to could put a link in server's place before the chmod
         oldDataDir(data());
