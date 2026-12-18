@@ -510,24 +510,26 @@ const theme = 'vitesse-dark';
             .version:hover, .version:focus-visible { color: inherit; border-color: currentColor; }
             .install-hint { margin: 0; max-width: 560px; font-size: 14px; line-height: 1.5; color: var(--muted); }
             .install-hint code { overflow-wrap: anywhere; }
-            /* Linux: choose the system and get its command to copy; the file itself is the second way. Radios, so it's a
-               keyboard-ready picker that needs no script, and the other system stays in sight. */
-            .pick { margin: 0; padding: 0; border: 0; min-width: 0; max-width: 720px; display: grid; gap: 12px; }
-            .pick legend { padding: 0; font-size: 14px; color: var(--muted); margin-bottom: 8px; }
-            .pick-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
-            .pick input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-            .pick label { min-height: 44px; padding: 0 18px; display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--ink); font-weight: 500; font-size: 15px; cursor: pointer; }
-            .pick label:hover { border-color: #a33a0c; }
-            .pick input:checked + label { background: #a33a0c; border-color: #a33a0c; color: #fff; }
+            /* Each column's heading row is one height, so the download buttons below line up row for row. */
+            .platform-head { min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+            /* Linux: the system is chosen in the heading row with a segmented control, not a filled button, so a choice
+               doesn't look like a download. Radios, so it's keyboard-ready with no script; the track is the heading row's 44 px, and each segment's hit area is that tall. */
+            .seg { margin: 0; padding: 4px; border: 1px solid #9a8276; border-radius: 10px; background: var(--tint); display: inline-flex; gap: 4px; min-width: 0; }
+            .seg-legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+            .seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+            .seg label { position: relative; min-height: 34px; padding: 0 12px; display: inline-flex; align-items: center; border-radius: 6px; color: var(--muted); font-weight: 500; font-size: 14px; cursor: pointer; white-space: nowrap; }
+            .seg label::after { content: ''; position: absolute; inset: -5px 0; }
+            .seg label:hover { color: var(--ink); }
+            .seg input:checked + label { background: var(--card); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(42, 20, 8, 0.16); }
             /* Forced colours drop the fill: the chosen one takes the system's selection colours. */
-            @media (forced-colors: active) { .pick input:checked + label { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; } }
-            .pick input:focus-visible + label { outline: 3px solid #a33a0c; outline-offset: 2px; }
-            .pick-way { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; }
-            /* A browser without :has shows both commands. */
+            @media (forced-colors: active) { .seg input:checked + label { forced-color-adjust: none; background: Highlight; color: HighlightText; } }
+            .seg input:focus-visible + label { outline: 3px solid var(--ember); outline-offset: 2px; }
+            .pick-way { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; min-width: 0; max-width: 720px; }
+            /* A browser without :has shows both systems' buttons and commands. */
             @supports selector(:has(a)) {
-                .pick:has(#pick-rpm:checked) .pick-way-deb, .pick:has(#pick-deb:checked) .pick-way-rpm { display: none; }
+                .linux:has(#pick-rpm:checked) .pick-way-deb, .linux:has(#pick-deb:checked) .pick-way-rpm { display: none; }
             }
-            .pick-file { margin: 0; font-size: 14px; color: var(--muted); }
+            .pick-file { margin: 0; font-size: 14px; line-height: 1.5; color: var(--muted); }
             .copy.light { border-color: var(--line); background: #fff; color: var(--ink); text-align: left; width: 100%; justify-content: space-between; }
             .copy.light code { color: var(--ink); overflow-wrap: anywhere; font-size: 13px; }
             .copy.light svg { flex: none; }
@@ -933,7 +935,7 @@ const theme = 'vitesse-dark';
                             <div class="downloads">
                                 {studio.mac.appleSilicon && (
                                     <div class="platform">
-                                        <h3>macOS <span class="arch">(Metal)</span></h3>
+                                        <div class="platform-head"><h3>macOS <span class="arch">(Metal)</span></h3></div>
                                         <div class="dl-buttons">
                                             {studio.mac.appleSilicon && (
                                                 <a class="dl-button primary" href={studio.mac.appleSilicon.url} data-thanks>
@@ -944,26 +946,33 @@ const theme = 'vitesse-dark';
                                         <p class="install-hint">Open the <code>.dmg</code> and drag Fornax4j Studio to Applications.</p>
                                     </div>
                                 )}
-                                {studio.linux.length > 0 && (
-                                    <div class="platform">
-                                        <h3>Linux <span class="arch">(x64, Vulkan)</span></h3>
-                                        <fieldset class="pick">
-                                            <legend>Which Linux?</legend>
-                                            <div class="pick-tabs">
-                                                {linuxInstalls.map((it, n) => (
-                                                    <span><input type="radio" name="fornax-linux" id={`pick-${it.kind}`} checked={n === 0} /><label for={`pick-${it.kind}`}>{it.distro}</label></span>
-                                                ))}
-                                            </div>
-                                            {linuxInstalls.map((it) => (
-                                                <div class={`pick-way pick-way-${it.kind}`}>
-                                                    <button type="button" class="copy light" data-copy={it.command} data-thanks aria-label={`Copy the ${it.distro} install command`}>
-                                                        <code>{it.command}</code>
-                                                        <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H6a2 2 0 0 0-2 2v12h2V3h10zm3 4H10a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H10V7h9z" fill="currentColor" /></svg>
-                                                    </button>
-                                                    <p class="pick-file">Paste it into a terminal. Or <a href={it.url} data-thanks>download {it.file} ({it.size})</a>.</p>
+                                {linuxInstalls.length > 0 && (
+                                    <div class="platform linux">
+                                        <div class="platform-head">
+                                            <h3>Linux <span class="arch">(x64, Vulkan)</span></h3>
+                                            {linuxInstalls.length > 1 && (
+                                                <fieldset class="seg">
+                                                    <legend class="seg-legend">Which Linux?</legend>
+                                                    {linuxInstalls.map((it, n) => (
+                                                        <span><input type="radio" name="fornax-linux" id={`pick-${it.kind}`} checked={n === 0} /><label for={`pick-${it.kind}`}>{it.distro}</label></span>
+                                                    ))}
+                                                </fieldset>
+                                            )}
+                                        </div>
+                                        {linuxInstalls.map((it) => (
+                                            <div class={`pick-way pick-way-${it.kind}`}>
+                                                <div class="dl-buttons">
+                                                    <a class="dl-button primary" href={it.url} data-thanks>
+                                                        {it.distro} <span class="dl-meta">.{it.kind} · {it.size}</span>
+                                                    </a>
                                                 </div>
-                                            ))}
-                                        </fieldset>
+                                                <button type="button" class="copy light" data-copy={it.command} data-thanks aria-label={`Copy the ${it.distro} install command`}>
+                                                    <code>{it.command}</code>
+                                                    <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H6a2 2 0 0 0-2 2v12h2V3h10zm3 4H10a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H10V7h9z" fill="currentColor" /></svg>
+                                                </button>
+                                                <p class="pick-file">Or paste this into a terminal: it downloads and installs the package.</p>
+                                            </div>
+                                        ))}
                                         <p class="install-hint">It needs your GPU's Vulkan driver. A software centre can't open a local package by double-click, so use the terminal for a downloaded file too.</p>
                                     </div>
                                 )}
