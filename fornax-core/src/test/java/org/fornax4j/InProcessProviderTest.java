@@ -1573,6 +1573,26 @@ class InProcessProviderTest {
         }
     }
 
+    /**
+     * A call made inside another's work, on its thread (a progress callback using a second model), is inside the outer
+     * call's turn, so its time is the outer's already: counted once, not twice (#940).
+     */
+    @Test
+    void aCallInsideAnotherIsCountedOnce() throws Exception {
+        String outer = chatGguf("outer.gguf").toString(), inner = chatGguf("inner.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            var m = new Metered();
+            UsageMeter.where(m, () -> p.call(outer, Capability.CHAT, (Engine e) -> {
+                p.call(inner, Capability.CHAT, (Engine x) -> { sleep(30); return x; });
+                return e;
+            }));
+            assertEquals(1, m.gpu.size(), "the outer turn alone: " + m.gpu);
+            assertEquals(2, m.loaded.size(), "both loads: " + m.loaded);
+            UsageMeter.where(m, () -> p.call(inner, Capability.CHAT, (Engine x) -> x));
+            assertEquals(2, m.gpu.size(), "a call after it is its own again");
+        }
+    }
+
     /** An async call takes its caller's meter as it is made, for the pool's thread that runs it, as it takes the class. */
     @Test
     void anAsyncCallCarriesItsCallersMeter() throws Exception {

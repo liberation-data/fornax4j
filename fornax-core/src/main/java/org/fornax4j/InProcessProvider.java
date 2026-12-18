@@ -608,7 +608,12 @@ public abstract class InProcessProvider implements LocalProvider {
                 long asked = System.nanoTime();
                 GpuGate.Turn[] held = {null};
                 // a model on the CPU takes no turn (null: none to close): it doesn't contend for the GPU
-                try (GpuGate.Turn turn = bound != null && !bound.onGpu() ? null : GpuGate.of(DEVICE).enter(GpuClasses.of(priority),
+                boolean onCpu = bound != null && !bound.onGpu();
+                // the meter counting a turn open on this thread, if any: a call inside its work is inside its turn too
+                UsageMeter meter = UsageMeter.current().orElse(null), counting = METERING.get();
+                boolean outermost = !onCpu && meter != null && counting != meter;
+                if (outermost) METERING.set(meter);
+                try (GpuGate.Turn turn = onCpu ? null : GpuGate.of(DEVICE).enter(GpuClasses.of(priority),
                         LocalModels.key(use, id), () -> closed || runtime.closed() || cancelled.getAsBoolean())) {
                     held[0] = turn;
                     if (bound != null && turn != null) bound.bindTurn(turn);
@@ -617,9 +622,14 @@ public abstract class InProcessProvider implements LocalProvider {
                     gpuWaited = turn == null ? Duration.ZERO : turn.waited();
                 } finally {
                     // the caller's meter (UsageMeter#where): the turn's wall time less its waits, failed or not, as it held
-                    // the GPU either way. A turn refused at its start (cancelled while it waited) held nothing
-                    if (held[0] != null)
-                        UsageMeter.gpuHeld(Duration.ofNanos(Math.max(0, System.nanoTime() - asked - held[0].waited().toNanos())));
+                    // the GPU either way. A turn refused at its start (cancelled while it waited) held nothing; one inside
+                    // another's work on this thread is the outer's time already
+                    if (outermost) {
+                        if (counting == null) METERING.remove();
+                        else METERING.set(counting);
+                        if (held[0] != null)
+                            UsageMeter.gpuHeld(Duration.ofNanos(Math.max(0, System.nanoTime() - asked - held[0].waited().toNanos())));
+                    }
                 }
                 checkOpen();   // stopped by close(): what it gave back is cut short
                 long done = System.nanoTime();
@@ -833,6 +843,9 @@ public abstract class InProcessProvider implements LocalProvider {
      * devices of their own, the key comes from the model's.
      */
     static final String DEVICE = "0";
+
+    /** The meter whose call holds a turn on this thread now ({@link #call}): a call inside that one's work tells it nothing. */
+    private static final ThreadLocal<UsageMeter> METERING = new ThreadLocal<>();
 
     /** Numbers the live transcriptions' threads. */
     private static final java.util.concurrent.atomic.AtomicInteger LISTENINGS = new java.util.concurrent.atomic.AtomicInteger();
