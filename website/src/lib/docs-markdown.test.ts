@@ -211,6 +211,23 @@ test('the few HTML elements the pages use become Markdown', () => {
     ].join('\n'));
 });
 
+test('a screenshot in both themes, a pair of <img>, becomes its light image alone', () => {
+    assert.equal(body(flatten(page([
+        'Turn it on.',
+        '',
+        '<img class="dark:sl-hidden" src="/guides/a-light.webp" width="560" height="560" alt="The switch, on" />',
+        '<img class="light:sl-hidden" src="/guides/a-dark.webp" width="560" height="560" alt="The switch, on" />',
+        '',
+        'Then restart.',
+    ].join('\n')), ctx())), [
+        'Turn it on.',
+        '',
+        '![The switch, on](https://fornax4j.org/guides/a-light.webp)',
+        '',
+        'Then restart.',
+    ].join('\n'));
+});
+
 test('what it can\'t flatten is an error, never dropped text', () => {
     const fails = (src: string, why: RegExp) => assert.throws(() => flatten(page(src), ctx()), (e: Error) => e instanceof FlattenError && why.test(e.message));
     fails('<Unknown />', /doesn't know: <Unknown/);

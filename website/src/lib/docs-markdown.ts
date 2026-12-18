@@ -350,9 +350,14 @@ const html = (md: string, pageUrl: string): string => {
             }
             return `[${kind === 'audio' ? 'Listen' : 'Watch'}](${absolute(src, pageUrl)})`;
         })
-        .replace(/<img((?:\s[^>]*)?)\/?>/g, (_, attrs: string) => {
+        // A screenshot shown in both themes is a pair of <img>, one hidden in each (Starlight's light:sl-hidden and
+        // dark:sl-hidden): the light one stands for both, so the dark one, hidden in the light theme, is dropped.
+        .replace(/<img((?:\s[^>]*)?)\/?>(\n?)/g, (_, attrs: string, end: string) => {
             const src = attr(attrs, 'src');
-            return src ? `![${attr(attrs, 'alt') ?? ''}](${src})` : '';
+            if ((attr(attrs, 'class') ?? '').split(/\s+/).includes('light:sl-hidden')) {
+                return '';
+            }
+            return (src ? `![${attr(attrs, 'alt') ?? ''}](${src})` : '') + end;
         });
     const left = /<\/?[a-z][a-z0-9]*(?=[\s/>])[^>\n]{0,50}>?/.exec(md);
     if (left) {

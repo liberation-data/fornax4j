@@ -16,7 +16,9 @@ import splash from '../assets/splash.jpg';
 import shareCard from '../assets/share-card.jpg';
 import lines from '../assets/lines-light.png';
 import logo from '../assets/logo.png';
-import studioDesktop from '../assets/studio-desktop.png';
+import studioAnatomy from '../assets/studio/anatomy-ltx-2.5.png';
+import studioSingleFile from '../assets/studio/anatomy-gpt-oss-20b.png';
+import studioFineTune from '../assets/studio/finetune-plan-ltx-2.5.png';
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { STUDIO, cliRelease, repoStars, studioInstalls, studioRelease, studioRepoPublic, studioUrl } from '../lib/github';
@@ -904,10 +906,23 @@ const theme = 'vitesse-dark';
                             watch it call tools, make an image or a song, and see what is loaded and how much memory it holds.
                             It runs Fornax4j in a JVM of its own, with its own Java, and finds the models in your Hugging Face cache.
                         </p>
+                        <p>
+                            Its Anatomy view draws each model in your cache as a plate: the parts it is made of, the file behind each part,
+                            and what flows from one to the next. Before you pull a fine-tune, it lays the fine-tune's files over the same plate,
+                            so you choose part by part what to take from it and what to keep from the set.
+                        </p>
                     </header>
                     <figure>
-                        <Image src={studioDesktop} widths={[800, 1600]} sizes="(max-width: 1264px) 100vw, 1200px" loading="lazy" alt="Fornax4j Studio in its dark theme with two windows on its desktop. Behind, the Chat window: Qwen3 4B Instruct answering a request for a haiku about a fornax and one sentence on what a fornax is for, at 68.7 tokens a second, with its time to the first token and token counts. In front, overlapping it, the Image window: FLUX.2 [klein] with its prompt, size and steps, and the image it made, a fornax's orange fire beside shelves of stoneware jars, generated in 2 minutes 17 seconds over 12 steps" />
-                        <figcaption>Chat with Qwen3 4B Instruct at 68.7 tokens a second, and an image from FLUX.2 [klein].</figcaption>
+                        <Image src={studioAnatomy} widths={[800, 1600, 2400]} sizes="(max-width: 1264px) 100vw, 1200px" loading="lazy" alt="LTX-2.5's anatomy in Fornax4j Studio: a video model in five parts, drawn as boxes with arrows between them. The prompt goes to the text encoder (13.1B parameters), its embeddings to the diffusion model (21.0B), whose video latents go to the upscaler (498M) and its sound latents to the audio VAE (182M); the larger latents go to the video VAE (726M), which makes the frames, and the audio VAE makes the soundtrack. A note on each part says what it does and names its file, precision and size, such as int8 and 20.0 GB for the diffusion model" />
+                        <figcaption>LTX-2.5's anatomy in Fornax4j Studio: five parts, the file behind each, and what flows between them.</figcaption>
+                    </figure>
+                    <figure>
+                        <Image src={studioSingleFile} widths={[800, 1600, 2400]} sizes="(max-width: 1264px) 100vw, 1200px" loading="lazy" alt="gpt-oss-20b's anatomy in Fornax4j Studio: a chat model in one file, drawn as a stack of 24 layers between the prompt and the reply, with its architecture (gpt-oss, 20.9B parameters), its context (131,072 tokens), its layers (24 deep, 2,880 wide), its tokenizer (BPE, 201,088 tokens), and its file, ggml-org/gpt-oss-20b-GGUF's gpt-oss-20b-MXFP4.gguf, 11.3 GB" />
+                        <figcaption>A model in one file: gpt-oss-20b, its 24 layers, context and tokenizer.</figcaption>
+                    </figure>
+                    <figure>
+                        <Image src={studioFineTune} widths={[800, 1600, 2400]} sizes="(max-width: 1264px) 100vw, 1200px" loading="lazy" alt="A fine-tune of LTX-2.5 planned in Fornax4j Studio's Anatomy view, before anything downloads. Over each part of the plate, the fine-tune's files that could take its place, with their sizes: for the text encoder, Q4_K_M, Q6_K or Q8_0, with the base set's own file chosen; for the diffusion model, Q4_K_M, Q6_K, Q8_0, fp8 or fp8_scaled, with Q8_0 chosen, 20.8 GB; for the upscaler, its bf16 file. Under each list, the files that can't be used there are folded away" />
+                        <figcaption>Planning a fine-tune of LTX-2.5: pick each part's file, or keep the set's own.</figcaption>
                     </figure>
                     {studio ? (
                         <div class="get-studio" id="get-studio">

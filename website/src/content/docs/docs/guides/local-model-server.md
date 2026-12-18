@@ -21,7 +21,8 @@ route, field and option.
 In Studio (0.4.1 or later), open **Settings → Other apps** and turn on **Let other apps use these models**. Studio reads the setting
 when it starts, so quit Studio and open it again.
 
-![Settings → Other apps in Fornax4j Studio 0.4.1: Let other apps use these models, turned on, saying From the next start: on](/guides/studio-other-apps-switch.png)
+<img class="dark:sl-hidden" src="/guides/studio-other-apps-switch-light.webp" width="560" height="560" alt="Settings → Other apps in Fornax4j Studio 0.4.4: Let other apps use these models, turned on, saying From the next start: on" />
+<img class="light:sl-hidden" src="/guides/studio-other-apps-switch-dark.webp" width="560" height="560" alt="Settings → Other apps in Fornax4j Studio 0.4.4: Let other apps use these models, turned on, saying From the next start: on" />
 
 After the restart, Settings → Other apps shows two things:
 
@@ -31,7 +32,8 @@ After the restart, Settings → Other apps shows two things:
   makes the key and keeps it in the system keychain. **Copy key** puts it on the clipboard and never shows it. Where
   there's no keychain, Studio makes no key, says why, and its server takes only Studio's own requests.
 
-![After the restart: the address Studio's server listens on, with Copy address and Copy key](/guides/studio-other-apps-running.png)
+<img class="dark:sl-hidden" src="/guides/studio-other-apps-running-light.webp" width="560" height="560" alt="After the restart, in Fornax4j Studio 0.4.4: the address Studio's server listens on, with Copy address and Copy key" />
+<img class="light:sl-hidden" src="/guides/studio-other-apps-running-dark.webp" width="560" height="560" alt="After the restart, in Fornax4j Studio 0.4.4: the address Studio's server listens on, with Copy address and Copy key" />
 
 The examples below read both from the environment:
 
