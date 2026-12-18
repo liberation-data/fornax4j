@@ -126,7 +126,7 @@ import java.util.regex.Pattern;
  * POST /api/inspect                asks a vision model about an image, free text or to a JSON schema (status, token, done | error)
  * POST /api/transcribe             speech to text from a WAV, with Whisper or Qwen3-ASR (status, progress, done | error); with a server, there (status, done | error)
  * POST /api/stems                  splits a WAV into its stems on the server (status, done | error); with no server, refused (needs a server)
- * GET  /api/outputs/{file}         an image, song or video made, from the studio's home
+ * GET  /api/outputs/{file}         an image, song, video or stem made, from the studio's home
  * GET  /api/catalogue              Fornax's model sets: what of each is on disk (with a server, on its disk), capabilities (as the catalogue declares them), licence, gated, downloading; and following, the references being downloaded
  * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, or (reason TOKEN_REFUSED) a token the Hub refused for a repo that isn't gated, 503 (reason OFFLINE) under HF_HUB_OFFLINE for one not on disk, 502 for another answer from the Hub
  * POST /api/models/lookup  {name, token?}   a Hugging Face reference's (or, for an embedding model a server knows by a short name, bge-m3, its pinned reference's: the id the answer gives) files, size, licence (as its card states it, or null), gated, architecture, kind and poolingType (from the start of its GGUF: what the listing will say it is, and its pooling type; null when not read) and cardUnreadable (why the card couldn't be read, too large included, or null) ({@link Lookups#lookup}); 403 gated (or TOKEN_REFUSED, as for a plan), 404 no such repo or revision, 503 (reason OFFLINE) under HF_HUB_OFFLINE, the Hub not asked, 422 (reason NOT_GGUF, ARCHITECTURE or ENCODER) one Studio wouldn't run, 400 not a reference or a tag that matches several models
@@ -1807,8 +1807,8 @@ public final class StudioServer {
      * other and vocals for HTDemucs), "seconds" (the server's, its load and any wait for its turn there included),
      * "audioSeconds", "realtime", "license", "stub" (false) and "ranOn" (the server's URL). With no server it is
      * refused ({@link Features.Use#NEEDS_SERVER}): Studio's own pool has no stems engine yet. A request over
-     * {@link #MAX_TRANSCRIBE_BYTES} is a 413, as a transcription's is; a track the server would refuse (over 15
-     * minutes, a rate outside 8 to 384 kHz, samples that aren't sound) is a 400 before anything is sent. A page that
+     * {@link #MAX_TRANSCRIBE_BYTES} is a 413, as a transcription's is; a track the server would refuse (no samples,
+     * over 15 minutes, or more samples than 15 minutes' at 48 kHz, a rate outside 8 to 384 kHz) is a 400 before anything is sent. A page that
      * leaves hangs up, and the server stops with it.
      */
     private void stems(HttpExchange ex) throws IOException {

@@ -9,7 +9,8 @@ import java.util.Map;
  * a route refuses it for the same reason, so the two can't disagree.
  *
  * <p>In server placement (a server provided by the app, or set in Settings, usable or not), a feature with a remote
- * path ({@link Use#SERVER}: chat, tools, Inspect, images, songs, transcription, loading models and downloading them)
+ * path ({@link Use#SERVER}: chat, tools, Inspect, images, songs, transcription, stems, loading models and
+ * downloading them)
  * goes to the server, and every other (video, which a server serves since fornax4j#554 but Studio doesn't make there
  * yet, and setting the hub token, which is {@link Use#LOCAL} for a server in this backend, whose hub reads the token
  * set here) is {@link Use#UNSUPPORTED}: its route answers {@link NotSupported} and it never
@@ -111,7 +112,7 @@ final class Features {
         Use use = use(p, f);
         if (use == Use.UNSUPPORTED) throw new NotSupported(f);
         if (use == Use.NEEDS_SERVER) throw new NotSupported(f, "Splitting a track into stems runs on a Fornax4j server:"
-                + " turn on Settings → Other apps, or set a server in Settings", NEEDS_SERVER_CODE);
+                + " turn on Settings → Other apps and start Studio again, or set a server in Settings", NEEDS_SERVER_CODE);
         if (use == Use.OFF) throw new NotSupported(f, p.server() + switch (f) {
             case LOAD -> " doesn't load models on request: it predates the model routes";
             default -> " doesn't download models on request (its host manages its models, or it predates the download route)";

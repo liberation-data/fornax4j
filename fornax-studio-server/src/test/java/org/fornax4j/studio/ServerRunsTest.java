@@ -355,6 +355,7 @@ class ServerRunsTest {
         assertEquals(Json.obj("sampleRate", 16000L, "frames", 32000L), sent.get("file"), "the track, at its own rate");
         assertEquals("generating", event(s, "status").get("state"));
         var done = event(s, "done");
+        assertEquals(Set.of("stems", "seconds", "audioSeconds", "realtime", "license", "stub", "ranOn"), done.keySet(), "done's shape");
         assertEquals(2.0, done.get("audioSeconds"));
         assertEquals(false, done.get("stub"));
         assertEquals(remote.url(), done.get("ranOn"));
@@ -364,16 +365,32 @@ class ServerRunsTest {
         for (var stem : stems) {
             assertTrue(String.valueOf(stem.get("url")).matches("/api/outputs/stems-.*-" + stem.get("name") + "\\.wav"), stem.toString());
             assertEquals(2.0, Audio.readWav(Files.readAllBytes(Path.of(String.valueOf(stem.get("file"))))).seconds(), 1e-9);
+            var served = call("GET", String.valueOf(stem.get("url")), null);   // what the page plays it from
+            assertEquals(200, served.statusCode(), stem.toString());
+            assertEquals("audio/wav", served.headers().firstValue("Content-Type").orElse(null));
         }
     }
 
     @Test void aTrackTheServerWouldRefuseIsA400BeforeItIsSent() throws Exception {
-        for (var body : List.of(Json.obj("model", "stems:htdemucs"), Json.obj("model", "stems:htdemucs", "audio", "not base64!"),
-                Json.obj("model", "stems:htdemucs", "audio", java.util.Base64.getEncoder().encodeToString("plain text".getBytes())),
-                Json.obj("model", "stems:htdemucs", "audio", wavAt(4000, 1)))) {
-            var r = post("/api/stems", body);
-            assertEquals(400, r.statusCode(), r.body());
-        }
+        byte[] wide = Base64.getDecoder().decode(wavAt(8000, 1));
+        wide[34] = 24;   // the fmt chunk's bits a sample: a 24-bit WAV, which a track isn't read from
+        var refusals = new LinkedHashMap<String, String>();
+        refusals.put(null, "no audio");
+        refusals.put("not base64!", "the audio is not base64");
+        refusals.put(Base64.getEncoder().encodeToString("plain text".getBytes()), "the audio is not a WAV (");
+        refusals.put(Base64.getEncoder().encodeToString(wide), "not a 16-bit PCM WAV");
+        refusals.put(wavAt(4000, 1), "from 8000 to 384000 Hz, not 4000");
+        refusals.forEach((audio, words) -> {
+            try {
+                var body = Json.obj("model", "stems:htdemucs");
+                if (audio != null) body.put("audio", audio);
+                var r = post("/api/stems", body);
+                assertEquals(400, r.statusCode(), r.body());
+                assertTrue(r.body().contains(words), words + " in " + r.body());
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
         assertTrue(remote.work.isEmpty());
     }
 
