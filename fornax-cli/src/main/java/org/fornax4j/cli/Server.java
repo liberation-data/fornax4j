@@ -2,11 +2,13 @@ package org.fornax4j.cli;
 
 import org.fornax4j.Budget;
 import org.fornax4j.LocalRuntime;
+import org.fornax4j.api.ServerDiscovery;
 import org.fornax4j.cli.Args.UsageException;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelSet.Kind;
 import org.fornax4j.internal.StdinEnd;
+import org.fornax4j.server.AlreadyRunningException;
 import org.fornax4j.server.FornaxServer;
 
 import java.io.IOException;
@@ -28,7 +30,7 @@ import java.util.Set;
  */
 final class Server {
     static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file", "shutdown-seconds", "plugins", "voice-plugin");
-    static final Set<String> FLAGS = Set.of("allow-downloads", "no-download-route", "exit-on-stdin-eof", "warm-up");
+    static final Set<String> FLAGS = Set.of("allow-downloads", "no-download-route", "exit-on-stdin-eof", "warm-up", "no-discovery");
     static final Map<String, String> SHORT = Map.of("m", "model");
 
     static final String USAGE = """
@@ -118,6 +120,11 @@ final class Server {
               --progress-file F    write how far startup has got to F, replaced whole at each step, for a program
                                    that shows a bar: {"schema":1,"done":D,"next":N}, 0 <= D <= N <= 1; D = N = 1
                                    just before the URL is printed
+              --no-discovery       don't write server.json in --data-dir, the file apps on this machine find the
+                                   server by (its URL and a token it takes as a key), and don't take the data
+                                   directory's lock: for a server run privately, such as a second one on purpose.
+                                   Without it, a second server for the same --data-dir exits with code 3, naming
+                                   the one running
 
             curl -s localhost:%d/v1/chat/completions -d '{"messages":[{"role":"user","content":"Hi"}]}'"""
             .formatted(String.join(", ", LocalRuntime.EMBEDDINGS.keySet()),
@@ -138,38 +145,25 @@ final class Server {
         HTTP_LIMITS.forEach((k, v) -> { if (System.getProperty(k) == null) System.setProperty(k, v); });
     }
 
+    /**
+     * The exit code for a server that didn't start because another holds its data directory ({@link AlreadyRunningException}):
+     * not 1, so that an app that starts a server to share can tell "join the one there" from a failure (#939).
+     */
+    static final int ALREADY_RUNNING = 3;
+
     /** The environment variable that sets {@code --data-dir}'s default. */
-    static final String DATA_DIR_ENV = "FORNAX_DATA_DIR";
+    static final String DATA_DIR_ENV = ServerDiscovery.DATA_DIR_ENV;
 
     /**
-     * {@code --data-dir}: {@value #DATA_DIR_ENV} if set, else the platform's place for an application's own data
-     * ({@link #defaultDataDir}).
+     * {@code --data-dir}, else what a client looks in ({@link ServerDiscovery#dataDir}: {@value #DATA_DIR_ENV} if set
+     * and not blank, else the platform's place for an application's own data), read from {@code env}, the
+     * environment this command was given: the server and its clients find the discovery file by the same rule.
      */
     static Path dataDir(Args a, java.util.function.UnaryOperator<String> env) {
-        String dir = a.option("data-dir", blankAsNone(env.apply(DATA_DIR_ENV)));
+        String dir = a.option("data-dir", null);
         if (dir != null && dir.isBlank()) throw new UsageException("--data-dir needs a directory");
         return dir != null ? Path.of(dir)
-                : defaultDataDir(System.getProperty("os.name"), System::getenv, System.getProperty("user.home"));
-    }
-
-    /**
-     * Where {@code fornax server} keeps what outlasts it (its pins) unless told: the platform's place for an
-     * application's data, a {@code fornax/server} folder in {@code ~/Library/Application Support} on macOS, in
-     * {@code %LOCALAPPDATA%} on Windows (beside the natives' {@code fornax\cache}; pins name models on this machine's
-     * disk, so they don't roam), and in {@code $XDG_DATA_HOME} ({@code ~/.local/share}) elsewhere, inside the
-     * {@code fornax} folder install.sh installs into, so deleting that folder to uninstall takes it too.
-     */
-    static Path defaultDataDir(String osName, java.util.function.UnaryOperator<String> env, String home) {
-        String os = osName == null ? "" : osName.toLowerCase(Locale.ROOT);
-        if (os.startsWith("mac")) return Path.of(home, "Library", "Application Support", "fornax", "server");
-        if (os.startsWith("windows")) {
-            String local = env.apply("LOCALAPPDATA");
-            return local != null && !local.isBlank() ? Path.of(local, "fornax", "server")
-                    : Path.of(home, "AppData", "Local", "fornax", "server");
-        }
-        String xdg = env.apply("XDG_DATA_HOME");
-        return xdg != null && !xdg.isBlank() && Path.of(xdg).isAbsolute() ? Path.of(xdg, "fornax", "server")
-                : Path.of(home, ".local", "share", "fornax", "server");
+                : ServerDiscovery.dataDir(env, System.getProperty("os.name"), System.getProperty("user.home"));
     }
 
     /** The default data directory, as the usage says it for this platform. */
@@ -256,7 +250,7 @@ final class Server {
                 .idleTimeout(idle == 0 ? null : Duration.ofMinutes(idle)).contextSize(ctx).parallel(parallel)
                 .languageEngine(engine)
                 .allowDownloads(a.has("allow-downloads")).warmUp(a.has("warm-up"))
-                .downloadRoute(!a.has("no-download-route"))
+                .downloadRoute(!a.has("no-download-route")).discovery(!a.has("no-discovery"))
                 .pullListener(new PullLine(err, terminal)).log(s -> err.println("[fornax] " + Fmt.name(s)));
         for (String origin : a.all("cors")) b.corsOrigin(origin);
         for (String spec : a.all("model")) {
@@ -289,6 +283,7 @@ final class Server {
         FornaxServer server;
         try { server = b.build(); }
         catch (BindException e) { throw new Main.Failure("can't listen on " + host + ":" + port + " (" + e.getMessage() + "); try another --port"); }
+        catch (AlreadyRunningException e) { throw new Main.Failure(e.getMessage(), ALREADY_RUNNING); }
         if (progress != null) progress.built();   // keys read, port bound
         // Watched from here, so a parent that goes while the models download and load is noticed too. Exiting stops
         // the server as Ctrl-C or SIGTERM does: by the shutdown hook below once it is serving, and before that by

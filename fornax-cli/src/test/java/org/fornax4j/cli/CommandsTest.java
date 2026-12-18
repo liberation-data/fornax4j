@@ -6,6 +6,7 @@ import org.fornax4j.Audio;
 import org.fornax4j.LocalRuntime;
 import org.fornax4j.acestep.AceStepModel;
 import org.fornax4j.acestep.AceStepProvider;
+import org.fornax4j.api.ServerDiscovery;
 import org.fornax4j.api.internal.Requests;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.HubException;
@@ -543,6 +544,10 @@ class CommandsTest {
         assertTrue(err.toString().contains("--port must be from 0 to 65535"), err.toString());
         assertEquals(2, run("server", "--warm-up=yes"));
         assertTrue(err.toString().contains("--warm-up doesn't take a value"), err.toString());
+        assertEquals(2, run("server", "--no-discovery", "--port", "70000"));   // a flag too
+        assertTrue(err.toString().contains("--port must be from 0 to 65535"), err.toString());
+        assertEquals(2, run("server", "--no-discovery=yes"));
+        assertTrue(err.toString().contains("--no-discovery doesn't take a value"), err.toString());
         assertEquals(0, run("server", "--help"));
         assertTrue(out.toString().contains("--no-download-route  refuse POST /v1/models/ID/download"), out.toString());
         assertTrue(out.toString().contains("--allow-downloads"), out.toString());
@@ -552,6 +557,7 @@ class CommandsTest {
         assertTrue(out.toString().contains("--exit-on-stdin-eof  stop when stdin ends"), out.toString());
         assertTrue(out.toString().contains("--load WHEN          on-request (default)"), out.toString());
         assertTrue(out.toString().contains("--shutdown-seconds N how long stopping"), out.toString());
+        assertTrue(out.toString().contains("--no-discovery       don't write server.json"), out.toString());
         assertEquals(2, run("server", "-m"));
         assertTrue(err.toString().contains("--model needs a value"), err.toString());
         assertEquals(1, run("server", "-m", "sam2.1-tiny", "--port", "0"));   // refused before anything is downloaded
@@ -653,7 +659,9 @@ class CommandsTest {
         var lines = new java.io.BufferedReader(new java.io.InputStreamReader(new java.io.PipedInputStream(o)));
         var ps = new PrintStream(err, true, StandardCharsets.UTF_8);
         var t = new Thread(() -> {
-            try { Server.run(args(Set.of("port", "api-key"), "--port", "0", "--api-key", ""), hub, new PrintStream(o, true), ps); }
+            // its own data directory: the server is left running, and would hold the shared one's lock (#939)
+            try { Server.run(args(Set.of("port", "api-key", "data-dir"), "--port", "0", "--api-key", "", "--data-dir",
+                    tmp.resolve("data").toString()), hub, new PrintStream(o, true), ps); }
             catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
         });
         t.start();
@@ -679,20 +687,9 @@ class CommandsTest {
             assertThrows(Args.UsageException.class, () -> Server.loading(args(Set.of("load"), "--load", bad)), bad);
     }
 
-    /** Each platform's place for an application's data, and {@code $XDG_DATA_HOME} only when it is a full path. */
+    /** {@code --data-dir} wins over {@code FORNAX_DATA_DIR}; the platform's place is ServerDiscoveryTest's. */
     @Test
-    void theDefaultDataDirIsThePlatformsPlaceForData() {
-        Map<String, String> none = Map.of();
-        assertEquals(Path.of("/Users/jb/Library/Application Support/fornax/server"),
-                Server.defaultDataDir("Mac OS X", none::get, "/Users/jb"));
-        assertEquals(Path.of("C:\\Users\\jb\\AppData\\Local", "fornax", "server"),
-                Server.defaultDataDir("Windows 11", Map.of("LOCALAPPDATA", "C:\\Users\\jb\\AppData\\Local")::get, "C:\\Users\\jb"));
-        assertEquals(Path.of("C:\\Users\\jb", "AppData", "Local", "fornax", "server"),
-                Server.defaultDataDir("Windows 11", none::get, "C:\\Users\\jb"));
-        assertEquals(Path.of("/home/jb/.local/share/fornax/server"), Server.defaultDataDir("Linux", none::get, "/home/jb"));
-        assertEquals(Path.of("/data/fornax/server"), Server.defaultDataDir("Linux", Map.of("XDG_DATA_HOME", "/data")::get, "/home/jb"));
-        assertEquals(Path.of("/home/jb/.local/share/fornax/server"),
-                Server.defaultDataDir("Linux", Map.of("XDG_DATA_HOME", "relative")::get, "/home/jb"), "not a full path: ignored");
+    void theDataDirOptionWinsOverFornaxDataDir() {
         assertEquals(tmp.resolve("d"), Server.dataDir(args(Set.of("data-dir"), "--data-dir", tmp.resolve("d").toString()),
                 Map.of(Server.DATA_DIR_ENV, tmp.resolve("e").toString())::get));
     }
@@ -701,8 +698,10 @@ class CommandsTest {
     @Test
     void theDataDirDefaultsToFornaxDataDir() {
         assertEquals(tmp.resolve("e"), Server.dataDir(args(Set.of("data-dir")), Map.of(Server.DATA_DIR_ENV, tmp.resolve("e").toString())::get));
-        assertEquals(Server.defaultDataDir(System.getProperty("os.name"), System::getenv, System.getProperty("user.home")),
-                Server.dataDir(args(Set.of("data-dir")), Map.of(Server.DATA_DIR_ENV, " ")::get), "blank: none");
+        Map<String, String> env = Map.of(Server.DATA_DIR_ENV, " ", "XDG_DATA_HOME", tmp.resolve("x").toString(),
+                "LOCALAPPDATA", tmp.resolve("x").toString());
+        assertEquals(ServerDiscovery.defaultDataDir(System.getProperty("os.name"), env::get, System.getProperty("user.home")),
+                Server.dataDir(args(Set.of("data-dir")), env::get), "blank: none; the platform's place from the env given");
     }
 
     /**
@@ -834,6 +833,48 @@ class CommandsTest {
             assertTrue(r.body().replace(" ", "").contains("\"load\":\"explicit\""), r.body());
             assertTrue(err.toString(StandardCharsets.UTF_8).contains("[fornax] not pinning no-such-model again"), err.toString());
             assertEquals("{\"pinned\": [\"no-such-model\"]}", Files.readString(data.resolve("pins.json")), "kept, as it was");
+        } finally {
+            t.interrupt();
+            t.join();
+        }
+    }
+
+    /**
+     * A second {@code fornax server} for a data directory whose server is running exits with code 3, naming it, before
+     * anything is downloaded or loaded (#939); the first one's server.json names it, and it takes the file's token as a
+     * key beside its own.
+     */
+    @Test
+    void aSecondServerForTheSameDataDirExitsWithCode3() throws Exception {
+        Path data = Files.createDirectories(tmp.resolve("data"));
+        var hub = org.fornax4j.hub.FornaxHub.builder().cacheRoot(tmp.resolve("hub")).offline(true).build();
+        var o = new java.io.PipedOutputStream();
+        var lines = new java.io.BufferedReader(new java.io.InputStreamReader(new java.io.PipedInputStream(o)));
+        var ps = new PrintStream(err, true, StandardCharsets.UTF_8);
+        Set<String> options = Set.of("port", "api-key", "data-dir");
+        var t = new Thread(() -> {
+            try { Server.run(args(options, "--port", "0", "--api-key", "sk-first", "--data-dir", data.toString()), hub,
+                    new PrintStream(o, true), ps); }
+            catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+        });
+        t.start();
+        try (var http = java.net.http.HttpClient.newHttpClient()) {
+            var url = java.net.URI.create(lines.readLine());
+            var found = ServerDiscovery.read(ServerDiscovery.file(data)).orElseThrow();
+            assertEquals(url.getPort(), found.port());
+            assertEquals(ProcessHandle.current().pid(), found.pid());
+            var health = http.send(java.net.http.HttpRequest.newBuilder(java.net.URI.create(found.url() + "/health"))
+                    .header("Authorization", "Bearer " + found.token().reveal()).timeout(java.time.Duration.ofSeconds(10)).build(),
+                    java.net.http.HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, health.statusCode(), "the token is a key: " + health.body());
+            assertFalse(err.toString(StandardCharsets.UTF_8).contains(found.token().reveal()), "the token isn't logged");
+
+            var second = new ByteArrayOutputStream();
+            var secondErr = new PrintStream(second, true, StandardCharsets.UTF_8);
+            assertEquals(Server.ALREADY_RUNNING, Main.run(new String[]{"server", "--port", "0", "--data-dir", data.toString()},
+                    () -> hub, secondErr, secondErr));
+            assertEquals("fornax server: a Fornax4j server is already running at " + found.url() + " (pid "
+                    + found.pid() + ")", second.toString(StandardCharsets.UTF_8).strip());
         } finally {
             t.interrupt();
             t.join();

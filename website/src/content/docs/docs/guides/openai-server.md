@@ -1389,6 +1389,11 @@ fornax server [-m MODEL]... [options]
   --progress-file F    write how far startup has got to F, replaced whole at each step, for a program
                        that shows a bar: {"schema":1,"done":D,"next":N}, 0 <= D <= N <= 1; D = N = 1
                        just before the URL is printed
+  --no-discovery       don't write server.json in --data-dir, the file apps on this machine find the
+                       server by (its URL and a token it takes as a key), and don't take the data
+                       directory's lock: for a server run privately, such as a second one on purpose.
+                       Without it, a second server for the same --data-dir exits with code 3, naming
+                       the one running
 ```
 
 `fornax server keys add|revoke|list` manages the keys file (see [API keys](#api-keys)).
@@ -1467,8 +1472,127 @@ couldn't answer a client either. With `--progress-file`, the bar waits at the lo
 `FornaxServer.builder().warmUp(true)` does the same in-process. It is off by default, so the start takes no longer
 than the loads.
 
+### Find the running server: `server.json`
+
+Several apps on one machine can share one server, and its models, rather than each starting its own and loading the
+same models again. `fornax server` writes a discovery file, `server.json`, in a folder named for the machine
+(`<host>`) in its data directory (`--data-dir`) once it is listening, and an app that finds it there joins that server:
+
+| OS | Data directory | Discovery file |
+|---|---|---|
+| Linux and others | `$XDG_DATA_HOME/fornax/server`, or `~/.local/share/fornax/server` when `XDG_DATA_HOME` is unset or not absolute | `<data directory>/<host>/server.json` |
+| macOS | `~/Library/Application Support/fornax/server` | `<data directory>/<host>/server.json` |
+| Windows | `%LOCALAPPDATA%\fornax\server`, or `%USERPROFILE%\AppData\Local\fornax\server` without `LOCALAPPDATA` | `<data directory>\<host>\server.json` |
+
+`FORNAX_DATA_DIR`, or `--data-dir`, moves the whole folder, so a client honours `FORNAX_DATA_DIR` the same way. One
+data directory means one shared server on each machine: a data directory that machines share (a home folder on NFS)
+gives each machine its own, as a server only answers on its own machine's loopback address. Pins and the server's
+other data stay in the data directory itself.
+
+`<host>` is the machine's host name as `gethostname()` gives it (Node's `os.hostname()`, Python's
+`socket.gethostname()`; never a DNS lookup). On Windows that is the Win32 function
+`GetComputerNameExW(ComputerNamePhysicalDnsHostname)`, read in UTF-16 (not `hostname.exe`, which prints in the
+console's code page). It's normalised so every language gets the same folder:
+
+1. strip leading and trailing ASCII whitespace, exactly U+0009 to U+000D and U+0020 and nothing else (JavaScript's
+   `trim()` and Python's `str.strip()` each strip more, and differently);
+2. keep the first label, before the first `.` (macOS changes the rest with the network);
+3. lowercase the ASCII letters;
+4. replace each code point outside `[a-z0-9-]` with one `-`;
+5. if nothing is left, use `localhost`.
+
+`Jaspers-Mac-mini.local` is `jaspers-mac-mini`, `Café-Box.lan` is `caf--box`, and `\u3000ws` (an ideographic space,
+not stripped) is `-ws`. In Java, `ServerDiscovery.hostName()` and `normalizeHost(name)` do this; the test vectors are in
+fornax-api's `ServerDiscoveryTest`.
+
+```json
+{
+  "format": 1,
+  "url": "http://127.0.0.1:54154",
+  "port": 54154,
+  "pid": 41237,
+  "version": "0.4.5",
+  "token": "kM3v...43 characters, base64url, no padding",
+  "started": "2026-12-18T05:12:09Z",
+  "pidStarted": "2026-12-18T05:12:07.412Z"
+}
+```
+
+- `url` is what a client calls (add `/v1` for an OpenAI client). Its host is always `127.0.0.1` or `[::1]`, and
+  `port` is the port actually bound, so `--port 0` works.
+- `token` is fresh for each start: 32 random bytes. The server takes it as `Authorization: Bearer <token>` beside any
+  `--api-key` or `--keys` (a server with neither takes every request anyway). It is never logged, and never in a URL;
+  a request that used it is logged as `key=(discovery)`.
+- `version` is the server's Fornax4j version.
+- `pidStarted` is when the server's process started, as the operating system says it, in UTC to the millisecond. It is
+  left out where the system won't say. It is information, not a check: the start time a reader computes later moves
+  with the wall clock on Linux, and differs inside a pid namespace (Flatpak, Snap), so a client proves the server
+  with the challenge below instead.
+- Later versions only add fields: a client ignores the fields it doesn't know, and a field's meaning never changes
+  within `"format": 1`.
+
+How the server keeps it right:
+
+1. At start it takes an exclusive lock on `server.lock` beside `server.json` and holds it until it exits. The operating
+   system lets the lock go when the process dies, so a crash never leaves it held.
+2. If the lock is taken, another server for this data directory is running or starting. The new one waits up to
+   10 seconds for that server's `server.json`, then exits with code 3 and `a Fornax4j server is already running at
+   <url> (pid <pid>)`, or `a Fornax4j server is starting: ...` if no file appeared in time, which also says what to
+   do if none is (`--no-discovery`, or another data directory). Two apps that start a server at once therefore end up
+   on the same one. A file system that refuses locks altogether (an NFS mount without its lock service) fails the start
+   with a message that says so.
+3. Once it is listening, it writes `server.json.tmp`, readable by its owner alone (0600, or an owner-only ACL on
+   Windows), and renames it over `server.json`, so a reader never sees half a file. On Windows a reader that holds the
+   file open without `FILE_SHARE_DELETE` blocks the rename for a moment, so it is tried again, for about a third of a
+   second; a reader should still open, read and close it quickly.
+4. On a clean exit it deletes `server.json`, but only if the file still names its own pid. The lock file stays.
+
+A server that listens on every interface (`--host 0.0.0.0`) answers on 127.0.0.1 too, which its file names. One that
+listens on another address only (`--host 192.168.1.5`, or another loopback address such as `127.0.0.2`) doesn't answer
+where clients look, so it writes no file, takes no lock and says so in its log. `--no-discovery` turns all of this off, for a server that runs privately: a test, or a
+second server on purpose.
+
+A client reads the file only if it is the user's own: not a symbolic link (read without following links), owned by
+the user the client runs as, and on POSIX not readable or writable by its group or others. Anything else is no server,
+since in a data directory others can write to (a shared `FORNAX_DATA_DIR`) it could be a file another user put there,
+naming their own server on loopback, which would then be sent this user's requests. So is a file that isn't
+`"format": 1`, or whose `url` isn't `http` on `127.0.0.1` or `[::1]`, spelled exactly so, with its `port` given explicitly
+and nothing after it. A name, `localhost` included, is no server: a name is resolved again on each connection, so the
+address the token went to could differ from the one checked, and a server only ever writes the literal. A `pidStarted`
+that isn't a time is no server either.
+
+The client then treats the file as stale (ignores it, without deleting it: the next server replaces it) unless both:
+
+1. the `pid` is alive. A dead pid is stale at once, and nothing is called;
+2. the process at `url` proves it holds the token, within 2 seconds, without being sent it. The client sends
+   `GET <url>/health` with no `Authorization` and `X-Desk-Challenge: <nonce>.<mac>`, where `nonce` is 16 fresh random
+   bytes and `mac` is `HMAC-SHA256(K, "fornax-challenge.v1." + nonce)`, both base64url without padding, and `K` is
+   `SHA-256` of the token's UTF-8 bytes. The server is the file's only if the reply, whatever its status (a server with
+   API keys answers 401, as no key was sent), has exactly one `X-Desk-Attestation` header equal to
+   `base64url(HMAC-SHA256(K, "fornax-attest.v1." + nonce))`, compared in constant time. Not through a proxy.
+
+Only then does the client send the token, as `Authorization: Bearer <token>`. A pid given to another process later, or
+a port another program took, can't answer, so neither is ever sent the token; a server answers whether or not it has
+keys, and the answer lets no one in. This is the same challenge a server with [API keys](#api-keys) answers for its
+keys. A server waiting on another's lock checks its file the same way. In Java, fornax-api's `ServerDiscovery` does all
+of this:
+
+<!-- snippet: OpenAiServer#discover -->
+```java
+import org.fornax4j.api.ServerDiscovery;
+
+ServerDiscovery.find().ifPresentOrElse(
+        server -> System.out.println("joining " + server.openAiBase() + " (Fornax4j " + server.version() + ")"),
+        () -> System.out.println("no server running: start one"));
+```
+
+`find()` looks in `FORNAX_DATA_DIR`, or the platform's folder above, for this machine; `find(dataDir)` in another, and `read(file)`
+parses a file without the stale check. A server's token is `server.token().reveal()`, as a `Secret` that prints as
+`[hidden]`. In-process, `FornaxServer.builder().discovery(true)` with a `dataDir` does what `fornax server` does; it
+is off by default there, and a second server's `build()` throws an `AlreadyRunningException` naming the first.
+
 `FornaxServer.builder()` has the same settings (`keysFile(Path)` for `--keys`), plus the hub to download with, a download progress listener, a
-listener told which `-m` model loads next and how far it has got (`preloading`), a log line consumer, whether to warm the models up (`warmUp`), the largest request body (`maxBodyBytes`) and the most request body held at once
+listener told which `-m` model loads next and how far it has got (`preloading`), a log line consumer, whether to warm the models up (`warmUp`), whether to write the discovery file (`discovery`, off by default), the largest request body (`maxBodyBytes`) and the most request body held at once
 (`maxBufferedBytes`).
 
 ## Limits
@@ -1671,8 +1795,9 @@ nonce = base64url(16 random bytes, new for every request)                 22 cha
 mac   = base64url(HMAC-SHA256(K, "fornax-challenge.v1." + nonce))         43 characters
 ```
 
-If the challenge was made with one of the server's keys (`--keys`' or `--api-key`'s), every response to that request
-carries the answer, which the client checks against its own computation, comparing in constant time:
+If the challenge was made with one of the server's keys (`--keys`' or `--api-key`'s, or the token in its
+[discovery file](#find-the-running-server-serverjson), which it answers for with or without other keys), every response
+to that request carries the answer, which the client checks against its own computation, comparing in constant time:
 
 ```text
 X-Desk-Attestation: base64url(HMAC-SHA256(K, "fornax-attest.v1." + nonce))

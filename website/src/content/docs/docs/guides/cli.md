@@ -407,7 +407,10 @@ nothing: one for a model not loaded is a 409, and only `POST /v1/models/{id}/loa
 when told to](/docs/guides/openai-server/#loading-only-when-told-to---load-explicit)). The models pinned, and those downloaded or loaded by `org/name:TAG` reference, are
 saved in `--data-dir` (by default `FORNAX_DATA_DIR`, else `fornax/server` in the platform's data folder, such as
 `~/.local/share`) and served and pinned again when it next starts ([load, unload and
-pin](/docs/guides/openai-server/#load-unload-and-pin)). See
+pin](/docs/guides/openai-server/#load-unload-and-pin)). There too, once it is listening, it writes `server.json`, its
+URL and a token it takes as a key, for other apps on the machine to find and share it; a second server for the same
+data directory exits with code 3, naming the one running, and `--no-discovery` turns both off ([find the running
+server](/docs/guides/openai-server/#find-the-running-server-serverjson)). See
 [OpenAI-compatible server](/docs/guides/openai-server/) and its [API keys](/docs/guides/openai-server/#api-keys).
 
 ## The launcher
