@@ -2521,7 +2521,10 @@ public final class FornaxServer implements AutoCloseable {
          * ({@code X-Desk-Challenge}, keys or not), so a client can prove the server before sending it. The token is never
          * logged. Closing deletes the file if it still names this process. A server listening on an address other than
          * 127.0.0.1, ::1 or every interface (0.0.0.0, ::), another 127.x.y.z included, doesn't answer where clients look,
-         * so it writes no file and takes no lock, and says so in the log.
+         * so it writes no file and takes no lock, and says so in the log. On POSIX the build first makes this machine's
+         * folder, each missing level 0700, never changing a folder that is there already, and fails with an
+         * {@code IOException} saying why, with the {@code chmod} that fixes it when one of this user's can, when the
+         * folder or one on the way could be changed by another user, as clients take the file only from a path no one else could change.
          *
          * @throws IllegalArgumentException at {@link #build}, when there is no {@link #dataDir}
          */

@@ -1,18 +1,15 @@
 package org.fornax4j.server;
 
+import org.fornax4j.api.internal.StrictModes;
+
 import java.io.IOException;
 import java.nio.file.AccessDeniedException;
-import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.UserPrincipal;
-import java.util.ArrayDeque;
-import java.util.ArrayList;
-import java.util.Deque;
-import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -131,89 +128,37 @@ final class OwnedFile {
     }
 
     /**
-     * Resolves {@code path} as the kernel would, component by component, and checks every directory a name is looked
-     * up in, and every link followed, as sshd's StrictModes does: owned by root or by {@code trusted} (the writer, or the
-     * server's user), and not writable by its group or others ({@link #unsafeDirectory}). Whoever else could write a
-     * directory on the path could rename what is in it and put their own directory, holding their own file, in its
-     * place; whoever owns one could make it writable; whoever owns a link could point it elsewhere. One exception: a
-     * sticky directory others may write ({@code /tmp}) is safe to pass through, as the sticky bit keeps them from
-     * renaming or removing entries they don't own, and the entry's own owner is checked next. Where the file is, the
-     * callers refuse a shared directory, sticky or not. POSIX only, and shared by the server and the keys file's writer.
+     * {@link StrictModes#walk}, sshd's StrictModes on every directory and link on {@code path}, naming {@code kind}'s
+     * file in a refusal. Shared by the server and the keys file's writer.
      *
      * @return the real path
      * @throws IllegalArgumentException when a directory or link isn't safe: why, as a phrase after the file's name
      */
     static Path walk(Path path, int trusted, Kind kind) throws IOException {
-        Path abs = path.toAbsolutePath();
-        Path at = abs.getRoot();
-        Deque<String> names = new ArrayDeque<>();
-        for (Path n : abs) names.add(n.toString());
-        Set<Path> checked = new HashSet<>();
-        int links = 0;
-        while (!names.isEmpty()) {
-            String n = names.pop();
-            if (n.equals(".")) continue;
-            if (n.equals("..")) { if (at.getParent() != null) at = at.getParent(); continue; }   // at is real: no link
-            if (checked.add(at)) {
-                Map<String, Object> d = Files.readAttributes(at, "unix:uid,mode,owner", LinkOption.NOFOLLOW_LINKS);
-                String why = unsafeDirectory(at, (Integer) d.get("uid"), ((UserPrincipal) d.get("owner")).getName(),
-                        (Integer) d.get("mode"), trusted, kind);
-                if (why != null) throw new IllegalArgumentException(why);
-            }
-            Path next = at.resolve(n);
-            Map<String, Object> e = Files.readAttributes(next, "unix:uid,owner,isSymbolicLink", LinkOption.NOFOLLOW_LINKS);
-            if (!(Boolean) e.get("isSymbolicLink")) { at = next; continue; }
-            if (++links > 40) throw new FileSystemException(abs.toString(), null, "too many levels of symbolic links");
-            String owner = ((UserPrincipal) e.get("owner")).getName();
-            if (!trustedOwner((Integer) e.get("uid"), trusted))
-                throw new IllegalArgumentException("has a symbolic link on its path, " + next + ", that belongs to " + owner
-                        + ", " + notTrusted(trusted) + ": " + owner + " could point it anywhere");
-            Path target = Files.readSymbolicLink(next);
-            List<String> t = new ArrayList<>();
-            for (Path c : target) t.add(c.toString());
-            for (int i = t.size() - 1; i >= 0; i--) names.push(t.get(i));
-            if (target.isAbsolute()) at = target.getRoot();
-        }
-        return at;
+        return StrictModes.walk(path, trusted, kind.file());
     }
 
-    /**
-     * Why a directory on a file's path ({@link #walk}) isn't safe, from its owner's id and name and its mode bits; null
-     * when it is: root's or {@code trusted}'s, and not writable by group or others unless sticky.
-     */
+    /** {@link StrictModes#unsafeDirectory}, naming {@code kind}'s file. */
     static String unsafeDirectory(Path dir, int uid, String owner, int mode, int trusted, Kind kind) {
-        if (!trustedOwner(uid, trusted))
-            return "has a directory on its path, " + dir + ", that belongs to " + owner + ", " + notTrusted(trusted) + ": "
-                    + owner + " could put a directory or file of their own in its place";
-        String who = who((mode & 020) != 0, (mode & 02) != 0);
-        if (who == null || (mode & 01000) != 0) return null;
-        return "has a directory on its path, " + dir + ", that " + who + " can write: they could put a directory or file of "
-                + "their own in its place; chmod " + chmodWho(who) + "-w " + dir + ", or keep " + kind.file() + " elsewhere";
+        return StrictModes.unsafeDirectory(dir, uid, owner, mode, trusted, kind.file());
     }
 
-    /** Whether a file or directory owned by {@code uid} is trusted: root's, or the trusted user's when known. */
-    static boolean trustedOwner(int uid, int trusted) { return uid == 0 || (trusted >= 0 && uid == trusted); }
+    /** {@link StrictModes#trustedOwner}. */
+    static boolean trustedOwner(int uid, int trusted) { return StrictModes.trustedOwner(uid, trusted); }
 
-    /** Who else is trusted, for a refusal: "not root or jo". */
-    static String notTrusted(int trusted) {
-        return trusted < 0 ? "not root (this process's user can't be found here, so root alone is trusted)"
-                : "not root or " + System.getProperty("user.name");
-    }
+    /** {@link StrictModes#notTrusted}. */
+    static String notTrusted(int trusted) { return StrictModes.notTrusted(trusted); }
 
     /** "group", "others" or "group and others" when they may write; null when neither may. */
     static String othersMayWrite(Set<PosixFilePermission> p) {
         return who(p.contains(PosixFilePermission.GROUP_WRITE), p.contains(PosixFilePermission.OTHERS_WRITE));
     }
 
-    /** "group", "others" or "group and others", as a warning or a refusal names them; null for neither. */
-    static String who(boolean group, boolean others) {
-        return group && others ? "group and others" : group ? "group" : others ? "others" : null;
-    }
+    /** {@link StrictModes#who}. */
+    static String who(boolean group, boolean others) { return StrictModes.who(group, others); }
 
-    /** chmod's letters for {@link #who}'s words: {@code g}, {@code o} or {@code go}. */
-    static String chmodWho(String who) {
-        return who.equals("group") ? "g" : who.equals("others") ? "o" : "go";
-    }
+    /** {@link StrictModes#chmodWho}. */
+    static String chmodWho(String who) { return StrictModes.chmodWho(who); }
 
     /**
      * What to do about a directory others may write: take their write away, unless it is a shared one, sticky as

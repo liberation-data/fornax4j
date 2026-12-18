@@ -1,6 +1,7 @@
 package org.fornax4j.api;
 
 import org.fornax4j.api.internal.Json;
+import org.fornax4j.api.internal.StrictModes;
 
 import java.io.IOException;
 import java.lang.foreign.Arena;
@@ -10,6 +11,7 @@ import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SymbolLookup;
 import java.lang.invoke.MethodHandle;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -35,6 +37,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
@@ -109,6 +112,15 @@ public final class ServerDiscovery {
     static final int MAX_BYTES = 64 << 10;
 
     /**
+     * How long reading the file may take: a FIFO in its place would block the read for good, so one that takes longer
+     * is refused.
+     */
+    static final Duration READ_TIMEOUT = Duration.ofSeconds(2);
+
+    /** What a refusal of the discovery file's folder ({@link StrictModes#ownFolder}) calls a file in it. */
+    static final String FOLDER_FILE = "a discovery file";
+
+    /**
      * A running server, as its discovery file names it.
      *
      * @param url     what a client calls: {@code http://127.0.0.1:PORT} (no {@code /v1}), always loopback
@@ -156,38 +168,72 @@ public final class ServerDiscovery {
 
     /**
      * The server a discovery file names, without the stale check: empty when there is no file, it is a link, is another
-     * user's or (on POSIX) one its group or others may read or write, or it can't be read, isn't JSON, isn't
-     * {@code "format": 1}, lacks a field, has a {@code token} that isn't a bearer token's characters, or has a
-     * {@code url} that isn't {@code http} on {@code 127.0.0.1} or {@code [::1]} (literally: never a name such as
-     * {@code localhost}) on its {@code port}, with nothing after the port. Fields it doesn't know are ignored.
+     * user's or (on POSIX) one its group or others may read or write, is in a folder that isn't this user's or that its group or others may write, or on
+     * a path someone else could change (on POSIX, {@link StrictModes#walk}), takes over 2 seconds to read, or it can't be
+     * read, isn't JSON, isn't {@code "format": 1}, lacks a field, has a {@code token} that isn't a bearer token's
+     * characters, or has a {@code url} that isn't {@code http} on {@code 127.0.0.1} or {@code [::1]} (literally: never a
+     * name such as {@code localhost}) on its {@code port}, with nothing after the port. Fields it doesn't know are
+     * ignored.
      */
     public static Optional<RunningServer> read(Path file) {
         UserPrincipal me = Me.PRINCIPAL;
-        return me == null ? Optional.empty() : read(file, me);
+        return me == null ? Optional.empty() : read(file, me, StrictModes.processUid(), READ_TIMEOUT);
     }
 
     /**
-     * {@link #read(Path)}, for a file that has to be {@code me}'s own. A file in a data directory others can write to
-     * (a {@code FORNAX_DATA_DIR} on a shared folder) could be one another user planted, naming their own server on
-     * loopback, which would then be sent this user's requests: so a link, a file of another owner, or on POSIX one that
-     * its group or others may read or write, is no server. The file is opened without following links, and its
-     * attributes looked at again after reading, so one swapped in meanwhile is refused too.
+     * {@link #read(Path)}, for a file that has to be {@code me}'s own ({@code uid}, on POSIX). A file in a data directory
+     * others can write to (a {@code FORNAX_DATA_DIR} on a shared folder) could be one another user planted, naming their
+     * own server on loopback, which would then be sent this user's requests. So on POSIX, as sshd's StrictModes has it,
+     * every directory and link on the way to the file's folder is root's or {@code uid}'s and written by no one else
+     * ({@link StrictModes#walk}, which lets a sticky {@code /tmp} be passed through), and the folder itself is
+     * {@code uid}'s and neither its group nor others may write it, sticky or not ({@link StrictModes#ownFolder}): whoever else could change one could
+     * swap in a file of theirs between the checks and the read, then put the real one back. The file is then read
+     * through the folder's real path: a link, a file of another owner, or on POSIX one that its group or others may read
+     * or write, is no server. It is opened without following links, and its attributes looked at again after reading,
+     * so one swapped in meanwhile by the user's own processes is refused too. A read that takes longer than
+     * {@code limit} (a FIFO put in its place, whose open waits for a writer) is given up, leaving its thread, a daemon,
+     * blocked. Off POSIX (Windows, where {@code %LOCALAPPDATA%} is the user's alone) the path isn't walked.
      */
-    static Optional<RunningServer> read(Path file, UserPrincipal me) {
+    static Optional<RunningServer> read(Path file, UserPrincipal me, int uid, Duration limit) {
         try {
-            var before = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-            if (!before.isRegularFile() || !ownerOnly(file, me)) return Optional.empty();
-            byte[] content;
-            try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
-                content = in.readNBytes(MAX_BYTES + 1);
+            Path at = file, abs = file.toAbsolutePath();
+            if (abs.getParent() == null) return Optional.empty();   // a root: no folder, no file
+            if (file.getFileSystem().supportedFileAttributeViews().contains("unix")) {
+                at = StrictModes.ownFolder(abs.getParent(), uid, FOLDER_FILE).resolve(abs.getFileName());
             }
-            var after = Files.readAttributes(file, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            var before = Files.readAttributes(at, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+            if (!before.isRegularFile() || !ownerOnly(at, me)) return Optional.empty();
+            byte[] content = readWithin(at, limit);
+            var after = Files.readAttributes(at, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (content.length > MAX_BYTES || !after.isRegularFile() || !Objects.equals(before.fileKey(), after.fileKey())
-                    || !before.lastModifiedTime().equals(after.lastModifiedTime()) || !ownerOnly(file, me))
+                    || !before.lastModifiedTime().equals(after.lastModifiedTime()) || !ownerOnly(at, me))
                 return Optional.empty();
             return parse(new String(content, StandardCharsets.UTF_8));
-        } catch (IOException | UnsupportedOperationException | SecurityException e) {
+        } catch (IOException | IllegalArgumentException | UnsupportedOperationException | SecurityException e) {
             return Optional.empty();
+        }
+    }
+
+    /**
+     * Up to {@link #MAX_BYTES} + 1 of {@code file}, not following a link, read on a daemon thread so that a read longer
+     * than {@code limit} is given up: opening a FIFO blocks until something writes to it, and Java can't open one
+     * without waiting or interrupt that wait.
+     */
+    static byte[] readWithin(Path file, Duration limit) throws IOException {
+        var read = new FutureTask<>(() -> {
+            try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) { return in.readNBytes(MAX_BYTES + 1); }
+        });
+        Thread reader = Thread.ofPlatform().daemon().name("fornax-discovery-read").start(read);
+        try {
+            return read.get(limit.toNanos(), TimeUnit.NANOSECONDS);
+        } catch (TimeoutException e) {
+            reader.interrupt();
+            throw new IOException(file + " took over " + limit.toMillis() + " ms to read");
+        } catch (ExecutionException e) {
+            throw e.getCause() instanceof IOException io ? io : new IOException(e.getCause());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("interrupted reading " + file);
         }
     }
 

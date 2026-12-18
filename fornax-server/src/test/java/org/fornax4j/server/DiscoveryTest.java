@@ -446,6 +446,93 @@ class DiscoveryTest {
     }
 
     /**
+     * The server makes this machine's folder, levels and all, 0700, and never changes a folder that is there already,
+     * which may be shared on purpose: the data directory or this machine's folder that others may write refuses the
+     * start, leaving every mode as it was, with the chmod for each folder of this user's that others may write, and
+     * --no-discovery.
+     */
+    @Test void missingFoldersAreMadeOwnerOnlyAndAnExistingOneIsNeverChanged(@TempDir Path scratch) throws Exception {
+        assumeTrue(ApiKeys.posix() && ApiKeys.processUid() >= 0);
+        Path data = scratch.resolve("data"), made = data.resolve("host");
+        Discovery.ownFolder(made);
+        for (Path p : List.of(made, data)) assertEquals(0700, mode(p), p.toString());
+        Files.setAttribute(made, "unix:mode", 02750);
+        Discovery.ownFolder(made);
+        assertEquals(02750, mode(made), "readable by its group, setgid or not, is safe, and not changed");
+        Files.setAttribute(made, "unix:mode", 0770);
+        Files.setAttribute(data, "unix:mode", 0777);
+        var e = assertThrows(java.io.IOException.class, () -> Discovery.ownFolder(made));
+        assertTrue(e.getMessage().startsWith("the discovery folder " + made + " has a directory on its path, "
+                + data.toRealPath() + ", that group and others can write"), e.getMessage());
+        assertTrue(e.getMessage().endsWith("; to fix every folder on the path: chmod go-w " + data.toRealPath()
+                + " && chmod g-w " + made.toRealPath() + "; or start the server with --no-discovery"), e.getMessage());
+        assertEquals(0777, mode(data), "never changed");
+        assertEquals(0770, mode(made), "never changed");
+        Files.setAttribute(data, "unix:mode", 0700);
+        e = assertThrows(java.io.IOException.class, () -> Discovery.ownFolder(made));
+        assertTrue(e.getMessage().contains("can be written by group"), e.getMessage());
+        assertTrue(e.getMessage().contains("; to fix every folder on the path: chmod g-w " + made.toRealPath() + "; "),
+                e.getMessage());
+    }
+
+    /**
+     * A sticky folder others may write (as /tmp) is safe to pass through, so no chmod is offered for it; this machine's
+     * folder must be this user's alone, sticky or not. A link on the way is followed, and the chmod names the real
+     * folder; a link's target is never changed.
+     */
+    @Test void theFixesNameRealFoldersAndPassStickyOnes(@TempDir Path scratch) throws Exception {
+        assumeTrue(ApiKeys.posix() && ApiKeys.processUid() >= 0);
+        Path shared = Files.createDirectories(scratch.resolve("shared")), target = Files.createDirectories(shared.resolve("host"));
+        Path data = Files.createDirectories(scratch.resolve("data")), made = data.resolve("host");
+        Files.createSymbolicLink(made, target);
+        Files.setAttribute(shared, "unix:mode", 01777);
+        Files.setAttribute(target, "unix:mode", 01777);
+        try {
+            var e = assertThrows(java.io.IOException.class, () -> Discovery.ownFolder(made));
+            assertTrue(e.getMessage().contains("; to fix every folder on the path: chmod go-w " + target.toRealPath() + "; "),
+                    e.getMessage());
+            assertEquals(01777, mode(target), "a link's target is never changed");
+            Files.setAttribute(target, "unix:mode", 0700);
+            Discovery.ownFolder(made);
+        } finally {
+            Files.setAttribute(shared, "unix:mode", 0700);
+        }
+    }
+
+    /**
+     * The fixes name every folder the client's walk looks a name up in, a link's own folder too, not only the folders
+     * on the real path: running them all lets the server start.
+     */
+    @Test void theFixesNameTheFolderOfALinkOnTheWay(@TempDir Path scratch) throws Exception {
+        assumeTrue(ApiKeys.posix() && ApiKeys.processUid() >= 0);
+        Path links = Files.createDirectories(scratch.resolve("links")), real = Files.createDirectories(scratch.resolve("real"));
+        Files.createSymbolicLink(links.resolve("data"), real);
+        Path made = links.resolve("data").resolve("host"), host = Files.createDirectories(real.resolve("host"));
+        Files.setAttribute(links, "unix:mode", 0770);
+        Files.setAttribute(host, "unix:mode", 0770);
+        var e = assertThrows(java.io.IOException.class, () -> Discovery.ownFolder(made));
+        assertTrue(e.getMessage().contains("; to fix every folder on the path: chmod g-w " + links.toRealPath()
+                + " && chmod g-w " + host.toRealPath() + "; "), e.getMessage());
+        Files.setAttribute(links, "unix:mode", 0750);
+        Files.setAttribute(host, "unix:mode", 0750);
+        Discovery.ownFolder(made);
+    }
+
+    /** A folder of another owner's (root's {@code /}) is refused with no chmod: none of this user's would fix it. */
+    @Test void aFolderOfAnotherOwnersGetsNoFixes() {
+        assumeTrue(ApiKeys.posix() && ApiKeys.processUid() > 0);
+        Path root = Path.of("/");
+        assertEquals(List.of(), Discovery.fixes(root, ApiKeys.processUid()));
+        var e = assertThrows(java.io.IOException.class, () -> Discovery.ownFolder(root));
+        assertTrue(e.getMessage().startsWith("the discovery folder / belongs to "), e.getMessage());
+        assertFalse(e.getMessage().contains("chmod"), e.getMessage());
+        assertTrue(e.getMessage().endsWith("; or start the server with --no-discovery"), e.getMessage());
+    }
+
+    /** {@code p}'s permission, setgid and sticky bits. */
+    private static int mode(Path p) throws java.io.IOException { return (Integer) Files.getAttribute(p, "unix:mode") & 07777; }
+
+    /**
      * The lock held, and a file others could have planted (one its group may read, here) naming a server that answers:
      * not the holder's, as a client wouldn't take it either, so it waits, and says the holder is starting.
      */

@@ -1,6 +1,7 @@
 package org.fornax4j.api;
 
 import com.sun.net.httpserver.HttpServer;
+import org.fornax4j.api.internal.StrictModes;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -20,6 +21,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * The client's side of the discovery file (#939): where it is on each platform and machine, what of it is read (format
@@ -200,11 +202,95 @@ class ServerDiscoveryTest {
     @Test void aMissingUnreadableOrHugeFileIsNoServer() throws IOException {
         assertTrue(ServerDiscovery.read(tmp.resolve("server.json")).isEmpty());
         assertTrue(ServerDiscovery.read(Files.createDirectories(tmp.resolve("dir"))).isEmpty());
+        assertTrue(ServerDiscovery.read(tmp.getRoot()).isEmpty(), "a root, which has no folder");
         Path huge = ownerOnly(tmp.resolve("huge.json"), file("http://127.0.0.1:1", 1, 1,
                 ", \"pad\": \"" + "x".repeat(ServerDiscovery.MAX_BYTES) + "\""));
         assertTrue(ServerDiscovery.read(huge).isEmpty());
         Path ok = ownerOnly(tmp.resolve("server.json"), file("http://127.0.0.1:1", 1, 1, ""));
         assertTrue(ServerDiscovery.read(ok).isPresent());
+    }
+
+    /**
+     * sshd's StrictModes for the file's folder and the path to it: another user who could change either could swap in
+     * a file of theirs between the reader's checks and its read, then put the real one back. So the folder is this
+     * user's and neither its group nor others may write it, and each directory on the way to it is written by no one
+     * else; a link on the way that is this user's is followed.
+     */
+    @Test void aFolderSomeoneElseCouldChangeIsNoServer() throws IOException {
+        assumeTrue(posix(tmp) && StrictModes.processUid() >= 0);
+        Path parent = Files.createDirectories(tmp.resolve("data"));
+        Path host = Files.createDirectories(parent.resolve("host"));
+        Path good = ownerOnly(host.resolve("server.json"), file("http://127.0.0.1:1", 1, 1, ""));
+        for (String mode : new String[]{"rwx------", "rwxr-x---", "rwxr-xr-x"}) {
+            Files.setPosixFilePermissions(host, PosixFilePermissions.fromString(mode));
+            assertTrue(ServerDiscovery.read(good).isPresent(), mode);
+        }
+        for (String mode : new String[]{"rwxrwx---", "rwx---rwx", "rwxrwxrwx"}) {
+            Files.setPosixFilePermissions(host, PosixFilePermissions.fromString(mode));
+            assertTrue(ServerDiscovery.read(good).isEmpty(), "the folder " + mode);
+        }
+        Files.setPosixFilePermissions(host, PosixFilePermissions.fromString("rwxrwxrwx"));
+        Files.setAttribute(host, "unix:mode", 01777);
+        assertTrue(ServerDiscovery.read(good).isEmpty(), "the folder sticky, as /tmp");
+        Files.setPosixFilePermissions(host, PosixFilePermissions.fromString("rwx------"));
+        Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("rwxrwxrwx"));
+        Files.setAttribute(parent, "unix:mode", 01777);
+        assertTrue(ServerDiscovery.read(good).isPresent(), "a sticky folder on the way, as /tmp, is passed through");
+        for (String mode : new String[]{"rwxrwxr-x", "rwxr-xrwx"}) {
+            Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString(mode));
+            assertTrue(ServerDiscovery.read(good).isEmpty(), "a folder on the way " + mode);
+        }
+        Files.setPosixFilePermissions(parent, PosixFilePermissions.fromString("rwxr-xr-x"));
+        assertTrue(ServerDiscovery.read(good).isPresent());
+        UserPrincipal me = Files.getOwner(good);
+        assertTrue(ServerDiscovery.read(good, me, StrictModes.processUid() + 1, ServerDiscovery.READ_TIMEOUT).isEmpty(),
+                "a folder of another user's");
+        assertTrue(ServerDiscovery.read(good, me, -1, ServerDiscovery.READ_TIMEOUT).isEmpty(), "this user unknown");
+        assertTrue(ServerDiscovery.read(host.resolve("..").resolve("host").resolve("server.json")).isPresent(), "..");
+        Path link = tmp.resolve("linked");
+        try { Files.createSymbolicLink(link, parent); }
+        catch (UnsupportedOperationException | IOException e) { return; }
+        assertTrue(ServerDiscovery.read(link.resolve("host").resolve("server.json")).isPresent(), "through this user's link");
+    }
+
+    /**
+     * A FIFO in the file's place blocks its open until something writes to it: the read is given up after the limit, or
+     * at once for an interrupted thread, whose interrupt stays set.
+     */
+    @Test void aReadThatHangsIsGivenUp() throws Exception {
+        assumeTrue(posix(tmp));
+        Path fifo = tmp.resolve("server.json");
+        Process mk;
+        try { mk = new ProcessBuilder("mkfifo", fifo.toString()).inheritIO().start(); }
+        catch (IOException e) { assumeTrue(false, "no mkfifo: " + e); return; }
+        assumeTrue(mk.waitFor() == 0, "mkfifo failed");
+        long start = System.nanoTime();
+        assertThrows(IOException.class, () -> ServerDiscovery.readWithin(fifo, Duration.ofMillis(200)));
+        assertTrue(Duration.ofNanos(System.nanoTime() - start).compareTo(Duration.ofSeconds(2)) < 0);
+        assertTrue(ServerDiscovery.read(fifo).isEmpty(), "not a regular file");
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(java.io.InterruptedIOException.class, () -> ServerDiscovery.readWithin(fifo, ServerDiscovery.READ_TIMEOUT));
+            assertTrue(Thread.currentThread().isInterrupted(), "the interrupt kept");
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    /**
+     * The read on its own thread keeps the plain read's failures: the file's own, and a link not followed (one swapped
+     * in after the checks).
+     */
+    @Test void aReadOnItsThreadFailsAsAPlainReadWould() throws Exception {
+        Path good = ownerOnly(tmp.resolve("server.json"), file("http://127.0.0.1:1", 1, 1, ""));
+        assertTrue(ServerDiscovery.readWithin(good, ServerDiscovery.READ_TIMEOUT).length > 0);
+        assertThrows(java.nio.file.NoSuchFileException.class,
+                () -> ServerDiscovery.readWithin(tmp.resolve("none.json"), ServerDiscovery.READ_TIMEOUT));
+        Path link = tmp.resolve("link.json");
+        boolean linked;
+        try { Files.createSymbolicLink(link, good); linked = true; }
+        catch (UnsupportedOperationException | IOException e) { linked = false; }
+        if (linked) assertThrows(IOException.class, () -> ServerDiscovery.readWithin(link, ServerDiscovery.READ_TIMEOUT));
     }
 
     /** {@code content} written to {@code file} as a server writes it: this user's, and on POSIX 0600. */
@@ -243,8 +329,8 @@ class ServerDiscoveryTest {
         try { someoneElse = good.getFileSystem().getUserPrincipalLookupService().lookupPrincipalByName("root"); }
         catch (IOException | UnsupportedOperationException e) { someoneElse = null; }
         if (someoneElse != null && !someoneElse.equals(Files.getOwner(good))) {
-            assertTrue(ServerDiscovery.read(good, someoneElse).isEmpty(), "another user's");
-            assertTrue(ServerDiscovery.read(good, Files.getOwner(good)).isPresent());
+            assertTrue(ServerDiscovery.read(good, someoneElse, StrictModes.processUid(), ServerDiscovery.READ_TIMEOUT).isEmpty(), "another user's");
+            assertTrue(ServerDiscovery.read(good, Files.getOwner(good), StrictModes.processUid(), ServerDiscovery.READ_TIMEOUT).isPresent());
         }
     }
 

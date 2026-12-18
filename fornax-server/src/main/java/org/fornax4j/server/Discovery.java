@@ -2,6 +2,7 @@ package org.fornax4j.server;
 
 import org.fornax4j.api.Secret;
 import org.fornax4j.api.ServerDiscovery;
+import org.fornax4j.api.internal.StrictModes;
 
 import java.io.IOException;
 import java.io.InterruptedIOException;
@@ -9,15 +10,20 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
@@ -84,11 +90,12 @@ final class Discovery {
      *
      * @throws AlreadyRunningException naming the server that holds it once its file names a server that answers, or
      *                                 as one starting when no such file appears in time
-     * @throws IOException             saying so, when the file system can't lock files at all
+     * @throws IOException             saying so, when the file system can't lock files at all, or when the folder or
+     *                                 its path is one others could change ({@link #ownFolder})
      */
     static Discovery take(Path dataDir, String host, Duration wait) throws IOException {
         Path dir = ServerDiscovery.hostDir(dataDir, host);
-        Files.createDirectories(dir);
+        ownFolder(dir);
         Path key = dir.toRealPath().resolve(LOCK_NAME);
         long deadline = System.nanoTime() + wait.toNanos();
         while (true) {
@@ -106,6 +113,60 @@ final class Discovery {
             }
         }
     }
+
+    /**
+     * Makes this machine's folder {@code dir} if need be, each missing level 0700, on POSIX, and checks the path as a
+     * client will: the discovery file is only taken from a folder no one else could change, on a path no one else could
+     * change ({@link StrictModes#ownFolder}). It never changes the mode of a folder that is there already: one others
+     * could change may be shared on purpose, or carry ACLs a chmod would cut, so anything unsafe refuses the start
+     * before the lock is taken, rather than write a file every client refuses, with the {@code chmod} for each folder
+     * of this user's that others may write ({@link #fixes}). Off POSIX the folder is only made.
+     *
+     * @throws IOException saying why the folder isn't safe and how to fix it, or to start with {@code --no-discovery}
+     */
+    static void ownFolder(Path dir) throws IOException {
+        if (!dir.getFileSystem().supportedFileAttributeViews().contains("unix")) {
+            Files.createDirectories(dir);
+            return;
+        }
+        Files.createDirectories(dir, PosixFilePermissions.asFileAttribute(OWNER_ONLY));
+        int uid = StrictModes.processUid();
+        try {
+            StrictModes.ownFolder(dir, uid, "a discovery file");
+        } catch (IllegalArgumentException e) {
+            List<String> fixes = fixes(dir, uid);
+            throw new IOException("the discovery folder " + dir + " " + e.getMessage()
+                    + (fixes.isEmpty() ? "" : "; to fix every folder on the path: " + String.join(" && ", fixes))
+                    + "; or start the server with --no-discovery", e);
+        }
+    }
+
+    /**
+     * The {@code chmod} for each folder a client's walk of {@code dir} looks a name up in ({@link StrictModes#walk},
+     * a link's own folder included) that its group or others may write, non-sticky, from the root down, and for
+     * {@code dir}'s real folder itself, sticky or not (as {@link StrictModes#ownFolder} has them). Empty when the path
+     * can't be resolved, or a folder or link on it is another owner's (root's included), which no chmod of this
+     * user's fixes. A refusal lists them all, so one command fixes the lot.
+     */
+    static List<String> fixes(Path dir, int uid) {
+        List<String> fixes = new ArrayList<>();
+        try {
+            List<Path> writable = new ArrayList<>();
+            writable.add(StrictModes.walk(dir, uid, "a discovery file", writable));
+            for (Path p : writable) {
+                int mode = (Integer) Files.getAttribute(p, "unix:mode", LinkOption.NOFOLLOW_LINKS);
+                if ((Integer) Files.getAttribute(p, "unix:uid", LinkOption.NOFOLLOW_LINKS) != uid) return List.of();
+                String who = StrictModes.who((mode & 020) != 0, (mode & 02) != 0);
+                if (who != null) fixes.add("chmod " + StrictModes.chmodWho(who) + "-w " + p);
+            }
+        } catch (IOException | RuntimeException e) {
+            return List.of();
+        }
+        return fixes;
+    }
+
+    /** {@code rwx------}: a folder only its owner may list, enter or change. */
+    private static final Set<PosixFilePermission> OWNER_ONLY = PosixFilePermissions.fromString("rwx------");
 
     /**
      * The lock, or null when someone holds it: a server of this JVM ({@link #HELD}, when the file isn't opened at

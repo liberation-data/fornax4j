@@ -1533,19 +1533,26 @@ fornax-api's `ServerDiscoveryTest`.
 
 How the server keeps it right:
 
-1. At start it takes an exclusive lock on `server.lock` beside `server.json` and holds it until it exits. The operating
+1. At start it makes the machine's folder, and any missing folder above it, 0700 on POSIX, and checks the path as a
+   client will (see below). It never changes a folder that is there already, which may be shared on purpose. If the
+   folder or one on the way could be changed by someone else, it doesn't start: it says why, gives the `chmod` for
+   each of the user's folders that others may write (none when a folder on the way is someone else's, which no
+   `chmod` of the user's fixes), and says that `--no-discovery` starts it anyway, rather than
+   write a file no client would take. A data directory an older version made under a umask of 002 needs that
+   `chmod` once.
+2. It takes an exclusive lock on `server.lock` beside `server.json` and holds it until it exits. The operating
    system lets the lock go when the process dies, so a crash never leaves it held.
-2. If the lock is taken, another server for this data directory is running or starting. The new one waits up to
+3. If the lock is taken, another server for this data directory is running or starting. The new one waits up to
    10 seconds for that server's `server.json`, then exits with code 3 and `a Fornax4j server is already running at
    <url> (pid <pid>)`, or `a Fornax4j server is starting: ...` if no file appeared in time, which also says what to
    do if none is (`--no-discovery`, or another data directory). Two apps that start a server at once therefore end up
    on the same one. A file system that refuses locks altogether (an NFS mount without its lock service) fails the start
    with a message that says so.
-3. Once it is listening, it writes `server.json.tmp`, readable by its owner alone (0600, or an owner-only ACL on
+4. Once it is listening, it writes `server.json.tmp`, readable by its owner alone (0600, or an owner-only ACL on
    Windows), and renames it over `server.json`, so a reader never sees half a file. On Windows a reader that holds the
    file open without `FILE_SHARE_DELETE` blocks the rename for a moment, so it is tried again, for about a third of a
    second; a reader should still open, read and close it quickly.
-4. On a clean exit it deletes `server.json`, but only if the file still names its own pid. The lock file stays.
+5. On a clean exit it deletes `server.json`, but only if the file still names its own pid. The lock file stays.
 
 A server that listens on every interface (`--host 0.0.0.0`) answers on 127.0.0.1 too, which its file names. One that
 listens on another address only (`--host 192.168.1.5`, or another loopback address such as `127.0.0.2`) doesn't answer
@@ -1555,9 +1562,14 @@ second server on purpose.
 A client reads the file only if it is the user's own: not a symbolic link (read without following links), owned by
 the user the client runs as, and on POSIX not readable or writable by its group or others. Anything else is no server,
 since in a data directory others can write to (a shared `FORNAX_DATA_DIR`) it could be a file another user put there,
-naming their own server on loopback, which would then be sent this user's requests. So is a file that isn't
+naming their own server on loopback, which would then be sent this user's requests. On POSIX the folder it is in must
+also be the user's and not writable by its group or others, and every folder and link on the way to it must be root's
+or the user's and writable by no one else, except that a sticky folder such as `/tmp` may be passed through (OpenSSH's
+`StrictModes` rule). Otherwise another user could swap in a file of their own between the client's checks and its read,
+then put the real one back. A client gives up on a read that takes over 2 seconds (a FIFO in the file's place would
+block it for good). A file that isn't
 `"format": 1`, or whose `url` isn't `http` on `127.0.0.1` or `[::1]`, spelled exactly so, with its `port` given explicitly
-and nothing after it. A name, `localhost` included, is no server: a name is resolved again on each connection, so the
+and nothing after it, is no server either. A name, `localhost` included, is no server: a name is resolved again on each connection, so the
 address the token went to could differ from the one checked, and a server only ever writes the literal. A `pidStarted`
 that isn't a time is no server either.
 
