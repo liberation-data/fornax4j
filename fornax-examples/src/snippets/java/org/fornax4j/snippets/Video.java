@@ -103,4 +103,14 @@ class Video {
         }
         // --8<-- [end:videoMaker]
     }
+
+    void loop(VideoMaker maker) throws Exception {
+        // --8<-- [start:loop]
+        var still = Image.of(Files.readAllBytes(Path.of("pond.png")));
+        var request = VideoRequest.of("a koi pond, ripples spreading and settling, a leaf drifting across")
+                .withImage(still)       // the first frame
+                .withEndImage(still);   // and the last: the clip ends where it began, so it loops
+        Files.write(Path.of("loop.mp4"), maker.video(request).mp4());
+        // --8<-- [end:loop]
+    }
 }

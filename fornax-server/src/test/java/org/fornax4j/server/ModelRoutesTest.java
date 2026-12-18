@@ -2234,16 +2234,21 @@ class ModelRoutesTest {
     }
 
     /**
-     * What a clip asks for is checked before anything is queued, each a 400 on its own parameter; a first frame may be
-     * base64 or a data: URL, and reaches the engine as sent.
+     * What a clip asks for is checked before anything is queued, each a 400 on its own parameter; a first or end frame
+     * may be base64 or a data: URL, and reaches the engine as sent.
      */
     @Test void aVideoRequestIsCheckedBeforeItIsQueued() throws Exception {
         videoOnDisk();
+        String sliver = java.util.Base64.getEncoder().encodeToString(FornaxServerTest.picture("png", 500, 60));
         for (var bad : List.of(List.of(", \"size\": \"672\"", "size"), List.of(", \"size\": \"670x448\"", "size"),
                 List.of(", \"frames\": 10", "frames"), List.of(", \"frames\": 321", "frames"),
                 List.of(", \"size\": \"1536x1536\", \"frames\": 57", "frames"), List.of(", \"fps\": 61", "fps"), List.of(", \"audio\": \"no\"", "audio"),
                 List.of(", \"cfg_scale\": 3", "cfg_scale"), List.of(", \"input_reference\": \"not a png\"", "input_reference"),
-                List.of(", \"input_reference\": \"data:image/jpeg;base64,AAAA\"", "input_reference"))) {
+                List.of(", \"input_reference\": \"data:image/jpeg;base64,AAAA\"", "input_reference"),
+                List.of(", \"input_reference\": \"" + sliver + "\"", "input_reference"),
+                List.of(", \"end_image\": \"not a png\"", "end_image"), List.of(", \"end_image\": 7", "end_image"),
+                List.of(", \"end_image\": \"data:image/jpeg;base64,AAAA\"", "end_image"),
+                List.of(", \"end_image\": \"" + sliver + "\"", "end_image"))) {
             var r = video(bad.get(0));
             assertEquals(400, r.statusCode(), bad + ": " + r.body());
             assertEquals(bad.get(1), get(json(r), "error", "param"), r.body());
@@ -2259,7 +2264,25 @@ class ModelRoutesTest {
         job((String) asked(", \"input_reference\": \"" + b64 + "\", \"audio\": false, \"seed\": 3").get("id"), status("completed"));
         job((String) asked(", \"input_reference\": \"data:image/png;base64," + b64 + "\"").get("id"), status("completed"));
         for (var r : fake.filmed) assertArrayEquals(png, r.image().png());
+        for (var r : fake.filmed) assertNull(r.endImage());
         assertEquals(List.of(false, 3L), List.of(fake.filmed.getFirst().audio(), fake.filmed.getFirst().seed()));
+        var tooSmall = video(", \"end_image\": \"" + sliver + "\"");
+        assertTrue(get(json(tooSmall), "error", "message").toString().startsWith("the end frame is too small"), tooSmall.body());
+
+        // an end frame beside the first, or alone; the same picture for both makes a loop
+        byte[] last = FornaxServerTest.picture("png", 640, 448);
+        String b64Last = java.util.Base64.getEncoder().encodeToString(last);
+        job((String) asked(", \"input_reference\": \"" + b64 + "\", \"end_image\": \"data:image/png;base64," + b64Last
+                + "\"").get("id"), status("completed"));
+        job((String) asked(", \"end_image\": \"" + b64Last + "\"").get("id"), status("completed"));
+        job((String) asked(", \"input_reference\": \"" + b64 + "\", \"end_image\": \"" + b64 + "\"").get("id"),
+                status("completed"));
+        var both = fake.filmed.get(2);
+        assertArrayEquals(png, both.image().png());
+        assertArrayEquals(last, both.endImage().png());
+        assertNull(fake.filmed.get(3).image());
+        assertArrayEquals(last, fake.filmed.get(3).endImage().png());
+        assertArrayEquals(fake.filmed.get(4).image().png(), fake.filmed.get(4).endImage().png());
     }
 
     /**

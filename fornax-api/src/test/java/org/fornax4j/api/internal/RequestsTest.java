@@ -373,6 +373,22 @@ class RequestsTest {
                 + " Crop it first", refused(() -> Requests.video(ok.withImage(Image.of(pngHeader(64, 160))))));
         assertTrue(refused(() -> Requests.video(ok.withImage(Image.of(pngHeader(4097, 4096)))))
                 .contains("16 megapixels"));
+        // an end frame is checked as the first is, and named in what is refused of it
+        Requests.video(ok.withEndImage(Image.of(pngHeader(1024, 683))));
+        Requests.video(ok.withImage(Image.of(pngHeader(1024, 683))).withEndImage(Image.of(pngHeader(1024, 683))));
+        assertEquals("endImage must be a PNG's bytes (Image.of reads one)",
+                refused(() -> Requests.video(ok.withEndImage(new Image(new byte[] {1, 2, 3}, 64, 64)))));
+        assertEquals("the end frame is too small: 500x60, and each side is at least 64",
+                refused(() -> Requests.video(ok.withEndImage(Image.of(pngHeader(500, 60))))));
+        assertEquals("the end frame is too long for its width: 64x160, and the longer side is at most 2.4 times the other."
+                + " Crop it first", refused(() -> Requests.video(ok.withEndImage(Image.of(pngHeader(64, 160))))));
+        assertTrue(refused(() -> Requests.video(ok.withEndImage(Image.of(pngHeader(4097, 4096))))).startsWith("endImage"));
+        assertEquals("the first frame is too small: 500x60, and each side is at least 64",
+                refused(() -> Requests.video(ok.withImage(Image.of(pngHeader(500, 60)))
+                        .withEndImage(Image.of(pngHeader(500, 60))))), "the first frame's refusal first");
+        assertEquals(new VideoRequest("a", 672, 448, 49, 24, null, null, null, null, true, null),
+                new VideoRequest("a", 672, 448, 49, 24, null, null, null, null, true), "the constructor before endImage");
+
         // the prompt first, as a server checks it before the rest
         assertEquals("prompt is required", refused(() -> Requests.video(VideoRequest.of("").withFrames(2))));
     }

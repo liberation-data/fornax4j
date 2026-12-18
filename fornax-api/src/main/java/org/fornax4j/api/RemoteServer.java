@@ -1733,6 +1733,7 @@ final class RemoteServer {
             if (r.cfgScale() != null) body.put("cfg_scale", r.cfgScale());
             if (r.seed() != null) body.put("seed", r.seed());
             if (r.image() != null) body.put("input_reference", Base64.getEncoder().encodeToString(r.image().png()));
+            if (r.endImage() != null) body.put("end_image", Base64.getEncoder().encodeToString(r.endImage().png()));
             body.put("audio", r.audio());
             return body;
         }

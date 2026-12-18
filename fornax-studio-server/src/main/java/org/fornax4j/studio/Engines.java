@@ -493,7 +493,7 @@ final class Engines {
     /**
      * A step at a time, as the request's schedule has them (its sigmas, then the refine's), then frames of a colour that
      * turns over the clip, marked as a stub, at twice the size when the request refines; a tone under them with audio.
-     * It fails on a first frame that isn't the clip's size (in LTX's multiples of 32), which an engine would scale.
+     * It fails on a first or end frame that isn't the clip's size (in LTX's multiples of 32), which an engine would scale.
      */
     static Filmmaker stubFilmmaker(boolean audio) {
         return new Filmmaker() {
@@ -506,9 +506,8 @@ final class Engines {
                 for (int s = 1; s <= refine; s++) { pause(60); onStep.step(s, refine, 0.06f); }
                 int w = hires ? r.width() * 2 : r.width(), h = hires ? r.height() * 2 : r.height();
                 int k = hires ? 2 : 1, fw = (r.width() + 16) / 32 * 32 * k, fh = (r.height() + 16) / 32 * 32 * k;
-                var first = r.initImage();
-                if (first != null && (first.getWidth() != fw || first.getHeight() != fh)) throw new IllegalArgumentException(
-                        "(stub) the first frame is " + first.getWidth() + "x" + first.getHeight() + ", not " + fw + "x" + fh);
+                atClipSize("first", r.initImage(), fw, fh);
+                atClipSize("end", r.endImage(), fw, fh);
                 List<BufferedImage> frames = new ArrayList<>();
                 for (int i = 0; i < r.frames(); i++) {
                     var img = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
@@ -533,6 +532,13 @@ final class Engines {
 
             @Override public void close() {}
         };
+    }
+
+    /** The stub's check of a first or end frame: at the clip's size, or none. */
+    private static void atClipSize(String which, BufferedImage frame, int width, int height) {
+        if (frame != null && (frame.getWidth() != width || frame.getHeight() != height))
+            throw new IllegalArgumentException("(stub) the " + which + " frame is " + frame.getWidth() + "x"
+                    + frame.getHeight() + ", not " + width + "x" + height);
     }
 
     private static void pause(long ms) {

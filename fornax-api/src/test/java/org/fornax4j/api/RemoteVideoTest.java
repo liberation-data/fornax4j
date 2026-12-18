@@ -148,9 +148,9 @@ class RemoteVideoTest {
                 + "\"remaining_seconds\":\"soon\"");
         poll("\"status\":\"completed\",\"progress\":100");
         List<VideoProgress> heard = new CopyOnWriteArrayList<>();
-        byte[] first = FornaxTest.png(672, 448);
+        byte[] first = FornaxTest.png(672, 448), last = FornaxTest.png(640, 448);
         Video clip = unwrap(model.videoAsync(VideoRequest.of("a kiln").withFrames(9).withSeed(7)
-                .withImage(Image.of(first)), heard::add));
+                .withImage(Image.of(first)).withEndImage(Image.of(last)), heard::add));
 
         assertEquals(List.of(1344, 896, 9, 24, 7L, true), List.of(clip.width(), clip.height(), clip.frames(), clip.fps(),
                 clip.seed(), clip.audio()));
@@ -171,6 +171,7 @@ class RemoteVideoTest {
         assertEquals("672x448", body.get("size"));
         assertEquals(List.of(9L, 24L, 7L, true), List.of(body.get("frames"), body.get("fps"), body.get("seed"), body.get("audio")));
         assertArrayEquals(first, Base64.getDecoder().decode((String) body.get("input_reference")));
+        assertArrayEquals(last, Base64.getDecoder().decode((String) body.get("end_image")));
         assertFalse(body.containsKey("steps"), "the set's own");
         asked("DELETE " + JOB);
         assertTrue(requests.indexOf("GET " + JOB + "/content") < requests.indexOf("DELETE " + JOB),

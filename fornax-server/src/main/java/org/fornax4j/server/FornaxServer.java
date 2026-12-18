@@ -2076,11 +2076,13 @@ public final class FornaxServer implements AutoCloseable {
      * {@code frames} (8n + 1 from 9 to 313, 49 by default; width x height x frames at most 1536 x 1536 x 49),
      * {@code fps} (1 to 60, 24 by default), {@code steps} and
      * {@code cfg_scale} (the set's own by default), {@code seed} (random by default), {@code input_reference} (the first
-     * frame: a PNG, base64 or a {@code data:image/png;base64,} URL, checked as an image to edit is, and by its shape) and
-     * {@code audio} (true by default; false leaves the sound out of the mp4). Every value, the model (a 404, a 400,
-     * and, where models load only when told to, a 409 {@code model_not_loaded}) and ffmpeg (a 400) are checked before
-     * the job is queued; a full line, full storage or as many jobs kept as may be is a 429 with {@code Retry-After}. The
-     * reply is the job ({@link VideoJobs.Job#json}), queued or already in progress.
+     * frame: a PNG, base64 or a {@code data:image/png;base64,} URL, checked as an image to edit is, and by its shape),
+     * {@code end_image} (the end frame, the clip's last, taken and checked as the first; OpenAI's API has none, so the
+     * name is Fornax4j's own, as the Java API's {@code endImage}) and {@code audio} (true by default; false leaves the
+     * sound out of the mp4). Every value, the model (a 404, a 400, and, where models load only when told to, a 409
+     * {@code model_not_loaded}) and ffmpeg (a 400) are checked before the job is queued; a full line, full storage or as
+     * many jobs kept as may be is a 429 with {@code Retry-After}. The reply is the job ({@link VideoJobs.Job#json}),
+     * queued or already in progress.
      */
     private void createVideo(HttpExchange ex) throws IOException {
         Map<String, Object> body = Json.object(body(ex));
@@ -2119,35 +2121,40 @@ public final class FornaxServer implements AutoCloseable {
         Long seed = body.get("seed") == null ? null : ChatRequest.whole(body.get("seed"), "seed", 0);
         Object audio = body.getOrDefault("audio", true);
         if (!(audio instanceof Boolean sound)) throw ApiError.badRequest("audio must be true or false", "audio");
-        Image first = firstFrame(body.get("input_reference"));
+        Image first = keyframe(body.get("input_reference"), "input_reference", Requests.FIRST_FRAME);
+        Image end = keyframe(body.get("end_image"), "end_image", Requests.END_FRAME);
         VideoRequest r = new VideoRequest(prompt, w, h, frames, fps, steps, cfg == null ? null : ((Number) cfg).doubleValue(),
-                seed, first, sound);
-        // what is left to check is the first frame's: its bytes, pixels and shape
-        ProviderEngines.checkField(first == null ? null : "input_reference", () -> Requests.video(r));
+                seed, first, sound, end);
+        // every value has been checked on its own parameter; this is the same check fornax-api's client makes
+        ProviderEngines.checkField(null, () -> Requests.video(r));
         return r;
     }
 
-    /** The data: URL prefix a first frame may have. */
+    /** The data: URL prefix a first or end frame may have. */
     private static final String PNG_DATA_URL = "data:image/png;base64,";
 
     /**
-     * {@code input_reference}: a PNG as base64, or as a {@code data:image/png;base64,} URL; null for none. Anything else
-     * is a 400 on it, its bytes and shape checked after ({@link Requests#video}).
+     * A first or end frame, {@code param} ({@code input_reference}, {@code end_image}): a PNG as base64, or as a
+     * {@code data:image/png;base64,} URL; null for none. Anything else, or one whose bytes, pixels or shape a clip
+     * doesn't take ({@link Requests#keyframe}), is a 400 on it; {@code frame} names it in a refusal of its shape.
      */
-    static Image firstFrame(Object given) {
+    static Image keyframe(Object given, String param, String frame) {
         if (given == null) return null;
-        String refused = "input_reference must be a PNG, as base64 or a data:image/png;base64, URL";
-        if (!(given instanceof String s)) throw ApiError.badRequest(refused, "input_reference");
+        String refused = param + " must be a PNG, as base64 or a data:image/png;base64, URL";
+        if (!(given instanceof String s)) throw ApiError.badRequest(refused, param);
         if (s.regionMatches(true, 0, "data:", 0, 5)) {
             if (!s.regionMatches(true, 0, PNG_DATA_URL, 0, PNG_DATA_URL.length()))
-                throw ApiError.badRequest(refused, "input_reference");
+                throw ApiError.badRequest(refused, param);
             s = s.substring(PNG_DATA_URL.length());
         }
         byte[] png;
         try { png = Base64.getMimeDecoder().decode(s); }
-        catch (IllegalArgumentException e) { throw ApiError.badRequest(refused + ": it isn't base64", "input_reference"); }
-        try { return Image.of(png); }
-        catch (IllegalArgumentException e) { throw ApiError.badRequest(refused, "input_reference"); }
+        catch (IllegalArgumentException e) { throw ApiError.badRequest(refused + ": it isn't base64", param); }
+        Image image;
+        try { image = Image.of(png); }
+        catch (IllegalArgumentException e) { throw ApiError.badRequest(refused, param); }
+        ProviderEngines.checkField(param, () -> Requests.keyframe(param, frame, image));
+        return image;
     }
 
     /** {@code GET /v1/videos}: every job, newest first, as OpenAI's list has them. */

@@ -177,8 +177,8 @@ final class VideoJobs implements AutoCloseable {
         final String id = "video_" + HexFormat.of().formatHex(randomBytes());
         /**
          * What it makes ({@link Engines#checkVideo}), only while it waits: the maker takes it as the job starts
-         * ({@link #next}), so that its first frame, which may be 50 MB, isn't held the hour the job is kept. What the
-         * job says of itself is copied out of it below.
+         * ({@link #next}), so that its first and end frames, which may be 50 MB each, aren't held the hour the job is
+         * kept. What the job says of itself is copied out of it below.
          */
         Engines.VideoJob plan;
         final long order;
