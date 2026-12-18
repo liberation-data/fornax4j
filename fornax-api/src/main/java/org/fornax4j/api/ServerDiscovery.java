@@ -520,10 +520,7 @@ public final class ServerDiscovery {
      */
     public static String normalizeHost(String name) {
         if (name == null) return "localhost";
-        int start = 0, end = name.length();
-        while (start < end && asciiSpace(name.charAt(start))) start++;
-        while (end > start && asciiSpace(name.charAt(end - 1))) end--;
-        String s = name.substring(start, end);
+        String s = stripAscii(name);
         int dot = s.indexOf('.');
         if (dot >= 0) s = s.substring(0, dot);
         var b = new StringBuilder();
@@ -537,11 +534,22 @@ public final class ServerDiscovery {
     /** U+0009 to U+000D (tab, line feed, vertical tab, form feed, carriage return) and U+0020 (space). */
     private static boolean asciiSpace(char c) { return c == ' ' || c >= '\t' && c <= '\r'; }
 
+    /**
+     * {@code s} without ASCII whitespace (U+0009 to U+000D, U+0020) at either end: the contract's strip, never Java's
+     * {@code strip()}, which takes Unicode spaces too (U+3000, U+0085) that the contract turns into {@code -}.
+     */
+    static String stripAscii(String s) {
+        int start = 0, end = s.length();
+        while (start < end && asciiSpace(s.charAt(start))) start++;
+        while (end > start && asciiSpace(s.charAt(end - 1))) end--;
+        return s.substring(start, end);
+    }
+
     private static boolean blank(String s) { return s == null || s.isBlank(); }
 
-    /** The file's first line, stripped; null when it can't be read. */
-    private static String firstLine(Path file) {
-        try (var lines = Files.lines(file)) { return lines.findFirst().map(String::strip).orElse(null); }
+    /** The file's first line, without ASCII whitespace at its ends ({@link #stripAscii}); null when it can't be read. */
+    static String firstLine(Path file) {
+        try (var lines = Files.lines(file)) { return lines.findFirst().map(ServerDiscovery::stripAscii).orElse(null); }
         catch (IOException | RuntimeException e) { return null; }
     }
 
@@ -556,9 +564,9 @@ public final class ServerDiscovery {
             p = new ProcessBuilder(program).redirectError(ProcessBuilder.Redirect.DISCARD).start();
             p.getOutputStream().close();
             if (!p.waitFor(2, TimeUnit.SECONDS) || p.exitValue() != 0) return null;
-            String out = new String(p.getInputStream().readNBytes(1024), StandardCharsets.UTF_8).strip();
+            String out = stripAscii(new String(p.getInputStream().readNBytes(1024), StandardCharsets.UTF_8));
             int nl = out.indexOf('\n');
-            return nl < 0 ? out : out.substring(0, nl).strip();
+            return nl < 0 ? out : stripAscii(out.substring(0, nl));
         } catch (IOException | RuntimeException e) {
             return null;
         } catch (InterruptedException e) {
