@@ -26,8 +26,8 @@ print(reply.choices[0].message.content)
 
 :::tip[A client that may give up: stream, and close]
 A request the client gives up on keeps the model busy unless the server can tell the client has gone. Send
-`stream: true` and close the connection when you give up: the server then stops the work within about 3 seconds,
-whether it is still waiting its turn or already generating. A request that isn't streamed runs to the end. See
+`stream: true` and close the connection when you give up: the server then stops the work within a few seconds, and a
+chat still waiting its turn generates nothing. A request that isn't streamed runs to the end. See
 [Callers that may give up](#callers-that-may-give-up-stream-and-close).
 :::
 
@@ -208,10 +208,11 @@ with OpenAI's code, `context_length_exceeded`.
 ### Callers that may give up: stream, and close
 
 A client with its own time limit (an agent step that gives up after a few minutes, a user who cancels) should send
-`stream: true` and close the connection when it gives up. A streamed request sends a keep-alive comment every 3
-seconds while it waits for a slot, a load or its turn of the GPU, so the server notices within about 3 seconds that its
-client has gone, and the request never starts. Once generating, it stops at the next token. Either way the model is
-free for the next request. A request that isn't streamed can't be noticed this way, as the server has nothing to
+`stream: true` and close the connection when it gives up. A streamed chat, image, edit or transcription sends a
+keep-alive comment whenever it has been silent for 3 seconds (while it waits for a slot, a load or its turn of the
+GPU), so the server notices within a few seconds that its client has gone (streamed speech sends none). A chat still
+waiting keeps its place in the queue, and a load it waits for finishes, but it then generates nothing; one generating
+stops at the next token. Either way the model is free for the next request. A request that isn't streamed can't be noticed this way, as the server has nothing to
 write until its answer is ready, so it runs to the end even if its client has gone. The OpenAI clients stream with
 `stream=True` (Python) or `stream: true` (JavaScript), and close the stream when the loop over it is left early or
 the stream is closed.
