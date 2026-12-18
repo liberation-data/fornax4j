@@ -362,12 +362,13 @@ class ServerDiscoveryTest {
 
     /**
      * The host name read from a file (Linux's {@code /proc/sys/kernel/hostname}) keeps the contract's vectors: only ASCII
-     * whitespace is taken off its ends, so a Unicode space there (U+3000, U+00A0, U+0085) becomes {@code -} as the
-     * contract says, rather than vanishing before {@link ServerDiscovery#normalizeHost} sees it.
+     * whitespace is taken off its ends, so another space there (U+3000, U+001C, U+00A0, U+0085) becomes {@code -} as
+     * the contract says, rather than vanishing (as U+3000 and U+001C do in Java's {@code strip()}) before
+     * {@link ServerDiscovery#normalizeHost} sees it.
      */
     @Test void aHostNameReadFromAFileKeepsTheContractsVectors() throws IOException {
         for (var v : Map.of("box\u3000\n", "box-", "\u3000ws\n", "-ws", "\u00A0ws\u00A0\n", "-ws-", "\u0085ws\n", "-ws",
-                " Host-A.local \n", "host-a", "\t\u000B\u000Chost\r\n", "host").entrySet()) {
+                "\u001Cws\n", "-ws", " Host-A.local \n", "host-a", "\t\u000B\u000Chost\r\n", "host").entrySet()) {
             Path f = tmp.resolve("hostname");
             Files.writeString(f, v.getKey(), java.nio.charset.StandardCharsets.UTF_8);
             assertEquals(v.getValue(), ServerDiscovery.normalizeHost(ServerDiscovery.firstLine(f)), v.getKey());

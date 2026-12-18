@@ -557,7 +557,8 @@ public final class ServerDiscovery {
 
     /**
      * {@code s} without ASCII whitespace (U+0009 to U+000D, U+0020) at either end: the contract's strip, never Java's
-     * {@code strip()}, which takes Unicode spaces too (U+3000, U+0085) that the contract turns into {@code -}.
+     * {@code strip()}, which takes other code points too (U+3000, U+001C to U+001F) that the contract turns into
+     * {@code -}.
      */
     static String stripAscii(String s) {
         int start = 0, end = s.length();
