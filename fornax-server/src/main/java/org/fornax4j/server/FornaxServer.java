@@ -20,6 +20,7 @@ import org.fornax4j.api.Priority;
 import org.fornax4j.api.Secret;
 import org.fornax4j.api.Speech;
 import org.fornax4j.api.SpeedMethod;
+import org.fornax4j.api.UsageMeter;
 import org.fornax4j.api.VideoRequest;
 import org.fornax4j.api.Voice;
 import org.fornax4j.api.internal.ChatAssembly;
@@ -111,6 +112,9 @@ import java.util.function.Function;
  *       or its download stopped, its partial files deleted ({@link Builder#downloadRoute}); a model named by reference
  *       served from then on, and saved in the {@link Builder#dataDir}, if any, to be served again at start while its
  *       files are in the cache ({@link SavedRequested})</li>
+ *   <li>{@code GET /v1/apps}: which app, by the name of the key it calls with ({@value AppUsage#OPEN} on a server
+ *       without keys), used what since the start: requests, GPU time, the models its calls loaded and their memory,
+ *       and when it last called ({@link AppUsage})</li>
  *   <li>{@code POST /v1/embeddings}: a string or an array of them, as floats or base64</li>
  *   <li>{@code POST /v1/rerank}: documents scored against a query by a reranker, best first, in the shape llama-server,
  *       Jina and Cohere use ({@code query}, {@code documents}, {@code top_n}; {@code results} of {@code index} and
@@ -233,6 +237,8 @@ public final class FornaxServer implements AutoCloseable {
     private final Discovery discovery;
     /** What the discovery file's {@code started} is read from. */
     private final java.time.InstantSource clock;
+    /** Which app, by its key's name, used what since the start: {@code GET /v1/apps}. */
+    private final AppUsage apps;
     private final long maxBody;
     /** The request bodies held at once, in KB: past it, a request is answered 503 rather than buffered too. */
     private final java.util.concurrent.Semaphore buffering;
@@ -275,6 +281,7 @@ public final class FornaxServer implements AutoCloseable {
         this.log = b.log;
         this.discovery = discovery;
         this.clock = b.clock;
+        this.apps = new AppUsage(b.clock);
         this.pluginAudio = new PluginAudio(log);
         this.loading = b.loading;
         this.downloadRoute = b.downloadRoute;
@@ -649,6 +656,7 @@ public final class FornaxServer implements AutoCloseable {
                     "budget", budget.json(),
                     "plugins", plugins.list(), "gpu", gpuGates())) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
+        if (path.equals("/v1/apps")) return get ? this::listApps : null;
         if (path.startsWith("/v1/models/")) {
             String rest = path.substring("/v1/models/".length());
             if (rest.endsWith("/download") && rest.length() > "/download".length()) {
@@ -695,6 +703,7 @@ public final class FornaxServer implements AutoCloseable {
         String method = ex.getRequestMethod(), path = ex.getRequestURI().getPath();
         int[] status = {0};
         String key = null;
+        AppUsage.App app = null;
         Base64Json.Cut cut = null;
         try {
             var h = ex.getRequestHeaders();
@@ -721,16 +730,25 @@ public final class FornaxServer implements AutoCloseable {
                 ex.sendResponseHeaders(status[0] = 204, -1);
                 return;
             }
+            // let in: by its key's name, or, on a server that takes no keys, as the one open app
+            app = apps.app(key != null ? key : AppUsage.OPEN);
             Route r = route(method, path);
             if (r == null) {
                 ex.getResponseHeaders().set("Allow", allowed(path));
                 status[0] = error(ex, new ApiError(405, "invalid_request_error", method + " isn't allowed on " + path, null, "method_not_allowed"));
                 return;
             }
+            // the request's own class, else its key's (verdict.priority(), null for none: its calls' own kinds')
             Priority asked = requestedPriority(h);
-            if (asked == null) r.handle(ex);
-            else Priority.where(asked, () -> {
-                r.handle(ex);
+            Priority at = asked != null ? asked : verdict.priority();
+            // its calls' GPU time and loads counted for its app, on whichever thread they run (UsageMeter)
+            AppUsage.App meter = app;
+            UsageMeter.where(meter, () -> {
+                if (at == null) r.handle(ex);
+                else Priority.where(at, () -> {
+                    r.handle(ex);
+                    return null;
+                });
                 return null;
             });
             status[0] = ex.getResponseCode();
@@ -751,6 +769,7 @@ public final class FornaxServer implements AutoCloseable {
             status[0] = error(ex, ApiError.server(e));
         } finally {
             release(ex);
+            if (app != null) app.served();
             if (cut == null) ex.close();   // its close would end a cut reply's chunks as if it were whole
             log.accept(String.format(Locale.ROOT, "%s %s %d %.2fs", method, path, status[0], (System.nanoTime() - t0) / 1e9)
                     + (key != null ? " key=" + key : ""));
@@ -763,8 +782,10 @@ public final class FornaxServer implements AutoCloseable {
      * {@code batch} or {@code background}, in any case), null for none; any other value is a 400 naming the header. The
      * route runs at it ({@link Priority#where}), so each engine call it makes runs at its own kind's class, lowered to
      * this one where this one is lower ({@link Priority#forCall}), never raised: one header can go on every request a
-     * client makes, and only lowers what it may. The one place a request's class is decided, so a key's own class,
-     * when keys carry one, lowers it here too. Sent more than once, or as a list ({@code live, background}), it is the
+     * client makes, and only lowers what it may. A request that sends none runs at its key's class
+     * ({@code priority=} in the keys file, {@link ApiKeys}), if its key has one, in {@link #handle}: a key's class is
+     * its requests' default, and a request that says otherwise is taken at its word, lowered or raised, though a
+     * call is still never raised past its own kind's class. Sent more than once, or as a list ({@code live, background}), it is the
      * lowest of them, not the first: a proxy that adds the header to lower a client's requests adds it after the
      * client's own, which mustn't undo it.
      */
@@ -803,13 +824,27 @@ public final class FornaxServer implements AutoCloseable {
         }
         if (path.equals("/v1/videos")) return "GET, HEAD, POST";
         if (path.startsWith("/v1/videos/")) return path.endsWith("/content") ? "GET, HEAD" : "GET, HEAD, DELETE";
-        return path.equals("/health") || path.startsWith("/v1/models") ? "GET, HEAD" : "POST";
+        return path.equals("/health") || path.equals("/v1/apps") || path.startsWith("/v1/models") ? "GET, HEAD" : "POST";
     }
 
     /** The caller's IP address, without its port. */
     private static String remote(HttpExchange ex) {
         InetSocketAddress a = ex.getRemoteAddress();
         return a == null ? "?" : a.getAddress() != null ? a.getAddress().getHostAddress() : a.getHostString();
+    }
+
+    // ---- /v1/apps ----
+
+    /**
+     * Which app used what since the start, by the name of the key it calls with ({@link AppUsage#json}): behind the
+     * same checks as every route (a key, when the server takes keys), as names are labels, not permissions, and every
+     * key may do everything. Read-only; it lists names and counts, never a key or its hash.
+     */
+    private void listApps(HttpExchange ex) throws IOException {
+        KeySet set = keys == null ? null : keys.get();
+        // null from a server with keys: its keys file unreadable since this request was let in, so only those that called
+        List<String> names = keys == null ? List.of(AppUsage.OPEN) : set == null ? List.of() : set.names();
+        json(ex, 200, apps.json(names, engines.poolEntries()));
     }
 
     // ---- /v1/chat/completions ----

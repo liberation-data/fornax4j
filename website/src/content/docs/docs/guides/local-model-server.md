@@ -226,7 +226,7 @@ fornax server -m qwen3-4b -m bge-m3
 
 `-m` loads a model at start; any other model in the cache loads when a request first names it. It listens on
 `http://127.0.0.1:54154`. With no key set, it takes requests without one, so drop the `Authorization` header from the
-examples above, or give it keys: [API keys](/docs/guides/openai-server/#api-keys) covers `fornax server keys add`.
+examples above, or give it keys: [API keys](/docs/guides/openai-server/#api-keys) covers `fornax key create`.
 The [options](/docs/guides/openai-server/#options) cover the memory budget, context size, how many requests run at
 once, and running it as a child process of your app.
 

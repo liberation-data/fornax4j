@@ -22,6 +22,7 @@ import org.fornax4j.api.Reply;
 import org.fornax4j.api.Transcriber;
 import org.fornax4j.api.TranscriptionStream;
 import org.fornax4j.api.UnsupportedCapabilityException;
+import org.fornax4j.api.UsageMeter;
 import org.fornax4j.api.internal.ChatAssembly;
 import org.fornax4j.api.internal.SharedState;
 import org.fornax4j.hub.FornaxHub;
@@ -1518,6 +1519,108 @@ class InProcessProviderTest {
             assertEquals(before, GpuGate.of("0").stats().interactiveTurns());
             assertEquals(List.of(), e.bindings, "nothing bound");
             assertEquals(Duration.ZERO, timing[0].gpuWaited());
+        }
+    }
+
+    /** What a caller's meter is told ({@link UsageMeter}): each GPU hold in nanoseconds, and each load. */
+    static final class Metered implements UsageMeter {
+        final List<Duration> gpu = new CopyOnWriteArrayList<>();
+        final List<String> loaded = new CopyOnWriteArrayList<>();
+        final List<String> threads = new CopyOnWriteArrayList<>();
+        @Override public void gpu(Duration held) { gpu.add(held); threads.add(Thread.currentThread().getName()); }
+        @Override public void loaded(String model, long bytes) { loaded.add(model + " " + bytes); }
+    }
+
+    /**
+     * A call's turn of the GPU, wall time less its waits, goes to the meter its caller set, and the load it made too,
+     * with the pool's key and size; a call of a model loaded already tells no load; one made without a meter tells
+     * nobody (#940).
+     */
+    @Test
+    void aCallsGpuTimeAndItsLoadGoToItsCallersMeter() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            p.onLoad = () -> sleep(80);   // a load is no GPU time: it is before the turn
+            var m = new Metered();
+            UsageMeter.where(m, () -> p.call(path, Capability.CHAT, (Engine e) -> { sleep(30); return e; }));
+            var entry = p.pool().entries().getFirst();
+            assertEquals(List.of(entry.key() + " " + entry.sizeBytes()), m.loaded);
+            assertEquals(1, m.gpu.size());
+            assertTrue(m.gpu.getFirst().compareTo(Duration.ofMillis(30)) >= 0, m.gpu.toString());
+            assertTrue(m.gpu.getFirst().compareTo(Duration.ofMillis(80)) < 0, "not the load's time: " + m.gpu);
+
+            UsageMeter.where(m, () -> p.call(path, Capability.CHAT, (Engine e) -> e));
+            assertEquals(1, m.loaded.size(), "loaded already: no load told");
+            assertEquals(2, m.gpu.size());
+            p.call(path, Capability.CHAT, (Engine e) -> e);
+            assertEquals(2, m.gpu.size(), "no meter set: nobody told");
+        }
+    }
+
+    /** A call whose work fails held the GPU all the same; one on the CPU holds none (#940). */
+    @Test
+    void aFailedCallIsMeteredAndACpuOneIsNot() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            var m = new Metered();
+            assertThrows(IllegalArgumentException.class, () -> UsageMeter.where(m, () -> p.call(path, Capability.CHAT,
+                    (Engine e) -> { throw new IllegalArgumentException("refused"); })));
+            assertEquals(1, m.gpu.size(), "the turn it held");
+            Engine e = p.call(path, Capability.CHAT, (Engine x) -> x);
+            e.onGpu = false;
+            UsageMeter.where(m, () -> p.call(path, Capability.CHAT, (Engine x) -> x));
+            assertEquals(1, m.gpu.size(), "a model on the CPU takes no turn, so holds no GPU time");
+        }
+    }
+
+    /**
+     * A call made inside another's work, on its thread (a progress callback using a second model), is inside the outer
+     * call's turn, so its time is the outer's already: counted once, not twice (#940).
+     */
+    @Test
+    void aCallInsideAnotherIsCountedOnce() throws Exception {
+        String outer = chatGguf("outer.gguf").toString(), inner = chatGguf("inner.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            var m = new Metered();
+            UsageMeter.where(m, () -> p.call(outer, Capability.CHAT, (Engine e) -> {
+                p.call(inner, Capability.CHAT, (Engine x) -> { sleep(30); return x; });
+                return e;
+            }));
+            assertEquals(1, m.gpu.size(), "the outer turn alone: " + m.gpu);
+            assertEquals(2, m.loaded.size(), "both loads: " + m.loaded);
+            UsageMeter.where(m, () -> p.call(inner, Capability.CHAT, (Engine x) -> x));
+            assertEquals(2, m.gpu.size(), "a call after it is its own again");
+        }
+    }
+
+    /** An async call takes its caller's meter as it is made, for the pool's thread that runs it, as it takes the class. */
+    @Test
+    void anAsyncCallCarriesItsCallersMeter() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            var m = new Metered();
+            UsageMeter.where(m, () -> p.callAsync(path, Capability.CHAT, (Engine e, CompletableFuture<String> out) -> "done"))
+                    .get(10, TimeUnit.SECONDS);
+            assertEquals(1, m.gpu.size());
+            assertEquals(1, m.loaded.size(), "loaded on the pool's thread, for this caller");
+            assertNotEquals(Thread.currentThread().getName(), m.threads.getFirst(), "told on the thread that ran it");
+            p.callAsync(path, Capability.CHAT, (Engine e, CompletableFuture<String> out) -> "done").get(10, TimeUnit.SECONDS);
+            assertEquals(1, m.gpu.size(), "made without one: the pool's thread has none");
+        }
+    }
+
+    /** A live transcription's reads, on the stream's own thread, are counted for whoever began it (#940). */
+    @Test
+    void aLiveTranscriptionsReadsGoToTheMeterThatBeganIt() throws Exception {
+        String id = whisperFile().toString();
+        try (var p = new Hears(shared, hub())) {
+            var vad = new ListeningTest.FakeVad();
+            var m = new Metered();
+            try (var s = UsageMeter.where(m, () -> ((Hears.Handle) p.open(id)).listen(ListenOptions.of(16000), ev -> {}, vad))) {
+                s.feed(oneTurn());
+                s.finish().get(20, TimeUnit.SECONDS);
+            }
+            assertTrue(m.gpu.size() >= 2, "the hold's call and each read: " + m.gpu);
         }
     }
 

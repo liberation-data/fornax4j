@@ -38,6 +38,31 @@ class ModelPoolTest {
         assertEquals(List.of("load a", "close a"), log);
     }
 
+    /**
+     * A load, by a lease or a pin, tells the loading thread's meter its key and size; a model loaded already, a failed
+     * load, and a load with no meter set tell nothing (#940).
+     */
+    @Test
+    void aLoadTellsTheLoadingThreadsMeter() {
+        List<String> log = new ArrayList<>();
+        List<String> told = new ArrayList<>();
+        org.fornax4j.api.UsageMeter meter = new org.fornax4j.api.UsageMeter() {
+            @Override public void loaded(String model, long bytes) { told.add(model + " " + bytes); }
+        };
+        try (var pool = new ModelPool(100, null)) {
+            org.fornax4j.api.UsageMeter.where(meter, () -> {
+                pool.acquire("a", 10, () -> new Fake("a", log)).close();
+                pool.acquire("a", 10, () -> new Fake("a", log)).close();   // loaded already
+                assertThrows(IllegalStateException.class, () -> pool.acquire("broken", 10, () -> {
+                    throw new IllegalStateException("no such file");
+                }));
+                assertTrue(pool.pin("p", 20, () -> new Fake("p", log)));
+            });
+            pool.acquire("b", 30, () -> new Fake("b", log)).close();   // no meter here
+            assertEquals(List.of("a 10", "p 20"), told);
+        }
+    }
+
     @Test
     void evictsLeastRecentlyUsedIdleModelToFitBudget() {
         List<String> log = new ArrayList<>();

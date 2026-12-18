@@ -12,7 +12,10 @@ import org.fornax4j.api.ModelInfo;
 import org.fornax4j.api.Priority;
 import org.fornax4j.api.TranscriptionStream;
 import org.fornax4j.api.UnsupportedCapabilityException;
+import org.fornax4j.api.UsageMeter;
 import org.fornax4j.api.Voice;
+import org.fornax4j.api.internal.CallContext;
+import org.fornax4j.api.internal.Metering;
 import org.fornax4j.api.spi.LocalProvider;
 import org.fornax4j.gpu.GpuGate;
 import org.fornax4j.hub.ModelCatalog;
@@ -558,7 +561,8 @@ public abstract class InProcessProvider implements LocalProvider {
      * no turn, so it holds up no batch work for nothing), and bound to the model meanwhile ({@link GpuWork}), where the
      * engine's yield points find it. A batch or background call waiting for the device's batch turn, or parked at its
      * start, gives up when {@code cancelled} says so, or this provider closes. A model on the CPU
-     * ({@link GpuWork#onGpu}) takes no turn.
+     * ({@link GpuWork#onGpu}) takes no turn. The time a turn held the GPU goes to the caller's meter, if it set one
+     * ({@link Metering#gpuHeld}), as an async call's caller's goes to the pool's thread that runs it.
      */
     private <M extends AutoCloseable, R> R call(String id, Capability use, UnaryOperator<Found> as, LoadListener loads,
             Function<? super M, ? extends R> work, Priority priority, java.util.function.BooleanSupplier cancelled) {
@@ -603,13 +607,31 @@ public abstract class InProcessProvider implements LocalProvider {
                 R r;
                 Duration gpuWaited;
                 GpuWork bound = model instanceof GpuWork w ? w : null;
+                long asked = System.nanoTime();
+                GpuGate.Turn[] held = {null};
                 // a model on the CPU takes no turn (null: none to close): it doesn't contend for the GPU
-                try (GpuGate.Turn turn = bound != null && !bound.onGpu() ? null : GpuGate.of(DEVICE).enter(GpuClasses.of(priority),
+                boolean onCpu = bound != null && !bound.onGpu();
+                // the meter counting a turn open on this thread, if any: a call inside its work is inside its turn too
+                UsageMeter meter = UsageMeter.current().orElse(null), counting = METERING.get();
+                boolean outermost = !onCpu && meter != null && counting != meter;
+                if (outermost) METERING.set(meter);
+                try (GpuGate.Turn turn = onCpu ? null : GpuGate.of(DEVICE).enter(GpuClasses.of(priority),
                         LocalModels.key(use, id), () -> closed || runtime.closed() || cancelled.getAsBoolean())) {
+                    held[0] = turn;
                     if (bound != null && turn != null) bound.bindTurn(turn);
                     try { r = work.apply(model); }
                     finally { if (bound != null && turn != null) bound.bindTurn(null); }
                     gpuWaited = turn == null ? Duration.ZERO : turn.waited();
+                } finally {
+                    // the caller's meter (UsageMeter#where): the turn's wall time less its waits, failed or not, as it held
+                    // the GPU either way. A turn refused at its start (cancelled while it waited) held nothing; one inside
+                    // another's work on this thread is the outer's time already
+                    if (outermost) {
+                        if (counting == null) METERING.remove();
+                        else METERING.set(counting);
+                        if (held[0] != null)
+                            Metering.gpuHeld(Duration.ofNanos(Math.max(0, System.nanoTime() - asked - held[0].waited().toNanos())));
+                    }
                 }
                 checkOpen();   // stopped by close(): what it gave back is cut short
                 long done = System.nanoTime();
@@ -682,13 +704,15 @@ public abstract class InProcessProvider implements LocalProvider {
         checkOpen();
         CompletableFuture<R> out = new CompletableFuture<>();
         Priority priority = Priority.forCall(GpuClasses.priority(use));   // here: the pool's thread has no class asked for
+        CallContext asked = CallContext.capture();   // nor a meter: both taken here, for the work's thread
         try {
             runtime.executor().execute(() -> {
                 if (out.isDone()) return;   // cancelled before it started
                 CallTiming[] timing = {null};
                 LoadListener timed = LoadListener.also(loads, t -> timing[0] = t);
                 try {
-                    R r = this.<M, R>call(id, use, as, timed, m -> work.apply(m, out), priority, out::isDone);
+                    R r = asked.run(
+                            () -> this.<M, R>call(id, use, as, timed, m -> work.apply(m, out), priority, out::isDone));
                     out.complete(stamp.apply(r, timing[0]));
                 }
                 catch (Throwable t) { out.completeExceptionally(t); }
@@ -822,6 +846,9 @@ public abstract class InProcessProvider implements LocalProvider {
      */
     static final String DEVICE = "0";
 
+    /** The meter whose call holds a turn on this thread now ({@link #call}): a call inside that one's work tells it nothing. */
+    private static final ThreadLocal<UsageMeter> METERING = new ThreadLocal<>();
+
     /** Numbers the live transcriptions' threads. */
     private static final java.util.concurrent.atomic.AtomicInteger LISTENINGS = new java.util.concurrent.atomic.AtomicInteger();
 
@@ -851,6 +878,7 @@ public abstract class InProcessProvider implements LocalProvider {
         Capability use = Capability.TRANSCRIPTION;
         // its decodes are live, or the class asked for here if lower: they run on the stream's thread, which has none
         Priority decoding = Priority.forCall(Priority.LIVE);
+        CallContext asked = CallContext.capture();   // and they run under the class and meter set here
         ModelPool.Hold[] taken = new ModelPool.Hold[1];   // given back if the call fails once it is taken: closed meanwhile
         ModelPool.Hold held;
         try {
@@ -873,9 +901,10 @@ public abstract class InProcessProvider implements LocalProvider {
                 }
                 try {
                     // live: each decode of a live transcription runs before batch work (GpuGate), unless lowered
-                    return InProcessProvider.this.<M, WindowDecoder.Decoded>call(id, use, UnaryOperator.identity(),
-                            LoadListener.NONE, m -> stopping(m, cancel, x -> decoder.apply(x).decode(pcm16k, prompt, language)),
-                            decoding, cancel::isDone);
+                    return asked.run(() -> InProcessProvider.this.<M, WindowDecoder.Decoded>call(id, use,
+                            UnaryOperator.identity(), LoadListener.NONE,
+                            m -> stopping(m, cancel, x -> decoder.apply(x).decode(pcm16k, prompt, language)),
+                            decoding, cancel::isDone));
                 } finally {
                     synchronized (this) { current = null; }
                 }

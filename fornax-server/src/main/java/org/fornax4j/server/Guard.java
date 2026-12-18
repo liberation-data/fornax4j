@@ -1,6 +1,7 @@
 package org.fornax4j.server;
 
 import com.sun.net.httpserver.Headers;
+import org.fornax4j.api.Priority;
 import org.fornax4j.http.Loopback;
 
 import java.util.List;
@@ -43,12 +44,15 @@ final class Guard {
     private final KeySet attesting;
 
     /**
-     * A request's admission: why it is refused (null when it isn't), the name of the key it carried (null for none), and
-     * the answer to its challenge ({@link Attestation#ANSWER}'s value; null for none), which every response to it
-     * carries, a refusal too.
+     * A request's admission: why it is refused (null when it isn't), the name of the key it carried (null for none), the
+     * answer to its challenge ({@link Attestation#ANSWER}'s value; null for none), which every response to it carries, a
+     * refusal too, and the class the key gives the requests that ask for none (null for none), from the same set as
+     * the name, so a reload between the two can't mix one key's name with another's class.
      */
-    record Verdict(ApiError refusal, String key, String answer) {
+    record Verdict(ApiError refusal, String key, String answer, Priority priority) {
         static final Verdict IN = new Verdict(null, null, null);
+
+        Verdict(ApiError refusal, String key, String answer) { this(refusal, key, answer, null); }
 
         /** Whether it was refused for its key (not its Host, Origin or an unreadable keys file): logged with its address. */
         boolean badKey() { return refusal != null && "invalid_api_key".equals(refusal.code); }
@@ -107,7 +111,7 @@ final class Guard {
         if (name == null)
             return new Verdict(new ApiError(401, "invalid_request_error", "a valid API key is required (Authorization: Bearer <key>)",
                     null, "invalid_api_key"), null, answer);
-        return new Verdict(null, name, answer);
+        return new Verdict(null, name, answer, set.priority(name));
     }
 
     /** The request's Origin when it may call (one Origin, allowed), else null. */

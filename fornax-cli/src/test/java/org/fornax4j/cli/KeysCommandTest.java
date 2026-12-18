@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-/** {@code fornax server keys add|revoke|list}: what each prints, where, its exit code, and that no key or hash is shown twice. */
+/** {@code fornax key create|set|revoke|list} and {@code fornax server keys}: what each prints, where, its exit code, and that no key or hash is shown twice. */
 class KeysCommandTest {
     @TempDir Path dir;
     ByteArrayOutputStream out = new ByteArrayOutputStream(), err = new ByteArrayOutputStream();
@@ -81,9 +81,9 @@ class KeysCommandTest {
     @Test void mistakesAndTheirExitCodes() throws Exception {
         String f = dir.resolve("keys").toString();
         assertEquals(2, run("server", "keys"));
-        assertTrue(err().contains("add, revoke or list?") && err().contains("usage: fornax server keys add"), err());
+        assertTrue(err().contains("create, set, revoke or list?") && err().contains("usage: fornax key create"), err());
         assertEquals(2, run("server", "keys", "fxk_pasted", "--file", f));   // a key pasted in its place isn't echoed
-        assertTrue(err().startsWith("fornax server keys: add, revoke or list"), err());
+        assertTrue(err().startsWith("fornax server keys: create, set, revoke or list"), err());
         assertFalse(err().contains("pasted"), err());
         assertEquals(2, run("server", "keys", "add", "--file", f));
         assertTrue(err().contains("add takes one NAME"), err());
@@ -101,7 +101,7 @@ class KeysCommandTest {
         assertFalse(Files.exists(Path.of(f)), "nothing written by a mistake");
 
         assertEquals(1, run("server", "keys", "list", "--file", f));
-        assertEquals("fornax server keys: there is no keys file at " + f + " (fornax server keys add NAME makes one)", err().strip());
+        assertEquals("fornax server keys: there is no keys file at " + f + " (fornax key create NAME makes one)", err().strip());
         assertEquals(1, run("server", "keys", "revoke", "a", "--file", f));
         assertTrue(err().contains("there is no keys file at"), err());
 
@@ -114,7 +114,7 @@ class KeysCommandTest {
 
         Files.writeString(Path.of(f), "garbage\n");
         assertEquals(1, run("server", "keys", "list", "--file", f));
-        assertEquals("fornax server keys: line 1: expected NAME sha256:HASH created=DATE", err().strip());
+        assertEquals("fornax server keys: line 1: expected NAME sha256:HASH created=DATE [priority=CLASS]", err().strip());
     }
 
     /** A key that couldn't be printed (stdout closed) is a key nobody has: it isn't left in the file. */
@@ -155,11 +155,18 @@ class KeysCommandTest {
 
     @Test void helpForKeys() {
         assertEquals(0, run("server", "keys", "--help"));
-        assertTrue(out().startsWith("usage: fornax server keys add NAME"), out());
+        assertTrue(out().startsWith("usage: fornax key create NAME"), out());
+        assertTrue(out().contains("fornax server keys is the same command"), out());
         assertEquals(0, run("help", "server", "keys"));
-        assertTrue(out().startsWith("usage: fornax server keys add NAME"), out());
+        assertTrue(out().startsWith("usage: fornax key create NAME"), out());
+        assertEquals(0, run("key", "--help"));
+        assertTrue(out().startsWith("usage: fornax key create NAME") && out().contains("--priority CLASS"), out());
+        assertEquals(0, run("help", "key"));
+        assertTrue(out().startsWith("usage: fornax key create NAME"), out());
         assertEquals(0, run("server", "--help"));
-        assertTrue(out().contains("--keys FILE") && out().contains("fornax server keys"), out());
+        assertTrue(out().contains("--keys FILE") && out().contains("fornax key create"), out());
+        assertEquals(0, run("--help"));
+        assertTrue(out().contains("key create|set|revoke|list"), out());
     }
 
     @Test void theServerTakesItsKeysFileAndRefusesABadOneBeforeStarting() throws Exception {
@@ -248,5 +255,79 @@ class KeysCommandTest {
         assertEquals(n, ApiKeys.list(f).size(), Files.readString(f));
         String text = Files.readString(f);
         for (String k : keys) assertTrue(text.contains(hex(k)), k);
+    }
+
+    /**
+     * {@code fornax key}, the design's name (#940): create (or add) with a priority, list showing it, set changing it
+     * or taking it away, and revoke; {@code --name} names a key as the design spells it.
+     */
+    @Test void fornaxKeyCreatesWithAPrioritySetsAndListsIt() throws Exception {
+        String f = dir.resolve("keys").toString();
+        String today = LocalDate.now().toString();
+        assertEquals(0, run("key", "create", "mail-indexer", "--priority", "batch", "--file", f));
+        String indexer = out().strip();
+        assertTrue(indexer.matches("fxk_[A-Za-z0-9_-]{43}"), indexer);
+        assertEquals("Shown once: store it now." + System.lineSeparator(), err());
+        assertEquals(0, run("key", "create", "--name", "script", "--file", f));
+        String script = out().strip();
+        assertEquals(0, run("server", "keys", "add", "voice", "--priority=live", "--file", f));
+        assertEquals(0, run("key", "list", "--file", f));
+        assertEquals(List.of("mail-indexer  created " + today + "  priority batch", "script        created " + today,
+                "voice         created " + today + "  priority live"), out().lines().toList());
+
+        assertEquals(0, run("key", "set", "script", "--priority", "interactive", "--file", f));
+        assertEquals("script's requests run at interactive when they ask for none (a server using " + f
+                + " takes it within a second)", out().strip());
+        assertEquals(0, run("server", "keys", "set", "mail-indexer", "--priority", "none", "--file", f));
+        assertTrue(out().startsWith("mail-indexer's requests run at their calls' own classes when they ask for none"), out());
+        assertEquals(0, run("key", "list", "--file", f));
+        assertEquals(List.of("mail-indexer  created " + today, "script        created " + today + "  priority interactive",
+                "voice         created " + today + "  priority live"), out().lines().toList());
+        assertEquals(0, run("key", "revoke", "voice", "--file", f));
+        assertTrue(out().startsWith("revoked voice"), out());
+        assertEquals(List.of("mail-indexer", "script"), ApiKeys.list(Path.of(f)).stream().map(ApiKeys.Entry::name).toList());
+        assertEquals(org.fornax4j.api.Priority.INTERACTIVE, ApiKeys.list(Path.of(f)).get(1).priority());
+
+        assertEquals(1, printed.stream().filter(p -> p.contains(indexer)).count());
+        assertEquals(1, printed.stream().filter(p -> p.contains(script)).count());
+        for (String p : printed) assertFalse(p.contains(hex(indexer)) || p.contains(hex(script)) || p.contains("sha256"), p);
+    }
+
+    @Test void fornaxKeysMistakesAndTheirExitCodes() throws Exception {
+        String f = dir.resolve("keys").toString();
+        assertEquals(2, run("key"));
+        assertTrue(err().startsWith("fornax key: create, set, revoke or list?") && err().contains("usage: fornax key create"),
+                err());
+        assertEquals(2, run("key", "create", "a", "--priority", "urgent-fxk_x", "--file", f));
+        assertTrue(err().startsWith("fornax key: --priority is live, interactive or batch\n"), err());
+        assertFalse(err().contains("urgent"), "what was given isn't echoed");
+        assertEquals(2, run("key", "create", "a", "--priority", "none", "--file", f));
+        assertTrue(err().startsWith("fornax key: --priority is live, interactive or batch\n"), "none is set's alone: " + err());
+        assertEquals(2, run("key", "create", "a", "--priority", "background", "--file", f));
+        assertEquals(2, run("key", "create", "a", "--name", "b", "--file", f));
+        assertTrue(err().startsWith("fornax key: give NAME once: as itself, or as --name NAME"), err());
+        assertEquals(2, run("key", "create", "--name", "Bad Name", "--file", f));
+        assertTrue(err().contains("a key's name is 1 to 64"), err());
+        assertFalse(err().contains("Bad Name"));
+        assertEquals(2, run("key", "revoke", "--name", "a", "--file", f));
+        assertTrue(err().startsWith("fornax key: only create takes --name"), err());
+        assertEquals(2, run("key", "revoke", "a", "--priority", "batch", "--file", f));
+        assertTrue(err().startsWith("fornax key: only create and set take --priority"), err());
+        assertEquals(2, run("key", "list", "--priority", "batch", "--file", f));
+        assertEquals(2, run("key", "set", "a", "--file", f));
+        assertTrue(err().startsWith("fornax key: set takes --priority live, interactive, batch or none"), err());
+        assertEquals(2, run("key", "set", "a", "--priority", "BATCH", "--file", f));
+        assertTrue(err().startsWith("fornax key: --priority is live, interactive or batch, or none\n"), err());
+        assertEquals(2, run("key", "set", "--priority", "batch", "--file", f));
+        assertTrue(err().contains("set takes one NAME"), err());
+        assertFalse(java.nio.file.Files.exists(Path.of(f)), "nothing written by a mistake");
+
+        assertEquals(1, run("key", "set", "a", "--priority", "batch", "--file", f));
+        assertEquals("fornax key: there is no keys file at " + f + " (fornax key create NAME makes one)", err().strip());
+        assertEquals(0, run("key", "create", "a", "--file", f));
+        assertEquals(1, run("key", "set", "b", "--priority", "batch", "--file", f));
+        assertEquals("fornax key: there is no key of that name in " + f, err().strip());
+        assertEquals(0, run("key", "--no-color", "set", "a", "--priority", "batch", "--file", f));
+        assertEquals(org.fornax4j.api.Priority.BATCH, ApiKeys.list(Path.of(f)).getFirst().priority());
     }
 }

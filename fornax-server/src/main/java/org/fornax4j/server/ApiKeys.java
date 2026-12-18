@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.api.Priority;
 import org.fornax4j.api.Secret;
 import org.fornax4j.api.internal.StrictModes;
 
@@ -59,9 +60,13 @@ import java.util.regex.Pattern;
  * <pre>
  * # who may call this server
  * laptop sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 created=2026-12-06
+ * indexer sha256:60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752 created=2026-12-19 priority=batch
  * </pre>
  *
- * a name, the SHA-256 of the key, and the day it was made; blank lines and {@code #} comments are kept as they are.
+ * a name, the SHA-256 of the key, the day it was made, and, if it has one, the class its requests run at when they ask
+ * for none ({@code priority=live}, {@code interactive} or {@code batch}: {@link #KEY_PRIORITIES}); blank lines and
+ * {@code #} comments are kept as they are. A line without {@code priority=} is a key whose requests run at their own
+ * kind's class, as before keys had one.
  * The file holds only hashes, so reading it gives no key away and grants no access, and a key is shown once, when it
  * is made ({@link #create}). It does let its reader impersonate the server to clients that check its attestation, as a
  * key's hash is what the server proves it holds (the {@code X-Desk-Attestation} header): keep the file private. A
@@ -73,7 +78,7 @@ import java.util.regex.Pattern;
  * is 256 random bits, so there is no dictionary to try and nothing a slow hash would protect; and the server hashes
  * the presented token on every request, which a slow hash would make a cost an unauthenticated caller could impose.
  *
- * <p>{@link #add} and {@link #revoke} rewrite the file through a temporary file in its directory and a rename, so the
+ * <p>{@link #add}, {@link #setPriority} and {@link #revoke} rewrite the file through a temporary file in its directory and a rename, so the
  * server, which re-reads it while it runs, sees the old file or the new one, never half of one; and they hold a lock
  * ({@code FILE.lock}, next to it) while they read and write, so two at once can't lose each other's line. A file they
  * create is readable by its owner alone (0600, and a directory {@code add} makes for it 0700) on POSIX systems; one they
@@ -114,20 +119,51 @@ public final class ApiKeys {
     /** A FileChannel lock is the process's, and a second channel's lock in the same JVM throws: one writer per JVM first. */
     private static final ReentrantLock WRITING = new ReentrantLock();
 
-    /** A key in the file: its name and the day it was made, never its hash. */
-    public record Entry(String name, LocalDate created) {
+    /**
+     * The classes a key's requests may run at by default ({@code priority=} in the file): live, interactive or batch, as
+     * the design of per-app keys has them (#940). Background is a class a request asks for itself
+     * ({@link Priority#HEADER}), not a key's.
+     */
+    public static final Set<Priority> KEY_PRIORITIES =
+            java.util.Collections.unmodifiableSet(EnumSet.of(Priority.LIVE, Priority.INTERACTIVE, Priority.BATCH));
+
+    private static final String PRIORITY_RULE = "live, interactive or batch";
+
+    /**
+     * A key in the file: its name, the day it was made, and the class its requests run at when they ask for none (null
+     * for none: their own kind's); never its hash.
+     */
+    public record Entry(String name, LocalDate created, Priority priority) {
         public Entry {
             Objects.requireNonNull(name, "name");
             Objects.requireNonNull(created, "created");
         }
+
+        /** A key without a class of its own. */
+        public Entry(String name, LocalDate created) { this(name, created, null); }
     }
 
-    /** A line of a file: its text as it was, and the key on it (null for a blank line or a comment). */
-    record Line(String text, String name, byte[] digest, LocalDate created) {
-        /** The name and date only: a record's own would print the text and the digest, a key's hash, into a log. */
+    /**
+     * A line of a file: its text as it was, and the key on it (null for a blank line or a comment), with its class
+     * (null for none).
+     */
+    record Line(String text, String name, byte[] digest, LocalDate created, Priority priority) {
+        /** The name, date and class only: a record's own would print the text and the digest, a key's hash, into a log. */
         @Override public String toString() {
-            return name == null ? "Line[no key]" : "Line[" + name + ", created " + created + "]";
+            return name == null ? "Line[no key]"
+                    : "Line[" + name + ", created " + created + (priority == null ? "" : ", " + priority.wire()) + "]";
         }
+    }
+
+    /**
+     * The class a key may have by its name on the wire, {@code live}, {@code interactive} or {@code batch}, in lower
+     * case as the file has it.
+     *
+     * @throws IllegalArgumentException for any other, saying which it takes
+     */
+    public static Priority keyPriority(String name) {
+        for (Priority p : KEY_PRIORITIES) if (p.wire().equals(name)) return p;
+        throw new IllegalArgumentException("a key's priority is " + PRIORITY_RULE);
     }
 
     /**
@@ -149,14 +185,24 @@ public final class ApiKeys {
      *                                  path)
      * @throws IOException              when the file can't be read or written
      */
-    public static Secret create(Path file, String name) throws IOException {
+    public static Secret create(Path file, String name) throws IOException { return create(file, name, null); }
+
+    /**
+     * {@link #create(Path, String)}, the key's requests run at {@code priority} when they ask for none (null for none:
+     * their own kind's).
+     *
+     * @throws IllegalArgumentException as {@link #create(Path, String)} does, and for a class that isn't one of
+     *                                  {@link #KEY_PRIORITIES}
+     */
+    public static Secret create(Path file, String name, Priority priority) throws IOException {
         checkName(name);
+        checkPriority(priority);
         Path parent = file.toAbsolutePath().getParent();
         if (parent != null && !Files.isDirectory(parent)) makeDirectories(file, parent);
         byte[] random = new byte[32];
         RANDOM.nextBytes(random);
         String key = PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(random);
-        String line = name + " " + TAG + ":" + HexFormat.of().formatHex(digest(key)) + " created=" + LocalDate.now();
+        String line = line(name, digest(key), LocalDate.now(), priority);
         try (Target target = checked(file)) {
             afterCheck.run();
             target.locked(() -> {
@@ -174,6 +220,56 @@ public final class ApiKeys {
     public static String add(Path file, String name) throws IOException { return create(file, name).reveal(); }
 
     /**
+     * Sets the class the key named {@code name}'s requests run at when they ask for none, or takes it away (null): its
+     * line is written again with the same name, hash and date, and every other line left as it was. Under the lock and
+     * through a rename, as {@link #revoke} is. A server reading the file takes it from its next look, within a second.
+     *
+     * @throws IllegalArgumentException when the file has no key of that name, is malformed, or is one this user may not
+     *                                  write ({@link #checked}), and for a class that isn't one of {@link #KEY_PRIORITIES}
+     * @throws IOException              when the file can't be read or written (a missing one: {@link NoSuchFileException})
+     */
+    public static void setPriority(Path file, String name, Priority priority) throws IOException {
+        checkPriority(priority);
+        rewrite(file, name, l -> line(l.name(), l.digest(), l.created(), priority));
+    }
+
+    /**
+     * Writes the file again with the key named {@code name}'s line as {@code as} makes it from the line there (null: left
+     * out), and every other line as it was: {@link #setPriority}'s and {@link #revoke}'s, under the lock and through a
+     * rename.
+     */
+    private static void rewrite(Path file, String name, java.util.function.Function<Line, String> as) throws IOException {
+        Objects.requireNonNull(name, "name");
+        try (Target target = checked(file)) {
+            afterCheck.run();
+            target.locked(() -> {
+                List<Line> lines = lines(decode(target.read()));
+                StringBuilder out = new StringBuilder();
+                boolean found = false;
+                for (Line l : lines) {
+                    if (!name.equals(l.name())) { out.append(l.text()).append('\n'); continue; }
+                    found = true;
+                    String text = as.apply(l);
+                    if (text != null) out.append(text).append('\n');
+                }
+                if (!found) throw new IllegalArgumentException("there is no key of that name in " + file);
+                target.write(out.toString());
+            });
+        }
+    }
+
+    /** A key's line, as {@link #create} and {@link #setPriority} write it. */
+    private static String line(String name, byte[] digest, LocalDate created, Priority priority) {
+        return name + " " + TAG + ":" + HexFormat.of().formatHex(digest) + " created=" + created
+                + (priority == null ? "" : " priority=" + priority.wire());
+    }
+
+    private static void checkPriority(Priority priority) {
+        if (priority != null && !KEY_PRIORITIES.contains(priority))
+            throw new IllegalArgumentException("a key's priority is " + PRIORITY_RULE + ", not " + priority.wire());
+    }
+
+    /**
      * Removes the key named {@code name}, leaving every other line as it was. A server reading the file refuses the key
      * from its next look at the file, within a second, though a request already under way runs to its end.
      *
@@ -182,25 +278,11 @@ public final class ApiKeys {
      * @throws IOException              when the file can't be read or written (a missing one: {@link NoSuchFileException})
      */
     public static void revoke(Path file, String name) throws IOException {
-        Objects.requireNonNull(name, "name");
-        try (Target target = checked(file)) {
-            afterCheck.run();
-            target.locked(() -> {
-                List<Line> lines = lines(decode(target.read()));
-                StringBuilder kept = new StringBuilder();
-                boolean found = false;
-                for (Line l : lines) {
-                    if (name.equals(l.name())) found = true;
-                    else kept.append(l.text()).append('\n');
-                }
-                if (!found) throw new IllegalArgumentException("there is no key of that name in " + file);
-                target.write(kept.toString());
-            });
-        }
+        rewrite(file, name, l -> null);
     }
 
     /**
-     * The keys in the file, in its order: names and dates, never hashes. Only a regular file is read: opening a FIFO
+     * The keys in the file, in its order: names, dates and classes, never hashes. Only a regular file is read: opening a FIFO
      * would wait for a writer for ever.
      *
      * @throws IllegalArgumentException when the file is malformed (its reason, or over {@link #MAX_BYTES}) or isn't a
@@ -210,7 +292,7 @@ public final class ApiKeys {
     public static List<Entry> list(Path file) throws IOException {
         if (!Files.readAttributes(file, BasicFileAttributes.class).isRegularFile()) throw notRegular(file);
         List<Entry> out = new ArrayList<>();
-        for (Line l : parse(read(file))) if (l.name() != null) out.add(new Entry(l.name(), l.created()));
+        for (Line l : parse(read(file))) if (l.name() != null) out.add(new Entry(l.name(), l.created(), l.priority()));
         return out;
     }
 
@@ -256,10 +338,10 @@ public final class ApiKeys {
         for (String raw : text.lines().toList()) {
             number++;
             String s = raw.strip();
-            if (s.isEmpty() || s.startsWith("#")) { out.add(new Line(raw, null, null, null)); continue; }
+            if (s.isEmpty() || s.startsWith("#")) { out.add(new Line(raw, null, null, null, null)); continue; }
             String[] f = s.split("[ \\t]+");
-            if (f.length != 3)
-                throw malformed(number, "expected NAME sha256:HASH created=DATE");
+            if (f.length != 3 && f.length != 4)
+                throw malformed(number, "expected NAME sha256:HASH created=DATE [priority=CLASS]");
             if (!NAME.matcher(f[0]).matches())
                 throw malformed(number, "a name is " + NAME_RULE);
             if (f[0].equals(DEFAULT_NAME))
@@ -277,7 +359,15 @@ public final class ApiKeys {
             LocalDate created;
             try { created = LocalDate.parse(f[2].substring("created=".length())); }
             catch (DateTimeParseException e) { throw malformed(number, "created= is a date, as 2026-12-06"); }
-            out.add(new Line(raw, f[0], HexFormat.of().parseHex(hex), created));
+            Priority priority = null;
+            if (f.length == 4) {
+                // an unknown class is a malformed file, as an unknown hash tag is: skipped, it would be a key whose
+                // requests run at a class nobody chose
+                if (!f[3].startsWith("priority=")) throw malformed(number, "expected priority=CLASS after the date");
+                try { priority = keyPriority(f[3].substring("priority=".length())); }
+                catch (IllegalArgumentException e) { throw malformed(number, "priority= is " + PRIORITY_RULE); }
+            }
+            out.add(new Line(raw, f[0], HexFormat.of().parseHex(hex), created, priority));
         }
         return out;
     }

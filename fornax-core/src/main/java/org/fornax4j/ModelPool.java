@@ -1,5 +1,6 @@
 package org.fornax4j;
 
+import org.fornax4j.api.internal.Metering;
 import org.fornax4j.internal.LoadProgress;
 
 import java.io.IOException;
@@ -503,6 +504,9 @@ public final class ModelPool implements AutoCloseable {
                     } finally {
                         // One step, so makeRoom counts it by its reservation or by its size: never both, never neither.
                         synchronized (budgetLock) {
+                            // numbered before it is seen loaded: else, seen with the number of the load before, it would
+                            // be that load's caller's (Metering#loads)
+                            if (loaded != null) Metering.loadNumbered(key);
                             slot.model = loaded;
                             slot.reserved = 0;   // loaded (now counted by its size) or failed (given back)
                             if (loaded == null && pinnedNow[0]) slot.pinned = false;   // a pin's load failed: nothing kept
@@ -513,6 +517,7 @@ public final class ModelPool implements AutoCloseable {
                         progress.close();
                     }
                     lent = loaded;
+                    Metering.modelLoaded(key, sizeBytes);   // the caller's meter told, if it set one: this call loaded it
                 }
             } finally { slot.loading.unlock(); }
             slot.lastUsed = Instant.now();

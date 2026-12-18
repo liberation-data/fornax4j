@@ -147,9 +147,21 @@ class StubEngines implements Engines {
     /** The thread each embedding call ran on, beside {@link #embedClasses}: for a test of a pooled thread's reuse. */
     final List<Thread> embedThreads = new CopyOnWriteArrayList<>();
 
+    /**
+     * Run inside each embedding call, with its model, as an in-process call tells its caller's meter there
+     * ({@link org.fornax4j.api.UsageMeter}): for {@code GET /v1/apps}. Null for nothing.
+     */
+    volatile java.util.function.Consumer<String> duringEmbed;
+    /** What {@link #poolEntries} gives: the pool a test says there is. */
+    volatile List<org.fornax4j.ModelPool.Entry> pool = List.of();
+
+    @Override public List<org.fornax4j.ModelPool.Entry> poolEntries() { return pool; }
+
     /** Each text takes its length in tokens, plus one. */
     @Override public Embeddings embed(String model, List<String> texts) {
         models.add(model);
+        var during = duringEmbed;
+        if (during != null) during.accept(model);
         embedClasses.add(org.fornax4j.api.Priority.forCall(org.fornax4j.GpuClasses.priority(Capability.EMBEDDING)));
         embedThreads.add(Thread.currentThread());
         float[][] out = new float[texts.size()][];

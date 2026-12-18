@@ -83,6 +83,28 @@ class VideoJobsTest {
         }
     }
 
+    /** A clip's GPU time is counted for its request's app: the job takes the request's meter as it takes its class (#940). */
+    @Test void aJobIsMeteredForItsRequestsApp() throws Exception {
+        var meters = new java.util.concurrent.CopyOnWriteArrayList<java.util.Optional<org.fornax4j.api.UsageMeter>>();
+        var engines = new StubEngines() {
+            @Override public Video video(VideoJob job, Consumer<VideoProgress> progress, Stopper stop) {
+                meters.add(org.fornax4j.api.UsageMeter.current());
+                throw new IllegalStateException("not made");
+            }
+        };
+        org.fornax4j.api.UsageMeter app = new org.fornax4j.api.UsageMeter() {};
+        try (var jobs = new VideoJobs(engines, null, InstantSource.system(), 1L << 20, m -> {})) {
+            var request = VideoRequest.of("a kiln").withFrames(9);
+            var metered = org.fornax4j.api.UsageMeter.where(app, () -> jobs.submit(
+                    new Engines.VideoJob("ltx-2.5-distilled", request.withSeed(1), 1344, 896, 2)));
+            await(metered, "failed");
+            var plain = jobs.submit(new Engines.VideoJob("ltx-2.5-distilled", request.withSeed(2), 1344, 896, 2));
+            await(plain, "failed");
+            assertEquals(List.of(java.util.Optional.of(app), java.util.Optional.empty()), meters,
+                    "the second had none, and the maker's thread kept none from the first");
+        }
+    }
+
     /**
      * A job holds its first frame, which may be 50 MB, only while it waits: the maker takes it as the job starts, so the
      * jobs of an hour, done or being made, hold none of them. What the job says of itself stays.

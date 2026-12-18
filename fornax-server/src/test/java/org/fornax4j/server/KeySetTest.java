@@ -132,4 +132,21 @@ class KeySetTest {
         for (String a : new String[]{null, "", "Bearer ", "Bearer x", "Bearer fxk_" + "A".repeat(43)})
             assertEquals(401, g.check(auth(a), 0, false).refusal().status, a);
     }
+
+    /** Each key's class, by its name once matched: the file's, none for --api-key's and the discovery token's (#940). */
+    @Test void aKeysPriorityGoesWithItsName() {
+        String text = ApiKeysTest.line("laptop", "fxk_one") + "\n" + ApiKeysTest.line("indexer", "fxk_two") + " priority=batch\n";
+        var set = KeySet.of(ApiKeys.digest("sk-mine"), ApiKeys.parse(text.getBytes(StandardCharsets.UTF_8)))
+                .plus(Discovery.KEY_NAME, ApiKeys.digest("token"));
+        assertEquals(org.fornax4j.api.Priority.BATCH, set.priority("indexer"));
+        assertNull(set.priority("laptop"));
+        assertNull(set.priority(ApiKeys.DEFAULT_NAME));
+        assertNull(set.priority(Discovery.KEY_NAME));
+        assertNull(set.priority("nobody"));
+        Guard g = new Guard(false, Set.of(), () -> set);
+        assertEquals(new Guard.Verdict(null, "indexer", null, org.fornax4j.api.Priority.BATCH),
+                g.check(auth("Bearer fxk_two"), 0, false));
+        assertNull(g.check(auth("Bearer fxk_one"), 0, false).priority());
+        assertNull(g.check(auth("Bearer fxk_wrong"), 0, false).priority(), "a refusal has none");
+    }
 }
