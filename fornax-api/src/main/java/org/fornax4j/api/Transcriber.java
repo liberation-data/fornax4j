@@ -1,5 +1,7 @@
 package org.fornax4j.api;
 
+import org.fornax4j.api.internal.CallContext;
+
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
@@ -53,13 +55,9 @@ public interface Transcriber extends Model {
             String language, Consumer<Progress> progress) {
         Objects.requireNonNull(progress, "progress");
         var out = new CompletableFuture<Transcription>();
-        Priority asked = Priority.requested().orElse(null);   // as it is made: the thread below has none (Priority#where)
-        UsageMeter meter = UsageMeter.current().orElse(null);   // and its meter, the same way
+        CallContext asked = CallContext.capture();   // as it is made: the thread below has no class nor meter
         Thread.ofVirtual().name("fornax-transcribe").start(() -> {
-            try {
-                out.complete(UsageMeter.where(meter, () -> asked == null ? transcribe(samples, sampleRate, language)
-                        : Priority.where(asked, () -> transcribe(samples, sampleRate, language))));
-            }
+            try { out.complete(asked.run(() -> transcribe(samples, sampleRate, language))); }
             catch (Throwable t) { out.completeExceptionally(t); }
         });
         return out;

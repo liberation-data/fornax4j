@@ -1,9 +1,9 @@
 package org.fornax4j.server;
 
-import org.fornax4j.api.Priority;
 import org.fornax4j.api.UsageMeter;
 import org.fornax4j.api.Video;
 import org.fornax4j.api.VideoProgress;
+import org.fornax4j.api.internal.CallContext;
 import org.fornax4j.internal.Stopper;
 
 import java.io.IOException;
@@ -189,12 +189,11 @@ final class VideoJobs implements AutoCloseable {
         /** The size asked for: the draft's, for two-stage. */
         final int draftWidth, draftHeight;
         /**
-         * The class its request asked for ({@link FornaxServer#requestedPriority}), null for none: taken here, on the
-         * request's thread, for the maker's thread, which has none, to make the clip at.
+         * The class its request asked for ({@link FornaxServer#requestedPriority}) and its meter
+         * ({@link UsageMeter#where}), either none: taken here, on the request's thread, for the maker's thread, which
+         * has neither, to make the clip.
          */
-        final Priority priority = Priority.requested().orElse(null);
-        /** Its request's meter ({@link UsageMeter#where}), taken here as its class is, for the maker's thread. */
-        final UsageMeter meter = UsageMeter.current().orElse(null);
+        final CallContext asked = CallContext.capture();
         /** Told by {@link #retire}: stops the clip between its steps. */
         final Stopper stop = new Stopper();
         Status status = Status.QUEUED;
@@ -443,9 +442,7 @@ final class VideoJobs implements AutoCloseable {
         Video clip = null;
         Path file = null;
         try {
-            clip = UsageMeter.where(job.meter, () -> job.priority == null
-                    ? engines.video(plan, p -> progress(job, p), job.stop)
-                    : Priority.where(job.priority, () -> engines.video(plan, p -> progress(job, p), job.stop)));
+            clip = job.asked.run(() -> engines.video(plan, p -> progress(job, p), job.stop));
             synchronized (folder) {
                 file = dir().resolve(job.id + ".mp4");
                 Files.write(file, clip.mp4());

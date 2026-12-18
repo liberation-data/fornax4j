@@ -53,15 +53,13 @@ public final class SpeechStream extends CompletableFuture<Void> {
             Consumer<SpeechChunk> onChunk) {
         List<String> pieces = check(text, voice, speed, sampleRate);
         var out = new SpeechStream(onChunk);
-        Priority asked = Priority.requested().orElse(null);   // as it is made: the thread below has none (Priority#where)
-        UsageMeter meter = UsageMeter.current().orElse(null);   // and its meter, the same way
-        Thread.ofVirtual().name("fornax-speech-stream").start(() -> UsageMeter.where(meter, () -> {
+        CallContext asked = CallContext.capture();   // as it is made: the thread below has no class nor meter
+        Thread.ofVirtual().name("fornax-speech-stream").start(asked.wrap(() -> {
             try {
                 for (int i = 0; i < pieces.size(); i++) {
                     if (out.isDone()) return;   // cancelled: the next piece isn't started
                     String piece = pieces.get(i);
-                    Speech s = asked == null ? speaker.speak(piece, voice, speed, sampleRate)
-                            : Priority.where(asked, () -> speaker.speak(piece, voice, speed, sampleRate));
+                    Speech s = speaker.speak(piece, voice, speed, sampleRate);
                     if (!out.give(new SpeechChunk(s.samples(), s.sampleRate(), piece, i + 1, pieces.size(), s.speedMethod()))) return;
                 }
                 out.complete(null);
