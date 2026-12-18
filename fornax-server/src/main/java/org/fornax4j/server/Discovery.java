@@ -14,8 +14,12 @@ import java.nio.file.StandardOpenOption;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -44,15 +48,26 @@ final class Discovery {
     /** How often a second server looks for the first one's discovery file, and tries the lock again. */
     private static final Duration POLL = Duration.ofMillis(100);
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static final DateTimeFormatter MILLIS = new DateTimeFormatterBuilder().appendInstant(3).toFormatter();
+
+    /**
+     * The lock files a server of this JVM holds, by their real path. Another server of this JVM for one of them never
+     * opens it: closing any channel to a file may let go of every lock the process holds on it (see {@link FileLock}),
+     * which would free the running server's for other processes. As {@code FornaxHub}'s blob locks do.
+     */
+    private static final Set<Path> HELD = ConcurrentHashMap.newKeySet();
 
     private final Path dir;
+    /** Its lock file's real path, in {@link #HELD}. */
+    private final Path key;
     private final FileChannel channel;
     private final FileLock lock;
     private final Secret token = newToken();
     private final long pid = ProcessHandle.current().pid();
 
-    private Discovery(Path dir, FileChannel channel, FileLock lock) {
+    private Discovery(Path dir, Path key, FileChannel channel, FileLock lock) {
         this.dir = dir;
+        this.key = key;
         this.channel = channel;
         this.lock = lock;
     }
@@ -68,33 +83,45 @@ final class Discovery {
      */
     static Discovery take(Path dir, Duration wait) throws IOException {
         Files.createDirectories(dir);
-        FileChannel ch = FileChannel.open(dir.resolve(LOCK_NAME), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-        try {
-            long deadline = System.nanoTime() + wait.toNanos();
-            while (true) {
-                FileLock lock = tryLock(ch);
-                if (lock != null) return new Discovery(dir, ch, lock);
-                // checked as a client checks it: a file a crash left names a process gone, or one under a pid used
-                // again that doesn't answer its token; the holder is still starting then
-                var running = ServerDiscovery.find(dir);
-                if (running.isPresent()) throw new AlreadyRunningException(running.get().url(), running.get().pid());
-                if (System.nanoTime() - deadline >= 0) throw new AlreadyRunningException(null, 0);
-                try { Thread.sleep(POLL); }
-                catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new InterruptedIOException("interrupted waiting for the server holding " + dir.resolve(LOCK_NAME));
-                }
+        Path key = dir.toRealPath().resolve(LOCK_NAME);
+        long deadline = System.nanoTime() + wait.toNanos();
+        while (true) {
+            Discovery taken = tryTake(dir, key);
+            if (taken != null) return taken;
+            // checked as a client checks it: a file a crash left names a process gone, or one under a pid used
+            // again that doesn't answer its token; the holder is still starting then
+            var running = ServerDiscovery.find(dir);
+            if (running.isPresent()) throw new AlreadyRunningException(running.get().url(), running.get().pid());
+            if (System.nanoTime() - deadline >= 0) throw new AlreadyRunningException(null, 0);
+            try { Thread.sleep(POLL); }
+            catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException("interrupted waiting for the server holding " + dir.resolve(LOCK_NAME));
             }
-        } catch (IOException | RuntimeException | Error e) {
-            ch.close();
-            throw e;
         }
     }
 
-    /** The lock, or null when someone holds it: another process, or another channel in this JVM. */
-    private static FileLock tryLock(FileChannel ch) throws IOException {
-        try { return ch.tryLock(); }
-        catch (OverlappingFileLockException e) { return null; }
+    /**
+     * The lock, or null when someone holds it: a server of this JVM ({@link #HELD}, when the file isn't opened at
+     * all), another process, or another channel in this JVM. A channel opened only to find the lock taken is closed
+     * at once, when no server of this JVM holds it, so closing it frees nothing.
+     */
+    private static Discovery tryTake(Path dir, Path key) throws IOException {
+        if (!HELD.add(key)) return null;
+        FileChannel ch = null;
+        try {
+            ch = FileChannel.open(key, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+            FileLock lock;
+            try { lock = ch.tryLock(); }
+            catch (OverlappingFileLockException e) { lock = null; }
+            if (lock != null) return new Discovery(dir, key, ch, lock);
+            ch.close();
+            HELD.remove(key);
+            return null;
+        } catch (IOException | RuntimeException | Error e) {
+            try { if (ch != null) ch.close(); } finally { HELD.remove(key); }
+            throw e;
+        }
     }
 
     /** 32 random bytes, as base64url without padding: 43 characters. */
@@ -136,9 +163,15 @@ final class Discovery {
         // when this process started, so a client tells it from a later process given its pid; left out when the
         // system won't say
         ProcessHandle.current().info().startInstant()
-                .ifPresent(at -> doc.put("pidStarted", at.truncatedTo(ChronoUnit.MILLIS).toString()));
+                .ifPresent(at -> doc.put("pidStarted", millis(at)));
         DataFiles.writeOwnerOnly(file(), doc);
     }
+
+    /**
+     * {@code at} as ISO-8601 UTC with its milliseconds always there ({@code .000} too, which {@link Instant#toString}
+     * leaves out): the contract's form for {@code pidStarted}, which a reader elsewhere may parse strictly.
+     */
+    static String millis(Instant at) { return MILLIS.format(at); }
 
     /**
      * Deletes the discovery file if it still names this process, as the server stops; another's (one written by a
@@ -162,6 +195,7 @@ final class Discovery {
         }
         try { channel.close(); }
         catch (IOException e) { /* the process's end releases it */ }
+        finally { HELD.remove(key); }
     }
 
     /** The discovery file. */

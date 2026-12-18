@@ -63,8 +63,7 @@ class DiscoveryTest {
         assertEquals(began.isPresent() ? List.of("format", "url", "port", "pid", "version", "token", "started", "pidStarted")
                 : List.of("format", "url", "port", "pid", "version", "token", "started"), List.copyOf(doc.keySet()),
                 "pidStarted after started, when the system says when this process started");
-        began.ifPresent(at -> assertEquals(at.truncatedTo(java.time.temporal.ChronoUnit.MILLIS),
-                Instant.parse((String) doc.get("pidStarted"))));
+        began.ifPresent(at -> assertEquals(Discovery.millis(at), doc.get("pidStarted")));
         assertEquals(1L, doc.get("format"));
         assertEquals("http://127.0.0.1:" + server.port(), doc.get("url"));
         assertEquals(server.url(), doc.get("url") + "/v1");
@@ -203,6 +202,23 @@ class DiscoveryTest {
         assertFalse(Files.isSymbolicLink(file()));
         assertEquals("{\"format\":1}\n", Files.readString(file()));
         assertFalse(Files.exists(data.resolve("server.json.tmp"), java.nio.file.LinkOption.NOFOLLOW_LINKS));
+    }
+
+    /**
+     * A second server of this JVM, refused, leaves the first one's lock held against other processes: closing any
+     * channel to a file can let go of every lock the process holds on it, so the second never opens one.
+     */
+    @Test void aSecondServerOfThisJvmLeavesTheFirstsLockHeld(@TempDir Path scratch) throws Exception {
+        start(builder());
+        assertThrows(AlreadyRunningException.class, () -> builder().build());
+        assertThrows(AlreadyRunningException.class, () -> builder().discoveryWait(Duration.ofMillis(200)).build());
+        assertTrue(VideoJobsTest.lockedElsewhere(data.resolve("server.lock"), scratch), "another process could take it");
+    }
+
+    /** pidStarted always has its milliseconds, .000 too, as the contract says: a strict reader elsewhere expects them. */
+    @Test void pidStartedAlwaysHasItsMilliseconds() {
+        assertEquals("2026-12-18T05:12:07.000Z", Discovery.millis(Instant.parse("2026-12-18T05:12:07Z")));
+        assertEquals("2026-12-18T05:12:07.340Z", Discovery.millis(Instant.parse("2026-12-18T05:12:07.340999Z")));
     }
 
     /** A server that lets the lock go while the second one waits: the second takes it and starts. */
