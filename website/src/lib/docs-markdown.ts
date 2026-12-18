@@ -332,7 +332,7 @@ const replaceExpressions = (md: string, replace: (expr: string) => string): stri
 
 /** The few HTML elements the pages use, as Markdown; any other is an error. */
 const html = (md: string, pageUrl: string): string => {
-    const attr = (attrs: string, name: string) => new RegExp(String.raw`\b${name}\s*=\s*"([^"]*)"`).exec(attrs)?.[1];
+    const attr = (attrs: string, name: string) => new RegExp(String.raw`(?:^|\s)${name}\s*=\s*"([^"]*)"`).exec(attrs)?.[1];
     md = md
         .replace(/<code>([\s\S]*?)<\/code>/g, (_, c: string) => `\`${c}\``)
         .replace(/<\/?(?:strong|b)>/g, '**')
@@ -350,8 +350,14 @@ const html = (md: string, pageUrl: string): string => {
             }
             return `[${kind === 'audio' ? 'Listen' : 'Watch'}](${absolute(src, pageUrl)})`;
         })
+        // A screenshot shown in both themes is a pair of <img>, one hidden in each (Starlight's light:sl-hidden and
+        // dark:sl-hidden): the light one stands for both, so the dark one, hidden in the light theme, is dropped. A dark
+        // image is only ever written as half of such a pair; the blank lines it leaves are collapsed with the rest.
         .replace(/<img((?:\s[^>]*)?)\/?>/g, (_, attrs: string) => {
             const src = attr(attrs, 'src');
+            if ((attr(attrs, 'class') ?? '').split(/\s+/).includes('light:sl-hidden')) {
+                return '';
+            }
             return src ? `![${attr(attrs, 'alt') ?? ''}](${src})` : '';
         });
     const left = /<\/?[a-z][a-z0-9]*(?=[\s/>])[^>\n]{0,50}>?/.exec(md);
