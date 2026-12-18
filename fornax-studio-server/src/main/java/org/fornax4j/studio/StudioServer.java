@@ -24,6 +24,9 @@ import org.fornax4j.api.Reply;
 import org.fornax4j.api.Song;
 import org.fornax4j.api.SongMaker;
 import org.fornax4j.api.SongRequest;
+import org.fornax4j.api.StemSeparator;
+import org.fornax4j.api.Stems;
+import org.fornax4j.api.Track;
 import org.fornax4j.api.Transcriber;
 import org.fornax4j.api.Transcription;
 import org.fornax4j.hub.FornaxHub;
@@ -70,6 +73,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -121,7 +125,8 @@ import java.util.regex.Pattern;
  *                                  has ended, with the time it took (#899); a page ignores events it doesn't know until then
  * POST /api/inspect                asks a vision model about an image, free text or to a JSON schema (status, token, done | error)
  * POST /api/transcribe             speech to text from a WAV, with Whisper or Qwen3-ASR (status, progress, done | error); with a server, there (status, done | error)
- * GET  /api/outputs/{file}         an image, song or video made, from the studio's home
+ * POST /api/stems                  splits a WAV into its stems on the server (status, done | error); with no server, refused (needs a server)
+ * GET  /api/outputs/{file}         an image, song, video or stem made, from the studio's home
  * GET  /api/catalogue              Fornax's model sets: what of each is on disk (with a server, on its disk), capabilities (as the catalogue declares them), licence, gated, downloading; and following, the references being downloaded
  * POST /api/models/plan  {id, token?}   what getting one would download, and the free disk ({@link Pulls#plan}; with a server, -1: the server checks its own); 403 (reason, termsUrl) for a gated repo, or (reason TOKEN_REFUSED) a token the Hub refused for a repo that isn't gated, 503 (reason OFFLINE) under HF_HUB_OFFLINE for one not on disk, 502 for another answer from the Hub
  * POST /api/models/lookup  {name, token?}   a Hugging Face reference's (or, for an embedding model a server knows by a short name, bge-m3, its pinned reference's: the id the answer gives) files, size, licence (as its card states it, or null), gated, architecture, kind and poolingType (from the start of its GGUF: what the listing will say it is, and its pooling type; null when not read) and cardUnreadable (why the card couldn't be read, too large included, or null) ({@link Lookups#lookup}); 403 gated (or TOKEN_REFUSED, as for a plan), 404 no such repo or revision, 503 (reason OFFLINE) under HF_HUB_OFFLINE, the Hub not asked, 422 (reason NOT_GGUF, ARCHITECTURE or ENCODER) one Studio wouldn't run, 400 not a reference or a tag that matches several models
@@ -195,7 +200,8 @@ import java.util.regex.Pattern;
  * {@code model_not_ready}, and a server older than those routes a 409 {@code off_on_server}.
  * Getting models goes to the server's disk through its download route ({@link ModelDownloads}, {@link ServerDownloads}),
  * a catalogue id or a Hugging Face reference, and nothing downloads here; a server whose health says it doesn't download
- * on request is a 409 with {@code "code": "off_on_server"} ({@link Features.Use#OFF}).
+ * on request is a 409 with {@code "code": "off_on_server"} ({@link Features.Use#OFF}). With no server, what runs on a
+ * server only (splitting a track into stems) is a 409 with {@code "code": "needs_server"} ({@link Features.Use#NEEDS_SERVER}).
  *
  * A {@code token} is a Hugging Face token for a gated repo, from the app's keychain; it is sent to the Hub only, and
  * never logged. Without one, the hub's own is used ({@code HF_TOKEN}, or the token file {@code hf auth login} writes).
@@ -351,6 +357,7 @@ public final class StudioServer {
         route("/api/video", "POST", Feature.VIDEO, this::video);
         route("/api/inspect", "POST", Feature.INSPECT, this::inspect);
         route("/api/transcribe", "POST", Feature.TRANSCRIPTION, this::transcribe);
+        route("/api/stems", "POST", Feature.STEMS, this::stems);
         http.createContext("/api/outputs/", ex -> handle(ex, "GET", this::output));
         route("/api/catalogue", "GET", ex -> json(ex, 200, Json.obj("models", downloads().catalogue(), "following", downloads().following())));
         route("/api/models/plan", "POST", Feature.PULL, ex -> {
@@ -1798,6 +1805,97 @@ public final class StudioServer {
     }
 
     /**
+     * {"model", "audio" (a data: URL or base64 of a 16-bit PCM WAV, at any rate the server takes, mono or stereo)}: the track split
+     * into its stems on the server (fornax4j#1031), through its {@code /v1/audio/stems} (fornax-api's
+     * {@code StemSeparator}), on the stems model it serves. Each stem is written to the outputs as a WAV at the track's
+     * rate and length. Streams status, then done: "stems" ([{"name", "url", "file"}], in the model's order: drums, bass,
+     * other and vocals for HTDemucs), "seconds" (the server's, its load and any wait for its turn there included),
+     * "audioSeconds", "realtime", "license", "stub" (false) and "ranOn" (the server's URL). With no server it is
+     * refused ({@link Features.Use#NEEDS_SERVER}): Studio's own pool has no stems engine yet. A request over
+     * {@link #MAX_TRANSCRIBE_BYTES} is a 413, as a transcription's is; a track the server would refuse (no samples,
+     * over 15 minutes, or more samples than 15 minutes' at 48 kHz, a rate outside 8 to 384 kHz) is a 400 before anything is sent. A page that
+     * leaves hangs up, and the server stops with it.
+     */
+    private void stems(HttpExchange ex) throws IOException {
+        Map<String, Object> req = body(ex, maxTranscribeBytes);
+        var m = serverModels.known(Json.str(req, "model", ""), Catalog.Kind.stems);
+        Track track = track(Json.str(req, "audio", ""));   // its WAV's bytes not held while it is split
+        req.remove("audio");   // nor its base64
+        if (track == null) throw new IllegalArgumentException("no audio");
+        Requests.stems(track);   // as the server checks it: a 400 here, not an error in the stream
+        var where = place(m, Capability.STEMS);
+        try (var sse = new Sse(ex)) {
+            try {
+                sse.send("status", Json.obj("state", "generating", "ranOn", where.ranOn()));
+                long t0 = System.nanoTime();
+                Stems split = onServer(sse, () -> started(() -> placement.remote(where, StemSeparator.class).separate(track)));
+                double seconds = (System.nanoTime() - t0) / 1e9;
+                String name = "stems-" + stamp();
+                List<Object> stems = new ArrayList<>();
+                Set<String> files = new HashSet<>();
+                for (String stem : split.names()) {
+                    String file = name + "-" + safeName(stem) + ".wav";
+                    // two names made one by safeName: the second numbered, not written over the first
+                    for (int n = 2; !files.add(file); n++) file = name + "-" + safeName(stem) + "-" + n + ".wav";
+                    Files.write(studio.outputs().resolve(file), split.get(stem).wav());
+                    stems.add(Json.obj("name", stem, "url", "/api/outputs/" + file,
+                            "file", studio.outputs().resolve(file).toString()));
+                }
+                sse.send("done", Json.obj("stems", stems, "seconds", seconds, "audioSeconds", track.seconds(),
+                        "realtime", track.seconds() / Math.max(1e-9, seconds), "license", m.license(), "stub", false,
+                        "ranOn", where.ranOn()));
+                used(m.id(), null);
+            } catch (RuntimeException | LinkageError e) {
+                sse.send("error", failed(e));
+            }
+        }
+    }
+
+    /**
+     * A stem's name as part of a file's: letters, digits, {@code -} and {@code _} kept, anything else {@code _}, and at
+     * most {@link #MAX_STEM_NAME} of them. The name is the server's, so it is kept to what a file name can hold: one
+     * the disk refused would fail the split after it ran.
+     */
+    static String safeName(String stem) {
+        String s = stem.replaceAll("[^A-Za-z0-9_-]", "_");
+        if (s.length() > MAX_STEM_NAME) s = s.substring(0, MAX_STEM_NAME);
+        return s.isEmpty() ? "stem" : s;
+    }
+
+    /** The longest stem name in a file's ({@link #safeName}): HTDemucs' longest is 6. */
+    static final int MAX_STEM_NAME = 64;
+
+    /**
+     * A WAV sent in a request (a data: URL or bare base64), as fornax-api's {@link Track} reads it (16-bit PCM, mono or
+     * stereo), or null for none. Its bytes are dropped once read, so a split holds the track's floats alone.
+     */
+    private static Track track(String data) {
+        byte[] wav = wavBytes(data);
+        if (wav == null) return null;
+        try {
+            return Track.of(wav);
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException(notAWav(e), e);
+        }
+    }
+
+    /** The words for audio that isn't a WAV that can be read, {@code e} saying why. */
+    private static String notAWav(Exception e) {
+        return "the audio is not a WAV (" + e.getMessage() + "); convert other formats first, e.g. ffmpeg -i in.mp3 in.wav";
+    }
+
+    /** A data: URL's or base64's bytes, or null for none: the WAV a request sends. */
+    private static byte[] wavBytes(String data) {
+        if (data.isBlank()) return null;
+        String b64 = data.startsWith("data:") ? data.substring(data.indexOf(',') + 1) : data;
+        try {
+            return java.util.Base64.getMimeDecoder().decode(b64);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("the audio is not base64");
+        }
+    }
+
+    /**
      * The work {@code call} starts on the server, waited for while the page is there: a page that leaves (its stream's
      * keep-alive fails) cancels it, which hangs up. Its failure is the server's, as {@link Placement#failure} reports it,
      * as a chat's is ({@link RemoteChat}).
@@ -1842,15 +1940,12 @@ public final class StudioServer {
 
     /** A WAV sent in a request, as a data: URL or bare base64 (null for none), at a rate from telephone's to studio's. */
     private static Audio audio(String data) {
-        if (data.isBlank()) return null;
-        String b64 = data.startsWith("data:") ? data.substring(data.indexOf(',') + 1) : data;
-        byte[] bytes;
-        try { bytes = java.util.Base64.getMimeDecoder().decode(b64); }
-        catch (IllegalArgumentException e) { throw new IllegalArgumentException("the audio is not base64"); }
+        byte[] bytes = wavBytes(data);
+        if (bytes == null) return null;
         Audio audio;
         try { audio = Audio.readWav(bytes); }
         catch (IOException | RuntimeException e) {
-            throw new IllegalArgumentException("the audio is not a WAV (" + e.getMessage() + "); convert other formats first, e.g. ffmpeg -i in.mp3 in.wav");
+            throw new IllegalArgumentException(notAWav(e));
         }
         // it is resampled to the model's 16 kHz, so a header's rate sizes the work: 1 Hz would be 16000 times the samples
         if (audio.sampleRate() < MIN_SAMPLE_RATE || audio.sampleRate() > MAX_SAMPLE_RATE)

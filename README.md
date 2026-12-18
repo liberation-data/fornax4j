@@ -571,7 +571,8 @@ models in a `ModelPool`, and serves chat (with a tool-calling demo through `chat
 YuE2), video clips with sound (LTX-2.5, whose .mp4 needs ffmpeg) and questions about an image for a vision model
 (Qwen3-VL, PaddleOCR-VL, MedGemma, OCRia-1), as text or held to a JSON schema. It transcribes a WAV too, with Whisper
 large-v3-turbo by default (each word's times on request) or base.en, or with Qwen3-ASR 0.6B or 1.7B, faster but text
-alone, as `fornax transcribe` does. The app starts it; to run it on its own:
+alone, as `fornax transcribe` does. With a Fornax4j Server, it splits a WAV into its stems there too (`POST /api/stems`);
+with none it refuses that, as Studio's own pool has no stems engine yet. The app starts it; to run it on its own:
 
 ```sh
 ./gradlew studioServer                    # http://127.0.0.1:5191; -Pport=, -Pbudget=<GB>, -Pstub=image,song,video

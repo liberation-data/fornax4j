@@ -1504,7 +1504,8 @@ class StudioServerTest {
     @Test void transcribeRefusesWhatIsntAWavOrNotATranscriptionModel() throws Exception {
         var notWav = call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\", \"audio\": \"aGVsbG8=\"}");
         assertEquals(400, notWav.statusCode());
-        assertTrue(notWav.body().contains("ffmpeg"), notWav.body());
+        assertTrue(notWav.body().contains("the audio is not a WAV (")
+                && notWav.body().contains("); convert other formats first, e.g. ffmpeg -i in.mp3 in.wav"), notWav.body());
         var none = call("POST", "/api/transcribe", "{\"model\": \"transcription:whisper-large-v3-turbo\"}");
         assertEquals(400, none.statusCode());
         assertTrue(none.body().contains("no audio"), none.body());

@@ -123,6 +123,8 @@ final class StubFornaxServer implements AutoCloseable {
     volatile String heard = " Hello there.";
     /** Whether a transcription's model times what it hears (Whisper's), or gives text alone (Qwen3-ASR's). */
     volatile boolean timesWords = true;
+    /** The stems a stems request is answered with, by name, in order: HTDemucs' by default. */
+    volatile List<String> stemNames = List.of("drums", "bass", "other", "vocals");
 
     /** An estimate's memory for {@code n} tokens: the weights, a GB, and 64 KB a token of KV cache. */
     static long memory(int n) { return (1L << 30) + 65536L * n; }
@@ -358,10 +360,10 @@ final class StubFornaxServer implements AutoCloseable {
 
     /** The routes {@link #work} answers. */
     private static final java.util.Set<String> WORK = java.util.Set.of("/v1/images/generations", "/v1/images/edits",
-            "/v1/audio/songs", "/v1/audio/transcriptions");
+            "/v1/audio/songs", "/v1/audio/transcriptions", "/v1/audio/stems");
 
     /**
-     * An image, edit, song or transcription, answered as fornax-server's handlers answer (FornaxServer's
+     * An image, edit, song, transcription or stems, answered as fornax-server's handlers answer (FornaxServer's
      * {@code images}, {@code edits}, {@code songs} and {@code transcriptions}): images as {@code {"created", "data":
      * [{"b64_json"}], "output_format": "png", "size"}}, black PNGs of the size asked (an edit's, by default, its first
      * image's); a song as {@code {"model", "response_format": "wav", "sample_rate", "channels": 2, "duration", "seed",
@@ -371,7 +373,7 @@ final class StubFornaxServer implements AutoCloseable {
      */
     private void work(HttpExchange ex, String path) throws IOException {
         byte[] body = ex.getRequestBody().readAllBytes();
-        boolean form = path.equals("/v1/images/edits") || path.equals("/v1/audio/transcriptions");
+        boolean form = path.equals("/v1/images/edits") || path.equals("/v1/audio/transcriptions") || path.equals("/v1/audio/stems");
         Map<String, Object> req = form ? form(ex.getRequestHeaders().getFirst("Content-Type"), body)
                 : Json.object(new String(body, StandardCharsets.UTF_8));
         req.put("path", path);
@@ -396,6 +398,17 @@ final class StubFornaxServer implements AutoCloseable {
                 send(ex, 200, Json.write(Json.obj("model", req.get("model"), "response_format", "wav", "sample_rate", 48000L,
                         "channels", 2L, "duration", (double) seconds, "seed", seed,
                         "audio", java.util.Base64.getEncoder().encodeToString(track.wav()))));
+            }
+            case "/v1/audio/stems" -> {
+                // fornax-server's stems answer: each stem, in the model's order, a silent base64 WAV at the song's rate and length
+                @SuppressWarnings("unchecked") var file = (Map<String, Object>) req.get("file");
+                int rate = (int) Json.num(file, "sampleRate", 44100), frames = (int) Json.num(file, "frames", 0);
+                var stem = new org.fornax4j.api.Track(new float[frames], new float[frames], rate);
+                String b64 = java.util.Base64.getEncoder().encodeToString(stem.wav());
+                var stems = new java.util.LinkedHashMap<String, Object>();
+                for (String name : stemNames) stems.put(name, b64);
+                send(ex, 200, Json.write(Json.obj("model", req.get("model"), "sample_rate", (long) rate, "channels", 2L,
+                        "stems", stems)));
             }
             case "/v1/audio/transcriptions" -> {
                 @SuppressWarnings("unchecked") var file = (Map<String, Object>) req.get("file");

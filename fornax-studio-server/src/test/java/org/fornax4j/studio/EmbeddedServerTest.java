@@ -6,6 +6,9 @@ import org.junit.jupiter.api.io.TempDir;
 import org.fornax4j.Audio;
 import org.fornax4j.Budget;
 import org.fornax4j.api.Capability;
+import org.fornax4j.api.StemSeparator;
+import org.fornax4j.api.Stems;
+import org.fornax4j.api.Track;
 import org.fornax4j.api.Transcriber;
 import org.fornax4j.api.Transcription;
 import org.fornax4j.server.FornaxServer;
@@ -18,6 +21,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -82,6 +86,37 @@ class EmbeddedServerTest {
         assertTrue(stream.contains("heard in-process"), stream);
         // on the server's stand-in, once: every kind is stubbed here, so a run on Studio's own pool would have answered
         assertEquals(1, ears.heard.size(), stream);
+    }
+
+    /** Splits what it is given into two silent stems, and counts the calls. */
+    static final class Splitter implements StemSeparator {
+        final CopyOnWriteArrayList<Integer> split = new CopyOnWriteArrayList<>();
+
+        @Override public String id() { return "htdemucs"; }
+
+        @Override public Set<Capability> capabilities() { return Set.of(Capability.STEMS); }
+
+        @Override public Stems separate(Track song) {
+            split.add(song.left().length);
+            var silent = new Track(new float[song.left().length], new float[song.left().length], song.sampleRate());
+            return new Stems(Map.of("vocals", silent));
+        }
+    }
+
+    /** Stems are split on the server in this backend too, in-process (fornax4j#1031): a server placement. */
+    @Test void aTrackIsSplitOnTheServersOwnModelInProcess() throws Exception {
+        var splitter = new Splitter();
+        inside = FornaxServer.builder().host("127.0.0.1").port(0).apiKey(KEY).standIn(new Ears()).standIn(splitter)
+                .log(s -> {}).build().start();
+        studio = new Studio(new Catalog(dir.resolve("hub")), 1L << 30, null, EnumSet.allOf(Catalog.Kind.class), dir.resolve("outputs"));
+        server = new StudioServer(studio, 0, null, Pulls.standard(studio.catalog()), null,
+                Placement.hosted(URI.create("http://127.0.0.1:" + inside.port()), KEY, inside.fornax()));
+        server.start(() -> null);
+        assertEquals("server", ((Map<?, ?>) Json.object(call("GET", "/api/placement", null).body()).get("features")).get("stems"));
+        String wav = "data:audio/wav;base64," + java.util.Base64.getEncoder().encodeToString(Audio.ofMono(new float[16000], 16000).wav());
+        String stream = call("POST", "/api/stems", Json.write(Json.obj("model", "stems:htdemucs", "audio", wav))).body();
+        assertTrue(stream.contains("event: done") && stream.contains("-vocals.wav"), stream);
+        assertEquals(List.of(16000), splitter.split, stream);
     }
 
     @Test void thePlacementSaysTheServerIsInThisBackend() throws Exception {
