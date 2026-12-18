@@ -14,6 +14,7 @@ import org.fornax4j.api.TranscriptionStream;
 import org.fornax4j.api.UnsupportedCapabilityException;
 import org.fornax4j.api.UsageMeter;
 import org.fornax4j.api.Voice;
+import org.fornax4j.api.internal.Metering;
 import org.fornax4j.api.spi.LocalProvider;
 import org.fornax4j.gpu.GpuGate;
 import org.fornax4j.hub.ModelCatalog;
@@ -560,7 +561,7 @@ public abstract class InProcessProvider implements LocalProvider {
      * engine's yield points find it. A batch or background call waiting for the device's batch turn, or parked at its
      * start, gives up when {@code cancelled} says so, or this provider closes. A model on the CPU
      * ({@link GpuWork#onGpu}) takes no turn. The time a turn held the GPU goes to the caller's meter, if it set one
-     * ({@link UsageMeter#gpuHeld}), as an async call's caller's goes to the pool's thread that runs it.
+     * ({@link Metering#gpuHeld}), as an async call's caller's goes to the pool's thread that runs it.
      */
     private <M extends AutoCloseable, R> R call(String id, Capability use, UnaryOperator<Found> as, LoadListener loads,
             Function<? super M, ? extends R> work, Priority priority, java.util.function.BooleanSupplier cancelled) {
@@ -628,7 +629,7 @@ public abstract class InProcessProvider implements LocalProvider {
                         if (counting == null) METERING.remove();
                         else METERING.set(counting);
                         if (held[0] != null)
-                            UsageMeter.gpuHeld(Duration.ofNanos(Math.max(0, System.nanoTime() - asked - held[0].waited().toNanos())));
+                            Metering.gpuHeld(Duration.ofNanos(Math.max(0, System.nanoTime() - asked - held[0].waited().toNanos())));
                     }
                 }
                 checkOpen();   // stopped by close(): what it gave back is cut short

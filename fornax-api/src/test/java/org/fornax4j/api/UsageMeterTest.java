@@ -1,5 +1,6 @@
 package org.fornax4j.api;
 
+import org.fornax4j.api.internal.Metering;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -31,13 +32,32 @@ class UsageMeterTest {
         assertSame(m, UsageMeter.where(m, () -> UsageMeter.current().orElseThrow()));
         assertEquals(Optional.empty(), UsageMeter.current(), "gone after");
         UsageMeter.where(m, () -> {   // the Runnable form
-            UsageMeter.gpuHeld(Duration.ofMillis(12));
-            UsageMeter.modelLoaded("CHAT:qwen3-4b", 42);
+            Metering.gpuHeld(Duration.ofMillis(12));
+            Metering.modelLoaded("CHAT:qwen3-4b", 42);
         });
         assertEquals(List.of("gpu 12", "loaded CHAT:qwen3-4b 42"), m.told);
-        UsageMeter.gpuHeld(Duration.ofMillis(1));   // no meter: told to nobody, and no failure
-        UsageMeter.modelLoaded("x", 1);
+        Metering.gpuHeld(Duration.ofMillis(1));   // no meter: told to nobody, and no failure
+        Metering.modelLoaded("x", 1);
         assertEquals(2, m.told.size());
+    }
+
+    /**
+     * Every load is numbered, metered or not, and a meter told of one reads its number: a later load of the model, by a
+     * caller with no meter too, is told apart from it.
+     */
+    @Test
+    void everyLoadIsNumberedMeteredOrNot() {
+        String model = "CHAT:usage-meter-numbered";
+        assertEquals(0, Metering.loads(model));
+        long[] seen = {-1};
+        UsageMeter reads = new UsageMeter() {
+            @Override public void loaded(String m, long bytes) { seen[0] = Metering.loads(m); }
+        };
+        UsageMeter.where(reads, () -> Metering.modelLoaded(model, 1));
+        assertEquals(1, seen[0], "the meter reads the number of the load it is told of");
+        Metering.modelLoaded(model, 1);   // no meter
+        assertEquals(2, Metering.loads(model));
+        assertEquals(1, seen[0], "nobody told");
     }
 
     /** A meter inside another replaces it, and a null one runs the work with none; the outer one is back after. */
@@ -46,13 +66,13 @@ class UsageMeterTest {
         var outer = new Recorded();
         var inner = new Recorded();
         UsageMeter.where(outer, () -> {
-            UsageMeter.where(inner, () -> UsageMeter.gpuHeld(Duration.ofMillis(5)));
+            UsageMeter.where(inner, () -> Metering.gpuHeld(Duration.ofMillis(5)));
             assertEquals(Optional.<UsageMeter>of(outer), UsageMeter.current(), "the outer one's again");
             UsageMeter.where((UsageMeter) null, () -> {
                 assertEquals(Optional.empty(), UsageMeter.current());
-                UsageMeter.gpuHeld(Duration.ofMillis(6));
+                Metering.gpuHeld(Duration.ofMillis(6));
             });
-            UsageMeter.gpuHeld(Duration.ofMillis(7));
+            Metering.gpuHeld(Duration.ofMillis(7));
         });
         assertEquals(List.of("gpu 5"), inner.told);
         assertEquals(List.of("gpu 7"), outer.told);
@@ -84,12 +104,12 @@ class UsageMeterTest {
             @Override public void loaded(String model, long bytes) { throw new IllegalStateException("broken"); }
         };
         assertEquals("done", UsageMeter.where(broken, () -> {
-            UsageMeter.gpuHeld(Duration.ofMillis(1));
-            UsageMeter.modelLoaded("x", 1);
+            Metering.gpuHeld(Duration.ofMillis(1));
+            Metering.modelLoaded("x", 1);
             return "done";
         }));
         UsageMeter quiet = new UsageMeter() {};   // its defaults tell nothing anywhere
-        UsageMeter.where(quiet, () -> UsageMeter.gpuHeld(Duration.ofMillis(1)));
+        UsageMeter.where(quiet, () -> Metering.gpuHeld(Duration.ofMillis(1)));
     }
 
     /** The async defaults that run their calls on a thread of their own carry the meter set as they are made, as the class. */

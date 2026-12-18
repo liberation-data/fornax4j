@@ -229,8 +229,17 @@ public final class ApiKeys {
      * @throws IOException              when the file can't be read or written (a missing one: {@link NoSuchFileException})
      */
     public static void setPriority(Path file, String name, Priority priority) throws IOException {
-        Objects.requireNonNull(name, "name");
         checkPriority(priority);
+        rewrite(file, name, l -> line(l.name(), l.digest(), l.created(), priority));
+    }
+
+    /**
+     * Writes the file again with the key named {@code name}'s line as {@code as} makes it from the line there (null: left
+     * out), and every other line as it was: {@link #setPriority}'s and {@link #revoke}'s, under the lock and through a
+     * rename.
+     */
+    private static void rewrite(Path file, String name, java.util.function.Function<Line, String> as) throws IOException {
+        Objects.requireNonNull(name, "name");
         try (Target target = checked(file)) {
             afterCheck.run();
             target.locked(() -> {
@@ -238,10 +247,10 @@ public final class ApiKeys {
                 StringBuilder out = new StringBuilder();
                 boolean found = false;
                 for (Line l : lines) {
-                    if (name.equals(l.name())) {
-                        found = true;
-                        out.append(line(l.name(), l.digest(), l.created(), priority)).append('\n');
-                    } else out.append(l.text()).append('\n');
+                    if (!name.equals(l.name())) { out.append(l.text()).append('\n'); continue; }
+                    found = true;
+                    String text = as.apply(l);
+                    if (text != null) out.append(text).append('\n');
                 }
                 if (!found) throw new IllegalArgumentException("there is no key of that name in " + file);
                 target.write(out.toString());
@@ -269,21 +278,7 @@ public final class ApiKeys {
      * @throws IOException              when the file can't be read or written (a missing one: {@link NoSuchFileException})
      */
     public static void revoke(Path file, String name) throws IOException {
-        Objects.requireNonNull(name, "name");
-        try (Target target = checked(file)) {
-            afterCheck.run();
-            target.locked(() -> {
-                List<Line> lines = lines(decode(target.read()));
-                StringBuilder kept = new StringBuilder();
-                boolean found = false;
-                for (Line l : lines) {
-                    if (name.equals(l.name())) found = true;
-                    else kept.append(l.text()).append('\n');
-                }
-                if (!found) throw new IllegalArgumentException("there is no key of that name in " + file);
-                target.write(kept.toString());
-            });
-        }
+        rewrite(file, name, l -> null);
     }
 
     /**

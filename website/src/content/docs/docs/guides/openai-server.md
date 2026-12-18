@@ -1829,9 +1829,11 @@ the person's approval, are the rest of [#940](https://github.com/liberation-data
   [GPU gate](/docs/guides/model-pool/#sharing-the-gpu), wall time from asking for the turn to giving it back, less what
   it waited for the turn or was parked for other work. It is not the device's own busy time, which no engine reports. A
   model on the CPU holds no GPU time. A video job's and a streamed reply's calls count for the request that began them.
-- **`models`:** each model its calls loaded that is loaded (or loading) now, with its `id`, its `kind` and the
-  `memory_bytes` it takes of the server's budget; `memory_bytes` beside them is their sum. A model is the app's whose
-  call loaded it last; one loaded at start (`-m`, a pin restored) belongs to no app, and one unloaded since drops out.
+- **`models`:** each model its calls loaded that is loaded now, with its `id`, its `kind` and the `memory_bytes` it
+  takes of the server's budget; `memory_bytes` beside them is their sum. A model is the app's whose call made the load
+  it is loaded by now. One loaded by anything without a key behind it (at start by `-m` or a pin restored, by a plugin,
+  by the app the server runs in) belongs to no app, even if an app loaded it before it was unloaded; one loading
+  belongs to none until its load succeeds; and one unloaded since drops out.
 - **`last_used`:** when its last request was answered, or `null`.
 
 It is in memory only: a restart starts it again, and nothing is written. It is read-only, behind the same checks as

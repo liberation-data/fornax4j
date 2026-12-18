@@ -1,5 +1,7 @@
 package org.fornax4j.api;
 
+import org.fornax4j.api.internal.Metering;
+
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
@@ -12,7 +14,7 @@ import java.util.Optional;
  * providers tell it (fornax-core's {@code InProcessProvider} and {@code ModelPool}).
  *
  * <p>Its methods are called on the thread that did the work, often while a model is held, so they should return
- * quickly; what one throws is dropped ({@link #gpuHeld}, {@link #modelLoaded}), costing that count, never the call.
+ * quickly; what one throws is dropped, costing that count, never the call.
  */
 public interface UsageMeter {
     /**
@@ -36,14 +38,12 @@ public interface UsageMeter {
      */
     static <T, X extends Throwable> T where(UsageMeter meter, Priority.Op<T, X> op) throws X {
         Objects.requireNonNull(op, "op");
-        UsageMeter before = Meters.CURRENT.get();
-        if (meter == null) Meters.CURRENT.remove();
-        else Meters.CURRENT.set(meter);
+        UsageMeter before = Metering.current();
+        Metering.set(meter);
         try {
             return op.call();
         } finally {
-            if (before == null) Meters.CURRENT.remove();
-            else Meters.CURRENT.set(before);
+            Metering.set(before);
         }
     }
 
@@ -57,21 +57,5 @@ public interface UsageMeter {
     }
 
     /** The meter set on this thread by {@link #where}, if any: for an async call to take as it is made. */
-    static Optional<UsageMeter> current() { return Optional.ofNullable(Meters.CURRENT.get()); }
-
-    /** Tells this thread's meter, if any, that a call held the GPU for {@code held} ({@link #gpu}). */
-    static void gpuHeld(Duration held) {
-        UsageMeter m = Meters.CURRENT.get();
-        if (m == null) return;
-        try { m.gpu(held); }
-        catch (RuntimeException e) { /* a meter's failure costs its count, never the call */ }
-    }
-
-    /** Tells this thread's meter, if any, that a call loaded {@code model} ({@link #loaded}). */
-    static void modelLoaded(String model, long bytes) {
-        UsageMeter m = Meters.CURRENT.get();
-        if (m == null) return;
-        try { m.loaded(model, bytes); }
-        catch (RuntimeException e) { /* as gpuHeld */ }
-    }
+    static Optional<UsageMeter> current() { return Optional.ofNullable(Metering.current()); }
 }

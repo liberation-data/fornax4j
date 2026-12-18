@@ -3,6 +3,7 @@ package org.fornax4j.server;
 import org.fornax4j.ModelPool;
 import org.fornax4j.api.ServerDiscovery;
 import org.fornax4j.api.UsageMeter;
+import org.fornax4j.api.internal.Metering;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -84,8 +85,8 @@ class AppsRouteTest {
         ApiKeys.add(f, "unused");
         // each embedding holds the GPU 250 ms and loads its model, as an in-process call tells its caller's meter
         engines.duringEmbed = model -> {
-            UsageMeter.gpuHeld(Duration.ofMillis(250));
-            UsageMeter.modelLoaded("EMBEDDING:" + model, 0);
+            Metering.gpuHeld(Duration.ofMillis(250));
+            Metering.modelLoaded("EMBEDDING:" + model, 0);
         };
         engines.pool = List.of(entry("EMBEDDING:m1", 1000, true), entry("EMBEDDING:m2", 2000, true),
                 entry("EMBEDDING:gone", 3000, false), entry("CHAT:at-start", 5000, true));
@@ -185,27 +186,76 @@ class AppsRouteTest {
         a.gpu(Duration.ofNanos(1_400_000));
         a.gpu(Duration.ofNanos(700_000));
         a.gpu(Duration.ofMillis(-5));
-        a.loaded("STEMS:htdemucs", 1);
-        a.loaded("no-kind", 1);
-        var json = usage.json(List.of(), List.of(entry("STEMS:htdemucs", 7, true), entry("no-kind", 3, true),
-                new ModelPool.Entry("CHAT:loading", 9, false, false, NOW, true, 0.5, false)));
+        UsageMeter.where(a, () -> {   // as the pool tells a load: numbered, then the meter told
+            Metering.modelLoaded("STEMS:apps-htdemucs", 1);
+            Metering.modelLoaded("apps-no-kind", 1);
+        });
+        var json = usage.json(List.of(), List.of(entry("STEMS:apps-htdemucs", 7, true), entry("apps-no-kind", 3, true)));
         @SuppressWarnings("unchecked")
         var first = (Map<String, Object>) ((List<?>) json.get("data")).getFirst();
         assertEquals(2, number(first, "gpu_ms"), "2.1 ms, whole");
         assertEquals(0, number(first, "requests"), "a meter's figures are no request");
         var models = (List<?>) first.get("models");
-        assertEquals(2, models.size(), "not the one loading, which isn't a's yet");
-        assertEquals(Map.of("id", "htdemucs", "kind", "stems", "memory_bytes", 7L), models.get(0));
+        assertEquals(2, models.size());
+        assertEquals(Map.of("id", "apps-htdemucs", "kind", "stems", "memory_bytes", 7L), models.get(0));
         var noKind = (Map<?, ?>) models.get(1);
-        assertEquals("no-kind", noKind.get("id"));
+        assertEquals("apps-no-kind", noKind.get("id"));
         assertTrue(noKind.containsKey("kind") && noKind.get("kind") == null, "a pool key with no kind has none");
         assertEquals(10, number(first, "memory_bytes"));
-        a.loaded("CHAT:loading", 9);
-        var again = usage.json(List.of("a", "b"), List.of(new ModelPool.Entry("CHAT:loading", 9, false, false, NOW, true,
-                0.5, false)));
+        var again = usage.json(List.of("a", "b"), List.of());
         @SuppressWarnings("unchecked")
         var data = (List<Map<String, Object>>) again.get("data");
         assertEquals(List.of("a", "b"), data.stream().map(m -> m.get("name")).toList(), "a key not seen yet is listed");
-        assertEquals(9, number(data.getFirst(), "memory_bytes"), "a model loading counts: it holds its memory");
+        assertEquals(0, number(data.getFirst(), "memory_bytes"), "nothing loaded now");
+    }
+
+    /**
+     * A model is the app's whose load it is loaded by now, in a real pool: one evicted and loaded again by a caller with no
+     * meter (a plugin, the process the server runs in) is none's, one loaded again by another app's call that app's, and
+     * one loading is no app's until its load succeeds, whoever loaded it before.
+     */
+    @Test void aModelIsTheAppsWhoseLoadItIsLoadedByNow() throws Exception {
+        var usage = new AppUsage(InstantSource.fixed(NOW));
+        var a = usage.app("a");
+        var b = usage.app("b");
+        String key = "CHAT:apps-reloaded";
+        try (var pool = new ModelPool(100, null)) {
+            UsageMeter.where(a, () -> pool.acquire(key, 10, () -> () -> {}).close());
+            assertEquals(Map.of("a", List.of("apps-reloaded")), owners(usage, pool));
+            assertTrue(pool.unload(key));   // evicted
+            assertEquals(Map.of(), owners(usage, pool), "unloaded: nobody's");
+            pool.acquire(key, 10, () -> () -> {}).close();   // loaded again with no meter set
+            assertEquals(Map.of(), owners(usage, pool), "not a's: a didn't load what is loaded now");
+            assertTrue(pool.unload(key));
+            UsageMeter.where(b, () -> pool.acquire(key, 10, () -> () -> {}).close());
+            assertEquals(Map.of("b", List.of("apps-reloaded")), owners(usage, pool));
+
+            // b's model evicted, a's call loading it again: nobody's until that load succeeds
+            assertTrue(pool.unload(key));
+            var started = new java.util.concurrent.CountDownLatch(1);
+            var finish = new java.util.concurrent.CountDownLatch(1);
+            var loading = Thread.ofVirtual().start(() -> UsageMeter.where(a, () -> pool.acquire(key, 10, () -> {
+                started.countDown();
+                try { finish.await(); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+                return () -> {};
+            }).close()));
+            assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(pool.entries().stream().anyMatch(e -> e.key().equals(key) && e.loading()), "loading now");
+            assertEquals(Map.of(), owners(usage, pool), "loading: not b's, nor a's yet");
+            finish.countDown();
+            loading.join();
+            assertEquals(Map.of("a", List.of("apps-reloaded")), owners(usage, pool));
+        }
+    }
+
+    /** Each app's models' ids, by name, for the apps that have any. */
+    @SuppressWarnings("unchecked")
+    static Map<String, List<Object>> owners(AppUsage usage, ModelPool pool) {
+        var out = new java.util.TreeMap<String, List<Object>>();
+        for (var app : (List<Map<String, Object>>) usage.json(List.of(), pool.entries()).get("data")) {
+            var ids = ((List<Map<String, Object>>) app.get("models")).stream().map(m -> m.get("id")).toList();
+            if (!ids.isEmpty()) out.put((String) app.get("name"), ids);
+        }
+        return out;
     }
 }
