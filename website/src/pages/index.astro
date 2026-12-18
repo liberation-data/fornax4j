@@ -529,7 +529,8 @@ const theme = 'vitesse-dark';
             @supports selector(:has(a)) {
                 .linux:has(#pick-rpm:checked) .pick-way-deb, .linux:has(#pick-deb:checked) .pick-way-rpm { display: none; }
             }
-            .pick-file { margin: 0; font-size: 14px; line-height: 1.5; color: var(--muted); }
+            .pick-file { margin: 0; max-width: 560px; font-size: 14px; line-height: 1.5; color: var(--muted); }
+            .pick-file code { overflow-wrap: anywhere; }
             .copy.light { border-color: var(--line); background: #fff; color: var(--ink); text-align: left; width: 100%; justify-content: space-between; }
             .copy.light code { color: var(--ink); overflow-wrap: anywhere; font-size: 13px; }
             .copy.light svg { flex: none; }
@@ -970,10 +971,10 @@ const theme = 'vitesse-dark';
                                                     <code>{it.command}</code>
                                                     <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 1H6a2 2 0 0 0-2 2v12h2V3h10zm3 4H10a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2zm0 16H10V7h9z" fill="currentColor" /></svg>
                                                 </button>
-                                                <p class="pick-file">Or paste this into a terminal: it downloads and installs the package.</p>
+                                                <p class="pick-file">Paste it into a terminal to download and install in one step. If you used the button, install the file with <code>sudo {it.kind === 'deb' ? 'apt' : 'dnf'} install ./{it.file}</code> where it downloaded: a software centre can't open a local package by double-click.</p>
                                             </div>
                                         ))}
-                                        <p class="install-hint">It needs your GPU's Vulkan driver. A software centre can't open a local package by double-click, so use the terminal for a downloaded file too.</p>
+                                        <p class="install-hint">It needs your GPU's Vulkan driver.</p>
                                     </div>
                                 )}
                             </div>
