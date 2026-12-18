@@ -69,7 +69,7 @@ public final class ServerDiscovery {
     /** The environment variable that moves the data directory, and with it the discovery file ({@link #dataDir}). */
     public static final String DATA_DIR_ENV = "FORNAX_DATA_DIR";
 
-    /** The discovery file's name, in the data directory. */
+    /** The discovery file's name, in this machine's folder of the data directory ({@link #hostDir}). */
     public static final String FILE_NAME = "server.json";
 
     /** The one format there is so far: a file with another is no server, as a later format may mean other things. */

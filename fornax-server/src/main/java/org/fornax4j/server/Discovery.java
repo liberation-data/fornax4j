@@ -34,7 +34,7 @@ import java.util.function.Supplier;
  * crash never leaves a data directory locked; the lock file stays, to be locked again.
  */
 final class Discovery {
-    /** The lock file's name, in the data directory. */
+    /** The lock file's name, beside the discovery file in this machine's folder of the data directory. */
     static final String LOCK_NAME = "server.lock";
 
     /** How long a second server waits for the first one's discovery file before it gives up on it as still starting. */

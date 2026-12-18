@@ -210,7 +210,13 @@ class ServerDiscoveryTest {
         /** As some other program on the port might: 200, and no answer to the challenge. */
         IMPOSTOR,
         /** Not until the test ends. */
-        STALLS
+        STALLS,
+        /** Its headers, answered as {@link #ATTESTS}, then a body that doesn't end until the test does. */
+        ENDLESS_BODY,
+        /** Two answers, each right: a server sends one. */
+        ANSWERS_TWICE,
+        /** As a server with API keys does when no key was sent: 401, and the challenge answered. */
+        REFUSES_AND_ATTESTS
     }
 
     /**
@@ -227,12 +233,21 @@ class ServerDiscoveryTest {
             if (auth != null) authorizations.addAll(auth);
             if (how == Stub.STALLS) { try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
             String challenge = ex.getRequestHeaders().getFirst("X-Desk-Challenge");
-            if (how == Stub.ATTESTS && challenge != null && challenge.matches("[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43}")) {
+            if (how != Stub.IMPOSTOR && challenge != null && challenge.matches("[A-Za-z0-9_-]{22}\\.[A-Za-z0-9_-]{43}")) {
                 String nonce = challenge.substring(0, 22);
-                if (mac(TOKEN, "fornax-challenge.v1.", nonce).equals(challenge.substring(23)))
+                if (mac(TOKEN, "fornax-challenge.v1.", nonce).equals(challenge.substring(23))) {
                     ex.getResponseHeaders().set("X-Desk-Attestation", mac(TOKEN, "fornax-attest.v1.", nonce));
+                    if (how == Stub.ANSWERS_TWICE) ex.getResponseHeaders().add("X-Desk-Attestation", mac(TOKEN, "fornax-attest.v1.", nonce));
+                }
             }
-            ex.sendResponseHeaders(200, -1);
+            if (how == Stub.ENDLESS_BODY) {
+                ex.sendResponseHeaders(200, 0);
+                try (var body = ex.getResponseBody()) {
+                    while (release.getCount() > 0) { body.write(new byte[1024]); body.flush(); Thread.sleep(10); }
+                } catch (IOException | InterruptedException e) { /* the client went */ }
+                return;
+            }
+            ex.sendResponseHeaders(how == Stub.REFUSES_AND_ATTESTS ? 401 : 200, -1);
             ex.close();
         });
         health.start();
@@ -338,6 +353,33 @@ class ServerDiscoveryTest {
         } finally {
             ProxySelector.setDefault(proxied);
         }
+    }
+
+    /**
+     * Another program on the port that sends its headers and then a body that never ends is stale within the bound, not
+     * waited on for ever: only the headers matter, and the body is never read to its end.
+     */
+    @Test void aBodyThatNeverEndsIsntWaitedOn() throws Exception {
+        int port = serve(Stub.ENDLESS_BODY);
+        var s = ServerDiscovery.parse(file("http://127.0.0.1:" + port, port, 41237, "")).orElseThrow();
+        var result = java.util.concurrent.CompletableFuture.supplyAsync(
+                () -> ServerDiscovery.answers(s, pid -> true, Duration.ofMillis(500)));
+        assertDoesNotThrow(() -> result.get(5, java.util.concurrent.TimeUnit.SECONDS), "still waiting on the body");
+    }
+
+    /** Exactly one answer, as a server sends: two (each might name another nonce) are no proof. */
+    @Test void twoAnswersAreNoProof() throws IOException {
+        int port = serve(Stub.ANSWERS_TWICE);
+        var s = ServerDiscovery.parse(file("http://127.0.0.1:" + port, port, 41237, "")).orElseThrow();
+        assertFalse(ServerDiscovery.answers(s, pid -> true, Duration.ofSeconds(2)));
+    }
+
+    /** The reply's status doesn't matter: a server with API keys refuses the token-less challenge, 401, and answers it. */
+    @Test void aRefusalThatAnswersIsTheServer() throws IOException {
+        int port = serve(Stub.REFUSES_AND_ATTESTS);
+        var s = ServerDiscovery.parse(file("http://127.0.0.1:" + port, port, 41237, "")).orElseThrow();
+        assertTrue(ServerDiscovery.answers(s, pid -> true, Duration.ofSeconds(2)));
+        assertEquals(java.util.List.of(), authorizations);
     }
 
     /** Nothing listening on the port: stale, at once. */
