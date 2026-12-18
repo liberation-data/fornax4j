@@ -72,7 +72,8 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
 - **Long GPU submissions hit the amdgpu compute timeout.** ggml-vulkan puts up to 100 graph nodes in each
   submission. One big decode (LTX's audio VAE at full size) can exceed the kernel's timeout and lose the device.
   `GGML_VK_MAX_NODES_PER_SUBMIT=8` (`-Dfornax.vulkan.maxNodesPerSubmit=8`) fixed it. ComfyUI never hit this, because PyTorch on ROCm launches many small
-  kernels.
+  kernels. Since #1014 the submit budget (patch 0033, `GGML_VK_SUBMIT_BUDGET_MS`, 300 ms by default from Fornax4j) sizes
+  submissions by their timed GPU time instead, and splits a single long matmul, convolution or im2col_3d.
 - **Long video on Vulkan hits the timeout even at 8 nodes per submission.** A 13 s LTX clip (313 frames) refined at
   1344×896 lost the device on the first refine step. At 47,040 video tokens single dispatches outlast amdgpu's 2 s job
   timeout, and no submission size can split one node: the video self-attention (one `FLASH_ATTN_EXT` node, 3.6e13 FLOP,
