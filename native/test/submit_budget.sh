@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests the Vulkan submit budget (patch 0033, fornax4j#1014) on the first Vulkan GPU: submit_budget_test.cpp runs long
-# mul_mat (f32, f16, q4_0, q8_0 with ragged tails, batched), conv_2d, conv_3d, im2col_3d, and im2col_3d into mul_mat as
+# mul_mat (f32, f16, q4_0, q8_0 with ragged tails, batched, one tile of rows), conv_2d, conv_3d, im2col_3d (two batch
+# items), and im2col_3d into mul_mat as
 # stable-diffusion.cpp decodes a video, four times:
 #   1. no budget (GGML_VK_SUBMIT_BUDGET_MS unset): today's ggml-vulkan;
 #   2. a budget so large that it splits nothing, only times each submission: each op must take longer than 3's budget,
@@ -79,6 +80,8 @@ for c, s in split.items():
     t, k = timed[c], cold_split[c]
     long_enough = t["max_ms"] > budget
     pieces_ok = all(r["splits"] >= 1 and r["submissions"] > t["submissions"] and r["not_split"] == 0 for r in (s, k))
+    if c.endswith("_columns"):   # a matmul of one tile of rows must split by columns
+        pieces_ok = pieces_ok and s["by_columns"] > 0
     within = 0 < s["ratio_median"] <= 1 + margin and s["max_ms"] <= 4 * budget
     print(("ok" if long_enough and pieces_ok and within else "FAILED") +
           f": {c}: unsplit {t['max_ms']:.2f} ms in {int(t['submissions'])} submission(s); split into {int(s['submissions'])} "

@@ -28,6 +28,7 @@ struct heard {
     int splits = 0;        // nodes the graph loop chose to split
     int not_split = 0;     // nodes an op declined to split
     int pieces = 0;        // pieces the ops reported
+    int by_columns = 0;    // matmuls split by ranges of output columns (n)
     int learned = 0;       // rates the timed submissions updated
     int misattributed = 0; // submissions counted as fully estimated that took under 1% of their predicted time: the
                            // work counted in them was recorded in another
@@ -61,6 +62,13 @@ void on_log(ggml_log_level, const char * text, void *) {
     } else if (strstr(text, "split into") != nullptr) {
         const char * p = strstr(text, "split into ") + strlen("split into ");
         if (sscanf(p, "%u", &parts) == 1) g_heard.pieces += (int)parts;
+        unsigned n;
+        unsigned long long columns;
+        const char * c = strstr(text, " columns ");
+        if (sscanf(text, "ggml_vulkan: matmul m=%*u n=%u", &n) == 1 && c != nullptr &&
+                sscanf(c, " columns %llu", &columns) == 1 && columns < n) {
+            g_heard.by_columns++;
+        }
     }
 }
 
@@ -129,9 +137,9 @@ void run(const char * name, const std::function<ggml_tensor *(ggml_context *, st
         std::vector<double> & r = g_heard.ratio;
         std::sort(r.begin(), r.end());
         printf("%s %s submissions=%d max_ms=%.3f ratio_median=%.3f untimed=%d splits=%d pieces=%d not_split=%d "
-               "learned=%d misattributed=%d bytes=%zu\n", pass, name, g_heard.submissions, t.empty() ? 0.0 : t.back(),
-               r.empty() ? 0.0 : r[r.size() / 2], g_heard.untimed, g_heard.splits, g_heard.pieces, g_heard.not_split,
-               g_heard.learned, g_heard.misattributed, result.size());
+               "by_columns=%d learned=%d misattributed=%d bytes=%zu\n", pass, name, g_heard.submissions,
+               t.empty() ? 0.0 : t.back(), r.empty() ? 0.0 : r[r.size() / 2], g_heard.untimed, g_heard.splits,
+               g_heard.pieces, g_heard.not_split, g_heard.by_columns, g_heard.learned, g_heard.misattributed, result.size());
         if (!t.empty()) {   // each submission's time, for a failure's diagnosis
             printf("times %s %s", pass, name);
             for (double ms : t) printf(" %.2f", ms);
@@ -192,6 +200,12 @@ int main(int argc, char ** argv) {
     run("mul_mat_q4_0", mm(GGML_TYPE_Q4_0, 4096, 4096, 4096, 1));
     run("mul_mat_q8_0_ragged", mm(GGML_TYPE_Q8_0, 4096, 6000, 4001, 1));   // tails that aren't whole tiles
     run("mul_mat_f16_batched", mm(GGML_TYPE_F16, 2048, 2048, 2048, 8));   // 4 ran under 5 ms on a fast run
+    // One tile of output rows: split by ranges of output columns. f16 activations, to keep them small.
+    run("mul_mat_f16_columns", [](ggml_context * ctx, std::vector<ggml_tensor *> & in) {
+        ggml_tensor * w = input(ctx, in, GGML_TYPE_F16, 4096, 128);
+        ggml_tensor * x = input(ctx, in, GGML_TYPE_F16, 4096, 65536);
+        return ggml_mul_mat(ctx, w, x);
+    });
 
     // conv_2d direct: kernel [3, 3, 256, 512], input [192, 192, 256, 1]
     run("conv_2d", [](ggml_context * ctx, std::vector<ggml_tensor *> & in) {
@@ -208,11 +222,12 @@ int main(int argc, char ** argv) {
         return ggml_conv_3d_direct(ctx, k, x, 1, 1, 1, 1, 1, 1, 1, 1, 1, 64, 1, 1024);
     });
 
-    // im2col_3d alone: kernel [3, 3, 3, 128 * 128], input [64, 64, 32, 128] -> f16 [128 * 27, 64, 64, 32]
+    // im2col_3d alone, two batch items (64 input channels each): kernel [3, 3, 3, 64 * 64], input [64, 64, 32, 2 * 64]
+    // -> f16 [64 * 27, 64, 64, 2 * 32]
     run("im2col_3d", [](ggml_context * ctx, std::vector<ggml_tensor *> & in) {
-        ggml_tensor * k = input(ctx, in, GGML_TYPE_F16, 3, 3, 3, 128 * 128);
-        ggml_tensor * x = input(ctx, in, GGML_TYPE_F32, 64, 64, 32, 128);
-        return ggml_im2col_3d(ctx, k, x, 128, 1, 1, 1, 1, 1, 1, 1, 1, 1, GGML_TYPE_F16);
+        ggml_tensor * k = input(ctx, in, GGML_TYPE_F16, 3, 3, 3, 64 * 64);
+        ggml_tensor * x = input(ctx, in, GGML_TYPE_F32, 64, 64, 32, 2 * 64);
+        return ggml_im2col_3d(ctx, k, x, 64, 1, 1, 1, 1, 1, 1, 1, 1, 1, GGML_TYPE_F16);
     });
 
     // The decode's shape in stable-diffusion.cpp with the direct conv off (#1012): im2col_3d, then one mul_mat over
