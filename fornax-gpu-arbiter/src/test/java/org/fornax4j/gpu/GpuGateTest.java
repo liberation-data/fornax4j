@@ -195,9 +195,8 @@ class GpuGateTest {
     }
 
     /**
-     * Steady higher work, as an open transcription stream deciding noise was speech made it: a call of this class for
-     * {@code busy}, the next {@code gap} after it, far inside the linger, so batch work never goes on for the linger,
-     * until stopped.
+     * Steady higher work, as back-to-back chat completions or decodes make it: a call of this class for {@code busy},
+     * the next {@code gap} after it, far inside the linger, so batch work never goes on for the linger, until stopped.
      */
     static CompletableFuture<Void> steady(GpuGate g, WorkClass priority, Duration busy, Duration gap,
                                           AtomicBoolean stop) {
@@ -258,7 +257,9 @@ class GpuGateTest {
         GpuGate g = starving("test", LINGER, WINDOW);
         Duration busy = Duration.ofMillis(30), gap = Duration.ofMillis(20), step = Duration.ofMillis(50);
         int steps = 10;
-        long wake = TimeUnit.MILLISECONDS.toNanos(50);   // a thread's wake on a loaded test machine
+        // a thread's wake, and a step's or a call's sleep running over, on a loaded test machine: wide, as every
+        // bound below is still far under a step per maxPark, a minute
+        long wake = TimeUnit.MILLISECONDS.toNanos(200);
         var stop = new AtomicBoolean();
         var load = steady(g, higher, busy, gap, stop);
         try {
@@ -315,7 +316,9 @@ class GpuGateTest {
             assertTrue(s.batchRunning() && !s.batchParked() && s.liveRunning() == 1, "both on the device: " + s);
             next.close();
         }
-        assertTrue(worst < TimeUnit.MILLISECONDS.toNanos(50), "a live call waited " + worst / 1e6 + " ms to enter");
+        // a live call held behind the step would wait for ever, as the step ends only at the next yield point below:
+        // so the bound is only for a loaded machine's scheduling, and wide
+        assertTrue(worst < TimeUnit.MILLISECONDS.toNanos(250), "a live call waited " + worst / 1e6 + " ms to enter");
 
         // and at its next step boundary, a live call running goes first again
         var turn = g.enter(WorkClass.LIVE, "a voice turn");
@@ -338,7 +341,8 @@ class GpuGateTest {
      */
     @Test
     void anOccasionalLiveCallParksABatchCallAsBefore() throws Exception {
-        GpuGate g = starving("test", LINGER, WINDOW);
+        // starved only at 2 s parked, far over this park's 300 ms, so a slow machine doesn't starve it
+        GpuGate g = starving("test", LINGER, Duration.ofSeconds(4));
         var batch = closed(g.enter(WorkClass.BATCH, "an image"));
         step(batch);
         var live = g.enter(WorkClass.LIVE, "a decode");
@@ -1055,12 +1059,14 @@ class GpuGateTest {
     @Test
     void aParkInTheLingerIsForTheClassThatJustClosed() {
         for (var higher : List.of(WorkClass.LIVE, WorkClass.INTERACTIVE)) {
-            GpuGate g = new GpuGate("counted", LINGER, Duration.ZERO);
+            // a linger long enough that a slow machine's step still comes in it, and short enough that the park is
+            // said at DEBUG, under a second
+            GpuGate g = new GpuGate("counted", Duration.ofMillis(800), Duration.ZERO);
             var said = logged(() -> {
                 try (var batch = g.enter(WorkClass.BATCH, "IMAGE:a test's")) {
                     step(batch);
                     g.enter(higher, "a call").close();
-                    Thread.sleep(50);   // in the linger, which is 200 ms
+                    Thread.sleep(50);   // in the linger
                     step(batch);
                 } catch (Exception e) {
                     throw new AssertionError(e);

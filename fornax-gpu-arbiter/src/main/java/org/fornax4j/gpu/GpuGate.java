@@ -40,15 +40,17 @@ import java.util.function.BooleanSupplier;
  *             that one step rather than wait for it. With its parks shorter, it is no longer starved once they are
  *             back under half the window, and parks as any batch call does until they are over it again: so under
  *             steady live or interactive work it gets about half the device's time, in turns, rather than a step per
- *             maxPark. In any window its parks take at most half of it, plus the live call running when that half
- *             came due (and a thread's wake); so a job that would run R alone ends within about 2R plus one window
- *             under any steady load. A call whose parks stay under half the window, as with an occasional live
- *             call, never meets it. See "The starvation bound" below.</li>
+ *             maxPark. In any window its parks take at most half of it, plus, for each step it runs starved, the live
+ *             call running at that step's boundary (and a thread's wake); so a job that would run R alone ends within
+ *             about 2R plus one window under steady interactive work, or live work whose calls are shorter than its
+ *             steps. Live calls longer than its steps hold each of them for one call, as live work goes first. A call
+ *             whose parks stay under half the window, as with an occasional live call, never meets it. See "The
+ *             starvation bound" below.</li>
  *         <li><i>maxPark:</i> a batch call parked for {@code maxPark} ({@link #DEFAULT_MAX_PARK}, 60 s) runs one
  *             step, and then parks again; but, as a starved one, only at a moment no live call is running. So in any
  *             window of maxPark plus one step, a batch call advances at least one step, unless live work runs
  *             throughout. With the defaults the starvation bound comes first (at 30 s of parks); maxPark is the bound
- *             left with it off, or its window longer than twice maxPark.</li>
+ *             left with it off, and the first to end a park when its window is longer than twice maxPark.</li>
  *       </ul>
  *       That is the whole bound: no cap on yields per minute, which would make live work wait exactly when there is
  *       most of it. Zero turns either off.</li>
@@ -88,8 +90,9 @@ import java.util.function.BooleanSupplier;
  *
  * <h2>The starvation bound</h2>
  * A design note, part of #975's on the arbiter (#1045), here as the arbiter has no design notes of its own in the
- * repository. Under live work that never lets the linger lapse (an open transcription stream deciding noise is speech),
- * maxPark alone let a FLUX.2 klein image, about 18 s a step, run one step a minute: 26 minutes for 20 steps.
+ * repository. Under higher work that never let the linger lapse (long chat completions, 35 to 135 s each, sent with no
+ * priority and so run as interactive work), maxPark alone let a FLUX.2 klein image, about 18 s a step, run one step a
+ * minute: 26 minutes for 20 steps. Its park lines read "for live work", as a live call joining a park relabelled it.
  * <ul>
  *   <li><b>What starved is:</b> parked more than half of the last window. A share of time, not a count of parks, as
  *       many short parks cost a call little and one long one much; and over a sliding window, so that it is a call's
@@ -109,7 +112,7 @@ import java.util.function.BooleanSupplier;
  *       in front of a voice reply. Instead the live call runs beside the step, the two sharing the device, as a decode
  *       that comes mid-step always has. So the worst added live latency the gate makes is none: entering is the
  *       gate's lock: 0.3 µs on average and 0.3 ms at worst over 100,000 live calls entering beside a running batch
- *       step on a desktop CPU, and the tests bound it under 50 ms on a loaded test machine. What the live call meets
+ *       step on a desktop CPU, and the tests bound it under 250 ms on a loaded test machine. What the live call meets
  *       is one batch step's share of the device, never more, as one batch call runs per device. How much that
  *       slows a decode is the device's, and depends on the GPU and its driver; it is the same slowdown a decode
  *       arriving mid-step has always had. It costs no memory the call didn't hold: a parked call keeps its memory
@@ -117,8 +120,8 @@ import java.util.function.BooleanSupplier;
  *       allocates per step, which the memory-pressure part of #975 (its section 3.5) is to account for.</li>
  *   <li><b>Interactive work too:</b> a park for interactive work is a park like any other for the measure, and an
  *       interactive call running doesn't hold a starved step, as it never held a maxPark one: a whole file's
- *       transcription or a long chat would otherwise starve batch work as an idle stream did, and the same starved
- *       run saw parks for interactive work. Background work keeps no bound: it is work nobody waits for.</li>
+ *       transcription or a long chat would otherwise starve batch work, as #1045's chats did. Background work keeps
+ *       no bound: it is work nobody waits for.</li>
  * </ul>
  *
  * <h2>The log</h2>
@@ -848,23 +851,20 @@ public final class GpuGate {
             }
             boolean atYield = yieldPoints > 0;   // a park at its start comes before its first step
             String work = parkedForNames();
+            String parked = "GPU " + device + ": " + what + " parked " + seconds(took) + " s"
+                    + (atYield ? " at step " + yieldPoints : "") + " for " + work + " work";
             if (grant == Grant.STARVED) {
                 starvedSteps++;
                 ownStarvedSteps++;
                 // the first of a starved spell, or a long park, at INFO, as a slow render's reason; the rest of the
                 // spell, a step each, at DEBUG, as yields are
                 var level = !starving || took >= LOGGED_NANOS ? System.Logger.Level.INFO : System.Logger.Level.DEBUG;
-                said.add(new Line(level, "GPU " + device + ": " + what + " parked " + seconds(took) + " s"
-                        + (atYield ? " at step " + yieldPoints : "") + " for " + work + " work; starved, parked "
-                        + seconds(parkedInWindow) + " s of the last " + seconds(starveWindowNanos)
-                        + " s, it runs its next step"));
+                said.add(new Line(level, parked + "; starved, parked " + seconds(parkedInWindow) + " s of the last "
+                        + seconds(starveWindowNanos) + " s, it runs its next step"));
                 starving = true;
             } else {
                 starving = false;
-                if (took >= LOGGED_NANOS)
-                    said.add(new Line(System.Logger.Level.INFO, "GPU " + device + ": " + what + " parked "
-                            + seconds(took) + " s" + (atYield ? " at step " + yieldPoints : "") + " for " + work
-                            + " work"));
+                if (took >= LOGGED_NANOS) said.add(new Line(System.Logger.Level.INFO, parked));
                 else if (atYield)
                     said.add(new Line(System.Logger.Level.DEBUG, "GPU " + device + ": " + what + " yielded at step "
                             + yieldPoints + " for " + work + " work, waited " + took / 1_000_000 + " ms"));
