@@ -321,6 +321,43 @@ class ServerDiscoveryTest {
                 () -> Files.newInputStream(link, java.nio.file.LinkOption.NOFOLLOW_LINKS).readAllBytes()));
     }
 
+    /** An {@code Error} on the reader thread (out of memory) is thrown as itself, never taken for an unreadable file. */
+    @Test void anErrorOnTheReaderThreadIsThrownAsItself() {
+        var oom = new OutOfMemoryError("test");
+        assertSame(oom, assertThrows(OutOfMemoryError.class,
+                () -> ServerDiscovery.within(ServerDiscovery.READ_TIMEOUT, () -> { throw oom; })));
+    }
+
+    /**
+     * The reader thread outlives whoever first read, so it keeps neither that caller's context class loader nor its
+     * inheritable thread-locals: either would hold an app's class loader in a container after the app is gone.
+     */
+    @Test void theReaderThreadTakesNothingFromTheCaller() throws Exception {
+        var local = new InheritableThreadLocal<String>();
+        local.set("caller's");
+        var loader = new java.net.URLClassLoader(new java.net.URL[0]);
+        ClassLoader was = Thread.currentThread().getContextClassLoader();
+        Thread.currentThread().setContextClassLoader(loader);
+        try {
+            var seen = new Object[2];
+            Thread t = ServerDiscovery.readerThread(() -> {
+                seen[0] = Thread.currentThread().getContextClassLoader();
+                seen[1] = local.get();
+            });
+            assertTrue(t.isDaemon());
+            t.start();
+            t.join();
+            assertNull(seen[0], "no context class loader");
+            assertNull(seen[1], "no inheritable thread-locals");
+            assertNull(ServerDiscovery.within(ServerDiscovery.READ_TIMEOUT,
+                    () -> Thread.currentThread().getContextClassLoader()), "the reader in use, too");
+        } finally {
+            Thread.currentThread().setContextClassLoader(was);
+            loader.close();
+            local.remove();
+        }
+    }
+
     /**
      * The host name read from a file (Linux's {@code /proc/sys/kernel/hostname}) keeps the contract's vectors: only ASCII
      * whitespace is taken off its ends, so a Unicode space there (U+3000, U+00A0, U+0085) becomes {@code -} as the

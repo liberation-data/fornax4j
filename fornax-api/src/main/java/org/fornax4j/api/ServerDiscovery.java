@@ -195,8 +195,9 @@ public final class ServerDiscovery {
      * or write, is no server. It is opened without following links, and its attributes looked at again after reading,
      * so one swapped in meanwhile by the user's own processes is refused too. The whole of it, walk included, runs on
      * one reader thread ({@link #within}) and is given up after {@code limit}: a FIFO put in the file's place, whose
-     * open waits for a writer, or a folder on a hung network mount, leaves that one daemon thread blocked, and later
-     * reads wait behind it no longer than their own limit. Off POSIX (Windows, where {@code %LOCALAPPDATA%} is the user's alone) the path isn't walked.
+     * open waits for a writer, or a folder on a hung network mount, leaves that one daemon thread blocked, and every
+     * later read in this JVM, for any data directory, waits behind it and gives up at its own limit ({@link #READER}).
+     * Off POSIX (Windows, where {@code %LOCALAPPDATA%} is the user's alone) the path isn't walked.
      */
     static Optional<RunningServer> read(Path file, UserPrincipal me, int uid, Duration limit) {
         try {
@@ -233,17 +234,36 @@ public final class ServerDiscovery {
      * hung network mount blocks a walk as surely as a FIFO in the file's place blocks its open, and neither can be
      * interrupted. One thread, so a read stuck for good holds one thread, never one per caller or per poll: reads
      * behind it wait their turn and give up at their own limit ({@link #within}).
+     *
+     * <p>What that costs: once a read is stuck for good, every later discovery read in this JVM, for any data
+     * directory, gives up after its limit and finds no server, until the stuck one returns. That includes a server's
+     * own {@code withdraw}, which then leaves its file behind as it stops; clients still pass such a file over, as
+     * {@link #find}'s stale check finds no live server that holds its token.
      */
     private static final ThreadPoolExecutor READER = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
-            new LinkedBlockingQueue<>(), r -> Thread.ofPlatform().daemon().name("fornax-discovery-read").unstarted(r));
+            new LinkedBlockingQueue<>(), ServerDiscovery::readerThread);
+
+    /**
+     * {@link #READER}'s thread, which outlives whoever first read: so it takes neither that caller's context class
+     * loader nor its inheritable thread-locals, which would keep an app's class loader alive in a container long after
+     * the app is gone.
+     */
+    static Thread readerThread(Runnable r) {
+        Thread t = Thread.ofPlatform().daemon().name("fornax-discovery-read").inheritInheritableThreadLocals(false)
+                .unstarted(r);
+        t.setContextClassLoader(null);
+        return t;
+    }
 
     /**
      * {@code task}'s result, run on {@link #READER} and waited for up to {@code limit}. A task that hasn't finished by
      * then is cancelled (interrupted, if it started, which a blocked open or stat ignores) and taken off the queue if
      * it hadn't, so callers that keep polling while a read is stuck leave nothing behind.
      *
-     * @throws IOException when it took longer than {@code limit}, or failed with an {@code IOException}, as itself
+     * @throws IOException when it took longer than {@code limit}, or failed: with an {@code IOException} as itself, with
+     *                     any other exception wrapped in one
      * @throws InterruptedIOException when the calling thread is interrupted while it waits
+     * @throws Error when the task threw one (an {@code OutOfMemoryError}), as itself, never mistaken for no server
      */
     static <T> T within(Duration limit, Callable<T> task) throws IOException {
         Future<T> f = READER.submit(task);
@@ -254,6 +274,7 @@ public final class ServerDiscovery {
             READER.purge();
             throw new IOException("discovery read took over " + limit.toMillis() + " ms");
         } catch (ExecutionException e) {
+            if (e.getCause() instanceof Error err) throw err;
             throw e.getCause() instanceof IOException io ? io : new IOException(e.getCause());
         } catch (InterruptedException e) {
             f.cancel(true);
