@@ -254,43 +254,68 @@ class ServerDiscoveryTest {
     }
 
     /**
-     * A FIFO in the file's place blocks its open until something writes to it: the read is given up after the limit, or
-     * at once for an interrupted thread, whose interrupt stays set.
+     * A read stuck for good (here a FIFO's open, which waits for a writer, as a folder on a hung mount would) is given up
+     * after the limit, or at once for an interrupted thread, whose interrupt stays set. It holds the one reader thread:
+     * reads that poll meanwhile give up at their own limit and leave no thread or queued task behind; once it comes
+     * free, reads work again.
      */
-    @Test void aReadThatHangsIsGivenUp() throws Exception {
+    @Test void aReadThatHangsIsGivenUpAndHoldsOneThread() throws Exception {
         assumeTrue(posix(tmp));
-        Path fifo = tmp.resolve("server.json");
+        Path fifo = tmp.resolve("fifo");
         Process mk;
         try { mk = new ProcessBuilder("mkfifo", fifo.toString()).inheritIO().start(); }
         catch (IOException e) { assumeTrue(false, "no mkfifo: " + e); return; }
         assumeTrue(mk.waitFor() == 0, "mkfifo failed");
-        long start = System.nanoTime();
-        assertThrows(IOException.class, () -> ServerDiscovery.readWithin(fifo, Duration.ofMillis(200)));
-        assertTrue(Duration.ofNanos(System.nanoTime() - start).compareTo(Duration.ofSeconds(2)) < 0);
-        assertTrue(ServerDiscovery.read(fifo).isEmpty(), "not a regular file");
-        Thread.currentThread().interrupt();
+        Path good = ownerOnly(tmp.resolve("server.json"), file("http://127.0.0.1:1", 1, 1, ""));
+        UserPrincipal me = Files.getOwner(good);
         try {
-            assertThrows(java.io.InterruptedIOException.class, () -> ServerDiscovery.readWithin(fifo, ServerDiscovery.READ_TIMEOUT));
-            assertTrue(Thread.currentThread().isInterrupted(), "the interrupt kept");
+            long start = System.nanoTime();
+            assertThrows(IOException.class, () -> ServerDiscovery.within(Duration.ofMillis(200), () -> {
+                try (var in = Files.newInputStream(fifo)) { return in.read(); }
+            }));
+            assertTrue(Duration.ofNanos(System.nanoTime() - start).compareTo(Duration.ofSeconds(2)) < 0);
+            for (int i = 0; i < 5; i++)
+                assertTrue(ServerDiscovery.read(good, me, StrictModes.processUid(), Duration.ofMillis(100)).isEmpty(),
+                        "waits behind the stuck read, and gives up");
+            assertEquals(1, Thread.getAllStackTraces().keySet().stream()
+                    .filter(t -> t.getName().equals("fornax-discovery-read")).count(), "one reader thread");
+            Thread.currentThread().interrupt();
+            try {
+                assertThrows(java.io.InterruptedIOException.class,
+                        () -> ServerDiscovery.within(ServerDiscovery.READ_TIMEOUT, () -> 1));
+                assertTrue(Thread.currentThread().isInterrupted(), "the interrupt kept");
+            } finally {
+                Thread.interrupted();
+            }
         } finally {
-            Thread.interrupted();
+            try (var out = Files.newOutputStream(fifo)) { out.write(0); }   // frees the reader thread
         }
+        long until = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (ServerDiscovery.read(good, me, StrictModes.processUid(), ServerDiscovery.READ_TIMEOUT).isEmpty()
+                && System.nanoTime() < until)
+            Thread.sleep(20);
+        assertTrue(ServerDiscovery.read(good).isPresent(), "reads work again once the thread is free");
+        assertTrue(ServerDiscovery.read(fifo).isEmpty(), "a FIFO is not a regular file");
     }
 
     /**
-     * The read on its own thread keeps the plain read's failures: the file's own, and a link not followed (one swapped
-     * in after the checks).
+     * A task on the reader thread fails as it would on the caller's: an {@code IOException} as itself (a missing file,
+     * a link not followed), anything else wrapped in one.
      */
     @Test void aReadOnItsThreadFailsAsAPlainReadWould() throws Exception {
         Path good = ownerOnly(tmp.resolve("server.json"), file("http://127.0.0.1:1", 1, 1, ""));
-        assertTrue(ServerDiscovery.readWithin(good, ServerDiscovery.READ_TIMEOUT).length > 0);
+        assertTrue(ServerDiscovery.within(ServerDiscovery.READ_TIMEOUT, () -> Files.readAllBytes(good)).length > 0);
         assertThrows(java.nio.file.NoSuchFileException.class,
-                () -> ServerDiscovery.readWithin(tmp.resolve("none.json"), ServerDiscovery.READ_TIMEOUT));
+                () -> ServerDiscovery.within(ServerDiscovery.READ_TIMEOUT, () -> Files.readAllBytes(tmp.resolve("none.json"))));
+        var e = assertThrows(IOException.class,
+                () -> ServerDiscovery.within(ServerDiscovery.READ_TIMEOUT, () -> { throw new IllegalStateException("x"); }));
+        assertInstanceOf(IllegalStateException.class, e.getCause());
         Path link = tmp.resolve("link.json");
         boolean linked;
         try { Files.createSymbolicLink(link, good); linked = true; }
-        catch (UnsupportedOperationException | IOException e) { linked = false; }
-        if (linked) assertThrows(IOException.class, () -> ServerDiscovery.readWithin(link, ServerDiscovery.READ_TIMEOUT));
+        catch (UnsupportedOperationException | IOException x) { linked = false; }
+        if (linked) assertThrows(IOException.class, () -> ServerDiscovery.within(ServerDiscovery.READ_TIMEOUT,
+                () -> Files.newInputStream(link, java.nio.file.LinkOption.NOFOLLOW_LINKS).readAllBytes()));
     }
 
     /** {@code content} written to {@code file} as a server writes it: this user's, and on POSIX 0600. */

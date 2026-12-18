@@ -37,7 +37,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.FutureTask;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Predicate;
@@ -112,8 +115,8 @@ public final class ServerDiscovery {
     static final int MAX_BYTES = 64 << 10;
 
     /**
-     * How long reading the file may take: a FIFO in its place would block the read for good, so one that takes longer
-     * is refused.
+     * How long finding and reading the file may take, its folder walk included: a FIFO in its place, or a folder on a
+     * hung network mount, would block it for good, so one that takes longer is given up.
      */
     static final Duration READ_TIMEOUT = Duration.ofSeconds(2);
 
@@ -190,11 +193,21 @@ public final class ServerDiscovery {
      * swap in a file of theirs between the checks and the read, then put the real one back. The file is then read
      * through the folder's real path: a link, a file of another owner, or on POSIX one that its group or others may read
      * or write, is no server. It is opened without following links, and its attributes looked at again after reading,
-     * so one swapped in meanwhile by the user's own processes is refused too. A read that takes longer than
-     * {@code limit} (a FIFO put in its place, whose open waits for a writer) is given up, leaving its thread, a daemon,
-     * blocked. Off POSIX (Windows, where {@code %LOCALAPPDATA%} is the user's alone) the path isn't walked.
+     * so one swapped in meanwhile by the user's own processes is refused too. The whole of it, walk included, runs on
+     * one reader thread ({@link #within}) and is given up after {@code limit}: a FIFO put in the file's place, whose
+     * open waits for a writer, or a folder on a hung network mount, leaves that one daemon thread blocked, and later
+     * reads wait behind it no longer than their own limit. Off POSIX (Windows, where {@code %LOCALAPPDATA%} is the user's alone) the path isn't walked.
      */
     static Optional<RunningServer> read(Path file, UserPrincipal me, int uid, Duration limit) {
+        try {
+            return within(limit, () -> readNow(file, me, uid));
+        } catch (IOException e) {
+            return Optional.empty();
+        }
+    }
+
+    /** {@link #read(Path, UserPrincipal, int, Duration)}'s checks and read, on the calling thread, without a limit. */
+    private static Optional<RunningServer> readNow(Path file, UserPrincipal me, int uid) {
         try {
             Path at = file, abs = file.toAbsolutePath();
             if (abs.getParent() == null) return Optional.empty();   // a root: no folder, no file
@@ -203,7 +216,8 @@ public final class ServerDiscovery {
             }
             var before = Files.readAttributes(at, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (!before.isRegularFile() || !ownerOnly(at, me)) return Optional.empty();
-            byte[] content = readWithin(at, limit);
+            byte[] content;
+            try (InputStream in = Files.newInputStream(at, LinkOption.NOFOLLOW_LINKS)) { content = in.readNBytes(MAX_BYTES + 1); }
             var after = Files.readAttributes(at, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
             if (content.length > MAX_BYTES || !after.isRegularFile() || !Objects.equals(before.fileKey(), after.fileKey())
                     || !before.lastModifiedTime().equals(after.lastModifiedTime()) || !ownerOnly(at, me))
@@ -215,25 +229,37 @@ public final class ServerDiscovery {
     }
 
     /**
-     * Up to {@link #MAX_BYTES} + 1 of {@code file}, not following a link, read on a daemon thread so that a read longer
-     * than {@code limit} is given up: opening a FIFO blocks until something writes to it, and Java can't open one
-     * without waiting or interrupt that wait.
+     * The one thread that runs discovery reads, a daemon: the whole read, the folder walk included, as a folder on a
+     * hung network mount blocks a walk as surely as a FIFO in the file's place blocks its open, and neither can be
+     * interrupted. One thread, so a read stuck for good holds one thread, never one per caller or per poll: reads
+     * behind it wait their turn and give up at their own limit ({@link #within}).
      */
-    static byte[] readWithin(Path file, Duration limit) throws IOException {
-        var read = new FutureTask<>(() -> {
-            try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) { return in.readNBytes(MAX_BYTES + 1); }
-        });
-        Thread reader = Thread.ofPlatform().daemon().name("fornax-discovery-read").start(read);
+    private static final ThreadPoolExecutor READER = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+            new LinkedBlockingQueue<>(), r -> Thread.ofPlatform().daemon().name("fornax-discovery-read").unstarted(r));
+
+    /**
+     * {@code task}'s result, run on {@link #READER} and waited for up to {@code limit}. A task that hasn't finished by
+     * then is cancelled (interrupted, if it started, which a blocked open or stat ignores) and taken off the queue if
+     * it hadn't, so callers that keep polling while a read is stuck leave nothing behind.
+     *
+     * @throws IOException when it took longer than {@code limit}, or failed with an {@code IOException}, as itself
+     * @throws InterruptedIOException when the calling thread is interrupted while it waits
+     */
+    static <T> T within(Duration limit, Callable<T> task) throws IOException {
+        Future<T> f = READER.submit(task);
         try {
-            return read.get(limit.toNanos(), TimeUnit.NANOSECONDS);
+            return f.get(limit.toNanos(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
-            reader.interrupt();
-            throw new IOException(file + " took over " + limit.toMillis() + " ms to read");
+            f.cancel(true);
+            READER.purge();
+            throw new IOException("discovery read took over " + limit.toMillis() + " ms");
         } catch (ExecutionException e) {
             throw e.getCause() instanceof IOException io ? io : new IOException(e.getCause());
         } catch (InterruptedException e) {
+            f.cancel(true);
+            READER.purge();
             Thread.currentThread().interrupt();
-            throw new InterruptedIOException("interrupted reading " + file);
+            throw new InterruptedIOException("interrupted waiting for a discovery read");
         }
     }
 
