@@ -78,6 +78,7 @@ them, `fornax pull <name>` for a catalogue model or else `hf download`, which `d
 | `GEMMA4_26B` | Gemma 4 26B-A4B: images and chat, for 32 GB machines (about 22 GB) | Apache-2.0 |
 | `QWEN3_8_27B` | Qwen3.8 27B: images and chat, dense, for 32 GB machines (about 20 GB); reasons before it answers | Apache-2.0 |
 | `INKLING_2_MINI` | Inkling-2-Mini 26B: images and chat, a 1M-token context (about 32 GB) | Apache-2.0 |
+| `QWEN4_35B` | Qwen4 35B-A3B: images and chat, a mixture of experts (about 3B active), a 1M-token context, for 64 GB machines (about 33 GB, in three files); reasons before it answers | Apache-2.0 |
 | `MEDGEMMA_4B` | MedGemma 1.5 4B: medical images and text. Using it to diagnose or treat patients may need a health regulator's authorization | Health AI Developer Foundations terms |
 | `OCRIA_1` | OCRia-1 4B: a document page to markdown, tables as HTML; [run it with thinking off](#ocria-1) | OCRia-1 license, not open source: [read it first](#ocria-1) |
 | `QWEN3_4B` | Qwen3 4B Instruct: text only | Apache-2.0 |

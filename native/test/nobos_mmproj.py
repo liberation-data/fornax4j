@@ -1,5 +1,6 @@
-# For nobos.sh: a made-up, tiny Chatterbox mmproj (each tensor mtmd requires, of one number, and the speech table as wide
-# as novocab_gguf.py's backbone), enough for mtmd to load it as Chatterbox; it can make no speech.
+# For nobos.sh: a made-up, tiny Chatterbox mmproj (each tensor mtmd requires, of one number but the tokenizer's projection,
+# which mtmd checks is eight wide, and the speech table as wide as novocab_gguf.py's backbone), enough for mtmd to load it
+# as Chatterbox; it can make no speech.
 #   --mtl              with the multilingual position tables, of one position each
 #   --mtl-no-speech    with only the text one, so the speech positions can't be read
 #   --mtl-narrow       with a speech one narrower than the backbone, so it holds no whole position
@@ -40,6 +41,9 @@ if mode:
     w.add_tensor("a.gen.t3.text_pos_emb", np.zeros((1, E), np.float32))
 if mode and mode != "--mtl-no-speech":
     w.add_tensor("a.gen.t3.speech_pos_emb", np.zeros((1, E // 2 if mode == "--mtl-narrow" else E), np.float32))
+# the tokenizer's projection down to its eight channels: mtmd checks its shape (ggml-org/llama.cpp#33812)
+DOWN = "a.s3tok.quantizer._codebook.project_down"
+SHAPES = {f"{DOWN}.weight": (8, 1), f"{DOWN}.bias": (8,)}
 for name in TENSORS:
-    w.add_tensor(name, np.zeros((1,), np.float32))
+    w.add_tensor(name, np.zeros(SHAPES.get(name, (1,)), np.float32))
 w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()

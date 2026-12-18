@@ -174,7 +174,9 @@ form that an engine takes:
 
 Each engine's class takes a reference as `fornax pull` does, or a path, but `fornax-onnx`, which takes files with
 their sha256. Fornax4j Studio's **Add a model…** takes GGUF chat models of
-an architecture llama.cpp runs, and refuses others before downloading.
+an architecture llama.cpp runs, and refuses others before downloading. A GGUF newer than Fornax4j's llama.cpp, whose
+architecture, tokenizer or pre-tokenizer it doesn't know yet, is refused as it loads in those words ("this model needs
+a newer Fornax4j engine: its tokenizer 'qwen4' is unknown to this version"), in the CLI, the server and Studio alike.
 
 ## Use it
 

@@ -21,6 +21,15 @@ class GgufFilesTest {
     }
 
     @Test
+    void onlyASplitsSecondAndLaterFilesAreLaterParts() {
+        assertTrue(GgufFiles.isLaterPart("Q6_K/big-Q6_K-00002-of-00003.gguf"));
+        assertTrue(GgufFiles.isLaterPart("BIG-00003-OF-00003.GGUF"));
+        assertFalse(GgufFiles.isLaterPart("big-Q6_K-00001-of-00003.gguf"));   // the first is the model to load
+        assertFalse(GgufFiles.isLaterPart("Qwen3-4B-Q8_0.gguf"));             // not split
+        assertFalse(GgufFiles.isLaterPart("gguf"));
+    }
+
+    @Test
     void matchesTagsAndNames() {
         var models = GgufFiles.models(FILES);
         assertEquals(List.of("Qwen3-4B-Q8_0.gguf"), GgufFiles.match(models, "q8_0"));

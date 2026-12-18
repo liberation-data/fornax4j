@@ -264,7 +264,7 @@ models with the same files:
 | Kind | Sets |
 |---|---|
 | `CHAT` | `qwen3-0.6b`, `qwen3-4b`, `gpt-oss-20b` (about 12 GB), `qwen3-coder-30b` (about 18 GB), `hy-mt3-1.8b`, `hy-mt3-7b`, `deepseek-r1-8b`, `deepseek-r1-14b`, `deepseek-r1-32b` (about 20 GB), `gpt-oss-120b` (about 63 GB) |
-| `VISION` | `qwen3-vl-4b`, `paddleocr-vl`, `glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`, `gemma4-26b` (about 18 GB), `qwen3.8-27b` (about 20 GB), `inkling-2-mini` (about 28 GB) |
+| `VISION` | `qwen3-vl-4b`, `paddleocr-vl`, `glm-ocr`, `lightonocr-2-1b`, `medgemma-4b`, `ocria-1`, `qwen3.5-4b`, `qwen3.5-9b`, `gemma4-e4b`, `gemma4-26b` (about 18 GB), `qwen3.8-27b` (about 20 GB), `inkling-2-mini` (about 28 GB), `qwen4-35b` (about 34 GB) |
 | `EMBEDDING` | `all-minilm-l6-v2`, `bge-small-en-v1.5`, `nomic-embed-text-v1.5`, `qwen3-embedding-0.6b`, `bge-m3` |
 | `RERANK` | `qwen3-reranker-0.6b` |
 | `SPEECH` | `kokoro`, `zonos3-mini`, `voxcpm2`, `lfm3-audio` |

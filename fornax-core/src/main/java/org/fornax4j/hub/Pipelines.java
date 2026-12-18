@@ -131,8 +131,11 @@ public final class Pipelines {
             }
             Map<String, Role> kept = new LinkedHashMap<>();
             // a supporting file whose part the set lacks belongs to none here (never a catalogue set's: PipelinesTest)
-            for (String r : present) pipeline.role(r).ifPresent(role -> kept.put(r, role.of() == null || present.contains(role.of())
-                    ? role : new Role(role.category(), role.label(), role.about())));
+            for (String r : present) {
+                if (laterSplitPart(r) && pipeline.role("gguf").isPresent()) { kept.put(r, MORE_OF_THE_MODEL); continue; }
+                pipeline.role(r).ifPresent(role -> kept.put(r, role.of() == null || present.contains(role.of())
+                        ? role : new Role(role.category(), role.label(), role.about())));
+            }
             return pipeline.narrowed(kept, edges);
         }
     }
@@ -297,10 +300,24 @@ public final class Pipelines {
                     .edge("encoder", "decoder", "image features").edge("box", "decoder", null)
                     .edge("decoder", "mask", null).build());
 
+    /**
+     * A split GGUF's later file, as a set names its part (by its path: {@code name-00002-of-00003.gguf}), which a set
+     * with a {@code gguf} part holds beside it: a {@link #DATA} file of that part, as {@link #single} draws one.
+     */
+    private static final Role MORE_OF_THE_MODEL =
+            new Role(DATA, "More of the model", "More of the model's weights, split across files", "gguf");
+
+    static boolean laterSplitPart(String role) { return GgufFiles.isLaterPart(role); }
+
+    /** A set's roles that its table entry must have: all but a split GGUF's later files, which any gguf part takes. */
+    private static List<String> tableRoles(ModelSet set) {
+        return set.allParts().stream().map(Part::role).filter(r -> !laterSplitPart(r)).toList();
+    }
+
     /** The table's pipeline for a set's base: the entry of its kind and engine that has each of its roles. */
     private static Optional<Entry> entry(ModelSet set) {
         ModelSet base = ModelCatalog.base(set);
-        List<String> roles = base.allParts().stream().map(Part::role).toList();
+        List<String> roles = tableRoles(base);
         return TABLE.stream().filter(e -> e.kind() == base.kind() && e.engine().equals(base.engine())
                 && e.pipeline().roles().keySet().containsAll(roles)).findFirst();
     }
@@ -321,7 +338,7 @@ public final class Pipelines {
      * table has no entry of its kind and engine. Empty for every catalogue set ({@code PipelinesTest}).
      */
     public static List<String> uncovered(ModelSet set) {
-        List<String> roles = set.allParts().stream().map(Part::role).toList();
+        List<String> roles = tableRoles(set);
         ModelSet base = ModelCatalog.base(set);
         Optional<Entry> e = TABLE.stream().filter(t -> t.kind() == base.kind() && t.engine().equals(base.engine()))
                 .filter(t -> t.pipeline().roles().keySet().containsAll(roles)).findFirst();
@@ -346,7 +363,7 @@ public final class Pipelines {
         b.role(role, r.category(), r.label(), r.about());
         for (int i = 0; i < io.length - 2; i += 2) b.edge(io[i], role, null);
         b.edge(role, io[io.length - 2], null);
-        for (String m : more) b.supporting(m, DATA, role, "More of the model", "More of the model's weights, split across files");
+        for (String m : more) b.supporting(m, DATA, role, MORE_OF_THE_MODEL.label(), MORE_OF_THE_MODEL.about());
         return b.build().pipeline();
     }
 
