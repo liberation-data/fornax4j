@@ -12,8 +12,12 @@
 #   4. 3 again with only 2 timing slots (GGML_VK_SUBMIT_BUDGET_SLOTS): submissions recorded while both wait to be read
 #      must go untimed (a slot still in flight can't be reset), and the ops must still split.
 # The outputs of 2, 3 and 4 must be byte-equal to 1's, and no submission in 2, 3 or 4 may be set against work it didn't hold
-# (one counted as fully estimated that took under 1% of its predicted time). Each unsplit op stays well under amdgpu's 2 s job timeout (tens of
-# ms), so it's safe by day. Builds against the static ggml of an engine already built with native/build.sh vulkan:
+# (one counted as fully estimated that took under 1% of its predicted time) or hold work counted in another (one
+# predicted at nothing that took 0.1 ms or more). Each unsplit op stays well under amdgpu's 2 s job timeout (tens of
+# ms), so it's safe by day.
+#   5. On llvmpipe (8 threads), whose 128 MB storage buffer range is under its largest allocation (RADV's isn't), a
+#      matmul whose A is over that range, which ggml-vulkan records as several: with a budget each must split, byte-equal
+#      to no budget, with neither check above failing. Skipped with no CPU Vulkan device. Builds against the static ggml of an engine already built with native/build.sh vulkan:
 #   native/test/submit_budget.sh [llama|sd]   (default llama: llama.cpp's ggml; sd: stable-diffusion.cpp's)
 # Under heavy-lock on a shared machine: ~/.local/bin/heavy-lock --gpu --mem 8 vk-budget -- native/test/submit_budget.sh
 set -euo pipefail
@@ -66,6 +70,9 @@ for run, cs in (("timed", timed), ("split", split), ("slots", slots), ("timed co
         if s["misattributed"] > 0:
             print(f"FAILED: {c}: {run}: {int(s['misattributed'])} submission(s) set against work recorded in another")
             bad += 1
+        if s["unpredicted"] > 0:
+            print(f"FAILED: {c}: {run}: {int(s['unpredicted'])} submission(s) holding work counted in another")
+            bad += 1
 learned = sum(t["learned"] for cs in (cold_timed, timed) for c, t in cs.items() if c.startswith("mul_mat"))
 print(("ok" if learned > 0 else "FAILED") + f": timed: {int(learned)} matmul rate(s) learned from submissions far under the budget")
 bad += learned == 0
@@ -95,4 +102,24 @@ print(("ok" if untimed > 0 and split_all else "FAILED") +
 bad += not (untimed > 0 and split_all)
 sys.exit(1 if bad else 0)
 EOF
+
+if LP=$("$OUT/t" --cpu-device); then
+    mkdir -p "$OUT/range-none" "$OUT/range"
+    env -u GGML_VK_SUBMIT_BUDGET_MS -u GGML_VK_SUBMIT_BUDGET_LOG GGML_VK_VISIBLE_DEVICES=$LP LP_NUM_THREADS=8 \
+        "$OUT/t" "$OUT/range-none" storage_range | tee "$OUT/range-none.txt"
+    GGML_VK_VISIBLE_DEVICES=$LP LP_NUM_THREADS=8 GGML_VK_SUBMIT_BUDGET_MS=1 GGML_VK_SUBMIT_BUDGET_LOG=1 \
+        "$OUT/t" "$OUT/range" storage_range | tee "$OUT/range.txt"
+    c=mul_mat_storage_range
+    if cmp -s "$OUT/range-none/$c.bin" "$OUT/range/$c.bin"; then echo "ok: $c: split byte-equal to no budget"
+    else echo "FAILED: $c: split differs from no budget"; fail=1; fi
+    # Each of its matmuls split (three "split into" lines), and every piece's work counted in its own submission.
+    awk '$1 == "cold" || $1 == "case" { for (i = 3; i <= NF; i++) { split($i, kv, "="); v[kv[1]] = kv[2] }
+            ok = v["splits"] >= 1 && v["not_split"] == 0 && v["pieces"] >= 6 && v["misattributed"] == 0 && v["unpredicted"] == 0
+            print (ok ? "ok" : "FAILED") ": " $2 " (" $1 "): split into " v["submissions"] " submissions, " v["unpredicted"] \
+                " holding work counted in another, " v["misattributed"] " set against work recorded in another"
+            bad += !ok; n++ }
+        END { exit (bad || n != 2) }' "$OUT/range.txt" || fail=1
+else
+    echo "skipped: mul_mat_storage_range: no CPU Vulkan device (llvmpipe) to run it on"
+fi
 [ $fail = 0 ] && echo "submit_budget: all passed" || { echo "submit_budget: FAILED"; exit 1; }

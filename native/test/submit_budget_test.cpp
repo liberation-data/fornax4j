@@ -3,11 +3,16 @@
 // against one whose small budget splits every op into pieces. It also reports, per case, what the backend logged
 // (GGML_VK_SUBMIT_BUDGET_LOG): how many submissions it timed, the longest, how many pieces it split the op into, how many
 // rates it learned, and how many submissions it set against work they didn't hold.
-//   submit_budget_test <dir>
+//   submit_budget_test <dir>                  every case
+//   submit_budget_test <dir> storage_range    only a matmul whose A is over the device's storage buffer range
+//   submit_budget_test --cpu-device           the index of the first CPU Vulkan device (llvmpipe), for
+//                                             GGML_VK_VISIBLE_DEVICES; exits 1 with none
 #include "ggml.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "ggml-vulkan.h"
+
+#include <vulkan/vulkan.h>
 
 #include <algorithm>
 #include <cstdint>
@@ -32,6 +37,8 @@ struct heard {
     int learned = 0;       // rates the timed submissions updated
     int misattributed = 0; // submissions counted as fully estimated that took under 1% of their predicted time: the
                            // work counted in them was recorded in another
+    int unpredicted = 0;   // submissions counted as fully estimated, predicted at nothing, that took 0.1 ms or more: the
+                           // work recorded in them was counted in another
 };
 heard g_heard;
 
@@ -48,6 +55,10 @@ void on_log(ggml_log_level, const char * text, void *) {
         }
         if (estimated && predicted >= 10 && ms < predicted / 100) {
             g_heard.misattributed++;
+            fputs(text, stderr);
+        }
+        if (estimated && predicted == 0 && ms >= 0.1) {
+            g_heard.unpredicted++;
             fputs(text, stderr);
         }
     } else if (strstr(text, "submission not timed") != nullptr) {
@@ -137,9 +148,10 @@ void run(const char * name, const std::function<ggml_tensor *(ggml_context *, st
         std::vector<double> & r = g_heard.ratio;
         std::sort(r.begin(), r.end());
         printf("%s %s submissions=%d max_ms=%.3f ratio_median=%.3f untimed=%d splits=%d pieces=%d not_split=%d "
-               "by_columns=%d learned=%d misattributed=%d bytes=%zu\n", pass, name, g_heard.submissions,
+               "by_columns=%d learned=%d misattributed=%d unpredicted=%d bytes=%zu\n", pass, name, g_heard.submissions,
                t.empty() ? 0.0 : t.back(), r.empty() ? 0.0 : r[r.size() / 2], g_heard.untimed, g_heard.splits,
-               g_heard.pieces, g_heard.not_split, g_heard.by_columns, g_heard.learned, g_heard.misattributed, result.size());
+               g_heard.pieces, g_heard.not_split, g_heard.by_columns, g_heard.learned, g_heard.misattributed,
+               g_heard.unpredicted, result.size());
         if (!t.empty()) {   // each submission's time, for a failure's diagnosis
             printf("times %s %s", pass, name);
             for (double ms : t) printf(" %.2f", ms);
@@ -174,9 +186,46 @@ ggml_tensor * input(ggml_context * ctx, std::vector<ggml_tensor *> & in, ggml_ty
 
 }  // namespace
 
+// The index of the first CPU Vulkan device, as GGML_VK_VISIBLE_DEVICES counts them (vkEnumeratePhysicalDevices' order)
+int cpu_device() {
+    VkApplicationInfo app {};
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app.apiVersion = VK_API_VERSION_1_2;
+    VkInstanceCreateInfo info {};
+    info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    info.pApplicationInfo = &app;
+    VkInstance instance;
+    if (vkCreateInstance(&info, nullptr, &instance) != VK_SUCCESS) {
+        return -1;
+    }
+    uint32_t n = 0;
+    vkEnumeratePhysicalDevices(instance, &n, nullptr);
+    std::vector<VkPhysicalDevice> devices(n);
+    vkEnumeratePhysicalDevices(instance, &n, devices.data());
+    int found = -1;
+    for (uint32_t i = 0; i < n && found < 0; i++) {
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(devices[i], &props);
+        if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+            found = (int)i;
+        }
+    }
+    vkDestroyInstance(instance, nullptr);
+    return found;
+}
+
 int main(int argc, char ** argv) {
-    if (argc != 2) {
-        fprintf(stderr, "usage: %s <output dir>\n", argv[0]);
+    if (argc == 2 && strcmp(argv[1], "--cpu-device") == 0) {
+        const int i = cpu_device();
+        if (i < 0) {
+            return 1;
+        }
+        printf("%d\n", i);
+        return 0;
+    }
+    const bool storage_range = argc == 3 && strcmp(argv[2], "storage_range") == 0;
+    if (argc != 2 && !storage_range) {
+        fprintf(stderr, "usage: %s <output dir> [storage_range] | --cpu-device\n", argv[0]);
         return 2;
     }
     g_dir = argv[1];
@@ -195,6 +244,14 @@ int main(int argc, char ** argv) {
             return ggml_mul_mat(ctx, w, x);
         };
     };
+    if (storage_range) {
+        // An A of 141 MB, over llvmpipe's 128 MB storage buffer range: ggml-vulkan records it as three matmuls over
+        // ranges of its rows, which a budget splits each into pieces. 9 columns, one more than the mat-vec path takes.
+        run("mul_mat_storage_range", mm(GGML_TYPE_F16, 64, 1100000, 9, 1));
+        ggml_backend_free(g_backend);
+        printf("%s\n", g_failures ? "FAILED" : "done");
+        return g_failures ? 1 : 0;
+    }
     run("mul_mat_f32", mm(GGML_TYPE_F32, 4096, 4096, 2048, 1));
     run("mul_mat_f16", mm(GGML_TYPE_F16, 4096, 4096, 4096, 1));
     run("mul_mat_q4_0", mm(GGML_TYPE_Q4_0, 4096, 4096, 4096, 1));

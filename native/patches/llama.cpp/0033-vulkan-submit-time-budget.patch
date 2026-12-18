@@ -7,7 +7,8 @@ op: FLOPs per ms for matmul, conv and flash attention, bytes per ms for the rest
 Submissions are then cut so none is predicted to take more than half the budget (the existing FLOP and node limits
 stay), and a node predicted to take more is recorded as several dispatches over disjoint ranges of its output, each
 ended and submitted on its own: mul_mat (its tiled path, quantised A included) by ranges of the batch, output rows and
-output columns, never along K; conv_2d and conv_3d (direct) by ranges of output channels, in whole channel tiles;
+output columns, never along K (an A over the device's storage buffer range, which ggml already records as several
+matmuls, has each split so); conv_2d and conv_3d (direct) by ranges of output channels, in whole channel tiles;
 im2col_3d by ranges of output depth. Each piece runs the same pipeline over the same tiles as the unsplit node, so the
 output is bit-identical. Not split: a matmul that already splits K (split_k, Stream-K), mul_mat_id, the mat-vec paths,
 conv_3d with N > 1, im2col_3d without buffer device addresses, and every other op (logged when predicted over the
@@ -96,7 +97,7 @@ index d5ffdab..f2e5e44 100644
      std::unique_ptr<vk_perf_logger> perf_logger;
      vk::QueryPool query_pool;
 diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
-index 84110fd..0b0a68f 100644
+index 84110fd..1b74ff5 100644
 --- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 +++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
 @@ -4873,6 +4873,14 @@ vk_device ggml_vk_get_device(size_t idx) {
@@ -569,7 +570,29 @@ index 84110fd..0b0a68f 100644
      );  // NOLINT
  
      if (x_non_contig || qx_needs_dequant) {
-@@ -10829,6 +11154,106 @@ static void ggml_vk_op_f32(ggml_backend_vk_context * ctx, vk_context& subctx, co
+@@ -8228,9 +8553,21 @@ void ggml_vk_mul_mat(ggml_backend_vk_context * ctx, vk_context& subctx, const st
+     if (needs_split) {
+         // Choose the number of rows that can fit (and divide by two, to allow for any additional offsets)
+         const uint32_t M_split = ctx->device->properties.limits.maxStorageBufferRange / (2 * src0->nb[1]);
++        // Fornax (0033): a node split by the submit budget has each of these matmuls split as a node of its own: its
++        // share of the node's work counted in its own pieces, and its first piece in a submission of its own
++        const double node_work = ctx->split_work;
+         uint32_t m_offset = 0;
+         while (m_offset < dst->ne[0]) {
+             const uint32_t cur_M_size = std::min(M_split, (uint32_t)(dst->ne[0] - m_offset));
++            if (ctx->split_parts > 1 && ctx->split_kind >= 0) {
++                if (m_offset != 0) {
++                    ggml_vk_split_boundary(ctx, subctx, ctx->split_left);
++                }
++                const double share = node_work * cur_M_size / dst->ne[0];
++                ctx->budget.work[ctx->split_kind] += share - ctx->split_left * ctx->split_work;
++                ctx->split_work = share;
++                ctx->split_left = 1.0;
++            }
+             ggml_tensor dst2 = *dst;
+             ggml_tensor src02 = *src0;
+ 
+@@ -10829,6 +11166,106 @@ static void ggml_vk_op_f32(ggml_backend_vk_context * ctx, vk_context& subctx, co
          break;
      }
  
@@ -676,7 +699,7 @@ index 84110fd..0b0a68f 100644
      if constexpr (std::is_same_v<PC, vk_op_conv3d_push_constants>) {
          if (split_k > 1) {
              const uint32_t ne = (uint32_t)ggml_nelements(dst);
-@@ -13384,6 +13809,11 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+@@ -13384,6 +13821,11 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
  #endif
  
      if (subctx) {
@@ -688,7 +711,7 @@ index 84110fd..0b0a68f 100644
          // Submit and wait for any pending work before reallocating the buffers
          ggml_vk_ctx_end(subctx);
          ggml_vk_submit(subctx, {});
-@@ -13391,6 +13821,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
+@@ -13391,6 +13833,9 @@ void ggml_vk_preallocate_buffers(ggml_backend_vk_context * ctx, vk_context subct
          ggml_vk_synchronize(ctx);
          GGML_ASSERT(ctx->compute_ctx.expired());
          ggml_vk_ctx_begin(ctx->device, subctx);
@@ -698,7 +721,7 @@ index 84110fd..0b0a68f 100644
          ctx->compute_ctx = subctx;
      }
  
-@@ -14211,6 +14644,13 @@ void ggml_vk_cleanup(ggml_backend_vk_context * ctx) {
+@@ -14211,6 +14656,13 @@ void ggml_vk_cleanup(ggml_backend_vk_context * ctx) {
  
      ggml_vk_graph_cleanup(ctx);
  
@@ -712,7 +735,7 @@ index 84110fd..0b0a68f 100644
      ggml_vk_destroy_buffer(ctx->prealloc_x);
      ggml_vk_destroy_buffer(ctx->prealloc_y);
      ggml_vk_destroy_buffer(ctx->prealloc_split_k);
-@@ -14825,6 +15265,7 @@ void ggml_vk_synchronize(ggml_backend_vk_context * ctx) {
+@@ -14825,6 +15277,7 @@ void ggml_vk_synchronize(ggml_backend_vk_context * ctx) {
              ggml_vk_wait_for_fence(ctx);
          }
          ctx->submit_pending = false;
@@ -720,7 +743,7 @@ index 84110fd..0b0a68f 100644
          if (cmd_buf) {
              cmd_buf->in_use = false;
              cmd_buf->buf.reset();
-@@ -15705,6 +16146,11 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+@@ -15705,6 +16158,11 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
      uint64_t flops_per_submit = ctx->last_total_flops < 1'000'000'000ULL ? 0 :
          std::clamp(ctx->last_total_flops / 40u, std::min<uint64_t>(100'000'000ULL, flops_cap), flops_cap);
  
@@ -732,7 +755,7 @@ index 84110fd..0b0a68f 100644
      auto const submit_after = [&](int start, int end) {
          if (ctx->device->serialize_submissions) {
              try {
-@@ -15729,6 +16175,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+@@ -15729,6 +16187,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
          first_node_in_batch = true;
          submitted_nodes = 0;
          batch_flops = 0;
@@ -740,7 +763,7 @@ index 84110fd..0b0a68f 100644
          if (submit_count < 3) {
              flops_per_submit *= 2;
          }
-@@ -15744,8 +16191,33 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+@@ -15744,8 +16203,33 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
              auto node_flops = ggml_vk_get_node_flops(cgraph->nodes[i]);
              total_flops += node_flops;
  
@@ -775,7 +798,7 @@ index 84110fd..0b0a68f 100644
                  vk_context flush_ctx = ggml_vk_get_compute_ctx(ctx);
                  ggml_vk_ctx_end(flush_ctx);
                  flush_ctx->exit_tensor_idx = -1;
-@@ -15756,6 +16228,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+@@ -15756,6 +16240,7 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
              }
  
              batch_flops += node_flops;
@@ -783,7 +806,7 @@ index 84110fd..0b0a68f 100644
          }
  
          // op_srcs_fused_elementwise indicates whether an op's srcs all contribute to
-@@ -16017,8 +16490,18 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+@@ -16017,8 +16502,18 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
  
          // Signal the almost_ready fence when the graph is mostly complete (< 20% remaining)
          bool almost_ready = (cgraph->n_nodes - i) < cgraph->n_nodes / 5;
@@ -802,7 +825,7 @@ index 84110fd..0b0a68f 100644
                        (i + ctx->num_additional_fused_ops >= last_node) ||
                        (almost_ready && !ctx->almost_ready_fence_pending);
  
-@@ -16059,6 +16542,8 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
+@@ -16059,6 +16554,8 @@ static ggml_status ggml_backend_vk_graph_compute(ggml_backend_t backend, ggml_cg
  #endif
          }
  
