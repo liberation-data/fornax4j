@@ -73,7 +73,7 @@ public record ModelSet(String id, Kind kind, String title, String engine, List<P
         IMAGE,
         /** A song model: it makes a song, music and vocals, from a style and lyrics. */
         SONG,
-        /** A video model: it makes a clip from a prompt, or from a first frame. */
+        /** A video model: it makes a clip from a prompt, or from a first or end frame. */
         VIDEO,
         /** An object detector: it finds the things a text names in an image, each as a box with a score. Not a language model. */
         DETECTION,

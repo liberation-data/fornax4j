@@ -312,6 +312,12 @@ class VideoProviderTest {
             assertEquals(9 / 8.0, v.seconds());
             assertEquals(7, v.seed());
             assertTrue(v.audio());
+
+            // an end frame alone is made the refine's size, as a first frame is: the engine halves it for the draft
+            p.open(DISTILLED).as(VideoMaker.class).video(request.withEndImage(png(300, 200)));
+            var end = asked.get(1);
+            assertNull(end.initImage());
+            assertEquals("256x256", end.endImage().getWidth() + "x" + end.endImage().getHeight(), "the refine's size");
         }
     }
 
