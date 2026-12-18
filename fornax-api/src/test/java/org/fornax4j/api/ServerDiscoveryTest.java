@@ -94,6 +94,8 @@ class ServerDiscoveryTest {
         assertEquals(Path.of("/srv/fornax", "hosts", "box"), ServerDiscovery.hostDir(Path.of("/srv/fornax"), "Box.lan"));
         assertEquals(Path.of("/srv/fornax", "hosts", "videos"), ServerDiscovery.hostDir(Path.of("/srv/fornax"), "Videos"),
                 "apart from the server's own folders");
+        assertEquals(Path.of("/srv/fornax", "hosts", "hosts"), ServerDiscovery.hostDir(Path.of("/srv/fornax"), "Hosts"),
+                "a machine named hosts has its folder in hosts/ too");
     }
 
     /**
@@ -256,6 +258,20 @@ class ServerDiscoveryTest {
         try { Files.createSymbolicLink(link, parent); }
         catch (UnsupportedOperationException | IOException e) { return; }
         assertTrue(ServerDiscovery.read(link.resolve("host").resolve("server.json")).isPresent(), "through this user's link");
+    }
+
+    /** hosts/ is checked as any folder on the way to the file: one its group or others may write is no server (#1047). */
+    @Test void aHostsFolderOthersMayWriteIsNoServer() throws Exception {
+        assumeTrue(posix(tmp) && StrictModes.processUid() >= 0);
+        Path host = Files.createDirectories(ServerDiscovery.hostDir(tmp, "box")), hosts = host.getParent();
+        Path good = ownerOnly(ServerDiscovery.file(tmp, "box"), file("http://127.0.0.1:1", 1, 1, ""));
+        Files.setPosixFilePermissions(host, PosixFilePermissions.fromString("rwx------"));
+        for (String mode : new String[]{"rwxrwx---", "rwxr-xrwx"}) {
+            Files.setPosixFilePermissions(hosts, PosixFilePermissions.fromString(mode));
+            assertTrue(ServerDiscovery.read(good).isEmpty(), "hosts/ " + mode);
+        }
+        Files.setPosixFilePermissions(hosts, PosixFilePermissions.fromString("rwxr-xr-x"));
+        assertTrue(ServerDiscovery.read(good).isPresent());
     }
 
     /**

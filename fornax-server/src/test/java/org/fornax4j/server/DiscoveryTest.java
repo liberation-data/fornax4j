@@ -477,6 +477,26 @@ class DiscoveryTest {
     }
 
     /**
+     * hosts/ is a folder on the path like any other: one made by hand that its group may write refuses the start, with
+     * the chmod for it, and is never changed (#1047).
+     */
+    @Test void aHostsFolderItsGroupMayWriteRefusesTheStart(@TempDir Path scratch) throws Exception {
+        assumeTrue(ApiKeys.posix() && ApiKeys.processUid() >= 0);
+        Path data = Files.createDirectories(scratch.resolve("data")), made = ServerDiscovery.hostDir(data, "host");
+        Path hosts = Files.createDirectories(made.getParent());
+        Files.setAttribute(hosts, "unix:mode", 0775);
+        var e = assertThrows(java.io.IOException.class, () -> Discovery.ownFolder(made));
+        assertTrue(e.getMessage().startsWith("the discovery folder " + made + " has a directory on its path, "
+                + hosts.toRealPath() + ", that group can write"), e.getMessage());
+        assertTrue(e.getMessage().endsWith("; to fix every folder on the path: chmod g-w " + hosts.toRealPath()
+                + "; or start the server with --no-discovery"), e.getMessage());
+        assertEquals(0775, mode(hosts), "never changed");
+        Files.setAttribute(hosts, "unix:mode", 0755);
+        Discovery.ownFolder(made);
+        assertEquals(0700, mode(made));
+    }
+
+    /**
      * A sticky folder others may write (as /tmp) is safe to pass through, so no chmod is offered for it; this machine's
      * folder must be this user's alone, sticky or not. A link on the way is followed, and the chmod names the real
      * folder; a link's target is never changed.
