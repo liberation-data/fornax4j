@@ -106,7 +106,7 @@ final class Features {
         return m;
     }
 
-    /** Refuses {@code f} where it isn't supported in {@code p}, or the server turns it off. */
+    /** Refuses {@code f} where it isn't supported in {@code p}, the server turns it off, or it needs a server and there is none. */
     static void require(Placement p, Feature f) {
         Use use = use(p, f);
         if (use == Use.UNSUPPORTED) throw new NotSupported(f);
@@ -119,14 +119,14 @@ final class Features {
     }
 
     /**
-     * A feature that isn't supported in this placement, or that the server turns off: a 409 naming it, as the request
-     * conflicts with how Studio runs.
+     * A feature that isn't supported in this placement, that the server turns off, or that needs a server and there is
+     * none: a 409 naming it, as the request conflicts with how Studio runs.
      */
     static final class NotSupported extends RuntimeException {
         private static final long serialVersionUID = 1L;
 
         final transient Feature feature;
-        /** {@link #NOT_SUPPORTED_CODE} or {@link #OFF_CODE}. */
+        /** {@link #NOT_SUPPORTED_CODE}, {@link #OFF_CODE} or {@link #NEEDS_SERVER_CODE}. */
         final String code;
 
         NotSupported(Feature feature) { this(feature, NOT_SUPPORTED, NOT_SUPPORTED_CODE); }

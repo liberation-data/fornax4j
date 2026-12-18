@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -379,6 +380,66 @@ class ServerRunsTest {
     @Test void stemsFromAModelTheServerDoesntServeAreRefusedNamingIt() throws Exception {
         var r = post("/api/stems", Json.obj("model", "stems:acme/splitter", "audio", wav(1)));
         assertEquals(409, r.statusCode(), r.body());
+        assertTrue(remote.work.isEmpty());
+    }
+
+    /**
+     * A stem's name is the server's: in a file's it keeps to what one can hold (no path, not too long), and two made one
+     * there are numbered, not written over.
+     */
+    @Test void aStemsNameFromTheServerIsMadeSafeForAFile() throws Exception {
+        String longName = "x".repeat(300);
+        remote.stemNames = List.of("../../up", "a/b", "a_b", longName, "");
+        var done = event(post("/api/stems", Json.obj("model", "stems:htdemucs", "audio", wav(1))).body(), "done");
+        @SuppressWarnings("unchecked") var stems = (List<Map<String, Object>>) done.get("stems");
+        assertEquals(remote.stemNames, stems.stream().map(m -> m.get("name")).toList(), "named as the server names them");
+        var files = stems.stream().map(m -> Path.of(String.valueOf(m.get("file")))).toList();
+        assertEquals(5, Set.copyOf(files).size(), "none written over another: " + files);
+        for (Path f : files) {
+            assertEquals(studio.outputs().toAbsolutePath().normalize(), f.toAbsolutePath().normalize().getParent(), f.toString());
+            assertTrue(Files.isRegularFile(f), f.toString());
+        }
+        assertTrue(files.get(2).getFileName().toString().endsWith("-a_b-2.wav"), files.toString());
+        assertEquals(StudioServer.MAX_STEM_NAME, StudioServer.safeName(longName).length());
+        assertEquals("stem", StudioServer.safeName(""));
+        assertEquals("______up", StudioServer.safeName("../../up"));
+    }
+
+    /** The server's refusal mid-split, or its loss, is the stream's error, and no stem is written. */
+    @Test void aSplitTheServerRefusesOrLosesIsTheStreamsError() throws Exception {
+        remote.workStatus = 409;
+        remote.workBody = Json.write(Json.obj("error", Json.obj("message", "no room for htdemucs SERVER-WORDS",
+                "code", "insufficient_memory"), "needed_bytes", 9L << 30, "available_bytes", 1L << 30));
+        var refused = event(post("/api/stems", Json.obj("model", "stems:htdemucs", "audio", wav(1))).body(), "error");
+        assertEquals("the server (" + remote.url() + "): no room for htdemucs SERVER-WORDS", refused.get("message"));
+        remote.workStatus = 0;
+        remote.dropWork = true;
+        var lost = event(post("/api/stems", Json.obj("model", "stems:htdemucs", "audio", wav(1))).body(), "error");
+        assertEquals("can't reach the server (" + remote.url() + ")" + Placement.NOTHING_RAN_HERE, lost.get("message"));
+        assertEquals(List.of(), Files.list(studio.outputs()).toList(), "nothing written");
+    }
+
+    /** A page that leaves mid-split hangs up on the server: fornax-api's call is blocking, so its thread is interrupted. */
+    @Test void aPageThatLeavesASplitHangsUpOnTheServer() throws Exception {
+        assertLeavingHangsUp("/api/stems", Json.obj("model", "stems:htdemucs", "audio", wav(1)));
+    }
+
+    /** A split's request is bounded as a transcription's is: over it, a 413, and nothing sent. */
+    @Test void aStemsRequestOverItsLimitIsA413() throws Exception {
+        String body = Json.write(Json.obj("model", "stems:htdemucs", "audio", wav(1)));
+        server.maxTranscribeBytes = body.length() - 1;
+        var r = call("POST", "/api/stems", body);
+        assertEquals(413, r.statusCode(), r.body());
+        assertTrue(remote.work.isEmpty());
+        server.maxTranscribeBytes = body.length();   // at the limit, taken
+        event(call("POST", "/api/stems", body).body(), "done");
+    }
+
+    /** A track longer than the server takes is a 400 before it is sent, naming the limit. */
+    @Test void aTrackLongerThanTheServerTakesIsA400() throws Exception {
+        var r = post("/api/stems", Json.obj("model", "stems:htdemucs", "audio", wavAt(8000, 15 * 60 + 1)));
+        assertEquals(400, r.statusCode(), r.body());
+        assertTrue(r.body().contains("at most 15 minutes"), r.body());
         assertTrue(remote.work.isEmpty());
     }
 

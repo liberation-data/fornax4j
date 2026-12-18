@@ -123,6 +123,8 @@ final class StubFornaxServer implements AutoCloseable {
     volatile String heard = " Hello there.";
     /** Whether a transcription's model times what it hears (Whisper's), or gives text alone (Qwen3-ASR's). */
     volatile boolean timesWords = true;
+    /** The stems a stems request is answered with, by name, in order: HTDemucs' by default. */
+    volatile List<String> stemNames = List.of("drums", "bass", "other", "vocals");
 
     /** An estimate's memory for {@code n} tokens: the weights, a GB, and 64 KB a token of KV cache. */
     static long memory(int n) { return (1L << 30) + 65536L * n; }
@@ -398,13 +400,13 @@ final class StubFornaxServer implements AutoCloseable {
                         "audio", java.util.Base64.getEncoder().encodeToString(track.wav()))));
             }
             case "/v1/audio/stems" -> {
-                // fornax-server's stems answer: each stem, in HTDemucs' order, a silent base64 WAV at the song's rate and length
+                // fornax-server's stems answer: each stem, in the model's order, a silent base64 WAV at the song's rate and length
                 @SuppressWarnings("unchecked") var file = (Map<String, Object>) req.get("file");
                 int rate = (int) Json.num(file, "sampleRate", 44100), frames = (int) Json.num(file, "frames", 0);
                 var stem = new org.fornax4j.api.Track(new float[frames], new float[frames], rate);
                 String b64 = java.util.Base64.getEncoder().encodeToString(stem.wav());
                 var stems = new java.util.LinkedHashMap<String, Object>();
-                for (String name : List.of("drums", "bass", "other", "vocals")) stems.put(name, b64);
+                for (String name : stemNames) stems.put(name, b64);
                 send(ex, 200, Json.write(Json.obj("model", req.get("model"), "sample_rate", (long) rate, "channels", 2L,
                         "stems", stems)));
             }

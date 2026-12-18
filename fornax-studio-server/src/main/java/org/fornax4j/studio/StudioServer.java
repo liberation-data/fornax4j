@@ -73,6 +73,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -199,7 +200,8 @@ import java.util.regex.Pattern;
  * {@code model_not_ready}, and a server older than those routes a 409 {@code off_on_server}.
  * Getting models goes to the server's disk through its download route ({@link ModelDownloads}, {@link ServerDownloads}),
  * a catalogue id or a Hugging Face reference, and nothing downloads here; a server whose health says it doesn't download
- * on request is a 409 with {@code "code": "off_on_server"} ({@link Features.Use#OFF}).
+ * on request is a 409 with {@code "code": "off_on_server"} ({@link Features.Use#OFF}). With no server, what runs on a
+ * server only (splitting a track into stems) is a 409 with {@code "code": "needs_server"} ({@link Features.Use#NEEDS_SERVER}).
  *
  * A {@code token} is a Hugging Face token for a gated repo, from the app's keychain; it is sent to the Hub only, and
  * never logged. Without one, the hub's own is used ({@code HF_TOKEN}, or the token file {@code hf auth login} writes).
@@ -1798,7 +1800,7 @@ public final class StudioServer {
     }
 
     /**
-     * {"model", "audio" (a data: URL or base64 of a WAV, at any rate the server takes, mono or stereo)}: the track split
+     * {"model", "audio" (a data: URL or base64 of a 16-bit PCM WAV, at any rate the server takes, mono or stereo)}: the track split
      * into its stems on the server (fornax4j#1031), through its {@code /v1/audio/stems} (fornax-api's
      * {@code StemSeparator}), on the stems model it serves. Each stem is written to the outputs as a WAV at the track's
      * rate and length. Streams status, then done: "stems" ([{"name", "url", "file"}], in the model's order: drums, bass,
@@ -1812,16 +1814,9 @@ public final class StudioServer {
     private void stems(HttpExchange ex) throws IOException {
         Map<String, Object> req = body(ex, maxTranscribeBytes);
         var m = serverModels.known(Json.str(req, "model", ""), Catalog.Kind.stems);
-        byte[] wav = wavBytes(Json.str(req, "audio", ""));
-        req.remove("audio");   // not held while it is split
-        if (wav == null) throw new IllegalArgumentException("no audio");
-        Track track;
-        try {
-            track = Track.of(wav);
-        } catch (RuntimeException e) {
-            throw new IllegalArgumentException("the audio is not a WAV (" + e.getMessage()
-                    + "); convert other formats first, e.g. ffmpeg -i in.mp3 in.wav", e);
-        }
+        Track track = track(Json.str(req, "audio", ""));   // its WAV's bytes not held while it is split
+        req.remove("audio");   // nor its base64
+        if (track == null) throw new IllegalArgumentException("no audio");
         Requests.stems(track);   // as the server checks it: a 400 here, not an error in the stream
         var where = place(m, Capability.STEMS);
         try (var sse = new Sse(ex)) {
@@ -1832,8 +1827,11 @@ public final class StudioServer {
                 double seconds = (System.nanoTime() - t0) / 1e9;
                 String name = "stems-" + stamp();
                 List<Object> stems = new ArrayList<>();
+                Set<String> files = new HashSet<>();
                 for (String stem : split.names()) {
                     String file = name + "-" + safeName(stem) + ".wav";
+                    // two names made one by safeName: the second numbered, not written over the first
+                    for (int n = 2; !files.add(file); n++) file = name + "-" + safeName(stem) + "-" + n + ".wav";
                     Files.write(studio.outputs().resolve(file), split.get(stem).wav());
                     stems.add(Json.obj("name", stem, "url", "/api/outputs/" + file,
                             "file", studio.outputs().resolve(file).toString()));
@@ -1848,10 +1846,37 @@ public final class StudioServer {
         }
     }
 
-    /** A stem's name as part of a file's: letters, digits, {@code -} and {@code _} kept, anything else {@code _}. */
+    /**
+     * A stem's name as part of a file's: letters, digits, {@code -} and {@code _} kept, anything else {@code _}, and at
+     * most {@link #MAX_STEM_NAME} of them. The name is the server's, so it is kept to what a file name can hold: one
+     * the disk refused would fail the split after it ran.
+     */
     static String safeName(String stem) {
         String s = stem.replaceAll("[^A-Za-z0-9_-]", "_");
+        if (s.length() > MAX_STEM_NAME) s = s.substring(0, MAX_STEM_NAME);
         return s.isEmpty() ? "stem" : s;
+    }
+
+    /** The longest stem name in a file's ({@link #safeName}): HTDemucs' longest is 6. */
+    static final int MAX_STEM_NAME = 64;
+
+    /**
+     * A WAV sent in a request (a data: URL or bare base64), as fornax-api's {@link Track} reads it (16-bit PCM, mono or
+     * stereo), or null for none. Its bytes are dropped once read, so a split holds the track's floats alone.
+     */
+    private static Track track(String data) {
+        byte[] wav = wavBytes(data);
+        if (wav == null) return null;
+        try {
+            return Track.of(wav);
+        } catch (RuntimeException e) {
+            throw new IllegalArgumentException(notAWav(e), e);
+        }
+    }
+
+    /** The words for audio that isn't a WAV that can be read, {@code e} saying why. */
+    private static String notAWav(Exception e) {
+        return "the audio is not a WAV (" + e.getMessage() + "); convert other formats first, e.g. ffmpeg -i in.mp3 in.wav";
     }
 
     /** A data: URL's or base64's bytes, or null for none: the WAV a request sends. */
@@ -1910,15 +1935,12 @@ public final class StudioServer {
 
     /** A WAV sent in a request, as a data: URL or bare base64 (null for none), at a rate from telephone's to studio's. */
     private static Audio audio(String data) {
-        if (data.isBlank()) return null;
-        String b64 = data.startsWith("data:") ? data.substring(data.indexOf(',') + 1) : data;
-        byte[] bytes;
-        try { bytes = java.util.Base64.getMimeDecoder().decode(b64); }
-        catch (IllegalArgumentException e) { throw new IllegalArgumentException("the audio is not base64"); }
+        byte[] bytes = wavBytes(data);
+        if (bytes == null) return null;
         Audio audio;
         try { audio = Audio.readWav(bytes); }
         catch (IOException | RuntimeException e) {
-            throw new IllegalArgumentException("the audio is not a WAV (" + e.getMessage() + "); convert other formats first, e.g. ffmpeg -i in.mp3 in.wav");
+            throw new IllegalArgumentException(notAWav(e));
         }
         // it is resampled to the model's 16 kHz, so a header's rate sizes the work: 1 Hz would be 16000 times the samples
         if (audio.sampleRate() < MIN_SAMPLE_RATE || audio.sampleRate() > MAX_SAMPLE_RATE)
