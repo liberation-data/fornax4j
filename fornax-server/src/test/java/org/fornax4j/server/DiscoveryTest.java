@@ -385,6 +385,28 @@ class DiscoveryTest {
     }
 
     /**
+     * Every spelling of a loopback or wildcard host writes a file the reader takes (127.0.0.1 or [::1], literally) and
+     * whose server answers there: never one the reader would refuse.
+     */
+    @Test void everyLoopbackSpellingWritesAUrlTheReaderTakes() throws Exception {
+        boolean v6;
+        try (var probe = new java.net.ServerSocket(0, 1, InetAddress.getByName("::1"))) { v6 = true; }
+        catch (java.io.IOException e) { v6 = false; }
+        var hosts = new ArrayList<>(List.of("127.0.0.1", "localhost", "0.0.0.0"));
+        if (v6) hosts.addAll(List.of("::1", "[::1]", "0:0:0:0:0:0:0:1", "::"));
+        for (String host : hosts) {
+            var server = start(builder().host(host).apiKey("sk-own-key-123"));
+            var found = ServerDiscovery.read(file());
+            assertTrue(found.isPresent(), host + ": " + Files.readString(file()));
+            String h = found.get().url().getHost();
+            assertTrue(h.equals("127.0.0.1") || h.equals("[::1]"), host + ": " + h);
+            assertTrue(ServerDiscovery.find(data).isPresent(), host + ": answers where the file says");
+            server.close();
+            servers.remove(server);
+        }
+    }
+
+    /**
      * Another 127.x.y.z is loopback but not a URL a reader takes (127.0.0.1 or [::1] only), so no file for it either.
      * Linux answers on all of 127/8; other systems need the address configured.
      */
