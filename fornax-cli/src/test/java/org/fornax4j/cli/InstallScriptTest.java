@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
@@ -22,6 +23,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * website/public/install.sh (fornax4j.org/install.sh), run with sh against this build's distZip laid out as a release
@@ -38,6 +40,8 @@ class InstallScriptTest {
     @TempDir Path tmp;
     Path home;
     Path dist;
+    /** The shell install() runs the script with. */
+    String shell = "sh";
 
     record Run(int code, String output) {}
 
@@ -79,11 +83,11 @@ class InstallScriptTest {
     }
 
     Run install(Path script, Map<String, String> env) throws Exception {
-        var pb = new ProcessBuilder("sh", script.toString()).redirectErrorStream(true);
+        var pb = new ProcessBuilder(shell, script.toString()).redirectErrorStream(true);
         Map<String, String> e = pb.environment();
         for (String v : List.of("FORNAX_JAVA", "FORNAX_HOME", "FORNAX_BIN_DIR", "FORNAX_VERSION", "XDG_DATA_HOME",
                 "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "XDG_CONFIG_HOME", "FORNAX_TEST_ROOT",
-                "FORNAX_TEST_JAVA_HOME")) e.remove(v);
+                "FORNAX_TEST_JAVA_HOME", "FORNAX_DATA_DIR")) e.remove(v);
         e.put("HOME", home.toString());
         e.put("JAVA_HOME", Path.of(LauncherTest.java()).getParent().getParent().toString());
         e.put("FORNAX_DIST_URL", "file://" + dist);
@@ -481,6 +485,267 @@ class InstallScriptTest {
         Run there = install(Map.of("PATH", path));
         assertEquals(0, there.code(), there.output());
         assertFalse(there.output().contains("No Vulkan loader"), there.output());
+    }
+
+    /**
+     * A folder at dir, made with mode (setgid and sticky included), as chmod sets it; the folders above it it makes are
+     * 755 under any umask, so a umask of 002 doesn't leave the one that holds fornax one others may change.
+     */
+    static Path folder(Path dir, String mode) throws Exception {
+        Files.createDirectories(dir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwxr-xr-x")));
+        chmod(mode, dir);
+        return dir;
+    }
+
+    static void chmod(String mode, Path file) throws Exception {
+        Process p = new ProcessBuilder("chmod", mode, file.toString()).redirectErrorStream(true).start();
+        String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, p.waitFor(), out);
+    }
+
+    /** A folder's mode bits, setgid and sticky included, as an octal string ("1755"); a link's own. */
+    static String mode(Path file) throws Exception {
+        int mode = (Integer) Files.getAttribute(file, "unix:mode", LinkOption.NOFOLLOW_LINKS);
+        return Integer.toOctalString(mode & 07777);
+    }
+
+    /** The default discovery folders an older version made under a umask of 002, with a file in server. */
+    Path oldDataDir(Path fornax) throws Exception {
+        folder(fornax, "1775");   // sticky, which the fix keeps
+        folder(fornax.resolve("server"), "775");
+        Files.writeString(fornax.resolve("server/pins.json"), "{}");
+        chmod("664", fornax.resolve("server/pins.json"));
+        return fornax;
+    }
+
+    @Test
+    void fixesTheDefaultDiscoveryFoldersAnOlderVersionMade() throws Exception {
+        oldDataDir(data());
+        Run r = install();
+        assertEquals(0, r.code(), r.output());
+        assertEquals("1755", mode(data()));
+        assertEquals("755", mode(data().resolve("server")));
+        assertEquals("664", mode(data().resolve("server/pins.json")));
+        assertTrue(r.output().contains("Fixed:   chmod go-w \"" + data() + "\""), r.output());
+        assertTrue(r.output().contains("Fixed:   chmod go-w \"" + data().resolve("server") + "\""), r.output());
+    }
+
+    @Test
+    void touchesNothingInsideServer() throws Exception {
+        // The server makes hosts and each machine's folder 0700 itself; plugins and videos are its own
+        oldDataDir(data());
+        List<String> inside = List.of("hosts", "hosts/box", "videos", "plugins");
+        for (String f : inside) folder(data().resolve("server/" + f), "775");
+        Run r = install();
+        assertEquals(0, r.code(), r.output());
+        assertEquals("755", mode(data().resolve("server")));
+        for (String f : inside) {
+            assertEquals("775", mode(data().resolve("server/" + f)), f);
+            assertFalse(r.output().contains(data().resolve("server/" + f).toString()), r.output());
+        }
+    }
+
+    @Test
+    void leavesASetgidServerFolder() throws Exception {
+        oldDataDir(data());
+        chmod("2775", data().resolve("server"));
+        Run r = install();
+        assertEquals(0, r.code(), r.output());
+        assertEquals("1755", mode(data()));
+        assertEquals("2775", mode(data().resolve("server")));
+        assertTrue(r.output().contains("left " + data().resolve("server") + " as it is, as it is setgid"), r.output());
+        assertTrue(r.output().contains("chmod go-w \"" + data().resolve("server") + "\""), r.output());
+    }
+
+    /**
+     * A stand-in for id, on a PATH for install(): the user's own id for its first {@code calls} calls (the check of the
+     * folder that holds fornax is the first), then another user's. A folder of another user's can't be made without
+     * root, so the user becomes someone else instead.
+     */
+    Map<String, String> someoneElseAfter(int calls) throws Exception {
+        // as root, the folders are root's, which the script trusts whoever the user is
+        assumeTrue((Integer) Files.getAttribute(tmp, "unix:uid") != 0, "run as root");
+        Path count = tmp.resolve("fake/id-calls");
+        Path fake = script(tmp.resolve("fake/id"), "n=$(cat '" + count + "' 2> /dev/null || echo 0)\n"
+                + "echo $((n + 1)) > '" + count + "'\n"
+                + "if [ \"$n\" -lt " + calls + " ]; then echo " + Files.getAttribute(tmp, "unix:uid")
+                + "; else echo 4242424; fi\n")
+                .getParent();
+        return Map.of("PATH", fake + ":" + System.getenv("PATH"));
+    }
+
+    @Test
+    void saysWhatItCantFixInAFolderThatIsntTheUsers() throws Exception {
+        oldDataDir(data());
+        Run r = install(someoneElseAfter(1));
+        assertEquals(0, r.code(), r.output());
+        assertEquals("1775", mode(data()));
+        assertEquals("775", mode(data().resolve("server")));
+        assertTrue(r.output().contains("left " + data() + " as it is, as it isn't yours"), r.output());
+        assertTrue(r.output().contains("chmod go-w \"" + data() + "\""), r.output());
+        assertFalse(r.output().contains("Fixed:"), r.output());
+        assertFalse(r.output().contains(data().resolve("server").toString()), "it went on into " + data());
+    }
+
+    @Test
+    void goesIntoNoFolderOfSomeoneElses() throws Exception {
+        // fornax needs no change, but whoever it belongs to could put a link in server's place before the chmod
+        oldDataDir(data());
+        chmod("755", data());
+        Run r = install(someoneElseAfter(1));
+        assertEquals(0, r.code(), r.output());
+        assertEquals("775", mode(data().resolve("server")));
+        assertFalse(r.output().contains("Fixed:") || r.output().contains("left "), r.output());
+    }
+
+    @Test
+    void touchesNothingInAFolderOthersCouldChange() throws Exception {
+        // Whoever else may write the folder that holds fornax could put a link in its place before the chmod
+        Path xdg = oldDataDir(tmp.resolve("xdg/fornax")).getParent();
+        chmod("775", xdg);
+        Run r = install(Map.of("XDG_DATA_HOME", xdg.toString()));
+        assertEquals(0, r.code(), r.output());
+        assertEquals("1775", mode(xdg.resolve("fornax")));
+        assertEquals("775", mode(xdg.resolve("fornax/server")));
+        assertFalse(r.output().contains("Fixed:"), r.output());
+        String left = "left " + xdg.resolve("fornax") + " as it is, as others may change " + xdg + ", which holds it";
+        assertTrue(r.output().contains(left), r.output());
+        assertEquals(1, r.output().lines().filter(l -> l.contains("left ")).count(), r.output());
+
+        // sticky, as /tmp is: others can't move what is the user's in it
+        chmod("1777", xdg);
+        Run sticky = install(Map.of("XDG_DATA_HOME", xdg.toString()));
+        assertEquals(0, sticky.code(), sticky.output());
+        assertEquals("755", mode(xdg.resolve("fornax/server")));
+    }
+
+    @Test
+    void touchesNothingInAFolderOfSomeoneElses() throws Exception {
+        // The folder that holds fornax isn't root's or the user's: whoever it belongs to could put a link in its place
+        oldDataDir(data());
+        Run r = install(someoneElseAfter(0));
+        assertEquals(0, r.code(), r.output());
+        assertEquals("1775", mode(data()));
+        assertEquals("775", mode(data().resolve("server")));
+        assertFalse(r.output().contains("Fixed:"), r.output());
+        assertTrue(r.output().contains("left " + data() + " as it is, as others may change"), r.output());
+    }
+
+    @Test
+    void goesNoFurtherThanAFolderItCouldntFix() throws Exception {
+        oldDataDir(data());
+        String chmod = Stream.of(System.getenv("PATH").split(":")).map(d -> Path.of(d, "chmod"))
+                .filter(Files::isExecutable).findFirst().orElseThrow().toString();
+        Path fake = script(tmp.resolve("fake/chmod"), "[ \"$1\" != go-w ] || exit 1\nexec '" + chmod + "' \"$@\"\n")
+                .getParent();
+        Run r = install(Map.of("PATH", fake + ":" + System.getenv("PATH")));
+        assertEquals(0, r.code(), r.output());
+        assertEquals("1775", mode(data()));
+        assertEquals("775", mode(data().resolve("server")));
+        assertTrue(r.output().contains("couldn't fix " + data() + ", which fornax server refuses"), r.output());
+        assertTrue(r.output().contains("chmod go-w \"" + data() + "\""), r.output());
+        assertFalse(r.output().contains("Fixed:") || r.output().contains(data().resolve("server").toString()),
+                r.output());
+    }
+
+    @Test
+    void fixesTheFoldersInZsh() throws Exception {
+        assumeTrue(Stream.of(System.getenv("PATH").split(":")).anyMatch(d -> Files.isExecutable(Path.of(d, "zsh"))));
+        shell = "zsh";
+        oldDataDir(data());
+        Run r = install();
+        assertEquals(0, r.code(), r.output());
+        assertEquals("1755", mode(data()));
+        assertEquals("755", mode(data().resolve("server")));
+    }
+
+    @Test
+    void followsNoLinkAtTheDiscoveryFolders() throws Exception {
+        // server a link: what it leads to isn't touched
+        Path elsewhere = oldDataDir(tmp.resolve("elsewhere/fornax"));
+        folder(data(), "755");
+        Files.createSymbolicLink(data().resolve("server"), elsewhere.resolve("server"));
+        Run r = install();
+        assertEquals(0, r.code(), r.output());
+        assertEquals("775", mode(elsewhere.resolve("server")));
+        assertFalse(r.output().contains("Fixed:") || r.output().contains("left "), r.output());
+
+        // fornax itself a link: nothing it leads to is touched
+        Path moved = oldDataDir(tmp.resolve("moved/fornax"));
+        try (Stream<Path> all = Files.walk(data())) {
+            all.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+        }
+        Files.delete(link());
+        Files.createSymbolicLink(data(), moved);
+        Run top = install();
+        assertEquals(0, top.code(), top.output());
+        assertEquals("1775", mode(moved));
+        assertEquals("775", mode(moved.resolve("server")));
+        assertFalse(top.output().contains("Fixed:") || top.output().contains("left "), top.output());
+    }
+
+    @Test
+    void leavesTheDataDirItIsToldOfAloneAndFixesTheDefault() throws Exception {
+        Path told = oldDataDir(tmp.resolve("told/fornax"));
+        oldDataDir(data());
+        Run r = install(Map.of("FORNAX_DATA_DIR", told.resolve("server").toString()));
+        assertEquals(0, r.code(), r.output());
+        assertEquals("1775", mode(told));
+        assertEquals("775", mode(told.resolve("server")));
+        assertFalse(r.output().contains(told.toString()), r.output());
+        assertEquals("755", mode(data().resolve("server")));
+    }
+
+    @Test
+    void fixesTheFoldersUnderAFullXdgDataHomeOnly() throws Exception {
+        Path xdg = oldDataDir(tmp.resolve("xdg/fornax"));
+        oldDataDir(data());
+        Run r = install(Map.of("XDG_DATA_HOME", xdg.getParent().toString()));
+        assertEquals(0, r.code(), r.output());
+        assertEquals("755", mode(xdg.resolve("server")));
+        assertEquals("775", mode(data().resolve("server")));
+    }
+
+    @Test
+    void fixesTheMacsDefaultDiscoveryFolders() throws Exception {
+        Path fake = tmp.resolve("fake");
+        script(fake.resolve("uname"), "case \"$1\" in -s) echo Darwin ;; -m) echo arm64 ;; esac\n");
+        Path mac = oldDataDir(home.resolve("Library/Application Support/fornax"));
+        oldDataDir(data());
+        Run r = install(Map.of("PATH", fake + ":" + System.getenv("PATH")));
+        assertEquals(0, r.code(), r.output());
+        assertEquals("1755", mode(mac));
+        assertEquals("755", mode(mac.resolve("server")));
+        assertTrue(r.output().contains("Fixed:   chmod go-w \"" + mac.resolve("server") + "\""), r.output());
+        assertEquals("775", mode(data().resolve("server")));
+    }
+
+    @Test
+    void leavesFoldersThatAreRightAsTheyAreAndSaysNothing() throws Exception {
+        folder(data(), "1700");
+        folder(data().resolve("server"), "2755");   // setgid, but needs nothing, so nothing is said of it
+        Run first = install();
+        assertEquals(0, first.code(), first.output());
+        // fornax's own ctime changes as versions go in and out of it
+        Object ctime = Files.getAttribute(data().resolve("server"), "unix:ctime");
+        Thread.sleep(20);
+        Run again = install();
+        assertEquals(0, again.code(), again.output());
+        for (Run r : List.of(first, again)) {
+            assertFalse(r.output().contains("Fixed:") || r.output().contains("left "), r.output());
+        }
+        assertEquals("1700", mode(data()));
+        assertEquals("2755", mode(data().resolve("server")));
+        assertEquals(ctime, Files.getAttribute(data().resolve("server"), "unix:ctime"));
+        assertFalse(Files.exists(home.resolve("Library")));
+    }
+
+    @Test
+    void makesNoDiscoveryFolder() throws Exception {
+        Run r = install();
+        assertEquals(0, r.code(), r.output());
+        assertFalse(Files.exists(data().resolve("server")));
+        assertFalse(r.output().contains("Fixed:"), r.output());
     }
 
     static String sha256(Path file) throws Exception {

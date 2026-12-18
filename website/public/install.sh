@@ -15,12 +15,19 @@
 #   4. unpacks it into ~/.local/share/fornax/fornax-cli-<version>, points ~/.local/share/fornax/current at it,
 #      deletes the versions it installed there before, and links ~/.local/bin/fornax to current/bin/fornax;
 #   5. looks for Java 22 or newer, which fornax runs on, and if there is none says how to get one. It installs no Java;
-#   6. on Linux, looks which GPU this is and whether its driver is there, and says what is missing. It installs no driver.
+#   6. on Linux, looks which GPU this is and whether its driver is there, and says what is missing. It installs no
+#      driver;
+#   7. fixes the folders `fornax server` keeps its discovery file in by default, which older versions made under your
+#      umask, so the server, which refuses a folder others could change, starts: fornax and fornax/server lose group
+#      and others' write. Nothing inside server is touched: the server makes hosts and each machine's folder in it 700
+#      itself. Only the platform's default ones (on macOS, in ~/Library/Application Support/fornax), only your own real
+#      folders, never through a link, none when others could change the folder that holds fornax, and it says what it
+#      changed.
 #
-# It needs no root, writes only into those two folders and edits no shell startup file: when ~/.local/bin isn't on
-# PATH, it prints the line to add. Run it again to update fornax. To uninstall, delete ~/.local/share/fornax (or the
-# FORNAX_HOME below) and ~/.local/bin/fornax; on macOS, also ~/Library/Application Support/fornax, where `fornax server`
-# saves its pins.
+# It needs no root, writes only into those two folders, changes no other folder's mode than in 7, and edits no shell
+# startup file: when ~/.local/bin isn't on PATH, it prints the line to add. Run it again to update fornax. To uninstall,
+# delete ~/.local/share/fornax (or the FORNAX_HOME below) and ~/.local/bin/fornax; on macOS, also
+# ~/Library/Application Support/fornax, where `fornax server` saves its pins.
 #
 #   FORNAX_VERSION   the release to install, such as 0.4.3 (default: the latest)
 #   FORNAX_HOME      the folder the versions go in (default: $XDG_DATA_HOME/fornax, else ~/.local/share/fornax)
@@ -215,6 +222,64 @@ check_gpu() {
     done
 }
 
+# fix_folder DIR NAME: takes group and others' write off DIR, one of the default discovery folders, which messages call
+# NAME, when it is a real folder (not a link), this user's and not setgid; it says what it changed, or why it left DIR
+# as it is. Fails when DIR isn't a real folder, is someone else's (root's is fine when nothing needs changing), or is
+# left one others may change, so nothing inside it is touched. DIR is relative to a folder no one else can change
+# (fix_data_dirs), so no one else can put a link in its place between these checks and the chmod, which would follow it.
+fix_folder() {
+    [ ! -L "$1" ] && [ -d "$1" ] || return 1
+    if [ -z "$(find "$1" -prune \( -perm -g+w -o -perm -o+w \) -print)" ]; then
+        # nothing to change, but gone into only when no one else could change what is in it
+        [ -n "$(find "$1" -prune \( -user "$(id -u)" -o -user 0 \) -print)" ]
+        return
+    fi
+    if [ -z "$(find "$1" -prune -user "$(id -u)" -print)" ]; then
+        warn "left $2 as it is, as it isn't yours; fornax server refuses it while others may change it. If it should be yours: chmod go-w \"$2\""
+        return 1
+    fi
+    if [ -n "$(find "$1" -prune -perm -g+s -print)" ]; then
+        warn "left $2 as it is, as it is setgid (shared on purpose?); fornax server refuses it while others may change it. If it is yours alone: chmod go-w \"$2\""
+        return 1
+    fi
+    if ! chmod go-w "$1" 2> /dev/null; then
+        warn "couldn't fix $2, which fornax server refuses while others may change it: chmod go-w \"$2\""
+        return 1
+    fi
+    say "Fixed:   chmod go-w \"$2\" (fornax server refuses a folder others may change)"
+}
+
+# Fixes the folders fornax server keeps its discovery file in by default (ServerDiscovery.defaultDataDir), which older
+# versions made under the user's umask: fornax and its server folder lose group and others' write. Nothing in server is
+# touched: the server makes hosts and each machine's folder in it 0700 itself, and no release made them otherwise.
+# Never FORNAX_DATA_DIR's or a --data-dir; it makes no folder, follows no link, leaves server alone when fornax is left
+# as others may change it, and never fails the install.
+#
+# chmod follows a link (GNU chmod has no way not to), so this relies on no one else being able to swap a folder for a
+# link: it works in a subshell from inside the folder that holds fornax, so each path is looked up from a folder already
+# checked and a folder further up swapped meanwhile changes nothing; and it touches nothing when that folder is one
+# others could change (not root's or this user's, or its group or others may write it and it isn't sticky, as the
+# server's own check), or server when fornax is.
+fix_data_dirs() {
+    case "$1" in
+        linux-*)
+            # XDG_DATA_HOME only when it is a full path, as the server takes it
+            case "${XDG_DATA_HOME:-}" in /*) above=$XDG_DATA_HOME ;; *) above=$HOME/.local/share ;; esac ;;
+        macos-*) above="$HOME/Library/Application Support" ;;
+        *) return 0 ;;
+    esac
+    top=$above/fornax
+    (
+        cd -P "$above" 2> /dev/null && [ ! -L fornax ] && [ -d fornax ] || exit 0
+        if [ -z "$(find . -prune \( -user "$(id -u)" -o -user 0 \) \
+            \( -perm -1000 -o ! \( -perm -g+w -o -perm -o+w \) \) -print)" ]; then
+            warn "left $top as it is, as others may change $above, which holds it; fornax server says what to do"
+            exit 0
+        fi
+        fix_folder ./fornax "$top" && cd -P ./fornax && fix_folder ./server "$top/server"
+    ) || true
+}
+
 main() {
     platform=$(detect_platform)
     data=${XDG_DATA_HOME:-$HOME/.local/share}
@@ -290,6 +355,7 @@ main() {
     done
     ln -sfn "$home/current/bin/fornax" "$link"
     say "Installed fornax $version in $target, linked from $link"
+    fix_data_dirs "$platform"
 
     check_java
     case "$platform" in linux-*) check_gpu ;; esac

@@ -48,7 +48,11 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
   it checks for one, and if there is none it says how to get one (`sdk install java` with
   [SDKMAN](https://sdkman.io), `jbang jdk install 25`, or your package manager). On Linux the engines need the Vulkan
   loader and your GPU's Vulkan driver ([Installing GPU drivers](/docs/gpu-drivers/)): the script says which GPU it sees and whether either
-  looks to be missing, and installs neither. Run it again to update;
+  looks to be missing, and installs neither. It also fixes the folders `fornax server` keeps its
+  [discovery file](/docs/guides/openai-server/#find-the-running-server-serverjson) in by default, which older versions
+  made under your umask: `fornax` and `fornax/server` lose group and others' write, and it says which it changed.
+  It touches nothing inside `server`: the server makes `hosts` and each machine's folder in it `700` itself. Run it
+  again to update;
   `FORNAX_VERSION=0.4.3` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
   (`XDG_DATA_HOME`, if set, moves the first to `$XDG_DATA_HOME/fornax`). To uninstall, delete those two:
   `~/.local/share/fornax` and `~/.local/bin/fornax` (on macOS, also `~/Library/Application Support/fornax`, where
