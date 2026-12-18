@@ -1211,6 +1211,28 @@ class StudioServerTest {
         assertTrue(r.body().contains("the end frame is too small"), r.body());
     }
 
+    /** A bad end frame is refused before the first frame goes through ffmpeg: no ffmpeg runs, nor does the engine. */
+    @Test void aBadEndFrameIsRefusedBeforeAnyWork() throws Exception {
+        Path ran = dir.resolve("ffmpeg-ran");
+        Path fake = dir.resolve("fake-ffmpeg");
+        Files.writeString(fake, "#!/bin/sh\ntouch '" + ran + "'\nexit 1\n");
+        assertTrue(fake.toFile().setExecutable(true));
+        var checking = new StudioServer(studio, 0, fake.toString());
+        checking.start();
+        try {
+            var r = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + checking.port() + "/api/video"))
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"model\": \"video:ltx-2.5-distilled\", \"prompt\": \"x\","
+                            + "\"width\": 144, \"height\": 128, \"frames\": 9, \"twoStage\": true, \"image\": \""
+                            + pngDataUrl(300, 200) + "\", \"endImage\": \"" + pngDataUrl(500, 60) + "\"}")).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(400, r.statusCode(), r.body());
+            assertTrue(r.body().contains("the end frame is too small"), r.body());
+            assertFalse(Files.exists(ran), "ffmpeg ran for a clip that was to be refused");
+        } finally {
+            checking.stop();
+        }
+    }
+
     /** Two-stage's goes through H.264, as LTX was trained; one pass's doesn't. */
     @Test void twoStagesFirstFrameIsCompressed() throws Exception {
         assumeTrue(hasFfmpeg(), "no ffmpeg on the PATH");

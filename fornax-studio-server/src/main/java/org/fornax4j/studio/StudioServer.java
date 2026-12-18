@@ -1470,6 +1470,9 @@ public final class StudioServer {
         Requests.videoFrames(frames);
         Requests.videoFps(fps);
         BufferedImage first = image(Json.str(req, "image", "")), end = image(Json.str(req, "endImage", ""));
+        // both shapes before any work: a bad end frame must not follow a first frame's trip through ffmpeg
+        if (first != null) Requests.keyframeSize(Requests.FIRST_FRAME, first.getWidth(), first.getHeight());
+        if (end != null) Requests.keyframeSize(Requests.END_FRAME, end.getWidth(), end.getHeight());
 
         var request = VideoGeneration.request(prompt, width, height, frames, fps, steps, cfg, seed, twoStage,
                 Json.dbl(req, "strength", Json.dbl(d, "strength", 0.7)), twoStage ? m.path("upscaler") : null);
