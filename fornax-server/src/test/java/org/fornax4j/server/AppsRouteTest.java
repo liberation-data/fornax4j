@@ -86,6 +86,7 @@ class AppsRouteTest {
         // each embedding holds the GPU 250 ms and loads its model, as an in-process call tells its caller's meter
         engines.duringEmbed = model -> {
             Metering.gpuHeld(Duration.ofMillis(250));
+            Metering.loadNumbered("EMBEDDING:" + model);
             Metering.modelLoaded("EMBEDDING:" + model, 0);
         };
         engines.pool = List.of(entry("EMBEDDING:m1", 1000, true), entry("EMBEDDING:m2", 2000, true),
@@ -187,7 +188,9 @@ class AppsRouteTest {
         a.gpu(Duration.ofNanos(700_000));
         a.gpu(Duration.ofMillis(-5));
         UsageMeter.where(a, () -> {   // as the pool tells a load: numbered, then the meter told
+            Metering.loadNumbered("STEMS:apps-htdemucs");
             Metering.modelLoaded("STEMS:apps-htdemucs", 1);
+            Metering.loadNumbered("apps-no-kind");
             Metering.modelLoaded("apps-no-kind", 1);
         });
         var json = usage.json(List.of(), List.of(entry("STEMS:apps-htdemucs", 7, true), entry("apps-no-kind", 3, true)));
@@ -245,6 +248,49 @@ class AppsRouteTest {
             finish.countDown();
             loading.join();
             assertEquals(Map.of("a", List.of("apps-reloaded")), owners(usage, pool));
+        }
+    }
+
+    /**
+     * A load is numbered before the pool shows it loaded: between the two, a model the pool shows as loaded again, by a
+     * caller with no meter, would still be the app's whose load was evicted.
+     */
+    @Test void aModelSeenLoadedIsNeverAnEarlierLoadsApp() throws Exception {
+        var usage = new AppUsage(InstantSource.fixed(NOW));
+        String key = "CHAT:apps-published";
+        try (var pool = new ModelPool(100, null)) {
+            UsageMeter.where(usage.app("a"), () -> pool.acquire(key, 10, () -> () -> {}).close());
+            assertTrue(pool.unload(key));
+            // its load held after the pool shows it loaded, at its progress's close, which waits for this monitor
+            var held = new java.util.concurrent.CountDownLatch(1);
+            var locked = new java.util.concurrent.CountDownLatch(1);
+            var release = new java.util.concurrent.CountDownLatch(1);
+            Object[] progress = {null};
+            var holder = Thread.ofPlatform().start(() -> {
+                try { held.await(); } catch (InterruptedException e) { return; }
+                synchronized (progress[0]) {
+                    locked.countDown();
+                    try { release.await(); } catch (InterruptedException e) { /* let go */ }
+                }
+            });
+            var loading = Thread.ofPlatform().start(() -> pool.acquire(key, 10, () -> {   // no meter
+                progress[0] = org.fornax4j.internal.LoadProgress.current().orElseThrow();
+                held.countDown();
+                try { locked.await(); } catch (InterruptedException e) { throw new IllegalStateException(e); }
+                return () -> {};
+            }).close());
+            try {
+                long until = System.nanoTime() + 5_000_000_000L;
+                while (loading.getState() != Thread.State.BLOCKED && System.nanoTime() < until) Thread.onSpinWait();
+                assertEquals(Thread.State.BLOCKED, loading.getState(), "held at its progress's close");
+                assertTrue(pool.entries().stream().anyMatch(e -> e.key().equals(key) && e.loaded()), "shown loaded");
+                assertEquals(Map.of(), owners(usage, pool), "not a's: a's load was evicted");
+            } finally {
+                release.countDown();
+                loading.join();
+                holder.join();
+            }
+            assertEquals(Map.of(), owners(usage, pool));
         }
     }
 

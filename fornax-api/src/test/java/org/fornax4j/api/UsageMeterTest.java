@@ -53,9 +53,13 @@ class UsageMeterTest {
         UsageMeter reads = new UsageMeter() {
             @Override public void loaded(String m, long bytes) { seen[0] = Metering.loads(m); }
         };
-        UsageMeter.where(reads, () -> Metering.modelLoaded(model, 1));
+        UsageMeter.where(reads, () -> {   // as a pool does: numbered, then the meter told
+            assertEquals(1, Metering.loadNumbered(model));
+            Metering.modelLoaded(model, 1);
+        });
         assertEquals(1, seen[0], "the meter reads the number of the load it is told of");
-        Metering.modelLoaded(model, 1);   // no meter
+        assertEquals(2, Metering.loadNumbered(model));   // no meter
+        Metering.modelLoaded(model, 1);
         assertEquals(2, Metering.loads(model));
         assertEquals(1, seen[0], "nobody told");
     }

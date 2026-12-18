@@ -9,8 +9,8 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * {@link UsageMeter}'s thread's meter ({@link UsageMeter#where} sets it), and what Fornax4j's own provider and model
  * pool tell it: the GPU time a call held ({@link #gpuHeld}) and each model loaded ({@link #modelLoaded}). Each load is
- * numbered, metered or not, so a host that credits a model to the caller that loaded it can tell that load from a later
- * one of the same model by a caller with no meter ({@link #loads}).
+ * numbered ({@link #loadNumbered}), metered or not, so a host that credits a model to the caller that loaded it can tell
+ * that load from a later one of the same model by a caller with no meter ({@link #loads}).
  *
  * <p>Internal: it is public only so Fornax's own modules can tell a meter, and may change in any release.
  */
@@ -41,11 +41,19 @@ public final class Metering {
     }
 
     /**
-     * A load of {@code model} has succeeded, on this thread: numbered ({@link #loads}) whether or not a meter is set, and
-     * then told to this thread's meter, if any ({@link UsageMeter#loaded}), which may read the number it is.
+     * A load of {@code model} has succeeded, on this thread, and is numbered ({@link #loads}) whether or not a meter is
+     * set: called before anything can see the model loaded (a pool, as it makes it its model), so that nothing sees it
+     * loaded by an earlier load's number. {@link #modelLoaded} then tells the meter.
+     *
+     * @return its number
+     */
+    public static long loadNumbered(String model) { return LOADS.merge(model, 1L, Long::sum); }
+
+    /**
+     * Tells this thread's meter, if any, that a load of {@code model} has succeeded ({@link UsageMeter#loaded}), once it is
+     * numbered ({@link #loadNumbered}): the meter may read the number it is.
      */
     public static void modelLoaded(String model, long bytes) {
-        LOADS.merge(model, 1L, Long::sum);
         UsageMeter m = CURRENT.get();
         if (m == null) return;
         try { m.loaded(model, bytes); }
