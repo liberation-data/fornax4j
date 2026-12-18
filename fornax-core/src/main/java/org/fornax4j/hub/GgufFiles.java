@@ -15,6 +15,12 @@ public final class GgufFiles {
 
     private static final Pattern SPLIT = Pattern.compile("(.*)-(\\d{5})-of-(\\d{5})\\.gguf", Pattern.CASE_INSENSITIVE);
 
+    /** Whether the path names a split GGUF's second or later file ({@code -00002-of-00003.gguf}), not the one to load. */
+    public static boolean isLaterPart(String path) {
+        Matcher m = SPLIT.matcher(path);
+        return m.matches() && Integer.parseInt(m.group(2)) > 1;
+    }
+
     /** Whether the path names a GGUF file, by its extension. */
     public static boolean isGguf(String path) { return path.toLowerCase(Locale.ROOT).endsWith(".gguf"); }
 

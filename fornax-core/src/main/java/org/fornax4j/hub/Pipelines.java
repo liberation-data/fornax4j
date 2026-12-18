@@ -12,7 +12,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * How data flows through a model's parts, for showing a model's anatomy (#899): one table, so an app draws the pipeline
@@ -307,12 +306,8 @@ public final class Pipelines {
      */
     private static final Role MORE_OF_THE_MODEL =
             new Role(DATA, "More of the model", "More of the model's weights, split across files", "gguf");
-    private static final Pattern LATER_SPLIT_PART = Pattern.compile("(?i).*-(\\d{5})-of-\\d{5}\\.gguf");
 
-    static boolean laterSplitPart(String role) {
-        var m = LATER_SPLIT_PART.matcher(role);
-        return m.matches() && Integer.parseInt(m.group(1)) > 1;
-    }
+    static boolean laterSplitPart(String role) { return GgufFiles.isLaterPart(role); }
 
     /** A set's roles that its table entry must have: all but a split GGUF's later files, which any gguf part takes. */
     private static List<String> tableRoles(ModelSet set) {
