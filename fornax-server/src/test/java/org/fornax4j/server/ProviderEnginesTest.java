@@ -2206,6 +2206,19 @@ class ProviderEnginesTest {
         assertEquals(busy + 1, fake.chats.get(), "the one whose client had gone never ran");
     }
 
+    /** A chat whose client had gone before its model was leased (as it was downloaded) loads nothing for it (#1054). */
+    @Test void aChatStoppedBeforeItsModelIsLeasedLoadsNothing() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            Stopper gone = new Stopper();
+            gone.stop();
+            int loaded = fake.loaded.size();
+            assertThrows(CancellationException.class,
+                    () -> e.chat("qwen3-0.6b", "{}", false, false, null, gone, LoadListener.NONE));
+            assertEquals(loaded, fake.loaded.size(), "nothing loaded for it");
+            assertEquals(0, fake.chats.get(), "never run");
+        }
+    }
+
     /**
      * End to end: a streamed batch chat whose client hangs up while it waits for the GPU leaves the gate's queue, and
      * is never run (#1054).
