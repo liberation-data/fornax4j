@@ -100,6 +100,17 @@ jobs:
           refs=$(jq -r '.aliases[]."script-ref"' jbang-catalog.json | sort -u)
           [ "$refs" = "org.fornax4j:fornax-cli:$released" ] \
             || { echo "::error::jbang-catalog.json's aliases don't all run org.fornax4j:fornax-cli:$released:" $refs; exit 1; }
+      # The docs are this release's, as the freeze (RELEASING.md step 1) made them: their org.fornax4j coordinates name the
+      # version, no sidebar page keeps its Next badge, and no "Next: <version>" note is left for it or an earlier release.
+      # Here only, not on main's pushes and pull requests: between releases main's docs name the last one.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: The docs name this release
+        working-directory: website
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: node scripts/docs-markdown.ts version --release "$VERSION"
 
   # Whether Maven Central has the engines' natives jars at native/natives.properties' artifact.version, each the jar
   # pinned there: then this release builds none (natives and metal-smoke are skipped) and its BOM and selector POM name

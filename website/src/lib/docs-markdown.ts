@@ -740,12 +740,13 @@ export const isVersion = (v: string): boolean => VERSION.test(v);
 
 /**
  * The Fornax4j release the docs pages document: the version in every `org.fornax4j:fornax-<module>:<version>` they
- * name, which release step 10 (RELEASING.md) sets right after a release, as it does in the README and the samples.
- * The platform natives jars (fornax-natives-<platform>, fornax-onnxruntime-<os>-<arch>, fornax-ffmpeg-<os>-<arch>) are
- * left out: they have a version of their own (RELEASING.md). The selector POM fornax-natives is at the release's.
+ * name, which a release's freeze (RELEASING.md step 1) sets to the release's, so its tag's docs, and its docs zip, name
+ * it. The platform natives jars (fornax-natives-<platform>, fornax-onnxruntime-<os>-<arch>, fornax-ffmpeg-<os>-<arch>)
+ * are left out: they have a version of their own (RELEASING.md). The selector POM fornax-natives is at the release's.
  * Docs naming no version, two versions, or a -SNAPSHOT are an error naming the pages: `npm test` runs it over the real
- * docs, so a half-done step 10 fails. The site's /docs.zip and /fornax4j-docs.md don't use it: they are the latest
- * release's own, labelled by that release (docs-release.ts).
+ * docs, so a half-done freeze fails, and the release workflow holds them to the version it releases (freezeProblemsOf).
+ * The site's /docs.zip and /fornax4j-docs.md don't use it: they are the latest release's own, labelled by that release
+ * (docs-release.ts).
  */
 export const releasedVersionOf = (sources: { file: string; text: string }[]): string => {
     const found = new Map<string, Set<string>>();
@@ -763,4 +764,58 @@ export const releasedVersionOf = (sources: { file: string; text: string }[]): st
         throw new FlattenError(`the docs name ${version}, not a release's version: ${where}`);
     }
     return version;
+};
+
+/** Compares two versions by their major, minor and patch numbers alone: 0.4.6-rc1 counts as 0.4.6. */
+const compareVersions = (a: string, b: string): number => {
+    const parts = (v: string) => v.split(/[.-]/).slice(0, 3).map(Number);
+    const [x, y] = [parts(a), parts(b)];
+    return x.map((n, i) => n - y[i]).find((d) => d !== 0) ?? 0;
+};
+
+/**
+ * What keeps the docs from being release <version>'s at its freeze (RELEASING.md step 1), each naming where: the pages'
+ * org.fornax4j coordinates name another version (or none, or several: releasedVersionOf); the sidebar (astro.config.mjs)
+ * still badges a page Next; or a page or data file still says "Next: <version>" (a `:::note[Next: 0.4.6]` aside) for
+ * this release or an earlier one. Notes for a later release may stay. The release workflow runs it before the tag, on
+ * the dry run too (`docs-markdown.ts version --release <version>`); main between releases names the last one, so
+ * nothing else does.
+ */
+export const freezeProblemsOf = (
+    pages: { file: string; text: string }[], data: { file: string; text: string }[], config: string, version: string,
+): string[] => {
+    const problems: string[] = [];
+    try {
+        const named = releasedVersionOf(pages);
+        if (named !== version) {
+            const naming = (p: { file: string; text: string }) => {
+                try {
+                    return releasedVersionOf([p]) === named;
+                } catch {
+                    return false;
+                }
+            };
+            const where = pages.filter(naming).map((p) => p.file);
+            problems.push(`the docs name Fornax4j ${named}, not ${version}: ${where.join(', ')}`);
+        }
+    } catch (e) {
+        if (!(e instanceof FlattenError)) {
+            throw e;
+        }
+        problems.push(e.message);
+    }
+    const next = [...nextPagesOf(config)];
+    if (next.length) {
+        problems.push(`astro.config.mjs still badges ${next.length} page${next.length > 1 ? 's' : ''} Next: ${next.join(', ')}`);
+    }
+    for (const { file, text } of [...pages, ...data]) {
+        text.split('\n').forEach((line, i) => {
+            for (const m of line.matchAll(/\bNext:\s*v?([0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.-]*)/g)) {
+                if (compareVersions(m[1], version) <= 0) {
+                    problems.push(`${file}:${i + 1} still says "${m[0]}"`);
+                }
+            }
+        });
+    }
+    return problems;
 };

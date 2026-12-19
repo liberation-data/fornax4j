@@ -13,6 +13,11 @@
  *   node scripts/docs-markdown.ts check <dist>
  *       fails, naming each, unless the built site has every download, the zip and the one file for the latest release
  *       (as recorded), and the page offering them
+ *   node scripts/docs-markdown.ts version [--release <version>]
+ *       prints the one Fornax4j version the pages' org.fornax4j coordinates name (releasedVersionOf), and fails unless
+ *       they name exactly one. With --release, fails unless the docs are that release's (freezeProblemsOf): they name
+ *       it, no sidebar page keeps its Next badge, and no "Next: <version>" note is left for it or an earlier release.
+ *       The release workflow runs it, on the dry run too, so a freeze (RELEASING.md step 1) that missed them fails
  *
  * Each fails, naming every page it can't flatten, rather than leave a page out. Node's standard library only.
  */
@@ -22,8 +27,8 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMPONENTS } from '../src/lib/docs-components.ts';
 import {
-    FlattenError, SITE, UNRELEASED, docsZip, flatten, fullTextOf, indexOf, isVersion, nextPagesOf, parseFrontMatter,
-    sidebarOf, unzip, urlPathOf, zipPathOf, type Page,
+    FlattenError, SITE, UNRELEASED, docsZip, flatten, freezeProblemsOf, fullTextOf, indexOf, isVersion, nextPagesOf,
+    parseFrontMatter, releasedVersionOf, sidebarOf, unzip, urlPathOf, zipPathOf, type Page,
 } from '../src/lib/docs-markdown.ts';
 import { docsRelease, isCi, siteDocs } from '../src/lib/docs-release.ts';
 import { DOWNLOADS, RECORD, checkSite, latestOf, type DocsRecord } from '../src/lib/downloads.ts';
@@ -80,7 +85,7 @@ const option = (name: string): string | undefined => {
     const i = args.indexOf(`--${name}`);
     return i >= 0 ? args[i + 1] : undefined;
 };
-const usage = 'usage: docs-markdown.ts release --version <version> [--commit <sha>] --out <dir> | site <dir> | check <dist>';
+const usage = 'usage: docs-markdown.ts release --version <version> [--commit <sha>] --out <dir> | site <dir> | check <dist> | version [--release <version>]';
 
 const checkCommit = (commit: string): string => {
     if (!/^[0-9a-f]{40}$/.test(commit)) {
@@ -169,6 +174,31 @@ if (command === 'release') {
         process.exit(1);
     }
     console.log(`${dist}: the docs downloads are there, /${DOWNLOADS.zip} and /${DOWNLOADS.single} for Fornax4j ${version}, the latest release`);
+} else if (command === 'version') {
+    const sourcesOf = (paths: string[]) => paths.sort().map((file) => ({ file: relative(website, file), text: readFileSync(file, 'utf8') }));
+    const pages = sourcesOf(files(docsDir));
+    const release = option('release');
+    if (release === undefined) {
+        try {
+            console.log(releasedVersionOf(pages));
+        } catch (e) {
+            console.error((e as Error).message);
+            process.exit(1);
+        }
+    } else {
+        if (!isVersion(release)) {
+            throw new Error(`not a version: ${release}`);
+        }
+        const dataDir = join(website, 'src/data');
+        const data = sourcesOf(readdirSync(dataDir).filter((f) => f.endsWith('.json')).map((f) => join(dataDir, f)));
+        const problems = freezeProblemsOf(pages, data, config, release);
+        if (problems.length) {
+            console.error(`The docs aren't Fornax4j ${release}'s: the freeze (RELEASING.md step 1) names the version in them `
+                + `and takes off every Next badge and note:\n  ${problems.join('\n  ')}`);
+            process.exit(1);
+        }
+        console.log(`The docs are Fornax4j ${release}'s: they name it, and nothing in them or the sidebar is marked Next for it`);
+    }
 } else {
     throw new Error(usage);
 }

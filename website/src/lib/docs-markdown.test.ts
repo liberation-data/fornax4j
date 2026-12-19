@@ -9,9 +9,9 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMPONENTS } from './docs-components.ts';
 import {
-    FORMAT, FlattenError, UNRELEASED, absolute, docsZip, flatten, fullTextOf, fullTextOfZip, indexOf, isVersion, manifestOf,
-    nextLineOf, nextPagesOf, parseFrontMatter, releasedVersionOf, sidebarOf, unzip as unzipEntries, urlPathOf, zip,
-    zipPathOf, type FlattenContext, type Page,
+    FORMAT, FlattenError, UNRELEASED, absolute, docsZip, flatten, freezeProblemsOf, fullTextOf, fullTextOfZip, indexOf,
+    isVersion, manifestOf, nextLineOf, nextPagesOf, parseFrontMatter, releasedVersionOf, sidebarOf, unzip as unzipEntries,
+    urlPathOf, zip, zipPathOf, type FlattenContext, type Page,
 } from './docs-markdown.ts';
 
 const URL_ = 'https://fornax4j.org/docs/guides/cli/';
@@ -442,6 +442,24 @@ test('the docs\' version: a pre-release counts, a code block\'s other numbers do
         doc('b.md', 'org.fornax4j:fornax-onnxruntime-linux-aarch64:1.29.0-1, org.fornax4j:fornax-onnxruntime-linux-x86_64:1.29.0-1'),
         doc('c.md', 'org.fornax4j:fornax-ffmpeg-macos-aarch64:9.1-1'),
     ]), '0.4.2');
+});
+
+test('the freeze\'s check: the docs name the release, no Next badge, no Next note for it or an earlier release', () => {
+    const doc = (file: string, text: string) => ({ file, text });
+    const pages = [doc('a.md', 'org.fornax4j:fornax-bom:0.4.6'), doc('b.md', ':::note[Next: 0.4.7]\nLater.\n:::')];
+    const sidebar = "sidebar: [{ label: 'Guides', items: [{ slug: 'docs/guides/cli' }] }]";
+    assert.deepEqual(freezeProblemsOf(pages, [], sidebar, '0.4.6'), []);
+    assert.deepEqual(freezeProblemsOf(pages, [], sidebar, '0.4.7'), [
+        'the docs name Fornax4j 0.4.6, not 0.4.7: a.md',
+        'b.md:1 still says "Next: 0.4.7"',
+    ]);
+    assert.deepEqual(freezeProblemsOf([...pages, doc('c.md', 'Before.\n:::note[Next: 0.4.6]')], [doc('d.json', '{"n": "Next: 0.4.5"}')],
+        "sidebar: [{ slug: 'docs/guides/cli', badge: 'Next' }]", '0.4.6'), [
+        'astro.config.mjs still badges 1 page Next: /docs/guides/cli/',
+        'c.md:2 still says "Next: 0.4.6"',
+        'd.json:1 still says "Next: 0.4.5"',
+    ]);
+    assert.match(freezeProblemsOf([doc('a.md', 'none')], [], sidebar, '0.4.6').join(), /name no Fornax4j version/);
 });
 
 // The real docs: every page flattens, and nothing of MDX is left outside code.
