@@ -1005,7 +1005,8 @@ public final class LocalModels {
      * name is looked up again, so the files found are the files resolved. Its id and its key in the pool are those
      * {@link #find} gives the name it was resolved from: the pool keys a model by name, so two equal values resolved
      * from two names are two entries in it, and a value resolved at a new commit leases what is loaded under its name
-     * at an older one. A path's file is its real path (a split GGUF's first file by its name, beside its later files),
+     * at an older one (a runtime with a {@link Gate} keys it by what it resolved to instead:
+     * {@link LocalRuntime#forCall(Resolved)}). A path's file is its real path (a split GGUF's first file by its name, beside its later files),
      * and a reference downloaded now is refused, as {@link #find} refuses one, when its header says it is no model for
      * the use.
      *

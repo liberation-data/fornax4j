@@ -51,6 +51,9 @@ import java.util.function.Consumer;
  * ({@code SharedState.put}), and makes the providers from their factories over that state: they then find models, and
  * keep them, as the server's own routes do.
  *
+ * <p>Whoever embeds it may set a {@link Gate} ({@link #gate(Gate)}), which then decides on every model before it is
+ * downloaded, leased or described through this API; each lease is checked against its decision. None by default.
+ *
  * <p>Internal plumbing for Fornax4j's own modules (the engine providers and the server), public only because they are
  * other modules; not an API for applications, and it may change in any release.
  */
@@ -969,11 +972,14 @@ public final class LocalRuntime implements AutoCloseable {
      * disk downloaded first and checked against what was resolved ({@link LocalModels#find(Resolved)}); or, when models
      * load only when told to ({@link Loading#EXPLICIT}), only if every file is on disk already, as such a call downloads
      * nothing, whatever resolved it. The {@link Found} carries the files resolved, but its key in the pool is the one
-     * its name has ({@link LocalModels#find(Resolved)}): the pool keys models by name, not by what was resolved, so a
-     * lease of it may share a model loaded by that name from other files (at an older commit).
+     * its name has ({@link LocalModels#find(Resolved)}): without a gate the pool keys models by name, not by what was
+     * resolved, so a lease of it may share a model loaded by that name from other files (at an older commit). With a
+     * {@link Gate} ({@link #gate(Gate)}), it is decided on as a run first, and keyed by what it resolved to: the same
+     * files share one loaded model whatever named them, and other files never lease another's load.
      *
      * @throws UnknownModelException    when models load only when told to, for a model not wholly on disk
      * @throws IllegalArgumentException as {@link LocalModels#find(Resolved)} throws it
+     * @throws GateRefusedException     as the gate refuses it
      */
     public Found forCall(Resolved model) {
         Gate g = gate;
