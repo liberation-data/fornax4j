@@ -20,6 +20,12 @@ import java.util.stream.Collectors;
  * whatever repo or commit each file was found at: where a file came from ({@link File#repo()}, {@link File#commit()},
  * {@link File#path()}) is kept beside it, for a rule about a repo or a commit, but isn't what it is.
  *
+ * <p>One limit: a model of the Hub whose file is found in a model folder, outside the Hub cache, resolves to that file
+ * by its path ({@code file:<real path>}), while the same model not on disk, or in the Hub cache, resolves to it by its
+ * content hash ({@code sha256:<hex>}). So two values of one model are not equal across those states, and a rule meant
+ * to hold in every state should compare {@link File#sha256()}, which a file by its path gives too (worked out from its
+ * contents when asked), rather than {@link #equals}, {@link #identity()} or {@link File#id()}.
+ *
  * <p>A value is resolved before anything is downloaded or loaded, so a caller can decide on it first; then
  * {@link LocalModels#find(Resolved)} (or {@link LocalModels#files(Resolved)}) downloads what isn't on disk yet, checked
  * against what was resolved, and gives the files resolved, with no second lookup by name in between.
@@ -122,7 +128,9 @@ public final class Resolved {
          * The SHA-256 of its contents, as lower-case hex: the Hub's, for a file it keeps in LFS; for a blob in the Hub
          * cache, its name; for a file by its path, or an LFS file copied into its snapshot where links fail, worked out
          * now from its contents the first time it is asked for, one hash per file at a time and kept while the file is
-         * unchanged. Empty for a file known by git's hash ({@link By#GIT_SHA1}), which {@link #id()} gives.
+         * unchanged. Empty for a file known by git's hash ({@link By#GIT_SHA1}), which {@link #id()} gives. Unlike
+         * {@link #id()}, it is the same for a Hub file found in a model folder (known by its path) as for that file not
+         * on disk or in the Hub cache, so it is what a rule meant to hold in every state compares.
          *
          * @throws java.io.UncheckedIOException when the file on disk has to be read and can't be
          */
@@ -135,7 +143,9 @@ public final class Resolved {
          * What it is, as a string: {@code sha256:<hex>} or {@code git-sha1:<hex>} for a file of the Hub, the same at
          * any repo, commit or path and in any state of the cache, or {@code file:<real path>} for one outside the Hub
          * cache. Reads the file only for an LFS file copied into its snapshot where links fail, whose SHA-256 is worked
-         * out as {@link #sha256()} works it out.
+         * out as {@link #sha256()} works it out. A Hub file found in a model folder, outside the Hub cache, is known by
+         * its path here, so its id differs from the {@code sha256:} one it has when not on disk; compare
+         * {@link #sha256()} for a rule meant to hold in every state.
          */
         public String id() {
             return switch (by) {

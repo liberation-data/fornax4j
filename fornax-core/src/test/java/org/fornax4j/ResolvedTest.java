@@ -465,5 +465,14 @@ class ResolvedTest {
         Files.write(put, content);
         assertEquals(Map.of("gguf", put), m.find(r).files());
         assertEquals(0, fake.contentRequests(), "nothing downloaded");
+
+        // the documented limit: resolved now, the folder's file is known by its path, so the value differs from the one
+        // resolved before it was there, and only sha256() is the same in both states
+        Resolved now = m.resolve(REPO + ":Q4_K_M", Capability.CHAT, true);
+        Resolved.File f = now.files().getFirst();
+        assertEquals(Resolved.By.PATH, f.by());
+        assertEquals("file:" + put.toRealPath(), f.id());
+        assertNotEquals(r, now);
+        assertEquals(r.files().getFirst().sha256(), f.sha256());
     }
 }
