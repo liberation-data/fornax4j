@@ -105,6 +105,9 @@ public final class FakeHub implements AutoCloseable {
 
     public void gate(String repo) { gated.add(repo); }
 
+    /** The Hub stops answering, as when the network goes down; its CDN still serves the transfers under way. */
+    public void stopHub() { hub.stop(0); }
+
     /** The repo's file list (and with it its card) fails with a server error; its files are still served. */
     public void unlist(String repo) { unlisted.add(repo); }
 

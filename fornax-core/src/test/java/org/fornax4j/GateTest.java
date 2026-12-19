@@ -307,6 +307,24 @@ class GateTest {
         assertTrue(runtime.models().downloaded(REF, Capability.CHAT));
     }
 
+    /** A download under way is cancelled with the Hub out of reach, decided on as what its download was decided on. */
+    @Test void aDownloadIsCancelledOffline() throws Exception {
+        fake.add(REPO, FILE, 1 << 20, true);
+        fake.pauseMillis = 50;
+        List<Resolved> on = new CopyOnWriteArrayList<>();
+        List<Gate.Kind> kinds = new CopyOnWriteArrayList<>();
+        runtime.gate((model, kind) -> {
+            on.add(model);
+            kinds.add(kind);
+        });
+        var d = runtime.download(REF);
+        fake.stopHub();
+        assertSame(d, runtime.cancel(d.set().id(), true).orElseThrow());
+        assertThrows(java.util.concurrent.CancellationException.class, () -> d.result().join());
+        assertEquals(List.of(Gate.Kind.DOWNLOAD, Gate.Kind.CANCEL), kinds);
+        assertSame(on.get(0), on.get(1), "decided on what the download was decided on");
+    }
+
     /** A gate removed or replaced takes its decisions, and which names share a model, with it. */
     @Test void aGateRemovedTakesItsStateWithIt() throws Exception {
         Path link = cachedReference();
