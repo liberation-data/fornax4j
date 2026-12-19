@@ -166,9 +166,10 @@ public final class LocalModels {
 
     /**
      * Checks each model before it is leased or pinned ({@link #lease}, {@link #pin}), refusing by throwing: its runtime's
-     * check that a {@link Gate} decided on it ({@link LocalRuntime#gate}); nothing without one.
+     * check that a {@link Gate} decided on it ({@link LocalRuntime#gate}); nothing without one. Gives the model as it is
+     * leased: with a gate, a variant ({@link Found#withFile}) keyed by its file's contents as well as its path.
      */
-    volatile Consumer<Found> admit = f -> {};
+    volatile java.util.function.UnaryOperator<Found> admit = f -> f;
     /**
      * With a {@link Gate}, a model's GGUF, given for its header to be read ({@link #gguf}: its chat template, for its
      * traits or a call's tools): the file of the files INFO was decided on, refusing by throwing
@@ -220,6 +221,14 @@ public final class LocalModels {
      * pool over these models keys a variant alike, and {@link #variantOf} reads any of them back.
      */
     public static String variantKey(String key, String role, Path real) { return key + VARIANT + role + " " + real + ")"; }
+
+    /**
+     * {@link #variantKey(String, String, Path)} with the file's SHA-256 after its path: a variant's key where a
+     * {@link Gate} decides on models, so that the file rewritten where it is is another model to the pool.
+     */
+    static String variantKey(String key, String role, Path real, String sha256) {
+        return key + VARIANT + role + " " + real + " sha256:" + sha256 + ")";
+    }
 
     /**
      * The key of the model a variant's key ({@link #variantKey}) is a variant of, which unloading that model unloads it
@@ -1504,7 +1513,7 @@ public final class LocalModels {
     <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
                                                        ModelPool.Admission admission, Object variant, boolean mustMatch,
                                                        Runnable waiting, Function<Found, M> loader) {
-        admit.accept(f);
+        f = admit.apply(f);
         leasing.accept(f);
         long size = sizeBytes(f, extraBytes);
         try { return pool.acquire(f.key(), size, slots, admission, variant, mustMatch, waiting, logged(f, loader)); }
@@ -1531,7 +1540,7 @@ public final class LocalModels {
      */
     <M extends AutoCloseable> void pin(Found f, long extraBytes, int slots, Object variant, boolean mustMatch,
                                        Function<Found, M> loader) {
-        admit.accept(f);
+        f = admit.apply(f);
         leasing.accept(f);
         long size = sizeBytes(f, extraBytes);
         try { pool.pin(f.key(), size, slots, variant, mustMatch, logged(f, loader)); }

@@ -322,4 +322,93 @@ class GateTest {
         assertEquals(key, runtime.poolKey(key), "keyed by its name again");
         assertEquals(0, runtime.decisionsHeld());
     }
+
+    /**
+     * A gate that holds a call's decision until a test lets it go, telling the test once it is asked: a gate set while a
+     * call is being decided on.
+     */
+    static Gate holding(java.util.concurrent.CountDownLatch asked, java.util.concurrent.CountDownLatch go) {
+        return (model, kind) -> {
+            asked.countDown();
+            try { go.await(); }
+            catch (InterruptedException e) { throw new IllegalStateException(e); }
+        };
+    }
+
+    /** A gate replaced while a call is decided on is asked in its turn: the call goes as the gate set now decides. */
+    @Test void aGateReplacedDuringACallIsAskedAgain() throws Exception {
+        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
+        var asked = new java.util.concurrent.CountDownLatch(1);
+        var go = new java.util.concurrent.CountDownLatch(1);
+        runtime.gate(holding(asked, go));
+        var call = java.util.concurrent.CompletableFuture.runAsync(() -> chat(local.toString()));
+        assertTrue(asked.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        List<Gate.Kind> now = new CopyOnWriteArrayList<>();
+        runtime.gate((model, kind) -> {
+            now.add(kind);
+            throw new GateRefusedException(model, kind, "not now");
+        });
+        go.countDown();
+        var e = assertThrows(java.util.concurrent.ExecutionException.class, () -> call.get(10, java.util.concurrent.TimeUnit.SECONDS));
+        assertInstanceOf(GateRefusedException.class, e.getCause());
+        assertEquals(List.of(Gate.Kind.RUN), now, "the gate set now was asked");
+        assertEquals(List.of(), provider.loaded);
+        assertEquals(0, runtime.decisionsHeld());
+    }
+
+    /** A gate removed while a call is decided on leaves the call to go as calls do without one. */
+    @Test void aGateRemovedDuringACallLeavesItUngated() throws Exception {
+        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
+        var asked = new java.util.concurrent.CountDownLatch(1);
+        var go = new java.util.concurrent.CountDownLatch(1);
+        runtime.gate(holding(asked, go));
+        var call = java.util.concurrent.CompletableFuture.runAsync(() -> chat(local.toString()));
+        assertTrue(asked.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        runtime.gate(null);
+        go.countDown();
+        call.get(10, java.util.concurrent.TimeUnit.SECONDS);
+        assertEquals(1, provider.loaded.size());
+        assertEquals(LocalModels.key(Capability.CHAT, local.toString()), provider.loaded.getFirst().key(), "keyed by its name");
+        assertEquals(0, runtime.decisionsHeld());
+    }
+
+    /** A gate replaced while a listing's sizes are decided on is asked too, before anything is read. */
+    @Test void aGateReplacedDuringAListingIsAskedAgain() throws Exception {
+        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
+        var asked = new java.util.concurrent.CountDownLatch(1);
+        var go = new java.util.concurrent.CountDownLatch(1);
+        runtime.gate(holding(asked, go));
+        var sizes = java.util.concurrent.CompletableFuture.supplyAsync(() -> runtime.sizes(local.toString(), Capability.CHAT));
+        assertTrue(asked.await(10, java.util.concurrent.TimeUnit.SECONDS));
+        runtime.gate((model, kind) -> { throw new GateRefusedException(model, kind, "not now"); });
+        go.countDown();
+        var e = assertThrows(java.util.concurrent.ExecutionException.class, () -> sizes.get(10, java.util.concurrent.TimeUnit.SECONDS));
+        assertInstanceOf(GateRefusedException.class, e.getCause());
+    }
+
+    /**
+     * A file in place of a model's own, rewritten where it is: leased as a model of its own, loaded from the bytes
+     * decided on, never as the load of the bytes it had.
+     */
+    @Test void aFileInPlaceOfAModelsOwnRewrittenLoadsAnew() throws Exception {
+        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
+        Path other = Files.write(dir.resolve("other.gguf"), InProcessDownloadTest.chatGguf(3072));
+        List<String> decidedOn = new CopyOnWriteArrayList<>(), loadedFrom = new CopyOnWriteArrayList<>();
+        runtime.gate((model, kind) -> { if (model.use().isEmpty()) decidedOn.add(model.files().getFirst().sha256().orElseThrow()); });
+        java.util.function.Function<Found, AutoCloseable> loader = f -> {
+            try { loadedFrom.add(ResolvedTest.sha256(Files.readAllBytes(f.files().get("gguf")))); }
+            catch (Exception e) { throw new IllegalStateException(e); }
+            return () -> {};
+        };
+        Found before = runtime.forCall(local.toString(), Capability.CHAT).withFile("gguf", other);
+        try (var lease = runtime.models().lease(before, 0, 1, loader)) { assertNotNull(lease); }
+        Files.write(other, InProcessDownloadTest.chatGguf(4096));
+        Found after = runtime.forCall(local.toString(), Capability.CHAT).withFile("gguf", other);
+        try (var lease = runtime.models().lease(after, 0, 1, loader)) { assertNotNull(lease); }
+        assertEquals(2, decidedOn.size());
+        assertNotEquals(decidedOn.get(0), decidedOn.get(1));
+        assertEquals(decidedOn, loadedFrom, "each lease loaded the bytes decided on");
+        try (var lease = runtime.models().lease(after, 0, 1, loader)) { assertNotNull(lease); }
+        assertEquals(2, loadedFrom.size(), "the same bytes again share the load");
+    }
 }
