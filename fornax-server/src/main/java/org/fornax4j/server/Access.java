@@ -3,6 +3,7 @@ package org.fornax4j.server;
 import org.fornax4j.Gate;
 import org.fornax4j.Resolved;
 import org.fornax4j.hub.ModelCatalog;
+import org.fornax4j.hub.ModelSet;
 import org.fornax4j.internal.CallScope;
 
 import java.io.IOException;
@@ -12,6 +13,7 @@ import java.util.LinkedHashSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /**
@@ -101,33 +103,53 @@ final class Access {
     // ---- decision ----
 
     /**
+     * The catalogue sets the list has let through, by id: what decides on the optional groups run beside them
+     * ({@link #besideADecidedModel}). Only listed sets go in, so it holds at most the catalogue's.
+     */
+    private final Set<String> decidedSets = ConcurrentHashMap.newKeySet();
+
+    /**
      * The runtime's gate: lets {@code model} through when the allowed-models file lists its id, the name it was asked
-     * by, or the SHA-256 of its main file, or when it is a catalogue set's files run beside a call's model
-     * ({@link #besideFromCatalogue}). Which models run doesn't depend on who asks, so work with no request behind it
+     * by, or the SHA-256 of its main file, or when it is files the runtime runs beside a model the list let through
+     * ({@link #besideADecidedModel}). Which models run doesn't depend on who asks, so work with no request behind it
      * (the server's own at start, a plugin's) is decided on alike.
      *
      * @throws ApiError a 403 for a model the file doesn't list
      */
     void check(Resolved model, Gate.Kind kind) {
-        if (allowed.contains(model.id()) || allowed.contains(model.name()) || besideFromCatalogue(model)) return;
-        String sha = allowed.stream().anyMatch(Access::sha256) ? mainSha256(model) : null;
-        if (sha != null && allowed.contains(sha)) return;
+        if (listed(model)) {
+            if (model.use().isPresent() && ModelCatalog.byName(model.id()).isPresent()) decidedSets.add(model.id());
+            return;
+        }
+        if (model.use().isEmpty() && besideADecidedModel(model)) return;
         throw new ApiError(403, "permission_error", "this model isn't one this server runs for its callers", null,
                 "forbidden");
     }
 
+    /** Whether the file lists {@code model}: by its id, the name it was asked by, or the SHA-256 of its main file. */
+    private boolean listed(Resolved model) {
+        if (allowed.contains(model.id()) || allowed.contains(model.name())) return true;
+        String sha = allowed.stream().anyMatch(Access::sha256) ? mainSha256(model) : null;
+        return sha != null && allowed.contains(sha);
+    }
+
     /**
-     * Whether {@code model} is the files of a catalogue set an engine runs beside a call's model (a live
-     * transcription's VAD, an image set's prompt upsampler, {@code <set>+<group>}): they have no use of their own and
-     * are picked by the catalogue, not named by a caller, so they run with the model the call was let through for, and
-     * the file needn't list them. A file a request names in place of a model's own (an image's {@code text_encoder}) is
-     * decided on by its real path, which names no catalogue set, so the file must list it, by real path or SHA-256.
+     * Whether {@code model}, resolved with no use, is files the runtime itself runs beside a model, picked by the
+     * catalogue rather than named by a caller, so the file needn't list them: a catalogue set's optional group
+     * ({@code <set>+<group>}: an image set's prompt upsampler), once the list has let its set through; or a set of a
+     * kind that is only ever such files (a live transcription's VAD). A catalogue set with a use of its own, asked for
+     * as such files, is decided on as the model it is; and a file a request names in place of a model's own (an
+     * image's {@code text_encoder}) is decided on by its real path, so the file must list it, by real path or SHA-256.
      */
-    private static boolean besideFromCatalogue(Resolved model) {
-        if (model.use().isPresent()) return false;
+    private boolean besideADecidedModel(Resolved model) {
         String name = model.name();
-        int group = name.indexOf('+');
-        return ModelCatalog.byName(group < 0 ? name : name.substring(0, group)).isPresent();
+        int plus = name.lastIndexOf('+');
+        if (plus >= 0) {
+            String set = name.substring(0, plus), group = name.substring(plus + 1);
+            return decidedSets.contains(set)
+                    && ModelCatalog.byName(set).flatMap(s -> s.optionalGroup(group)).isPresent();
+        }
+        return ModelCatalog.byName(name).filter(s -> s.kind() == ModelSet.Kind.VAD).isPresent();
     }
 
     /** The SHA-256 of the model's main file where it is on disk and known; else null. */

@@ -189,6 +189,46 @@ class AccessTest {
         assertEquals(403, ApiError.server(e).status);
     }
 
+    /**
+     * Only a companion kind (a VAD) runs unlisted as files beside a model: a catalogue set of a kind with a use of its
+     * own, asked for through the runtime as such files, is decided on as the model it is.
+     */
+    @Test void aModelAskedForAsFilesBesideAModelIsHeldToTheList() throws Exception {
+        start(b -> b.allowedModels(allowed(CHAT + "\n" + VIDEO + "\n")));
+        var runtime = engines.runtime();
+        var e = assertThrows(org.fornax4j.GateRefusedException.class, () -> runtime.companionForCall(
+                runtime.resolveCompanionForCall(OTHER, org.fornax4j.hub.ModelSet.Kind.CHAT)));
+        assertEquals(403, ApiError.server(e).status);
+    }
+
+    /**
+     * A set's optional group (an image set's prompt upsampler) runs as its set does: refused for a set not listed, and
+     * let through once its set, listed, has been.
+     */
+    @Test void aSetsGroupIsDecidedOnByItsSet() throws Exception {
+        String image = "flux3-klein";
+        var set = ModelCatalog.require(image);
+        for (var p : set.parts()) {
+            Path f = dir.resolve("models").resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, ProviderEnginesTest.header(1024));
+        }
+        for (var p : set.group(ModelCatalog.UPSAMPLER).parts()) {   // in a folder named for each file's repo
+            Path f = dir.resolve("models").resolve(p.primary().repo()).resolve(p.primary().file());
+            Files.createDirectories(f.getParent());
+            Files.write(f, p.role().equals(ModelCatalog.UPSAMPLER_PROMPTS) ? "{}".getBytes()
+                    : ProviderEnginesTest.header(1024));
+        }
+        start(b -> b.allowedModels(allowed(CHAT + "\n")));
+        var e = assertThrows(org.fornax4j.GateRefusedException.class,
+                () -> engines.runtime().groupForCall(image, ModelCatalog.UPSAMPLER, Map.of()));
+        assertEquals(403, ApiError.server(e).status);
+        server.close();
+        start(b -> b.allowedModels(allowed(image + "\n")));
+        engines.runtime().forCall(image, org.fornax4j.api.Capability.IMAGE);
+        assertFalse(engines.runtime().groupForCall(image, ModelCatalog.UPSAMPLER, Map.of()).files().isEmpty());
+    }
+
     /** A gate refusal that isn't the list's (a file changed after it was decided on) is a 503 naming no path. */
     @Test void aRefusalNotTheListsIsAGeneric503() {
         var e = ApiError.server(new RuntimeException(new org.fornax4j.GateRefusedException(null, null,
