@@ -488,6 +488,34 @@ class GpuGateTest {
     }
 
     /**
+     * The window slides: once a starved spell's parks have left it, the call parks as before, an occasional live call
+     * holding it until the linger after it, rather than staying starved for the rest of its life.
+     */
+    @Test
+    void aStarvedSpellLeavesTheWindow() throws Exception {
+        GpuGate g = starving("test", LINGER, WINDOW);   // starved at 500 ms parked
+        var batch = closed(g.enter(WorkClass.BATCH, "an image"));
+        step(batch);
+        var chat = g.enter(WorkClass.INTERACTIVE, "a long chat");
+        yieldingAt(batch, () -> false).get(5, TimeUnit.SECONDS);   // starved at half the window
+        chat.close();
+        assertEquals(1, batch.job().starvedSteps(), batch.job().toString());
+
+        Thread.sleep(WINDOW.toMillis() + 200);   // running free, its park out of the window
+        var live = g.enter(WorkClass.LIVE, "a decode");
+        var resumed = yieldingAt(batch, () -> false);
+        awaitParked(g);
+        Thread.sleep(50);
+        long closedAt = System.nanoTime();
+        live.close();
+        resumed.get(5, TimeUnit.SECONDS);
+        long after = System.nanoTime() - closedAt;
+        assertTrue(after >= LINGER.toNanos() - TimeUnit.MILLISECONDS.toNanos(5), "went on " + after / 1e6
+                + " ms after the live call, inside the linger: still starved");
+        assertEquals(1, batch.job().starvedSteps(), batch.job().toString());
+    }
+
+    /**
      * Background work has no bound: a background call kept parked by interactive work for four windows runs no step,
      * where a batch call would have run one at half a window.
      */
