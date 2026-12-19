@@ -315,6 +315,51 @@ class FileHashesTest {
         assertEquals(1, hashes.hashed(), "one read, its failure shared");
     }
 
+    /** A read stuck in the OS (a stalled mount): it ends only when released, and a close waits for it, as a file channel's does. */
+    static final class StuckInTheOs implements ReadableByteChannel {
+        final CountDownLatch reading = new CountDownLatch(1), release = new CountDownLatch(1), left = new CountDownLatch(1);
+        volatile boolean open = true;
+
+        @Override public int read(ByteBuffer b) throws IOException {
+            reading.countDown();
+            try { release.await(); } catch (InterruptedException e) { throw new InterruptedIOException(); }
+            finally { left.countDown(); }
+            throw new AsynchronousCloseException();
+        }
+
+        @Override public boolean isOpen() { return open; }
+
+        @Override public void close() throws IOException {
+            open = false;
+            try { left.await(); } catch (InterruptedException e) { throw new InterruptedIOException(); }
+        }
+    }
+
+    /**
+     * A read whose close waits for it fails its waiters at its deadline all the same, and doesn't hold up the deadlines
+     * of other files' hashes.
+     */
+    @Test void aCloseThatWaitsHoldsUpNoDeadline() throws Exception {
+        Path file = Files.writeString(dir.resolve("f"), "contents"), other = Files.writeString(dir.resolve("g"), "other");
+        StuckInTheOs stuck = new StuckInTheOs();
+        var hashes = new FileHashes(8, p -> {}, Duration.ofMillis(200), p -> p.equals(file.toRealPath()) ? stuck : new Stalled());
+        ExecutorService pool = Executors.newFixedThreadPool(3, Thread.ofPlatform().daemon().factory());
+        try {
+            Future<String> hasher = pool.submit(() -> hashes.sha256(file));
+            assertTrue(stuck.reading.await(5, TimeUnit.SECONDS));
+            Future<String> waiter = pool.submit(() -> hashes.sha256(file));
+            Future<String> elsewhere = pool.submit(() -> hashes.sha256(other));
+            for (Future<String> f : List.of(waiter, elsewhere)) {   // each deadline is about 1.2 s; a waiter's own wait, 5 s past it
+                var failed = assertThrows(ExecutionException.class, () -> f.get(4, TimeUnit.SECONDS));
+                assertTrue(failed.getCause().getMessage().contains("deadline"), failed.getCause().getMessage());
+            }
+            assertFalse(hasher.isDone(), "the first read is still stuck");
+        } finally {
+            stuck.release.countDown();
+            pool.shutdown();
+        }
+    }
+
     /** A read that stops when the reading thread is interrupted. */
     static final class StopsOnInterrupt implements ReadableByteChannel {
         final CountDownLatch reading = new CountDownLatch(1);

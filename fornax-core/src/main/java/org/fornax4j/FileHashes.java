@@ -238,8 +238,9 @@ final class FileHashes {
     /**
      * Its SHA-256, and git's hash of it too where asked, as of {@code size} bytes, in one read; null when it doesn't
      * have that many bytes (it changed). Fails when not done by the hash's deadline, which is set before the file is
-     * opened: then the file is closed, which ends a read that waits, and the hash fails and lets its file go at once,
-     * for its waiters and later askers, even while an open that waits (a pipe, a stalled mount) holds this thread.
+     * opened: then the hash fails and lets its file go at once, for its waiters and later askers, even while an open
+     * or a read that waits (a pipe, a stalled mount) holds this thread, and the file is closed on a thread of its own,
+     * which ends a read that waits.
      */
     private Hashes digest(Path real, long size, boolean git, Running mine) {
         if (!Files.isRegularFile(real))
@@ -248,9 +249,10 @@ final class FileHashes {
         AtomicReference<ReadableByteChannel> opened = new AtomicReference<>();
         ScheduledFuture<?> deadline = DEADLINES.schedule(() -> {
             late.set(true);
-            close(opened.get());
             mine.hashes().completeExceptionally(late(real));
             running.remove(real, mine);
+            ReadableByteChannel in = opened.get();   // a close waits for a read stuck in the OS: not on this clock's thread
+            if (in != null) Thread.ofPlatform().daemon().name("fornax-hash-close").start(() -> close(in));
         }, mine.until() - System.nanoTime(), TimeUnit.NANOSECONDS);
         try (ReadableByteChannel in = reader.open(real)) {
             opened.set(in);
