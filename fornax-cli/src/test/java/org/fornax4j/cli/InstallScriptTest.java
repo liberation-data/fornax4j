@@ -6,6 +6,7 @@ import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -104,8 +105,13 @@ class InstallScriptTest {
         e.put("FORNAX_TEST_JAVA_HOME", script(tmp.resolve("no-java-home/java_home"), "exit 1\n").toString());
         e.putAll(env);
         Process p = pb.start();
-        // the script is smaller than a pipe holds, so this doesn't wait on the shell reading it
-        try (var stdin = p.getOutputStream()) { if (piped) Files.copy(script, stdin); }
+        // fed beside the read below, as curl feeds it: a pipe may hold less than the script (16 KiB at first on macOS),
+        // and a shell that stops early leaves the rest unread, as curl's
+        var stdin = p.getOutputStream();
+        if (!piped) stdin.close();
+        else Thread.startVirtualThread(() -> {
+            try (stdin) { Files.copy(script, stdin); } catch (IOException ignored) {}
+        });
         String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         return new Run(p.waitFor(), out);
     }
@@ -890,6 +896,11 @@ class InstallScriptTest {
                 new Case("a driver in a folder with a space, among XDG_DATA_DIRS", () -> gpuAdvice("0x10de",
                         List.of("/opt/a b/vulkan/icd.d/nvidia_icd.json"), VULKAN,
                         Map.of("XDG_DATA_DIRS", "/usr/local/share::/opt/a b:/srv/share")),
+                        out -> out.contains("GPU:     NVIDIA") && !out.contains("No Vulkan driver")),
+                // split unquoted, /u* was a glob, which matched /usr and never the folder of that name
+                new Case("a driver in a folder with a glob character, last in XDG_DATA_DIRS before a colon",
+                        () -> gpuAdvice("0x10de", List.of("/u*/vulkan/icd.d/nvidia_icd.json"), VULKAN,
+                                Map.of("XDG_DATA_DIRS", "/srv/share:/u*:")),
                         out -> out.contains("GPU:     NVIDIA") && !out.contains("No Vulkan driver")),
                 new Case("drivers in HOME's folders, with no XDG_* set", () -> gpuAdvice("0x1002 0x10de",
                         List.of(home + "/.config/vulkan/icd.d/radeon_icd.json",
