@@ -1,6 +1,7 @@
 package org.fornax4j.api.plugin;
 
 import java.net.URI;
+import java.util.Optional;
 
 /**
  * Code a Fornax4j Server runs inside its own process, sharing its loaded models and its memory budget, rather than a
@@ -18,6 +19,14 @@ import java.net.URI;
  * <p>The server calls {@link #start} once, after its models given to start with have loaded and before it answers
  * requests, and {@link #stop} once as it stops, before its models are unloaded. A plugin whose {@code start} throws
  * stops the server from starting, its message naming the plugin.
+ *
+ * <p>A plugin may also supply the server's extension points for an organisation's own access rules and records: who
+ * is asking ({@link #identifier}), whether they may ({@link #accessPolicy}), what was done ({@link #usageRecorder}) and
+ * which models may run ({@link #allowedModels}). A plugin supplies one only where the server's settings name it for
+ * that point (the plugins file's {@code caller}, {@code decision}, {@code record} and {@code allowed-models} lines, or
+ * the server builder's), so loading a plugin never changes who may call the server; and a named plugin that doesn't
+ * supply its point stops the server from starting. Each is asked for once, as the server loads its plugins, before
+ * {@link #start}; the server calls it only once it answers requests, after {@code start} has returned.
  */
 public interface ServerPlugin {
 
@@ -61,4 +70,28 @@ public interface ServerPlugin {
      * goes on.
      */
     void stop() throws Exception;
+
+    /**
+     * Who is asking, in place of the server's API keys ({@link Identifier}), where the server's settings name this
+     * plugin for it ({@code caller = NAME}); empty (the default) for none.
+     */
+    default Optional<Identifier> identifier() { return Optional.empty(); }
+
+    /**
+     * The organisation's rules on who may do what with which model ({@link AccessPolicy}), where the server's settings
+     * name this plugin for them ({@code decision = NAME}); empty (the default) for none.
+     */
+    default Optional<AccessPolicy> accessPolicy() { return Optional.empty(); }
+
+    /**
+     * The organisation's record of what was used ({@link UsageRecorder}), where the server's settings name this plugin
+     * for it ({@code record = NAME}); empty (the default) for none.
+     */
+    default Optional<UsageRecorder> usageRecorder() { return Optional.empty(); }
+
+    /**
+     * The models the server may run ({@link AllowedModels}), where the server's settings name this plugin for them
+     * ({@code allowed-models = NAME}); empty (the default) for none.
+     */
+    default Optional<AllowedModels> allowedModels() { return Optional.empty(); }
 }

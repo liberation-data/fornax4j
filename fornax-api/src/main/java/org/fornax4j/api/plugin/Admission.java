@@ -11,8 +11,10 @@ import java.util.Objects;
  *                  empty for a request from no allowed web page
  * @param preflight whether it is a CORS preflight that may go on, which the plugin answers with 204 and
  *                  {@code headers}, and nothing else
+ * @param caller    who is asking, for a request admitted by {@link PluginGuard#admit(RequestHead)}; null for one
+ *                  refused, for a preflight, and from the guard's other methods
  */
-public record Admission(Refusal refusal, Map<String, String> headers, boolean preflight) {
+public record Admission(Refusal refusal, Map<String, String> headers, boolean preflight, Caller caller) {
 
     /**
      * A refusal: the HTTP status to answer with (401, 403 or 503), a short code ({@code invalid_api_key},
@@ -28,6 +30,13 @@ public record Admission(Refusal refusal, Map<String, String> headers, boolean pr
     public Admission {
         headers = Map.copyOf(Objects.requireNonNull(headers, "headers"));
         if (refusal != null && preflight) throw new IllegalArgumentException("a refused request isn't a preflight to answer");
+        if (caller != null && (refusal != null || preflight))
+            throw new IllegalArgumentException("only a request admitted, not a preflight, has a caller");
+    }
+
+    /** An admission with no caller, as {@link PluginGuard#admit(String, String, String, String)} gives it. */
+    public Admission(Refusal refusal, Map<String, String> headers, boolean preflight) {
+        this(refusal, headers, preflight, null);
     }
 
     /** Whether the request may go on. */
