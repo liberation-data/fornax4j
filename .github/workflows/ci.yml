@@ -61,6 +61,13 @@ jobs:
       - name: Check install.sh
         run: shellcheck website/public/install.sh
 
+      # The shells InstallScriptTest runs install.sh with besides bash, which FORNAX_TEST_ALL_SHELLS makes it fail on
+      # when missing, rather than skip; dash is already Ubuntu's sh.
+      - name: Install the shells install.sh is tested with
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh busybox mksh > /dev/null
+          echo FORNAX_TEST_ALL_SHELLS=1 >> "$GITHUB_ENV"
+
       # How the release decides whether to build ONNX Runtime's and ffmpeg's jars or take Maven Central's (#793, #894),
       # against a made-up Central. The release runs it with no chance to try it first.
       - name: Test the release's natives check
@@ -190,6 +197,13 @@ jobs:
         with:
           # the build job's cache serves both; this one only reads it
           cache-read-only: true
+
+      # The shells InstallScriptTest runs install.sh with besides bash, which FORNAX_TEST_ALL_SHELLS makes it fail on
+      # when missing, as in the build job.
+      - name: Install the shells install.sh is tested with
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends zsh busybox mksh > /dev/null
+          echo FORNAX_TEST_ALL_SHELLS=1 >> "$GITHUB_ENV"
 
       - name: Test on Java 22
         run: ./gradlew --no-daemon test -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64

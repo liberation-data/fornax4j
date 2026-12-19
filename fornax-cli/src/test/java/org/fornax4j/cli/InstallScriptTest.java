@@ -13,11 +13,14 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -40,7 +43,10 @@ class InstallScriptTest {
     @TempDir Path tmp;
     Path home;
     Path dist;
-    /** The shell install() runs the script with. */
+    /**
+     * The shell install() runs the script with, and its options ("bash --posix"); with -s last ("zsh -s"), the script
+     * goes to it on stdin, as it does from curl ... | zsh.
+     */
     String shell = "sh";
 
     record Run(int code, String output) {}
@@ -83,11 +89,14 @@ class InstallScriptTest {
     }
 
     Run install(Path script, Map<String, String> env) throws Exception {
-        var pb = new ProcessBuilder(shell, script.toString()).redirectErrorStream(true);
+        boolean piped = shell.endsWith(" -s");
+        List<String> command = new ArrayList<>(List.of(shell.split(" ")));
+        if (!piped) command.add(script.toString());
+        var pb = new ProcessBuilder(command).redirectErrorStream(true);
         Map<String, String> e = pb.environment();
         for (String v : List.of("FORNAX_JAVA", "FORNAX_HOME", "FORNAX_BIN_DIR", "FORNAX_VERSION", "XDG_DATA_HOME",
-                "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "XDG_CONFIG_HOME", "FORNAX_TEST_ROOT",
-                "FORNAX_TEST_JAVA_HOME", "FORNAX_DATA_DIR")) e.remove(v);
+                "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "XDG_CONFIG_HOME", "XDG_DATA_DIRS",
+                "XDG_CONFIG_DIRS", "FORNAX_TEST_ROOT", "FORNAX_TEST_JAVA_HOME", "FORNAX_DATA_DIR")) e.remove(v);
         e.put("HOME", home.toString());
         e.put("JAVA_HOME", Path.of(LauncherTest.java()).getParent().getParent().toString());
         e.put("FORNAX_DIST_URL", "file://" + dist);
@@ -95,6 +104,8 @@ class InstallScriptTest {
         e.put("FORNAX_TEST_JAVA_HOME", script(tmp.resolve("no-java-home/java_home"), "exit 1\n").toString());
         e.putAll(env);
         Process p = pb.start();
+        // the script is smaller than a pipe holds, so this doesn't wait on the shell reading it
+        try (var stdin = p.getOutputStream()) { if (piped) Files.copy(script, stdin); }
         String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         return new Run(p.waitFor(), out);
     }
@@ -112,10 +123,22 @@ class InstallScriptTest {
 
     Run installOnLinux() throws Exception { return installOnLinux(Map.of()); }
 
-    /** Runs the script with zsh from here on, as a user may; skips the test where there's no zsh. */
+    /** Runs the script with zsh from here on, as a user may; skips the test where there's no zsh, but fails on CI. */
     void withZsh() {
-        assumeTrue(Stream.of(System.getenv("PATH").split(":")).anyMatch(d -> Files.isExecutable(Path.of(d, "zsh"))));
+        assumeTrue(shellThere("zsh"), "no zsh on PATH");
         shell = "zsh";
+    }
+
+    /**
+     * Whether the shell command is on PATH, for a test to skip it where it isn't; with FORNAX_TEST_ALL_SHELLS set (as
+     * ci.yml sets it) it fails instead, so a shell CI no longer installs can't go untested unseen.
+     */
+    static boolean shellThere(String command) {
+        boolean there =
+                Stream.of(System.getenv("PATH").split(":")).anyMatch(d -> Files.isExecutable(Path.of(d, command)));
+        if (System.getenv("FORNAX_TEST_ALL_SHELLS") != null)
+            assertTrue(there, "no " + command + " on PATH, which FORNAX_TEST_ALL_SHELLS asks for");
+        return there;
     }
 
     Path link() { return home.resolve(".local/bin/fornax"); }
@@ -824,7 +847,7 @@ class InstallScriptTest {
         Map<String, String> e = new HashMap<>(Map.of("PATH", fake + ":" + System.getenv("PATH"), "FORNAX_TEST_ROOT", root.toString()));
         e.putAll(env);
         Run r = installOnLinux(e);
-        assertEquals(0, r.code(), r.output());
+        assertEquals(0, r.code(), shell + ": " + r.output());
         return r.output();
     }
 
@@ -846,6 +869,59 @@ class InstallScriptTest {
                 Map.of("XDG_DATA_DIRS", "/usr/share:/data/share"));
         assertTrue(found.contains("GPU:     NVIDIA"), found);
         assertFalse(found.contains("No Vulkan driver") || found.contains("bad substitution"), found);
+    }
+
+    /** What everyShellSaysTheSame runs the script with, where it's on PATH: sh first, which the rest must match. */
+    static final List<String> SHELLS =
+            List.of("sh", "dash", "bash --posix", "bash", "zsh", "zsh -s", "busybox sh", "mksh");
+
+    /** A machine gpuAdvice sets up and runs the script on, and what sh must say there. */
+    record Case(String name, Callable<String> run, Predicate<String> right) {}
+
+    @Test
+    void everyShellSaysTheSame() throws Exception {
+        // zsh, even as sh, once stopped at a nested ${HOME:-} in a list it split with IFS=: (a bad substitution), and
+        // before that at a glob that matched nothing
+        List<Case> cases = List.of(
+                new Case("no GPU card", () -> gpuAdvice(null, List.of(), VULKAN), out -> !out.contains("GPU:")),
+                new Case("two GPUs and a connector", () -> gpuAdvice("0x1002 0x10de", List.of(), VULKAN),
+                        out -> out.contains("GPU:     AMD, NVIDIA") && out.contains("No Vulkan driver for the AMD GPU")
+                                && out.contains("No Vulkan driver for the NVIDIA GPU")),
+                new Case("a driver in a folder with a space, among XDG_DATA_DIRS", () -> gpuAdvice("0x10de",
+                        List.of("/opt/a b/vulkan/icd.d/nvidia_icd.json"), VULKAN,
+                        Map.of("XDG_DATA_DIRS", "/usr/local/share::/opt/a b:/srv/share")),
+                        out -> out.contains("GPU:     NVIDIA") && !out.contains("No Vulkan driver")),
+                new Case("drivers in HOME's folders, with no XDG_* set", () -> gpuAdvice("0x1002 0x10de",
+                        List.of(home + "/.config/vulkan/icd.d/radeon_icd.json",
+                                home + "/.local/share/vulkan/icd.d/nvidia_icd.json"), VULKAN),
+                        out -> out.contains("GPU:     AMD, NVIDIA") && !out.contains("No Vulkan driver")),
+                new Case("no Vulkan loader", () -> gpuAdvice("0x1002", List.of(), "libm.so.6"),
+                        out -> out.contains("No Vulkan loader (libvulkan.so.1) found")));
+        List<String> shells = SHELLS.stream().filter(s -> shellThere(s.split(" ")[0])).toList();
+        for (Case c : cases) {
+            String first = null;
+            for (String s : shells) {
+                shell = s;
+                try (Stream<Path> all = Files.walk(home)) {   // a new install each time, in the same place
+                    all.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+                }
+                Files.createDirectories(home);
+                String out = c.run().call(), what = s + ", " + c.name() + ":\n" + out;
+                for (String error : List.of("bad substitution", "no matches found", "parameter not set", "unbound")) {
+                    assertFalse(out.contains(error), what);
+                }
+                String last = out.strip().lines().reduce((a, b) -> b).orElseThrow();
+                assertTrue(last.contains("fornax chat qwen3-4b"), what);   // the PATH and first-run advice
+                // gpuAdvice's folders have a number in their names that differs from run to run
+                String normal = out.replace(tmp.toString(), "<tmp>").replaceAll("<tmp>/(root|bin)\\d+", "<tmp>/$1");
+                if (first == null) {
+                    assertTrue(c.right().test(out), what);
+                    first = normal;
+                } else {
+                    assertEquals(first, normal, what);
+                }
+            }
+        }
     }
 
     @Test
