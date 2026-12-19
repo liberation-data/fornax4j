@@ -1,6 +1,7 @@
 package org.fornax4j.sd;
 
 import org.fornax4j.InProcessProvider;
+import org.fornax4j.LocalRuntime;
 import org.fornax4j.LocalModels.Found;
 import org.fornax4j.api.Capability;
 import org.fornax4j.api.FornaxConfig;
@@ -174,11 +175,22 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
         Found upsampled(Found f, Runnable starting) {
             if (files == null) return f;
             checkOpen();
+            // decided on as files run beside the set, where a gate decides on models, before any is read; and each
+            // checked to be the file decided on just before the upsampler loads
+            LocalRuntime.Beside upsampler = runtime().groupForCall(id, ModelCatalog.UPSAMPLER, files);
+            PromptUpsampler.Loader checked = new PromptUpsampler.Loader() {
+                @Override public PromptUpsampler.Model load(Path gguf, Path mmproj) {
+                    upsampler.check().run();
+                    return upsamplers.load(gguf, mmproj);
+                }
+
+                @Override public long bytes(Path gguf, Path mmproj) { return upsamplers.bytes(gguf, mmproj); }
+            };
             starting.run();
-            long bytes = PromptUpsampler.bytes(files, upsamplers);
+            long bytes = PromptUpsampler.bytes(upsampler.files(), upsamplers);
             String c = holding(id, Capability.IMAGE, "upsampling its prompt", bytes, () -> {
                 try {
-                    return PromptUpsampler.drawable(PromptUpsampler.upsample(files, prompt, references, upsamplers));
+                    return PromptUpsampler.drawable(PromptUpsampler.upsample(upsampler.files(), prompt, references, checked));
                 } catch (IOException e) {
                     throw new UncheckedIOException(e);
                 }
@@ -211,7 +223,7 @@ public final class DiffusionProvider extends InProcessProvider implements ImageE
     private UnaryOperator<Found> encoder(ImageRequest request) {
         if (request.textEncoder() == null) return UnaryOperator.identity();
         Path encoder = ImageGeneration.textEncoder(request.textEncoder(), runtime().settings().hub());
-        return f -> ImageGeneration.withTextEncoder(f, encoder);
+        return f -> ImageGeneration.withTextEncoder(runtime(), f, encoder);
     }
 
     /** {@link #edit}'s requests, checked as it says, before anything loads. */

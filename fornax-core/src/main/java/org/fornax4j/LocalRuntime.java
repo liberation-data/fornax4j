@@ -1041,6 +1041,79 @@ public final class LocalRuntime implements AutoCloseable {
         return files;
     }
 
+    /**
+     * Files a call runs beside its model, as {@link #groupForCall} gives them: by role, and {@code check}, which its
+     * caller runs just before its engine opens them, refusing ({@link GateRefusedException}) a file that isn't the one
+     * decided on any more; nothing without a gate.
+     */
+    public record Beside(Map<String, Path> files, Runnable check) {}
+
+    /**
+     * The files of a catalogue set's optional group that a call runs beside its model ({@link ModelSet#group}: an
+     * image set's prompt upsampler), which its caller found on disk ({@code found}, by role): never downloaded for a
+     * call. Without a gate, {@code found} as it is, with nothing to check. With one, the group resolved from the disk
+     * ({@link LocalModels#resolveGroup}), decided on as files run beside a model ({@link Gate.Kind#RUN}, no use), each
+     * pinned to its contents, and given as decided on, with a check that each is still the file decided on (and that a
+     * gate set since lets it), as a lease checks a model's files.
+     *
+     * @throws GateRefusedException     as the gate refuses them, or for a file changed while they were decided on
+     * @throws UnknownModelException    with a gate, for a group not all on disk
+     * @throws IllegalArgumentException with a gate, for an id that is no catalogue set with the group
+     */
+    public Beside groupForCall(String id, String group, Map<String, Path> found) {
+        Gating g = gating;
+        if (g.gate() == null) return new Beside(found, () -> {});
+        Resolved r = models.resolveGroup(id, group);
+        Map<Path, Pinned> before = before(r);
+        decide(g.gate(), r, Gate.Kind.RUN);
+        Map<String, Path> files = models.files(r);   // all on disk: nothing downloads
+        Decided d = new Decided(r, same(r, before, pins(r, files)));
+        Gating by = since(g, r, Gate.Kind.RUN);
+        return new Beside(files, () -> { if (since(by, r, Gate.Kind.RUN).gate() != null) check(d); });
+    }
+
+    /**
+     * {@code f}, found for a call ({@link #forCall}), with {@code file} in {@code role} in place of its own
+     * ({@link Found#withFile}: an image set with another text encoder). Without a gate, as {@link Found#withFile} gives
+     * it. With one, the file is decided on first, as a file run beside the model ({@link Gate.Kind#RUN}, no use), before
+     * anything reads it, and pinned to its contents with the model's other files: its key in the pool has its contents
+     * as well as its path ({@link LocalModels#variantKey(String, String, Path, String)}), so the file rewritten where it
+     * is loads anew, and its lease is checked against what was decided here.
+     *
+     * @throws GateRefusedException  as the gate refuses the file, for a model no decision found, or for a file changed
+     *                               while it was decided on
+     * @throws IllegalStateException for a role this model has no file in
+     * @throws java.io.UncheckedIOException when the file's real path can't be read (it is gone)
+     */
+    public Found withFile(Found f, String role, Path file) {
+        Gating g = gating;
+        Found v = f.withFile(role, file);
+        if (g.gate() == null) return v;
+        Decided base;
+        synchronized (decided) { base = decided.get(f); }
+        if (base == null) throw notDecided(f);
+        Path real = v.files().get(role);
+        Resolved beside = models.resolveFile(role, real);
+        Map<Path, Pinned> before = before(beside);
+        decide(g.gate(), beside, Gate.Kind.RUN);
+        Map<Path, Pinned> pinned = same(beside, before, pins(beside, Map.of(role, real)));
+        Map<Path, Pinned> files = new LinkedHashMap<>(base.files());
+        files.remove(f.files().get(role));
+        files.putAll(pinned);
+        Pinned p = pinned.get(real);
+        Found keyed = new Found(LocalModels.variantKey(f.key(), role, p.real(), p.sha256()), v.id(), v.use(), v.files(),
+                v.set());
+        synchronized (decided) {   // kept only as the gate set now decided, on the model as it decided on it
+            if (gating.epoch() == g.epoch() && decided.get(f) == base) {
+                decided.put(keyed, new Decided(base.model(), files));
+                prune();
+                return keyed;
+            }
+        }
+        if (since(g, beside, Gate.Kind.RUN).gate() == null) return v;   // the gate removed meanwhile: as without one
+        throw notDecided(f);   // the model's own decision went with the gate replaced: a call finds it again
+    }
+
     /** What was resolved, refused when models load only when told to and it isn't wholly on disk: a call downloads nothing then. */
     private Resolved fetchable(Resolved r) {
         if (settings.loading() == Loading.EXPLICIT) models.requireOnDisk(r);

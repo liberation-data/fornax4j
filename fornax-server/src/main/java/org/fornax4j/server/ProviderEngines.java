@@ -602,8 +602,8 @@ final class ProviderEngines implements Engines {
      * encoder Fornax4j can read, or one of another shape than the set's own, is a 400 on {@code text_encoder} in the
      * words {@code fornax image --text-encoder} refuses it with.
      */
-    private static void withTextEncoder(Found f, Path encoder) {
-        checkField("text_encoder", () -> ImageGeneration.withTextEncoder(f, encoder));
+    private void withTextEncoder(Found f, Path encoder) {
+        checkField("text_encoder", () -> ImageGeneration.withTextEncoder(runtime, f, encoder));
     }
 
     /**

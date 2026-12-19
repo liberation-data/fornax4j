@@ -1005,6 +1005,25 @@ public final class LocalModels {
     }
 
     /**
+     * The files of the optional group {@code group} of the catalogue set {@code id} names ({@link ModelSet#group}: an
+     * image set's prompt upsampler), resolved from the disk alone as {@link #resolve} resolves a model's, as files run
+     * beside a model: what a {@link Gate} decides them on ({@link LocalRuntime#groupForCall}). Never downloaded.
+     *
+     * @throws IllegalArgumentException for an id that is no catalogue set, or a set without the group
+     * @throws UnknownModelException    for a group not all on disk
+     * @throws UncheckedIOException     when the disk fails
+     */
+    Resolved resolveGroup(String id, String group) {
+        ModelSet set = ModelCatalog.byName(id).orElseThrow(() -> new IllegalArgumentException(id + " is no catalogue set"))
+                .group(group);
+        if (!hub.status(set).available())
+            throw new UnknownModelException(set.id() + " isn't all on disk here, and is never downloaded for a call");
+        Resolved r = new Resolved(set.id(), null, resolveFiles(set, set.id()), null, set, false);
+        requireOnDisk(r);
+        return r;
+    }
+
+    /**
      * The files of a catalogue set that an engine runs beside a model ({@link #companion}), resolved as
      * {@link #resolve} resolves a model: refused as {@link #companion} refuses it, and found with
      * {@link #files(Resolved)}.
