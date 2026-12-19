@@ -9,9 +9,9 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMPONENTS } from './docs-components.ts';
 import {
-    FORMAT, FlattenError, UNRELEASED, absolute, docsZip, flatten, fullTextOf, fullTextOfZip, indexOf, isVersion, manifestOf,
-    nextLineOf, nextPagesOf, parseFrontMatter, releasedVersionOf, sidebarOf, unzip as unzipEntries, urlPathOf, zip,
-    zipPathOf, type FlattenContext, type Page,
+    FORMAT, FlattenError, SIDEBAR, UNRELEASED, absolute, docsZip, flatten, fullTextOf, fullTextOfZip, indexOf, isVersion,
+    manifestOf, nextLineOf, nextPagesOf, parseFrontMatter, releasedVersionOf, sidebarOf, unzip as unzipEntries, urlPathOf,
+    zip, zipPathOf, type FlattenContext, type Page,
 } from './docs-markdown.ts';
 
 const URL_ = 'https://fornax4j.org/docs/guides/cli/';
@@ -258,7 +258,7 @@ const pages: Page[] = [
     { path: 'docs/guides/cli.md', title: 'The fornax command', description: '', url: 'https://fornax4j.org/docs/guides/cli/', markdown: '# The fornax command\n\nRun it.\n' },
     { path: 'docs/extra.md', title: 'Extra', description: 'Not in the sidebar.', url: 'https://fornax4j.org/docs/extra/', markdown: '# Extra\n' },
 ];
-const sidebar = sidebarOf(`sidebar: [
+const sidebar = sidebarOf(`export const sidebar = [
     { label: 'Start here', items: [{ label: 'Introduction', link: '/docs/' }] },
     { label: 'Guides', items: [{ slug: 'docs/guides/cli', badge: { text: 'Next', variant: 'default' } }, 'docs/guides/gone'] },
 ]`);
@@ -287,7 +287,7 @@ test('the one-file docs name their version and commit when they have one; llms-f
 });
 
 test('the sidebar\'s Next badges give the next release\'s pages, by slug or link, the badge\'s keys in any order', () => {
-    const next = nextPagesOf(`sidebar: [
+    const next = nextPagesOf(`export const sidebar = [
         { label: 'Guides', items: [
             { slug: 'docs/guides/cli', badge: { text: 'Next', variant: 'default' } },
             { badge: { variant: 'note', text: 'Next' }, label: 'Server', link: '/docs/guides/server' },
@@ -480,8 +480,20 @@ test('the real docs name one released version', () => {
     assert.match(releasedVersionOf(all), /^[0-9]+\.[0-9]+\.[0-9]+$/);
 });
 
+test('the real sidebar, read as text, is the one astro.config.mjs imports', async () => {
+    type Item = string | { slug?: string; link?: string };
+    const { sidebar: real } = (await import('../sidebar.mjs')) as { sidebar: { label: string; items: Item[] }[] };
+    const urlOf = (item: Item): string => {
+        const url = typeof item === 'string' ? `/${item}` : item.link ?? `/${item.slug}`;
+        return url.endsWith('/') ? url : `${url}/`;
+    };
+    assert.deepEqual(sidebarOf(readFileSync(join(website, SIDEBAR), 'utf8')),
+        real.map((s) => ({ label: s.label, urls: s.items.map(urlOf) })));
+    assert.match(readFileSync(join(website, 'astro.config.mjs'), 'utf8'), /import \{ sidebar \} from '\.\/src\/sidebar\.mjs';/);
+});
+
 test('every page the real sidebar badges Next is a docs page', () => {
-    const next = nextPagesOf(readFileSync(join(website, 'astro.config.mjs'), 'utf8'));
+    const next = nextPagesOf(readFileSync(join(website, SIDEBAR), 'utf8'));
     const urls = new Set(files(docsDir).map((file) => urlPathOf(relative(docsDir, file))));
     for (const url of next) {
         assert.ok(urls.has(url), `${url} is badged Next but is no docs page`);

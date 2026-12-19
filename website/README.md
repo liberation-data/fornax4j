@@ -19,7 +19,7 @@ npm test          # src/lib's tests (node:test)
   differs from the source on its `master` in the line, the links, the names or the marks; on a push or the daily build
   it only warns, so the deploy goes ahead.
   The top bar's crumb home to liberation-data.com is the same on drivine.org and Desk: a change to one goes to all three.
-- The docs are Markdown in `src/content/docs/docs/`, served at `/docs/`; the sidebar is in `astro.config.mjs`.
+- The docs are Markdown in `src/content/docs/docs/`, served at `/docs/`; the sidebar is in `src/sidebar.mjs`, which `astro.config.mjs` imports.
   `src/styles/docs.css` gives Starlight the landing page's palette, and `src/components/docs/` holds its overrides:
   the fornax4j wordmark in the header, Share beside each page's title, the share card as each page's `og:image`, and
   a line to the docs' downloads under each page.

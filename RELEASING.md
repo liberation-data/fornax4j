@@ -18,7 +18,7 @@ messages until the release that has them is on Maven Central and its advisory is
 | 7 | **Studio:** `fornax.ref` is the tag's commit, `package.json` has its version, `npm test`, and the install checks for rpm and deb | the packaging jobs pass on the pull request and, by hand, the signed Mac build on main | maintainer, to merge |
 | 8 | **Studio's release:** publish `v<version>` as a pre-release, so that it isn't the latest before its downloads are there | the .deb, .rpm, .dmg and .zip are attached | maintainer, in `release`, once per workflow |
 | 9 | **Check what was attached:** each file's hash is that of the file in the release run's own artifacts, which that run tested (step 7's are another build) | then mark it the latest | |
-| 10 | **Site and docs:** the pull request that names the version in the README, guides and samples, `fornax.version` in `.github/metal-smoke/pom.xml`, and `VERSION` in `plugins/fornax4j/scripts/fornax` (with a new `version` in its `plugin.json`), and that takes the `Next` badge (`website/astro.config.mjs`) off every page the release now has, then the Website workflow | the live Studio links give the files whose hashes were checked, and the pull request's Skills plugin workflow passed | maintainer, to merge |
+| 10 | **Site and docs:** the pull request that names the version in the README, guides and samples, `fornax.version` in `.github/metal-smoke/pom.xml`, and `VERSION` in `plugins/fornax4j/scripts/fornax` (with a new `version` in its `plugin.json`), and that takes the `Next` badge (`website/src/sidebar.mjs`) off every page the release now has, then the Website workflow | the live Studio links give the files whose hashes were checked, and the pull request's Skills plugin workflow passed | maintainer, to merge |
 | 11 | **Main** goes to the next `-SNAPSHOT` (with step 10) | `gradle.properties` says it | |
 | 12 | **The train check:** `scripts/release-train.sh` | it says Studio, the catalog and the skills plugin are on the version (it doesn't look at the site or the docs; GitHub caches the plugin's and the catalog's files for 5 minutes). It also runs daily, and fails if one of them is behind for more than a day | |
 
@@ -198,7 +198,7 @@ release from before the single file (0.4.2 and earlier) it makes `fornax4j-docs.
 are exactly that release's docs. Its build fails if GitHub can't be reached, or the release has no docs zip yet; only
 `npm run dev`, away from CI, falls back to the working tree's pages, labelled an unreleased build. `/llms.txt` and
 `/llms-full.txt` are different: they are the site's current pages, built from main, and mark the pages the sidebar
-badges Next (`astro.config.mjs`) as the next release's, in llms.txt's line and under the page's title in
+badges Next (`src/sidebar.mjs`) as the next release's, in llms.txt's line and under the page's title in
 llms-full.txt. Take a page's Next badge off when a release has it: the build warns about a Next page the latest
 release already holds. `npm test` also fails unless the docs' `org.fornax4j:fornax-*` coordinates (not the engines', ONNX
 Runtime's or ffmpeg's platform jars, which have a version of their own) name one released version, which step 10 sets.
