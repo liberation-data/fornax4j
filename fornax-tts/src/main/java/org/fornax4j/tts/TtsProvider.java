@@ -3,14 +3,17 @@ package org.fornax4j.tts;
 import org.fornax4j.InProcessProvider;
 import org.fornax4j.LocalModels;
 import org.fornax4j.LocalModels.Found;
+import org.fornax4j.internal.CallScope;
 import org.fornax4j.internal.LoadListener;
 import org.fornax4j.api.Capability;
 import org.fornax4j.api.FornaxConfig;
 import org.fornax4j.api.Model;
 import org.fornax4j.api.Speaker;
 import org.fornax4j.api.Speech;
+import org.fornax4j.api.SpeechChunk;
 import org.fornax4j.api.Voice;
 import org.fornax4j.api.internal.Requests;
+import org.fornax4j.api.internal.SpeechStream;
 import org.fornax4j.api.internal.Wav;
 import org.fornax4j.api.spi.LocalProvider;
 import org.fornax4j.hub.ModelCatalog;
@@ -22,7 +25,9 @@ import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 
 /**
  * fornax-api's speech in-process, through llama.cpp's audio generation: with fornax-tts on the classpath,
@@ -92,6 +97,27 @@ public final class TtsProvider extends InProcessProvider {
                 return Wav.speech(spoken.audio().wav()).withSpeedMethod(spoken.method());
             });
             return speech.withTiming(timing.get());
+        }
+
+        /**
+         * Speech streamed as {@link Speaker#speakAsync} streams it, each piece spoken on a thread of its own, with the
+         * caller's {@link CallScope} key bound there as it is on the calling thread: who a call is for goes with it.
+         */
+        @Override public CompletableFuture<Void> speakAsync(String text, String voice, float speed, int sampleRate,
+                Consumer<SpeechChunk> onChunk) {
+            CallScope.Key key = CallScope.key();
+            Speaker caller = this;
+            return SpeechStream.speak(new Speaker() {
+                @Override public String id() { return caller.id(); }
+
+                @Override public Set<Capability> capabilities() { return caller.capabilities(); }
+
+                @Override public Speech speak(String t, String v, float s) { return CallScope.call(key, () -> caller.speak(t, v, s)); }
+
+                @Override public Speech speak(String t, String v, float s, int rate) {
+                    return CallScope.call(key, () -> caller.speak(t, v, s, rate));
+                }
+            }, text, voice, speed, sampleRate, onChunk);
         }
     }
 }
