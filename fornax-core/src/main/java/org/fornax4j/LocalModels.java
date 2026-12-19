@@ -170,11 +170,11 @@ public final class LocalModels {
      */
     volatile Consumer<Found> admit = f -> {};
     /**
-     * Whether a model's GGUF may be given for its header to be read now ({@link #gguf}: its chat template, for its
-     * traits or a call's tools): its runtime's {@link Gate} deciding INFO on it first, refusing by throwing
-     * ({@link LocalRuntime#gate}); always, without one.
+     * With a {@link Gate}, a model's GGUF, given for its header to be read ({@link #gguf}: its chat template, for its
+     * traits or a call's tools): the file of the files INFO was decided on, refusing by throwing
+     * ({@link LocalRuntime#gate}); null without one.
      */
-    volatile java.util.function.BiPredicate<String, Capability> mayRead = (id, use) -> true;
+    volatile java.util.function.BiFunction<String, Capability, Optional<Path>> readable;
     /** Told of each model as it is leased or pinned, once {@link #admit} lets it: for tests. */
     volatile Consumer<Found> leasing = f -> {};
 
@@ -1035,19 +1035,32 @@ public final class LocalModels {
         Capability use = base.use();
         boolean downloads = !r.onDisk();
         Map<String, Path> files = files(r);
-        Found f;
-        if (base.set() != null) f = new Found(base.key(), base.id(), use, files, base.set());
-        else {
-            Path main = files.get(r.files().get(0).role());
-            if (downloads && use != Capability.TRANSCRIPTION) {   // here just now, so its header is here to read
-                Capability actual = reread(base.id(), main);
-                checkNoUse(base.id());
-                checkExclusive(base.id(), use, actual);
-            }
-            f = new Found(base.key(), base.id(), use, Map.of(use == Capability.TRANSCRIPTION ? "model" : "gguf", main), null);
+        if (base.set() == null && downloads && use != Capability.TRANSCRIPTION) {   // here just now, so its header is here to read
+            Capability actual = reread(base.id(), files.get(r.files().get(0).role()));
+            checkNoUse(base.id());
+            checkExclusive(base.id(), use, actual);
         }
+        Found f = found(base, r, files);
         found.putIfAbsent(base.key(), f);
         return f;
+    }
+
+    /**
+     * The model resolved, wholly on disk, with the files it was resolved to, as {@link #find(Resolved)} finds it but not
+     * kept, as {@link #onDiskWithFiles} isn't: for what its files say of it to be read.
+     */
+    Found foundOnDisk(Resolved r) {
+        if (r.found() == null) throw new IllegalArgumentException(r.name() + " was resolved as files beside a model, not as one");
+        requireOnDisk(r);
+        return found(r.found(), r, files(r));
+    }
+
+    /** The model {@code base} names, with {@code files}, those {@code r} was resolved to. */
+    private static Found found(Found base, Resolved r, Map<String, Path> files) {
+        Capability use = base.use();
+        if (base.set() != null) return new Found(base.key(), base.id(), use, files, base.set());
+        Path main = files.get(r.files().get(0).role());
+        return new Found(base.key(), base.id(), use, Map.of(use == Capability.TRANSCRIPTION ? "model" : "gguf", main), null);
     }
 
     /**
@@ -1072,8 +1085,7 @@ public final class LocalModels {
             if (f.onDisk().isEmpty()) missing.put(f.role(), f);
         }
         if (missing.isEmpty()) return Collections.unmodifiableMap(out);
-        List<ModelSet.Part> parts = missing.values().stream().map(f -> new ModelSet.Part(f.role(), List.of(
-                new ModelSet.Source(f.named(), f.path().orElseThrow(), f.commit().orElseThrow(), f.knownSha256())))).toList();
+        List<ModelSet.Part> parts = missing.values().stream().map(LocalModels::pinned).toList();
         ModelSet pinned = new ModelSet(r.name(), r.set() == null ? null : r.set().kind(), r.name(), "files", parts, null,
                 false, List.of());
         log.accept("downloading " + r.name());
@@ -1091,6 +1103,29 @@ public final class LocalModels {
             out.put(e.getKey(), file);
         }
         return Collections.unmodifiableMap(out);
+    }
+
+    /** A file resolved, as a part to download at the commit it was resolved at, checked against the hash it was resolved with. */
+    private static ModelSet.Part pinned(Resolved.File f) {
+        return new ModelSet.Part(f.role(), List.of(
+                new ModelSet.Source(f.named(), f.path().orElseThrow(), f.commit().orElseThrow(), f.knownSha256())));
+    }
+
+    /**
+     * The set a download resolved ({@link #resolveDownload}) fetches, with each file of it the Hub names at a commit
+     * pinned to that commit and hash ({@link #files(Resolved)} pins them alike): a branch or tag that moves after it was
+     * resolved isn't followed, and a file the Hub then gives with another hash is refused, never downloaded.
+     */
+    ModelSet pinned(Resolved r) {
+        ModelSet set = r.set();
+        Map<String, Resolved.File> byRole = new java.util.HashMap<>();
+        r.files().forEach(f -> byRole.put(f.role(), f));
+        List<ModelSet.Part> parts = set.parts().stream().map(p -> {
+            Resolved.File f = byRole.get(p.role());
+            return f == null || f.named() == null || f.path().isEmpty() || f.commit().isEmpty() ? p : pinned(f);
+        }).toList();
+        return new ModelSet(set.id(), set.kind(), set.title(), set.engine(), parts, set.license(), set.gated(),
+                set.aliases(), set.capabilities(), set.optional(), set.fineTune());
     }
 
     /**
@@ -1401,12 +1436,12 @@ public final class LocalModels {
 
     /**
      * The model's GGUF, if it is on disk: a path, a model found for a request, a model known by name, or a cached
-     * catalogue or Hub file. Nothing is fetched. Given for its header to be read: with a {@link Gate}, only once it
-     * decides INFO on the model ({@link #mayRead}), and empty for a model it can't resolve.
+     * catalogue or Hub file. Nothing is fetched. Given for its header to be read: with a {@link Gate}, the file INFO is
+     * decided on first ({@link #readable}), and empty for a model it can't resolve.
      */
     public Optional<Path> gguf(String id, Capability use) {
-        Optional<Path> gguf = onDiskGguf(id, use);
-        return gguf.isPresent() && !mayRead.test(id, use) ? Optional.empty() : gguf;
+        var read = readable;
+        return read == null ? onDiskGguf(id, use) : read.apply(id, use);
     }
 
     /** {@link #gguf}, read from nothing: where the file is, for a listing to compare. */

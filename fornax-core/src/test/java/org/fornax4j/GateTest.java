@@ -277,4 +277,49 @@ class GateTest {
         var e = assertThrows(GateRefusedException.class, () -> runtime.forCall(local.toString(), Capability.CHAT));
         assertTrue(e.getMessage().contains("changed"), e.getMessage());
     }
+
+    /** A listing's sizes and a header read are of the files INFO was decided on: one rewritten meanwhile is refused. */
+    @Test void aHeaderIsReadFromTheFilesDecidedOn() throws Exception {
+        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
+        int[] size = {3072};
+        runtime.gate((model, kind) -> {
+            try { Files.write(local, InProcessDownloadTest.chatGguf(size[0]++)); }
+            catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+        });
+        var e = assertThrows(GateRefusedException.class, () -> runtime.sizes(local.toString(), Capability.CHAT));
+        assertTrue(e.getMessage().contains("changed"), e.getMessage());
+        assertThrows(GateRefusedException.class, () -> runtime.models().gguf(local.toString(), Capability.CHAT));
+        assertThrows(GateRefusedException.class, () -> runtime.facts(local.toString(), Capability.CHAT));
+    }
+
+    /** A download fetches the files decided on: when the Hub offers others by then, nothing is downloaded. */
+    @Test void aDownloadFetchesTheFilesDecidedOn() throws Exception {
+        fake.add(REPO, FILE, InProcessDownloadTest.chatGguf(4096), true);
+        runtime.gate((model, kind) -> {
+            if (kind == Gate.Kind.DOWNLOAD) fake.add(REPO, FILE, InProcessDownloadTest.chatGguf(5120), true);
+        });
+        var e = assertThrows(org.fornax4j.hub.HubException.class, () -> runtime.download(REF));
+        assertEquals(org.fornax4j.hub.HubException.Reason.CHECKSUM_MISMATCH, e.reason());
+        assertFalse(runtime.models().downloaded(REF, Capability.CHAT), "nothing downloaded");
+
+        runtime.gate((model, kind) -> {});   // the Hub's files as decided on: downloaded, and found by the name
+        runtime.download(REF).result().get();
+        assertTrue(runtime.models().downloaded(REF, Capability.CHAT));
+    }
+
+    /** A gate removed or replaced takes its decisions, and which names share a model, with it. */
+    @Test void aGateRemovedTakesItsStateWithIt() throws Exception {
+        Path link = cachedReference();
+        runtime.gate((model, kind) -> {});
+        chat(REF);
+        chat(link.toString());
+        String key = LocalModels.key(Capability.CHAT, link.toString());
+        assertNotEquals(key, runtime.poolKey(key), "shares the reference's model");
+        Found f = runtime.forCall(link.toString(), Capability.CHAT);
+        runtime.gate((model, kind) -> {});
+        assertThrows(GateRefusedException.class, () -> runtime.load(f), "decided on by the gate before");
+        runtime.gate(null);
+        assertEquals(key, runtime.poolKey(key), "keyed by its name again");
+        assertEquals(0, runtime.decisionsHeld());
+    }
 }

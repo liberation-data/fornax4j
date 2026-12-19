@@ -458,13 +458,19 @@ public final class LocalRuntime implements AutoCloseable {
     /**
      * Has {@code gate} decide on every model before it is used through this runtime's API, from now on; null (the
      * default) for none, when nothing is decided, resolved, hashed or asked of the Hub for it, and the runtime works as
-     * it did before there was a gate. Set by whoever embeds the runtime, before its first call. See {@link Gate} for what
-     * it covers.
+     * it did before there was a gate. Set by whoever embeds the runtime, before its first call. A gate removed or
+     * replaced takes what it decided with it: no lease follows from its decisions, and names it found sharing a model are
+     * keyed by their own names again (what each pooled model's contents are is kept, so new content still never leases an
+     * older load). See {@link Gate} for what it covers.
      */
     public void gate(Gate gate) {
-        this.gate = gate;
+        synchronized (decided) {
+            this.gate = gate;
+            decided.clear();
+            shared.clear();
+        }
         models.admit = gate == null ? f -> {} : this::admit;
-        models.mayRead = gate == null ? (id, use) -> true : this::informs;
+        models.readable = gate == null ? null : this::readable;
     }
 
     /** The threads async calls run on. */
@@ -1100,9 +1106,9 @@ public final class LocalRuntime implements AutoCloseable {
     public Sizes sizes(String id, Capability use) {
         if (!leases.containsKey(use)) return Sizes.UNKNOWN;
         try {
-            Found f = models.onDiskWithFiles(id, use).orElse(null);
+            Found f = informed(id, use);
             // by the provider a load goes to: for a catalogue set, the one that runs its engine ({@link #leases})
-            return f == null || !informs(id, use) ? Sizes.UNKNOWN
+            return f == null ? Sizes.UNKNOWN
                     : new Sizes(leases(f.id(), use).sizeBytes(f, contextNow(f)), LocalModels.diskBytes(f));
         } catch (GateRefusedException e) { throw e;   // refused: not "not known"
         } catch (RuntimeException | LinkageError e) {   // LinkageError: the engine's library, for a header, isn't here
@@ -1120,8 +1126,8 @@ public final class LocalRuntime implements AutoCloseable {
     public List<Voice> voices(String id, Capability use) {
         if (!leases.containsKey(use)) return List.of();
         try {
-            Found f = models.onDiskWithFiles(id, use).orElse(null);
-            return f == null || !informs(id, use) ? List.of() : List.copyOf(leases(f.id(), use).voices(f));
+            Found f = informed(id, use);
+            return f == null ? List.of() : List.copyOf(leases(f.id(), use).voices(f));
         } catch (GateRefusedException e) { throw e;   // refused: not "none"
         } catch (RuntimeException | LinkageError e) {   // as sizes: what can't be read is not known
             return List.of();
@@ -1149,8 +1155,8 @@ public final class LocalRuntime implements AutoCloseable {
     private Contexts contexts(String id, Capability use, java.util.function.Function<Found, Context> context) {
         if (!CONTEXT_USES.contains(use) || !leases.containsKey(use)) return Contexts.UNKNOWN;
         try {
-            Found f = models.onDiskWithFiles(id, use).orElse(null);
-            if (f == null || !informs(id, use)) return Contexts.UNKNOWN;
+            Found f = informed(id, use);
+            if (f == null) return Contexts.UNKNOWN;
             int window = window(f), size = context.apply(f).size();
             int has = size > 0 ? leases(f.id(), use).contextLength(f, size) : 0;
             return new Contexts(has > 0 ? has : -1, window > 0 ? window : -1);
@@ -1304,18 +1310,34 @@ public final class LocalRuntime implements AutoCloseable {
     }
 
     /**
-     * With a gate, INFO decided on the model by this name, on disk: true once let; false where it can't be resolved,
-     * and so has nothing to say of it. Before anything is read from its files for a listing or an open: its sizes,
-     * voices, contexts, facts, and its GGUF's header, its chat template among it ({@link LocalModels#gguf}).
+     * The model by this name, with its files, if they are on disk, for what they say of it to be read (its sizes, voices,
+     * contexts, facts, its GGUF's header): without a gate, as {@link LocalModels#onDiskWithFiles} finds it; with one,
+     * resolved, INFO decided on it, and found with exactly the files decided on, each checked as a lease checks it
+     * ({@link #same}): null where it can't be resolved, or isn't wholly on disk, and so has nothing to say of it.
+     *
+     * @throws GateRefusedException as the gate refuses it, or for a file changed while it was decided on
      */
-    private boolean informs(String id, Capability use) {
+    private Found informed(String id, Capability use) {
         Gate g = gate;
-        if (g == null) return true;
+        if (g == null) return models.onDiskWithFiles(id, use).orElse(null);
         Resolved r;
-        try { r = models.resolve(id, use, false); }
-        catch (RuntimeException e) { return false; }
+        Map<Path, Pinned> before;
+        try {
+            r = models.resolve(id, use, false);
+            if (!r.onDisk()) return null;
+            before = before(r);
+        } catch (GateRefusedException e) { throw e;
+        } catch (RuntimeException e) { return null; }
         decide(g, r, Gate.Kind.INFO);
-        return true;
+        same(r, before, before(r));
+        return models.foundOnDisk(r);
+    }
+
+    /** {@link LocalModels#gguf} with a gate: the GGUF of the files {@link #informed} decided on, or empty. */
+    private Optional<Path> readable(String id, Capability use) {
+        Found f = informed(id, use);
+        if (f == null) return Optional.empty();
+        return Optional.ofNullable(f.set() == null ? f.files().values().iterator().next() : f.files().get("gguf"));
     }
 
     /**
@@ -1494,21 +1516,32 @@ public final class LocalRuntime implements AutoCloseable {
      * a catalogue alias, an embedding model known by name, or an {@code org/name[@revision][:TAG]} reference, by
      * {@code fornax pull}'s rules ({@link LocalModels#downloadable}); or joins its download under way. Once on disk, the
      * model is served as if this were started with it ({@link LocalModels#requested}), downloads allowed or not: asking
-     * is the consent a request that quietly fetched a model wouldn't have.
+     * is the consent a request that quietly fetched a model wouldn't have. With a {@link Gate}, decided on first, and
+     * downloaded at the commit and files decided on ({@link LocalModels#pinned}): a file the Hub gives with another hash
+     * by then is refused ({@link HubException} of {@code CHECKSUM_MISMATCH}), as is a download under way of other files.
      *
      * @return the download, or null when the model is on disk already (and is served from now on)
      * @throws IllegalArgumentException for a path or a URL
      * @throws UnknownModelException    for a name that names no model, or a reference that isn't on the Hub
      * @throws IOException              as the hub's plan throws: {@link HubException} for too little disk
      *                                  ({@code DISK_SPACE}), a gated repo, offline
+     * @throws GateRefusedException     as the gate refuses it
      */
     public Downloads.Download download(String name) throws IOException {
         ModelSet set = models.downloadable(name);
         Gate g = gate;
-        if (g != null) decide(g, models.resolveDownload(set, models.use(name)), Gate.Kind.DOWNLOAD);
+        Resolved r = null;
+        if (g != null) {
+            r = models.resolveDownload(set, models.use(name));
+            decide(g, r, Gate.Kind.DOWNLOAD);
+            set = models.pinned(r);   // the commit and files decided on, however the name's revision moves since
+        }
         // served once on disk, before the download ends: a client following it never finds the model gone in between
         Downloads.Download d = downloads.start(set, settings.hub(), s -> requested(s.id()));
         if (d == null) requested(set.id());
+        else if (g != null && !d.set().equals(set))   // joined one under way, of other files than those decided on
+            throw new GateRefusedException(r, Gate.Kind.DOWNLOAD, name + " is being downloaded already, at other files "
+                    + "than those decided on");
         return d;
     }
 
