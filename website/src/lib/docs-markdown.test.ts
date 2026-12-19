@@ -489,7 +489,9 @@ test('the real sidebar, read as text, is the one astro.config.mjs imports', asyn
     };
     assert.deepEqual(sidebarOf(readFileSync(join(website, SIDEBAR), 'utf8')),
         real.map((s) => ({ label: s.label, urls: s.items.map(urlOf) })));
-    assert.match(readFileSync(join(website, 'astro.config.mjs'), 'utf8'), /import \{ sidebar \} from '\.\/src\/sidebar\.mjs';/);
+    const config = readFileSync(join(website, 'astro.config.mjs'), 'utf8');
+    assert.match(config, /import \{ sidebar \} from '\.\/src\/sidebar\.mjs';/);
+    assert.match(config, /^\s+sidebar$/m, 'astro.config.mjs gives Starlight the imported sidebar');
 });
 
 test('every page the real sidebar badges Next is a docs page', () => {
