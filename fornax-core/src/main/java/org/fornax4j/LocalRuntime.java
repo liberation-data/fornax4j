@@ -260,6 +260,8 @@ public final class LocalRuntime implements AutoCloseable {
     private volatile java.util.function.Predicate<String> savedPinned = id -> false;
     /** The context each model its host keeps pinned was pinned with ({@link #savedPins}), by id; 0 for none. */
     private volatile java.util.function.ToIntFunction<String> savedContext = id -> 0;
+    /** What decides on each model before it is used ({@link #gate(Gate)}): none unless its host sets one. */
+    private volatile Gate gate;
     /** Told of each model served as requested ({@link #requested}): nothing unless its host says. */
     private volatile Consumer<String> onRequested = id -> {};
     /**
@@ -432,6 +434,14 @@ public final class LocalRuntime implements AutoCloseable {
 
     /** Its providers' models by name: one, so the server's routes and its providers find a name alike, once. */
     public LocalModels models() { return models; }
+
+    /**
+     * Has {@code gate} decide on every model before it is used through this runtime's API, from now on; null (the
+     * default) for none, when nothing is decided, resolved, hashed or asked of the Hub for it, and the runtime works as
+     * it did before there was a gate. Set by whoever embeds the runtime, before its first call. See {@link Gate} for what
+     * it covers.
+     */
+    public void gate(Gate gate) { this.gate = gate; }
 
     /** The threads async calls run on. */
     ExecutorService executor() { return executor; }
@@ -1158,6 +1168,16 @@ public final class LocalRuntime implements AutoCloseable {
         if (tune.isPresent()) return ModelCatalog.byName(tune.get().base()).map(b -> tune.get().withBase(b.id()).toString()).orElse(n);
         if (settings.embeddings().keySet().stream().anyMatch(n::equalsIgnoreCase)) return models.canonical(n, Capability.EMBEDDING);
         return ModelRef.tryParse(n).map(ModelRef::toString).orElse(n);
+    }
+
+    /**
+     * Cancels the download of this id under way ({@link Downloads#cancel}), as a host's cancel and fornax-api's
+     * {@code Download.cancel} ask.
+     *
+     * @return the download cancelled; empty for none under way
+     */
+    public java.util.Optional<Downloads.Download> cancel(String id, boolean discardPartial) {
+        return downloads.cancel(id, discardPartial);
     }
 
     /** The downloads asked for here: those under way, and the last failure of each that failed. */

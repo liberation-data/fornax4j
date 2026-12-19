@@ -1,0 +1,59 @@
+package org.fornax4j;
+
+/**
+ * Decides, for whoever embeds a {@link LocalRuntime}, whether a model may be used for what is asked of it: set on the
+ * runtime with {@link LocalRuntime#gate(Gate)}, and none by default, when the runtime decides nothing and works as it
+ * always has. So that a host's rules about models (which may run, be loaded, pinned or downloaded) hold however a model
+ * was named, a decision is made on the model {@link Resolved resolved}, after the name is resolved and before anything
+ * is downloaded or leased, on the very value whose files are then used; and a lease of a model no decision let through
+ * is refused.
+ *
+ * <p>It covers callers that go through the runtime's own API: its providers' calls (sync, async and deferred), its
+ * loads, pins, unloads and unpins, its downloads and their cancels, its estimates and its listings' sizes, voices,
+ * contexts and facts. Code in the same JVM that uses fornax-core's internals directly ({@link LocalRuntime#pool()},
+ * {@link LocalRuntime#models()}, {@link LocalRuntime#downloads()}, {@link LocalRuntime#in}) is trusted, as is anyone
+ * who can write the model cache or the model files as the same OS user: the gate decides on what the runtime is asked,
+ * not on what such code does.
+ */
+@FunctionalInterface
+public interface Gate {
+
+    /** What is asked of a model. */
+    enum Kind {
+        /**
+         * A call runs on it, with the capability {@link Resolved#use()} names: found (downloaded first if need be) and
+         * leased. For files an engine runs beside a model ({@link LocalRuntime#companionForCall(Resolved)}), whose
+         * value has no use, the call they run beside.
+         */
+        RUN,
+        /** It is loaded and left in the pool ({@link LocalRuntime#load}, {@link LocalRuntime#warm}). */
+        LOAD,
+        /** It is pinned, by a host's request or by a call that pins a model its host keeps pinned. */
+        PIN,
+        /** It is unpinned. */
+        UNPIN,
+        /** It is unloaded, with its variants. */
+        UNLOAD,
+        /** It is downloaded into the cache, without loading it ({@link LocalRuntime#download}). */
+        DOWNLOAD,
+        /** Its download under way is cancelled ({@link LocalRuntime#cancel}). */
+        CANCEL,
+        /** What loading it would take is worked out ({@link LocalRuntime#estimate}). */
+        ESTIMATE,
+        /**
+         * What its files say of it is read for a listing, without loading it: its sizes, voices, contexts and facts
+         * ({@link LocalRuntime#sizes}, {@link LocalRuntime#voices}, {@link LocalRuntime#contexts},
+         * {@link LocalRuntime#facts}).
+         */
+        INFO
+    }
+
+    /**
+     * Lets {@code kind} be done with {@code model} by returning, or refuses it by throwing: a
+     * {@link GateRefusedException}, or any other exception, which the runtime throws as one with it as its cause. Called
+     * on the thread that asked, so a host can read who asked from that thread. It may ask the model's files for their
+     * SHA-256 ({@link Resolved.File#sha256()}): a file whose hash it asked for is then checked again when it is leased,
+     * and refused if it has changed since.
+     */
+    void check(Resolved model, Kind kind);
+}

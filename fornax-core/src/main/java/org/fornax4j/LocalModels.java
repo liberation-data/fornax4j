@@ -164,6 +164,9 @@ public final class LocalModels {
     /** The SHA-256s of files on disk that {@link Resolved.File#sha256()} was asked for: no other SHA-256 is worked out. */
     private final FileHashes hashes = new FileHashes();
 
+    /** Told of each model as it is leased or pinned ({@link #lease}, {@link #pin}): for tests. */
+    volatile Consumer<Found> leasing = f -> {};
+
     /** A model name, found: its key in the pool, its files by role, and its catalogue set (null for a file or reference). */
     public record Found(String key, String id, Capability use, Map<String, Path> files, ModelSet set) {
         /** The file in this role, which the loader needs: a set without it is a broken catalogue entry, not a bad request. */
@@ -1427,6 +1430,7 @@ public final class LocalModels {
     <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
                                                        ModelPool.Admission admission, Object variant, boolean mustMatch,
                                                        Runnable waiting, Function<Found, M> loader) {
+        leasing.accept(f);
         long size = sizeBytes(f, extraBytes);
         try { return pool.acquire(f.key(), size, slots, admission, variant, mustMatch, waiting, logged(f, loader)); }
         catch (UncheckedIOException e) { throw named(f, e); }
@@ -1452,6 +1456,7 @@ public final class LocalModels {
      */
     <M extends AutoCloseable> void pin(Found f, long extraBytes, int slots, Object variant, boolean mustMatch,
                                        Function<Found, M> loader) {
+        leasing.accept(f);
         long size = sizeBytes(f, extraBytes);
         try { pool.pin(f.key(), size, slots, variant, mustMatch, logged(f, loader)); }
         catch (UncheckedIOException e) { throw named(f, e); }
