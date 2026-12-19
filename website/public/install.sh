@@ -168,11 +168,12 @@ linked() {
 
 # Whether there is a Vulkan driver whose file's name has $1 in it, where the Vulkan loader looks (or NixOS or Flatpak
 # puts them), or the user names the drivers, whatever they're called. Mesa's software one (lvp) is no GPU's.
+# ${HOME-}, not ${HOME:-}: zsh, as sh with IFS=:, calls a :- inside another unquoted one a bad substitution.
 icd() (
     [ -z "${VK_DRIVER_FILES:-}${VK_ICD_FILENAMES:-}${VK_ADD_DRIVER_FILES:-}" ] || exit 0
     IFS=:
-    for dir in ${XDG_CONFIG_HOME:-${HOME:-}/.config} ${XDG_CONFIG_DIRS:-} /etc/xdg /etc /usr/local/etc \
-        ${XDG_DATA_HOME:-${HOME:-}/.local/share} ${XDG_DATA_DIRS:-} /usr/local/share /usr/share \
+    for dir in ${XDG_CONFIG_HOME:-${HOME-}/.config} ${XDG_CONFIG_DIRS:-} /etc/xdg /etc /usr/local/etc \
+        ${XDG_DATA_HOME:-${HOME-}/.local/share} ${XDG_DATA_DIRS:-} /usr/local/share /usr/share \
         /run/opengl-driver/share /usr/lib/x86_64-linux-gnu/GL; do
         for f in "$ROOT$dir"/vulkan/icd.d/*"$1"*.json; do if [ -f "$f" ]; then exit 0; fi; done
     done

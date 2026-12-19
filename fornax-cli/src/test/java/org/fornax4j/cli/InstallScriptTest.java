@@ -485,15 +485,14 @@ class InstallScriptTest {
     void saysWhenTheresNoVulkanLoader() throws Exception {
         // On Linux (uname stood in for, so a Mac runs it too), with an ldconfig that lists no libvulkan.so.1, then one
         Path fake = tmp.resolve("fake");
-        script(fake.resolve("uname"), "case \"$1\" in -s) echo Linux ;; -m) echo x86_64 ;; esac\n");
         script(fake.resolve("ldconfig"), "echo '\tlibc.so.6 (libc6,x86-64) => /lib64/libc.so.6'\n");
         String path = fake + ":" + System.getenv("PATH");
-        Run none = install(Map.of("PATH", path));
+        Run none = installOnLinux(Map.of("PATH", path));
         assertEquals(0, none.code(), none.output());
         assertTrue(none.output().contains("No Vulkan loader (libvulkan.so.1) found"), none.output());
 
         script(fake.resolve("ldconfig"), "echo '\tlibvulkan.so.1 (libc6,x86-64) => /lib64/libvulkan.so.1'\n");
-        Run there = install(Map.of("PATH", path));
+        Run there = installOnLinux(Map.of("PATH", path));
         assertEquals(0, there.code(), there.output());
         assertFalse(there.output().contains("No Vulkan loader"), there.output());
     }
@@ -816,11 +815,10 @@ class InstallScriptTest {
             Files.writeString(file, "{}");
         }
         Path fake = Files.createTempDirectory(tmp, "bin");
-        script(fake.resolve("uname"), "case $1 in -s) echo Linux ;; *) echo x86_64 ;; esac\n");
         script(fake.resolve("ldconfig"), "echo '" + libraries + "'\n");
         Map<String, String> e = new HashMap<>(Map.of("PATH", fake + ":" + System.getenv("PATH"), "FORNAX_TEST_ROOT", root.toString()));
         e.putAll(env);
-        Run r = install(e);
+        Run r = installOnLinux(e);
         assertEquals(0, r.code(), r.output());
         return r.output();
     }
@@ -829,7 +827,8 @@ class InstallScriptTest {
 
     @Test
     void checksTheGpuInZsh() throws Exception {
-        // zsh fails a glob that matches nothing and doesn't split $gpus unless the script runs it as sh
+        // zsh fails a glob that matches nothing, and doesn't split $gpus or the folders a driver may be in, unless the
+        // script runs it as sh
         assumeTrue(Stream.of(System.getenv("PATH").split(":")).anyMatch(d -> Files.isExecutable(Path.of(d, "zsh"))));
         shell = "zsh";
         String none = gpuAdvice(null, List.of(), VULKAN);
@@ -838,6 +837,11 @@ class InstallScriptTest {
         assertTrue(two.contains("GPU:     AMD, NVIDIA"), two);
         assertTrue(two.contains("No Vulkan driver for the AMD GPU"), two);
         assertTrue(two.contains("No Vulkan driver for the NVIDIA GPU"), two);
+        // and finds a driver, in a folder XDG_DATA_DIRS names among others
+        String found = gpuAdvice("0x10de", List.of("/data/share/vulkan/icd.d/nvidia_icd.json"), VULKAN,
+                Map.of("XDG_DATA_DIRS", "/usr/share:/data/share"));
+        assertTrue(found.contains("GPU:     NVIDIA"), found);
+        assertFalse(found.contains("No Vulkan driver") || found.contains("bad substitution"), found);
     }
 
     @Test
