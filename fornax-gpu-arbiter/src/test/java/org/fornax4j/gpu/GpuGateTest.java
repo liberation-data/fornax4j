@@ -17,6 +17,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -280,6 +282,129 @@ class GpuGateTest {
         } finally {
             stop.set(true);
             load.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    /** One of several interactive callers: its calls done, and the longest it took to enter one. */
+    record Caller(AtomicLong calls, AtomicLong worstEnter) {
+        Caller() { this(new AtomicLong(), new AtomicLong()); }
+    }
+
+    /**
+     * Several interactive callers at once, as several long chats sent with no priority are (#1045's case, with
+     * gpt-oss-20b chats beside an image): each caller's calls back to back, {@code gap} apart, far inside the linger,
+     * and the callers' starts staggered, so their calls overlap and the device is never free of interactive work.
+     */
+    static List<CompletableFuture<Void>> overlapping(GpuGate g, List<Caller> callers, Duration busy, Duration gap,
+                                                     Duration stagger, AtomicBoolean stop) {
+        List<CompletableFuture<Void>> running = new ArrayList<>();
+        for (int i = 0; i < callers.size(); i++) {
+            var c = callers.get(i);
+            long offset = i * stagger.toMillis();
+            running.add(runOnItsOwn(() -> {
+                try {
+                    Thread.sleep(offset);
+                    while (!stop.get()) {
+                        long t0 = System.nanoTime();
+                        try (var t = g.enter(WorkClass.INTERACTIVE, "a chat")) {
+                            c.worstEnter().accumulateAndGet(System.nanoTime() - t0, Math::max);
+                            Thread.sleep(busy);
+                        }
+                        c.calls().incrementAndGet();
+                        Thread.sleep(gap);
+                    }
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+            }));
+        }
+        return running;
+    }
+
+    /**
+     * Four interactive callers whose calls overlap throughout (#1045's case: long chats beside an image job), and a
+     * live call that comes mid-way: the batch call still finishes within the documented bound, about twice its time
+     * alone plus one window (plus the live call, which holds its step), by starved steps; maxPark plays no part; the
+     * interactive callers are never held up by it, each going on with its calls, entering at once; and the live call
+     * enters at once and goes first, the batch call running no step while it runs.
+     */
+    @Test
+    void aBatchCallFinishesBesideSeveralOverlappingInteractiveCallers() throws Exception {
+        GpuGate g = starving("test", LINGER, WINDOW);
+        // each caller's calls 150 ms, 30 ms apart, the four 45 ms apart: three or four running at any time, and no gap
+        // anywhere near the linger, 200 ms
+        Duration busy = Duration.ofMillis(150), gap = Duration.ofMillis(30), stagger = Duration.ofMillis(45);
+        Duration step = Duration.ofMillis(50), liveHold = Duration.ofMillis(400);
+        int steps = 20;
+        long entering = TimeUnit.MILLISECONDS.toNanos(250);   // a loaded machine's scheduling, as elsewhere here
+        List<Caller> callers = List.of(new Caller(), new Caller(), new Caller(), new Caller());
+        var stop = new AtomicBoolean();
+        var load = overlapping(g, callers, busy, gap, stagger, stop);
+        var turn = new AtomicReference<GpuGate.Turn>();
+        try {
+            Thread.sleep(300);   // all four under way: the call parks at its start
+            long[] before = callers.stream().mapToLong(c -> c.calls().get()).toArray();
+            var job = supplyOnItsOwn(() -> {
+                long t0 = System.nanoTime(), stepping = 0;
+                var batch = g.enter(WorkClass.BATCH, "IMAGE:beside chats");
+                turn.set(batch);
+                try (batch) {
+                    for (int i = 0; i < steps; i++) {
+                        long s0 = System.nanoTime();
+                        Thread.sleep(step);
+                        stepping += System.nanoTime() - s0;   // its time alone, as this machine runs it now
+                        batch.yieldPoint(() -> false);
+                    }
+                } catch (InterruptedException e) {
+                    throw new AssertionError(e);
+                }
+                return new long[] {System.nanoTime() - t0, stepping};
+            });
+
+            // a live call mid-way, once the call is past its first starved spell: it enters at once and goes first
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (turn.get() == null || turn.get().job().yieldPoints() < 5) {
+                assertTrue(System.nanoTime() < deadline, "never got to step 5: " + g.stats());
+                Thread.sleep(5);
+            }
+            long t0 = System.nanoTime();
+            var live = g.enter(WorkClass.LIVE, "a voice turn");
+            long liveEnter = System.nanoTime() - t0;
+            try {
+                awaitParked(g);   // its step under way when the live call came runs beside it; at the boundary it parks
+                long at = turn.get().job().yieldPoints();
+                Thread.sleep(liveHold.minus(Duration.ofMillis(100)));
+                assertTrue(g.stats().batchParked(), "parked while the live call runs: " + g.stats());
+                assertEquals(at, turn.get().job().yieldPoints(), "no step while a live call runs, starved or not");
+            } finally {
+                live.close();
+            }
+            assertTrue(liveEnter < entering, "the live call waited " + liveEnter / 1e6 + " ms to enter");
+
+            long[] took = job.get(30, TimeUnit.SECONDS);
+            var done = turn.get().job();
+            long ran = took[0], run = took[1], window = WINDOW.toNanos();
+            // the documented bound, 2R + W, the live call's hold on top, and a second for the threads' wakes
+            long bound = 2 * run + window + liveHold.toNanos() + TimeUnit.SECONDS.toNanos(1);
+            assertTrue(ran <= bound, "took " + ran / 1e6 + " ms, over " + bound / 1e6 + " ms (" + run / 1e6
+                    + " ms alone): " + done);
+            assertTrue(done.starvedSteps() > 0, done.toString());
+            assertEquals(0, done.maxParkSteps(), "the starvation bound, not maxPark: " + done);
+            assertEquals(done.starvedSteps(), g.stats().starvedSteps());
+            assertEquals(steps, done.yieldPoints(), done.toString());
+
+            // nor are the interactive callers held up: each went on with its calls throughout, entering at once
+            for (int i = 0; i < callers.size(); i++) {
+                var c = callers.get(i);
+                long calls = c.calls().get() - before[i];
+                assertTrue(calls >= ran / (busy.plus(gap).toNanos() * 2), "caller " + i + " made " + calls
+                        + " calls in " + ran / 1e6 + " ms");
+                assertTrue(c.worstEnter().get() < entering, "caller " + i + " waited " + c.worstEnter().get() / 1e6
+                        + " ms to enter");
+            }
+        } finally {
+            stop.set(true);
+            for (var f : load) f.get(5, TimeUnit.SECONDS);
         }
     }
 
