@@ -529,7 +529,7 @@ class DiffusionProviderTest {
         };
         String gguf = Path.of(upsamplerGguf()).getFileName().toString();
         try (var p = provider(loader)) {
-            runtime.gate((m, k) -> events.add(k + (m.use().isPresent() ? " set" : " beside") + " "
+            var key = runtime.gate((m, k) -> events.add(k + (m.use().isPresent() ? " set" : " beside") + " "
                     + m.files().stream().map(f -> f.onDisk().map(x -> x.getFileName().toString()).orElse("?")).toList()));
             ImageMaker flux3 = p.open("flux3-klein").as(ImageMaker.class);
             model.caption = "a".repeat(Requests.MAX_IMAGE_PROMPT + 1);   // stops the call before the set loads
@@ -540,7 +540,7 @@ class DiffusionProviderTest {
             assertEquals("load " + gguf, events.get(2));
 
             events.clear();
-            runtime.gate((m, k) -> {
+            runtime.gate(key, (m, k) -> {
                 if (m.use().isEmpty()) throw new org.fornax4j.GateRefusedException(m, k, "not the upsampler");
             });
             assertThrows(org.fornax4j.GateRefusedException.class,

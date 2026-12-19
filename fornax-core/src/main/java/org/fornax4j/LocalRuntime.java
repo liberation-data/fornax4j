@@ -465,24 +465,65 @@ public final class LocalRuntime implements AutoCloseable {
     public LocalModels models() { return models; }
 
     /**
-     * Has {@code gate} decide on every model before it is used through this runtime's API, from now on; null (the
-     * default) for none, when nothing is decided, resolved, hashed or asked of the Hub for it, and the runtime works as
-     * it did before there was a gate. Set by whoever embeds the runtime, before its first call. A gate removed or
-     * replaced takes what it decided with it: no lease follows from its decisions, and names it found sharing a model are
-     * keyed by their own names again (what each pooled model's contents are is kept, so new content still never leases an
-     * older load; so is what each download under way fetches, which a cancel of it is decided on by the gate set then). A
-     * call being decided on while a gate is set is decided on again by the one set (or, a gate removed,
-     * goes on as calls do without one), before what it decided is kept or acted on; a model found before is leased only
-     * as the one set decides on it anew (a call finds it again). See {@link Gate} for what it covers.
+     * What lets its holder replace or remove the gate it was given for ({@link #gate(GateKey, Gate)}): whoever sets the
+     * gate holds it, and no one else can change the gate.
      */
-    public void gate(Gate gate) {
+    public static final class GateKey {
+        private GateKey() {}
+    }
+
+    /** The key the gate set now was given with; null for none. */
+    private GateKey gateKey;
+
+    /**
+     * Has {@code gate} decide on every model before it is used through this runtime's API, from now on. With none set
+     * (the default) nothing is decided, resolved, hashed or asked of the Hub for it, and the runtime works as it did
+     * before there was a gate. Set once, by whoever embeds the runtime, before its first model loads: a second gate, or
+     * one set once a model is in the pool (loaded with no decision), is refused. See {@link Gate} for what it covers.
+     *
+     * @return the key that alone replaces or removes it ({@link #gate(GateKey, Gate)})
+     * @throws IllegalStateException for a gate set already, or a model in the pool
+     */
+    public GateKey gate(Gate gate) {
+        Objects.requireNonNull(gate, "gate");
         synchronized (decided) {
-            gating = new Gating(gate, gating.epoch() + 1);
-            decided.clear();
-            shared.clear();
-            models.admit = gate == null ? f -> f : this::admit;
-            models.readable = gate == null ? null : this::readable;
+            if (gateKey != null) throw new IllegalStateException("this runtime's gate is set already: it is set once");
+            GateKey key = new GateKey();
+            set(gate);
+            gateKey = key;
+            return key;
         }
+    }
+
+    /**
+     * Replaces the gate set with {@code key} ({@link #gate(Gate)}) by {@code gate}, or removes it for null. A gate
+     * removed or replaced takes what it decided with it: no lease follows from its decisions, and names it found sharing
+     * a model are keyed by their own names again (what each pooled model's contents are is kept, so new content still
+     * never leases an older load; so is what each download under way fetches, which a cancel of it is decided on by the
+     * gate set then). A call being decided on while a gate is set is decided on again by the one set (or, a gate
+     * removed, goes on as calls do without one), before what it decided is kept or acted on; a model found before is
+     * leased only as the one set decides on it anew (a call finds it again). A gate set again once removed is held to
+     * {@link #gate(Gate)}'s rule: no model in the pool, as one loaded meanwhile had no decision.
+     *
+     * @throws IllegalStateException for a key that isn't the gate's, or a gate set again with a model in the pool
+     */
+    public void gate(GateKey key, Gate gate) {
+        synchronized (decided) {
+            if (key == null || key != gateKey) throw new IllegalStateException("not the key this runtime's gate was set with");
+            set(gate);
+        }
+    }
+
+    /** Sets {@code gate}, under {@link #decided}'s lock. */
+    private void set(Gate gate) {
+        if (gate != null && gating.gate() == null && !pool.entries().isEmpty())
+            throw new IllegalStateException("a gate is set before the runtime's first model loads: "
+                    + pool.entries().size() + " in its pool had no decision");
+        gating = new Gating(gate, gating.epoch() + 1);
+        decided.clear();
+        shared.clear();
+        models.admit = gate == null ? f -> f : this::admit;
+        models.readable = gate == null ? null : this::readable;
     }
 
     /** Whether a gate is set ({@link #gate(Gate)}). */
@@ -619,11 +660,23 @@ public final class LocalRuntime implements AutoCloseable {
     /** {@link #pin(Found)} with this context, if it loads it, and {@code exact} as {@link #load(Found, Context, boolean)}. */
     void pin(Found f, Context context, boolean exact) { leases(f.id(), f.use()).pin(f, context, exact, loadedLog(f)); }
 
+    /** What a host refuses a load, pin or estimate of ({@link #loadable(Consumer)}); none by default. */
+    private volatile Consumer<Found> loadable = f -> {};
+
+    /**
+     * Has {@code check} refuse, in its host's words, a model a load, pin or estimate ({@link #manage},
+     * {@link #estimate}) finds, by throwing, before the runtime's own check: a server's refusal of one no route of its
+     * runs. Asked once the model is decided on, where there is a gate. Set by whoever embeds the runtime, before its
+     * first call.
+     */
+    public void loadable(Consumer<Found> check) { this.loadable = Objects.requireNonNull(check, "check"); }
+
     /**
      * Does {@code action} to the model by this name, as a Fornax4j Server's model routes and fornax-api's
      * {@code Fornax.load}, {@code unload}, {@code pin} and {@code unpin} in-process all do, so the two can't differ: a
      * load or pin takes only a model already downloaded ({@link LocalModels#findDownloaded}) that something can be asked
-     * of here, checked by {@code check} first (a server's refusal of one no route of its runs, in its words), and goes
+     * of here, checked by the host's check first ({@link #loadable}: a server's refusal of one no route of its runs, in
+     * its words), and goes
      * through {@link #load} or {@link #pin}, strictly; an
      * unload or unpin takes one in memory as well, and goes to the pool ({@link ModelPool#unload}, which waits for the
      * model's calls to finish, and {@link ModelPool#unpin}); an unload takes the model's variants with it
@@ -638,14 +691,14 @@ public final class LocalRuntime implements AutoCloseable {
      *                                call's lease takes it
      * @throws NoRoomException        for a load or pin that doesn't fit as things are, or a pin over the pin cap
      * @throws IllegalStateException  for a model whose use no provider here runs
-     * @throws RuntimeException       as {@code check} throws, and as the provider's load throws
+     * @throws RuntimeException       as the host's check throws ({@link #loadable}), and as the provider's load throws
      */
-    public Found manage(String name, LocalProvider.Action action, Consumer<Found> check) {
-        return manage(name, action, 0, check);
+    public Found manage(String name, LocalProvider.Action action) {
+        return manage(name, action, 0);
     }
 
     /**
-     * {@link #manage(String, LocalProvider.Action, Consumer)}, a load or a pin with a context of {@code contextSize}
+     * {@link #manage(String, LocalProvider.Action)}, a load or a pin with a context of {@code contextSize}
      * tokens (each slot's), or with the default for 0 ({@link #context}): only a model whose provider takes a size
      * ({@link Leases#takesContextSize}), and at most its trained window. A model loaded already (or loading) with that
      * size is left as it is, as a load of a loaded model is; one loaded with another size is refused (unless it has
@@ -661,7 +714,7 @@ public final class LocalRuntime implements AutoCloseable {
      * @throws ContextMismatchException for a size other than the one the model is loaded, or loading, with
      * @throws IllegalArgumentException for a negative size, or a size with an unload or unpin
      */
-    public Found manage(String name, LocalProvider.Action action, int contextSize, Consumer<Found> check) {
+    public Found manage(String name, LocalProvider.Action action, int contextSize) {
         Objects.requireNonNull(action, "action");
         if (contextSize < 0) throw new IllegalArgumentException("contextSize can't be negative: " + contextSize);
         if (contextSize > 0 && (action == LocalProvider.Action.UNLOAD || action == LocalProvider.Action.UNPIN))
@@ -676,7 +729,7 @@ public final class LocalRuntime implements AutoCloseable {
             };
             switch (action) {
                 case LOAD, PIN -> {
-                    runnable(f, check);
+                    runnable(f, loadable);
                     Context c = asked(f, contextSize);
                     boolean exact = contextSize > 0;
                     // at once, rather than once the load under way is done: the pool's check below is the one that holds.
@@ -713,7 +766,7 @@ public final class LocalRuntime implements AutoCloseable {
     }
 
     /**
-     * What {@link #manage(String, LocalProvider.Action, int, Consumer)} and {@link #estimate} throw for a refusal of
+     * What {@link #manage(String, LocalProvider.Action, int)} and {@link #estimate} throw for a refusal of
      * the model's lookup, its check or its load: as it is where it already says why (no such model, a model refused, a
      * context size it can't have), else a {@link ModelRefusedException} of it.
      */
@@ -725,7 +778,7 @@ public final class LocalRuntime implements AutoCloseable {
 
     /**
      * The context a load or pin of the model gets for {@code contextSize} asked (0 for none), checked as
-     * {@link #manage(String, LocalProvider.Action, int, Consumer)} says: a size for a model that takes none, or past its
+     * {@link #manage(String, LocalProvider.Action, int)} says: a size for a model that takes none, or past its
      * window, refused.
      */
     private Context asked(Found f, int contextSize) {
@@ -824,25 +877,25 @@ public final class LocalRuntime implements AutoCloseable {
 
     /**
      * What loading the model by this name with each context size would claim of the budget, and whether each would be
-     * let in now, as a load and as a pin, as {@link #manage(String, LocalProvider.Action, int, Consumer)} would load,
+     * let in now, as a load and as a pin, as {@link #manage(String, LocalProvider.Action, int)} would load,
      * pin or refuse it: sized by the provider a load goes to ({@link Leases#sizeBytes(Found, Context)}) and weighed by
      * the pool as a strict load and a pin are ({@link ModelPool#room}), the model's own memory counted as free if it is
      * loaded, and its own pin if it is pinned. A size past its window doesn't fit, for that reason. Only a model on
-     * disk that something here runs ({@code check} first, as for a load); nothing is loaded or downloaded.
+     * disk that something here runs (the host's check first, as for a load); nothing is loaded or downloaded.
      *
      * @throws UnknownModelException  for a name that names nothing here, or a model not on disk
-     * @throws ModelRefusedException  as {@link #manage(String, LocalProvider.Action, int, Consumer)} refuses a model, and
+     * @throws ModelRefusedException  as {@link #manage(String, LocalProvider.Action, int)} refuses a model, and
      *                                for one whose files can't be sized (a header its engine can't read)
      * @throws ContextLengthException for a model that takes no context size
      */
-    public List<ContextEstimate> estimate(String name, List<Integer> contextSizes, Consumer<Found> check) {
+    public List<ContextEstimate> estimate(String name, List<Integer> contextSizes) {
         Capability use = models.use(name);
         Found f;
         Gating g = gating;
         try {
             f = g.gate() == null ? models.findDownloaded(name, use)
                     : decideAndFind(g, models.resolve(name, use, false), Gate.Kind.ESTIMATE, false);
-            runnable(f, check);
+            runnable(f, loadable);
         } catch (IllegalArgumentException e) { throw refused(e); }
         Leases leases = leases(f.id(), use);
         if (!leases.takesContextSize(f))
@@ -881,6 +934,7 @@ public final class LocalRuntime implements AutoCloseable {
      * it.
      */
     private static void runnable(Found f, Consumer<Found> check) {
+        // after the decision on it, where there is a gate: the host's check reads what the model's files say
         check.accept(f);
         if (LocalModels.traits(f.use(), f.set()).isEmpty())
             throw new IllegalArgumentException(f.id() + " can't be asked for anything here, so loading it would only hold memory");
@@ -1521,8 +1575,9 @@ public final class LocalRuntime implements AutoCloseable {
     /**
      * The pool key a model's own key ({@link LocalModels#key}) leads to: with a gate, the key of the contents its name
      * was last found with ({@link #keyed}), which another name may have loaded; else, and without a gate, the key itself.
+     * What a host looks a model up in the pool by ({@link ModelPool#entries}), to find the one its name shares.
      */
-    String poolKey(String key) {
+    public String poolKey(String key) {
         synchronized (decided) { return shared.getOrDefault(key, key); }
     }
 

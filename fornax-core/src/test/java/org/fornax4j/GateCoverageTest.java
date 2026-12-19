@@ -99,16 +99,16 @@ class GateCoverageTest {
         DRIVEN.put("LocalRuntime.warm(WarmListener)", driven(NOTHING, e -> { e.runtime.warm(WarmListener.NONE); return null; }, LOAD));
         DRIVEN.put("LocalRuntime.load(Found)", driven(DECIDED, e -> { e.runtime.load(e.found); return null; }, LOAD));
         DRIVEN.put("LocalRuntime.pin(Found)", driven(DECIDED, e -> { e.runtime.pin(e.found); return null; }, PIN));
-        DRIVEN.put("LocalRuntime.manage(String,Action,Consumer)",
-                driven(ON_DISK, e -> e.runtime.manage(REF, LocalProvider.Action.LOAD, f -> {}), LOAD));
-        DRIVEN.put("LocalRuntime.manage(String,Action,int,Consumer)",
-                driven(ON_DISK, e -> e.runtime.manage(REF, LocalProvider.Action.PIN, 0, f -> {}), PIN));
-        DRIVEN.put("LocalRuntime.manage(String,Action,int,Consumer) unload",
-                driven(ON_DISK, e -> e.runtime.manage(REF, LocalProvider.Action.UNLOAD, 0, f -> {}), Gate.Kind.UNLOAD));
-        DRIVEN.put("LocalRuntime.manage(String,Action,int,Consumer) unpin",
-                driven(ON_DISK, e -> e.runtime.manage(REF, LocalProvider.Action.UNPIN, 0, f -> {}), Gate.Kind.UNPIN));
-        DRIVEN.put("LocalRuntime.estimate(String,List,Consumer)",
-                driven(ON_DISK, e -> e.runtime.estimate(REF, List.of(512), f -> {}), Gate.Kind.ESTIMATE));
+        DRIVEN.put("LocalRuntime.manage(String,Action)",
+                driven(ON_DISK, e -> e.runtime.manage(REF, LocalProvider.Action.LOAD), LOAD));
+        DRIVEN.put("LocalRuntime.manage(String,Action,int)",
+                driven(ON_DISK, e -> e.runtime.manage(REF, LocalProvider.Action.PIN, 0), PIN));
+        DRIVEN.put("LocalRuntime.manage(String,Action,int) unload",
+                driven(ON_DISK, e -> e.runtime.manage(REF, LocalProvider.Action.UNLOAD, 0), Gate.Kind.UNLOAD));
+        DRIVEN.put("LocalRuntime.manage(String,Action,int) unpin",
+                driven(ON_DISK, e -> e.runtime.manage(REF, LocalProvider.Action.UNPIN, 0), Gate.Kind.UNPIN));
+        DRIVEN.put("LocalRuntime.estimate(String,List)",
+                driven(ON_DISK, e -> e.runtime.estimate(REF, List.of(512)), Gate.Kind.ESTIMATE));
         DRIVEN.put("LocalRuntime.facts(String,Capability)", driven(ON_DISK, e -> e.runtime.facts(REF, Capability.CHAT), INFO));
         DRIVEN.put("LocalRuntime.sizes(String,Capability)", driven(ON_DISK, e -> e.runtime.sizes(REF, Capability.CHAT), INFO));
         DRIVEN.put("LocalRuntime.voices(String,Capability)", driven(ON_DISK, e -> e.runtime.voices(REF, Capability.CHAT), INFO));
@@ -149,6 +149,9 @@ class GateCoverageTest {
         NO_MODEL.put("LocalRuntime.close()", "unloads; leases nothing");
         NO_MODEL.put("LocalRuntime.close(Duration)", "unloads; leases nothing");
         NO_MODEL.put("LocalRuntime.gate(Gate)", "sets the gate");
+        NO_MODEL.put("LocalRuntime.gate(GateKey,Gate)", "replaces or removes the gate");
+        NO_MODEL.put("LocalRuntime.loadable(Consumer)", "sets the host's check, which the decided load, pin or estimate asks");
+        NO_MODEL.put("LocalRuntime.poolKey(String)", "a key's lookup: what a host finds a model in the pool by");
         NO_MODEL.put("LocalRuntime.leases(Capability,Leases)", "a provider registering how it leases");
         NO_MODEL.put("LocalRuntime.leases(Capability,Set,Leases)", "a provider registering how it leases");
         NO_MODEL.put("LocalRuntime.leases(Capability,Set,boolean,Leases)", "a provider registering how it leases");

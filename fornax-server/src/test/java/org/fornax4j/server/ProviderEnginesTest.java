@@ -3262,14 +3262,14 @@ class ProviderEnginesTest {
                 String big = "test-org/Big-GGUF:Q4_K_M";
                 assertTrue(e.download(big).underway());
                 List<org.fornax4j.Gate.Kind> kinds = new java.util.concurrent.CopyOnWriteArrayList<>();
-                e.runtime().gate((model, kind) -> {
+                var key = e.runtime().gate((model, kind) -> {
                     kinds.add(kind);
                     throw new org.fornax4j.GateRefusedException(model, kind, "no");
                 });
                 assertThrows(org.fornax4j.GateRefusedException.class, () -> e.cancelDownload(big));
                 assertEquals(List.of(org.fornax4j.Gate.Kind.CANCEL), kinds);
                 assertTrue(e.runtime().downloads().active(e.runtime().downloadId(big)).isPresent(), "not cancelled");
-                e.runtime().gate(null);
+                e.runtime().gate(key, null);
                 assertEquals(Engines.Status.NOT_LOADED, e.cancelDownload(big).state().status());
             }
         }
@@ -3286,11 +3286,11 @@ class ProviderEnginesTest {
             try (var e = engines(hub(fake), List.of(), 0, 1, PullListener.NONE, s -> {}, false)) {
                 String big = "test-org/Big-GGUF:Q4_K_M";
                 assertTrue(e.download(big).underway());   // no gate yet: none of it was decided on
-                e.runtime().gate((model, kind) -> {});
+                var key = e.runtime().gate((model, kind) -> {});
                 fake.stopHub();
                 var error = assertThrows(ApiError.class, () -> e.cancelDownload(big));
                 assertNotEquals(500, error.status, error.getMessage());
-                e.runtime().gate(null);
+                e.runtime().gate(key, null);
                 e.cancelDownload(big);
             }
         }

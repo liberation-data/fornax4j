@@ -273,6 +273,12 @@ public final class Resolved {
     /** The name it was resolved from, as given: one of the spellings of the model, kept for messages. */
     public String name() { return name; }
 
+    /**
+     * The model's id, as its name is listed (a catalogue alias's catalogue id, a reference or a path as given), for a
+     * host's rules and records; for files run beside a model, their name.
+     */
+    public String id() { return found != null ? found.id() : name; }
+
     /** The use it was resolved for; empty for the files an engine runs beside a model ({@link LocalModels#resolveCompanion}). */
     public Optional<Capability> use() { return Optional.ofNullable(use); }
 
