@@ -169,9 +169,7 @@ public final class LocalModels {
      * check that a {@link Gate} decided on it ({@link LocalRuntime#gate}); nothing without one. Gives the model as it is
      * leased: with a gate, a variant ({@link Found#withFile}) keyed by its file's contents as well as its path.
      */
-    volatile java.util.function.UnaryOperator<Found> admit = LocalModels.UNGATED;
-    /** {@link #admit} with no gate: each model as it is. */
-    static final java.util.function.UnaryOperator<Found> UNGATED = f -> f;
+    volatile java.util.function.UnaryOperator<Found> admit = f -> f;
     /**
      * With a {@link Gate}, a model's GGUF, given for its header to be read ({@link #gguf}: its chat template, for its
      * traits or a call's tools): the file of the files INFO was decided on, refusing by throwing
@@ -1475,7 +1473,7 @@ public final class LocalModels {
     }
 
     /** {@link #gguf}, read from nothing: where the file is, for a listing to compare. */
-    private Optional<Path> onDiskGguf(String id, Capability use) {
+    Optional<Path> onDiskGguf(String id, Capability use) {
         if (ModelReferences.isPath(id)) return onDisk(id);
         String name = canonical(id, use);
         Found f = found(use, name).orElse(null);
@@ -1534,19 +1532,11 @@ public final class LocalModels {
     <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
                                                        ModelPool.Admission admission, Object variant, boolean mustMatch,
                                                        Runnable waiting, Function<Found, M> loader) {
-        var by = admit;
-        f = by.apply(f);
+        f = admit.apply(f);
         leasing.accept(f);
         long size = sizeBytes(f, extraBytes);
-        ModelPool.Lease<M> lease;
-        try { lease = pool.acquire(f.key(), size, slots, admission, variant, mustMatch, waiting, logged(f, admitted(by, loader))); }
+        try { return pool.acquire(f.key(), size, slots, admission, variant, mustMatch, waiting, logged(f, loader)); }
         catch (UncheckedIOException e) { throw named(f, e); }
-        // lent a model another call loaded, under a gate set since: not to this one, which that gate never decided on
-        if (changedSince(by)) {
-            lease.close();
-            throw changedSince(f, by);
-        }
-        return lease;
     }
 
     /**
@@ -1569,17 +1559,11 @@ public final class LocalModels {
      */
     <M extends AutoCloseable> void pin(Found f, long extraBytes, int slots, Object variant, boolean mustMatch,
                                        Function<Found, M> loader) {
-        var by = admit;
-        f = by.apply(f);
+        f = admit.apply(f);
         leasing.accept(f);
         long size = sizeBytes(f, extraBytes);
-        boolean pinned;
-        try { pinned = pool.pin(f.key(), size, slots, variant, mustMatch, logged(f, admitted(by, loader))); }
+        try { pool.pin(f.key(), size, slots, variant, mustMatch, logged(f, loader)); }
         catch (UncheckedIOException e) { throw named(f, e); }
-        if (changedSince(by)) {   // as for a lease: a pin this made is taken back
-            if (pinned) pool.unpin(f.key());
-            throw changedSince(f, by);
-        }
     }
 
     /**
@@ -1597,35 +1581,6 @@ public final class LocalModels {
      * @throws UncheckedIOException when a file can't be sized (it is gone)
      */
     public static long diskBytes(Found f) { return ModelPool.sizeOf(f.files().values().toArray(Path[]::new)); }
-
-    /**
-     * {@code loader}, for a model let in by {@code by}: refused if, as it loads, a gate is set that didn't let it in
-     * ({@link #changedSince}). Its slot is in the pool by then, so a gate set later sees it there
-     * ({@link LocalRuntime#gate}).
-     */
-    private <M extends AutoCloseable> Function<Found, M> admitted(java.util.function.UnaryOperator<Found> by,
-                                                                  Function<Found, M> loader) {
-        return f -> {
-            if (changedSince(by)) throw changedSince(f, by);
-            return loader.apply(f);
-        };
-    }
-
-    /**
-     * Whether a gate is set now other than the one that let a model in by {@code by}: one let in with no gate, or by a
-     * gate since removed or replaced, which the gate set now never decided on. Each gate set has an {@link #admit} of
-     * its own, so {@code by} is the one in force only if it is {@link #admit} still.
-     */
-    boolean changedSince(java.util.function.UnaryOperator<Found> by) {
-        var now = admit;
-        return now != UNGATED && now != by;
-    }
-
-    /** The refusal of {@code f}, let in by {@code by}, under a gate set since ({@link #changedSince}). */
-    static GateRefusedException changedSince(Found f, java.util.function.UnaryOperator<Found> by) {
-        return new GateRefusedException(null, null, f.id() + " was let in " + (by == UNGATED ? "with no gate"
-                : "by a gate since changed") + ", and a gate was set before it was used: a call finds it again");
-    }
 
     private <M extends AutoCloseable> Supplier<M> logged(Found f, Function<Found, M> loader) {
         return () -> {

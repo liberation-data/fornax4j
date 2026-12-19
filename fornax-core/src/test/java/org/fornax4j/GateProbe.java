@@ -56,8 +56,6 @@ public final class GateProbe implements AutoCloseable {
     public final List<Decision> decisions = new CopyOnWriteArrayList<>();
     public final List<Found> leases = new CopyOnWriteArrayList<>();
     private volatile boolean refusing;
-    /** What removes the gate as it closes. */
-    private final LocalRuntime.GateKey gateKey;
 
     /** What an entry point is driven on: the model opened, say. */
     public final Object subject;
@@ -75,7 +73,7 @@ public final class GateProbe implements AutoCloseable {
             leases.add(f);
             throw new Leased(f);
         };
-        gateKey = runtime.gate((model, kind) -> {
+        runtime.gate((model, kind) -> {
             decisions.add(new Decision(model, kind, CallScope.key()));
             if (refusing) throw new GateRefusedException(model, kind, "refused by the probe");
         });
@@ -86,7 +84,6 @@ public final class GateProbe implements AutoCloseable {
 
     @Override public void close() {
         runtime.models().leasing = f -> {};
-        runtime.gate(gateKey, null);
         try { after.close(); }
         catch (Exception e) { throw new IllegalStateException(e); }
     }

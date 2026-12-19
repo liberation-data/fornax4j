@@ -607,8 +607,6 @@ public abstract class InProcessProvider implements LocalProvider {
             if (!runs(set) && models.use(id) == use)
                 throw new IllegalArgumentException(set == null ? id + " isn't a catalogue set, and " + mine
                         + " runs only those here" : set.id() + " runs on " + set.engine() + ", not on " + mine);
-            // before the decision: a lease is refused under a gate set since, which never decided on this call
-            var by = models.admit;
             Found own = runtime.forCall(id, use), found;
             try { found = as.apply(own); }
             catch (IllegalArgumentException e) { throw requests[0] = e; }
@@ -619,10 +617,6 @@ public abstract class InProcessProvider implements LocalProvider {
             if (found.key().equals(own.key()) && runtime.pinsOnCall(found))
                 pin(found, runtime.context(found, 0), false, counted);
             leased = lease(found, runtime.callAdmission(), counted);
-            if (models.changedSince(by)) {
-                leased.close();
-                throw LocalModels.changedSince(found, by);
-            }
             leasedAt = System.nanoTime();
         }
         catch (RuntimeException e) {   // the Fornax closed while it downloaded: its pool refuses the lease

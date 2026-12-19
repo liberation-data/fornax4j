@@ -253,8 +253,7 @@ public final class LocalRuntime implements AutoCloseable {
     private final Downloads downloads = new Downloads(Downloads.DEFAULT_AT_ONCE);
     /**
      * What each set's last download started with a gate was decided on, by the set's id: what the download fetches, which
-     * a cancel of it is decided on by whichever gate is set then. Kept while {@link #downloads} keeps the download (under
-     * way, or failed), whatever gate is set meanwhile: it records what is fetched, not a decision.
+     * a cancel of it is decided on by the gate. Kept while {@link #downloads} keeps the download (under way, or failed).
      */
     private final Map<String, Resolved> downloading = new ConcurrentHashMap<>();
     /**
@@ -271,10 +270,10 @@ public final class LocalRuntime implements AutoCloseable {
     /** The context each model its host keeps pinned was pinned with ({@link #savedPins}), by id; 0 for none. */
     private volatile java.util.function.ToIntFunction<String> savedContext = id -> 0;
     /**
-     * What decides on each model before it is used ({@link #gate(Gate)}): none unless its host sets one; with how many
-     * times a gate has been set, so that a decision a gate made is never kept, or acted on, once another is set.
+     * What decides on each model before it is used ({@link #gate(Gate)}): {@link #UNSET} until it is set or the runtime
+     * is first asked anything, then the gate set, or {@link #NONE}, for good. Read through {@link #gating()}.
      */
-    private volatile Gating gating = new Gating(null, 0);
+    private final java.util.concurrent.atomic.AtomicReference<Gating> gating = new java.util.concurrent.atomic.AtomicReference<>(UNSET);
     /**
      * With a gate: each model found for a decision that lets it be leased (to run, load or pin it), with what was
      * decided, which {@link #admit} checks a lease against, the least recently used first ({@link #prune}). By value:
@@ -465,90 +464,51 @@ public final class LocalRuntime implements AutoCloseable {
     public LocalModels models() { return models; }
 
     /**
-     * What lets its holder replace or remove the gate it was given for ({@link #gate(GateKey, Gate)}): whoever sets the
-     * gate holds it, and no one else can change the gate.
-     */
-    public static final class GateKey {
-        private GateKey() {}
-    }
-
-    /** The key the gate set now was given with; null for none. */
-    private GateKey gateKey;
-
-    /**
-     * Has {@code gate} decide on every model before it is used through this runtime's API, from now on. With none set
-     * (the default) nothing is decided, resolved, hashed or asked of the Hub for it, and the runtime works as it did
-     * before there was a gate. Set once, by whoever embeds the runtime, before its first model loads: a second gate, or
-     * one set while a model is loaded or loading in the pool (with no decision), is refused. A lease or pin let in
-     * before it, with none, that reaches the pool once it is set is refused ({@link GateRefusedException}: a call finds
-     * it again). See {@link Gate} for what it covers.
+     * Has {@code gate} decide on every model before it is used through this runtime's API, for the rest of its life.
+     * With none set (the default) nothing is decided, resolved, hashed or asked of the Hub for it, and the runtime works
+     * as it did before there was a gate. Set once, by whoever embeds the runtime, before its first call: it is never
+     * replaced or removed (a runtime with another gate, or none, is another runtime), and once anything has been asked
+     * of the runtime with no gate, none is set, so that nothing found, decided or loaded without a gate is ever used
+     * under one. See {@link Gate} for what it covers.
      *
-     * @return the key that alone replaces or removes it ({@link #gate(GateKey, Gate)})
-     * @throws IllegalStateException for a gate set already, or a model loaded or loading in the pool
+     * @throws IllegalStateException for a gate set already, or a runtime used already with none
      */
-    public GateKey gate(Gate gate) {
+    public void gate(Gate gate) {
         Objects.requireNonNull(gate, "gate");
-        synchronized (decided) {
-            if (gateKey != null) throw new IllegalStateException("this runtime's gate is set already: it is set once");
-            GateKey key = new GateKey();
-            set(gate);
-            gateKey = key;
-            return key;
-        }
-    }
-
-    /**
-     * Replaces the gate set with {@code key} ({@link #gate(Gate)}) by {@code gate}, or removes it for null. A gate
-     * removed or replaced takes what it decided with it: no lease follows from its decisions, and names it found sharing
-     * a model are keyed by their own names again (what each pooled model's contents are is kept, so new content still
-     * never leases an older load; so is what each download under way fetches, which a cancel of it is decided on by the
-     * gate set then). A call being decided on while a gate is set is decided on again by the one set (or, a gate
-     * removed, goes on as calls do without one), before what it decided is kept or acted on; a model found before is
-     * leased only as the one set decides on it anew (a call finds it again). A gate set again once removed is held to
-     * {@link #gate(Gate)}'s rule: no model loaded or loading in the pool, as one loaded meanwhile had no decision.
-     *
-     * @throws IllegalStateException for a key that isn't the gate's, or a gate set again with a model loaded or loading
-     *                               in the pool
-     */
-    public void gate(GateKey key, Gate gate) {
-        synchronized (decided) {
-            if (key == null || key != gateKey) throw new IllegalStateException("not the key this runtime's gate was set with");
-            set(gate);
-        }
-    }
-
-    /** Sets {@code gate}, under {@link #decided}'s lock. */
-    private void set(Gate gate) {
-        boolean first = gate != null && gating.gate() == null;
-        if (first) refuseOverUngated();   // before anything is set, so a load under way with none isn't refused for it
-        gating = new Gating(gate, gating.epoch() + 1);
-        decided.clear();
-        shared.clear();
-        models.admit = gate == null ? LocalModels.UNGATED : this::admit;
-        models.readable = gate == null ? null : this::readable;
-        // the pool looked at once the gate is set: a load let in with none either is in it now, or sees the gate and is
-        // refused (LocalModels.admitted)
-        if (first) {
-            try { refuseOverUngated(); }
-            catch (IllegalStateException e) {
-                set(null);
-                throw e;
+        synchronized (decided) {   // one gate() at a time: a second sees the first's gate
+            if (gating.get() != UNSET) throw notSet();
+            // the lease's check and the header's reader first, so that no use under the gate goes without them; with no
+            // gate they do as LocalModels does without them, so a use that sets none meanwhile is as it would be
+            models.admit = this::admit;
+            models.readable = this::readable;
+            // one step from unset to set, which no use can come between: a use that saw none set made it none first
+            if (!gating.compareAndSet(UNSET, new Gating(gate))) {
+                models.admit = f -> f;
+                models.readable = null;
+                throw notSet();
             }
         }
     }
 
+    /** Why a gate isn't set: one set already, or a runtime used with none ({@link #gate(Gate)}). */
+    private IllegalStateException notSet() {
+        return new IllegalStateException(gating.get().gate() != null ? "this runtime's gate is set already: it is set once"
+                : "this runtime has been used with no gate: a gate is set before its first call");
+    }
+
     /**
-     * Refuses a gate while a model is loaded or loading in the pool: it had no decision. A slot left by one unloaded,
-     * or whose load failed, holds nothing, and loads again only through a lease the gate set decides on.
+     * The gate set, read by everything the runtime is asked: a runtime asked anything with none set is one with no gate
+     * from then on ({@link #gate(Gate)}). Nothing changes it after.
      */
-    private void refuseOverUngated() {
-        long loaded = pool.entries().stream().filter(e -> e.loaded() || e.loading()).count();
-        if (loaded > 0) throw new IllegalStateException("a gate is set before the runtime's first model loads: "
-                + loaded + " in its pool had no decision");
+    private Gating gating() {
+        Gating g = gating.get();
+        if (g != UNSET) return g;
+        gating.compareAndSet(UNSET, NONE);
+        return gating.get();
     }
 
     /** Whether a gate is set ({@link #gate(Gate)}). */
-    boolean gated() { return gating.gate() != null; }
+    boolean gated() { return gating().gate() != null; }
 
     /** The threads async calls run on. */
     ExecutorService executor() { return executor; }
@@ -741,7 +701,7 @@ public final class LocalRuntime implements AutoCloseable {
         if (contextSize > 0 && (action == LocalProvider.Action.UNLOAD || action == LocalProvider.Action.UNPIN))
             throw new IllegalArgumentException("only a load or a pin takes a context size, not " + action);
         Capability use = models.use(name);
-        Gating g = gating;
+        Gating g = gating();
         try {
             Found f = switch (action) {
                 case LOAD, PIN -> g.gate() == null ? models.findDownloaded(name, use) : decideAndFind(g,
@@ -912,7 +872,7 @@ public final class LocalRuntime implements AutoCloseable {
     public List<ContextEstimate> estimate(String name, List<Integer> contextSizes) {
         Capability use = models.use(name);
         Found f;
-        Gating g = gating;
+        Gating g = gating();
         try {
             f = g.gate() == null ? models.findDownloaded(name, use)
                     : decideAndFind(g, models.resolve(name, use, false), Gate.Kind.ESTIMATE, false);
@@ -1049,7 +1009,7 @@ public final class LocalRuntime implements AutoCloseable {
      * @throws IllegalArgumentException as {@link LocalModels#find} throws it
      */
     public Found forCall(String name, Capability use) {
-        if (gating.gate() != null) return forCall(resolveForCall(name, use));
+        if (gating().gate() != null) return forCall(resolveForCall(name, use));
         return settings.loading() == Loading.EXPLICIT ? models.findDownloaded(name, use) : models.find(name, use, true);
     }
 
@@ -1061,7 +1021,7 @@ public final class LocalRuntime implements AutoCloseable {
      * @throws UnknownModelException as {@link LocalModels#companion} throws it
      */
     public Map<String, Path> companionForCall(String id, ModelSet.Kind kind) {
-        if (gating.gate() != null) return companionForCall(resolveCompanionForCall(id, kind));
+        if (gating().gate() != null) return companionForCall(resolveCompanionForCall(id, kind));
         return models.companion(id, kind, settings.loading() != Loading.EXPLICIT);
     }
 
@@ -1093,7 +1053,7 @@ public final class LocalRuntime implements AutoCloseable {
      * @throws GateRefusedException     as the gate refuses it
      */
     public Found forCall(Resolved model) {
-        Gating g = gating;
+        Gating g = gating();
         return g.gate() == null ? models.find(fetchable(model)) : decideAndFind(g, fetchable(model), Gate.Kind.RUN, true);
     }
 
@@ -1115,14 +1075,13 @@ public final class LocalRuntime implements AutoCloseable {
      * @throws UnknownModelException when models load only when told to, for files not all on disk
      */
     public Map<String, Path> companionForCall(Resolved companion) {
-        Gating g = gating;
+        Gating g = gating();
         if (g.gate() == null) return models.files(fetchable(companion));
         Map<Path, Pinned> before = before(fetchable(companion));
         decide(g.gate(), companion, Gate.Kind.RUN);
         Map<String, Path> files = models.files(companion);
         Resolved on = onDisk(g.gate(), companion, Gate.Kind.RUN, files);
         same(on, before, pins(on, files));   // what is given is what was decided on
-        since(g, on, Gate.Kind.RUN);
         return files;
     }
 
@@ -1138,23 +1097,22 @@ public final class LocalRuntime implements AutoCloseable {
      * image set's prompt upsampler), which its caller found on disk ({@code found}, by role): never downloaded for a
      * call. Without a gate, {@code found} as it is, with nothing to check. With one, the group resolved from the disk
      * ({@link LocalModels#resolveGroup}), decided on as files run beside a model ({@link Gate.Kind#RUN}, no use), each
-     * pinned to its contents, and given as decided on, with a check that each is still the file decided on (and that a
-     * gate set since lets it), as a lease checks a model's files.
+     * pinned to its contents, and given as decided on, with a check that each is still the file decided on, as a lease
+     * checks a model's files.
      *
      * @throws GateRefusedException     as the gate refuses them, or for a file changed while they were decided on
      * @throws UnknownModelException    with a gate, for a group not all on disk
      * @throws IllegalArgumentException with a gate, for an id that is no catalogue set with the group
      */
     public Beside groupForCall(String id, String group, Map<String, Path> found) {
-        Gating g = gating;
+        Gating g = gating();
         if (g.gate() == null) return new Beside(found, () -> {});
         Resolved r = models.resolveGroup(id, group);
         Map<Path, Pinned> before = before(r);
         decide(g.gate(), r, Gate.Kind.RUN);
         Map<String, Path> files = models.files(r);   // all on disk: nothing downloads
         Decided d = new Decided(r, same(r, before, pins(r, files)));
-        Gating by = since(g, r, Gate.Kind.RUN);
-        return new Beside(files, () -> { if (since(by, r, Gate.Kind.RUN).gate() != null) check(d); });
+        return new Beside(files, () -> check(d));
     }
 
     /**
@@ -1171,7 +1129,7 @@ public final class LocalRuntime implements AutoCloseable {
      * @throws java.io.UncheckedIOException when the file's real path can't be read (it is gone)
      */
     public Found withFile(Found f, String role, Path file) {
-        Gating g = gating;
+        Gating g = gating();
         Found v = f.withFile(role, file);
         if (g.gate() == null) return v;
         Decided base;
@@ -1185,19 +1143,16 @@ public final class LocalRuntime implements AutoCloseable {
         Pinned p = pinned.get(real);
         Found keyed = new Found(LocalModels.variantKey(f.key(), role, p.real(), p.sha256()), v.id(), v.use(), v.files(),
                 v.set());
-        synchronized (decided) {   // kept only as the gate set now decided, with the model's own decision still held
+        synchronized (decided) {   // kept only with the model's own decision still held
             Decided now = decided.get(f);
-            if (gating.epoch() == g.epoch() && now != null) {
-                Map<Path, Pinned> files = new LinkedHashMap<>(now.files());
-                files.remove(f.files().get(role));
-                files.putAll(pinned);
-                decided.put(keyed, new Decided(now.model(), files));
-                prune();
-                return keyed;
-            }
+            if (now == null) throw notDecided(f);   // pruned meanwhile: a call finds it again
+            Map<Path, Pinned> files = new LinkedHashMap<>(now.files());
+            files.remove(f.files().get(role));
+            files.putAll(pinned);
+            decided.put(keyed, new Decided(now.model(), files));
+            prune();
+            return keyed;
         }
-        if (since(g, beside, Gate.Kind.RUN).gate() == null) return v;   // the gate removed meanwhile: as without one
-        throw notDecided(f);   // the model's own decision went with the gate replaced: a call finds it again
     }
 
     /** What was resolved, refused when models load only when told to and it isn't wholly on disk: a call downloads nothing then. */
@@ -1348,23 +1303,13 @@ public final class LocalRuntime implements AutoCloseable {
      */
     private record Decided(Resolved model, Map<Path, Pinned> files) {}
 
-    /** The gate set ({@link #gate(Gate)}), null for none, and how many times one had been set when it was. */
-    private record Gating(Gate gate, long epoch) {}
+    /** The gate set ({@link #gate(Gate)}), null for none. */
+    private record Gating(Gate gate) {}
 
-    /**
-     * With another gate set since {@code g} was (or none), {@code kind} decided on {@code model} by the one set now, and
-     * by each set while it decides, until it is decided on by the gate set when its decision is done: a decision is
-     * never one a gate replaced made. The gating it was last decided by: {@code g} for no gate set since; one with no
-     * gate for a gate removed, when a call goes on as it would without one.
-     */
-    private Gating since(Gating g, Resolved model, Gate.Kind kind) {
-        for (Gating now = gating; now.epoch() != g.epoch(); now = gating) {
-            g = now;
-            if (g.gate() == null) break;
-            decide(g.gate(), model, kind);
-        }
-        return g;
-    }
+    /** No gate set, and nothing asked of the runtime yet: a gate may still be set. Told apart from {@link #NONE} by identity. */
+    private static final Gating UNSET = new Gating(null);
+    /** No gate, for good: the runtime was asked something before one was set. */
+    private static final Gating NONE = new Gating(null);
 
     /**
      * A file as it was decided on: its real path then, and the SHA-256 it has ({@link Resolved.File#contentId()});
@@ -1396,19 +1341,13 @@ public final class LocalRuntime implements AutoCloseable {
         Map<Path, Pinned> pins = same(on, before, pins(on, at));
         StringBuilder identity = new StringBuilder(f.use().toString());
         on.files().forEach(x -> identity.append(' ').append(x.role()).append('=').append(pins.get(at.get(x.role())).sha256()));
-        while (true) {
-            synchronized (decided) {   // under the lock gate(Gate) sets a gate under: kept only as the gate set now decided
-                if (gating.epoch() == g.epoch()) {
-                    Found k = keyed(f, identity.toString(), leases);
-                    if (leases) {
-                        decided.put(k, new Decided(on, pins));
-                        prune();
-                    }
-                    return k;
-                }
+        synchronized (decided) {
+            Found k = keyed(f, identity.toString(), leases);
+            if (leases) {
+                decided.put(k, new Decided(on, pins));
+                prune();
             }
-            g = since(g, on, kind);
-            if (g.gate() == null) return f;   // the gate removed meanwhile: found as a call without one finds it
+            return k;
         }
     }
 
@@ -1486,7 +1425,7 @@ public final class LocalRuntime implements AutoCloseable {
 
     /** {@link #warm}'s find of a model it was started with: decided on as a load first, where there is a gate. */
     private Found warmFind(String name, Capability use) {
-        Gating g = gating;
+        Gating g = gating();
         return g.gate() == null ? models.find(name, use, true)
                 : decideAndFind(g, models.resolve(name, use, true), Gate.Kind.LOAD, true);
     }
@@ -1497,18 +1436,12 @@ public final class LocalRuntime implements AutoCloseable {
      * is refused.
      */
     private void decideFor(Found f, Gate.Kind kind) {
-        while (true) {
-            Gating g;
-            Decided d;
-            synchronized (decided) {
-                g = gating;
-                d = decided.get(f);
-            }
-            if (g.gate() == null) return;
-            if (d == null) throw notDecided(f);
-            decide(g.gate(), d.model(), kind);
-            if (gating.epoch() == g.epoch()) return;   // else asked of the gate set since, which has no decision on it yet
-        }
+        Gate g = gating().gate();
+        if (g == null) return;
+        Decided d;
+        synchronized (decided) { d = decided.get(f); }
+        if (d == null) throw notDecided(f);
+        decide(g, d.model(), kind);
     }
 
     /**
@@ -1520,7 +1453,7 @@ public final class LocalRuntime implements AutoCloseable {
      * @throws GateRefusedException as the gate refuses it, or for a file changed while it was decided on
      */
     private Found informed(String id, Capability use) {
-        Gating g = gating;
+        Gating g = gating();
         if (g.gate() == null) return models.onDiskWithFiles(id, use).orElse(null);
         Resolved r;
         Map<Path, Pinned> before;
@@ -1531,13 +1464,13 @@ public final class LocalRuntime implements AutoCloseable {
         } catch (GateRefusedException e) { throw e;
         } catch (RuntimeException e) { return null; }
         decide(g.gate(), r, Gate.Kind.INFO);
-        if (since(g, r, Gate.Kind.INFO).gate() == null) return models.onDiskWithFiles(id, use).orElse(null);
         same(r, before, before(r));
         return models.foundOnDisk(r);
     }
 
     /** {@link LocalModels#gguf} with a gate: the GGUF of the files {@link #informed} decided on, or empty. */
     private Optional<Path> readable(String id, Capability use) {
+        if (gating.get().gate() == null) return models.onDiskGguf(id, use);   // a use set none as the gate was set
         Found f = informed(id, use);
         if (f == null) return Optional.empty();
         return Optional.ofNullable(f.set() == null ? f.files().values().iterator().next() : f.files().get("gguf"));
@@ -1560,7 +1493,6 @@ public final class LocalRuntime implements AutoCloseable {
         }
         Gate.Kind kind = action == LocalProvider.Action.UNLOAD ? Gate.Kind.UNLOAD : Gate.Kind.UNPIN;
         decide(g.gate(), r, kind);
-        since(g, r, kind);
         return f;
     }
 
@@ -1635,27 +1567,21 @@ public final class LocalRuntime implements AutoCloseable {
      * @throws GateRefusedException for a model no decision found, or a file that isn't the one decided on
      */
     private Found admit(Found f) {
-        while (true) {
-            Gating g;
-            Decided d;
-            synchronized (decided) {
-                g = gating;
-                d = decided.get(f);
+        Gate g = gating.get().gate();
+        if (g == null) return f;
+        Decided d;
+        synchronized (decided) { d = decided.get(f); }
+        Found leased = f;
+        if (d == null) {
+            Variant v = variant(g, f);
+            if (v != null) {
+                d = v.decided();
+                leased = v.found();
             }
-            if (g.gate() == null) return f;   // the gate removed: leased as without one
-            Found leased = f;
-            if (d == null) {
-                Variant v = variant(g.gate(), f);
-                if (v != null) {
-                    d = v.decided();
-                    leased = v.found();
-                }
-            }
-            if (gating.epoch() != g.epoch()) continue;   // another gate set meanwhile: as it decides
-            if (d == null) throw notDecided(f);
-            check(d);
-            return leased;
         }
+        if (d == null) throw notDecided(f);
+        check(d);
+        return leased;
     }
 
     /**
@@ -1767,13 +1693,11 @@ public final class LocalRuntime implements AutoCloseable {
      */
     public Downloads.Download download(String name) throws IOException {
         ModelSet set = models.downloadable(name);
-        Gating gated = gating;
-        Gate g = gated.gate();
+        Gate g = gating().gate();
         Resolved r = null;
         if (g != null) {
             r = models.resolveDownload(set, models.use(name));
             decide(g, r, Gate.Kind.DOWNLOAD);
-            g = since(gated, r, Gate.Kind.DOWNLOAD).gate();
             set = models.pinned(r);   // the commit and files decided on, however the name's revision moves since
         }
         // served once on disk, before the download ends: a client following it never finds the model gone in between
@@ -1823,16 +1747,16 @@ public final class LocalRuntime implements AutoCloseable {
 
     /**
      * Cancels the download of this id under way ({@link Downloads#cancel}), as a host's cancel and fornax-api's
-     * {@code Download.cancel} ask; with a gate, decided on first by the gate set now, as what a download of the id
-     * fetches: what its {@link #download} was decided on, without asking the Hub, for one started under a gate (this one
-     * or another before it); else what the id names now, resolved as {@link #download} resolves it.
+     * {@code Download.cancel} ask; with a gate, decided on first, as what a download of the id fetches: what its
+     * {@link #download} was decided on, without asking the Hub; else (a download it no longer keeps) what the id names
+     * now, resolved as {@link #download} resolves it.
      *
      * @return the download cancelled; empty for none under way
      * @throws IOException as {@link #download} throws it, resolving what the id names for the gate; an
      *                     {@link java.io.UncheckedIOException} for the Hub or the disk failing then, as there
      */
     public Optional<Downloads.Download> cancel(String id, boolean discardPartial) throws IOException {
-        Gating g = gating;
+        Gating g = gating();
         if (g.gate() != null) {
             Resolved r = downloading.get(id);   // before whether it is under way: one ending meanwhile is decided on so
             var active = downloads.active(id);
@@ -1841,7 +1765,6 @@ public final class LocalRuntime implements AutoCloseable {
                 r = models.resolveDownload(set, models.use(id));
             }
             decide(g.gate(), r, Gate.Kind.CANCEL);
-            since(g, r, Gate.Kind.CANCEL);
         }
         return downloads.cancel(id, discardPartial);
     }
