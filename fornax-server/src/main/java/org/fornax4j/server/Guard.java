@@ -81,15 +81,8 @@ final class Guard {
      * once, so a reload between the two can't answer from one set and admit from another.
      */
     Verdict check(Headers h, int port, boolean preflight) {
-        if (checkHost) {
-            List<String> hosts = h.get("Host");
-            if (hosts == null || hosts.size() != 1 || !Loopback.host(hosts.get(0), port))
-                return new Verdict(forbidden("this server only answers requests to its own loopback address (wrong Host)"),
-                        null, null);
-        }
-        if (h.containsKey("Origin") && allowedOrigin(h) == null)
-            return new Verdict(forbidden("requests from web pages are refused unless their origin is allowed "
-                    + "(start the server with --cors ORIGIN)"), null, null);
+        Verdict where = hostAndOrigin(h, port);
+        if (where != null) return where;
         if (keys == null) return attesting == null ? Verdict.IN : new Verdict(null, null, Attestation.answer(h, attesting));
         KeySet set = keys.get();
         // keys it can't read: no answer (there is nothing to answer with), and every request but a preflight refused
@@ -108,6 +101,32 @@ final class Guard {
             return new Verdict(new ApiError(401, "invalid_request_error", "a valid API key is required (Authorization: Bearer <key>)",
                     null, "invalid_api_key"), null, answer);
         return new Verdict(null, name, answer);
+    }
+
+    /**
+     * {@link #check} without the key: its Host and Origin checks, and its answer to a challenge, for a server whose
+     * callers a plugin identifies in place of its keys ({@link Access#identifies}). A key the request carries lets it in
+     * no more than none does, and keys that can't be read refuse nothing here: the plugin decides who may call.
+     */
+    Verdict checkUnkeyed(Headers h, int port) {
+        Verdict where = hostAndOrigin(h, port);
+        if (where != null) return where;
+        KeySet set = keys != null ? keys.get() : attesting;
+        return set == null ? Verdict.IN : new Verdict(null, null, Attestation.answer(h, set));
+    }
+
+    /** The refusal of a request for its Host or its Origin, or null when both may call. */
+    private Verdict hostAndOrigin(Headers h, int port) {
+        if (checkHost) {
+            List<String> hosts = h.get("Host");
+            if (hosts == null || hosts.size() != 1 || !Loopback.host(hosts.get(0), port))
+                return new Verdict(forbidden("this server only answers requests to its own loopback address (wrong Host)"),
+                        null, null);
+        }
+        if (h.containsKey("Origin") && allowedOrigin(h) == null)
+            return new Verdict(forbidden("requests from web pages are refused unless their origin is allowed "
+                    + "(start the server with --cors ORIGIN)"), null, null);
+        return null;
     }
 
     /** The request's Origin when it may call (one Origin, allowed), else null. */

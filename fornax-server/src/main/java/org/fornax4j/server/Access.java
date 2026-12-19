@@ -2,6 +2,16 @@ package org.fornax4j.server;
 
 import org.fornax4j.Gate;
 import org.fornax4j.Resolved;
+import org.fornax4j.api.plugin.AccessPolicy;
+import org.fornax4j.api.plugin.Action;
+import org.fornax4j.api.plugin.Caller;
+import org.fornax4j.api.plugin.Decision;
+import org.fornax4j.api.plugin.Event;
+import org.fornax4j.api.plugin.IdentificationRefusedException;
+import org.fornax4j.api.plugin.Identifier;
+import org.fornax4j.api.plugin.RequestHead;
+import org.fornax4j.api.plugin.ServerPlugin;
+import org.fornax4j.api.plugin.UsageRecorder;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.internal.CallScope;
@@ -9,41 +19,170 @@ import org.fornax4j.internal.CallScope;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.util.LinkedHashSet;
+import java.time.InstantSource;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
- * Which models the server runs: with an allowed-models file ({@link FornaxServer.Builder#allowedModels}), read once at
- * start, only those it lists, each decided on through the runtime's {@link Gate}, which the server then sets to
- * {@link #check}: as the runtime resolves a model, before anything is downloaded, loaded or read. Without one, no gate
- * is set and the server works as it did.
+ * The server's extension points for an organisation's own rules and records, each a plugin's where the server's
+ * settings name one for it ({@link Settings}): who a request is for ({@link Identifier}; by default the name of the API
+ * key it carries), whether they may ({@link AccessPolicy}; by default yes), and what was done ({@link UsageRecorder};
+ * by default nothing is recorded); and the allowed-models file, read once at start, which only the models it lists
+ * pass, whatever the policy says.
  *
- * <p>With the file, each request runs as a {@link Call} of its caller's, bound on the threads its work runs on
- * ({@link CallScope}): what keeps a video job to the caller whose request made it ({@link VideoJobs#sees}).
+ * <p>With a policy, a recorder or the file, the server sets its runtime's {@link Gate} to {@link #check}, which decides
+ * on each model as the runtime resolves it, before anything is downloaded, loaded or read, for the call bound on the
+ * thread ({@link Call}, through {@link CallScope}): a request's, the server's own work's, or a plugin's. A decision is
+ * made once per call for each action on each model. With a policy or a recorder, work that reaches the gate bound to no
+ * call is refused, and where it came from logged once, so a path that hops threads without its call fails closed; with
+ * the allowed-models file alone, which doesn't depend on who asks, it is decided on by the file. With none of them, no
+ * gate is set and the server works as it did.
+ *
+ * <p>Each call to a plugin's supplier is bounded by {@link #TIMEOUT}, on a thread of its own with its plugin's class
+ * loader, and fails closed: a caller that can't be identified, or an action that can't be decided, is answered 503 with
+ * a generic message.
  */
-final class Access {
+final class Access implements AutoCloseable {
+    static final Duration TIMEOUT = Duration.ofSeconds(5);
+    /** The records waiting to be written: past it, one is dropped and counted ({@link UsageRecorder#dropped}). */
+    static final int RECORD_QUEUE = 10_000;
+    /** The calls to one supplier running at once, those past their time limit included, past which a call is a 503. */
+    static final int MAX_IN_FLIGHT = 64;
     /** The caller of a request to a server with no keys. */
     static final String OPEN = "(open)";
-
-    /** No allowed-models file: the server as it was. */
-    static final Access NONE = new Access(null);
-
-    /** The models the allowed-models file lists; null without one. */
-    private final Set<String> allowed;
-
-    private Access(Set<String> allowed) { this.allowed = allowed; }
+    /** The caller of the server's own work, with no request behind it. */
+    static final Caller SERVER = Caller.of("(server)");
 
     /**
-     * The allowed-models {@code file}, read; {@link #NONE} for none.
-     *
-     * @throws IllegalArgumentException naming the file, for one that can't be read, isn't safe or is malformed
+     * The plugin named for each point, null for none, and the allowed-models file, null for none.
      */
-    static Access of(Path file, Consumer<String> log) {
-        return file == null ? NONE : new Access(allowedModels(file, p -> ApiKeys.read(p), ApiKeys.processUid(), log));
+    record Settings(String caller, String decision, String record, Path allowedModels) {
+        static final Settings NONE = new Settings(null, null, null, null);
+
+        /**
+         * These settings with {@code other}'s where these have none.
+         *
+         * @throws IllegalArgumentException for a point the two name different plugins for
+         */
+        Settings with(Settings other) {
+            return new Settings(one("caller", caller, other.caller), one("decision", decision, other.decision),
+                    one("record", record, other.record), allowedModels != null ? allowedModels : other.allowedModels);
+        }
+
+        private static String one(String point, String a, String b) {
+            if (a != null && b != null && !a.equals(b))
+                throw new IllegalArgumentException("the server's settings name two plugins for its " + point + ": " + a
+                        + " and " + b + "; name one");
+            return a != null ? a : b;
+        }
+    }
+
+    /** A plugin's supplier: its plugin's name and class loader, and the calls to it running now. */
+    private record Supplied<T>(String plugin, T supplier, ClassLoader loader, Semaphore inFlight) {}
+
+    /** No extension points: the server as it was. */
+    static final Access NONE = new Access(null, null, null, null, InstantSource.system(), s -> {});
+
+    private final Supplied<Identifier> identifier;
+    private final Supplied<AccessPolicy> policy;
+    private final Supplied<UsageRecorder> recorder;
+    /** The models the allowed-models file lists; null without one. */
+    private final Set<String> allowed;
+    private final InstantSource clock;
+    private final Consumer<String> log;
+    private final ExecutorService calls;
+    private final ThreadPoolExecutor records;
+    private final AtomicLong dropped = new AtomicLong();
+    private final AtomicBoolean recordsFailing = new AtomicBoolean();
+    /** Where work bound to no call came from, each logged once. */
+    private final Set<String> unbound = ConcurrentHashMap.newKeySet();
+
+    private Access(Supplied<Identifier> identifier, Supplied<AccessPolicy> policy, Supplied<UsageRecorder> recorder,
+                   Set<String> allowed, InstantSource clock, Consumer<String> log) {
+        this.identifier = identifier;
+        this.policy = policy;
+        this.recorder = recorder;
+        this.allowed = allowed;
+        this.clock = clock;
+        this.log = log;
+        boolean any = identifier != null || policy != null || recorder != null;
+        this.calls = any ? Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("fornax-access-", 0).factory()) : null;
+        this.records = recorder == null ? null : new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(RECORD_QUEUE), r -> {
+                    Thread t = new Thread(r, "fornax-access-records");
+                    t.setDaemon(true);
+                    return t;
+                });
+    }
+
+    /**
+     * The extension points {@code s} names, from {@code plugins}, and the allowed-models file, read; {@link #NONE} for
+     * none.
+     *
+     * @throws IllegalArgumentException naming the plugin and the point, for a plugin named that the server hasn't, or
+     *                                  that supplies nothing for it, or doesn't within the time limit; and naming the
+     *                                  file, for an allowed-models file that can't be read, isn't safe or is malformed
+     */
+    static Access of(Settings s, List<Plugins.Loaded> plugins, InstantSource clock, Consumer<String> log) {
+        if (s.caller() == null && s.decision() == null && s.record() == null && s.allowedModels() == null) return NONE;
+        var id = supplied(plugins, s.caller(), "caller", ServerPlugin::identifier, log);
+        var policy = supplied(plugins, s.decision(), "decision", ServerPlugin::accessPolicy, log);
+        var recorder = supplied(plugins, s.record(), "record", ServerPlugin::usageRecorder, log);
+        Set<String> allowed = s.allowedModels() == null ? null : allowedModels(s.allowedModels(), p -> ApiKeys.read(p),
+                ApiKeys.processUid(), log);
+        return new Access(id, policy, recorder, allowed, clock, log);
+    }
+
+    private static <T> Supplied<T> supplied(List<Plugins.Loaded> plugins, String name, String point,
+                                            Function<ServerPlugin, Optional<T>> get, Consumer<String> log) {
+        if (name == null) return null;
+        Plugins.Loaded l = plugins.stream().filter(p -> p.name().equals(name)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("the server's settings name plugin " + name + " for its "
+                        + point + ", and none of its plugins is named " + name + ": it doesn't start without it"));
+        var asked = new java.util.concurrent.FutureTask<Optional<T>>(() -> {
+            Thread.currentThread().setContextClassLoader(l.loader);
+            return get.apply(l.plugin);
+        });
+        Thread.ofVirtual().name("fornax-access-" + point).start(asked);
+        Optional<T> given;
+        try { given = asked.get(TIMEOUT.toNanos(), TimeUnit.NANOSECONDS); }
+        catch (TimeoutException | InterruptedException e) {
+            asked.cancel(true);
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw new IllegalArgumentException("plugin " + name + " didn't give the server's " + point + " in time: the "
+                    + "server doesn't start without it");
+        } catch (ExecutionException e) {
+            throw new IllegalArgumentException("plugin " + name + " failed giving the server's " + point + ": "
+                    + HostedPlugin.Log.oneLine(String.valueOf(e.getCause())), e.getCause());
+        }
+        if (given == null || given.isEmpty())
+            throw new IllegalArgumentException("the server's settings name plugin " + name + " for its " + point
+                    + ", which it doesn't supply");
+        log.accept("plugin " + name + " supplies the server's " + point);
+        return new Supplied<>(name, given.get(), l.loader, new Semaphore(MAX_IN_FLIGHT));
     }
 
     /**
@@ -67,7 +206,7 @@ final class Access {
         }
         String unsafe = OwnedFile.unsafe(file, uid, OwnedFile.ALLOWED_MODELS);
         if (unsafe != null) throw new IllegalArgumentException(name + " " + unsafe);
-        Set<String> out = new LinkedHashSet<>();
+        Set<String> out = new java.util.LinkedHashSet<>();
         String[] lines = new String(bytes, StandardCharsets.UTF_8).split("\r?\n", -1);
         for (int i = 0; i < lines.length; i++) {
             String line = lines[i].strip();
@@ -84,49 +223,173 @@ final class Access {
         return s.length() == 64 && s.chars().allMatch(c -> c < 0x80 && Character.digit(c, 16) >= 0);
     }
 
-    /** Whether the server sets its runtime's gate to {@link #check}, and binds each request's call: else it is as it was. */
-    boolean gates() { return allowed != null; }
+    /** Whether any point is set: else the server is as it was, and binds no call. */
+    boolean active() { return this != NONE; }
+
+    /** Whether a plugin identifies callers, in place of the API keys. */
+    boolean identifies() { return identifier != null; }
+
+    /** Whether models are decided on, or recorded: whether the server sets its runtime's gate to {@link #check}. */
+    boolean gates() { return policy != null || recorder != null || allowed != null; }
 
     // ---- calls ----
 
     /**
-     * One request to the server, bound on the threads its work runs on ({@link CallScope}): its caller, by the name of
-     * the API key it carried ({@link #OPEN} on a server with no keys), and its id.
+     * One call to the server, bound on the threads its work runs on ({@link CallScope}): a request's, or the server's
+     * own work's, or a plugin's outside a request. What its decisions are taken for, each kept for the rest of it.
      */
-    record Call(String caller, String id) {
+    static final class Call {
+        final Caller caller;
+        final String id;
+        final Instant started;
+        final List<Action> actions = new CopyOnWriteArrayList<>();
+        private final Map<List<Object>, RuntimeException> decided = new ConcurrentHashMap<>();
+        volatile boolean refused;
+
+        Call(Caller caller, String id, Instant started) {
+            this.caller = caller;
+            this.id = id;
+            this.started = started;
+        }
+
         /** What binds it, with its caller's key ({@link CallScope#of}), on the thread its work runs on. */
-        CallScope.Bound bound() { return new CallScope.Bound(CallScope.of("caller", caller), this); }
+        CallScope.Bound bound() { return new CallScope.Bound(CallScope.of("caller", caller.name()), this); }
     }
 
-    /** A call for {@code caller}, with a new id. */
-    static Call call(String caller) { return new Call(caller, UUID.randomUUID().toString()); }
+    /** What every decision allowed is kept as. */
+    private static final RuntimeException ALLOWED = new RuntimeException("allowed", null, false, false) {};
+
+    /** A call for {@code caller}, as of now, with a new id. */
+    Call call(Caller caller) { return new Call(caller, UUID.randomUUID().toString(), clock.instant()); }
 
     /** The call bound on this thread; null for none. */
     static Call current() { return CallScope.context() instanceof Call c ? c : null; }
 
+    /**
+     * Runs {@code work} as {@code caller}'s own call, which is recorded once it ends if it decided anything: the
+     * server's own work, a plugin's start, or a video job's clip, made after its request ended. Without the gate, as
+     * before: nothing bound.
+     */
+    void runAs(Caller caller, String request, Runnable work) {
+        if (!gates()) {
+            work.run();
+            return;
+        }
+        Call c = new Call(caller, request != null ? request : UUID.randomUUID().toString(), clock.instant());
+        Event.Outcome outcome = Event.Outcome.FAILED;
+        try {
+            CallScope.run(c.bound(), work);
+            outcome = Event.Outcome.COMPLETED;
+        } finally {
+            if (!c.actions.isEmpty()) record(c, c.refused ? Event.Outcome.REFUSED : outcome, 0);
+        }
+    }
+
+    // ---- caller ----
+
+    /**
+     * Who sent the request, by the plugin that identifies callers.
+     *
+     * @throws ApiError a 401 when it knows no one, its own 401 or 403 when it refuses, a 503 when it fails or is late
+     */
+    Caller identify(RequestHead head) {
+        Caller c;
+        try { c = call(identifier, () -> identifier.supplier().identify(head)); }
+        catch (IdentificationRefusedException e) {
+            ApiError refusal = new ApiError(e.status(), "invalid_request_error", e.getMessage(), null,
+                    e.status() == 401 ? "unauthorized" : "forbidden");
+            refusal.challenge = e.challenge();
+            throw refusal;
+        } catch (Exception e) {
+            failed(identifier, "identifying a caller", e);
+            throw unavailable("the server couldn't identify the request's caller just now");
+        }
+        if (c == null) throw new ApiError(401, "invalid_request_error", "the request's caller isn't one this server knows",
+                null, "unauthorized");
+        return c;
+    }
+
     // ---- decision ----
 
     /**
-     * The catalogue sets the list has let through, by id: what decides on the optional groups run beside them
-     * ({@link #besideADecidedModel}). Only listed sets go in, so it holds at most the catalogue's.
+     * The catalogue sets let through, by id: what decides on the optional groups run beside them
+     * ({@link #besideADecidedModel}). Only sets the list has let through go in, so it holds at most the catalogue's.
      */
     private final Set<String> decidedSets = ConcurrentHashMap.newKeySet();
 
     /**
-     * The runtime's gate: lets {@code model} through when the allowed-models file lists its id, the name it was asked
-     * by, or the SHA-256 of its main file, or when it is files the runtime runs beside a model the list let through
-     * ({@link #besideADecidedModel}). Which models run doesn't depend on who asks, so work with no request behind it
-     * (the server's own at start, a plugin's) is decided on alike.
+     * The runtime's gate: decides {@code kind} on {@code model} for the call bound on this thread, once per call for
+     * each, the allowed-models file first ({@link #passesTheList}), then the policy. With no call bound, decided on by
+     * the file alone where there is no policy or recorder, as which models run doesn't depend on who asks; else refused.
      *
-     * @throws ApiError a 403 for a model the file doesn't list
+     * @throws ApiError a 403 for a refusal, with the policy's reason or the file's; a 503 where the policy failed, or for
+     *                  work bound to no call with a policy or a recorder
      */
     void check(Resolved model, Gate.Kind kind) {
-        if (listed(model)) {
-            if (model.use().isPresent() && ModelCatalog.byName(model.id()).isPresent()) decidedSets.add(model.id());
+        Call c = current();
+        if (c == null && policy == null && recorder == null) {
+            if (!passesTheList(model)) throw notListed();
+            passed(model);
             return;
         }
-        if (model.use().isEmpty() && besideADecidedModel(model)) return;
-        throw new ApiError(403, "permission_error", "this model isn't one this server runs for its callers", null,
+        if (c == null) {
+            String site = StackWalker.getInstance().walk(frames -> frames
+                    .filter(f -> !f.getClassName().startsWith("org.fornax4j.LocalRuntime")
+                            && !f.getClassName().equals(Access.class.getName()))
+                    .findFirst().map(f -> f.getClassName() + "." + f.getMethodName() + ":" + f.getLineNumber()).orElse("?"));
+            if (unbound.add(site)) log.accept("a model was asked for with no request or server call bound, at " + site
+                    + ": refused (503)");
+            throw unavailable("the server couldn't decide on the request just now");
+        }
+        RuntimeException outcome = c.decided.computeIfAbsent(List.of(kind, model), k -> decide(c, model, kind));
+        if (outcome != ALLOWED) {
+            c.refused = true;
+            throw outcome;
+        }
+    }
+
+    private RuntimeException decide(Call c, Resolved model, Gate.Kind kind) {
+        String sha = policy != null || recorder != null ? mainSha256(model) : null;   // what they are given
+        Action action = new Action(kind.name().toLowerCase(Locale.ROOT),
+                model.use().map(u -> u.name().toLowerCase(Locale.ROOT)).orElse(null), model.id(), sha, c.id);
+        c.actions.add(action);
+        if (!passesTheList(model)) return notListed();
+        if (policy != null) {
+            Decision d;
+            try { d = call(policy, () -> policy.supplier().decide(c.caller, action)); }
+            catch (Exception e) {
+                failed(policy, "deciding", e);
+                return unavailable("the server couldn't decide on the request just now");
+            }
+            if (d == null) {
+                failed(policy, "deciding", null);
+                return unavailable("the server couldn't decide on the request just now");
+            }
+            if (!d.allowed()) return new ApiError(403, "permission_error", d.reason(), null, "forbidden");
+        }
+        passed(model);
+        return ALLOWED;
+    }
+
+    /**
+     * Whether the allowed-models file lets {@code model} through: listed ({@link #listed}), or files the runtime runs
+     * beside a model let through ({@link #besideADecidedModel}); true without a file.
+     */
+    private boolean passesTheList(Resolved model) {
+        return allowed == null || listed(model) || model.use().isEmpty() && besideADecidedModel(model);
+    }
+
+    /**
+     * Notes {@code model}, let through, as a catalogue set whose optional groups may now run beside it: one with a use
+     * passes the list only as listed.
+     */
+    private void passed(Resolved model) {
+        if (allowed != null && model.use().isPresent() && ModelCatalog.byName(model.id()).isPresent())
+            decidedSets.add(model.id());
+    }
+
+    private static ApiError notListed() {
+        return new ApiError(403, "permission_error", "this model isn't one this server runs for its callers", null,
                 "forbidden");
     }
 
@@ -160,5 +423,91 @@ final class Access {
     private static String mainSha256(Resolved model) {
         try { return model.files().getFirst().sha256().orElse(null); }
         catch (RuntimeException e) { return null; }
+    }
+
+    private static ApiError unavailable(String message) { return new ApiError(503, "server_error", message, null, null); }
+
+    // ---- record ----
+
+    /** Records what {@code c} did, as it ended with {@code outcome} and {@code status}: never on this thread. */
+    void record(Call c, Event.Outcome outcome, int status) {
+        if (recorder == null) return;
+        Event event = new Event(c.caller, c.actions, outcome, status, c.started, clock.instant(), c.id);
+        try {
+            records.execute(() -> {
+                long n = dropped.getAndSet(0);
+                if (n > 0) {
+                    try { call(recorder, () -> { recorder.supplier().dropped(n); return null; }); }
+                    catch (Exception e) { log.accept("plugin " + recorder.plugin() + " failed taking the count of " + n
+                            + " records dropped: " + why(e)); }
+                }
+                try {
+                    call(recorder, () -> { recorder.supplier().record(event); return null; });
+                    if (recordsFailing.compareAndSet(true, false)) log.accept("plugin " + recorder.plugin() + " records again");
+                } catch (Exception e) {
+                    if (recordsFailing.compareAndSet(false, true))
+                        log.accept("plugin " + recorder.plugin() + " failed recording a request: " + why(e));
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            if (records.isShutdown()) return;   // stopping: logged by close
+            if (dropped.getAndIncrement() == 0)
+                log.accept("records are coming faster than plugin " + recorder.plugin() + " takes them: "
+                        + RECORD_QUEUE + " waiting; those past it are dropped and counted");
+        }
+    }
+
+    // ---- calls to suppliers ----
+
+    /**
+     * {@code c}, on a thread of its own with its plugin's class loader, within the time limit.
+     *
+     * @throws TimeoutException past it (the call interrupted), and whatever {@code c} throws
+     */
+    private <T> T call(Supplied<?> s, Callable<T> c) throws Exception {
+        if (!s.inFlight().tryAcquire())
+            throw new IllegalStateException(MAX_IN_FLIGHT + " calls to it are still running, past their time limit");
+        AtomicBoolean released = new AtomicBoolean();
+        Runnable release = () -> { if (released.compareAndSet(false, true)) s.inFlight().release(); };
+        Future<T> f;
+        try {
+            f = calls.submit(() -> {
+                try {
+                    Thread.currentThread().setContextClassLoader(s.loader());
+                    return c.call();
+                } finally { release.run(); }
+            });
+        } catch (RejectedExecutionException e) {
+            release.run();
+            throw new IllegalStateException("the server is closing", e);
+        }
+        try { return f.get(TIMEOUT.toNanos(), TimeUnit.NANOSECONDS); }
+        catch (TimeoutException | InterruptedException e) {
+            if (f.cancel(true) && !released.get()) release.run();   // one cancelled before it began never runs
+            if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+            throw e;
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof Exception x) throw x;
+            throw new IllegalStateException(e.getCause());
+        }
+    }
+
+    /** Logs a supplier's failure on one line: its exception, or a null answer. Never what the request held. */
+    private void failed(Supplied<?> s, String doing, Throwable e) {
+        log.accept("plugin " + s.plugin() + " failed " + doing + ": " + (e == null ? "it answered null" : why(e)));
+    }
+
+    private static String why(Throwable e) { return HostedPlugin.Log.oneLine(e.toString()); }
+
+    /** Stops calling the suppliers; the records still queued written first, within the time limit. */
+    @Override public void close() {
+        if (records != null) {
+            records.shutdown();
+            try { records.awaitTermination(TIMEOUT.toNanos(), TimeUnit.NANOSECONDS); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            long n = dropped.getAndSet(0) + records.getQueue().size();
+            if (n > 0) log.accept("the server is stopping: plugin " + recorder.plugin() + " wasn't given " + n + " records");
+        }
+        if (calls != null) calls.shutdownNow();
     }
 }

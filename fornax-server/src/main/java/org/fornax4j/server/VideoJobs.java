@@ -194,8 +194,8 @@ final class VideoJobs implements AutoCloseable {
          */
         final Priority priority = Priority.requested().orElse(null);
         /**
-         * The call its request was ({@link Access.Call}), null for none: taken here with its priority, so that only its
-         * caller sees the job ({@link #sees}).
+         * The call its request was ({@link Access.Call}), null for none: taken here with its priority, so that its clip
+         * is decided on and recorded for its caller, and only its caller sees the job ({@link #sees}).
          */
         final Access.Call call = Access.current();
         /** Told by {@link #retire}: stops the clip between its steps. */
@@ -333,17 +333,18 @@ final class VideoJobs implements AutoCloseable {
                 .mapToLong(j -> (Duration.between(now, j.expires).toMillis() + 999) / 1000).min().orElse(1);
     }
 
-    /** Which models the server runs; with a list, a job is seen only by its caller ({@link #sees}). None by default. */
+    /** The server's extension points, which a job's clip is decided on and recorded by; none by default. */
     volatile Access access = Access.NONE;
 
     /**
-     * Whether the call bound now may see, fetch or delete {@code j}: with an allowed-models file ({@link Access#gates}),
-     * only its own caller's, by name; without, every one, as before.
+     * Whether the call bound now may see, fetch or delete {@code j}: with the server's gate, only its own caller's (by
+     * name) and the server's own work; without, every one, as before.
      */
     boolean sees(Job j) {
         if (!access.gates()) return true;
         Access.Call now = Access.current();
-        return now != null && j.call != null && j.call.caller().equals(now.caller());
+        if (now == null) return false;
+        return now.caller.equals(Access.SERVER) || j.call != null && j.call.caller.name().equals(now.caller.name());
     }
 
     /** The job, unless it was deleted, has expired, or isn't the caller's to see ({@link #sees}): a 404. */
@@ -459,8 +460,12 @@ final class VideoJobs implements AutoCloseable {
         Video clip = null;
         Path file = null;
         try {
-            clip = job.priority == null ? engines.video(plan, p -> progress(job, p), job.stop)
+            Video[] made = {null};
+            Runnable run = () -> made[0] = job.priority == null ? engines.video(plan, p -> progress(job, p), job.stop)
                     : Priority.where(job.priority, () -> engines.video(plan, p -> progress(job, p), job.stop));
+            if (job.call == null) run.run();
+            else access.runAs(job.call.caller, job.call.id, run);   // its own record: its request has ended
+            clip = made[0];
             synchronized (folder) {
                 file = dir().resolve(job.id + ".mp4");
                 Files.write(file, clip.mp4());

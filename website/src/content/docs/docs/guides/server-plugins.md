@@ -275,6 +275,47 @@ key of the server's (`ctx.auth()`). A key made so is in neither `--api-key` nor 
 `/v1`. All of a request's calls to the plugin end within 4 seconds; one that doesn't answer in time is a 502 to a POST
 or DELETE, and `GET /api/voice` says so in `reason`.
 
+## Rules and records
+
+A plugin can supply the server's rules on who may use which model, and where a record of each request goes. The
+plugins file names the plugin for each, by its name (or the builder's `callerFrom`, `decisionFrom` and `recordFrom`):
+
+```properties
+caller = rules     # ServerPlugin.identifier(): who a request is for, in place of the API keys
+decision = rules   # ServerPlugin.accessPolicy(): whether they may do what they ask of a model
+record = rules     # ServerPlugin.usageRecorder(): what was done, off the request's thread
+```
+
+- **Who.** An `Identifier` is given the request's head (method, path, headers, client address), after its `Host` and
+  `Origin` are checked and before its body is read, and returns a `Caller`: null is a 401, an
+  `IdentificationRefusedException` its own 401 or 403 (with a `WWW-Authenticate` challenge, if any). Without one, a
+  request's caller is named after its API key, or `(open)` on a server with no keys.
+- **Whether.** An `AccessPolicy` decides each `Action`: what is asked (`run`, with the capability it runs, `load`,
+  `pin`, `unpin`, `unload`, `download`, `cancel`, `estimate` or `info`), the model's id as `GET /v1/models` lists it,
+  the SHA-256 of its main file where it is on disk, and the request's id. It is asked by the server's runtime once a
+  model's name is resolved to its files and before any is downloaded, loaded or read, once per request for each action
+  on each model. A refusal is a 403 with its reason. A listing leaves out a model whose `info` is refused, and asked for
+  by id it is a 404, as a model not here is.
+- **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or was refused: its caller,
+  its actions, how it ended, its status and times, and its id. Records are written one at a time on a thread of the
+  server's own; past 10,000 waiting, a record is dropped and counted, and the count given to `dropped(count)` before the
+  next record.
+- **Which models at all.** `fornax server --allowed-models FILE` (the builder's `allowedModels`) runs only the models
+  the file lists, one to a line: a model's id as `GET /v1/models` lists it, or the SHA-256 of its main file. Any other is
+  refused (403), whatever a policy says. It is read once, at start, and held to the keys file's rule: root's or the
+  server's user's, written by no one else.
+
+Each is asked within 5 seconds, and the server fails closed: a supplier that throws, answers null or is late fails
+the request with a 503 and a generic message, and a plugin named that the server hasn't, or that supplies nothing,
+stops it from starting. Without any of them, the server sets no rules and works as it always has.
+
+What is held to the rules: every HTTP route's models, the server's own work at start (its saved pins, the models it
+starts with, as caller `(server)`), each plugin's `start` (as `(plugin NAME)`), and a video job's clip, made for the
+caller whose request asked for it, who alone sees the job. A call with no request behind it (a plugin's own threads,
+or an embedding app's `FornaxServer.fornax()` outside one of its routes) is refused with a 503, and where it came from
+logged. What is trusted, as the server itself is: code in the server's JVM that uses fornax-core directly, and anyone
+who can write the model cache, the model files or the server's files as the server's own OS user.
+
 ## Testing a plugin
 
 A plugin's integration test can run a real server, and the plugin's own code unchanged, without native libraries or

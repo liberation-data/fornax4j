@@ -432,6 +432,12 @@ final class Plugins implements AutoCloseable {
     }
 
     /**
+     * What each plugin's start runs in, given its name: the server binds the plugin's own call there, for its access
+     * rules ({@link Access#runAs}); by default, as it is.
+     */
+    volatile java.util.function.BiConsumer<String, Runnable> around = (name, work) -> work.run();
+
+    /**
      * Starts each plugin in turn, with what it is given of the server; once, as a second call returns doing nothing.
      *
      * @throws IllegalStateException naming the plugin, for one whose start throws, or once {@link #stop} has begun
@@ -451,7 +457,7 @@ final class Plugins implements AutoCloseable {
             }
         }
         try {
-            for (Loaded l : loaded) start(l, host);
+            for (Loaded l : loaded) around.accept(l.name(), () -> start(l, host));
         } finally {
             synchronized (lock) { if (state == State.STARTING) state = State.RUNNING; }
         }
