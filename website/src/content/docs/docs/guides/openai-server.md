@@ -1372,6 +1372,10 @@ fornax server [-m MODEL]... [options]
                        sharing its models (default: plugins/plugins.properties in --data-dir, if it
                        is there); the file and its folders must be root's or the server's user's,
                        written by no one else; see the server guide's Plugins
+  --allowed-models F   run only the models the file F lists: one to a line, each a model's id as
+                       GET /v1/models lists it, or the SHA-256 of its file (# for a comment); others
+                       are refused (403) before anything loads; the file and its folders must be
+                       root's or the server's user's, written by no one else
   --voice-plugin NAME  serve voice on this computer through the plugin NAME (one that listens and
                        speaks): GET /api/voice, and voice-only keys per user at /api/voice/keys,
                        beside /v1 and under its keys; see the server guide's Plugins
@@ -1703,6 +1707,18 @@ A plugin runs inside the server's process and uses the server's loaded models an
 process that loads the same models again: a protocol or an endpoint added without forking the server. Nothing loads
 unless the plugins file lists it, with its jar's SHA-256: `plugins/plugins.properties` in the data directory
 (`--data-dir`), or the file `--plugins FILE` names. See [Server plugins](/docs/guides/server-plugins/).
+
+### Access rules and records
+
+The server has extension points so an organisation can add its own access rules and records: a plugin the plugins
+file names may say who is asking (in place of the API keys), whether they may use a model for a kind of work, which
+models may run, and keep a record of each request, refusals included, never its content. With none named, nothing
+changes. See [Access rules and records](/docs/guides/server-plugins/#access-rules-and-records).
+
+Without a plugin, `--allowed-models FILE` runs only the models the file lists, one to a line (a model's id as
+`GET /v1/models` lists it, or the SHA-256 of its file; `#` for a comment): any other is refused (403) before anything
+loads or downloads, on every route, for a load, a pin or a download, and for the calls plugins make. The file is held
+to the keys file's rules on who may write it, and read again within a second of a change.
 
 ## Who may call it
 

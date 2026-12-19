@@ -128,10 +128,22 @@ or `null` when it hasn't the header:
   another way (a query parameter, a first message), which it then checks with `ctx.auth().accepts(key)`. It is a
   method of its own so that skipping the key is always a visible choice, never a `null` header that happens to skip it.
 
+- `admit(RequestHead head)` is `admit`'s check on the request's whole head (method, path, headers, client address),
+  which also says who is asking, as the server's own routes identify their callers: the key's name, or, where the
+  server's settings name a plugin to identify callers ([Access rules and records](#access-rules-and-records)), that
+  plugin's caller. A plugin's listener is then no way round the server's own identification. Where such a plugin is
+  named, `admit(method, host, origin, authorization)` asks it too, from those headers alone.
+
 Each gives an `Admission`: `refusal()`, `null` when the request may go on, else its `status` (401, 403 or 503), `code`
 and `message`, generic, never repeating what was sent; `headers()`, the CORS headers to add, on a refusal too, so that
-the page that sent it can read why; and `preflight()`, a preflight to answer with 204 and those headers. When the
-listener's port is 0, the `Host` is checked against the port of the plugin's `url()`.
+the page that sent it can read why; `preflight()`, a preflight to answer with 204 and those headers; and `caller()`,
+who is asking, from `admit(RequestHead)` alone. When the listener's port is 0, the `Host` is checked against the port
+of the plugin's `url()`.
+
+To make a request's calls on the server's models as its caller, run them in `ctx.onBehalfOf(caller, () -> ...)`: the
+server's access rules decide them once, as that caller's, its records record them once, and they run at no higher a
+class than the caller's own. Calls made outside it are the plugin's own, each decided and recorded as
+`(plugin NAME)`'s.
 
 ### Decoding audio
 
@@ -217,6 +229,51 @@ plugins file /srv/fornax/plugins/plugins.properties can be written by group, who
 A `dir` set in the file is held to the same rule for its folder and the folders on its path: no one else could run a
 jar from it, as each is pinned, but one put in place of a pinned jar would stop the server starting. Keep the file and
 its folders the server user's alone, such as `plugins` in the data directory (0700).
+
+## Access rules and records
+
+A server has four extension points so an organisation can add its own access rules and records. A plugin supplies
+any of them from `ServerPlugin`'s optional methods, and does so only where the server's settings name it for that
+point; with none named, the server behaves as it always has.
+
+| Point | The plugin's method | Asked | Without one |
+|---|---|---|---|
+| Who is asking (`caller`) | `identifier()`: an `Identifier`, a `Caller` from the request's head | once per request, after the `Host` and `Origin` checks and before the body is read | the API key: its name in the keys file, `(open)` with no keys |
+| Whether they may (`decision`) | `accessPolicy()`: an `AccessPolicy`, a `Decision` on a `Caller` and an `Action` | once per request, after the model's name is resolved and before anything loads or downloads | allowed |
+| What was done (`record`) | `usageRecorder()`: a `UsageRecorder`, given an `Event` | once per request as it ends, refusals included | nothing recorded |
+| Which models may run (`allowed-models`) | `allowedModels()`: an `AllowedModels`, the ids and SHA-256s allowed | with each decision, before the policy | an `--allowed-models FILE`, or every model |
+
+An `Action` names the kind of work (`chat`, `embed`, `images`, `speak`, `transcribe`, `load`, `pin`, `download`, ...)
+and the model by the id `GET /v1/models` lists it by, with its file's SHA-256 where it is on disk, so an alias, a
+reference and a path that name one model can't be told apart to get round a rule. Every route is decided, a request
+that names no model with the default model it gets, and so are the calls plugins make through `ctx.fornax()`. An
+`Event` says who asked, for what, how it ended and when: never what was sent or answered.
+
+The plugins file names the plugin for each point (the builder's `callerFrom`, `decisionFrom`, `recordFrom` and
+`allowedModelsFrom` do the same):
+
+```properties
+caller = sign-in
+decision = sign-in
+record = usage
+# how long each may take to answer, in milliseconds (default 5000)
+access-timeout-ms = 2000
+# whether requests wait for their records (default false)
+record-wait = true
+```
+
+A plugin named that the server hasn't, that fails to load, or that doesn't supply its point stops the server from
+starting, naming it: a missing jar never means no rules. And the server fails closed: a caller the identifier doesn't
+know is refused (401); one it can't identify, or an action the policy can't decide, because the plugin threw, answered
+`null`, or took longer than the time limit, is refused (503) with a generic message; an action refused is a 403 with
+the decision's reason. A decision stands for the rest of its request: a stream under way isn't cut off by a rule
+changed meanwhile. A record that fails is logged and the request goes on; with `record-wait`, each request waits for
+its record, and while records can't be written the server refuses requests (503) until one is written again.
+
+Without a plugin for it, `fornax server --allowed-models FILE` (`FornaxServer.builder().allowedModels(path)`) gives
+the list: one model to a line, its id as `GET /v1/models` lists it or the SHA-256 of its file, `#` for a comment. It
+says what runs, so it is held to the keys file's rules on who may write it, and is looked at again at most once a
+second while the server runs.
 
 ## A plugin from the app's own code
 
