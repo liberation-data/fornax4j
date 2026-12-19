@@ -22,8 +22,6 @@ import java.util.function.Consumer;
  */
 final class AllowedModelsFile {
     private final Path path;
-    private final KeysFile.Reader reader;
-    private final int uid;
     /** The models allowed. */
     private final Set<String> allowed;
 
@@ -37,9 +35,7 @@ final class AllowedModelsFile {
      */
     AllowedModelsFile(Path path, Consumer<String> log, KeysFile.Reader reader, int uid) {
         this.path = path;
-        this.reader = reader;
-        this.uid = uid;
-        Look first = look();
+        Look first = look(reader, uid);
         if (first.allowed == null) throw new IllegalArgumentException(name() + " " + first.why);
         allowed = first.allowed;
         log.accept(summary(allowed));
@@ -58,7 +54,7 @@ final class AllowedModelsFile {
     private record Look(Set<String> allowed, String why) {}
 
     /** Anything that goes wrong is a reason, as {@link KeysFile}'s look's is: a failed look never leaves a list. */
-    private Look look() {
+    private Look look(KeysFile.Reader reader, int uid) {
         try {
             String irregular = KeysFile.notRegular(path);
             if (irregular != null)

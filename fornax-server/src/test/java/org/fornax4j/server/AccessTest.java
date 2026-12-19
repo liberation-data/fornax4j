@@ -502,6 +502,8 @@ class AccessTest {
         assertNull(events.get(1).caller());
         assertNull(events.get(1).action());
         assertEquals(401, events.get(1).status());
+        assertTrue(ID.matcher(events.get(1).request()).matches(), "a record with no actions has its id too");
+        assertNotEquals(events.get(0).request(), events.get(1).request());
         assertTrue(logged.stream().anyMatch(l -> l.startsWith("POST /v1/chat/completions 200 ") && l.endsWith(" caller=team-a")),
                 logged.toString());
     }
@@ -905,6 +907,10 @@ class AccessTest {
         e = assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().port(0).engines(engines)
                 .log(logged::add).allowedModels(gone).build());
         assertTrue(e.getMessage().startsWith("the allowed-models file " + gone + " "), e.getMessage());
+        Path big = allowedFile("x".repeat(ApiKeys.MAX_BYTES));
+        e = assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().port(0).engines(engines)
+                .log(logged::add).allowedModels(big).build());
+        assertEquals("the allowed-models file " + big + " is malformed: it is over 1 MiB", e.getMessage());
         Path folder = Files.createDirectories(dir.resolve("allowed-folder"));
         e = assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().port(0).engines(engines)
                 .log(logged::add).allowedModels(folder).build());
@@ -1566,6 +1572,30 @@ class AccessTest {
         long took = System.nanoTime() - t0;
         assertEquals(1, hang.getCount(), "answered while dropped() still hangs");
         assertTrue(took < TimeUnit.SECONDS.toNanos(5), "requests not held up: " + took / 1_000_000 + " ms");
+        hang.countDown();
+    }
+
+    @Test void aDroppedThatDoesntAnswerInTimeIsLoggedWithItsCountAndTheRecordsGoOn() throws Exception {
+        var p = new Points("rules");
+        var inRecord = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var hang = new CountDownLatch(1);
+        p.recorder = new UsageRecorder() {
+            @Override public void record(Event e) throws Exception {
+                inRecord.countDown();
+                release.await(30, TimeUnit.SECONDS);
+            }
+
+            @Override public void dropped(long count) throws Exception { hang.await(60, TimeUnit.SECONDS); }
+        };
+        start(builder(p).recordFrom("rules").accessTimeout(Duration.ofSeconds(3)));
+        overfill(access(), inRecord, 3);
+        release.countDown();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        while (p.events.size() < 1 + Access.RECORD_QUEUE && System.nanoTime() < deadline) Thread.sleep(10);
+        assertEquals(1 + Access.RECORD_QUEUE, p.events.size(), "the records after it written");
+        assertTrue(logged.contains("plugin rules failed taking the count of 3 records dropped: "
+                + "java.util.concurrent.TimeoutException: no answer within 3000 ms"), logged.toString());
         hang.countDown();
     }
 
