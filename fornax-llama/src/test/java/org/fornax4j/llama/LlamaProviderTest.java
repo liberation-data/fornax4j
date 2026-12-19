@@ -687,6 +687,25 @@ class LlamaProviderTest {
     }
 
     /**
+     * Under a gate, a decision's call is decided on first: refused, it is the gate's refusal of the call, before its
+     * model is looked at (its slots, its header), with nothing else decided on.
+     */
+    @Test
+    void aDecisionUnderAGateIsDecidedOnFirst() throws Exception {
+        try (var p = provider(2048, 4, new java.util.concurrent.CopyOnWriteArrayList<>())) {
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
+            List<org.fornax4j.Gate.Kind> kinds = new java.util.concurrent.CopyOnWriteArrayList<>();
+            LocalRuntime.in(shared).gate((model, kind) -> {
+                kinds.add(kind);
+                throw new org.fornax4j.GateRefusedException(model, kind, "no");
+            });
+            var e = assertThrows(org.fornax4j.GateRefusedException.class, () -> p.decideJson(chat, "{}"));
+            assertEquals(org.fornax4j.Gate.Kind.RUN, e.kind());
+            assertEquals(List.of(org.fornax4j.Gate.Kind.RUN), kinds);
+        }
+    }
+
+    /**
      * A chat model with slots can't decide yet: refused before it loads, by the server's check and the handle's alike;
      * a vision model, which has one slot, passes.
      */

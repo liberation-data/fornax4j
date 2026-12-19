@@ -186,6 +186,7 @@ class GateCoverageTest {
         NO_MODEL.put("InProcessProvider.templateTraits(Path)", "an engine hook, on a file its caller has");
         NO_MODEL.put("InProcessProvider.engines()", "the engines it runs");
         NO_MODEL.put("InProcessProvider.readsTemplates()", "whether it reads templates");
+        NO_MODEL.put("InProcessProvider.gated()", "whether its runtime has a gate");
         // what a provider's engine module builds on: each goes through call(), driven by the capabilities below
         for (String s : List.of("call(String,Capability,Function)", "call(String,Capability,LoadListener,Function)",
                 "call(String,Capability,UnaryOperator,Function)",

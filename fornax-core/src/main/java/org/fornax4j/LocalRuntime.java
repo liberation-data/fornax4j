@@ -485,6 +485,9 @@ public final class LocalRuntime implements AutoCloseable {
         }
     }
 
+    /** Whether a gate is set ({@link #gate(Gate)}). */
+    boolean gated() { return gating.gate() != null; }
+
     /** The threads async calls run on. */
     ExecutorService executor() { return executor; }
 

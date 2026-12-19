@@ -320,12 +320,17 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     }
 
     /**
-     * {@link LlamaModel#decideJson}, on the model loaded for chat, after {@link #checkDecide}: a refusal of the
+     * {@link LlamaModel#decideJson}, on the model loaded for chat, after {@link #checkDecide}: before anything is
+     * downloaded; with a gate, on the model the call found once it is decided on, before it is leased. A refusal of the
      * request (rc 2) is an {@link IllegalArgumentException} with the engine's message, as {@code LlamaModel} throws it.
      */
     @Override public String decideJson(String model, String requestJson) {
-        checkDecide(runtime().models().find(model, Capability.CHAT, false));
-        return call(model, Capability.CHAT, (LlamaModel m) -> m.decideJson(requestJson, List.of()));
+        boolean gated = gated();
+        if (!gated) checkDecide(runtime().models().find(model, Capability.CHAT, false));
+        return call(model, Capability.CHAT, f -> {
+            if (gated) checkDecide(f);
+            return f;
+        }, (LlamaModel m) -> m.decideJson(requestJson, List.of()));
     }
 
     /**

@@ -255,6 +255,12 @@ public abstract class InProcessProvider implements LocalProvider {
     /** The runtime its providers share: its settings say how models are loaded (a language model's context, slots). */
     protected final LocalRuntime runtime() { return runtime; }
 
+    /**
+     * Whether its runtime has a gate ({@link LocalRuntime#gate}): with one, a check of a model's own goes after the call
+     * is decided on (a {@code call}'s {@code as}), not before it, which reads the model first.
+     */
+    protected final boolean gated() { return runtime.gated(); }
+
     // ---- LocalProvider ----
 
     @Override public final Set<Capability> capabilities() { return capabilities; }
