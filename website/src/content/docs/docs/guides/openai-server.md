@@ -1884,6 +1884,9 @@ ltx-2.5-distilled
   downloaded, loaded or read: a chat, a load or pin, a download, an estimate, a video. `GET /v1/models` leaves it out,
   and `GET /v1/models/{id}` is a 404, as for a model not here. The server's own work is held to the list too: the
   models it starts with (`-m`), its saved pins, and what its plugins ask for, at start or later.
+- **Files the catalogue runs beside a listed model run with it**, unlisted: a live transcription's VAD
+  (`silero-vad`), an image set's prompt upsampler. A request's own `text_encoder` is a file it names, so the list must
+  have it, by its real path or its SHA-256.
 - **A video is decided on when it is asked for**: `POST /v1/videos` for a model the list doesn't have is a 403 and
   makes no job.
 - **A video job is seen only by the caller that asked for it**: `GET /v1/videos`, `GET /v1/videos/{id}`, its

@@ -2,6 +2,7 @@ package org.fornax4j.server;
 
 import org.fornax4j.Gate;
 import org.fornax4j.Resolved;
+import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.internal.CallScope;
 
 import java.io.IOException;
@@ -101,17 +102,32 @@ final class Access {
 
     /**
      * The runtime's gate: lets {@code model} through when the allowed-models file lists its id, the name it was asked
-     * by, or the SHA-256 of its main file. Which models run doesn't depend on who asks, so work with no request behind
-     * it (the server's own at start, a plugin's) is decided on alike.
+     * by, or the SHA-256 of its main file, or when it is a catalogue set's files run beside a call's model
+     * ({@link #besideFromCatalogue}). Which models run doesn't depend on who asks, so work with no request behind it
+     * (the server's own at start, a plugin's) is decided on alike.
      *
      * @throws ApiError a 403 for a model the file doesn't list
      */
     void check(Resolved model, Gate.Kind kind) {
-        if (allowed.contains(model.id()) || allowed.contains(model.name())) return;
+        if (allowed.contains(model.id()) || allowed.contains(model.name()) || besideFromCatalogue(model)) return;
         String sha = allowed.stream().anyMatch(Access::sha256) ? mainSha256(model) : null;
         if (sha != null && allowed.contains(sha)) return;
         throw new ApiError(403, "permission_error", "this model isn't one this server runs for its callers", null,
                 "forbidden");
+    }
+
+    /**
+     * Whether {@code model} is the files of a catalogue set an engine runs beside a call's model (a live
+     * transcription's VAD, an image set's prompt upsampler, {@code <set>+<group>}): they have no use of their own and
+     * are picked by the catalogue, not named by a caller, so they run with the model the call was let through for, and
+     * the file needn't list them. A file a request names in place of a model's own (an image's {@code text_encoder}) is
+     * decided on by its real path, which names no catalogue set, so the file must list it, by real path or SHA-256.
+     */
+    private static boolean besideFromCatalogue(Resolved model) {
+        if (model.use().isPresent()) return false;
+        String name = model.name();
+        int group = name.indexOf('+');
+        return ModelCatalog.byName(group < 0 ? name : name.substring(0, group)).isPresent();
     }
 
     /** The SHA-256 of the model's main file where it is on disk and known; else null. */

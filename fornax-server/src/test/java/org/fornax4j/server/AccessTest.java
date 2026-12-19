@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * runtime's gate, which the server sets only when it has one; and a video job kept to its caller.
  */
 class AccessTest {
-    static final String CHAT = "qwen3-0.6b", OTHER = "qwen3-4b", VIDEO = "ltx-2.5-distilled";
+    static final String CHAT = "qwen3-0.6b", OTHER = "qwen3-4b", VIDEO = "ltx-2.5-distilled", VAD = "silero-vad";
 
     @TempDir Path dir;
     private ProviderEnginesTest.Fake fake;
@@ -42,7 +42,7 @@ class AccessTest {
     @BeforeEach void models() throws Exception {
         Path meminfo = Files.createDirectories(dir.resolve("machine/proc")).resolve("meminfo");
         Files.writeString(meminfo, "MemTotal: " + (16L << 20) + " kB\nMemAvailable: " + (6L << 20) + " kB\n");
-        for (String id : List.of(CHAT, OTHER, VIDEO))
+        for (String id : List.of(CHAT, OTHER, VIDEO, VAD))
             for (var p : ModelCatalog.require(id).parts()) {
                 Path f = dir.resolve("models").resolve(p.primary().file());
                 Files.createDirectories(f.getParent());
@@ -173,5 +173,27 @@ class AccessTest {
         assertFalse(send("GET", "/v1/videos", null, bob).body().contains(id));
         assertEquals(404, send("DELETE", "/v1/videos/" + id, null, bob).statusCode());
         assertEquals(200, send("GET", "/v1/videos/" + id, null, alice).statusCode(), "still there for its caller");
+    }
+
+    /**
+     * Files the catalogue has an engine run beside a call's model (a live transcription's VAD) run with it, unlisted;
+     * a file a request names in place of a model's own is decided on by its path, and refused unless listed.
+     */
+    @Test void filesRunBesideAModelAreTheCataloguesOrListed() throws Exception {
+        start(b -> b.allowedModels(allowed(CHAT + "\n")));
+        assertFalse(engines.runtime().companionForCall(VAD, org.fornax4j.hub.ModelSet.Kind.VAD).isEmpty());
+        var f = engines.runtime().forCall(CHAT, org.fornax4j.api.Capability.CHAT);
+        Path other = dir.resolve("models").resolve(ModelCatalog.require(OTHER).parts().getFirst().primary().file());
+        var e = assertThrows(org.fornax4j.GateRefusedException.class,
+                () -> engines.runtime().withFile(f, f.files().keySet().iterator().next(), other));
+        assertEquals(403, ApiError.server(e).status);
+    }
+
+    /** A gate refusal that isn't the list's (a file changed after it was decided on) is a 503 naming no path. */
+    @Test void aRefusalNotTheListsIsAGeneric503() {
+        var e = ApiError.server(new RuntimeException(new org.fornax4j.GateRefusedException(null, null,
+                "/home/someone/models/m.gguf changed since it was decided on")));
+        assertEquals(503, e.status);
+        assertFalse(e.getMessage().contains("/home"), e.getMessage());
     }
 }
