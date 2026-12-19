@@ -112,6 +112,12 @@ class InstallScriptTest {
 
     Run installOnLinux() throws Exception { return installOnLinux(Map.of()); }
 
+    /** Runs the script with zsh from here on, as a user may; skips the test where there's no zsh. */
+    void withZsh() {
+        assumeTrue(Stream.of(System.getenv("PATH").split(":")).anyMatch(d -> Files.isExecutable(Path.of(d, "zsh"))));
+        shell = "zsh";
+    }
+
     Path link() { return home.resolve(".local/bin/fornax"); }
 
     Path data() { return home.resolve(".local/share/fornax"); }
@@ -683,8 +689,7 @@ class InstallScriptTest {
 
     @Test
     void fixesTheFoldersInZsh() throws Exception {
-        assumeTrue(Stream.of(System.getenv("PATH").split(":")).anyMatch(d -> Files.isExecutable(Path.of(d, "zsh"))));
-        shell = "zsh";
+        withZsh();
         oldDataDir(data());
         Run r = installOnLinux();
         assertEquals(0, r.code(), r.output());
@@ -829,8 +834,7 @@ class InstallScriptTest {
     void checksTheGpuInZsh() throws Exception {
         // zsh fails a glob that matches nothing, and doesn't split $gpus or the folders a driver may be in, unless the
         // script runs it as sh
-        assumeTrue(Stream.of(System.getenv("PATH").split(":")).anyMatch(d -> Files.isExecutable(Path.of(d, "zsh"))));
-        shell = "zsh";
+        withZsh();
         String none = gpuAdvice(null, List.of(), VULKAN);
         assertFalse(none.contains("GPU:"), none);
         String two = gpuAdvice("0x1002 0x10de", List.of(), VULKAN);
