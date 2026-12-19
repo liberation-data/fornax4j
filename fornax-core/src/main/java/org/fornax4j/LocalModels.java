@@ -982,8 +982,9 @@ public final class LocalModels {
      * name is looked up again, so the files found are the files resolved. Its id and its key in the pool are those
      * {@link #find} gives the name it was resolved from: the pool keys a model by name, so two equal values resolved
      * from two names are two entries in it, and a value resolved at a new commit leases what is loaded under its name
-     * at an older one. A path's file is its real path, and a reference downloaded now is refused, as {@link #find}
-     * refuses one, when its header says it is no model for the use.
+     * at an older one. A path's file is its real path (a split GGUF's first file by its name, beside its later files),
+     * and a reference downloaded now is refused, as {@link #find} refuses one, when its header says it is no model for
+     * the use.
      *
      * @throws IllegalArgumentException for files resolved beside a model ({@link #resolveCompanion}), and as
      *                                  {@link #find} refuses a reference downloaded now
@@ -1098,7 +1099,10 @@ public final class LocalModels {
         } catch (IOException e) { throw new UncheckedIOException(file + ": " + e.getMessage(), e); }
         try { root = hub.cacheRoot().toRealPath(); }
         catch (IOException e) { return Resolved.File.local(role, real, hashes); }   // no cache: not of it
-        Path at = part == null ? real : file;   // a path at its real path, as found by it; a set's file as the set has it
+        // a path at its real path, as found by it, but a split GGUF's file by its name, which finds its later files
+        // beside it (a link to its blob in the cache isn't); a set's file as the set has it
+        Path at = part != null ? file : GgufFiles.allParts(List.of(String.valueOf(entry.getFileName()))).size() > 1
+                && !real.getFileName().equals(entry.getFileName()) ? entry : real;
         String repo = null, commit = null, inRepo = null;
         Path rel = entry.startsWith(root) ? root.relativize(entry) : null;
         String dir = rel == null ? "" : rel.getName(0).toString();

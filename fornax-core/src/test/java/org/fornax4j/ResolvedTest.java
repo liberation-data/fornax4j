@@ -233,8 +233,11 @@ class ResolvedTest {
         var hub = hub(root);
         Resolved ref = models(hub, false, REPO + ":Q4_K_M").resolve(REPO + ":Q4_K_M", Capability.CHAT, false);
         assertEquals(2, ref.files().size(), ref.toString());
-        Resolved byPath = models(hub, false, link.toString()).resolve(link.toString(), Capability.CHAT, false);
+        var m = models(hub, false, link.toString());
+        Resolved byPath = m.resolve(link.toString(), Capability.CHAT, false);
         assertEquals(ref, byPath);
+        Path loaded = m.find(byPath).file("gguf");   // loaded by its name, which finds its later file beside it
+        assertEquals(2, GgufWeights.files(loaded).stream().filter(Files::isRegularFile).count(), loaded.toString());
 
         Path local = Files.createDirectories(dir.resolve("local"));   // outside the cache: by path, each file
         Files.write(local.resolve(one), first);
