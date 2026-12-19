@@ -1,0 +1,200 @@
+Vulkan: at most four of a backend's compute submissions in flight (fornax4j#1091).
+
+ggml-vulkan records a graph as many command buffers and submits each as soon as it is recorded, without waiting: an
+image step's graph queues 32 and more submissions on the device well before the first is done. Work another engine
+submits meanwhile (whisper's live speech decode, in a library of its own with its own Vulkan device) goes to the GPU
+after what is already queued, so it waited for up to the rest of the step. Now a backend keeps at most four of its
+compute submissions in flight: before a new one it waits on the host for the one four back to be done, through a fence
+that submission was given (through an empty submission after it, where the caller gives it a fence of its own, as the
+almost-ready one). The graph's submissions, the submit budget's pieces (0033) and stable-diffusion.cpp's extension
+batches are bounded; not the last submission of a synchronize, which is waited for at once, nor an event's record or a
+multi-device collective's. The submissions are the same, in the same order, on the same queue: only when the host
+submits them changes, so the results are byte-equal.
+
+The bound is FORNAX_VK_MAX_INFLIGHT (4). GGML_VK_MAX_INFLIGHT sets another (0: unbounded, as upstream), for measuring
+and for native/test/inflight.sh, which checks the bound against unbounded runs; with GGML_VK_SUBMIT_BUDGET_LOG each
+bounded submission logs how many of its backend's are in flight just after it.
+
+Measured on a Radeon 8060S (RADV, Strix Halo), an image job beside whisper base.en decodes: four in flight costs no
+measurable step time at 512x512 and 1024x1024, and cuts base.en's worst wait beside a step from 1 to 4.6 s (5.2 s for
+the first decode beside a 1024x1024 step of 17.6 s, in #1091) to 0.5 s or less. Not yet proposed upstream.
+
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan-types.h b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+index 1a25714..a79053f 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan-types.h
++++ b/ggml/src/ggml-vulkan/ggml-vulkan-types.h
+@@ -763,6 +763,9 @@ struct vk_device_struct {
+                                            // device can't reset a query from the host)
+     std::mutex submit_budget_mutex;
+     double submit_budget_rate[4] {};       // measured work per ms of each kind (vk_budget_kind), 0 before a measurement
++    // Fornax (0034): how many of a backend's compute submissions may be in flight at once (GGML_VK_MAX_INFLIGHT,
++    // FORNAX_VK_MAX_INFLIGHT by default; 0: unbounded). See ggml_vk_submit_bounded in ggml-vulkan.cpp.
++    uint32_t max_inflight {};
+ 
+     bool shader_64b_indexing;
+ 
+@@ -1354,6 +1357,11 @@ struct ggml_backend_vk_context {
+     vk::Fence fence, almost_ready_fence;
+     bool submit_pending {};
+     bool almost_ready_fence_pending {};
++    // Fornax (0034): a ring of one fence per compute submission allowed in flight (device->max_inflight), each
++    // signalled when its submission is done; pending while one is submitted and not yet waited for and reset
++    std::vector<vk::Fence> inflight_fences;
++    std::vector<bool> inflight_pending;
++    uint32_t inflight_next {};
+     // Fornax (0023): work on this backend failed part-way (an exception left a compute, a copy or a wait, or a graph
+     // failed). It then runs nothing more, and its synchronize and free drop what it had half recorded instead of
+     // submitting it, and wait for the device's queues first (ggml_vk_discard_and_idle).
+diff --git a/ggml/src/ggml-vulkan/ggml-vulkan.cpp b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+index a269c12..037f04b 100644
+--- a/ggml/src/ggml-vulkan/ggml-vulkan.cpp
++++ b/ggml/src/ggml-vulkan/ggml-vulkan.cpp
+@@ -346,6 +346,12 @@ bool ggml_vk_concat_supported(const ggml_tensor * src0, const ggml_tensor * src1
+     // Quantized tensor rows are block-aligned when created.
+     return ggml_is_contiguous_rows(src0) && ggml_is_contiguous_rows(src1) && ggml_is_contiguous_rows(dst);
+ }
++// Fornax (0034, fornax4j#1091): how many of a backend's compute submissions may be in flight at once, by default. A
++// batch job's graph otherwise queues all its submissions ahead of the device (32 and more for an image step), and
++// work another engine submits meanwhile, a live speech decode, runs after them: up to the rest of the step. With four,
++// what is ahead of it is at most four submissions, each held to half the submit budget (0033) where one is set.
++static constexpr uint32_t FORNAX_VK_MAX_INFLIGHT = 4;
++
+ static bool vk_instance_initialized = false;
+ 
+ vk_instance_t vk_instance;
+@@ -4582,6 +4588,20 @@ vk_device ggml_vk_get_device(size_t idx) {
+         }
+         device->submit_budget_log = getenv("GGML_VK_SUBMIT_BUDGET_LOG") != nullptr;
+ 
++        // Fornax (0034): at most this many compute submissions in flight per backend. Unset: FORNAX_VK_MAX_INFLIGHT;
++        // 0: unbounded, as upstream; negative or unparsable: the default.
++        device->max_inflight = FORNAX_VK_MAX_INFLIGHT;
++        if (const char * inflight = getenv("GGML_VK_MAX_INFLIGHT")) {
++            char * end = nullptr;
++            const long n = std::strtol(inflight, &end, 10);
++            if (end != inflight && *end == '\0' && n >= 0 && n <= 1024) {
++                device->max_inflight = (uint32_t) n;
++            } else {
++                GGML_LOG_WARN("ggml_vulkan: GGML_VK_MAX_INFLIGHT=%s is not a count from 0 to 1024: %u kept\n", inflight,
++                              FORNAX_VK_MAX_INFLIGHT);
++            }
++        }
++
+         const bool force_disable_f16 = getenv("GGML_VK_DISABLE_F16") != nullptr;
+ 
+         device->fp16 = !force_disable_f16 && fp16_storage && fp16_compute;
+@@ -6380,6 +6400,62 @@ void ggml_vk_ctx_begin(vk_device& device, vk_context& subctx) {
+     }
+ }
+ 
++// Fornax (0034): submits a compute context of this backend, keeping at most device->max_inflight of its submissions in
++// flight: before a new one, it waits for the one that many back to be done, through the fence that submission was
++// given (or, when the caller gave it a fence of its own, an empty submission after it, which is signalled once
++// everything before it on the queue is done). The submissions are the same, in the same order, on the same queue: only
++// when the host submits them changes, so the results are too. 0: unbounded. With GGML_VK_SUBMIT_BUDGET_LOG, logs how
++// many are in flight just after each submission.
++static void ggml_vk_submit_bounded(ggml_backend_vk_context * ctx, vk_context & subctx, vk::Fence fence) {
++    const uint32_t n = ctx->device->max_inflight;
++    if (n == 0 || subctx->seqs.empty()) {
++        ggml_vk_submit(subctx, fence);
++        return;
++    }
++    if (ctx->inflight_fences.empty()) {
++        for (uint32_t i = 0; i < n; i++) {
++            ctx->inflight_fences.push_back(ctx->device->device.createFence({}));
++        }
++        ctx->inflight_pending.assign(n, false);
++        ctx->inflight_next = 0;
++    }
++    const uint32_t k = ctx->inflight_next;
++    const vk::Fence ring = ctx->inflight_fences[k];
++    if (ctx->inflight_pending[k]) {
++        VK_CHECK(ctx->device->device.waitForFences({ ring }, true, UINT64_MAX), "max inflight waitForFences", ctx->device);
++        ctx->device->device.resetFences({ ring });
++        ctx->inflight_pending[k] = false;
++    }
++    vk_queue * q = subctx->p->q;
++    if (fence) {
++        ggml_vk_submit(subctx, fence);
++        q->handle->submit({}, ring);
++    } else {
++        ggml_vk_submit(subctx, ring);
++    }
++    ctx->inflight_pending[k] = true;
++    ctx->inflight_next = (k + 1) % n;
++    if (ctx->device->submit_budget_log) {
++        uint32_t in_flight = 0;
++        for (uint32_t i = 0; i < n; i++) {
++            if (ctx->inflight_pending[i] && ctx->device->device.getFenceStatus(ctx->inflight_fences[i]) != vk::Result::eSuccess) {
++                in_flight++;
++            }
++        }
++        GGML_LOG_INFO("ggml_vulkan: %u in flight (at most %u)\n", in_flight, n);
++    }
++}
++
++// Fornax (0034): the ring's fences after the queue went idle: none pending, all unsignalled
++static void ggml_vk_inflight_reset(ggml_backend_vk_context * ctx) {
++    for (size_t i = 0; i < ctx->inflight_fences.size(); i++) {
++        if (ctx->inflight_pending[i]) {
++            ctx->device->device.resetFences({ ctx->inflight_fences[i] });
++            ctx->inflight_pending[i] = false;
++        }
++    }
++}
++
+ // Fornax (0033): between two pieces of a node split by the submit budget (split_parts): ends the command buffer, submits
+ // it, and opens the next in the same context. done is the fraction of the node's work in the piece just recorded; the
+ // budget's work count follows the pieces, so each submission's time is set against its own share. The pieces write
+@@ -6400,7 +6476,7 @@ static void ggml_vk_split_boundary(ggml_backend_vk_context * ctx, vk_context & s
+         memset(mset.dst, mset.val, mset.n);
+     }
+     subctx->memsets.clear();
+-    ggml_vk_submit(subctx, {});
++    ggml_vk_submit_bounded(ctx, subctx, {});
+     ctx->submit_pending = true;
+     ggml_vk_ctx_begin(ctx->device, subctx);
+     ctx->split_left = rest;
+@@ -13982,10 +14058,10 @@ void ggml_vk_compute_forward(ggml_backend_vk_context * ctx, ggml_cgraph * cgraph
+         if (ctx->device->serialize_submissions) {
+             ggml_vk_submit(subctx, ctx->fence);
+         } else if (almost_ready && !ctx->almost_ready_fence_pending) {
+-            ggml_vk_submit(subctx, ctx->almost_ready_fence);
++            ggml_vk_submit_bounded(ctx, subctx, ctx->almost_ready_fence);   // Fornax (0034)
+             ctx->almost_ready_fence_pending = true;
+         } else {
+-            ggml_vk_submit(subctx, {});
++            ggml_vk_submit_bounded(ctx, subctx, {});
+         }
+         ctx->submit_pending = true;
+ 
+@@ -14121,6 +14197,7 @@ static void ggml_vk_discard_and_idle(ggml_backend_vk_context * ctx) {
+     }
+     // a wait that threw may have left either signalled
+     ctx->device->device.resetFences({ ctx->fence, ctx->almost_ready_fence });
++    ggml_vk_inflight_reset(ctx);   // Fornax (0034)
+     ggml_vk_graph_cleanup(ctx);
+ }
+ 
+@@ -14183,6 +14260,12 @@ void ggml_vk_cleanup(ggml_backend_vk_context * ctx) {
+ 
+     ctx->device->device.destroyFence(ctx->fence);
+     ctx->device->device.destroyFence(ctx->almost_ready_fence);
++    // Fornax (0034): the synchronize (or discard) above waited for the submissions the ring's fences were given
++    for (vk::Fence f : ctx->inflight_fences) {
++        ctx->device->device.destroyFence(f);
++    }
++    ctx->inflight_fences.clear();
++    ctx->inflight_pending.clear();
+ 
+     for (auto& pool : ctx->descriptor_pools) {
+         ctx->device->device.destroyDescriptorPool(pool);
+@@ -15825,7 +15908,7 @@ static void ggml_vk_batch_flush(ggml_backend_vk_context * ctx) {
+         return;
+     }
+     ggml_vk_ctx_end(subctx);
+-    ggml_vk_submit(subctx, {});
++    ggml_vk_submit_bounded(ctx, subctx, {});   // Fornax (0034)
+     ctx->submit_pending = true;
+     ctx->compute_ctx.reset();
+ }

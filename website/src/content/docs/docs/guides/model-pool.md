@@ -240,9 +240,11 @@ call parked more than half of the last 60 s (`-Dfornax.gpu.starveWindowMs`, 0 fo
 waits only for the live calls running, not for the 300 ms after them, nor for interactive work. Live work still goes
 first at each step: a decode running when the step comes due runs to its end before the step starts. A decode that
 comes while the step runs starts at once, as always, and shares the GPU with that one step rather than wait for it, so
-the gate never makes a live call wait; but the GPU may. On some GPUs a decode that lands mid-step waits for the device
-until the step ends: on Vulkan on a Strix Halo GPU, up to the rest of an 18 s FLUX.2 klein step. A starved call makes
-that more likely, as it runs more steps while live work is about, and can start one in the gap between two decodes.
+the gate never makes a live call wait; but the GPU may. On some GPUs a decode that lands mid-step waits for the step's
+work already queued on the device. On Vulkan, an image or video step keeps at most four GPU submissions queued, so on
+a Strix Halo GPU a whisper base.en decode beside one waits 0.5 s at most, where it waited 1 to 4.6 s before (up to the
+rest of an 18 s FLUX.2 klein step), and the step takes no longer; song and stem steps still queue all their work at
+once. A starved call makes that more likely, as it runs more steps while live work is about, and can start one in the gap between two decodes.
 Once its parks are back under half the minute, the call parks as before; so
 under steady interactive work, or live work whose calls are shorter than its steps, a render gets about half the GPU's
 time, and takes at most about twice as long as it would alone, plus a minute, rather than a step a minute. Live calls

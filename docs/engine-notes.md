@@ -74,6 +74,15 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
   `GGML_VK_MAX_NODES_PER_SUBMIT=8` (`-Dfornax.vulkan.maxNodesPerSubmit=8`) fixed it. ComfyUI never hit this, because PyTorch on ROCm launches many small
   kernels. Since #1014 the submit budget (patch 0033, `GGML_VK_SUBMIT_BUDGET_MS`, 300 ms by default from Fornax4j) sizes
   submissions by their timed GPU time instead, and splits a single long matmul, convolution or im2col_3d.
+- **A batch step queued all its GPU work ahead of a live decode (#1091).** ggml-vulkan submits each command buffer as
+  soon as it is recorded, so an image step queued 32 and more submissions at once, and a whisper decode landing
+  mid-step (its own library, its own Vulkan device) ran after all of them: up to the rest of the step.
+  `native/patches/stable-diffusion.cpp/0034` keeps at most four of a backend's compute submissions in flight
+  (`GGML_VK_MAX_INFLIGHT`, 0 for upstream's unbounded): base.en's worst wait beside a step went from 1 to 4.6 s to
+  0.5 s or less on a Radeon 8060S, with no step slower at 512² or 1024². `native/test/inflight.sh` checks the bound
+  and that the output is byte-equal to unbounded. llama.cpp's ggml isn't bounded: its work is chat, itself
+  interactive, not the batch work the bound keeps out of live work's way; and a token's graph is many short
+  submissions, which a host wait every four could leave the GPU idle between, unmeasured.
 - **Long video on Vulkan hits the timeout even at 8 nodes per submission.** A 13 s LTX clip (313 frames) refined at
   1344×896 lost the device on the first refine step. At 47,040 video tokens single dispatches outlast amdgpu's 2 s job
   timeout, and no submission size can split one node: the video self-attention (one `FLASH_ATTN_EXT` node, 3.6e13 FLOP,
