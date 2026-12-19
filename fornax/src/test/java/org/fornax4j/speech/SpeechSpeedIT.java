@@ -69,8 +69,11 @@ class SpeechSpeedIT {
             // its first "the" on one seed), so that a speed is checked against speech worth checking
             assertTrue(common(words(SENTENCE), own1) >= 0.9 * words(SENTENCE).size(), model + " at 1: heard " + own1);
             if (!own1.equals(words(SENTENCE))) System.out.println(model + " at 1, its own pace, heard: " + String.join(" ", own1));
-            double baseVoiced = voiced(base, rate), baseF0 = meanF0(base, rate);
             SpeedMethod expected = tts.pacesNatively() ? SpeedMethod.NATIVE : SpeedMethod.STRETCH;
+            // the pitch is checked only where the model paces itself; a stretched one keeps its pitch by construction, and
+            // a designed voice may give the detector next to no voiced frames (VoxCPM2 at seed 7: 0-4 of ~175 on HIP)
+            boolean pitchChecked = expected == SpeedMethod.NATIVE;
+            double baseVoiced = voiced(base, rate), baseF0 = pitchChecked ? meanF0(base, rate) : Double.NaN;
             assertEquals(model.equals("kokoro"), tts.pacesNatively(), "only Kokoro paces itself");
             List<String> lines = new ArrayList<>();
             for (float speed : SPEEDS) {
@@ -82,10 +85,12 @@ class SpeechSpeedIT {
                 List<String> got = heard(s, rate);
                 assertTrue(got.equals(words(SENTENCE)) || got.equals(own1), at + ": heard " + got + ", at 1 " + own1);
                 double ratio = baseVoiced / voiced(s, rate) / speed;
-                double f0 = meanF0(s, rate);
-                lines.add(String.format(Locale.ROOT, "%s: rate %.3f of asked, F0 %.1f Hz (at 1: %.1f)", at, ratio, f0, baseF0));
+                double f0 = pitchChecked ? meanF0(s, rate) : Double.NaN;
+                lines.add(pitchChecked
+                        ? String.format(Locale.ROOT, "%s: rate %.3f of asked, F0 %.1f Hz (at 1: %.1f)", at, ratio, f0, baseF0)
+                        : String.format(Locale.ROOT, "%s: rate %.3f of asked", at, ratio));
                 assertEquals(1, ratio, 0.05, at + ": the voiced length isn't the speed's");
-                if (expected == SpeedMethod.NATIVE) assertEquals(baseF0, f0, baseF0 * 0.03, at + ": the pitch moved");
+                if (pitchChecked) assertEquals(baseF0, f0, baseF0 * 0.03, at + ": the pitch moved");
                 else assertTrue(largestStep(s) <= largestStep(base) * 1.25, at + ": a click, step " + largestStep(s)
                         + " against " + largestStep(base) + " at 1");
             }

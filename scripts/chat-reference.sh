@@ -11,6 +11,10 @@
 #   cmake -S engines-src/llama.cpp -B engines-src/llama.cpp/build-ref-hip -G Ninja -DCMAKE_BUILD_TYPE=Release \
 #         -DGGML_HIP=ON -DGPU_TARGETS=gfx1151 -DLLAMA_CURL=OFF $CMAKE_EXTRA
 #   cmake --build engines-src/llama.cpp/build-ref-hip --target llama-server
+#
+# A backend whose llama-server answers differently (greedy decoding may take another token at a near tie) gets its own
+# reference: name it <name>.<backend>, such as deepseek-r1-8b.vulkan, recorded with llama-server built for that backend.
+# ChatReference reads chat/<name>.<backend>.txt where there is one, else chat/<name>.txt.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 USAGE="usage: $0 path/to/llama-server <name> path/to/model.gguf"
