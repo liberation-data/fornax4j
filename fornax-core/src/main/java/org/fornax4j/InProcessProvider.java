@@ -393,7 +393,7 @@ public abstract class InProcessProvider implements LocalProvider {
         PullListener told = p -> progress.accept(new DownloadProgress(setId, p.setBytesDone(), p.setBytesTotal()));
         d.listen(told);
         var result = new CompletableFuture<ModelInfo>();
-        var asker = org.fornax4j.internal.CallScope.bound();   // listed for its caller, on the download's thread
+        var asker = org.fornax4j.internal.CallScope.key();   // listed for its caller, on the download's thread
         d.result().whenComplete((files, e) -> {
             d.unlisten(told);
             if (e == null) {
@@ -918,7 +918,7 @@ public abstract class InProcessProvider implements LocalProvider {
         Capability use = Capability.TRANSCRIPTION;
         // its decodes are live, or the class asked for here if lower: they run on the stream's thread, which has none
         Priority decoding = Priority.forCall(Priority.LIVE);
-        var asker = org.fornax4j.internal.CallScope.bound();   // and who they are for, as for the class
+        var asker = org.fornax4j.internal.CallScope.key();   // and who they are for, as for the class
         ModelPool.Hold[] taken = new ModelPool.Hold[1];   // given back if the call fails once it is taken: closed meanwhile
         ModelPool.Hold held;
         try {

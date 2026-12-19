@@ -4,7 +4,6 @@ import org.fornax4j.Audio;
 import org.fornax4j.ContextFullException;
 import org.fornax4j.Downloads;
 import org.fornax4j.EngineFailure;
-import org.fornax4j.GateRefusedException;
 import org.fornax4j.LocalModels;
 import org.fornax4j.LocalModels.Found;
 import org.fornax4j.LocalRuntime;
@@ -933,7 +932,7 @@ final class ProviderEngines implements Engines {
                     + "ffmpeg, and none was found where the server runs. Install ffmpeg there, on the server's PATH",
                     null, "ffmpeg_not_found");
         String key = LocalModels.key(Capability.VIDEO, f.id());
-        ModelPool.Entry e = pooled().get(runtime.poolKey(key));
+        ModelPool.Entry e = pooled().get(key);
         if (runtime.settings().loading() == LocalRuntime.Loading.EXPLICIT && (e == null || !e.loaded() && !e.loading()))
             throw ApiError.notLoaded(new NotLoadedException(key, runtime.sizes(f.id(), Capability.VIDEO).sizeBytes()));
         VideoRequest r = request.withSeed(request.seed() != null ? request.seed() : ImageGeneration.randomSeed());
@@ -958,7 +957,7 @@ final class ProviderEngines implements Engines {
         // nothing of a job deleted only when its clip ends in a CancellationException with a stop requested.
         if (stop.requested()) throw new CancellationException("stopped before the clip began");
         String key = LocalModels.key(Capability.VIDEO, f.id());
-        ModelPool.Entry e = pooled().get(runtime.poolKey(key));
+        ModelPool.Entry e = pooled().get(key);
         progress.accept(new VideoProgress(e != null && e.loaded() ? VideoProgress.Phase.GENERATING
                 : VideoProgress.Phase.LOADING, 0, 0, 0, 1, job.stages(), 0));
         CompletableFuture<Video> run;
@@ -999,7 +998,7 @@ final class ProviderEngines implements Engines {
     private void givenBack(String key) {
         long until = System.nanoTime() + GIVEN_BACK.toNanos();
         while (System.nanoTime() < until) {
-            ModelPool.Entry e = pooled().get(runtime.poolKey(key));
+            ModelPool.Entry e = pooled().get(key);
             if (e == null || !e.inUse() && !e.loading()) return;
             try { Thread.sleep(20); }
             catch (InterruptedException x) {
@@ -1031,10 +1030,10 @@ final class ProviderEngines implements Engines {
             Capability use = models.use(name);
             if (models.noUseOf(name).isPresent()) continue;   // no use to list it for, as LocalModels.here has it
             String id = models.canonical(name, use);
-            if (!out.containsKey(id)) listedUnlessRefused(out, id, use, pooled);
+            out.putIfAbsent(id, listed(id, use, pooled));
         }
         for (LocalModels.Here h : models.here(LocalModels.USES))
-            if (hasRoute(h.id()) && !out.containsKey(h.id())) listedUnlessRefused(out, h.id(), h.use(), pooled);
+            if (hasRoute(h.id())) out.putIfAbsent(h.id(), listed(h.id(), h.use(), pooled));
         // the downloads asked for: under way (a model not on disk yet is listed as downloading), or the last that failed,
         // while its model isn't on disk: once it is, by another download or another route, the failure no longer says
         // anything about it (#489)
@@ -1042,23 +1041,13 @@ final class ProviderEngines implements Engines {
             if (!hasRoute(d.id())) continue;   // by the one rule, as what is here is
             if (d.failed() && models.downloaded(d.id(), models.use(d.id()))) continue;
             Listed l = out.get(d.id());
-            if (l == null && (l = listedUnlessRefused(out, d.id(), models.use(d.id()), pooled)) == null) continue;
+            if (l == null) {
+                Capability use = models.use(d.id());
+                l = listed(d.id(), use, pooled);
+            }
             out.put(d.id(), l.with(state(d, l.state())));
         }
         return List.copyOf(out.values());
-    }
-
-    /**
-     * The model listed into {@code out}, and given; or, where the runtime's gate refuses to have its files read for
-     * the caller (INFO), left out of the listing and null: a caller's listing has only the models it may know of, and
-     * one refused doesn't fail the rest. Asked of by id ({@code GET /v1/models/{id}}), it is refused as any action is.
-     */
-    private Listed listedUnlessRefused(Map<String, Listed> out, String id, Capability use, Map<String, ModelPool.Entry> pooled) {
-        try {
-            Listed l = listed(id, use, pooled);
-            out.put(id, l);
-            return l;
-        } catch (GateRefusedException e) { return null; }
     }
 
     /** A model's state with its download's: downloading, unless loaded or loading; or saying why its last one failed. */
@@ -1142,7 +1131,7 @@ final class ProviderEngines implements Engines {
      * model's voices ({@link LocalRuntime#voices}), and how far a load under way has got.
      */
     private Listed listed(String id, Capability use, Map<String, ModelPool.Entry> pooled) {
-        ModelPool.Entry e = pooled.get(runtime.poolKey(LocalModels.key(use, id)));   // a name sharing another's load
+        ModelPool.Entry e = pooled.get(LocalModels.key(use, id));
         var info = LocalRuntime.info(id, use, Set.of(), e, runtime.sizes(id, use), runtime.contexts(id, use));
         State state = switch (info.state()) {
             case LOADED -> State.LOADED;
@@ -1197,7 +1186,6 @@ final class ProviderEngines implements Engines {
         try {
             Capability use = models.use(model);
             return runtime.defaultContextLength(models.canonical(model, use), use);
-        } catch (GateRefusedException e) { throw e;   // refused: not "no context"
         } catch (RuntimeException e) { return -1; }   // a name that names nothing has no context
     }
 
@@ -1218,7 +1206,7 @@ final class ProviderEngines implements Engines {
     private ModelPool.Entry pooled(String model) {
         try {
             Capability use = models.use(model);
-            return pooled().get(runtime.poolKey(LocalModels.key(use, models.canonical(model, use))));
+            return pooled().get(LocalModels.key(use, models.canonical(model, use)));
         } catch (RuntimeException e) { return null; }   // a name that names nothing isn't pooled
     }
 

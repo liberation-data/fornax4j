@@ -105,7 +105,7 @@ public final class TtsProvider extends InProcessProvider {
          */
         @Override public CompletableFuture<Void> speakAsync(String text, String voice, float speed, int sampleRate,
                 Consumer<SpeechChunk> onChunk) {
-            CallScope.Bound key = CallScope.bound();
+            CallScope.Key key = CallScope.key();
             Speaker caller = this;
             return SpeechStream.speak(new Speaker() {
                 @Override public String id() { return caller.id(); }

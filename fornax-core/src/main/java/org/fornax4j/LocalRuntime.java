@@ -516,14 +516,20 @@ public final class LocalRuntime implements AutoCloseable {
 
     /** Sets {@code gate}, under {@link #decided}'s lock. */
     private void set(Gate gate) {
-        if (gate != null && gating.gate() == null && !pool.entries().isEmpty())
-            throw new IllegalStateException("a gate is set before the runtime's first model loads: "
-                    + pool.entries().size() + " in its pool had no decision");
+        boolean first = gate != null && gating.gate() == null;
         gating = new Gating(gate, gating.epoch() + 1);
         decided.clear();
         shared.clear();
-        models.admit = gate == null ? f -> f : this::admit;
+        models.admit = gate == null ? LocalModels.UNGATED : this::admit;
         models.readable = gate == null ? null : this::readable;
+        // the pool looked at once the gate is set: a load let in with none either is in it now, or sees the gate and is
+        // refused (LocalModels.admitted)
+        int loaded = first ? pool.entries().size() : 0;
+        if (loaded > 0) {
+            set(null);
+            throw new IllegalStateException("a gate is set before the runtime's first model loads: "
+                    + loaded + " in its pool had no decision");
+        }
     }
 
     /** Whether a gate is set ({@link #gate(Gate)}). */
@@ -1575,9 +1581,8 @@ public final class LocalRuntime implements AutoCloseable {
     /**
      * The pool key a model's own key ({@link LocalModels#key}) leads to: with a gate, the key of the contents its name
      * was last found with ({@link #keyed}), which another name may have loaded; else, and without a gate, the key itself.
-     * What a host looks a model up in the pool by ({@link ModelPool#entries}), to find the one its name shares.
      */
-    public String poolKey(String key) {
+    String poolKey(String key) {
         synchronized (decided) { return shared.getOrDefault(key, key); }
     }
 

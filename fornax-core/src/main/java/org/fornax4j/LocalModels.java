@@ -169,7 +169,9 @@ public final class LocalModels {
      * check that a {@link Gate} decided on it ({@link LocalRuntime#gate}); nothing without one. Gives the model as it is
      * leased: with a gate, a variant ({@link Found#withFile}) keyed by its file's contents as well as its path.
      */
-    volatile java.util.function.UnaryOperator<Found> admit = f -> f;
+    volatile java.util.function.UnaryOperator<Found> admit = LocalModels.UNGATED;
+    /** {@link #admit} with no gate: each model as it is. */
+    static final java.util.function.UnaryOperator<Found> UNGATED = f -> f;
     /**
      * With a {@link Gate}, a model's GGUF, given for its header to be read ({@link #gguf}: its chat template, for its
      * traits or a call's tools): the file of the files INFO was decided on, refusing by throwing
@@ -1532,10 +1534,11 @@ public final class LocalModels {
     <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
                                                        ModelPool.Admission admission, Object variant, boolean mustMatch,
                                                        Runnable waiting, Function<Found, M> loader) {
-        f = admit.apply(f);
+        var by = admit;
+        f = by.apply(f);
         leasing.accept(f);
         long size = sizeBytes(f, extraBytes);
-        try { return pool.acquire(f.key(), size, slots, admission, variant, mustMatch, waiting, logged(f, loader)); }
+        try { return pool.acquire(f.key(), size, slots, admission, variant, mustMatch, waiting, logged(f, admitted(by, loader))); }
         catch (UncheckedIOException e) { throw named(f, e); }
     }
 
@@ -1559,10 +1562,11 @@ public final class LocalModels {
      */
     <M extends AutoCloseable> void pin(Found f, long extraBytes, int slots, Object variant, boolean mustMatch,
                                        Function<Found, M> loader) {
-        f = admit.apply(f);
+        var by = admit;
+        f = by.apply(f);
         leasing.accept(f);
         long size = sizeBytes(f, extraBytes);
-        try { pool.pin(f.key(), size, slots, variant, mustMatch, logged(f, loader)); }
+        try { pool.pin(f.key(), size, slots, variant, mustMatch, logged(f, admitted(by, loader))); }
         catch (UncheckedIOException e) { throw named(f, e); }
     }
 
@@ -1581,6 +1585,20 @@ public final class LocalModels {
      * @throws UncheckedIOException when a file can't be sized (it is gone)
      */
     public static long diskBytes(Found f) { return ModelPool.sizeOf(f.files().values().toArray(Path[]::new)); }
+
+    /**
+     * {@code loader}, for a model let in by {@code by}: one let in with no gate is refused if a gate is set before it
+     * loads. Its slot is in the pool by then, so a gate set later sees it there ({@link LocalRuntime#gate}).
+     */
+    private <M extends AutoCloseable> Function<Found, M> admitted(java.util.function.UnaryOperator<Found> by,
+                                                                  Function<Found, M> loader) {
+        if (by != UNGATED) return loader;
+        return f -> {
+            if (admit != UNGATED) throw new GateRefusedException(null, null, f.id() + " was found with no gate, and a "
+                    + "gate was set before it loaded: a call finds it again");
+            return loader.apply(f);
+        };
+    }
 
     private <M extends AutoCloseable> Supplier<M> logged(Found f, Function<Found, M> loader) {
         return () -> {

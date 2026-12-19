@@ -119,6 +119,15 @@ class GateTest {
                 "a model loaded with no decision would be leased under it");
     }
 
+    /** A gate set while a load found with none is on its way into the pool: the load is refused, not let in under it. */
+    @Test void aLoadWithNoGateUnderWayAsTheGateIsSetIsRefused() throws Exception {
+        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
+        runtime.models().leasing = f -> { if (key == null) key = runtime.gate((model, kind) -> {}); };   // pool empty still
+        assertThrows(GateRefusedException.class, () -> chat(local.toString()));
+        assertNotNull(key);
+        assertEquals(List.of(), runtime.pool().entries().stream().filter(ModelPool.Entry::loaded).toList());
+    }
+
     /** A reference, and a path to its file in the Hub cache: one model, decided on alike, and loaded once. */
     @Test void twoNamesForTheSameFileShareOneLoadedModel() throws Exception {
         Path link = cachedReference();
