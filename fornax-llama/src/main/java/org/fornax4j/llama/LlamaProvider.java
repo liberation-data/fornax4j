@@ -267,11 +267,12 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     /**
      * On a model with slots, the request takes one ({@link #chatInSlot}), and a stop ends only it; else the model's
      * {@code cancel()} stops it. The engine's failures are thrown as they are, not as {@link EngineFailure#typed} gives
-     * them: the server reads their code.
+     * them: the server reads their code. A stop asked for while the request waits (for a slot, for a serial model in
+     * use, for the GPU's turn) gives it up there: it is never run, so its prompt isn't read for a client that has gone.
      */
     @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop,
             LoadListener loads) {
-        return call(model, Capability.CHAT, loads, (LlamaModel m) -> chatOn(m, model, requestJson, onContent, stop));
+        return call(model, Capability.CHAT, loads, stop, (LlamaModel m) -> chatOn(m, model, requestJson, onContent, stop));
     }
 
     /**

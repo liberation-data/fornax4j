@@ -21,6 +21,7 @@ import org.fornax4j.hub.ModelSet;
 import org.fornax4j.hub.PullListener;
 import org.fornax4j.hub.ModelReferences;
 import org.fornax4j.internal.LoadListener;
+import org.fornax4j.internal.Stopper;
 
 import java.nio.file.Path;
 import java.time.Duration;
@@ -545,6 +546,20 @@ public abstract class InProcessProvider implements LocalProvider {
         return call(id, use, as, LoadListener.NONE, work);
     }
 
+    /**
+     * {@link #call(String, Capability, LoadListener, Function)}, given up once {@code stop} is asked to stop (a client
+     * that has gone): for a call that streams to a caller who may leave, a server's chat. A stop asked for while it
+     * waits for the GPU's batch turn ends that wait ({@link GpuGate#enter}); one asked for before it leases its model,
+     * or while it waits for the model's turn or slot, which goes on, means {@code work} never starts: the model is
+     * given back as it was, with nothing read, rather than run for no one, as a serial model's {@code cancel()} stops
+     * only work under way. Either way the call throws a {@link CancellationException}.
+     */
+    protected final <M extends AutoCloseable, R> R call(String id, Capability use, LoadListener loads, Stopper stop,
+            Function<? super M, ? extends R> work) {
+        return call(id, use, UnaryOperator.identity(), loads, work, Priority.forCall(GpuClasses.priority(use)),
+                stop::requested);
+    }
+
     private <M extends AutoCloseable, R> R call(String id, Capability use, UnaryOperator<Found> as, LoadListener loads,
             Function<? super M, ? extends R> work) {
         return call(id, use, as, loads, work, Priority.forCall(GpuClasses.priority(use)), () -> false);
@@ -557,7 +572,9 @@ public abstract class InProcessProvider implements LocalProvider {
      * none), never raised. Taken once the model is leased (memory first: a call waiting for its model or for room holds
      * no turn, so it holds up no batch work for nothing), and bound to the model meanwhile ({@link GpuWork}), where the
      * engine's yield points find it. A batch or background call waiting for the device's batch turn, or parked at its
-     * start, gives up when {@code cancelled} says so, or this provider closes. A model on the CPU
+     * start, gives up when {@code cancelled} says so, or this provider closes. A call {@code cancelled} before its lease,
+     * or by the time it has its model and its turn, never runs {@code work}: the pool's wait for a model in use takes no
+     * stop, so a call given up there waits its turn, and then gives the model back untouched. A model on the CPU
      * ({@link GpuWork#onGpu}) takes no turn.
      */
     private <M extends AutoCloseable, R> R call(String id, Capability use, UnaryOperator<Found> as, LoadListener loads,
@@ -580,6 +597,8 @@ public abstract class InProcessProvider implements LocalProvider {
             Found own = runtime.forCall(id, use), found;
             try { found = as.apply(own); }
             catch (IllegalArgumentException e) { throw requests[0] = e; }
+            // given up while it was found (downloaded): nothing loaded for it
+            if (cancelled.getAsBoolean()) throw new CancellationException("stopped before its model was leased");
             leasing = System.nanoTime();
             // its host keeps it pinned: its load is a pin
             if (found.key().equals(own.key()) && runtime.pinsOnCall(found))
@@ -606,6 +625,9 @@ public abstract class InProcessProvider implements LocalProvider {
                 // a model on the CPU takes no turn (null: none to close): it doesn't contend for the GPU
                 try (GpuGate.Turn turn = bound != null && !bound.onGpu() ? null : GpuGate.of(DEVICE).enter(GpuClasses.of(priority),
                         LocalModels.key(use, id), () -> closed || runtime.closed() || cancelled.getAsBoolean())) {
+                    // given up while it waited for the model's turn (the pool's wait goes on), or as it loaded: not
+                    // started, so nothing is read for no one, as a serial model's stop reaches only work under way
+                    if (cancelled.getAsBoolean()) throw new CancellationException("stopped before it started");
                     if (bound != null && turn != null) bound.bindTurn(turn);
                     try { r = work.apply(model); }
                     finally { if (bound != null && turn != null) bound.bindTurn(null); }

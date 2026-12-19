@@ -1723,9 +1723,18 @@ class ProviderEnginesTest {
         /** As llama.cpp's: a catalogue chat model has what the catalogue declares. */
         @Override public boolean readsTemplates() { return true; }
 
+        /** The chats begun: none for one given up before it was run. */
+        final java.util.concurrent.atomic.AtomicInteger chats = new java.util.concurrent.atomic.AtomicInteger();
+        /** The requests a chat model takes at once, its slots in the pool, as llama.cpp's with --parallel: 1 unless a test says. */
+        volatile int chatSlots = 1;
+
+        @Override protected int slots(Found f) { return f.use() == Capability.CHAT ? chatSlots : 1; }
+
+        /** As llama.cpp's: given up while it waits for its model or the GPU once {@code stop} is asked to stop. */
         @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop,
                 LoadListener loads) {
-            return call(model, Capability.CHAT, loads, (Engine e) -> stop.during(() -> e.stopped = true, () -> {
+            return call(model, Capability.CHAT, loads, stop, (Engine e) -> stop.during(() -> e.stopped = true, () -> {
+                chats.incrementAndGet();
                 if (onContent != null) onContent.accept("Hi.");
                 return run(e, REPLY);
             }));
@@ -2060,6 +2069,189 @@ class ProviderEnginesTest {
             assertTrue(fake.started.await(10, TimeUnit.SECONDS));
             stop.stop();
             assertEquals(Fake.REPLY, running.get(10, TimeUnit.SECONDS));
+        }
+    }
+
+    /** A chat of the fake's model on a thread of {@code pool}'s, as a request's on its own. */
+    static CompletableFuture<String> chatting(java.util.concurrent.ExecutorService pool, ProviderEngines e, Stopper stop,
+                                              LoadListener loads) {
+        return CompletableFuture.supplyAsync(() -> e.chat("qwen3-0.6b", "{}", false, false, null, stop, loads), pool);
+    }
+
+    /** {@link #chatting}, at batch class ({@link org.fornax4j.api.Priority#where}): it waits for the GPU's batch turn. */
+    static CompletableFuture<String> batchChat(java.util.concurrent.ExecutorService pool, ProviderEngines e, Stopper stop) {
+        return CompletableFuture.supplyAsync(() -> org.fornax4j.api.Priority.where(org.fornax4j.api.Priority.BATCH,
+                () -> e.chat("qwen3-0.6b", "{}", false, false, null, stop, LoadListener.NONE)), pool);
+    }
+
+    /** Told when the chat waits its turn for its model ({@link LoadListener#waiting}). */
+    static LoadListener queued(CountDownLatch told) {
+        return new LoadListener.Forwarding(LoadListener.NONE) {
+            @Override public void waiting() { told.countDown(); }
+        };
+    }
+
+    /** The failure a chat ended with, waited for at most 5 seconds: one still waiting fails the test. */
+    static Throwable failure(CompletableFuture<String> chat) {
+        return assertThrows(ExecutionException.class, () -> chat.get(5, TimeUnit.SECONDS)).getCause();
+    }
+
+    /**
+     * Holds the GPU's batch turn, on a thread of {@code pool}'s, until {@code release} opens (or a minute has gone):
+     * batch work then waits for it. Returns once it holds it.
+     */
+    static void holdBatchTurn(java.util.concurrent.ExecutorService pool, CountDownLatch release) throws Exception {
+        var holding = new CountDownLatch(1);
+        pool.execute(() -> {
+            try (var t = org.fornax4j.gpu.GpuGate.of("0").enter(org.fornax4j.gpu.WorkClass.BATCH, "a test's batch work")) {
+                holding.countDown();
+                release.await(60, TimeUnit.SECONDS);   // well past any wait a test makes: a waiter leaves only if stopped
+            } catch (InterruptedException x) { Thread.currentThread().interrupt(); }
+        });
+        assertTrue(holding.await(10, TimeUnit.SECONDS));
+    }
+
+    /** Waits until the process's gate has this many batch calls waiting for the batch turn. */
+    static void awaitBatchWaiting(int n) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (org.fornax4j.gpu.GpuGate.of("0").stats().batchWaiting() != n) {
+            assertTrue(System.nanoTime() < deadline, "never " + n + " waiting: " + org.fornax4j.gpu.GpuGate.of("0").stats());
+            Thread.sleep(5);
+        }
+    }
+
+    /**
+     * A batch chat waiting for the GPU's batch turn whose client has gone leaves the queue at once, and is never run:
+     * its model is given back for the chat behind it, which runs once the turn is free (#1054).
+     */
+    @Test void aChatStoppedWhileItWaitsForTheGpuLeavesTheQueueAndIsNeverRun() throws Exception {
+        var pool = java.util.concurrent.Executors.newCachedThreadPool();
+        var release = new CountDownLatch(1);
+        try (var e = faked(List.of(), s -> {})) {
+            holdBatchTurn(pool, release);
+            Stopper gone = new Stopper();
+            var waiting = batchChat(pool, e, gone);
+            awaitBatchWaiting(1);
+            var staying = batchChat(pool, e, new Stopper());
+            gone.stop();
+            assertInstanceOf(CancellationException.class, failure(waiting), "it left the GPU's queue, the turn still held");
+            awaitBatchWaiting(1);   // the chat behind it, its model given back
+            release.countDown();
+            assertEquals(Fake.REPLY, staying.get(10, TimeUnit.SECONDS), "the chat whose client stayed runs");
+            assertEquals(1, fake.chats.get(), "the one whose client had gone never ran");
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    /**
+     * A chat waiting for a serial model in use whose client has gone is never run once its turn comes: the model is
+     * given straight back, its prompt unread, and the chat behind it runs (#1054).
+     */
+    @Test void aChatStoppedWhileItWaitsForABusyModelIsNeverRun() throws Exception {
+        var pool = java.util.concurrent.Executors.newCachedThreadPool();
+        try (var e = faked(List.of(), s -> {})) {
+            fake.block = true;
+            var first = chatting(pool, e, new Stopper(), LoadListener.NONE);
+            assertTrue(fake.started.await(10, TimeUnit.SECONDS));
+            stoppedWhileQueued(pool, e, first, 1);
+        } finally {
+            fake.block = false;
+            pool.shutdownNow();
+        }
+    }
+
+    /**
+     * The same on a model with slots, as llama.cpp's with --parallel: a chat waiting for a slot, all of them busy, whose
+     * client has gone is never run once a slot is free, and the chat behind it runs (#1054).
+     */
+    @Test void aChatStoppedWhileItWaitsForASlotIsNeverRun() throws Exception {
+        var pool = java.util.concurrent.Executors.newCachedThreadPool();
+        try (var e = faked(List.of(), s -> {})) {
+            fake.chatSlots = 2;
+            fake.block = true;
+            var first = chatting(pool, e, new Stopper(), LoadListener.NONE);
+            var second = chatting(pool, e, new Stopper(), LoadListener.NONE);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (fake.chats.get() < 2) {
+                assertTrue(System.nanoTime() < deadline, "both slots never busy");
+                Thread.sleep(5);
+            }
+            stoppedWhileQueued(pool, e, CompletableFuture.allOf(first, second).thenApply(v -> first.join()), 2);
+        } finally {
+            fake.block = false;
+            pool.shutdownNow();
+        }
+    }
+
+    /**
+     * With {@code busy} chats running and blocked, one chat whose client goes while it waits for the model, and one
+     * behind it whose client stays: once the running ones end, the one gone has never run and the other has.
+     */
+    void stoppedWhileQueued(java.util.concurrent.ExecutorService pool, ProviderEngines e, CompletableFuture<String> running,
+                            int busy) throws Exception {
+        var goneQueued = new CountDownLatch(1);
+        var stayingQueued = new CountDownLatch(1);
+        Stopper gone = new Stopper();
+        var waiting = chatting(pool, e, gone, queued(goneQueued));
+        assertTrue(goneQueued.await(10, TimeUnit.SECONDS), "it waits for the model");
+        var staying = chatting(pool, e, new Stopper(), queued(stayingQueued));
+        assertTrue(stayingQueued.await(10, TimeUnit.SECONDS));
+        gone.stop();
+        fake.block = false;
+        assertEquals(Fake.REPLY, running.get(10, TimeUnit.SECONDS));
+        assertEquals(Fake.REPLY, staying.get(10, TimeUnit.SECONDS), "the chat whose client stayed runs");
+        assertInstanceOf(CancellationException.class, failure(waiting));
+        assertEquals(busy + 1, fake.chats.get(), "the one whose client had gone never ran");
+    }
+
+    /** A chat whose client had gone before its model was leased (as it was downloaded) loads nothing for it (#1054). */
+    @Test void aChatStoppedBeforeItsModelIsLeasedLoadsNothing() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            Stopper gone = new Stopper();
+            gone.stop();
+            int loaded = fake.loaded.size();
+            assertThrows(CancellationException.class,
+                    () -> e.chat("qwen3-0.6b", "{}", false, false, null, gone, LoadListener.NONE));
+            assertEquals(loaded, fake.loaded.size(), "nothing loaded for it");
+            assertEquals(0, fake.chats.get(), "never run");
+        }
+    }
+
+    /**
+     * End to end: a streamed batch chat whose client hangs up while it waits for the GPU leaves the gate's queue, and
+     * is never run (#1054).
+     */
+    @Test void aStreamedChatWhoseClientHasGoneLeavesTheGpuQueue() throws Exception {
+        Sse.keepAliveMillis = 50;
+        var pool = java.util.concurrent.Executors.newCachedThreadPool();
+        var release = new CountDownLatch(1);
+        try (var e = faked(List.of(), s -> {});
+             var server = FornaxServer.builder().port(0).engines(e).log(s -> {}).build().start()) {
+            holdBatchTurn(pool, release);
+            try (var s = new java.net.Socket(java.net.InetAddress.getLoopbackAddress(), server.port())) {
+                byte[] body = "{\"model\": \"qwen3-0.6b\", \"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                var out = s.getOutputStream();
+                out.write(("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:" + server.port() + "\r\n"
+                        + org.fornax4j.api.Priority.HEADER + ": batch\r\nContent-Type: application/json\r\nContent-Length: "
+                        + body.length + "\r\n\r\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                out.write(body);
+                out.flush();
+                awaitBatchWaiting(1);
+                assertTrue(s.getInputStream().read(new byte[200]) > 0, "the stream started: a keep-alive as it waits");
+            }   // and the client hangs up while the chat waits for the GPU
+            awaitBatchWaiting(0);   // the server found it gone, and it left the queue with the turn still held
+            assertTrue(org.fornax4j.gpu.GpuGate.of("0").stats().batchRunning(), "the turn still held");
+            assertEquals(0, fake.chats.get(), "not run in the turn");
+            release.countDown();
+            Thread.sleep(200);
+            assertEquals(0, fake.chats.get(), "never run");
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+            Sse.keepAliveMillis = 3_000;
         }
     }
 
