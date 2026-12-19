@@ -207,6 +207,36 @@ class AccessTest {
         assertTrue(engines.managed.isEmpty(), "nothing loaded or pinned: " + engines.managed);
     }
 
+    /** An unload and an unpin are decided as a load and a pin are: a caller refused leaves the model as it is. */
+    @Test void anUnloadAndAnUnpinAreDecidedBeforeAnythingIsDone() throws Exception {
+        Files.writeString(dir.resolve(SavedPins.FILE), "{\"pinned\": [\"missing\"]}");
+        var p = new Points("rules");
+        p.identifier = head -> new Caller(head.header("Authorization") == null ? "guest" : "operator");
+        p.policy = (c, a) -> c.name().equals("guest") && (a.kind().equals(Action.UNLOAD) || a.kind().equals(Action.UNPIN))
+                ? Decision.refuse("models are managed by the operator") : Decision.allow();
+        start(builder(p).dataDir(dir).callerFrom("rules").decisionFrom("rules"));
+        assertEquals(200, post("/v1/models/qwen3-4b/pin", "").statusCode());
+        assertEquals(403, post("/v1/models/qwen3-4b/unload", "").statusCode());
+        assertEquals(403, delete("/v1/models/qwen3-4b/pin").statusCode());
+        // a saved pin of a model not here is let go by an unpin allowed, not by one refused
+        assertEquals(403, delete("/v1/models/missing/pin").statusCode());
+        assertEquals(List.of("missing"), SavedPins.read(dir.resolve(SavedPins.FILE)));
+        assertEquals(List.of("PIN qwen3-4b"), engines.managed.stream().filter(m -> !m.endsWith("missing")).toList(),
+                "still pinned and loaded");
+        assertEquals(List.of(Action.PIN, Action.UNLOAD, Action.UNPIN, Action.UNPIN),
+                p.asked.stream().map(Action::kind).toList());
+        assertEquals(200, delete("/v1/models/qwen3-4b/pin", "Authorization", "Bearer op").statusCode());
+        assertEquals(200, post("/v1/models/qwen3-4b/unload", "", "Authorization", "Bearer op").statusCode());
+        assertEquals(List.of("PIN qwen3-4b", "UNPIN qwen3-4b", "UNLOAD qwen3-4b"),
+                engines.managed.stream().filter(m -> !m.endsWith("missing")).toList());
+    }
+
+    HttpResponse<String> delete(String path, String... headers) throws Exception {
+        var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path)).DELETE();
+        for (int i = 0; i < headers.length; i += 2) b.header(headers[i], headers[i + 1]);
+        return http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
     @Test void anImageRequestsTextEncoderIsDecidedAsItsModelIs() throws Exception {
         var p = new Points("rules");
         p.policy = (c, a) -> a.model().equals("someone/enc-GGUF:Q8_0") ? Decision.refuse("not that encoder") : Decision.allow();
@@ -628,6 +658,51 @@ class AccessTest {
             Thread.sleep(10);
         assertEquals(List.of(Event.Outcome.COMPLETED, Event.Outcome.REFUSED),
                 p.events.stream().map(Event::outcome).toList(), "the provider that answered null isn't a record");
+    }
+
+    @Test void aPluginsUnloadAndUnpinAreDecidedBeforeAnythingIsDone() throws Exception {
+        var managed = new CopyOnWriteArrayList<String>();
+        var loads = new LocalProvider() {
+            @Override public Set<Capability> capabilities() { return Set.of(Capability.EMBEDDING); }
+
+            @Override public Model open(String id) { return null; }
+
+            @Override public List<ModelInfo> models() { return List.of(); }
+
+            @Override public ModelInfo manage(String id, Action action) {
+                managed.add(action + " " + id);
+                return new ModelInfo(id, Set.of(Capability.EMBEDDING));
+            }
+
+            @Override public void close() {}
+        };
+        engines.providers = List.of(loads);
+        var p = new Points("rules");
+        p.policy = (c, a) -> a.model().equals("shared") ? Decision.refuse("not this one") : Decision.allow();
+        start(builder(p).decisionFrom("rules"));
+        var fornax = p.ctx.fornax();
+        assertEquals(403, assertThrows(AccessRefusedException.class, () -> fornax.unload("shared")).status());
+        assertEquals(403, assertThrows(AccessRefusedException.class, () -> fornax.unpin("shared")).status());
+        assertTrue(managed.isEmpty(), "nothing unloaded or unpinned: " + managed);
+        fornax.unpin("own");
+        fornax.unload("own");
+        assertEquals(List.of("UNPIN own", "UNLOAD own"), managed);
+        assertEquals(List.of(Action.UNLOAD, Action.UNPIN, Action.UNPIN, Action.UNLOAD),
+                p.asked.stream().map(Action::kind).toList());
+    }
+
+    @Test void aRecordMadeAsTheServerStopsIsDroppedSayingSo() throws Exception {
+        var p = new Points("rules").recording();
+        start(builder(p).recordFrom("rules"));
+        var field = FornaxServer.class.getDeclaredField("access");
+        field.setAccessible(true);
+        var access = (Access) field.get(server);
+        server.close();
+        access.record(new Event(new Caller("a"), null, Event.Outcome.COMPLETED, 200, java.time.Instant.EPOCH,
+                java.time.Instant.EPOCH, null));
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("the server is stopping: a record made after plugin rules")),
+                logged.toString());
+        assertTrue(logged.stream().noneMatch(l -> l.contains("coming faster")), logged.toString());
     }
 
     @Test void waitingAPluginsCallsAreRefusedWhileRecordsCantBeWritten() throws Exception {

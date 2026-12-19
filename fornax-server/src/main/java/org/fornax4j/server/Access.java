@@ -375,7 +375,8 @@ final class Access implements AutoCloseable {
 
     /**
      * Records {@code event}: waiting for it, within the time limit, when the settings say, else on the records' own
-     * thread; nothing without a recorder. A record that fails is logged, once a run of them.
+     * thread; nothing without a recorder. A record that fails is logged, once a run of them; as is one dropped, for a
+     * full queue or as the server is stopping ({@link #close}).
      */
     void record(Event event) {
         if (recorder == null) return;
@@ -394,8 +395,11 @@ final class Access implements AutoCloseable {
             });
         } catch (RejectedExecutionException e) {
             if (recordsDropped.compareAndSet(false, true))
-                log.accept("records are coming faster than plugin " + recorder.plugin() + " writes them: dropping "
-                        + "records until it catches up");
+                log.accept(records.isShutdown()
+                        ? "the server is stopping: a record made after plugin " + recorder.plugin()
+                                + "'s last one is dropped"
+                        : "records are coming faster than plugin " + recorder.plugin() + " writes them: dropping "
+                                + "records until it catches up");
         }
     }
 

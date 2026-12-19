@@ -9,7 +9,7 @@ import java.util.Objects;
  * can't be told apart to get round a rule.
  *
  * @param kind   the kind of work: one of this type's constants ({@link #CHAT}, {@link #EMBED}, ..., {@link #LOAD},
- *               {@link #PIN}, {@link #DOWNLOAD}); a later server may add kinds
+ *               {@link #UNLOAD}, {@link #PIN}, {@link #UNPIN}, {@link #DOWNLOAD}); a later server may add kinds
  * @param model  the model's id: a catalogue alias as its catalogue id and a reference as given, as the server lists
  *               them ({@code GET /v1/models}); a path on disk as its real path (links followed, {@code .} and
  *               {@code ..} gone), which the listing doesn't give (it lists a path as it was named), so that two
@@ -45,8 +45,12 @@ public record Action(String kind, String model, String sha256) {
     public static final String DETECT = "detect";
     /** A model loaded ({@code POST /v1/models/{id}/load}). */
     public static final String LOAD = "load";
+    /** A model unloaded ({@code POST /v1/models/{id}/unload}). */
+    public static final String UNLOAD = "unload";
     /** A model pinned ({@code POST /v1/models/{id}/pin}). */
     public static final String PIN = "pin";
+    /** A model unpinned ({@code DELETE /v1/models/{id}/pin}). */
+    public static final String UNPIN = "unpin";
     /** A model downloaded ({@code POST /v1/models/{id}/download}). */
     public static final String DOWNLOAD = "download";
 

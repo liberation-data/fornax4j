@@ -27,8 +27,8 @@ import java.util.List;
 import java.util.function.Consumer;
 
 /**
- * The server's engines with its access rules in front ({@link Access#decide}): every method that runs, loads, pins or
- * downloads a model first decides its action on the model's id, as {@link Engines#canonical} resolves the name (a path
+ * The server's engines with its access rules in front ({@link Access#decide}): every method that runs, loads, unloads,
+ * pins, unpins or downloads a model first decides its action on the model's id, as {@link Engines#canonical} resolves the name (a path
  * by its real path, {@link Access#id}), for
  * the caller of the request it runs for ({@link CallContext}), and only then calls the engines, so nothing is loaded
  * or downloaded for an action refused. A request that names no model gets the default model before it comes here
@@ -37,7 +37,7 @@ import java.util.function.Consumer;
  * {@code chat}) are one decision, as the context keeps what was decided. Work with no context is the server's own (its
  * start, its saved pins), and isn't decided.
  *
- * <p>The rest (listing, estimating, unloading, unpinning, cancelling a download) passes through: it runs nothing.
+ * <p>The rest (listing, estimating, cancelling a download) passes through: it runs nothing.
  */
 final class AccessEngines implements Engines {
     private final Engines engines;
@@ -159,8 +159,7 @@ final class AccessEngines implements Engines {
     }
 
     @Override public Listed manage(String model, LocalProvider.Action action, int contextLength) {
-        if (action == LocalProvider.Action.LOAD) gate(Action.LOAD, model);
-        else if (action == LocalProvider.Action.PIN) gate(Action.PIN, model);
+        gate(GatedProviders.kind(action), model);
         return engines.manage(model, action, contextLength);
     }
 

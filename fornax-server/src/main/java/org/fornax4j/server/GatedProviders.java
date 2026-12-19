@@ -48,8 +48,8 @@ import java.util.function.Supplier;
  * access rules in front ({@link Access}): a plugin's calls go round the server's routes, and so round
  * {@link AccessEngines}, so they are decided here, by the same rules. Each call on a model it opened (a chat, a
  * transcription, ...) is decided as the call is made, before the provider loads or downloads anything (an image
- * request's text encoder named in place of its model's own as well), as are a load,
- * a pin and a download; listing and the rest pass through. A call is decided for the caller of the context it runs in:
+ * request's text encoder named in place of its model's own as well), as are a load, an unload,
+ * a pin, an unpin and a download; listing and the rest pass through. A call is decided for the caller of the context it runs in:
  * one a plugin set for a request on its own listener ({@code PluginContext.onBehalfOf}), decided once for all its
  * calls and recorded once as it ends ({@link HostedPlugin}); else the plugin's own ({@link Access#plugin}), each call
  * decided and recorded on its own. A refusal is an {@link AccessRefusedException}.
@@ -126,6 +126,16 @@ final class GatedProviders {
         }
     }
 
+    /** The kind of work a model route's {@code action} is, as it is decided: a load, an unload, a pin or an unpin. */
+    static String kind(LocalProvider.Action action) {
+        return switch (action) {
+            case LOAD -> Action.LOAD;
+            case UNLOAD -> Action.UNLOAD;
+            case PIN -> Action.PIN;
+            case UNPIN -> Action.UNPIN;
+        };
+    }
+
     /** {@code providers}, each with {@code gate} in front. */
     static List<LocalProvider> over(List<LocalProvider> providers, Gate gate) {
         List<LocalProvider> out = new ArrayList<>();
@@ -148,10 +158,7 @@ final class GatedProviders {
         @Override public ModelInfo manage(String id, Action action) { return manage(id, action, 0); }
 
         @Override public ModelInfo manage(String id, Action action, int contextLength) {
-            String kind = action == Action.LOAD ? org.fornax4j.api.plugin.Action.LOAD
-                    : action == Action.PIN ? org.fornax4j.api.plugin.Action.PIN : null;
-            if (kind == null) return provider.manage(id, action, contextLength);
-            return gate.run(kind, id, () -> provider.manage(id, action, contextLength), false);
+            return gate.run(kind(action), id, () -> provider.manage(id, action, contextLength), false);
         }
 
         @Override public List<ContextEstimate> estimate(String id, List<Integer> contextLengths) {

@@ -49,7 +49,7 @@ class ExtensionPointsTest {
         assertThrows(IllegalArgumentException.class, () -> new Action(Action.CHAT, "m", "not-a-sha"));
         List<String> kinds = new ArrayList<>();
         for (var f : Action.class.getFields()) if (f.getType() == String.class) kinds.add(f.getName());
-        assertEquals(15, kinds.size(), kinds.toString());
+        assertEquals(17, kinds.size(), kinds.toString());
     }
 
     @Test void aRequestHeadsHeaderIsOneValueInAnyCase() {
