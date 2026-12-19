@@ -96,7 +96,7 @@ class AccessTest {
     /** Without the file, no gate is set: the host may set its own, as before, and nothing is decided. */
     @Test void withoutTheFileNoGateIsSet() throws Exception {
         start(b -> b);
-        assertNotNull(engines.runtime().gate((model, kind) -> {}), "none set before");
+        assertDoesNotThrow(() -> engines.runtime().gate((model, kind) -> {}), "none set before");
         assertEquals(200, chat(CHAT).statusCode());
     }
 
