@@ -172,7 +172,8 @@ final class BundledNatives {
         }
     }
 
-    private static String sha256(Path file) throws IOException {
+    /** A file's SHA-256, as lower-case hex: a native's, and any file's {@link FileHashes} works out. */
+    static String sha256(Path file) throws IOException {
         try (InputStream in = Files.newInputStream(file)) {
             var md = java.security.MessageDigest.getInstance("SHA-256");
             byte[] buf = new byte[1 << 16];

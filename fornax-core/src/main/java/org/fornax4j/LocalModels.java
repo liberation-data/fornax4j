@@ -922,6 +922,8 @@ public final class LocalModels {
     public Resolved resolve(String model, Capability use, boolean fetch) {
         Found f = find(model, use, false);   // its refusals first, with no network
         if (!fetch && !downloaded(model, use)) findDownloaded(model, use);   // throws, saying it isn't on disk
+        if (!fetch && !f.files().isEmpty() && filesOnDisk(f).isEmpty())   // found before, gone since: not resolved to a download
+            throw notOnDisk(f.id(), downloadName(f.id()));
         String name = canonical(model, use);
         String role = use == Capability.TRANSCRIPTION ? "model" : "gguf";
         if (ModelReferences.isPath(name)) {
@@ -1071,6 +1073,8 @@ public final class LocalModels {
                 String inRepo = rel.subpath(3, rel.getNameCount()).toString().replace(java.io.File.separatorChar, '/');
                 for (ModelSet.Source s : part.sources()) {
                     if (!folder.equals("models--" + s.repo().replace("/", "--")) || !s.file().equals(inRepo)) continue;
+                    // a pinned file found in another snapshot is its pinned blob there: the file at the commit pinned
+                    if (s.pinned()) commit = s.revision();
                     String blob = FileHashes.blobName(file, hub.cacheRoot()).orElse(null);
                     if (blob != null && Resolved.isGitSha1(blob))   // a git file's blob, named for git's hash
                         return Resolved.File.hub(role, s.repo(), commit, inRepo, Resolved.By.REPO_COMMIT, null, file, hashes, root);

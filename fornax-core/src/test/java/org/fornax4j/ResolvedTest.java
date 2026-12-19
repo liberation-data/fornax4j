@@ -245,4 +245,69 @@ class ResolvedTest {
         assertEquals(asked, fake.requests(), "resolving what is cached asks nothing either");
         assertEquals(0, cached.hashes().hashed());
     }
+
+    /**
+     * A pinned file found in another snapshot, as the blob of the hash it is pinned with (the repo moved on, the file
+     * didn't), is the file at the commit it is pinned at: as it resolves with only its blob on disk.
+     */
+    @Test void aPinnedFileInAnotherSnapshotIsAtItsPinnedCommit() throws Exception {
+        ModelSet.Source s = ModelCatalog.byName("silero-vad").orElseThrow().parts().getFirst().primary();
+        assertTrue(s.pinned());
+        cached(dir.resolve("a"), s.repo(), "d".repeat(40), s.file(), new byte[]{1, 2, 3}, s.sha256());
+        Resolved other = models(hub(dir.resolve("a")), false).resolveCompanion("silero-vad", ModelSet.Kind.VAD, false);
+        assertEquals(Optional.of(s.revision()), other.files().getFirst().commit());
+        Path b = dir.resolve("b").resolve("models--" + s.repo().replace("/", "--")).resolve("blobs");
+        Files.write(Files.createDirectories(b).resolve(s.sha256()), new byte[]{1, 2, 3});
+        assertEquals(models(hub(dir.resolve("b")), true).resolveCompanion("silero-vad", ModelSet.Kind.VAD, true), other);
+        assertEquals(0, fake.requests());
+    }
+
+    /**
+     * A git file in a cache where links fail, so its snapshot entry is a copy that names no blob, is the same file as
+     * before it was downloaded.
+     */
+    @Test void aGitFileCopiedIntoItsSnapshotIsTheSameFile() throws Exception {
+        String repo = "some-org/configs", commit = FakeHub.commit(repo);
+        fake.add(repo, "config.json", "{\"a\":1}".getBytes(), false);
+        Resolved before = models(hub(dir.resolve("a")), true).resolve(repo + ":config.json", Capability.TRANSCRIPTION, true);
+        Path folder = dir.resolve("b").resolve("models--some-org--configs");
+        Files.write(Files.createDirectories(folder.resolve("blobs")).resolve("e".repeat(40)), "{\"a\":1}".getBytes());
+        Files.write(Files.createDirectories(folder.resolve("snapshots").resolve(commit)).resolve("config.json"), "{\"a\":1}".getBytes());
+        Files.createDirectories(folder.resolve("refs"));
+        Files.writeString(folder.resolve("refs").resolve("main"), commit);
+        Resolved copied = models(hub(dir.resolve("b")), true).resolve(repo + ":config.json", Capability.TRANSCRIPTION, true);
+        assertTrue(copied.onDisk());
+        assertEquals(before, copied);
+    }
+
+    /**
+     * Where nothing is downloaded, a model found once whose file is gone since is refused, never resolved to a download:
+     * finding it would download it.
+     */
+    @Test void withoutDownloadsAModelFoundOnceAndGoneSinceIsRefused() throws Exception {
+        fake.add(REPO, FILE, InProcessDownloadTest.chatGguf(1024), true);
+        var m = models(hub(dir.resolve("hf")), true);
+        m.find(REPO + ":Q4_K_M", Capability.CHAT, true);
+        try (Stream<Path> w = Files.walk(dir.resolve("hf"))) {
+            for (Path p : w.sorted(java.util.Comparator.reverseOrder()).toList()) Files.delete(p);
+        }
+        int asked = fake.requests();
+        assertThrows(UnknownModelException.class, () -> m.resolve(REPO + ":Q4_K_M", Capability.CHAT, false));
+        assertEquals(asked, fake.requests(), "the Hub not asked");
+    }
+
+    /**
+     * A reference resolved before it is downloaded has only its name to say what it is: found, its header is read, and
+     * a reranker named for chat is refused as finding it by name refuses it.
+     */
+    @Test void aModelDownloadedWhenFoundIsRefusedByItsHeader() throws Exception {
+        byte[] reranker = java.util.Arrays.copyOf(org.fornax4j.hub.GgufHeaderTest.gguf(
+                "general.architecture", "qwen3", "qwen3.pooling_type", 4L), 4096);
+        fake.add(REPO, FILE, reranker, true);
+        var m = models(hub(dir.resolve("hf")), true);
+        Resolved r = m.resolve(REPO + ":Q4_K_M", Capability.CHAT, true);
+        var e = assertThrows(IllegalArgumentException.class, () -> m.find(r));
+        assertTrue(e.getMessage().contains("reranker"), e.getMessage());
+        assertTrue(m.found(Capability.CHAT, REPO + ":Q4_K_M").isEmpty(), "not kept as found");
+    }
 }

@@ -1,15 +1,11 @@
 package org.fornax4j;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -92,7 +88,7 @@ final class FileHashes {
                     synchronized (done) { done.put(real, new Done(after, sha)); }
                 mine.complete(sha);
                 return sha;
-            } catch (RuntimeException e) {
+            } catch (RuntimeException | Error e) {   // either way, its waiters ask again
                 mine.completeExceptionally(e);
                 throw e;
             } finally {
@@ -120,14 +116,8 @@ final class FileHashes {
     }
 
     private static String digest(Path real) {
-        MessageDigest md;
-        try { md = MessageDigest.getInstance("SHA-256"); }
-        catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
-        try (InputStream in = Files.newInputStream(real)) {
-            byte[] buf = new byte[1 << 20];
-            for (int n; (n = in.read(buf)) > 0; ) md.update(buf, 0, n);
-        } catch (IOException e) { throw new UncheckedIOException(real + ": " + e.getMessage(), e); }
-        return HexFormat.of().formatHex(md.digest());
+        try { return BundledNatives.sha256(real); }
+        catch (IOException e) { throw new UncheckedIOException(real + ": " + e.getMessage(), e); }
     }
 
     /**

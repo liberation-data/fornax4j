@@ -14,6 +14,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -71,6 +73,27 @@ class FileHashesTest {
         Files.writeString(f, "other");
         Files.setLastModifiedTime(f, modified);
         assertEquals(sha256("other".getBytes()), hashes.sha256(f));
+        assertEquals(2, hashes.hashed());
+    }
+
+    /** A hash that fails with an error, not an exception, still lets the askers waiting on it go: the next one reads it. */
+    @Test void anAskerWaitingOnAFailedHashIsLetGo() throws Exception {
+        Path file = Files.writeString(dir.resolve("f"), "contents");
+        AtomicBoolean first = new AtomicBoolean(true);
+        CountDownLatch started = new CountDownLatch(1);
+        var hashes = new FileHashes(8, p -> {
+            if (!first.getAndSet(false)) return;
+            started.countDown();
+            try { Thread.sleep(300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            throw new AssertionError("failed while reading");
+        });
+        ExecutorService pool = Executors.newFixedThreadPool(2, Thread.ofPlatform().daemon().factory());   // a hung one isn't waited for
+        Future<String> failing = pool.submit(() -> hashes.sha256(file));
+        started.await();
+        Future<String> waiting = pool.submit(() -> hashes.sha256(file));
+        assertThrows(java.util.concurrent.ExecutionException.class, failing::get);
+        assertEquals(sha256("contents".getBytes()), waiting.get(5, TimeUnit.SECONDS), "not left waiting");
+        pool.shutdown();
         assertEquals(2, hashes.hashed());
     }
 }

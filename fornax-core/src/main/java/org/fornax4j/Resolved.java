@@ -120,11 +120,13 @@ public final class Resolved {
          */
         public String id() { return repo != null ? "hf:" + repo + "@" + commit + "/" + path : "file:" + onDisk; }
 
-        @Override public boolean equals(Object o) {
-            return o instanceof File f && role.equals(f.role) && id().equals(f.id()) && by == f.by;
-        }
+        /**
+         * The same role and id: a Hub file's repo, commit and path name its contents however it is told apart, which a
+         * copy in its snapshot (where links fail) can't say.
+         */
+        @Override public boolean equals(Object o) { return o instanceof File f && role.equals(f.role) && id().equals(f.id()); }
 
-        @Override public int hashCode() { return Objects.hash(role, id(), by); }
+        @Override public int hashCode() { return Objects.hash(role, id()); }
 
         @Override public String toString() { return role + "=" + id(); }
     }
