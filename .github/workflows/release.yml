@@ -100,6 +100,22 @@ jobs:
           refs=$(jq -r '.aliases[]."script-ref"' jbang-catalog.json | sort -u)
           [ "$refs" = "org.fornax4j:fornax-cli:$released" ] \
             || { echo "::error::jbang-catalog.json's aliases don't all run org.fornax4j:fornax-cli:$released:" $refs; exit 1; }
+      # The freeze (RELEASING.md step 1) wrote this release's CHANGELOG.md heading and made the docs its own. Checked here,
+      # on the dry run too, before anything is built: the top heading is this version, and the docs pages and data name
+      # no other release but as history, with no Next badge or note left for a released version. `npm test` checks the
+      # docs against the top heading on every pull request; this ties the heading to the release.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: The changelog and the docs are this release's
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          top=$(sed -n 's/^## \([0-9][0-9.]*\)\( .*\)\{0,1\}$/\1/p' CHANGELOG.md | head -1)
+          [ "$top" = "$VERSION" ] \
+            || { echo "::error::CHANGELOG.md's top release heading is ${top:-missing}, not $VERSION: run scripts/changelog.sh release $VERSION (RELEASING.md step 1)"; exit 1; }
+          cd website && node scripts/docs-markdown.ts version
 
   # Whether Maven Central has the engines' natives jars at native/natives.properties' artifact.version, each the jar
   # pinned there: then this release builds none (natives and metal-smoke are skipped) and its BOM and selector POM name

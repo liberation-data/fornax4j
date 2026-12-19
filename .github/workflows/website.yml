@@ -8,9 +8,9 @@ name: Website
 on:
     push:
         branches: [main]
-        paths: ['website/**', '.github/workflows/website.yml']
+        paths: ['website/**', 'CHANGELOG.md', '.github/workflows/website.yml']
     pull_request:
-        paths: ['website/**', '.github/workflows/website.yml']
+        paths: ['website/**', 'CHANGELOG.md', '.github/workflows/website.yml']
     # Daily, so a new Fornax Studio or Fornax4j release (and its docs) shows on the site without a push here
     # (src/lib/github.ts and src/lib/docs-release.ts read them at build time). GitHub runs a schedule only from the
     # default branch's copy of this file.

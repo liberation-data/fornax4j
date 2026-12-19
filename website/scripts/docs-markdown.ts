@@ -13,6 +13,12 @@
  *   node scripts/docs-markdown.ts check <dist>
  *       fails, naming each, unless the built site has every download, the zip and the one file for the latest release
  *       (as recorded), and the page offering them
+ *   node scripts/docs-markdown.ts version [--fix]
+ *       fails, naming each line, unless the docs pages and src/data/*.json are the current release's, CHANGELOG.md's
+ *       top heading (freezeProblemsOf): they name no other release but as history, say "Next" with no released
+ *       version, and the sidebar badges no page Next. With --fix it first makes each mention of the previous release
+ *       it flags (the second heading) the current one, printing each change (fixVersions). The freeze
+ *       (`scripts/changelog.sh release`) runs it with --fix; the release workflow without
  *
  * Each fails, naming every page it can't flatten, rather than leave a page out. Node's standard library only.
  */
@@ -22,8 +28,9 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMPONENTS } from '../src/lib/docs-components.ts';
 import {
-    FlattenError, SIDEBAR, SITE, UNRELEASED, docsZip, flatten, fullTextOf, indexOf, isVersion, nextPagesOf,
-    parseFrontMatter, sidebarOf, unzip, urlPathOf, zipPathOf, type Page,
+    FlattenError, SIDEBAR, SITE, UNRELEASED, docsZip, fixVersions, flatten, freezeProblemsOf, fullTextOf, indexOf,
+    isVersion, knownVersionsOf, nextPagesOf, parseFrontMatter, sidebarOf, unzip, urlPathOf, zipPathOf, type Page,
+    type Source,
 } from '../src/lib/docs-markdown.ts';
 import { docsRelease, isCi, siteDocs } from '../src/lib/docs-release.ts';
 import { DOWNLOADS, RECORD, checkSite, latestOf, type DocsRecord } from '../src/lib/downloads.ts';
@@ -81,7 +88,7 @@ const option = (name: string): string | undefined => {
     const i = args.indexOf(`--${name}`);
     return i >= 0 ? args[i + 1] : undefined;
 };
-const usage = 'usage: docs-markdown.ts release --version <version> [--commit <sha>] --out <dir> | site <dir> | check <dist>';
+const usage = 'usage: docs-markdown.ts release --version <version> [--commit <sha>] --out <dir> | site <dir> | check <dist> | version [--fix]';
 
 const checkCommit = (commit: string): string => {
     if (!/^[0-9a-f]{40}$/.test(commit)) {
@@ -170,6 +177,32 @@ if (command === 'release') {
         process.exit(1);
     }
     console.log(`${dist}: the docs downloads are there, /${DOWNLOADS.zip} and /${DOWNLOADS.single} for Fornax4j ${version}, the latest release`);
+} else if (command === 'version') {
+    const dataDir = join(website, 'src/data');
+    const read = (paths: string[]): Source[] => paths.map((file) => ({ file: relative(website, file), text: readFileSync(file, 'utf8') }));
+    const sources = () => read([...files(join(website, 'src/content/docs')).sort(),
+        ...readdirSync(dataDir).filter((f) => f.endsWith('.json')).sort().map((f) => join(dataDir, f))]);
+    const changelog = readFileSync(join(website, '..', 'CHANGELOG.md'), 'utf8');
+    const [current, previous] = knownVersionsOf(changelog);
+    if (args.includes('--fix')) {
+        const { fixed, changes } = fixVersions(sources(), changelog);
+        for (const { file, text } of fixed) {
+            writeFileSync(join(website, file), text);
+        }
+        if (previous !== undefined) {
+            console.log(changes.length
+                ? `${previous} made ${current} in the docs, ${changes.length} line${changes.length > 1 ? 's' : ''}:\n  ${changes.join('\n  ')}`
+                : `No mention of ${previous} in the docs to make ${current}`);
+        }
+    }
+    const problems = freezeProblemsOf(sources(), changelog, sidebarText);
+    if (problems.length) {
+        console.error(`The docs aren't Fornax4j ${current}'s (CHANGELOG.md's top heading). Make each line name ${current}, `
+            + `or word a mention of another release as history ("since 0.4.3", "0.4.3 or later") or mark its line `
+            + `(RELEASING.md step 1); take off each released Next note and badge:\n  ${problems.join('\n  ')}`);
+        process.exit(1);
+    }
+    console.log(`The docs are Fornax4j ${current}'s: they name no other release but as history, and nothing is marked Next for a released version`);
 } else {
     throw new Error(usage);
 }

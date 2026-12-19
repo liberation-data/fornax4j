@@ -263,7 +263,7 @@ Fornax4j has no JSON library of its own on `main`; the examples below use Jackso
 
 :::note[Next: 0.4.6]
 This section, `cached_tokens` and the `fullWindowCache` setting (`--no-full-window-cache`) are in the next release,
-0.4.6. In 0.4.5 every prompt is read whole, and the setting and the flag don't exist.
+0.4.6. Until then every prompt is read whole, and the setting and the flag don't exist.
 :::
 
 A chat whose prompt begins as the model's last chat prompt did doesn't read that part again: the model's memory (its

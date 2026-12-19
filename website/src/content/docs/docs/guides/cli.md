@@ -289,8 +289,8 @@ model on [jitllm](/docs/guides/jitllm/) instead of llama.cpp, with neither `--gp
 (`fornax chat --help`). Each turn reads only what is new since the last, the conversation's start kept; a
 sliding-window model (gpt-oss, Gemma 2 to 4) does so with its window cache as large as its context, and
 `--no-full-window-cache` trades that for less memory
-([prompt reuse](/docs/guides/language-models/#a-prompt-that-starts-as-the-last-one-did); next release, 0.4.6: in
-0.4.5 each turn is read whole and there is no `--no-full-window-cache`).
+([prompt reuse](/docs/guides/language-models/#a-prompt-that-starts-as-the-last-one-did); next release, 0.4.6:
+until then each turn is read whole and there is no `--no-full-window-cache`).
 
 ## Making things
 

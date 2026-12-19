@@ -17,6 +17,14 @@ expect() {
 git -C "$d" init -q -b main
 mkdir -p "$d/changelog.d" "$d/fornax-x/src/main" "$d/fornax-x/src/test" "$d/website"
 printf 'How to write a fragment.\n' > "$d/changelog.d/README.md"
+# The docs' fix (website/scripts/docs-markdown.ts, tested in website/): here it only says how it ran, from where, and
+# fails when $d/docs-fail exists.
+mkdir -p "$d/website/scripts"
+cat > "$d/website/scripts/docs-markdown.ts" <<'EOF2'
+const { existsSync } = await import('node:fs');
+console.log(`docs: ${process.argv.slice(2).join(' ')} in ${process.cwd()}`);
+if (existsSync('../docs-fail')) { console.log('docs: a.md:1 names 0.1.0'); process.exit(1); }
+EOF2
 cat > "$d/CHANGELOG.md" <<'EOF'
 # Changelog
 
@@ -140,4 +148,11 @@ expect 0 "the fragments are deleted" -- release 0.3.0 2026-03-03
 ## 0.3.0 (2026-03-03)
 
 - One." ] || fail "a first release: $(cat "$d/CHANGELOG.md")"
+
+# the release then runs the docs' fix in website/; when the docs still need a hand it fails, the release written
+frag 2.fixed.md '- Two.'
+expect 0 "docs: version --fix in $d/website" -- release 0.4.0 2026-04-04
+frag 3.fixed.md '- Three.'; touch "$d/docs-fail"
+expect 1 "the docs aren't 0.5.0's yet: fix the lines above by hand" -- release 0.5.0 2026-05-05
+grep -qx '## 0.5.0 (2026-05-05)' "$d/CHANGELOG.md" || fail "a release whose docs need a hand wasn't written"
 echo "changelog.sh: all checks passed"
