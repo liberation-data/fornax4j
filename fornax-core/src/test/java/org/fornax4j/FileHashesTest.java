@@ -16,6 +16,7 @@ import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -215,15 +216,18 @@ class FileHashesTest {
         assertEquals(1, hashes.hashed(), "the waiter read nothing");
     }
 
-    /** A reader of the file that rewrites it after its first read, {@code times} times. */
+    /**
+     * A reader of the file that rewrites it after each read, {@code times} times: with {@code rewrite}, then with it
+     * and one more byte each time, so each rewrite changes the file's size, seen on a coarse file clock too.
+     */
     static FileHashes.Reader changing(int times, byte[] rewrite) {
-        AtomicInteger left = new AtomicInteger(times);
+        AtomicInteger left = new AtomicInteger(times), done = new AtomicInteger();
         return p -> {
             FileChannel in = FileChannel.open(p);
             return new ReadableByteChannel() {
                 @Override public int read(ByteBuffer b) throws IOException {
                     int n = in.read(b);
-                    if (left.getAndDecrement() > 0) Files.write(p, rewrite);   // changed under the read
+                    if (left.getAndDecrement() > 0) Files.write(p, Arrays.copyOf(rewrite, rewrite.length + done.getAndIncrement()));   // changed under the read
                     return n;
                 }
                 @Override public boolean isOpen() { return in.isOpen(); }
