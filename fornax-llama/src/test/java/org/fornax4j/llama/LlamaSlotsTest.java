@@ -15,6 +15,16 @@ class LlamaSlotsTest {
         assertTrue(e.getMessage().contains("each slot's context size"), e.getMessage());
     }
 
+    /** The constructor with every load option (#1043) takes an mmproj and slots: both at once are refused, as is no slot. */
+    @Test void theEveryOptionConstructorRefusesAnMmprojWithSlots() {
+        for (boolean full : new boolean[]{true, false}) {
+            var e = assertThrows(IllegalArgumentException.class, () -> new LlamaModel(NONE, "/no/such/mmproj.gguf", -1, 2048, 2, full));
+            assertTrue(e.getMessage().contains("aren't batched yet"), e.getMessage());
+            e = assertThrows(IllegalArgumentException.class, () -> new LlamaModel(NONE, null, -1, 2048, 0, full));
+            assertTrue(e.getMessage().contains("slots must be at least 1"), e.getMessage());
+        }
+    }
+
     @Test void anIsolatedModelWithSlotsChecksTheSameBeforeItStartsAWorker() {
         var e = assertThrows(IllegalArgumentException.class, () -> LlamaModel.isolated(NONE, -1, 0, 2));
         assertTrue(e.getMessage().contains("each slot's context size"), e.getMessage());
