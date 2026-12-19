@@ -243,7 +243,7 @@ comes while the step runs starts at once, as always, and shares the GPU with tha
 the gate never makes a live call wait; but the GPU may. On some GPUs a decode that lands mid-step waits for the step's
 work already queued on the device. On Vulkan, an image or video step keeps at most four GPU submissions queued, so on
 a Strix Halo GPU a whisper base.en decode beside one waits 0.5 s at most, where it waited 1 to 4.6 s before (up to the
-rest of an 18 s FLUX.2 klein step), and the step takes no longer; song and stem steps still queue all their work at
+rest of an 18 s FLUX.2 klein step), and the step takes no longer; a large-v3-turbo decode still waits 2 to 3.5 s; song and stem steps still queue all their work at
 once. A starved call makes such a wait more likely, as it runs more steps while live work is about, and can start one
 in the gap between two decodes. Once its parks are back under half the minute, the call parks as before; so
 under steady interactive work, or live work whose calls are shorter than its steps, a render gets about half the GPU's
