@@ -251,7 +251,10 @@ public final class LocalRuntime implements AutoCloseable {
     private final LocalModels models;
     /** The downloads asked for ({@link #download}), into its hub's cache. */
     private final Downloads downloads = new Downloads(Downloads.DEFAULT_AT_ONCE);
-    /** What each set's last download started with a gate was decided on, by the set's id: what a cancel of it is decided on. */
+    /**
+     * What each set's last download started with a gate was decided on, by the set's id: what a cancel of it is decided
+     * on. Kept while {@link #downloads} keeps the download (under way, or failed), and until the gate is removed or replaced.
+     */
     private final Map<String, Resolved> downloading = new ConcurrentHashMap<>();
     /**
      * Platform threads: one waits for a lease (the model may be loading, or in another call) and then for the engine,
@@ -474,6 +477,7 @@ public final class LocalRuntime implements AutoCloseable {
         synchronized (decided) {
             gating = new Gating(gate, gating.epoch() + 1);
             decided.clear();
+            downloading.clear();
             shared.clear();
             models.admit = gate == null ? f -> f : this::admit;
             models.readable = gate == null ? null : this::readable;
@@ -1253,6 +1257,9 @@ public final class LocalRuntime implements AutoCloseable {
     /** How many decisions are kept now: for tests. */
     int decisionsHeld() { synchronized (decided) { return decided.size(); } }
 
+    /** How many downloads' decisions are kept ({@link #downloading}): for tests. */
+    int downloadDecisionsHeld() { return downloading.size(); }
+
     /**
      * What a decision let be leased: the model decided on, and each file that loads for it (a split GGUF's later files
      * among them) by the path it is opened by, with what {@link #admit} checks it against.
@@ -1683,7 +1690,10 @@ public final class LocalRuntime implements AutoCloseable {
         else if (g != null && !d.set().equals(set))   // joined one under way, of other files than those decided on
             throw new GateRefusedException(r, Gate.Kind.DOWNLOAD, name + " is being downloaded already, at other files "
                     + "than those decided on");
-        if (g != null && d != null) downloading.put(set.id(), r);
+        if (g != null && d != null) {   // kept while Downloads keeps the download: under way, or failed
+            downloading.keySet().removeIf(id -> downloads.status(id).isEmpty());
+            downloading.put(set.id(), r);
+        }
         return d;
     }
 
@@ -1722,8 +1732,8 @@ public final class LocalRuntime implements AutoCloseable {
     /**
      * Cancels the download of this id under way ({@link Downloads#cancel}), as a host's cancel and fornax-api's
      * {@code Download.cancel} ask; with a gate, decided on first, as what a download of the id fetches: what its
-     * {@link #download} was decided on, without asking the Hub; else, for a download started without a gate, what the
-     * id names now, resolved as {@link #download} resolves it.
+     * {@link #download} was decided on, without asking the Hub, for one started under the gate set now; else what the id
+     * names now, resolved as {@link #download} resolves it.
      *
      * @return the download cancelled; empty for none under way
      * @throws IOException as {@link #download} throws it, resolving what the id names for the gate
@@ -1731,8 +1741,8 @@ public final class LocalRuntime implements AutoCloseable {
     public Optional<Downloads.Download> cancel(String id, boolean discardPartial) throws IOException {
         Gating g = gating;
         if (g.gate() != null) {
+            Resolved r = downloading.get(id);   // before whether it is under way: one ending meanwhile is decided on so
             var active = downloads.active(id);
-            Resolved r = downloading.get(id);
             if (r == null || active.isPresent() && !active.get().set().equals(models.pinned(r))) {
                 ModelSet set = active.isPresent() ? active.get().set() : models.downloadable(id);
                 r = models.resolveDownload(set, models.use(id));

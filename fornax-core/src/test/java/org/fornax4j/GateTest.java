@@ -325,6 +325,21 @@ class GateTest {
         assertSame(on.get(0), on.get(1), "decided on what the download was decided on");
     }
 
+    /** What a download was decided on is kept only while Downloads keeps the download, and goes with the gate. */
+    @Test void aDownloadsDecisionIsNotKeptOnceItIsGone() throws Exception {
+        fake.add(REPO, FILE, 1 << 20, true);
+        fake.add("Some-Org/Other-GGUF", FILE, 4096, true);
+        fake.pauseMillis = 50;
+        runtime.gate((model, kind) -> {});
+        var d = runtime.download(REF);
+        runtime.cancel(d.set().id(), true);
+        assertThrows(java.util.concurrent.CancellationException.class, () -> d.result().join());
+        runtime.download("Some-Org/Other-GGUF:Q4_K_M").result().get();
+        assertTrue(runtime.downloadDecisionsHeld() <= 1, "held " + runtime.downloadDecisionsHeld());
+        runtime.gate(null);
+        assertEquals(0, runtime.downloadDecisionsHeld());
+    }
+
     /** A gate removed or replaced takes its decisions, and which names share a model, with it. */
     @Test void aGateRemovedTakesItsStateWithIt() throws Exception {
         Path link = cachedReference();
