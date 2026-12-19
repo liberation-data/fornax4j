@@ -613,8 +613,10 @@ project(':fornax-tts') {
 }
 
 project(':fornax-whisper') {
-    // the integration test speaks its own test audio with Kokoro
-    dependencies { testImplementation project(':fornax-tts') }
+    dependencies {
+        testImplementation project(':fornax-tts')   // the integration test speaks its own test audio with Kokoro
+        testImplementation project(':fornax-core').sourceSets.test.output   // GateProbe, for its entry points under a gate
+    }
 }
 
 project(':fornax-onnx') {

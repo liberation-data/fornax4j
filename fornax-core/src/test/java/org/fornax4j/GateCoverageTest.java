@@ -56,7 +56,9 @@ import static org.junit.jupiter.api.Assertions.*;
  * ({@link CallScope}) on whatever thread it is made; and once with a gate that refuses
  * everything, asserting that nothing is fetched or leased, and that the refusal is what the caller gets. A method that
  * touches no model is listed with why; a public method neither driven nor listed fails {@link #everyEntryPointIsClassified},
- * so a new one has to be thought about. Against a Hub on localhost ({@link FakeHub}), on the CPU, no engine.
+ * so a new one has to be thought about. Against a Hub on localhost ({@link FakeHub}), on the CPU, no engine. Each
+ * engine module's provider, and the capability interfaces its models implement, which these tests can't reach, are held
+ * to the same rule in that module ({@link GateProbe}).
  */
 class GateCoverageTest {
     static final String REPO = "Some-Org/Tiny-GGUF", FILE = "tiny-Q4_K_M.gguf", REF = REPO + ":Q4_K_M";
@@ -124,6 +126,10 @@ class GateCoverageTest {
             vadOnDisk(e);
             return e.resolved = e.runtime.resolveCompanionForCall("silero-vad", ModelSet.Kind.VAD);
         }, e -> e.runtime.companionForCall(e.resolved), RUN));
+        DRIVEN.put("LocalRuntime.groupForCall(String,String,Map)", driven(GateCoverageTest::upsamplerOnDisk,
+                e -> e.runtime.groupForCall("flux3-klein", ModelCatalog.UPSAMPLER, Map.of()), RUN));
+        DRIVEN.put("LocalRuntime.withFile(Found,String,Path)",
+                driven(DECIDED, e -> e.runtime.withFile(e.found, "gguf", e.embedding), RUN));
         DRIVEN.put("LocalRuntime.pinsOnCall(Found)", driven(e -> {   // a call pins a model its host keeps pinned
             e.runtime.savedPins(id -> true);
             return ON_DISK.run(e);
@@ -220,6 +226,24 @@ class GateCoverageTest {
     static Object vadOnDisk(Env e) throws Exception {
         ModelSet.Source s = ModelCatalog.byName("silero-vad").orElseThrow().parts().getFirst().primary();
         return ResolvedTest.cached(e.cache, s.repo(), s.revision(), s.file(), "vad".getBytes(), s.sha256());
+    }
+
+    /** FLUX 3 Image Klein's prompt upsampler in the cache already, each file's blob named for its hash, as the Hub's tools name it. */
+    static Object upsamplerOnDisk(Env e) throws Exception {
+        for (var part : ModelCatalog.require("flux3-klein").group(ModelCatalog.UPSAMPLER).parts()) {
+            ModelSet.Source s = part.primary();
+            byte[] content = part.role().getBytes();
+            String blob = s.sha256() != null ? s.sha256() : gitSha1(content);
+            ResolvedTest.cached(e.cache, s.repo(), s.revision(), s.file(), content, blob);
+        }
+        return null;
+    }
+
+    /** Git's hash of a file's bytes, which names the blob of a file the Hub keeps in git. */
+    static String gitSha1(byte[] content) throws Exception {
+        var sha1 = java.security.MessageDigest.getInstance("SHA-1");
+        sha1.update(("blob " + content.length + "\0").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        return java.util.HexFormat.of().formatHex(sha1.digest(content));
     }
 
     /** The entry points: by reflection, so that a new one is found without being named here. */
