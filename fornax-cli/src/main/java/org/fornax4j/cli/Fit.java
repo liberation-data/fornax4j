@@ -30,21 +30,21 @@ final class Fit {
      * java.util.function.LongSupplier, java.util.function.Consumer)}). mmproj may be null.
      */
     static void llama(Args a, Path gguf, Path mmproj, int gpuLayers, int ctx, boolean fullWindowCache, PrintStream err) {
-        if (a.has(FLAG)) return;
         String g = gguf.toString();
         java.util.function.LongSupplier kv = () -> ctx > 0 ? kv(() -> LlamaModel.kvCacheBytes(g, ctx, 1, fullWindowCache)) : 0;
         java.util.function.LongSupplier window = () -> ctx > 0 && fullWindowCache
                 ? kv.getAsLong() - kv(() -> LlamaModel.kvCacheBytes(g, ctx, 1, false)) : 0;
-        refusals(() -> MemoryCheck.languageModel("fornax_llama", gguf, mmproj == null ? List.of() : List.of(mmproj), gpuLayers,
-                kv, window, notice(err)));
+        language("fornax_llama", a, gguf, mmproj, gpuLayers, kv, window, err);
     }
 
     /** A speech model, which fornax-tts loads with its own copy of llama.cpp. */
-    static void tts(Args a, Path gguf, Path mmproj, PrintStream err) { language("fornax_tts", a, gguf, mmproj, -1, () -> 0, err); }
+    static void tts(Args a, Path gguf, Path mmproj, PrintStream err) { language("fornax_tts", a, gguf, mmproj, -1, () -> 0, () -> 0, err); }
 
-    private static void language(String library, Args a, Path gguf, Path mmproj, int gpuLayers, java.util.function.LongSupplier kv, PrintStream err) {
+    private static void language(String library, Args a, Path gguf, Path mmproj, int gpuLayers, java.util.function.LongSupplier kv,
+                                 java.util.function.LongSupplier window, PrintStream err) {
         if (a.has(FLAG)) return;
-        refusals(() -> MemoryCheck.languageModel(library, gguf, mmproj == null ? List.of() : List.of(mmproj), gpuLayers, kv, notice(err)));
+        refusals(() -> MemoryCheck.languageModel(library, gguf, mmproj == null ? List.of() : List.of(mmproj), gpuLayers, kv,
+                window, notice(err)));
     }
 
     /** A model that isn't refused, such as an image or song model. */

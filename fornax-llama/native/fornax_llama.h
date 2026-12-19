@@ -28,8 +28,8 @@ void fornax_llama_set_load_progress(float * fraction);
 
 // n_gpu_layers: -1 = all. n_ctx: 0 = model default. swa_full: 1 gives a sliding-window model (gpt-oss, Gemma 2 to 4) a
 // window cache as large as the context (llama.cpp's swa_full), so that a chat keeps the start of its prompt the last one
-// shared (fornax_llama_chat_json); 0, the window's size, as llama.cpp's default: less memory, and every prompt read
-// whole. Other models are the same either way.
+// shared (fornax_llama_chat_json), as the library's default is; 0, the window's size, as llama-server's default: less
+// memory, and every prompt read whole. Other models are the same either way.
 fornax_llama * fornax_llama_create(const char * model_path, int n_gpu_layers, int n_ctx, int swa_full);
 
 // Raw completion of an already-formatted prompt.

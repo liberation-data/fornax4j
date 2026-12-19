@@ -264,8 +264,8 @@ class PromptReuseIT {
     }
 
     /**
-     * Without a full window cache (the load option), a sliding-window model reads every prompt whole, keeping nothing:
-     * the same prompt again gives the same reply as a whole read on a model loaded fresh the same way. Its cold reply
+     * Without a full window cache (the load option), a sliding-window model reads every prompt whole, keeping nothing
+     * (with slots too): the same prompt again gives the same reply as a whole read on a model loaded fresh the same way. Its cold reply
      * next to the full cache's is printed, for the record: the window cache's size changes the shape of the window
      * layers' attention, so their last bits may differ, though a whole read is a whole read either way.
      */
@@ -285,6 +285,11 @@ class PromptReuseIT {
                 Reply again = sameAsCold(load, req, chat(model, req));
                 assertTrue(again.prompt() > UBATCH, "prompt " + again.prompt());
                 assertEquals(0, again.cached(), m[1] + ": kept " + again.cached() + " without a full window cache");
+            }
+            // each slot's window cache the window's size too: a slot keeps nothing either
+            try (LlamaModel slots = new LlamaModel(path, null, -1, CONTEXT, 2, false)) {
+                chat(slots, req);
+                assertEquals(0, chat(slots, req).cached(), m[1] + ": a slot kept its start without a full window cache");
             }
             Reply windowCold = cold(load, req), fullCold = cold(() -> new LlamaModel(path, -1, CONTEXT), req);
             System.out.printf("[reuse] %s cold, window cache %s full: %s%n--- window: %s%n--- full:   %s%n", m[1],

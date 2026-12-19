@@ -297,7 +297,7 @@ bool keeps_prompts(const fornax_llama * h) {
 // A chat context's sliding-window cache, for a model with one (gpt-oss, Gemma 2 to 4): with swa_full (the default), as
 // large as the context, so that its cells hold every position in order, as the other layers' do, and a prompt's start
 // can be kept (keeps_prompts); its layers still attend to their window only. Without, the window's size (plus a ubatch),
-// as llama.cpp's own default: less memory, and every prompt read whole. fornax_llama_kv_bytes counts either.
+// as llama-server's default: less memory, and every prompt read whole. fornax_llama_kv_bytes counts either.
 void full_window_cache(fornax_llama * h, llama_context_params & cp, int swa_full) {
     cp.swa_full = h->swa_full = swa_full != 0;
 }
