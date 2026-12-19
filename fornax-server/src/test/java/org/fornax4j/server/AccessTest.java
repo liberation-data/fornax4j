@@ -272,4 +272,35 @@ class AccessTest {
         assertEquals(503, e.status);
         assertFalse(e.getMessage().contains("/home"), e.getMessage());
     }
+
+
+    /**
+     * The model routes and a streamed chat are held to the list as a call is: each a 403 for a model it doesn't have,
+     * with nothing of it loaded.
+     */
+    @Test void theModelRoutesAreHeldToTheList() throws Exception {
+        start(b -> b.allowedModels(allowed(CHAT + "\n")));
+        String model = "/v1/models/" + OTHER;
+        for (String[] asked : List.of(new String[]{"POST", model + "/load"}, new String[]{"POST", model + "/pin"},
+                new String[]{"DELETE", model + "/pin"}, new String[]{"POST", model + "/unload"},
+                new String[]{"GET", model + "/estimate?context_length=512"}, new String[]{"POST", model + "/download"},
+                new String[]{"DELETE", model + "/download"})) {
+            var r = send(asked[0], asked[1], null, null);
+            assertEquals(403, r.statusCode(), asked[0] + " " + asked[1] + ": " + r.body());
+            assertTrue(r.body().contains("permission_error"), r.body());
+        }
+        var streamed = send("POST", "/v1/chat/completions", "{\"model\": \"" + OTHER + "\", \"stream\": true, "
+                + "\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}", null);
+        assertEquals(403, streamed.statusCode(), "a status, not a stream: " + streamed.body());
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    /** A model the server starts with ({@code -m}) that the list doesn't have stops it starting. */
+    @Test void aModelItStartsWithIsHeldToTheList() {
+        assertThrows(org.fornax4j.GateRefusedException.class,
+                () -> start(List.of(OTHER), b -> b.allowedModels(allowed(CHAT + "\n"))));
+        server = null;
+        engines.close();   // a test's own: the server leaves them open
+        assertEquals(List.of(), fake.loaded);
+    }
 }

@@ -1883,7 +1883,8 @@ ltx-2.5-distilled
 - **Any other model is refused** (403, `permission_error`), whatever name it is asked by, before any of it is
   downloaded, loaded or read: a chat, a load or pin, a download, an estimate, a video. `GET /v1/models` leaves it out,
   and `GET /v1/models/{id}` is a 404, as for a model not here. The server's own work is held to the list too: the
-  models it starts with (`-m`), its saved pins, and what its plugins ask for, at start or later.
+  models it starts with (`-m`), its saved pins, and what its plugins ask for, at start or later. A model it starts
+  with that the list doesn't have stops it starting; a saved pin of one is logged and kept, as a pin that can't load is.
 - **Files the catalogue runs beside a listed model run with it**, unlisted: a live transcription's VAD
   (`silero-vad`), an image set's prompt upsampler. A request's own `text_encoder` is a file it names, so the list must
   have it, by its real path or its SHA-256.
