@@ -1,6 +1,7 @@
 package org.fornax4j.api.plugin;
 
 import java.net.URI;
+import java.util.Optional;
 
 /**
  * Code a Fornax4j Server runs inside its own process, sharing its loaded models and its memory budget, rather than a
@@ -61,4 +62,16 @@ public interface ServerPlugin {
      * goes on.
      */
     void stop() throws Exception;
+
+    /**
+     * Who requests are for ({@link Identifier}), in place of the server's API keys, where the server's settings name
+     * this plugin for it ({@code caller = NAME} in the plugins file). Asked once, before {@link #start}.
+     */
+    default Optional<Identifier> identifier() { return Optional.empty(); }
+
+    /** The rules on who may do what with which model ({@link AccessPolicy}), as {@link #identifier} ({@code decision = NAME}). */
+    default Optional<AccessPolicy> accessPolicy() { return Optional.empty(); }
+
+    /** Where the server's records go ({@link UsageRecorder}), as {@link #identifier} ({@code record = NAME}). */
+    default Optional<UsageRecorder> usageRecorder() { return Optional.empty(); }
 }
