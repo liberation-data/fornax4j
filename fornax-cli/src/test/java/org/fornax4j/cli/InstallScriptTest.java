@@ -101,6 +101,17 @@ class InstallScriptTest {
 
     Run install() throws Exception { return install(Map.of()); }
 
+    /** install(env) on Linux: uname stood in for, first on PATH (before any PATH env gives), so a Mac runs it too. */
+    Run installOnLinux(Map<String, String> env) throws Exception {
+        Path fake = script(tmp.resolve("linux/uname"), "case \"$1\" in -s) echo Linux ;; -m) echo x86_64 ;; esac\n")
+                .getParent();
+        Map<String, String> e = new HashMap<>(env);
+        e.put("PATH", fake + ":" + env.getOrDefault("PATH", System.getenv("PATH")));
+        return install(e);
+    }
+
+    Run installOnLinux() throws Exception { return installOnLinux(Map.of()); }
+
     Path link() { return home.resolve(".local/bin/fornax"); }
 
     Path data() { return home.resolve(".local/share/fornax"); }
@@ -521,7 +532,7 @@ class InstallScriptTest {
     @Test
     void fixesTheDefaultDiscoveryFoldersAnOlderVersionMade() throws Exception {
         oldDataDir(data());
-        Run r = install();
+        Run r = installOnLinux();
         assertEquals(0, r.code(), r.output());
         assertEquals("1755", mode(data()));
         assertEquals("755", mode(data().resolve("server")));
@@ -536,7 +547,7 @@ class InstallScriptTest {
         oldDataDir(data());
         List<String> inside = List.of("hosts", "hosts/box", "videos", "plugins");
         for (String f : inside) folder(data().resolve("server/" + f), "775");
-        Run r = install();
+        Run r = installOnLinux();
         assertEquals(0, r.code(), r.output());
         assertEquals("755", mode(data().resolve("server")));
         for (String f : inside) {
@@ -549,7 +560,7 @@ class InstallScriptTest {
     void leavesASetgidServerFolder() throws Exception {
         oldDataDir(data());
         chmod("2775", data().resolve("server"));
-        Run r = install();
+        Run r = installOnLinux();
         assertEquals(0, r.code(), r.output());
         assertEquals("1755", mode(data()));
         assertEquals("2775", mode(data().resolve("server")));
@@ -577,7 +588,7 @@ class InstallScriptTest {
     @Test
     void saysWhatItCantFixInAFolderThatIsntTheUsers() throws Exception {
         oldDataDir(data());
-        Run r = install(someoneElseAfter(1));
+        Run r = installOnLinux(someoneElseAfter(1));
         assertEquals(0, r.code(), r.output());
         assertEquals("1775", mode(data()));
         assertEquals("775", mode(data().resolve("server")));
@@ -591,7 +602,7 @@ class InstallScriptTest {
     void fixesFornaxAndSaysWhatItCantFixInAServerThatIsntTheUsers() throws Exception {
         // id's calls: the folder that holds fornax, fornax, then server
         oldDataDir(data());
-        Run r = install(someoneElseAfter(2));
+        Run r = installOnLinux(someoneElseAfter(2));
         assertEquals(0, r.code(), r.output());
         assertEquals("1755", mode(data()));
         assertEquals("775", mode(data().resolve("server")));
@@ -603,7 +614,7 @@ class InstallScriptTest {
     @Test
     void fixesFornaxWithoutAServerFolder() throws Exception {
         folder(data(), "775");
-        Run r = install();
+        Run r = installOnLinux();
         assertEquals(0, r.code(), r.output());
         assertEquals("755", mode(data()));
         assertFalse(Files.exists(data().resolve("server")));
@@ -615,7 +626,7 @@ class InstallScriptTest {
         // fornax needs no change, but whoever it belongs to could put a link in server's place before the chmod
         oldDataDir(data());
         chmod("755", data());
-        Run r = install(someoneElseAfter(1));
+        Run r = installOnLinux(someoneElseAfter(1));
         assertEquals(0, r.code(), r.output());
         assertEquals("775", mode(data().resolve("server")));
         assertFalse(r.output().contains("Fixed:") || r.output().contains("left "), r.output());
@@ -626,7 +637,7 @@ class InstallScriptTest {
         // Whoever else may write the folder that holds fornax could put a link in its place before the chmod
         Path xdg = oldDataDir(tmp.resolve("xdg/fornax")).getParent();
         chmod("775", xdg);
-        Run r = install(Map.of("XDG_DATA_HOME", xdg.toString()));
+        Run r = installOnLinux(Map.of("XDG_DATA_HOME", xdg.toString()));
         assertEquals(0, r.code(), r.output());
         assertEquals("1775", mode(xdg.resolve("fornax")));
         assertEquals("775", mode(xdg.resolve("fornax/server")));
@@ -637,7 +648,7 @@ class InstallScriptTest {
 
         // sticky, as /tmp is: others can't move what is the user's in it
         chmod("1777", xdg);
-        Run sticky = install(Map.of("XDG_DATA_HOME", xdg.toString()));
+        Run sticky = installOnLinux(Map.of("XDG_DATA_HOME", xdg.toString()));
         assertEquals(0, sticky.code(), sticky.output());
         assertEquals("755", mode(xdg.resolve("fornax/server")));
     }
@@ -646,7 +657,7 @@ class InstallScriptTest {
     void touchesNothingInAFolderOfSomeoneElses() throws Exception {
         // The folder that holds fornax isn't root's or the user's: whoever it belongs to could put a link in its place
         oldDataDir(data());
-        Run r = install(someoneElseAfter(0));
+        Run r = installOnLinux(someoneElseAfter(0));
         assertEquals(0, r.code(), r.output());
         assertEquals("1775", mode(data()));
         assertEquals("775", mode(data().resolve("server")));
@@ -661,7 +672,7 @@ class InstallScriptTest {
                 .filter(Files::isExecutable).findFirst().orElseThrow().toString();
         Path fake = script(tmp.resolve("fake/chmod"), "[ \"$1\" != go-w ] || exit 1\nexec '" + chmod + "' \"$@\"\n")
                 .getParent();
-        Run r = install(Map.of("PATH", fake + ":" + System.getenv("PATH")));
+        Run r = installOnLinux(Map.of("PATH", fake + ":" + System.getenv("PATH")));
         assertEquals(0, r.code(), r.output());
         assertEquals("1775", mode(data()));
         assertEquals("775", mode(data().resolve("server")));
@@ -676,7 +687,7 @@ class InstallScriptTest {
         assumeTrue(Stream.of(System.getenv("PATH").split(":")).anyMatch(d -> Files.isExecutable(Path.of(d, "zsh"))));
         shell = "zsh";
         oldDataDir(data());
-        Run r = install();
+        Run r = installOnLinux();
         assertEquals(0, r.code(), r.output());
         assertEquals("1755", mode(data()));
         assertEquals("755", mode(data().resolve("server")));
@@ -688,7 +699,7 @@ class InstallScriptTest {
         Path elsewhere = oldDataDir(tmp.resolve("elsewhere/fornax"));
         folder(data(), "755");
         Files.createSymbolicLink(data().resolve("server"), elsewhere.resolve("server"));
-        Run r = install();
+        Run r = installOnLinux();
         assertEquals(0, r.code(), r.output());
         assertEquals("775", mode(elsewhere.resolve("server")));
         assertFalse(r.output().contains("Fixed:") || r.output().contains("left "), r.output());
@@ -700,7 +711,7 @@ class InstallScriptTest {
         }
         Files.delete(link());
         Files.createSymbolicLink(data(), moved);
-        Run top = install();
+        Run top = installOnLinux();
         assertEquals(0, top.code(), top.output());
         assertEquals("1775", mode(moved));
         assertEquals("775", mode(moved.resolve("server")));
@@ -711,7 +722,7 @@ class InstallScriptTest {
     void leavesTheDataDirItIsToldOfAloneAndFixesTheDefault() throws Exception {
         Path told = oldDataDir(tmp.resolve("told/fornax"));
         oldDataDir(data());
-        Run r = install(Map.of("FORNAX_DATA_DIR", told.resolve("server").toString()));
+        Run r = installOnLinux(Map.of("FORNAX_DATA_DIR", told.resolve("server").toString()));
         assertEquals(0, r.code(), r.output());
         assertEquals("1775", mode(told));
         assertEquals("775", mode(told.resolve("server")));
@@ -723,13 +734,13 @@ class InstallScriptTest {
     void fixesTheFoldersUnderAFullXdgDataHomeOnly() throws Exception {
         Path xdg = oldDataDir(tmp.resolve("xdg/fornax"));
         oldDataDir(data());
-        Run r = install(Map.of("XDG_DATA_HOME", xdg.getParent().toString()));
+        Run r = installOnLinux(Map.of("XDG_DATA_HOME", xdg.getParent().toString()));
         assertEquals(0, r.code(), r.output());
         assertEquals("755", mode(xdg.resolve("server")));
         assertEquals("775", mode(data().resolve("server")));
 
         // one that isn't a full path the server doesn't take, so the default is fixed
-        Run relative = install(Map.of("XDG_DATA_HOME", "share", "FORNAX_HOME", tmp.resolve("versions").toString(),
+        Run relative = installOnLinux(Map.of("XDG_DATA_HOME", "share", "FORNAX_HOME", tmp.resolve("versions").toString(),
                 "FORNAX_BIN_DIR", tmp.resolve("bin").toString()));
         assertEquals(0, relative.code(), relative.output());
         assertEquals("755", mode(data().resolve("server")));
@@ -753,12 +764,12 @@ class InstallScriptTest {
     void leavesFoldersThatAreRightAsTheyAreAndSaysNothing() throws Exception {
         folder(data(), "1700");
         folder(data().resolve("server"), "2755");   // setgid, but needs nothing, so nothing is said of it
-        Run first = install();
+        Run first = installOnLinux();
         assertEquals(0, first.code(), first.output());
         // fornax's own ctime changes as versions go in and out of it
         Object ctime = Files.getAttribute(data().resolve("server"), "unix:ctime");
         Thread.sleep(20);
-        Run again = install();
+        Run again = installOnLinux();
         assertEquals(0, again.code(), again.output());
         for (Run r : List.of(first, again)) {
             assertFalse(r.output().contains("Fixed:") || r.output().contains("left "), r.output());
@@ -771,7 +782,7 @@ class InstallScriptTest {
 
     @Test
     void makesNoDiscoveryFolder() throws Exception {
-        Run r = install();
+        Run r = installOnLinux();
         assertEquals(0, r.code(), r.output());
         assertFalse(Files.exists(data().resolve("server")));
         assertFalse(r.output().contains("Fixed:"), r.output());
