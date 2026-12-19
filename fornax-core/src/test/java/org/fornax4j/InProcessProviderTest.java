@@ -757,6 +757,12 @@ class InProcessProviderTest {
                     () -> LocalRuntime.in(shared).companionForCall("silero-vad", ModelSet.Kind.VAD));
             assertTrue(vad.getMessage().startsWith("no model silero-vad on disk here: it isn't downloaded")
                     && vad.getMessage().contains("fornax pull silero-vad."), vad.getMessage());
+            // nor is either resolved to a download (#1071)
+            var ref = assertThrows(UnknownModelException.class,
+                    () -> LocalRuntime.in(shared).resolveForCall("org/model-GGUF:Q4_K_M", Capability.CHAT));
+            assertTrue(ref.getMessage().contains("isn't downloaded"), ref.getMessage());
+            assertThrows(UnknownModelException.class,
+                    () -> LocalRuntime.in(shared).resolveCompanionForCall("silero-vad", ModelSet.Kind.VAD));
             assertEquals(List.of(), p.loaded);
         }
     }

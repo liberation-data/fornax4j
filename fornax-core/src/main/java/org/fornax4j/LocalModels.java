@@ -941,6 +941,10 @@ public final class LocalModels {
             catch (IOException e) { throw hubFailure(f.id(), e); }
         }
         List<Resolved.File> files = resolveFiles(set, f.id());
+        if (f.set() == null && use == Capability.TRANSCRIPTION && files.get(0).role().equals("gguf")) {
+            files = new java.util.ArrayList<>(files);   // in the role finding it, or its path, gives it
+            files.set(0, files.get(0).as("model"));
+        }
         if (f.set() == null && use != Capability.TRANSCRIPTION && !files.get(0).role().equals("gguf"))
             throw new IllegalArgumentException(f.id() + " isn't a GGUF model (it names "
                     + files.stream().map(Resolved.File::role).toList() + ")");

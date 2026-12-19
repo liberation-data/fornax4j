@@ -79,6 +79,9 @@ public final class Resolved {
             return new File(role, null, null, null, By.SHA256, null, Objects.requireNonNull(real, "real"), hashes, cacheRoot);
         }
 
+        /** The same file in another role. */
+        File as(String role) { return new File(role, named, commit, path, by, sha256, onDisk, hashes, cacheRoot); }
+
         /** The repo as the Hub was asked for it, in its own case, which a download of the file asks for. */
         String named() { return named; }
 

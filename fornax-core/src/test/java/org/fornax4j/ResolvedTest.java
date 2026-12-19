@@ -199,6 +199,25 @@ class ResolvedTest {
     }
 
     /**
+     * A GGUF transcription model is the file in the role finding it gives it ({@code model}), by reference as by a path
+     * to its file in the cache: one file, one identity, however it is named.
+     */
+    @Test void aTranscriptionGgufIsOneModelByReferenceOrPath() throws Exception {
+        byte[] content = InProcessDownloadTest.chatGguf(2048);
+        Path root = dir.resolve("hf");
+        Path link = cached(root, REPO, "c".repeat(40), FILE, content, sha256(content));
+        var hub = hub(root);
+        String ref = REPO + ":" + FILE;
+        Resolved byRef = models(hub, false, ref).resolve(ref, Capability.TRANSCRIPTION, false);
+        Resolved byPath = models(hub, false, link.toString()).resolve(link.toString(), Capability.TRANSCRIPTION, false);
+        assertEquals("model", byRef.files().getFirst().role(), "as finding it keys it");
+        assertEquals(byRef, byPath);
+        assertEquals(byRef.identity(), byPath.identity());
+        var m = models(hub, false, ref);
+        assertEquals(Map.of("model", link), m.find(m.resolve(ref, Capability.TRANSCRIPTION, false)).files());
+    }
+
+    /**
      * A blob two snapshots link to, named by itself, can't say which commit it is of: it is by its real path, and its
      * SHA-256 (its name) is there as for every spelling. Each snapshot's link is the Hub's file at that commit.
      */
