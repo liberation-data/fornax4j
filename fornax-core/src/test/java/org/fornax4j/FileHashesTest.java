@@ -402,4 +402,73 @@ class FileHashesTest {
         }
         assertEquals(2, hashes.hashed());
     }
+
+    /** Gives a file's bytes in one read, then waits {@code atEnd} before the read that finds its end. */
+    static final class SlowToEnd implements ReadableByteChannel {
+        final CountDownLatch atTheEnd = new CountDownLatch(1);
+        final byte[] bytes;
+        final long atEnd;
+        boolean given;
+        volatile boolean open = true;
+
+        SlowToEnd(byte[] bytes, Duration atEnd) { this.bytes = bytes; this.atEnd = atEnd.toMillis(); }
+
+        @Override public int read(ByteBuffer b) throws IOException {
+            if (!given) {
+                given = true;
+                b.put(bytes);
+                return bytes.length;
+            }
+            atTheEnd.countDown();
+            try { Thread.sleep(atEnd); } catch (InterruptedException e) { throw new InterruptedIOException(); }
+            return -1;
+        }
+
+        @Override public boolean isOpen() { return open; }
+
+        @Override public void close() { open = false; }
+    }
+
+    /**
+     * A read whose last data came in time but whose end came after its deadline: its hasher and its waiter agree, both
+     * failing at the deadline, and nothing is kept for the file.
+     */
+    @Test void aReadEndingAfterItsDeadlineFailsForAll() throws Exception {
+        byte[] content = "contents".getBytes();
+        Path file = Files.write(dir.resolve("f"), content);
+        SlowToEnd first = new SlowToEnd(content, Duration.ofMillis(1_500));
+        AtomicInteger opens = new AtomicInteger();
+        // no base: the deadline is the one second the file's size gives it
+        var hashes = new FileHashes(8, p -> {}, Duration.ZERO, p -> opens.getAndIncrement() == 0 ? first : FileChannel.open(p));
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<String> hasher = pool.submit(() -> hashes.sha256(file));
+            assertTrue(first.atTheEnd.await(5, TimeUnit.SECONDS));
+            Future<String> waiter = pool.submit(() -> hashes.sha256(file));
+            for (Future<String> f : List.of(hasher, waiter)) {
+                var failed = assertThrows(ExecutionException.class, () -> f.get(10, TimeUnit.SECONDS));
+                assertTrue(failed.getCause().getMessage().contains("deadline"), failed.getCause().getMessage());
+            }
+        }
+        assertEquals(1, hashes.hashed());
+        assertEquals(sha256(content), hashes.sha256(file));
+        assertEquals(2, hashes.hashed(), "nothing was kept from the late read: it is read again");
+    }
+
+    /** A read that ends just before its deadline gives its hash to its hasher and its waiter alike. */
+    @Test void aReadEndingJustBeforeItsDeadlineGivesItsHashToAll() throws Exception {
+        byte[] content = "contents".getBytes();
+        Path file = Files.write(dir.resolve("f"), content);
+        SlowToEnd first = new SlowToEnd(content, Duration.ofMillis(700));
+        var hashes = new FileHashes(8, p -> {}, Duration.ZERO, p -> first);
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<String> hasher = pool.submit(() -> hashes.sha256(file));
+            assertTrue(first.atTheEnd.await(5, TimeUnit.SECONDS));
+            Future<String> waiter = pool.submit(() -> hashes.sha256(file));
+            assertEquals(sha256(content), hasher.get(10, TimeUnit.SECONDS));
+            assertEquals(sha256(content), waiter.get(10, TimeUnit.SECONDS));
+        }
+        assertEquals(1, hashes.hashed());
+        assertEquals(sha256(content), hashes.sha256(file));
+        assertEquals(1, hashes.hashed(), "kept");
+    }
 }

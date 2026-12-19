@@ -111,7 +111,9 @@ final class FileHashes {
     /**
      * The SHA-256 of the file, as lower-case hex: the one kept for it if the file hasn't changed since, else read now.
      * Only a regular file is hashed. A hash has a deadline, {@link #DEFAULT_BASE} and the time its size takes at
-     * {@link #MIN_RATE}: one not done by then fails. A file that changes while it is read is read again, up to
+     * {@link #MIN_RATE}: one not done by then fails. At the deadline its waiters and later askers are let go at once,
+     * while the thread doing the read returns only when its OS call does. Either every asker of that read gets its hash
+     * or every one gets its deadline's failure. A file that changes while it is read is read again, up to
      * {@link #TRIES} times, and then its hash fails: a hash is given only for bytes that held still while read. An
      * asker of a file another is hashing waits for that hash, until its deadline, and stops waiting when interrupted.
      * When that hash fails, its waiters fail with it, all at once; only when it failed because its own thread was
@@ -159,9 +161,11 @@ final class FileHashes {
             }
             try {
                 Hashes h = read(real, git, mine);
+                running.remove(real, mine);   // let go before its waiters wake, so one asking again finds the file free
                 mine.hashes().complete(h);
                 return h;
             } catch (RuntimeException | Error e) {   // its waiters fail with it, or ask again (await)
+                running.remove(real, mine);
                 mine.hashes().completeExceptionally(e);
                 throw e;
             } finally {
@@ -240,7 +244,9 @@ final class FileHashes {
      * have that many bytes (it changed). Fails when not done by the hash's deadline, which is set before the file is
      * opened: then the hash fails and lets its file go at once, for its waiters and later askers, even while an open
      * or a read that waits (a pipe, a stalled mount) holds this thread, and the file is closed on a thread of its own,
-     * which ends a read that waits.
+     * which ends a read that waits; the thread doing the read returns only when its OS call does. The read ending and
+     * the deadline exclude each other: whichever comes first decides, so a read that ends after its deadline fired
+     * fails as its waiters did, rather than giving a hash they were told it doesn't have.
      */
     private Hashes digest(Path real, long size, boolean git, Running mine) {
         if (!Files.isRegularFile(real))
@@ -248,7 +254,7 @@ final class FileHashes {
         AtomicBoolean late = new AtomicBoolean();
         AtomicReference<ReadableByteChannel> opened = new AtomicReference<>();
         ScheduledFuture<?> deadline = DEADLINES.schedule(() -> {
-            late.set(true);
+            if (!late.compareAndSet(false, true)) return;   // the read ended first: what it gives stands
             mine.hashes().completeExceptionally(late(real));
             running.remove(real, mine);
             ReadableByteChannel in = opened.get();   // a close waits for a read stuck in the OS: not on this clock's thread
@@ -265,15 +271,16 @@ final class FileHashes {
             for (int n; (n = in.read(buf.clear())) >= 0; ) {
                 if (late.get() || System.nanoTime() - mine.until() > 0) throw late(real);
                 read += n;
-                if (read > size) return null;   // longer than it was: changed
+                if (read > size) return ended(late, real, null);   // longer than it was: changed
                 sha256.update(buf.array(), 0, n);
                 if (sha1 != null) sha1.update(buf.array(), 0, n);
             }
-            if (read != size) return null;
+            if (read != size) return ended(late, real, null);
             var hex = java.util.HexFormat.of();
-            return new Hashes(hex.formatHex(sha256.digest()), sha1 == null ? null : hex.formatHex(sha1.digest()));
+            return ended(late, real,
+                    new Hashes(hex.formatHex(sha256.digest()), sha1 == null ? null : hex.formatHex(sha1.digest())));
         } catch (IOException e) {
-            if (late.get()) throw late(real);
+            if (!late.compareAndSet(false, true)) throw late(real);
             if (e instanceof ClosedByInterruptException || e instanceof InterruptedIOException) {
                 var stopped = new InterruptedIOException(real + ": interrupted while it was read, so it has no hash");
                 stopped.initCause(e);
@@ -285,6 +292,15 @@ final class FileHashes {
         } finally {
             deadline.cancel(false);
         }
+    }
+
+    /**
+     * What a read gives, once it has ended before its deadline: the end and the deadline are settled by one
+     * compare-and-set, so when the deadline came first (and failed its waiters) the read fails the same way.
+     */
+    private Hashes ended(AtomicBoolean late, Path real, Hashes h) {
+        if (!late.compareAndSet(false, true)) throw late(real);
+        return h;
     }
 
     private static void close(ReadableByteChannel in) {
