@@ -1409,6 +1409,10 @@ fornax server [-m MODEL]... [options]
                        sharing its models (default: plugins/plugins.properties in --data-dir, if it
                        is there); the file and its folders must be root's or the server's user's,
                        written by no one else; see the server guide's Plugins
+  --allowed-models F   run only the models the file F lists: one to a line, each a model's id as
+                       GET /v1/models lists it, or the SHA-256 of its main file (# for a comment);
+                       others are refused (403) before anything loads; read once, at start; the file
+                       and its folders must be root's or the server's user's, written by no one else
   --voice-plugin NAME  serve voice on this computer through the plugin NAME (one that listens and
                        speaks): GET /api/voice, and voice-only keys per user at /api/voice/keys,
                        beside /v1 and under its keys; see the server guide's Plugins
@@ -1862,6 +1866,37 @@ that is a symbolic link is refused by `add` and `revoke` everywhere.
 
 Not yet: keys that expire, keys limited to some endpoints or models (scopes), throttling a caller that keeps sending
 wrong keys, and cutting off a request under way when its key is revoked.
+
+## Allowed models
+
+`--allowed-models FILE` (`FornaxServer.builder().allowedModels(path)` in Java) runs only the models the file lists,
+one to a line: a model's id as `GET /v1/models` lists it, or the SHA-256 of its main file as `sha256sum` prints it.
+Blank lines and lines starting `#` are skipped.
+
+```text
+# ~/.config/fornax/allowed-models
+qwen3-0.6b
+ltx-2.5-distilled
+9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+```
+
+- **Any other model is refused** (403, `permission_error`), whatever name it is asked by, before any of it is
+  downloaded, loaded or read: a chat, a load or pin, a download, an estimate, a video. `GET /v1/models` leaves it out,
+  and `GET /v1/models/{id}` is a 404, as for a model not here. The server's own work is held to the list too: the
+  models it starts with (`-m`), its saved pins, and what its plugins ask for, at start or later.
+- **A video is decided on when it is asked for**: `POST /v1/videos` for a model the list doesn't have is a 403 and
+  makes no job.
+- **A video job is seen only by the caller that asked for it**: `GET /v1/videos`, `GET /v1/videos/{id}`, its
+  `/content` and `DELETE` find only the jobs made with the same API key, by its name in the keys file (with
+  `--api-key`, the one key); another's is a 404. A server with no keys can't tell its callers apart, so they all see
+  every job.
+- **The file is read once, at start**: a change to it takes a restart. It is held to the keys file's rule: root's or
+  the server's user's, and neither it nor a directory above it writable by anyone else, or the server doesn't start.
+
+The list is checked through the runtime's model gate, which is set only when the server has an allowed-models file:
+without one, nothing is decided and the server works as it always has. The list covers what is asked of the server,
+over HTTP or through its plugins; code in the server's own JVM that uses fornax-core directly, and anyone who can
+write the model cache or the model files as the server's own OS user, are trusted as the server itself is.
 
 ## Checking it's your server
 
