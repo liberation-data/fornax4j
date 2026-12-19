@@ -727,6 +727,13 @@ class InProcessProviderTest {
             assertEquals(path, ((org.fornax4j.api.NotLoadedException) async.getCause()).model());
             assertEquals(List.of(), p.loaded);
 
+            // a model on disk resolves, and is found as resolved, as a call there takes it by name (#1071)
+            Resolved resolved = runtime.resolveForCall(path, Capability.CHAT);
+            Found byResolved = runtime.forCall(resolved);
+            assertEquals(runtime.forCall(path, Capability.CHAT).key(), byResolved.key());
+            assertEquals(Path.of(path).toRealPath(), byResolved.file("gguf"));
+            assertEquals(List.of(), p.loaded, "nothing loaded by resolving or finding it");
+
             runtime.load(runtime.models().findDownloaded(path, Capability.CHAT));
             assertEquals("hi", chat.chat(List.of(Message.user("hi"))).text());
             assertEquals("again", chat.chatAsync(List.of(Message.user("again"))).get(10, TimeUnit.SECONDS).text());
