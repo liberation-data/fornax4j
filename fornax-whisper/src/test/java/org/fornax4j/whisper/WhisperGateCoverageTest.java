@@ -66,13 +66,7 @@ class WhisperGateCoverageTest {
     /** The catalogue's voice detector in the cache, laid out as the Hub's tools lay it out: its blob named for its hash. */
     static void vadOnDisk(Path cache) throws Exception {
         ModelSet.Source s = ModelCatalog.require(WhisperProvider.VAD).parts().getFirst().primary();
-        Path folder = cache.resolve("models--" + s.repo().replace("/", "--"));
-        Path blob = Files.write(Files.createDirectories(folder.resolve("blobs")).resolve(s.sha256()), "vad".getBytes());
-        Path link = folder.resolve("snapshots").resolve(s.revision()).resolve(s.file());
-        Files.createDirectories(link.getParent());
-        Files.createSymbolicLink(link, link.getParent().relativize(blob));
-        Files.createDirectories(folder.resolve("refs"));
-        Files.writeString(folder.resolve("refs").resolve("main"), s.revision());
+        GateProbe.cached(cache, s.repo(), s.revision(), s.file(), "vad".getBytes(), s.sha256());
     }
 
     /** A voice detector that hears no speech, in place of Silero's. */

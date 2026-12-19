@@ -190,6 +190,28 @@ class GateTest {
         assertEquals(List.of(), runtime.pool().entries().stream().filter(ModelPool.Entry::loaded).toList());
     }
 
+    /**
+     * A call decided on by a gate replaced before its lease is refused, though the gate set since decided on the same
+     * model for another (a load it lets in, where it refuses a run): that gate never decided on this call.
+     */
+    @Test void aCallDecidedOnByAGateReplacedBeforeItsLeaseIsRefused() throws Exception {
+        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
+        gate((model, kind) -> {});
+        boolean[] once = {true};
+        // between the call's decision and its lease: the gate replaced by one that refuses a run, and another's load
+        runtime.savedPins(id -> {
+            if (once[0]) {
+                once[0] = false;
+                gate((model, kind) -> { if (kind == Gate.Kind.RUN) throw new GateRefusedException(model, kind, "no runs"); });
+                runtime.manage(local.toString(), LocalProvider.Action.LOAD);
+            }
+            return false;
+        });
+        assertThrows(GateRefusedException.class, () -> chat(local.toString()));
+        assertThrows(GateRefusedException.class, () -> chat(local.toString()), "as the gate set now decides");
+        assertEquals(List.of(), runtime.pool().entries().stream().filter(ModelPool.Entry::inUse).toList(), "given back");
+    }
+
     /** A reference, and a path to its file in the Hub cache: one model, decided on alike, and loaded once. */
     @Test void twoNamesForTheSameFileShareOneLoadedModel() throws Exception {
         Path link = cachedReference();

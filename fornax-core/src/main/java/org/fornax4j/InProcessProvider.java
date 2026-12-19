@@ -189,7 +189,7 @@ public abstract class InProcessProvider implements LocalProvider {
 
     /**
      * Whether a load or pin of a model found for its use may ask for a context size of its own
-     * ({@link LocalRuntime#manage(String, Action, int, Consumer)}): false by default. An engine that loads a language
+     * ({@link LocalRuntime#manage(String, Action, int)}): false by default. An engine that loads a language
      * model with a context of the caller's choosing says true for it, and loads and sizes it with that context
      * ({@link #load(Found, LocalRuntime.Context)}, {@link #extraBytes(Found, LocalRuntime.Context)}).
      */
@@ -426,7 +426,7 @@ public abstract class InProcessProvider implements LocalProvider {
 
     /**
      * {@link #manage(String, Action)}, a load or pin with a context of {@code contextLength} tokens (0 for the default),
-     * through its runtime ({@link LocalRuntime#manage(String, Action, int, Consumer)}), as a Fornax4j Server's routes
+     * through its runtime ({@link LocalRuntime#manage(String, Action, int)}), as a Fornax4j Server's routes
      * take {@code context_length}: refused as the runtime refuses a size, with fornax-api's
      * {@link org.fornax4j.api.ContextLengthException} and
      * {@link org.fornax4j.api.ContextMismatchException}.
@@ -607,6 +607,8 @@ public abstract class InProcessProvider implements LocalProvider {
             if (!runs(set) && models.use(id) == use)
                 throw new IllegalArgumentException(set == null ? id + " isn't a catalogue set, and " + mine
                         + " runs only those here" : set.id() + " runs on " + set.engine() + ", not on " + mine);
+            // before the decision: a lease is refused under a gate set since, which never decided on this call
+            var by = models.admit;
             Found own = runtime.forCall(id, use), found;
             try { found = as.apply(own); }
             catch (IllegalArgumentException e) { throw requests[0] = e; }
@@ -617,6 +619,10 @@ public abstract class InProcessProvider implements LocalProvider {
             if (found.key().equals(own.key()) && runtime.pinsOnCall(found))
                 pin(found, runtime.context(found, 0), false, counted);
             leased = lease(found, runtime.callAdmission(), counted);
+            if (models.changedSince(by)) {
+                leased.close();
+                throw LocalModels.changedSince(found, by);
+            }
             leasedAt = System.nanoTime();
         }
         catch (RuntimeException e) {   // the Fornax closed while it downloaded: its pool refuses the lease

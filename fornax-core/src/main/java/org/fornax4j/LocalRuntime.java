@@ -119,8 +119,8 @@ public final class LocalRuntime implements AutoCloseable {
      *                       budget; half of it unless given
      * @param idleTimeout    how long an unused model stays loaded; null to keep it until the budget needs the room
      * @param contextSize    a language model's context in tokens, each slot's when it has several; 0 for the model's own.
-     *                       A load or pin may ask for another ({@link #manage(String, LocalProvider.Action, int,
-     *                       Consumer)}), and a host's saved pin may have its own ({@link #savedPins(java.util.function.Predicate,
+     *                       A load or pin may ask for another ({@link #manage(String, LocalProvider.Action, int)}),
+     *                       and a host's saved pin may have its own ({@link #savedPins(java.util.function.Predicate,
      *                       java.util.function.ToIntFunction)}); either way capped at the model's trained window
      *                       ({@link #context})
      * @param parallel       chat requests a language model takes at once: its slots, each with contextSize tokens
@@ -337,7 +337,7 @@ public final class LocalRuntime implements AutoCloseable {
 
         /**
          * Whether a load or pin of the model may ask for a context size of its own ({@link #manage(String,
-         * LocalProvider.Action, int, Consumer)}): a language model's, which its engine loads with that context. False
+         * LocalProvider.Action, int)}): a language model's, which its engine loads with that context. False
          * by default, for an engine where a size means nothing (an image model), or where the context isn't the
          * caller's to choose.
          */

@@ -164,6 +164,15 @@ public final class GateProbe implements AutoCloseable {
         return failures;
     }
 
+    /**
+     * A file in the Hugging Face cache under {@code root}, laid out as the Hub's tools lay it out: its blob named
+     * {@code blob}, linked from the snapshot of {@code commit} ({@link ResolvedTest#cached}).
+     */
+    public static java.nio.file.Path cached(java.nio.file.Path root, String repo, String commit, String path,
+                                            byte[] content, String blob) throws java.io.IOException {
+        return ResolvedTest.cached(root, repo, commit, path, content, blob);
+    }
+
     /** Whether the gate's refusal is what was thrown, or what caused it (an async call's future). */
     public static boolean refused(Throwable t) {
         for (; t != null; t = t.getCause()) if (t instanceof GateRefusedException) return true;

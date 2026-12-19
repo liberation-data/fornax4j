@@ -1616,13 +1616,13 @@ public final class LocalModels {
      * gate since removed or replaced, which the gate set now never decided on. Each gate set has an {@link #admit} of
      * its own, so {@code by} is the one in force only if it is {@link #admit} still.
      */
-    private boolean changedSince(java.util.function.UnaryOperator<Found> by) {
+    boolean changedSince(java.util.function.UnaryOperator<Found> by) {
         var now = admit;
         return now != UNGATED && now != by;
     }
 
     /** The refusal of {@code f}, let in by {@code by}, under a gate set since ({@link #changedSince}). */
-    private static GateRefusedException changedSince(Found f, java.util.function.UnaryOperator<Found> by) {
+    static GateRefusedException changedSince(Found f, java.util.function.UnaryOperator<Found> by) {
         return new GateRefusedException(null, null, f.id() + " was let in " + (by == UNGATED ? "with no gate"
                 : "by a gate since changed") + ", and a gate was set before it was used: a call finds it again");
     }
