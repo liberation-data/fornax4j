@@ -1258,6 +1258,9 @@ public final class LocalRuntime implements AutoCloseable {
     /** How many decisions are kept now: for tests. */
     int decisionsHeld() { synchronized (decided) { return decided.size(); } }
 
+    /** How many keys by contents, contents by key, and names sharing a key are kept ({@link #keyed}): for tests. */
+    List<Integer> keysHeld() { synchronized (decided) { return List.of(keys.size(), identities.size(), shared.size()); } }
+
     /** How many downloads' decisions are kept ({@link #downloading}): for tests. */
     int downloadDecisionsHeld() { return downloading.size(); }
 
@@ -1318,7 +1321,7 @@ public final class LocalRuntime implements AutoCloseable {
         while (true) {
             synchronized (decided) {   // under the lock gate(Gate) sets a gate under: kept only as the gate set now decided
                 if (gating.epoch() == g.epoch()) {
-                    Found k = keyed(f, identity.toString());
+                    Found k = keyed(f, identity.toString(), leases);
                     if (leases) {
                         decided.put(k, new Decided(on, pins));
                         prune();
@@ -1488,18 +1491,27 @@ public final class LocalRuntime implements AutoCloseable {
      * of the first name it was found by, so that two names for the same files share one loaded model (the other name
      * then lists and unloads it by that key: {@link #poolKey}); and for a name found before for other contents (a new
      * commit, a file rewritten), a key of its own after the name's ({@link LocalModels#VARIANT}), so that it never
-     * leases the older load. Only with a gate: without, a model is keyed by its name, as it always was. Under
+     * leases the older load. Only with a gate: without, a model is keyed by its name, as it always was. Kept only if
+     * {@code keep} (a lease follows): else the keys are looked up, and a key not there yet is worked out as it would be
+     * and not kept, the key the name leads to left as it is (an estimate's, which leases nothing). Under
      * {@link #decided}'s lock.
      */
-    private Found keyed(Found f, String identity) {
-        String key = keys.computeIfAbsent(identity, i -> {
-            String k = identities.putIfAbsent(f.key(), i) == null ? f.key()
-                    : f.key() + LocalModels.VARIANT + "content " + contents.incrementAndGet() + ")";
-            identities.putIfAbsent(k, i);
-            return k;
-        });
-        if (key.equals(f.key())) shared.remove(f.key());
-        else shared.put(f.key(), key);
+    private Found keyed(Found f, String identity, boolean keep) {
+        String key;
+        if (keep) {
+            key = keys.computeIfAbsent(identity, i -> {
+                String k = identities.putIfAbsent(f.key(), i) == null ? f.key()
+                        : f.key() + LocalModels.VARIANT + "content " + contents.incrementAndGet() + ")";
+                identities.putIfAbsent(k, i);
+                return k;
+            });
+            if (key.equals(f.key())) shared.remove(f.key());
+            else shared.put(f.key(), key);
+        } else {
+            key = keys.get(identity);
+            if (key == null)   // contents no key has: the name's own key if no contents have it, else one nothing has
+                key = !identities.containsKey(f.key()) ? f.key() : f.key() + LocalModels.VARIANT + "content not kept)";
+        }
         return key.equals(f.key()) ? f : new Found(key, f.id(), f.use(), f.files(), f.set());
     }
 

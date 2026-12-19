@@ -251,6 +251,25 @@ class GateTest {
         runtime.load(held);   // its model is in the pool: its decision kept
     }
 
+    /**
+     * An estimate keeps nothing: a file rewritten again and again and estimated each time adds no keys, and leaves the
+     * key its name leads to as it was.
+     */
+    @Test void anEstimateKeepsNoKeys() throws Exception {
+        runtime.gate((model, kind) -> {});
+        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
+        chat(local.toString());
+        String key = LocalModels.key(Capability.CHAT, local.toString());
+        String leadsTo = runtime.poolKey(key);
+        List<Integer> held = runtime.keysHeld();
+        for (int i = 1; i <= 8; i++) {
+            Files.write(local, InProcessDownloadTest.chatGguf(2048 + i));
+            runtime.estimate(local.toString(), List.of(512), f -> {});
+            assertEquals(held, runtime.keysHeld(), "after estimate " + i);
+            assertEquals(leadsTo, runtime.poolKey(key), "after estimate " + i);
+        }
+    }
+
     /** Two names sharing one loaded model: each lists it as loaded once used, and unloading either unloads it. */
     @Test void namesSharingAModelListAndUnloadItAlike() throws Exception {
         Path link = cachedReference();
