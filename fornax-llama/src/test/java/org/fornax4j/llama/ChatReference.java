@@ -36,10 +36,12 @@ final class ChatReference {
     /** One question and llama-server's reply to it: its reasoning (empty if none) and its answer. */
     record Reply(String question, String reasoning, String text) {}
 
-    /** The replies in {@code chat/<name>.txt}, one a line: question, reasoning and answer, tab-separated and escaped. */
+    /**
+     * The replies in {@code chat/<name>.<backend>.txt} where this backend has its own reference, else in
+     * {@code chat/<name>.txt}, one a line: question, reasoning and answer, tab-separated and escaped.
+     */
     static List<Reply> read(String name) {
-        String own = "/chat/" + name + "." + backend() + ".txt";   // this backend's own reference, where it has one
-        String path = ChatReference.class.getResource(own) != null ? own : "/chat/" + name + ".txt";
+        String path = path(name, backend());
         System.out.println(name + ": compared with " + path);
         try (InputStream in = ChatReference.class.getResourceAsStream(path)) {
             assertNotNull(in, "no reference for " + name + ": run scripts/chat-reference.sh");
@@ -67,6 +69,12 @@ final class ChatReference {
             assertEquals(want.reasoning().strip(), r.reasoning().strip(), "the reasoning, for " + want.question());
             assertEquals(want.text().strip(), r.text().strip(), "the answer, for " + want.question());
         }
+    }
+
+    /** The resource of {@code name}'s reference for {@code backend}: its own where there is one, else the shared one. */
+    static String path(String name, String backend) {
+        String own = "/chat/" + name + "." + backend + ".txt";
+        return ChatReference.class.getResource(own) != null ? own : "/chat/" + name + ".txt";
     }
 
     /** The backend of the first device that isn't the CPU, lower case ({@code vulkan}, {@code hip}, {@code metal}); {@code cpu} if none. */
