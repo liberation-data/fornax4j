@@ -164,7 +164,7 @@ class GateCoverageTest {
         // the provider SPI
         DRIVEN.put("InProcessProvider.models()", new Entry(ON_DISK, e -> e.provider.models(), null));
         DRIVEN.put("InProcessProvider.download(String,Consumer)", driven(NOTHING, e -> e.provider.download(REF, p -> {}).result().get(),
-                Gate.Kind.DOWNLOAD));
+                Gate.Kind.DOWNLOAD, INFO, INFO, INFO, INFO));   // and listed once downloaded
         DRIVEN.put("InProcessProvider.manage(String,Action)", driven(ON_DISK, e -> e.provider.manage(REF, LocalProvider.Action.LOAD),
                 LOAD, INFO, INFO, INFO, INFO));
         DRIVEN.put("InProcessProvider.manage(String,Action,int)",
@@ -185,7 +185,7 @@ class GateCoverageTest {
                 "callAsync(String,Capability,LoadListener,BiFunction,BiFunction)",
                 "callAsync(String,Capability,UnaryOperator,BiFunction)",
                 "callAsync(String,Capability,UnaryOperator,LoadListener,BiFunction)",
-                "callAsyncStopping(String,Capability,Function)", "callAsyncStopping(String,Capability,LoadListener,Function)",
+                "callAsyncStopping(String,Capability,Function)",
                 "callAsyncStopping(String,Capability,LoadListener,BiFunction,BiFunction)",
                 "listening(String,ListenOptions,Consumer,long,SpeechProbabilities,Function)"))
             NO_MODEL.put("InProcessProvider." + s, "leases through call(), which the capability entries drive");
@@ -371,7 +371,13 @@ class GateCoverageTest {
 
         @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }
 
-        @Override protected AutoCloseable load(Found found) { return () -> {}; }
+        /** The models it loaded. */
+        final List<Found> loaded = new CopyOnWriteArrayList<>();
+
+        @Override protected AutoCloseable load(Found found) {
+            loaded.add(found);
+            return () -> {};
+        }
 
         @Override protected void stop(AutoCloseable model) {}
 

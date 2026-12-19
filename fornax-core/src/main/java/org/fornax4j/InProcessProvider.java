@@ -398,7 +398,10 @@ public abstract class InProcessProvider implements LocalProvider {
             result.completeExceptionally(c instanceof java.util.concurrent.CancellationException ? c
                     : Downloads.error(c).failure(setId));
         });
-        return new Download(setId, result, () -> runtime.downloads().cancel(setId, true));
+        return new Download(setId, result, () -> {
+            try { runtime.cancel(setId, true); }
+            catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+        });
     }
 
     /**

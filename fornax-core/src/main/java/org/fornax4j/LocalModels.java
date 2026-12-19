@@ -164,7 +164,12 @@ public final class LocalModels {
     /** The SHA-256s of files on disk that {@link Resolved.File#sha256()} was asked for: no other SHA-256 is worked out. */
     private final FileHashes hashes = new FileHashes();
 
-    /** Told of each model as it is leased or pinned ({@link #lease}, {@link #pin}): for tests. */
+    /**
+     * Checks each model before it is leased or pinned ({@link #lease}, {@link #pin}), refusing by throwing: its runtime's
+     * check that a {@link Gate} decided on it ({@link LocalRuntime#gate}); nothing without one.
+     */
+    volatile Consumer<Found> admit = f -> {};
+    /** Told of each model as it is leased or pinned, once {@link #admit} lets it: for tests. */
     volatile Consumer<Found> leasing = f -> {};
 
     /** A model name, found: its key in the pool, its files by role, and its catalogue set (null for a file or reference). */
@@ -965,6 +970,17 @@ public final class LocalModels {
     }
 
     /**
+     * The files a download of {@code set} fetches ({@link LocalRuntime#download}), resolved as {@link #resolve} resolves
+     * a model's, for {@code use}: what a {@link Gate} decides a download, or its cancel, on. Never found: a download
+     * isn't a call.
+     *
+     * @throws UncheckedIOException when the Hub or the disk fails
+     */
+    Resolved resolveDownload(ModelSet set, Capability use) {
+        return new Resolved(set.id(), use, resolveFiles(set, set.id()), null, set, false);
+    }
+
+    /**
      * The files of a catalogue set that an engine runs beside a model ({@link #companion}), resolved as
      * {@link #resolve} resolves a model: refused as {@link #companion} refuses it, and found with
      * {@link #files(Resolved)}.
@@ -1430,6 +1446,7 @@ public final class LocalModels {
     <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
                                                        ModelPool.Admission admission, Object variant, boolean mustMatch,
                                                        Runnable waiting, Function<Found, M> loader) {
+        admit.accept(f);
         leasing.accept(f);
         long size = sizeBytes(f, extraBytes);
         try { return pool.acquire(f.key(), size, slots, admission, variant, mustMatch, waiting, logged(f, loader)); }
@@ -1456,6 +1473,7 @@ public final class LocalModels {
      */
     <M extends AutoCloseable> void pin(Found f, long extraBytes, int slots, Object variant, boolean mustMatch,
                                        Function<Found, M> loader) {
+        admit.accept(f);
         leasing.accept(f);
         long size = sizeBytes(f, extraBytes);
         try { pool.pin(f.key(), size, slots, variant, mustMatch, logged(f, loader)); }
