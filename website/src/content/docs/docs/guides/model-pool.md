@@ -243,15 +243,15 @@ comes while the step runs starts at once, as always, and shares the GPU with tha
 the gate never makes a live call wait; but the GPU may. On some GPUs a decode that lands mid-step waits for the step's
 work already queued on the device. On Vulkan, an image or video step keeps at most four GPU submissions queued, so on
 a Strix Halo GPU a whisper base.en decode beside one waits 0.5 s at most, where it waited 1 to 4.6 s before (up to the
-rest of an 18 s FLUX.2 klein step), and the step takes no longer; a large-v3-turbo decode still waits 2 to 3.5 s; song and stem steps still queue all their work at
-once. A starved call makes such a wait more likely, as it runs more steps while live work is about, and can start one
-in the gap between two decodes. Once its parks are back under half the minute, the call parks as before; so
-under steady interactive work, or live work whose calls are shorter than its steps, a render gets about half the GPU's
-time, and takes at most about twice as long as it would alone, plus a minute, rather than a step a minute. Live calls
-longer than its steps hold each step for one call, as live work goes first. An occasional decode never makes a call
-starved. Behind that, a batch call parked for 60 s (`-Dfornax.gpu.maxParkMs`, 0 for never) runs one step, and then
-parks again; but never while live work runs. There is no cap on how often it yields, which would make live work wait
-just when there is most of it.
+rest of an 18 s FLUX.2 klein step), and the step takes no longer; a large-v3-turbo decode still waits 2 to 3.5 s; song
+and stem steps still queue all their work at once. A starved call makes such a wait more likely, as it runs more steps
+while live work is about, and can start one in the gap between two decodes. Once its parks are back under half the
+minute, the call parks as before; so under steady interactive work, or live work whose calls are shorter than its steps,
+a render gets about half the GPU's time, and takes at most about twice as long as it would alone, plus a minute, rather
+than a step a minute. Live calls longer than its steps hold each step for one call, as live work goes first. An
+occasional decode never makes a call starved. Behind that, a batch call parked for 60 s (`-Dfornax.gpu.maxParkMs`, 0 for
+never) runs one step, and then parks again; but never while live work runs. There is no cap on how often it yields,
+which would make live work wait just when there is most of it.
 
 Background work has no such bound: it stays parked for as long as live or interactive work keeps coming. And it gives
 way to batch work too: a background call holding the turn parks at its next step while a batch call waits, and, parked,

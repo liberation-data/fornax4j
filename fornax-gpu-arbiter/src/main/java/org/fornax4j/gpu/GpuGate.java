@@ -120,13 +120,14 @@ import java.util.function.BooleanSupplier;
  *       waited for the device until the step ended: about 5 s for the first base.en decode, about 18 s for three
  *       large-v3-turbo ones, the rest of the step, all of whose GPU submissions were queued ahead of it. Since #1091
  *       stable-diffusion.cpp's engine (images, edits, video) keeps at most four submissions in flight on Vulkan, so
- *       a decode landing mid-step waits for those four, not the rest of the step: base.en's worst wait beside a step went from
- *       1–4.6 s to 0.5 s or less, at 512² and 1024², the steps taking no longer; a large-v3-turbo decode still waited 2–3.5 s (#1100). ACE-Step, YuE2 and stems still queue
- *       a step's submissions all at once. That is the slowdown a decode arriving mid-step has always had, but the
- *       starvation bound makes it more likely: a starved call runs more steps while live work is about, and,
- *       not held by the linger, can start one in the gap between one live decode and the next. It costs no memory
- *       the call didn't hold: a parked call keeps its memory (above), so its model is on the device beside live work's
- *       either way; the step only adds what its engine allocates per step, which the memory-pressure part of #975 (its section 3.5) is to account for.</li>
+ *       a decode landing mid-step waits for those four, not the rest of the step: base.en's worst wait beside a step
+ *       went from 1–4.6 s to 0.5 s or less, at 512² and 1024², the steps taking no longer; a large-v3-turbo decode
+ *       still waited 2–3.5 s (#1100). ACE-Step, YuE2 and stems still queue a step's submissions all at once. That is
+ *       the slowdown a decode arriving mid-step has always had, but the starvation bound makes it more likely: a
+ *       starved call runs more steps while live work is about, and, not held by the linger, can start one in the gap
+ *       between one live decode and the next. It costs no memory the call didn't hold: a parked call keeps its memory
+ *       (above), so its model is on the device beside live work's either way; the step only adds what its engine
+ *       allocates per step, which the memory-pressure part of #975 (its section 3.5) is to account for.</li>
  *   <li><b>Interactive work too:</b> a park for interactive work is a park like any other for the measure, and an
  *       interactive call running doesn't hold a starved step, as it never held a maxPark one: a whole file's
  *       transcription or a long chat would otherwise starve batch work, as #1045's chats did. Background work keeps
