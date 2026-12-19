@@ -1687,6 +1687,7 @@ public final class LocalRuntime implements AutoCloseable {
      * @throws UnknownModelException    for a name that names no model, or a reference that isn't on the Hub
      * @throws IOException              as the hub's plan throws: {@link HubException} for too little disk
      *                                  ({@code DISK_SPACE}), a gated repo, offline
+     * @throws java.io.UncheckedIOException with a gate, when the Hub or the disk fails resolving it for the gate
      * @throws GateRefusedException     as the gate refuses it
      */
     public Downloads.Download download(String name) throws IOException {
@@ -1752,7 +1753,8 @@ public final class LocalRuntime implements AutoCloseable {
      * or another before it); else what the id names now, resolved as {@link #download} resolves it.
      *
      * @return the download cancelled; empty for none under way
-     * @throws IOException as {@link #download} throws it, resolving what the id names for the gate
+     * @throws IOException as {@link #download} throws it, resolving what the id names for the gate; an
+     *                     {@link java.io.UncheckedIOException} for the Hub or the disk failing then, as there
      */
     public Optional<Downloads.Download> cancel(String id, boolean discardPartial) throws IOException {
         Gating g = gating;
