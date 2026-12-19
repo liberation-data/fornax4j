@@ -1563,7 +1563,12 @@ How the server keeps it right:
    on purpose. If the folder or one on the way could be changed by someone else, it doesn't start: it says why, gives
    the `chmod` for each of the user's folders that others may write (none when a folder on the way is someone else's,
    which no `chmod` of the user's fixes), and says that `--no-discovery` starts it anyway, rather than write a file no
-   client would take. A data directory an older version made under a umask of 002 needs that `chmod` once.
+   client would take. An older version made its default data directory under the user's umask, so with a umask of 002
+   others in the user's group could change it: [install.sh](/docs/guides/cli/#installing-it), run to install or
+   upgrade, fixes `fornax/server` and the `fornax` folder that holds it, when they are the user's own real folders and
+   not setgid and others can't change the folder that holds `fornax`, and says what it changed, so that `chmod` is
+   rarely needed. It never touches a `FORNAX_DATA_DIR` or `--data-dir`, the folders above `fornax`, such as
+   `~/.local/share`, or anything inside `server`: the server makes `hosts` and each machine's folder 0700 itself.
 2. It takes an exclusive lock on `server.lock` beside `server.json` and holds it until it exits. The operating
    system lets the lock go when the process dies, so a crash never leaves it held.
 3. If the lock is taken, another server for this data directory is running or starting. The new one waits up to
