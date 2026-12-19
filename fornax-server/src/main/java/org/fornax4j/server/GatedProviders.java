@@ -136,7 +136,8 @@ final class GatedProviders {
         }
 
         void record(CallContext context, Instant started, Event.Outcome outcome) {
-            access.record(Event.of(context.caller(), context.actions(), outcome, 0, started, clock.instant()));
+            access.record(new Event(context.caller(), context.actions(), outcome, 0, started, clock.instant(), null,
+                    context.request()));
         }
     }
 

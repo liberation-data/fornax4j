@@ -483,9 +483,9 @@ public final class FornaxServer implements AutoCloseable {
             outcome = org.fornax4j.api.plugin.Event.Outcome.COMPLETED;
         } finally {
             if (!context.actions().isEmpty())
-                access.record(org.fornax4j.api.plugin.Event.of(context.caller(), context.actions(),
+                access.record(new org.fornax4j.api.plugin.Event(context.caller(), context.actions(),
                         context.refused() ? org.fornax4j.api.plugin.Event.Outcome.REFUSED : outcome, 0,
-                        context.started(), clock.instant()));
+                        context.started(), clock.instant(), null, context.request()));
         }
     }
 
@@ -835,8 +835,9 @@ public final class FornaxServer implements AutoCloseable {
         } finally {
             release(ex);
             // a request that ran no model and wasn't refused (/health, GET /v1/models) isn't a record
-            if (context != null && !preflight && (context.refused() || !context.actions().isEmpty())) access.record(org.fornax4j.api.plugin.Event.of(context.caller(),
-                    context.actions(), outcome(context, status[0]), status[0], started, clock.instant()));
+            if (context != null && !preflight && (context.refused() || !context.actions().isEmpty())) access.record(new org.fornax4j.api.plugin.Event(context.caller(),
+                    context.actions(), outcome(context, status[0]), status[0], started, clock.instant(), null,
+                    context.request()));
             if (cut == null) ex.close();   // its close would end a cut reply's chunks as if it were whole
             String caller = access.identifies() && context != null && context.caller() != null ? context.caller().name() : null;
             log.accept(String.format(Locale.ROOT, "%s %s %d %.2fs", method, path, status[0], (System.nanoTime() - t0) / 1e9)

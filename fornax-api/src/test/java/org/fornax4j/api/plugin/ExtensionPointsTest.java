@@ -114,7 +114,8 @@ class ExtensionPointsTest {
     @Test void theFactoriesMakeWhatTheConstructorsDo() {
         assertEquals(new Caller("a", null, Map.of()), Caller.of("a"));
         assertEquals(new Caller("a", Priority.BATCH, Map.of("team", "x")), Caller.of("a", Priority.BATCH, Map.of("team", "x")));
-        assertEquals(new Action(Action.CHAT, "m", null, null), Action.of(Action.CHAT, "m"));
+        assertEquals(new Action(Action.CHAT, "m", null, null, null), Action.of(Action.CHAT, "m"));
+        assertNull(Action.of(Action.CHAT, "m", null, "p").request(), "the server fills in a request's id");
         assertEquals("p", Action.of(Action.CHAT, "m", null, "p").via());
         assertThrows(IllegalArgumentException.class, () -> Action.of(Action.CHAT, "m", null, ""));
         assertThrows(IllegalArgumentException.class, () -> Action.of(Action.CHAT, "m", null, "a\nb"));
@@ -130,6 +131,25 @@ class ExtensionPointsTest {
         assertThrows(UnsupportedOperationException.class, () -> e.actions().add(a));
         assertNull(Event.of(null, null, Event.Outcome.REFUSED, 401, now, now).action());
         assertThrows(NullPointerException.class, () -> Event.of(null, List.of(a), Event.Outcome.COMPLETED, 200, now, null));
+        assertNull(e.request(), "the server fills in a request's id");
+    }
+
+    @Test void aRequestsIdIsOneLineAndNotEmpty() {
+        var now = java.time.Instant.now();
+        assertEquals("r1", new Action(Action.CHAT, "m", null, null, "r1").request());
+        assertEquals("r1", new Event(null, List.of(), Event.Outcome.COMPLETED, 200, now, now, null, "r1").request());
+        for (String bad : List.of("", "a\nb")) {
+            assertThrows(IllegalArgumentException.class, () -> new Action(Action.CHAT, "m", null, null, bad));
+            assertThrows(IllegalArgumentException.class,
+                    () -> new Event(null, List.of(), Event.Outcome.COMPLETED, 200, now, now, null, bad));
+        }
+    }
+
+    @Test void aRecorderTakesADropCountAndIgnoresItByDefault() throws Exception {
+        var written = new ArrayList<Event>();
+        UsageRecorder r = written::add;
+        r.dropped(3);
+        assertTrue(written.isEmpty());
     }
 
     @Test void anIdentifierRefusesWith401Or403AReasonAndPerhapsAChallenge() {

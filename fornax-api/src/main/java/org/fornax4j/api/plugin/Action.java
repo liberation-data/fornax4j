@@ -8,6 +8,7 @@ import java.util.Objects;
  * anything is loaded or downloaded, so a refusal costs nothing, and an alias, a reference and a path that name one model
  * can't be told apart to get round a rule. Make one with {@link #of(String, String)} or
  * {@link #of(String, String, String, String)}: a later version may add components, and keeps these factories as they are.
+ * The server fills in {@link #request} on the actions it decides; the factories leave it null.
  *
  * @param kind   the kind of work: one of this type's constants ({@link #CHAT}, {@link #EMBED}, ..., {@link #LOAD},
  *               {@link #UNLOAD}, {@link #PIN}, {@link #UNPIN}, {@link #DOWNLOAD}); a later server may add kinds, so a
@@ -26,8 +27,19 @@ import java.util.Objects;
  * @param via    the plugin whose call it is, by its name: for a call a plugin makes on its own or for a caller it names
  *               ({@link PluginContext#onBehalfOf}); null for a request to the server's routes, and for the server's
  *               own work. So a rule can tell "plugin X, for alice" from alice herself
+ * @param request the id the server gave the request or call this action is decided for: what lets a plugin match what
+ *                it decided ({@link AccessPolicy#decide}) with the record it is later given ({@link Event#request}).
+ *                Made by the server, opaque, and unique among the ids one server run gives; never taken from anything a
+ *                client sends. One HTTP request to the server's routes has one id: every action decided in it, and its
+ *                one record, carry it, as do the calls a plugin makes inside it ({@code PluginContext.fornax()}, and
+ *                an {@link PluginContext#onBehalfOf} run inside it, whose own record carries it too). The server's own
+ *                work at start (its saved pins, the models it starts with) has one id for that start, shared by every
+ *                action it decides and its one record. Outside a request, each call a plugin makes on its own, and
+ *                each call on an embedding app's {@code FornaxServer.fornax()}, has an id of its own; each
+ *                {@link PluginContext#onBehalfOf} has one, shared by every call in it and its record. Null for an
+ *                action not made by the server (the factories')
  */
-public record Action(String kind, String model, String sha256, String via) {
+public record Action(String kind, String model, String sha256, String via, String request) {
     /** A chat completion. */
     public static final String CHAT = "chat";
     /** Embeddings. */
@@ -73,13 +85,15 @@ public record Action(String kind, String model, String sha256, String via) {
             throw new IllegalArgumentException("a model's sha256 is 64 lower-case hex digits");
         if (via != null && (via.isEmpty() || via.chars().anyMatch(Character::isISOControl)))
             throw new IllegalArgumentException("a plugin's name, via, is one line and not empty");
+        if (request != null && (request.isEmpty() || request.chars().anyMatch(Character::isISOControl)))
+            throw new IllegalArgumentException("a request's id is one line and not empty");
     }
 
     /** {@code kind} on {@code model}, its file's SHA-256 not known, asked directly (no plugin's call). */
-    public static Action of(String kind, String model) { return new Action(kind, model, null, null); }
+    public static Action of(String kind, String model) { return new Action(kind, model, null, null, null); }
 
     /** {@code kind} on {@code model}, with its file's SHA-256 (null for not known), by plugin {@code via} (null for none). */
     public static Action of(String kind, String model, String sha256, String via) {
-        return new Action(kind, model, sha256, via);
+        return new Action(kind, model, sha256, via, null);
     }
 }

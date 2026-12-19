@@ -292,6 +292,17 @@ An `Event` says who asked, for what (every action decided in the request, not on
 never what was sent or answered. A request that ran no model and wasn't refused (`/health`, `GET /v1/models`) has no
 record.
 
+The server gives each request an id, `Action.request()` on every action it decides and `Event.request()` on its
+record, so a plugin can match what it decided with what it records. The server makes it (an opaque, random value,
+unique within one server run) and never takes it from anything a client sends. What one id covers:
+
+- one HTTP request to the server's routes: every action decided in it and its one record; the calls a plugin makes
+  inside it (`ctx.fornax()`, and an `onBehalfOf` run inside it, whose own record carries the same id);
+- the server's own work at start (its saved pins, the models it starts with): one id for that start, shared by every
+  action it decides and its one record;
+- outside a request: each call a plugin makes on its own, and each call on an embedding app's `FornaxServer.fornax()`,
+  has its own id; each `onBehalfOf` has one, shared by every call in it and its record.
+
 The plugins file names the plugin for each point (the builder's `callerFrom`, `decisionFrom`, `recordFrom` and
 `allowedModelsFrom` do the same):
 
@@ -315,7 +326,10 @@ off by a rule changed meanwhile.
 
 Records are written off the requests' threads, each within the time limit, and may land a moment after the response;
 one that fails, takes too long, or finds 10,000 records already waiting is logged (once a run of them) and the request
-goes on. A request never waits for its record.
+goes on. A request never waits for its record. Losing single records that way is accepted, so that a slow recorder
+never holds up requests: the server counts each record it drops for a full queue and tells the recorder
+(`UsageRecorder.dropped(count)`, which does nothing by default) on the records' thread before the next record it
+writes, so the trail says how big its gap is. A `dropped` that throws or takes too long is logged with the count.
 
 The SHA-256 an action carries, and an allowed-models list's SHA-256 lines, are the file's as it is decided; the engine
 opens it a moment later. A model file's hash is kept while its size, its times and, where the file system has them,

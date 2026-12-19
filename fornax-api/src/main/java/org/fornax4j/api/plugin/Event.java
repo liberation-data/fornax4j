@@ -9,7 +9,7 @@ import java.util.Objects;
  * What happened, for an organisation's records ({@link UsageRecorder}): who asked, for what, how it ended and when.
  * Never what was sent or answered: no prompt, text, audio or image is in it. Make one with
  * {@link #of(Caller, List, Outcome, int, Instant, Instant)}: a later version may add components, and keeps this
- * factory as it is.
+ * factory as it is. The server fills in {@link #request} on the records it makes; the factory leaves it null.
  *
  * <p>One per request the server's routes take that decided an action on a model or was refused (a request that ran no
  * model, such as {@code /health} or {@code GET /v1/models}, has none); one per call a plugin makes on the server's models
@@ -27,9 +27,13 @@ import java.util.Objects;
  * @param started when it came in
  * @param ended   when it was answered
  * @param gpuTime the GPU time it took, where the server knows it; null where it doesn't
+ * @param request the id the server gave the request or call ({@link Action#request}, which says what one covers): the
+ *                same as each of its actions', so a plugin matches the decisions it took with this record; set on a
+ *                record with no actions too (a request refused before one was named). Null for a record not made by
+ *                the server (the factory's)
  */
 public record Event(Caller caller, List<Action> actions, Outcome outcome, int status, Instant started, Instant ended,
-                    Duration gpuTime) {
+                    Duration gpuTime, String request) {
 
     /** How a request or call ended. */
     public enum Outcome {
@@ -48,12 +52,14 @@ public record Event(Caller caller, List<Action> actions, Outcome outcome, int st
         Objects.requireNonNull(started, "started");
         Objects.requireNonNull(ended, "ended");
         actions = actions == null ? List.of() : List.copyOf(actions);
+        if (request != null && (request.isEmpty() || request.chars().anyMatch(Character::isISOControl)))
+            throw new IllegalArgumentException("a request's id is one line and not empty");
     }
 
     /** A record of a request or call that has ended, of no GPU time known. */
     public static Event of(Caller caller, List<Action> actions, Outcome outcome, int status, Instant started,
                            Instant ended) {
-        return new Event(caller, actions, outcome, status, started, ended, null);
+        return new Event(caller, actions, outcome, status, started, ended, null, null);
     }
 
     /** The first of {@link #actions}, or null for none. */

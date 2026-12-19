@@ -21,6 +21,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * {@code onBehalfOf} decides at each call. The server's own work, with no request behind it (its saved pins at start),
  * runs in a context of the server's own ({@link #server}). Where the server has access rules, work that reaches them
  * with no context at all is refused ({@link Access#decideHere}): a thread that lost its request's context fails closed.
+ *
+ * <p>Each context has an id ({@link #request}), the one its actions and its record carry ({@link Action#request}): made
+ * here, a random UUID, never from anything a client sent. A plugin's {@code onBehalfOf} run inside another context
+ * takes that one's id, so a plugin's calls inside a request share the request's.
  */
 final class CallContext {
     private static final ThreadLocal<CallContext> CURRENT = new ThreadLocal<>();
@@ -37,6 +41,8 @@ final class CallContext {
     private final Map<String, Action> actions = new LinkedHashMap<>();   // guarded by itself
     /** Whether its caller or its access rules refused it: its record's outcome. */
     private volatile boolean refused;
+    /** Its id, for its actions and its record ({@link Action#request}). */
+    private final String request;
 
     /** What {@link #decided} holds for an action allowed (a map holds no null). */
     static final ApiError ALLOWED = new ApiError(200, "allowed", "allowed", null, null);
@@ -45,15 +51,23 @@ final class CallContext {
      * @param caller  who it is for; null until identified
      * @param started when it came in
      * @param once    whether an action is decided once for all of it, else at each call
+     * @param request its id ({@link Action#request}): {@link #newId()}, or the enclosing context's
      */
-    CallContext(Caller caller, Instant started, boolean once) {
+    CallContext(Caller caller, Instant started, boolean once, String request) {
         this.caller = caller;
         this.started = Objects.requireNonNull(started, "started");
         this.once = once;
+        this.request = Objects.requireNonNull(request, "request");
     }
+
+    /** A context of its own, with an id of its own ({@link #newId()}). */
+    CallContext(Caller caller, Instant started, boolean once) { this(caller, started, once, newId()); }
 
     /** A request's: each action decided once, from now. */
     CallContext(Caller caller) { this(caller, Instant.now(), true); }
+
+    /** A new id: a random UUID, opaque, unique among those a server run makes. */
+    static String newId() { return java.util.UUID.randomUUID().toString(); }
 
     /** The server's own work, with no request behind it, from {@code started}: decided as {@link Access#SERVER}. */
     static CallContext server(Instant started) { return new CallContext(Access.SERVER, started, true); }
@@ -82,6 +96,9 @@ final class CallContext {
     void identified(Caller c) { this.caller = c; }
 
     Instant started() { return started; }
+
+    /** Its id, which its actions and its record carry. */
+    String request() { return request; }
 
     /** Every action decided in it, each once, in the order first decided: its record's. */
     List<Action> actions() {

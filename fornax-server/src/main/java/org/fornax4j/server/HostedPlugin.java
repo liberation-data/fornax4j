@@ -80,7 +80,10 @@ final class HostedPlugin implements PluginContext {
         Objects.requireNonNull(caller, "caller");
         Objects.requireNonNull(op, "op");
         if (!gates.access().gates()) return PluginContext.super.onBehalfOf(caller, op);
-        CallContext context = new CallContext(caller, gates.clock().instant(), false);
+        // inside another context (a request's), its id: the plugin's calls for it are that request's
+        CallContext enclosing = CallContext.current();
+        CallContext context = new CallContext(caller, gates.clock().instant(), false,
+                enclosing != null ? enclosing.request() : CallContext.newId());
         java.time.Instant started = context.started();
         boolean ok = false;
         try {

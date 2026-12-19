@@ -75,7 +75,7 @@ final class Access implements AutoCloseable {
     static final Caller SERVER = Caller.of("(server)");
     /**
      * The most records waiting to be written off the requests' threads: past it, a record is dropped, which counts as a
-     * record failed (logged once a run of them).
+     * record failed (logged once a run of them), and is counted for the recorder ({@link UsageRecorder#dropped}).
      */
     static final int RECORD_QUEUE = 10_000;
 
@@ -159,8 +159,10 @@ final class Access implements AutoCloseable {
     private final ThreadPoolExecutor records;
     /** Whether the last record written failed: logged once a run of them. */
     private final AtomicBoolean recordsFailing = new AtomicBoolean();
-    /** Whether a record has been dropped for a full queue since the last written: logged once a run of them. */
+    /** Whether a record has been dropped as the server stops since the last written: logged once a run of them. */
     private final AtomicBoolean recordsDropped = new AtomicBoolean();
+    /** The records dropped for a full queue that the recorder hasn't been told of yet ({@link #reportDropped}). */
+    private final java.util.concurrent.atomic.AtomicLong dropped = new java.util.concurrent.atomic.AtomicLong();
     /** The call sites that reached the rules with no context, each logged once ({@link #decideHere}). */
     private final Set<String> contextless = ConcurrentHashMap.newKeySet();
 
@@ -291,10 +293,11 @@ final class Access implements AutoCloseable {
 
     /**
      * Decides {@code kind} on the model {@code id} for {@code context}'s caller, by plugin {@code via} (null for the
-     * server's routes and its own work): once in a request's context, at each call in a plugin's
-     * ({@link CallContext}); the allowed-models list first, then the policy. {@code sha256} gives the model file's SHA-256, or null; asked at most once, and only
-     * where it is read: with a policy or a recorder, which may read it from the action, or where the allowed-models list
-     * doesn't have the id and has a SHA-256 on it. So a list of ids alone never has a model's file hashed.
+     * server's routes and its own work), the action carrying the context's id ({@link CallContext#request}): once in a
+     * request's context, at each call in a plugin's ({@link CallContext}); the allowed-models list first, then the
+     * policy. {@code sha256} gives the model file's SHA-256, or null; asked at most once, and only where it is read:
+     * with a policy or a recorder, which may read it from the action, or where the allowed-models list doesn't have the
+     * id and has a SHA-256 on it. So a list of ids alone never has a model's file hashed.
      *
      * @throws ApiError a 403 for a refusal, with the policy's reason or the list's; a 503 where a supplier failed, didn't
      *                  answer in time, or gave null
@@ -302,7 +305,7 @@ final class Access implements AutoCloseable {
     void decide(CallContext context, String kind, String id, String via, Supplier<String> sha256, Engines engines) {
         ApiError kept = context.decided(Action.of(kind, id, null, via));
         if (kept == null) {
-            Decided d = decideNow(context.caller(), kind, id, via, sha256, engines);
+            Decided d = decideNow(context.caller(), context.request(), kind, id, via, sha256, engines);
             kept = context.decide(d.action(), d.outcome());
         }
         if (kept != CallContext.ALLOWED) throw kept;
@@ -456,11 +459,11 @@ final class Access implements AutoCloseable {
         catch (RuntimeException e) { return null; }
     }
 
-    private Decided decideNow(Caller caller, String kind, String id, String via, Supplier<String> sha256,
-                              Engines engines) {
+    private Decided decideNow(Caller caller, String request, String kind, String id, String via,
+                              Supplier<String> sha256, Engines engines) {
         // a policy or a recorder may read the hash from the action: it is the file's, whatever else is decided
         boolean read = policy != null || recorder != null;
-        Action action = Action.of(kind, id, read ? digest(sha256) : null, via);
+        Action action = new Action(kind, id, read ? digest(sha256) : null, via, request);
         // every context is identified before it decides
         if (caller == null) return new Decided(action, unidentified());
         Set<String> allowed = null;
@@ -479,7 +482,7 @@ final class Access implements AutoCloseable {
         if (allowed != null && !allowed.contains(id) && !listedByPath(allowed, id)
                 && !listedByReference(allowed, id, engines)) {
             if (!read && allowed.stream().anyMatch(m -> m != null && AllowedModelsFile.sha256(m)))
-                action = Action.of(kind, id, digest(sha256), via);
+                action = new Action(kind, id, digest(sha256), via, request);
             if (action.sha256() == null || !allowed.contains(action.sha256()))
                 return new Decided(action, refused("this model isn't one this server runs for its callers"));
         }
@@ -511,13 +514,15 @@ final class Access implements AutoCloseable {
     /**
      * Records {@code event} on the records' own thread, never waiting for it; nothing without a recorder. A record that
      * fails is logged, once a run of them; as is one dropped, for a full queue or as the server is stopping
-     * ({@link #close}).
+     * ({@link #close}). One dropped for a full queue is counted, and the count given to the recorder on its own thread
+     * before the next record it writes ({@link #reportDropped}): never here, on the request's.
      */
     void record(Event event) {
         if (recorder == null) return;
         try {
             // each within the time limit, so one that hangs is a record failed, not every record after it stopped
             records.execute(() -> {
+                reportDropped();
                 try { call(recorder, () -> { recorder.supplier().record(event); return null; }); recorded(); }
                 catch (Exception | LinkageError | AssertionError e) {
                     if (calls.isShutdown()) stopping();
@@ -526,8 +531,26 @@ final class Access implements AutoCloseable {
             });
         } catch (RejectedExecutionException e) {
             if (records.isShutdown()) stopping();
-            else recordFailed(new IllegalStateException("records are coming faster than it writes them: "
-                    + RECORD_QUEUE + " waiting; this one is dropped"));
+            else {
+                dropped.incrementAndGet();
+                recordFailed(new IllegalStateException("records are coming faster than it writes them: "
+                        + RECORD_QUEUE + " waiting; this one is dropped"));
+            }
+        }
+    }
+
+    /**
+     * On the records' thread: tells the recorder how many records were dropped since it was last told, if any, within
+     * the time limit. One that throws or doesn't answer in time is logged with the count, which isn't given again.
+     */
+    private void reportDropped() {
+        long n = dropped.getAndSet(0);
+        if (n == 0) return;
+        try { call(recorder, () -> { recorder.supplier().dropped(n); return null; }); }
+        catch (Exception | LinkageError | AssertionError e) {
+            if (!calls.isShutdown())
+                log.accept("plugin " + recorder.plugin() + " failed taking the count of " + n + " records dropped: "
+                        + why(e));
         }
     }
 

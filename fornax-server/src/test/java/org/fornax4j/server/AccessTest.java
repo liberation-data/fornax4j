@@ -98,9 +98,13 @@ class AccessTest {
         }
 
         @Override public Optional<UsageRecorder> usageRecorder() {
-            return recorder == null ? Optional.empty() : Optional.of(e -> {
-                recorder.record(e);
-                events.add(e);
+            return recorder == null ? Optional.empty() : Optional.of(new UsageRecorder() {
+                @Override public void record(Event e) throws Exception {
+                    recorder.record(e);
+                    events.add(e);
+                }
+
+                @Override public void dropped(long count) throws Exception { recorder.dropped(count); }
             });
         }
 
@@ -128,6 +132,12 @@ class AccessTest {
     }
 
     HttpResponse<String> chat(String... headers) throws Exception { return post("/v1/chat/completions", CHAT, headers); }
+
+    /** {@code a} without the id the server gave it ({@link Action#request}), as {@link Action#of} makes one. */
+    static Action plain(Action a) { return a == null ? null : Action.of(a.kind(), a.model(), a.sha256(), a.via()); }
+
+    /** {@code actions}, each {@link #plain(Action)}. */
+    static List<Action> plain(List<Action> actions) { return actions.stream().map(AccessTest::plain).toList(); }
 
     /** The events recorded, once there are {@code n}: a request's record is written as it ends. */
     static List<Event> events(Points p, int n) throws InterruptedException {
@@ -161,7 +171,7 @@ class AccessTest {
         assertTrue(r.body().contains("\"forbidden\""), r.body());
         assertTrue(engines.requests.isEmpty(), "nothing ran");
         // the default model the request got, by the id the engines list it by; the caller its key's, here none
-        assertEquals(List.of(Action.of(Action.CHAT, "qwen3-4b")), p.asked);
+        assertEquals(List.of(Action.of(Action.CHAT, "qwen3-4b")), plain(p.asked));
         assertEquals(Access.OPEN, p.askedFor.getFirst().name());
     }
 
@@ -181,7 +191,7 @@ class AccessTest {
             p.asked.clear();
             var r = post(q.get(0), q.get(1));
             assertEquals(403, r.statusCode(), q + ": " + r.body());
-            assertEquals(List.of(Action.of(q.get(2), "m")), p.asked, q.get(0));
+            assertEquals(List.of(Action.of(q.get(2), "m")), plain(p.asked), q.get(0));
         }
         assertTrue(engines.requests.isEmpty(), "nothing ran: " + engines.requests);
     }
@@ -253,7 +263,7 @@ class AccessTest {
         assertEquals(200, delete("/v1/models/gemma/download", "Authorization", "Bearer op").statusCode());
         assertEquals(List.of("DOWNLOAD gemma", "CANCEL gemma"), engines.downloads);
         assertEquals(List.of(Action.of(Action.DOWNLOAD, "gemma"), Action.of(Action.DOWNLOAD, "gemma"),
-                Action.of(Action.DOWNLOAD, "gemma")), p.asked);
+                Action.of(Action.DOWNLOAD, "gemma")), plain(p.asked));
     }
 
     /**
@@ -486,7 +496,7 @@ class AccessTest {
         var events = events(p, 2);
         assertEquals(Event.Outcome.COMPLETED, events.get(0).outcome());
         assertEquals("team-a", events.get(0).caller().name());
-        assertEquals(Action.of(Action.CHAT, "qwen3-4b"), events.get(0).action());
+        assertEquals(Action.of(Action.CHAT, "qwen3-4b"), plain(events.get(0).action()));
         assertEquals(200, events.get(0).status());
         assertEquals(Event.Outcome.REFUSED, events.get(1).outcome());
         assertNull(events.get(1).caller());
@@ -759,8 +769,8 @@ class AccessTest {
         field.setAccessible(true);
         var access = (Access) field.get(server);
         server.close();
-        access.record(new Event(Caller.of("a"), null, Event.Outcome.COMPLETED, 200, java.time.Instant.EPOCH,
-                java.time.Instant.EPOCH, null));
+        access.record(Event.of(Caller.of("a"), null, Event.Outcome.COMPLETED, 200, java.time.Instant.EPOCH,
+                java.time.Instant.EPOCH));
         assertTrue(logged.stream().anyMatch(l -> l.startsWith("the server is stopping: a record made after plugin rules")),
                 logged.toString());
         assertTrue(logged.stream().noneMatch(l -> l.contains("coming faster")), logged.toString());
@@ -784,7 +794,7 @@ class AccessTest {
         var events = events(p, 1);
         assertEquals(1, events.size());
         assertEquals(team, events.getFirst().caller());
-        assertEquals(List.of(Action.of(Action.EMBED, "bge-m3", null, "rules")), events.getFirst().actions(), "each once");
+        assertEquals(List.of(Action.of(Action.EMBED, "bge-m3", null, "rules")), plain(events.getFirst().actions()), "each once");
     }
 
     @Test void aPluginsCallsForARequestRefusedAreRecordedOnceAsItsCallersRefusal() throws Exception {
@@ -1056,7 +1066,7 @@ class AccessTest {
                     .decisionFrom("rules").build();
             var e = assertThrows(IllegalStateException.class, built::start);
             assertTrue(e.getMessage().contains("not at start"), e.getMessage());
-            assertEquals(List.of(Action.of(Action.LOAD, "qwen3-4b")), p.asked);
+            assertEquals(List.of(Action.of(Action.LOAD, "qwen3-4b")), plain(p.asked));
             assertEquals(List.of(Access.SERVER), p.askedFor);
         } finally {
             real.close();
@@ -1331,7 +1341,7 @@ class AccessTest {
         var events = events(p, 1);   // records are written in order: the health check's would be first
         assertEquals(1, events.size(), events.toString());
         assertEquals(List.of(Action.of(Action.IMAGES, "flux2-klein"), Action.of(Action.IMAGES, "someone/enc-gguf:q8_0")),
-                events.getFirst().actions());
+                plain(events.getFirst().actions()));
     }
 
     // ---- a plugin's session sees a rule changed ----
@@ -1351,6 +1361,233 @@ class AccessTest {
         }));
         assertEquals("revoked", refused.getMessage());
         assertEquals(1, provider.embedded.get(), "the call after the change never ran");
+    }
+
+    // ---- a request's id ----
+
+    /** What a server's id looks like: a random UUID, as {@link CallContext#newId} makes. */
+    static final java.util.regex.Pattern ID =
+            java.util.regex.Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}");
+
+    /** The ids on {@code actions}. */
+    static List<String> ids(List<Action> actions) { return actions.stream().map(Action::request).toList(); }
+
+    @Test void aRequestsIdIsOnEveryActionDecidedInItAndOnItsRecord() throws Exception {
+        var p = new Points("rules").allowing().recording();
+        start(builder(p).decisionFrom("rules").recordFrom("rules"));
+        String body = "{\"model\": \"flux2-klein\", \"prompt\": \"p\", \"size\": \"64x64\", \"text_encoder\": \"someone/enc-GGUF:Q8_0\"}";
+        assertEquals(200, post("/v1/images/generations", body).statusCode());
+        assertEquals(200, post("/v1/images/generations", body).statusCode());
+        var events = events(p, 2);
+        assertEquals(2, events.size(), events.toString());
+        assertEquals(4, p.asked.size(), "two decisions a request: its model and its text encoder");
+        String first = events.get(0).request(), second = events.get(1).request();
+        assertTrue(ID.matcher(first).matches(), first);
+        assertTrue(ID.matcher(second).matches(), second);
+        assertNotEquals(first, second, "each request its own");
+        assertEquals(List.of(first, first, second, second), ids(p.asked), "what was decided carries its request's id");
+        assertEquals(List.of(first, first), ids(events.get(0).actions()));
+        assertEquals(List.of(second, second), ids(events.get(1).actions()));
+    }
+
+    @Test void aClientCantSetItsRequestsId() throws Exception {
+        var p = new Points("rules").allowing().recording();
+        start(builder(p).decisionFrom("rules").recordFrom("rules"));
+        String mine = "00000000-0000-4000-8000-000000000000";
+        String body = "{\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}], \"request\": \"" + mine
+                + "\", \"request_id\": \"" + mine + "\", \"id\": \"" + mine + "\", \"user\": \"" + mine + "\"}";
+        String[] headers = {"X-Request-Id", mine, "Request-Id", mine, "X-Correlation-Id", mine, "X-Fornax-Request", mine,
+                "traceparent", "00-" + "ab".repeat(16) + "-" + "cd".repeat(8) + "-01"};
+        assertEquals(200, post("/v1/chat/completions", body, headers).statusCode());
+        assertEquals(200, post("/v1/chat/completions", body, headers).statusCode());
+        var events = events(p, 2);
+        assertEquals(2, events.size(), events.toString());
+        var seen = new java.util.ArrayList<String>(ids(p.asked));
+        seen.addAll(events.stream().map(Event::request).toList());
+        for (String id : seen) {
+            assertNotEquals(mine, id);
+            assertTrue(ID.matcher(id).matches(), id);
+        }
+        assertNotEquals(events.get(0).request(), events.get(1).request(), "the same headers and body: two ids");
+    }
+
+    @Test void theServersWorkAtStartHasOneIdForThatStart() throws Exception {
+        Files.writeString(dir.resolve(SavedPins.FILE), "{\"pinned\": [\"forbidden-model\", \"qwen3-4b\"]}");
+        var p = new Points("rules").recording();
+        p.policy = (c, a) -> a.model().equals("forbidden-model") ? Decision.refuse("not that one") : Decision.allow();
+        start(builder(p).dataDir(dir).decisionFrom("rules").recordFrom("rules"));
+        var start = events(p, 1).getFirst();
+        assertEquals(Access.SERVER, start.caller());
+        assertTrue(ID.matcher(start.request()).matches(), start.request());
+        assertTrue(p.asked.size() >= 2, p.asked.toString());
+        assertEquals(Set.of(start.request()), Set.copyOf(ids(p.asked)), "every decision at start: one id");
+        assertEquals(Set.of(start.request()), Set.copyOf(ids(start.actions())));
+        int atStart = p.asked.size();
+        assertEquals(200, chat().statusCode());
+        var events = events(p, 2);
+        assertNotEquals(start.request(), events.get(1).request(), "a request after: its own");
+        assertNotEquals(start.request(), p.asked.get(atStart).request());
+    }
+
+    @Test void aPluginsCallsOutsideARequestHaveTheirOwnIdsAndAnOnBehalfOfOneForAll() throws Exception {
+        var provider = new Embedding();
+        engines.providers = List.of(provider);
+        var p = new Points("rules").allowing().recording();
+        start(builder(p).decisionFrom("rules").recordFrom("rules"));
+        var fornax = p.ctx.fornax();
+        fornax.embedder("bge-m3").embed(List.of("x"));
+        fornax.embedder("bge-m3").embed(List.of("y"));
+        var team = Caller.of("team-a");
+        p.ctx.onBehalfOf(team, () -> {
+            var e = p.ctx.fornax().embedder("bge-m3");
+            e.embed(List.of("x"));
+            return e.embed(List.of("y"));
+        });
+        server.fornax().embedder("bge-m3").embed(List.of("z"));
+        var events = events(p, 4);
+        assertEquals(4, events.size(), events.toString());
+        var asked = ids(p.asked);
+        assertEquals(5, asked.size(), p.asked.toString());
+        // each own call: an id of its own, on its decision and its record
+        assertEquals(events.get(0).request(), asked.get(0));
+        assertEquals(events.get(1).request(), asked.get(1));
+        // the onBehalfOf: one id for its two calls and its record
+        assertEquals(team, events.get(2).caller());
+        assertEquals(List.of(events.get(2).request(), events.get(2).request()), asked.subList(2, 4));
+        // an embedding app's call outside a request: its own
+        assertEquals(Access.SERVER, events.get(3).caller());
+        assertEquals(events.get(3).request(), asked.get(4));
+        assertEquals(4, Set.copyOf(events.stream().map(Event::request).toList()).size(), "four ids: " + events);
+        for (var e : events) assertEquals(Set.of(e.request()), Set.copyOf(ids(e.actions())));
+    }
+
+    @Test void aPluginsCallsInsideARequestShareItsId() throws Exception {
+        var provider = new Embedding();
+        engines.providers = List.of(provider);
+        var p = new Points("rules").allowing().recording();
+        FornaxServer[] self = new FornaxServer[1];
+        var team = Caller.of("team-a");
+        server = self[0] = builder(p).decisionFrom("rules").recordFrom("rules").route("/app/embed", ex -> {
+            p.ctx.fornax().embedder("bge-m3").embed(List.of("plugin"));
+            p.ctx.onBehalfOf(team, () -> p.ctx.fornax().embedder("bge-m3").embed(List.of("for team-a")));
+            self[0].fornax().embedder("bge-m3").embed(List.of("app"));
+            ex.sendResponseHeaders(204, -1);
+            ex.close();
+        }).build().start();
+        assertEquals(204, post("/app/embed", "").statusCode());
+        var events = events(p, 2);   // the onBehalfOf's, as it ends; the request's, as it does
+        assertEquals(2, events.size(), events.toString());
+        String id = events.get(0).request();
+        assertTrue(ID.matcher(id).matches(), id);
+        assertEquals(List.of(id, id), events.stream().map(Event::request).toList(), "the request's and its onBehalfOf's");
+        assertEquals(team, events.get(0).caller());
+        assertEquals(3, p.asked.size(), p.asked.toString());
+        assertEquals(List.of(id, id, id), ids(p.asked), "every call inside the request");
+    }
+
+    // ---- records dropped ----
+
+    /** The server's access rules, to record on directly. */
+    Access access() throws ReflectiveOperationException {
+        var field = FornaxServer.class.getDeclaredField("access");
+        field.setAccessible(true);
+        return (Access) field.get(server);
+    }
+
+    static final Event ANY = Event.of(Caller.of("a"), null, Event.Outcome.COMPLETED, 200, java.time.Instant.EPOCH,
+            java.time.Instant.EPOCH);
+
+    /**
+     * Fills the records' queue behind a record held in {@code inRecord}/{@code release}, then records {@code over}
+     * more, which are dropped.
+     */
+    void overfill(Access access, CountDownLatch inRecord, int over) throws InterruptedException {
+        access.record(ANY);   // taken by the records' thread at once, and held there
+        assertTrue(inRecord.await(10, TimeUnit.SECONDS));
+        for (int i = 0; i < Access.RECORD_QUEUE + over; i++) access.record(ANY);
+    }
+
+    @Test void aFullQueuesDropsAreCountedAndTheCountGivenOnTheRecordersThread() throws Exception {
+        var p = new Points("rules");
+        var inRecord = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var counts = new CopyOnWriteArrayList<Long>();
+        var told = new CountDownLatch(1);
+        p.recorder = new UsageRecorder() {
+            @Override public void record(Event e) throws Exception {
+                inRecord.countDown();
+                release.await(30, TimeUnit.SECONDS);
+            }
+
+            @Override public void dropped(long count) {
+                counts.add(count);
+                told.countDown();
+            }
+        };
+        start(builder(p).recordFrom("rules").accessTimeout(Duration.ofSeconds(30)));
+        var access = access();
+        overfill(access, inRecord, 7);
+        assertEquals(List.of(), counts, "never told on the path that records");
+        assertEquals(1, logged.stream().filter(l -> l.contains("records are coming faster than it writes them")).count(),
+                "logged once a run: " + logged);
+        release.countDown();
+        assertTrue(told.await(10, TimeUnit.SECONDS));
+        events(p, 1 + Access.RECORD_QUEUE);
+        assertEquals(1 + Access.RECORD_QUEUE, p.events.size(), "every record queued was written");
+        access.record(ANY);
+        events(p, 2 + Access.RECORD_QUEUE);
+        assertEquals(2 + Access.RECORD_QUEUE, p.events.size());
+        assertEquals(List.of(7L), counts, "the count once, then reset");
+    }
+
+    @Test void aDroppedThatHangsDoesntDelayRequests() throws Exception {
+        var p = new Points("rules");
+        var inRecord = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var inDropped = new CountDownLatch(1);
+        var hang = new CountDownLatch(1);
+        p.recorder = new UsageRecorder() {
+            @Override public void record(Event e) throws Exception {
+                inRecord.countDown();
+                release.await(30, TimeUnit.SECONDS);
+            }
+
+            @Override public void dropped(long count) throws Exception {
+                inDropped.countDown();
+                hang.await(60, TimeUnit.SECONDS);
+            }
+        };
+        start(builder(p).recordFrom("rules").accessTimeout(Duration.ofSeconds(30)));
+        overfill(access(), inRecord, 1);
+        release.countDown();
+        assertTrue(inDropped.await(10, TimeUnit.SECONDS));
+        long t0 = System.nanoTime();
+        for (int i = 0; i < 3; i++) assertEquals(200, chat().statusCode());
+        long took = System.nanoTime() - t0;
+        assertEquals(1, hang.getCount(), "answered while dropped() still hangs");
+        assertTrue(took < TimeUnit.SECONDS.toNanos(5), "requests not held up: " + took / 1_000_000 + " ms");
+        hang.countDown();
+    }
+
+    @Test void aDroppedThatThrowsIsLoggedWithItsCountAndTheRecordsGoOn() throws Exception {
+        var p = new Points("rules");
+        var inRecord = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        p.recorder = new UsageRecorder() {
+            @Override public void record(Event e) throws Exception {
+                inRecord.countDown();
+                release.await(30, TimeUnit.SECONDS);
+            }
+
+            @Override public void dropped(long count) throws Exception { throw new IOException("ledger offline"); }
+        };
+        start(builder(p).recordFrom("rules").accessTimeout(Duration.ofSeconds(30)));
+        overfill(access(), inRecord, 2);
+        release.countDown();
+        events(p, 1 + Access.RECORD_QUEUE);
+        assertEquals(1 + Access.RECORD_QUEUE, p.events.size(), "the records after it written");
+        assertTrue(logged.contains("plugin rules failed taking the count of 2 records dropped: java.io.IOException: "
+                + "ledger offline"), logged.toString());
     }
 
     // ---- bounded calls to the suppliers ----
