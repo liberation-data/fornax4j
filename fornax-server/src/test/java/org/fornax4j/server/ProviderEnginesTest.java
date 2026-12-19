@@ -2220,6 +2220,55 @@ class ProviderEnginesTest {
     }
 
     /**
+     * With a gate, a chat whose client had gone before its lease is decided on to run once by its provider, and leases
+     * nothing.
+     */
+    @Test void aGatedChatStoppedBeforeItsLeaseIsDecidedOnOnceAndLeasesNothing() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            List<org.fornax4j.Gate.Kind> runs = new java.util.concurrent.CopyOnWriteArrayList<>();
+            e.runtime().gate((model, kind) -> { if (kind == org.fornax4j.Gate.Kind.RUN) runs.add(kind); });
+            Stopper gone = new Stopper();
+            gone.stop();
+            int loaded = fake.loaded.size();
+            assertThrows(CancellationException.class, () -> fake.chatJson("qwen3-0.6b", "{}", null, gone, LoadListener.NONE));
+            assertEquals(1, runs.size(), "decided on once");
+            assertEquals(loaded, fake.loaded.size(), "nothing loaded for it");
+            assertTrue(e.runtime().pool().entries().isEmpty(), "nothing leased: " + e.runtime().pool().entries());
+            assertEquals(0, fake.chats.get(), "never run");
+        }
+    }
+
+    /**
+     * With a gate, each chat around a busy model is decided on to run once by its provider, the one whose client goes
+     * while it waits as well (its lease checked against that decision, not decided again), and that one never runs.
+     */
+    @Test void aGatedChatStoppedWhileItWaitsForABusyModelIsDecidedOnOnce() throws Exception {
+        var pool = java.util.concurrent.Executors.newCachedThreadPool();
+        try (var e = faked(List.of(), s -> {})) {
+            List<org.fornax4j.Gate.Kind> runs = new java.util.concurrent.CopyOnWriteArrayList<>();
+            e.runtime().gate((model, kind) -> { if (kind == org.fornax4j.Gate.Kind.RUN) runs.add(kind); });
+            fake.block = true;
+            var first = CompletableFuture.supplyAsync(() -> fake.chatJson("qwen3-0.6b", "{}", null, new Stopper(),
+                    LoadListener.NONE), pool);
+            assertTrue(fake.started.await(10, TimeUnit.SECONDS));
+            var queued = new CountDownLatch(1);
+            Stopper gone = new Stopper();
+            var waiting = CompletableFuture.supplyAsync(() -> fake.chatJson("qwen3-0.6b", "{}", null, gone,
+                    queued(queued)), pool);
+            assertTrue(queued.await(10, TimeUnit.SECONDS), "it waits for the model");
+            gone.stop();
+            fake.block = false;
+            assertEquals(Fake.REPLY, first.get(10, TimeUnit.SECONDS));
+            assertInstanceOf(CancellationException.class, failure(waiting));
+            assertEquals(1, fake.chats.get(), "the one whose client had gone never ran");
+            assertEquals(2, runs.size(), "each chat decided on once");
+        } finally {
+            fake.block = false;
+            pool.shutdownNow();
+        }
+    }
+
+    /**
      * End to end: a streamed batch chat whose client hangs up while it waits for the GPU leaves the gate's queue, and
      * is never run (#1054).
      */

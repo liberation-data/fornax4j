@@ -188,7 +188,8 @@ class GateCoverageTest {
         NO_MODEL.put("InProcessProvider.readsTemplates()", "whether it reads templates");
         // what a provider's engine module builds on: each goes through call(), driven by the capabilities below
         for (String s : List.of("call(String,Capability,Function)", "call(String,Capability,LoadListener,Function)",
-                "call(String,Capability,UnaryOperator,Function)", "callAsync(String,Capability,BiFunction)",
+                "call(String,Capability,UnaryOperator,Function)",
+                "call(String,Capability,LoadListener,Stopper,Function)", "callAsync(String,Capability,BiFunction)",
                 "callAsync(String,Capability,LoadListener,BiFunction)",
                 "callAsync(String,Capability,LoadListener,BiFunction,BiFunction)",
                 "callAsync(String,Capability,UnaryOperator,BiFunction)",
