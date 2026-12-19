@@ -421,6 +421,29 @@ class GateTest {
         }
     }
 
+    /**
+     * The host's check ({@link LocalRuntime#loadable}) is asked of a load, a pin and an estimate, each once the gate has
+     * decided on the model, and of no unpin or unload; what it throws refuses the load, with nothing loaded.
+     */
+    @Test void theHostsCheckIsAskedOnceTheGateDecides() throws Exception {
+        String local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString();
+        List<String> asked = new CopyOnWriteArrayList<>();
+        gate((model, kind) -> asked.add(kind.name()));
+        runtime.loadable(f -> asked.add("check"));
+        runtime.manage(local, LocalProvider.Action.LOAD);
+        runtime.manage(local, LocalProvider.Action.PIN);
+        runtime.estimate(local, List.of(512));
+        runtime.manage(local, LocalProvider.Action.UNPIN);
+        runtime.manage(local, LocalProvider.Action.UNLOAD);
+        assertEquals(List.of("LOAD", "check", "PIN", "check", "ESTIMATE", "check", "UNPIN", "UNLOAD"),
+                asked.stream().filter(k -> !k.equals("INFO")).toList());
+
+        runtime.loadable(f -> { throw new IllegalArgumentException("no route here runs " + f.id()); });
+        var e = assertThrows(IllegalArgumentException.class, () -> runtime.manage(local, LocalProvider.Action.LOAD));
+        assertTrue(e.getMessage().contains("no route here runs"), e.getMessage());
+        assertEquals(List.of(), runtime.pool().entries().stream().filter(ModelPool.Entry::loaded).toList(), "nothing loaded");
+    }
+
     /** Two names sharing one loaded model: each lists it as loaded once used, and unloading either unloads it. */
     @Test void namesSharingAModelListAndUnloadItAlike() throws Exception {
         Path link = cachedReference();
