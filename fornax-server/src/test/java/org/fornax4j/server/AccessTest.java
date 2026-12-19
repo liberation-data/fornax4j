@@ -851,6 +851,24 @@ class AccessTest {
         assertEquals(team, events.getFirst().caller());
     }
 
+    @Test void aPluginsCallsForARequestRefusedAreRecordedOnceAsItsCallersRefusal() throws Exception {
+        var provider = new Embedding();
+        engines.providers = List.of(provider);
+        var p = new Points("rules").recording();
+        p.policy = (c, a) -> Decision.refuse("not for " + c.name());
+        start(builder(p).decisionFrom("rules").recordFrom("rules"));
+        var team = new Caller("team-a");
+        var refused = assertThrows(AccessRefusedException.class, () -> p.ctx.onBehalfOf(team,
+                () -> p.ctx.fornax().embedder("bge-m3").embed(List.of("x"))));
+        assertEquals(403, refused.status());
+        assertEquals(0, provider.embedded.get());
+        var events = events(p, 1);
+        assertEquals(1, events.size());
+        assertEquals(team, events.getFirst().caller());
+        assertEquals(Event.Outcome.REFUSED, events.getFirst().outcome());
+        assertEquals(Action.EMBED, events.getFirst().action().kind());
+    }
+
     @Test void aPluginListenersRequestIsIdentifiedAsTheServersRoutesAre() throws Exception {
         int port = freePort();
         var p = new Points("rules");
