@@ -233,7 +233,7 @@ The reply has this shape:
 
 `message` can also hold `reasoning_content` (a thinking model's reasoning, kept out of `content`) and `tool_calls`.
 `finish_reason` is `stop`, `length` (the token limit or the context ran out) or `tool_calls`. `cached_tokens` counts
-the prompt's tokens kept from the request before ([below](#a-prompt-that-starts-as-the-last-one-did)).
+the prompt's tokens kept from the request before ([below](#a-prompt-that-starts-as-the-last-one-did); next release, 0.4.6).
 
 The request keys it reads:
 
@@ -260,6 +260,11 @@ pass `null`. `cancel()` works here as it does for `chat`, including while the mo
 Fornax4j has no JSON library of its own on `main`; the examples below use Jackson, but any JSON library works.
 
 ### A prompt that starts as the last one did
+
+:::note[Next: 0.4.6]
+This section, `cached_tokens` and the `fullWindowCache` setting (`--no-full-window-cache`) are in the next release,
+0.4.6. In 0.4.5 every prompt is read whole, and the setting and the flag don't exist.
+:::
 
 A chat whose prompt begins as the model's last chat prompt did doesn't read that part again: the model's memory (its
 KV cache) still holds it, and only the rest is read. A conversation's next turn, or a tool call's second round (the
@@ -428,7 +433,7 @@ try (var llm = new LlamaModel("unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M", -1, 
 - Greedy replies can differ slightly from a model without slots, because a batch adds up the numbers in a different
   order.
 - A chat goes to the free slot whose last chat prompt shares the most of its start, and
-  [keeps that start](#a-prompt-that-starts-as-the-last-one-did) there; a new conversation takes the slot that keeps
+  [keeps that start](#a-prompt-that-starts-as-the-last-one-did) there (next release, 0.4.6); a new conversation takes the slot that keeps
   least, so the others' stay. The reply is the same to the last bit as a whole read when the request had its steps to
   itself; read alongside others, its sums differ anyway, as above.
 - A callback (`Consumer`) runs on the model's batch thread, so one that blocks holds up every slot. The async and

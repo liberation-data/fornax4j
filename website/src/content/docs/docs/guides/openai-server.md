@@ -1322,7 +1322,8 @@ Each slot keeps the start of its last chat's prompt, so a conversation's next tu
 reads only what is new ([how](/docs/guides/language-models/#a-prompt-that-starts-as-the-last-one-did)); a model
 without slots does the same with its one. A sliding-window model (gpt-oss, Gemma 2 to 4) does so with its window cache
 as large as its context, about 1.6 GB more for gpt-oss-20b at 64K tokens, which the budget counts;
-`--no-full-window-cache` gives it the window's size instead, and it reads every prompt whole.
+`--no-full-window-cache` gives it the window's size instead, and it reads every prompt whole. (Next release, 0.4.6:
+0.4.5 reads every prompt whole, and has no `--no-full-window-cache`.)
 Vision models still answer one request at a time, since a model with slots takes no images yet. Under
 `FORNAX_ISOLATION=process` ([isolation](/docs/guides/isolation/)) each model runs in a worker process of its own,
 and one with slots batches there. The
