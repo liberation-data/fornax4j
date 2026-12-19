@@ -37,14 +37,15 @@ class HeaderReaderTest {
         assertTrue(r.running());
         assertNotEquals(ProcessHandle.current().pid(), r.pid());
         assertEquals(Long.toString(r.pid()), r.chatTraits(Path.of("pid")).error(), "read by the helper");
-        assertEquals(4096L, r.kvBytes("qwen3.gguf", 4096));
+        assertEquals(4096L, r.kvBytes("qwen3.gguf", 4096, 1, true));
+        assertEquals(512L, r.kvBytes("qwen3.gguf", 4096, 4, false), "the slots and the window cache reach the helper");
     }
 
     @Test
     void anUnreadableFileSaysWhy() {
         var r = reader(Duration.ofMinutes(1), Duration.ofSeconds(30));
         assertEquals(new ChatTemplates.Read(ChatTemplates.UNREADABLE, "no template", true), r.chatTraits(Path.of("bad")));
-        var x = assertThrows(GgufHeaders.Unreadable.class, () -> r.kvBytes("bad", 4096), "said of the file: kept");
+        var x = assertThrows(GgufHeaders.Unreadable.class, () -> r.kvBytes("bad", 4096, 1, true), "said of the file: kept");
         assertEquals("not a GGUF", x.getMessage());
     }
 
@@ -53,7 +54,7 @@ class HeaderReaderTest {
     void aReaderThatCantReadSaysNothingOfTheFile() {
         var r = reader(Duration.ofMinutes(1), Duration.ofSeconds(30));
         r.close();
-        var x = assertThrows(IllegalStateException.class, () -> r.kvBytes("qwen3.gguf", 4096));
+        var x = assertThrows(IllegalStateException.class, () -> r.kvBytes("qwen3.gguf", 4096, 1, true));
         assertFalse(x instanceof GgufHeaders.Unreadable, x.toString());
     }
 
@@ -68,7 +69,7 @@ class HeaderReaderTest {
         assertTrue(crashed.error().startsWith("the helper process reading its header crashed"), crashed.error());
         assertEquals(ChatTemplates.TOOLS_NATIVE | ChatTemplates.THINKING, r.chatTraits(Path.of("qwen3.gguf")).bits());
         assertNotEquals(first, r.pid());
-        var x = assertThrows(GgufHeaders.Unreadable.class, () -> r.kvBytes("crash", 4096), "the same bytes would crash it again");
+        var x = assertThrows(GgufHeaders.Unreadable.class, () -> r.kvBytes("crash", 4096, 1, true), "the same bytes would crash it again");
         assertTrue(x.getMessage().startsWith("crash: the helper process reading its header crashed"), x.getMessage());
     }
 
@@ -234,9 +235,10 @@ class HeaderReaderTest {
                     default -> new ChatTemplates.Read(ChatTemplates.TOOLS_NATIVE | ChatTemplates.THINKING, null, true);
                 });
                 case "kvBytes" -> {
-                    int context = in.integer();
+                    int context = in.integer(), sequences = in.integer();
+                    boolean full = in.bool();
                     if (file.equals("bad")) yield new Wire.Out().bool(false).string("not a GGUF").toBytes();
-                    yield new Wire.Out().bool(true).longValue(context).toBytes();
+                    yield new Wire.Out().bool(true).longValue(full ? context : context / sequences / 2).toBytes();
                 }
                 default -> throw new IllegalArgumentException(method);
             };

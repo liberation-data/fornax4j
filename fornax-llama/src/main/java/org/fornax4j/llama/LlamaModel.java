@@ -95,14 +95,14 @@ public final class LlamaModel implements FailableModel, GpuWork {
         static final MethodHandle SET_LOAD_PROGRESS = LIB.function("fornax_llama_set_load_progress",
                 FunctionDescriptor.ofVoid(ADDRESS));
         static final MethodHandle CREATE = LIB.function("fornax_llama_create",
-                FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT));
+                FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT));
         static final MethodHandle COMPLETE = LIB.function("fornax_llama_complete", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
         static final MethodHandle CHAT_JSON = LIB.function("fornax_llama_chat_json", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
         static final MethodHandle CREATE_MM = LIB.function("fornax_llama_create_mm",
-                FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT));
+                FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT));
         static final MethodHandle SUPPORTS_VISION = LIB.function("fornax_llama_supports_vision",
                 FunctionDescriptor.of(JAVA_INT, ADDRESS));
         static final MethodHandle SUPPORTS_AUDIO = LIB.function("fornax_llama_supports_audio",
@@ -126,7 +126,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
         static final MethodHandle RERANK = LIB.function("fornax_llama_rerank", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
         static final MethodHandle CREATE_BATCHED = LIB.function("fornax_llama_create_batched",
-                FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT));
+                FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
         static final MethodHandle BATCH_ADD_JSON = LIB.function("fornax_llama_batch_add_json",
                 FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
         static final MethodHandle BATCH_ADD_RAW = LIB.function("fornax_llama_batch_add_raw", FunctionDescriptor.of(JAVA_INT,
@@ -859,7 +859,25 @@ public final class LlamaModel implements FailableModel, GpuWork {
      * @param slots 1 to 256 (llama.cpp's limit)
      */
     public LlamaModel(String ggufPath, int gpuLayers, int contextSize, int slots) {
-        this(ggufPath, null, Mode.CHAT, gpuLayers, contextSize, defaultWorker(ggufPath), true, slots);
+        this(ggufPath, null, Mode.CHAT, gpuLayers, contextSize, defaultWorker(ggufPath), true, slots, true);
+    }
+
+    /**
+     * A chat model with every load option: its mmproj (or null), GPU layers, context and slots as the other constructors
+     * take them, and whether a sliding-window model's window cache is as large as the context.
+     *
+     * <p>A sliding-window model (gpt-oss, Gemma 2 to 4) attends to the last few thousand tokens in most layers, and
+     * llama-server's default caches only those. With {@code fullWindowCache} (what every other constructor loads), that
+     * cache is as large as the context, as its other layers' are, so that a chat keeps the start of its prompt the last
+     * one shared and reads only the rest ({@link #chatJson}'s {@code cached_tokens}): it costs about 1.6 GB more for
+     * gpt-oss-20b at 64K tokens, and more for Gemma 3 at a long context ({@link #kvCacheBytes(String, int, int, boolean)}
+     * says how much). Without it, the cache is the window's size, and every prompt is read whole. Other models are the
+     * same either way.
+     * @param slots 1 for the ordinary model; more as {@link #LlamaModel(String, int, int, int)} takes them, without an
+     *        mmproj
+     */
+    public LlamaModel(String ggufPath, String mmprojPath, int gpuLayers, int contextSize, int slots, boolean fullWindowCache) {
+        this(ggufPath, mmprojPath, Mode.CHAT, gpuLayers, contextSize, defaultWorker(ggufPath), true, slots, fullWindowCache);
     }
 
     /** The worker fornax.isolation asks for, or null for in-process. */
@@ -869,11 +887,11 @@ public final class LlamaModel implements FailableModel, GpuWork {
 
     /** @param worker where to load it, or null for in-process. @param ownsWorker close the worker with the model */
     private LlamaModel(String ggufPath, String mmprojPath, Mode mode, int gpuLayers, int contextSize, Worker worker, boolean ownsWorker) {
-        this(ggufPath, mmprojPath, mode, gpuLayers, contextSize, worker, ownsWorker, 1);
+        this(ggufPath, mmprojPath, mode, gpuLayers, contextSize, worker, ownsWorker, 1, true);
     }
 
     private LlamaModel(String ggufPath, String mmprojPath, Mode mode, int gpuLayers, int contextSize, Worker worker,
-                       boolean ownsWorker, int slots) {
+                       boolean ownsWorker, int slots, boolean fullWindowCache) {
         this.mode = Objects.requireNonNull(mode, "mode");
         try {
             if (slots < 1) throw new IllegalArgumentException("slots must be at least 1");
@@ -903,7 +921,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
             Worker.Instance r = null;
             try {
                 r = worker.open(LlamaService.class.getName(),
-                        LlamaService.config(ggufPath, mmprojPath, mode, gpuLayers, contextSize, slots), slots);
+                        LlamaService.config(ggufPath, mmprojPath, mode, gpuLayers, contextSize, slots, fullWindowCache), slots);
                 Wire.In info = new Wire.In(r.invoke("info", null));
                 vision = info.bool();
                 embeddingSize = info.integer();
@@ -934,7 +952,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
         if (slots > 1) {
             try (Arena a = Arena.ofConfined()) {
                 handle = (MemorySegment) N.CREATE_BATCHED.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers,
-                        positionsContext(ggufPath, contextSize, mode), slots);
+                        positionsContext(ggufPath, contextSize, mode), slots, fullWindowCache ? 1 : 0);
                 if (handle.equals(MemorySegment.NULL)) throw new IllegalStateException("fornax_llama_create_batched: " + error());
             } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
             vision = takesAudio = false;
@@ -961,9 +979,9 @@ public final class LlamaModel implements FailableModel, GpuWork {
             } else {
                 handle = mmprojPath == null
                         ? (MemorySegment) N.CREATE.invokeExact(NativeLibrary.cString(a, ggufPath), gpuLayers,
-                                positionsContext(ggufPath, contextSize, mode))
+                                positionsContext(ggufPath, contextSize, mode), fullWindowCache ? 1 : 0)
                         : (MemorySegment) N.CREATE_MM.invokeExact(NativeLibrary.cString(a, ggufPath), NativeLibrary.cString(a, mmprojPath), gpuLayers,
-                                positionsContext(ggufPath, contextSize, mode));
+                                positionsContext(ggufPath, contextSize, mode), fullWindowCache ? 1 : 0);
                 if (handle.equals(MemorySegment.NULL))
                     throw new IllegalStateException((mmprojPath == null ? "fornax_llama_create: " : "fornax_llama_create_mm: ") + error());
             }
@@ -1076,7 +1094,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
      * {@code slots} requests at once, and they go to it together. A crash fails every request in flight.
      */
     public static LlamaModel isolated(String ggufPath, int gpuLayers, int contextSize, int slots) {
-        return new LlamaModel(ggufPath, null, Mode.CHAT, gpuLayers, contextSize, workerFor(ggufPath), true, slots);
+        return new LlamaModel(ggufPath, null, Mode.CHAT, gpuLayers, contextSize, workerFor(ggufPath), true, slots, true);
     }
 
     /** {@link #isolated(String)} loaded for chat, embeddings or reranking, as {@link #LlamaModel(String, int, int, Mode)}. */
@@ -1104,7 +1122,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
 
     /** {@link #isolated(Worker, String, String, int, int)} with slots, as {@link #isolated(String, int, int, int)}. */
     public static LlamaModel isolated(Worker worker, String ggufPath, int gpuLayers, int contextSize, int slots) {
-        return new LlamaModel(ggufPath, null, Mode.CHAT, gpuLayers, contextSize, java.util.Objects.requireNonNull(worker), false, slots);
+        return new LlamaModel(ggufPath, null, Mode.CHAT, gpuLayers, contextSize, java.util.Objects.requireNonNull(worker), false, slots, true);
     }
 
     /** {@link #isolated(Worker, String, String, int, int)} loaded for chat, embeddings or reranking. */
@@ -1113,8 +1131,9 @@ public final class LlamaModel implements FailableModel, GpuWork {
     }
 
     /** In this JVM whatever fornax.isolation says: what a worker loads. */
-    static LlamaModel inProcess(String ggufPath, String mmprojPath, Mode mode, int gpuLayers, int contextSize, int slots) {
-        return new LlamaModel(ggufPath, mmprojPath, mode, gpuLayers, contextSize, null, false, slots);
+    static LlamaModel inProcess(String ggufPath, String mmprojPath, Mode mode, int gpuLayers, int contextSize, int slots,
+                                boolean fullWindowCache) {
+        return new LlamaModel(ggufPath, mmprojPath, mode, gpuLayers, contextSize, null, false, slots, fullWindowCache);
     }
 
     /** Whether this model runs in a worker process. */
@@ -1173,11 +1192,24 @@ public final class LlamaModel implements FailableModel, GpuWork {
      * About how much memory the KV cache of {@code contextTokens} tokens takes for this GGUF (F16 keys and values in
      * every layer, as llama.cpp's default), read from its header without loading it: what a model with slots adds,
      * {@code slots} times its context, besides its weights. Models whose layers are recurrent or share theirs take less.
+     * A sliding-window model's is counted with its window cache as large as the context, as the constructors load it.
      * It loads the engine library in this JVM, as {@link #mediaMarker()} does, even when every model is isolated.
      * @throws IllegalStateException if the file can't be read as a GGUF
      */
     public static long kvCacheBytes(String ggufPath, int contextTokens) {
-        return GgufHeaders.here().kvBytes(ggufPath, contextTokens);
+        return kvCacheBytes(ggufPath, contextTokens, 1, true);
+    }
+
+    /**
+     * {@link #kvCacheBytes(String, int)} for a context of {@code contextTokens} that {@code sequences} share (a model's
+     * slots, each with its share), loaded with or without {@code fullWindowCache}
+     * ({@link #LlamaModel(String, String, int, int, int, boolean)}): without it, a sliding-window model's window layers
+     * count each sequence's window (and a 512-token ubatch) rather than its context, where the header or the
+     * architecture says which layers they are. The difference is what reusing a prompt's start costs such a model.
+     * @throws IllegalStateException if the file can't be read as a GGUF
+     */
+    public static long kvCacheBytes(String ggufPath, int contextTokens, int sequences, boolean fullWindowCache) {
+        return GgufHeaders.here().kvBytes(ggufPath, contextTokens, sequences, fullWindowCache);
     }
 
     /**
@@ -1331,9 +1363,14 @@ public final class LlamaModel implements FailableModel, GpuWork {
      * <pre>
      * request:  {"messages": [...], "tools": [...], "tool_choice": "auto", "max_tokens": 512, "temperature": 0.7, "seed": 1}
      * response: {"message": {"role": "assistant", "content": "...", "reasoning_content": "...", "tool_calls": [...]},
-     *            "finish_reason": "stop|length|tool_calls", "usage": {"prompt_tokens": n, "completion_tokens": n}}
+     *            "finish_reason": "stop|length|tool_calls", "usage": {"prompt_tokens": n, "completion_tokens": n,
+     *            "prompt_tokens_details": {"cached_tokens": n}}}
      * </pre>
      * Messages and tools use OpenAI's chat completions format. onContent (optional) streams the message content.
+     * {@code cached_tokens} of the prompt's were kept from the model's (or slot's) last chat, whose prompt began the same
+     * way, rather than read again: whole 512-token ubatches, so that the reply is the same to the last bit as a whole
+     * read's. A prompt with media, a recurrent or hybrid model's, and a sliding-window model's loaded without its full
+     * window cache ({@link #LlamaModel(String, String, int, int, int, boolean)}) are read whole (0).
      *
      * <p>A model whose template has no tool-call format, which llama.cpp would drop the tools on, calls them through
      * Fornax4j's generic format ({@link GenericTools}): the answer is then streamed whole at the end, one tool is called

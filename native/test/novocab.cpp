@@ -17,10 +17,10 @@ int main(int argc, char ** argv) {
     if (argc != 7) { printf("usage: see novocab.cpp\n"); return 2; }
     void * ll = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL), * tt = dlopen(argv[2], RTLD_NOW | RTLD_LOCAL);
     if (!ll || !tt) { printf("dlopen: %s\n", dlerror()); return 2; }
-    auto create = (void * (*)(const char *, int, int)) dlsym(ll, "fornax_llama_create");
-    auto batched = (void * (*)(const char *, int, int, int)) dlsym(ll, "fornax_llama_create_batched");
+    auto create = (void * (*)(const char *, int, int, int)) dlsym(ll, "fornax_llama_create");
+    auto batched = (void * (*)(const char *, int, int, int, int)) dlsym(ll, "fornax_llama_create_batched");
     auto pooled = (void * (*)(const char *, int, int, int)) dlsym(ll, "fornax_llama_create_pooled");
-    auto mm = (void * (*)(const char *, const char *, int, int)) dlsym(ll, "fornax_llama_create_mm");
+    auto mm = (void * (*)(const char *, const char *, int, int, int)) dlsym(ll, "fornax_llama_create_mm");
     auto destroy = (void (*)(void *)) dlsym(ll, "fornax_llama_destroy");
     auto lerr = (const char * (*)()) dlsym(ll, "fornax_llama_last_error");
     auto tcreate = (void * (*)(const char *, const char *, int, int)) dlsym(tt, "fornax_tts_create");
@@ -29,10 +29,10 @@ int main(int argc, char ** argv) {
     if (!create || !batched || !pooled || !mm || !destroy || !lerr || !tcreate || !tdestroy || !terr) { printf("a symbol is missing\n"); return 2; }
     const char * model = argv[3], * mmproj = argv[6];
     const char * refused = strcmp(argv[4], "-") ? argv[4] : nullptr;
-    void * h = create(model, 0, 64); expect("llama create", h, lerr(), refused); if (h) destroy(h);
+    void * h = create(model, 0, 64, 1); expect("llama create", h, lerr(), refused); if (h) destroy(h);
     if (!refused) return bad;   // the control: the others need a model of their kind
-    h = batched(model, 0, 64, 2); expect("llama batched create", h, lerr(), refused); if (h) destroy(h);
-    h = mm(model, mmproj, 0, 64); expect("llama create with an mmproj", h, lerr(), refused); if (h) destroy(h);
+    h = batched(model, 0, 64, 2, 1); expect("llama batched create", h, lerr(), refused); if (h) destroy(h);
+    h = mm(model, mmproj, 0, 64, 1); expect("llama create with an mmproj", h, lerr(), refused); if (h) destroy(h);
     h = pooled(model, 0, 256, 0); expect("llama pooled create (embeddings)", h, lerr(), refused); if (h) destroy(h);
     if (strcmp(argv[5], "-")) { h = tcreate(model, mmproj, 0, 64); expect("tts create", h, terr(), argv[5]); if (h) tdestroy(h); }
     return bad;

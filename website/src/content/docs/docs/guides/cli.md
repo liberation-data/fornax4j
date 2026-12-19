@@ -286,7 +286,10 @@ unless `--think` is given, as it can reason until `--max-tokens` runs out; a GGU
 given, so add `--no-think` for one. `--effort low`, `medium` or `high` sets how long gpt-oss reasons. Other options:
 `--system`, `--max-tokens`, `--temperature`, `--seed`, `--ctx`, `--gpu-layers` and `--engine jitllm`, which runs the
 model on [jitllm](/docs/guides/jitllm/) instead of llama.cpp, with neither `--gpu-layers` nor `--effort`
-(`fornax chat --help`).
+(`fornax chat --help`). Each turn reads only what is new since the last, the conversation's start kept; a
+sliding-window model (gpt-oss, Gemma 2 to 4) does so with its window cache as large as its context, and
+`--no-full-window-cache` trades that for less memory
+([prompt reuse](/docs/guides/language-models/#a-prompt-that-starts-as-the-last-one-did)).
 
 ## Making things
 

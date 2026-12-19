@@ -116,6 +116,9 @@ class FitTest {
         System.setProperty(setting, lib.toString());
         try {
             for (int ctx : new int[]{0, -1}) assertDoesNotThrow(() -> Fit.llama(args, Path.of("/no/such.gguf"), null, -1, ctx, to));
+            for (int ctx : new int[]{0, -1})   // nor the window cache's, without a full one or with (#1043)
+                for (boolean full : new boolean[]{true, false})
+                    assertDoesNotThrow(() -> Fit.llama(args, Path.of("/no/such.gguf"), null, -1, ctx, full, to));
             assertFalse(err.toString().contains("KV cache"), err.toString());
         } finally {
             if (before == null) System.clearProperty(setting); else System.setProperty(setting, before);

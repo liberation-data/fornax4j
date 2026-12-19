@@ -548,6 +548,13 @@ class CommandsTest {
         assertTrue(err.toString().contains("--port must be from 0 to 65535"), err.toString());
         assertEquals(2, run("server", "--no-discovery=yes"));
         assertTrue(err.toString().contains("--no-discovery doesn't take a value"), err.toString());
+        assertEquals(2, run("server", "--no-full-window-cache", "--port", "70000"));   // a flag too (#1043)
+        assertTrue(err.toString().contains("--port must be from 0 to 65535"), err.toString());
+        assertEquals(2, run("server", "--no-full-window-cache=yes"));
+        assertTrue(err.toString().contains("--no-full-window-cache doesn't take a value"), err.toString());
+        assertEquals(2, run("chat", "qwen3-4b", "hi", "--no-full-window-cache=yes"));   // chat's too, before any download
+        assertTrue(err.toString().contains("--no-full-window-cache doesn't take a value"), err.toString());
+        assertTrue(Chat.USAGE.contains("--no-full-window-cache\n"), Chat.USAGE);
         assertEquals(0, run("server", "--help"));
         assertTrue(out.toString().contains("--no-download-route  refuse POST /v1/models/ID/download"), out.toString());
         assertTrue(out.toString().contains("--allow-downloads"), out.toString());
@@ -558,6 +565,7 @@ class CommandsTest {
         assertTrue(out.toString().contains("--load WHEN          on-request (default)"), out.toString());
         assertTrue(out.toString().contains("--shutdown-seconds N how long stopping"), out.toString());
         assertTrue(out.toString().contains("--no-discovery       don't write server.json"), out.toString());
+        assertTrue(out.toString().contains("--no-full-window-cache\n"), out.toString());
         assertEquals(2, run("server", "-m"));
         assertTrue(err.toString().contains("--model needs a value"), err.toString());
         assertEquals(1, run("server", "-m", "sam2.1-tiny", "--port", "0"));   // refused before anything is downloaded

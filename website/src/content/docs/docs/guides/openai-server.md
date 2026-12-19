@@ -1318,6 +1318,11 @@ the model's header, besides its files). A client that hangs up, or whose deadlin
 A streaming client that reads more slowly than the model generates is never waited for, which would hold up every
 slot: once it falls a whole buffer behind (1024 pieces), its request stops with an error event
 ([overflow](/docs/guides/threading/#streaming)).
+Each slot keeps the start of its last chat's prompt, so a conversation's next turn or a tool call's second round
+reads only what is new ([how](/docs/guides/language-models/#a-prompt-that-starts-as-the-last-one-did)); a model
+without slots does the same with its one. A sliding-window model (gpt-oss, Gemma 2 to 4) does so with its window cache
+as large as its context, about 1.6 GB more for gpt-oss-20b at 64K tokens, which the budget counts;
+`--no-full-window-cache` gives it the window's size instead, and it reads every prompt whole.
 Vision models still answer one request at a time, since a model with slots takes no images yet. Under
 `FORNAX_ISOLATION=process` ([isolation](/docs/guides/isolation/)) each model runs in a worker process of its own,
 and one with slots batches there. The
@@ -1393,6 +1398,11 @@ fornax server [-m MODEL]... [options]
                        jitllm's embedding models: at most 2048)
   --parallel N         chat requests each language model answers at once, decoded together in one batch
                        (default 1); each gets its own --ctx, which --budget-gb counts. Vision models: 1
+  --no-full-window-cache
+                       give a sliding-window model (gpt-oss, Gemma 2 to 4) a window cache of the window's
+                       size, not its context's: less memory (about 1.6 GB less for gpt-oss-20b at 64K
+                       tokens), but each request reads its whole prompt again, where with the full cache
+                       (the default) one that starts as the last did reads only the rest
   --engine E           what runs language and embedding models: llama.cpp (default) or jitllm, a Java
                        engine on the GPU through TornadoVM (needs TORNADOVM_HOME; no tools, JSON
                        schemas, images, --parallel or BERT embedding models such as bge-m3)

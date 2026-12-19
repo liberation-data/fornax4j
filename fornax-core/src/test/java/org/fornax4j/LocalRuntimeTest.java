@@ -76,6 +76,7 @@ class LocalRuntimeTest {
         assertEquals(Duration.ofMinutes(15), d.idleTimeout());
         assertEquals(8192, d.contextSize());
         assertEquals(1, d.parallel());
+        assertTrue(d.fullWindowCache(), "a sliding-window model's window cache as large as its context (#1043)");
         assertEquals(List.of(), d.models());
         assertTrue(d.allowDownloads());
         assertEquals(LocalRuntime.Loading.ON_REQUEST, d.loading(), "a call loads the model it names");

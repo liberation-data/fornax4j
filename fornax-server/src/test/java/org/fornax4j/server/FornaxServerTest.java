@@ -2959,6 +2959,12 @@ class FornaxServerTest {
         assertEquals(5, FornaxServer.builder().budgetBytes(10).settings().pinCapBytes(), "half the budget, not given");
     }
 
+    /** A sliding-window model's window cache is as large as its context unless the builder says otherwise (#1043). */
+    @Test void theRuntimesSettingsCarryTheWindowCache() {
+        assertTrue(FornaxServer.builder().budgetBytes(10).settings().fullWindowCache(), "the default");
+        assertFalse(FornaxServer.builder().budgetBytes(10).fullWindowCache(false).settings().fullWindowCache());
+    }
+
     /**
      * Models load on request unless the builder says they load only when told to, which its runtime's settings carry;
      * /health says which, as the words {@code fornax server --load} takes.

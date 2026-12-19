@@ -88,7 +88,7 @@ class LlamaProviderTest {
     /** Over templates read by a stand-in: a file named qwen3* calls tools and thinks, broken* can't be read, any other neither. */
     LlamaProvider provider(ChatTemplates templates) {
         runtime();
-        return new LlamaProvider(shared, LlamaModel::kvCacheBytes, templates);
+        return new LlamaProvider(shared, (ChatSlots.KvBytes) LlamaModel::kvCacheBytes, templates);
     }
 
     static final ChatTemplates STAND_IN = new ChatTemplates(gguf -> {
@@ -634,6 +634,29 @@ class LlamaProviderTest {
             kvAsked.add(gguf + "@" + tokens);
             return 1000L * tokens;
         });
+    }
+
+    /**
+     * Without a full window cache in the runtime's settings ({@code fornax server --no-full-window-cache}), a chat
+     * model's KV cache is asked for with it off, and its slots: what the model is loaded with (#1043).
+     */
+    @Test
+    void theRuntimesWindowCacheSettingSizesTheKvCache() throws Exception {
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(ModelFolders.none()).offline(true).token(null).build();
+        var d = LocalRuntime.Settings.defaults(hub);
+        shared.put(LocalRuntime.class, new LocalRuntime(new LocalRuntime.Settings(hub, d.budgetBytes(), d.pinCapBytes(),
+                d.idleTimeout(), 2048, 2, false, List.of(), true, d.loading(), d.embeddings(), d.embeddingSha256(), d.wording(),
+                d.pulls(), d.log())));
+        var asked = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        try (var p = new LlamaProvider(shared, (gguf, tokens, sequences, full) -> {
+            asked.add(tokens + "/" + sequences + (full ? " full" : " window"));
+            return 1000L * tokens;
+        }, STAND_IN)) {
+            String chat = gguf("chat.gguf", "general.architecture", "qwen3", "tokenizer.ggml.model", "gpt2");
+            var f = LocalRuntime.in(shared).models().find(chat, Capability.CHAT, false);
+            assertEquals(1000L * 2048 * 2, p.extraBytes(f));
+            assertEquals(List.of(2048 * 2 + "/2 window"), asked);
+        }
     }
 
     /**

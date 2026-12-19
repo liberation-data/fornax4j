@@ -24,7 +24,7 @@ import java.util.function.Consumer;
 /** {@code fornax chat}: one-shot or interactive streaming chat with a GGUF model. */
 final class Chat {
     static final Set<String> OPTIONS = Set.of("system", "max-tokens", "temperature", "seed", "ctx", "gpu-layers", "engine", "effort");
-    static final Set<String> FLAGS = Set.of("think", "no-think", Fit.FLAG);
+    static final Set<String> FLAGS = Set.of("think", "no-think", Fit.FLAG, Fit.NO_FULL_WINDOW_CACHE);
 
     static final String USAGE = """
             usage: fornax chat <model> ["prompt"] [options]
@@ -52,6 +52,10 @@ final class Chat {
               --no-think           answer without reasoning (Qwen3.5, Qwen3's hybrids; others ignore it)
               --effort E           low, medium or high: how long gpt-oss reasons (default its own, medium; llama.cpp
                                    only, refused with jitllm)
+              --no-full-window-cache
+                                   give a sliding-window model (gpt-oss, Gemma 2 to 4) a window cache of the window's
+                                   size, not its context's: less memory, but each turn reads the whole conversation
+                                   again, where with the full cache (the default) it reads only what is new
               --force              load it even if it looks too big for the memory there is""";
 
     static Options options(Args a) {
@@ -105,10 +109,12 @@ final class Chat {
         boolean think = a.has("think");
         Options o = forModel(given, fetched.set() == null ? null : fetched.set().id(), think);
 
-        if (engine != Engine.JITLLM) Fit.llama(a, gguf, null, a.intOption("gpu-layers", -1), a.intOption("ctx", 8192), err);
+        boolean fullWindowCache = !a.has(Fit.NO_FULL_WINDOW_CACHE);
+        if (engine != Engine.JITLLM)
+            Fit.llama(a, gguf, null, a.intOption("gpu-layers", -1), a.intOption("ctx", 8192), fullWindowCache, err);
         err.println("[fornax] loading " + Fmt.name(gguf.toString()));
         long t0 = System.nanoTime();
-        try (var model = engine.load(gguf.toString(), a.intOption("gpu-layers", -1), a.intOption("ctx", 8192))) {
+        try (var model = engine.load(gguf.toString(), a.intOption("gpu-layers", -1), a.intOption("ctx", 8192), fullWindowCache)) {
             err.printf(Locale.ROOT, "[fornax] loaded in %s%n", Fmt.seconds((System.nanoTime() - t0) / 1e9));
             List<Message> history = new ArrayList<>();
             if (system != null) history.add(Message.system(system));
@@ -195,8 +201,9 @@ final class Chat {
     enum Engine {
         LLAMA_CPP, JITLLM;
 
-        Model load(String gguf, int gpuLayers, int ctx) {
-            return this == JITLLM ? Model.of(new JitLlmModel(gguf, ctx)) : Model.of(new LlamaModel(gguf, gpuLayers, ctx));
+        Model load(String gguf, int gpuLayers, int ctx, boolean fullWindowCache) {
+            return this == JITLLM ? Model.of(new JitLlmModel(gguf, ctx))
+                    : Model.of(new LlamaModel(gguf, null, gpuLayers, ctx, 1, fullWindowCache));
         }
     }
 

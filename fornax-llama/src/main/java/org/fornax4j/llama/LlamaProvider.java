@@ -80,7 +80,7 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     /** What each chat model's template can do, which its traits and its tool refusal both read. */
     private final ChatTemplates templates;
 
-    LlamaProvider(Shared shared) { this(shared, LlamaProvider::kvCacheBytes); }
+    LlamaProvider(Shared shared) { this(shared, (ChatSlots.KvBytes) LlamaProvider::kvCacheBytes, ChatTemplates.SHARED); }
 
     /**
      * The KV cache's size, read from the GGUF's header where {@code fornax.isolation} says models run: in this JVM
@@ -90,9 +90,18 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
      *
      * @throws IllegalStateException if the file can't be read as a GGUF
      */
-    public static long kvCacheBytes(String gguf, int contextTokens) {
-        return Isolation.configured() == Isolation.PROCESS ? HeaderReader.SHARED.kvBytes(gguf, contextTokens)
-                : LlamaModel.kvCacheBytes(gguf, contextTokens);
+    public static long kvCacheBytes(String gguf, int contextTokens) { return kvCacheBytes(gguf, contextTokens, 1, true); }
+
+    /**
+     * {@link #kvCacheBytes(String, int)} for a context that {@code sequences} share, with or without a sliding-window
+     * model's full window cache, as {@link LlamaModel#kvCacheBytes(String, int, int, boolean)} says.
+     *
+     * @throws IllegalStateException if the file can't be read as a GGUF
+     */
+    public static long kvCacheBytes(String gguf, int contextTokens, int sequences, boolean fullWindowCache) {
+        return Isolation.configured() == Isolation.PROCESS
+                ? HeaderReader.SHARED.kvBytes(gguf, contextTokens, sequences, fullWindowCache)
+                : LlamaModel.kvCacheBytes(gguf, contextTokens, sequences, fullWindowCache);
     }
 
     /** With the KV cache's size worked out by {@code kvCacheBytes} (GGUF, context tokens): the engine's, but in tests. */
@@ -102,9 +111,15 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
 
     /** With the templates read by {@code templates}: the engine's, but in tests. */
     LlamaProvider(Shared shared, ToLongBiFunction<String, Integer> kvCacheBytes, ChatTemplates templates) {
+        this(shared, (gguf, tokens, sequences, full) -> kvCacheBytes.applyAsLong(gguf, tokens), templates);
+    }
+
+    /** With the KV cache's size worked out by {@code kvCacheBytes} for the slots and window cache a model loads with. */
+    LlamaProvider(Shared shared, ChatSlots.KvBytes kvCacheBytes, ChatTemplates templates) {
         super(shared, EnumSet.of(Capability.CHAT, Capability.VISION, Capability.EMBEDDING, Capability.RERANK,
                 Capability.DECIDE));
-        this.chatSlots = new ChatSlots(runtime().settings().parallel(), kvCacheBytes);
+        var settings = runtime().settings();
+        this.chatSlots = new ChatSlots(settings.parallel(), settings.fullWindowCache(), kvCacheBytes);
         this.templates = templates;
     }
 
@@ -126,15 +141,17 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     /**
      * A chat model with its mmproj when it is a vision model, or with its slots when it has several, or an embedding
      * model or a reranker, all with the context the runtime chose for the load (each slot's; an embedding model's or a
-     * reranker's grows to it only as a text needs it), as the server loads them.
+     * reranker's grows to it only as a text needs it), as the server loads them. A chat model's window cache is as
+     * large as its context unless the runtime's settings say otherwise ({@link LocalRuntime.Settings#fullWindowCache}).
      */
     @Override protected AutoCloseable load(Found f, LocalRuntime.Context c) {
         String gguf = f.file("gguf").toString();
         int context = c.size();
         int slots = slots(f);
-        if (slots > 1) return new LlamaModel(gguf, -1, context, slots);
+        if (slots > 1) return new LlamaModel(gguf, null, -1, context, slots, chatSlots.fullWindowCache());
         return switch (f.use()) {
-            case CHAT -> new LlamaModel(gguf, vision(f) ? f.file("mmproj").toString() : null, -1, context);
+            case CHAT -> new LlamaModel(gguf, vision(f) ? f.file("mmproj").toString() : null, -1, context, 1,
+                    chatSlots.fullWindowCache());
             case EMBEDDING -> new LlamaModel(gguf, -1, context, LlamaModel.Mode.EMBED);
             case RERANK -> new LlamaModel(gguf, -1, context, LlamaModel.Mode.RERANK);
             default -> throw new IllegalStateException(f.id() + ": llama.cpp loads no model for " + f.use() + " here");

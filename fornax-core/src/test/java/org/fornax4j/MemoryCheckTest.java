@@ -191,6 +191,11 @@ class MemoryCheckTest {
         assertEquals(new MemoryCheck.Parts("weights 4.0 GB; working memory isn't counted", 0), MemoryCheck.parts(4 * GB, 0, 0));
         assertEquals(new MemoryCheck.Parts("weights 4.0 GB, with it 1.0 GB, KV cache 2.0 GB, estimated; working memory isn't counted", 2 * GB),
                 MemoryCheck.parts(4 * GB, GB, 2 * GB));
+        // a sliding-window model's window cache at the context's size: what it adds for prompt reuse (#1043)
+        assertEquals(new MemoryCheck.Parts("weights 12.0 GB, KV cache 1.7 GB, estimated (window cache at full context, +1.6 GB, "
+                        + "for prompt reuse); working memory isn't counted", 1_700_000_000L),
+                MemoryCheck.parts(12 * GB, 0, 1_700_000_000L, 1_600_000_000L));
+        assertEquals(MemoryCheck.parts(12 * GB, 0, 2 * GB), MemoryCheck.parts(12 * GB, 0, 2 * GB, 0), "none: nothing said");
     }
 
     @Test void whatFitsSaysNothing() {
@@ -242,6 +247,10 @@ class MemoryCheckTest {
             MemoryCheck.languageModel("fornax_fake", gguf, List.of(), -1, () -> 1L << 60, said::add, machine);
             assertEquals(1, said.size());
             assertTrue(said.get(0).startsWith("m.gguf may not fit: it needs about 1152921504.6 GB"), said.get(0));
+            said.clear();
+            MemoryCheck.languageModel("fornax_fake", gguf, List.of(), -1, () -> 1L << 60, () -> 1L << 59, said::add, machine);
+            assertTrue(said.get(0).contains("estimated (window cache at full context, +576460752.3 GB, for prompt reuse)"),
+                    "the memory line says what the full window cache adds: " + said.get(0));
             MemoryCheck.files("fornax_fake", "x", List.of(gguf), said::add, machine);
             assertTrue(said.stream().noneMatch(s -> s.startsWith("couldn't")), said.toString());
             said.clear();

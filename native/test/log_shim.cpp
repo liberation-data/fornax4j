@@ -26,7 +26,7 @@ int main(int argc, char ** argv) {
     if (!strcmp(kind, "llama_kv")) {
         void * f = dlsym(lib, "fornax_llama_kv_bytes");
         if (!f) { printf("no fornax_llama_kv_bytes\n"); return 2; }
-        int64_t n = ((int64_t (*)(const char *, int)) f)(arg, 512);
+        int64_t n = ((int64_t (*)(const char *, int, int, int)) f)(arg, 512, 1, 1);
         printf("fornax_llama_kv_bytes: %s\n", n < 0 ? "refused" : "read (unexpected)");
         return n < 0 ? 0 : 1;
     }

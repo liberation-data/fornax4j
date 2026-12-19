@@ -232,7 +232,7 @@ class ModelFailedIT {
 
     @Test void aWorkerKeepingOnesMemoryIsEnded() {
         try (var w = new org.fornax4j.Worker("close", org.fornax4j.Worker.Options.DEFAULT)) {
-            var s = w.open(LlamaService.class.getName(), LlamaService.config(gguf, null, Mode.CHAT, 0, 512, 1));
+            var s = w.open(LlamaService.class.getName(), LlamaService.config(gguf, null, Mode.CHAT, 0, 512, 1, true));
             s.invoke("info", new byte[0]);
             long pid = w.pid();
             w.open(Arm.class.getName(), new byte[] {0, 1}).close();

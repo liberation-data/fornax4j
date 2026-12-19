@@ -596,6 +596,16 @@ project(':fornax-llama') {
         jvmArgs '--enable-native-access=ALL-UNNAMED'
         systemProperty 'fornax.library.path', nativeDir.absolutePath
     }
+    // ./gradlew :fornax-llama:promptReuseBench --args=model.gguf: #1043's time to the first token, a prompt's start kept
+    tasks.register('promptReuseBench', JavaExec) {
+        group = 'fornax examples'
+        description = 'Time to the first token for a long prompt, the same again, the same plus two messages, a short one'
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = 'org.fornax4j.llama.PromptReuseBenchmark'
+        javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(25) }
+        jvmArgs '--enable-native-access=ALL-UNNAMED'
+        systemProperty 'fornax.library.path', nativeDir.absolutePath
+    }
 }
 
 project(':fornax-tts') {

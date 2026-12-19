@@ -72,13 +72,16 @@ final class HeaderReader implements AutoCloseable {
     }
 
     /**
-     * The KV cache's bytes, as {@link LlamaModel#kvCacheBytes} says, read in the helper.
+     * The KV cache's bytes, as {@link LlamaModel#kvCacheBytes(String, int, int, boolean)} says, read in the helper.
      * @throws GgufHeaders.Unreadable if the file can't be read as a GGUF, or crashed or hung the helper reading it
      * @throws RuntimeException        if the helper couldn't start, or the reader is closed: nothing said of the file
      */
-    long kvBytes(String gguf, int contextTokens) {
+    long kvBytes(String gguf, int contextTokens, int sequences, boolean fullWindowCache) {
         byte[] out;
-        try { out = invoke("kvBytes", new Wire.Out().string(gguf).integer(contextTokens).toBytes(), HEADER); }
+        try {
+            out = invoke("kvBytes", new Wire.Out().string(gguf).integer(contextTokens).integer(sequences).bool(fullWindowCache)
+                    .toBytes(), HEADER);
+        }
         catch (Failed f) { throw new GgufHeaders.Unreadable(gguf + ": " + f.getMessage()); }
         Wire.In in = new Wire.In(out);
         if (!in.bool()) throw new GgufHeaders.Unreadable(in.string());
