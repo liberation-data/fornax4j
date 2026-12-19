@@ -727,6 +727,13 @@ class InProcessProviderTest {
             assertEquals(path, ((org.fornax4j.api.NotLoadedException) async.getCause()).model());
             assertEquals(List.of(), p.loaded);
 
+            // a model on disk resolves, and is found as resolved, as a call there takes it by name (#1071)
+            Resolved resolved = runtime.resolveForCall(path, Capability.CHAT);
+            Found byResolved = runtime.forCall(resolved);
+            assertEquals(runtime.forCall(path, Capability.CHAT).key(), byResolved.key());
+            assertEquals(Path.of(path).toRealPath(), byResolved.file("gguf"));
+            assertEquals(List.of(), p.loaded, "nothing loaded by resolving or finding it");
+
             runtime.load(runtime.models().findDownloaded(path, Capability.CHAT));
             assertEquals("hi", chat.chat(List.of(Message.user("hi"))).text());
             assertEquals("again", chat.chatAsync(List.of(Message.user("again"))).get(10, TimeUnit.SECONDS).text());
@@ -757,6 +764,22 @@ class InProcessProviderTest {
                     () -> LocalRuntime.in(shared).companionForCall("silero-vad", ModelSet.Kind.VAD));
             assertTrue(vad.getMessage().startsWith("no model silero-vad on disk here: it isn't downloaded")
                     && vad.getMessage().contains("fornax pull silero-vad."), vad.getMessage());
+            // nor is either resolved to a download (#1071)
+            var ref = assertThrows(UnknownModelException.class,
+                    () -> LocalRuntime.in(shared).resolveForCall("org/model-GGUF:Q4_K_M", Capability.CHAT));
+            assertTrue(ref.getMessage().contains("isn't downloaded"), ref.getMessage());
+            assertThrows(UnknownModelException.class,
+                    () -> LocalRuntime.in(shared).resolveCompanionForCall("silero-vad", ModelSet.Kind.VAD));
+            // nor is what was resolved elsewhere, with a file not on disk, downloaded for a call
+            Resolved.File missing = Resolved.File.hub("gguf", "org/model-GGUF", "c".repeat(40), "model-Q4_K_M.gguf",
+                    Resolved.By.SHA256, "a".repeat(64), null, null);
+            Resolved elsewhere = new Resolved("org/model-GGUF:Q4_K_M", Capability.CHAT, List.of(missing),
+                    new LocalModels.Found("CHAT:org/model-GGUF:Q4_K_M", "org/model-GGUF:Q4_K_M", Capability.CHAT, Map.of(),
+                            null), null, false);
+            var resolved = assertThrows(UnknownModelException.class, () -> LocalRuntime.in(shared).forCall(elsewhere));
+            assertTrue(resolved.getMessage().contains("isn't downloaded"), resolved.getMessage());
+            Resolved vadElsewhere = new Resolved("silero-vad", null, List.of(missing.as("model")), null, null, false);
+            assertThrows(UnknownModelException.class, () -> LocalRuntime.in(shared).companionForCall(vadElsewhere));
             assertEquals(List.of(), p.loaded);
         }
     }
