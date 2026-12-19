@@ -169,7 +169,7 @@ linked() {
 # Whether there is a Vulkan driver whose file's name has $1 in it, where the Vulkan loader looks (or NixOS or Flatpak
 # puts them), or the user names the drivers, whatever they're called. Mesa's software one (lvp) is no GPU's.
 # The folders are one colon-separated list, taken apart one at a time rather than split with IFS, so a folder may have a
-# space in it, and an empty one (XDG_CONFIG_DIRS unset, or :: in it) is skipped.
+# glob character (* ? [) in it, and an empty one (XDG_CONFIG_DIRS unset, or :: in it) is skipped.
 icd() (
     [ -z "${VK_DRIVER_FILES:-}${VK_ICD_FILENAMES:-}${VK_ADD_DRIVER_FILES:-}" ] || exit 0
     dirs="${XDG_CONFIG_HOME:-${HOME:-}/.config}:${XDG_CONFIG_DIRS:-}:/etc/xdg:/etc:/usr/local/etc"

@@ -861,8 +861,7 @@ class InstallScriptTest {
 
     @Test
     void checksTheGpuInZsh() throws Exception {
-        // zsh fails a glob that matches nothing, and doesn't split $gpus or the folders a driver may be in, unless the
-        // script runs it as sh
+        // zsh fails a glob that matches nothing, and doesn't split $gpus, unless the script runs it as sh
         withZsh();
         String none = gpuAdvice(null, List.of(), VULKAN);
         assertFalse(none.contains("GPU:"), none);
@@ -1009,6 +1008,10 @@ class InstallScriptTest {
             String out = gpuAdvice("0x10de", List.of(), VULKAN, Map.of(name, "/opt/my.json"));
             assertFalse(out.contains("No Vulkan driver"), name + ": " + out);
         }
+        // but not in /vulkan/icd.d, which an empty folder in a list (:: in it, or a colon at either end) would name
+        String empty = gpuAdvice("0x10de", List.of("/vulkan/icd.d/nvidia_icd.json"), VULKAN,
+                Map.of("XDG_DATA_DIRS", ":/usr/share::/srv/share:", "XDG_CONFIG_DIRS", ""));
+        assertTrue(empty.contains("No Vulkan driver for the NVIDIA GPU"), empty);
     }
 
     @Test
