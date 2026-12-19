@@ -15,8 +15,12 @@ import java.util.stream.Collectors;
  * was named. A name can be spelled several ways (a Hub reference with or without {@code @main}, in another case, with a
  * quant tag or the name of the file the tag picks, before or after it is downloaded, or a path through a link), and
  * each spelling resolves to the same files: for a file on the Hub its repo in lower case, the commit and the path in
- * the repo; for a file on disk outside the Hub cache, its real path. Two values are equal when they are for the same
- * use and the same files in the same roles, whatever names they came from.
+ * the repo; for a file on disk outside the Hub cache, its real path. A path to a file of the Hub cache (a snapshot's
+ * link, or its blob) is the Hub's file, as the reference resolves, when the cache says which snapshot entry it is; a
+ * blob that several entries link to, named by itself, can't say, so it is a file by its real path. Two values are equal
+ * when they are for the same use and the same files in the same roles, whatever names they came from. A rule meant to
+ * hold for every spelling of a file, a blob named by itself included, matches its {@link File#sha256()} (or, for a
+ * file told apart by {@link By#REPO_COMMIT}, its repo, commit and path), which every file has.
  *
  * <p>A value is resolved before anything is downloaded or loaded, so a caller can decide on it first; then
  * {@link LocalModels#find(Resolved)} (or {@link LocalModels#files(Resolved)}) downloads what isn't on disk yet, checked
@@ -116,7 +120,10 @@ public final class Resolved {
 
         /**
          * What tells this file apart, as a string: {@code hf:<repo>@<commit>/<path>} for a file on the Hub,
-         * {@code file:<real path>} for one on disk outside the Hub's files. Never reads the file.
+         * {@code file:<real path>} for one on disk outside the Hub's files, or for a blob of the Hub cache named by
+         * itself that several snapshot entries link to. As that blob's id isn't its Hub file's, a rule meant for every
+         * spelling matches {@link #sha256()} (with {@link #repo()}, {@link #commit()} and {@link #path()} for
+         * {@link By#REPO_COMMIT}). Never reads the file.
          */
         public String id() { return repo != null ? "hf:" + repo + "@" + commit + "/" + path : "file:" + onDisk; }
 

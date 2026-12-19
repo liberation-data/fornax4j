@@ -174,6 +174,55 @@ class ResolvedTest {
     }
 
     /**
+     * A path to a file of the Hub cache (its snapshot's link, the blob itself, or either through a linked folder) is the
+     * Hub's file, as the reference to it resolves: one file, one identity, however it is named.
+     */
+    @Test void aPathIntoTheCacheIsTheReferencesFile() throws Exception {
+        byte[] content = InProcessDownloadTest.chatGguf(2048);
+        String commit = "c".repeat(40), sha = sha256(content);
+        Path root = dir.resolve("hf");
+        Path link = cached(root, REPO, commit, FILE, content, sha);
+        Path blob = link.toRealPath();
+        Path via = Files.createSymbolicLink(dir.resolve("via"), root);
+        Path linkVia = via.resolve(root.relativize(link));
+        var hub = hub(root);
+        Resolved ref = models(hub, false, REPO + ":Q4_K_M").resolve(REPO + ":Q4_K_M", Capability.CHAT, false);
+        for (Path p : List.of(link, blob, linkVia, via.resolve(root.relativize(blob)))) {
+            var m = models(hub, false, p.toString());
+            Resolved r = m.resolve(p.toString(), Capability.CHAT, false);
+            assertEquals(ref, r, p.toString());
+            assertEquals(ref.identity(), r.identity(), p.toString());
+            assertEquals(Optional.of(sha), r.files().getFirst().sha256(), p.toString());
+            assertEquals(blob, m.find(r).file("gguf"), "found as resolved: its real path");
+            assertEquals(0, m.hashes().hashed(), "its blob's name: nothing read");
+        }
+    }
+
+    /**
+     * A blob two snapshots link to, named by itself, can't say which commit it is of: it is by its real path, and its
+     * SHA-256 (its name) is there as for every spelling. Each snapshot's link is the Hub's file at that commit.
+     */
+    @Test void aBlobOfSeveralSnapshotsIsByItsSha256() throws Exception {
+        byte[] content = InProcessDownloadTest.chatGguf(2048);
+        String sha = sha256(content);
+        Path root = dir.resolve("hf");
+        Path first = cached(root, REPO, "c".repeat(40), FILE, content, sha);
+        Path second = cached(root, REPO, "d".repeat(40), FILE, content, sha);
+        Path blob = first.toRealPath();
+        var hub = hub(root);
+        var m = models(hub, false, blob.toString(), first.toString(), second.toString());
+        Resolved.File bare = m.resolve(blob.toString(), Capability.CHAT, false).files().getFirst();
+        assertEquals("file:" + blob, bare.id());
+        assertEquals(Optional.of(sha), bare.sha256());
+        Resolved.File a = m.resolve(first.toString(), Capability.CHAT, false).files().getFirst();
+        Resolved.File b = m.resolve(second.toString(), Capability.CHAT, false).files().getFirst();
+        assertEquals(Optional.of("c".repeat(40)), a.commit());
+        assertEquals(Optional.of("d".repeat(40)), b.commit());
+        assertEquals(a.sha256(), b.sha256());
+        assertEquals(0, m.hashes().hashed());
+    }
+
+    /**
      * A file the Hub serves with another hash after it was resolved isn't downloaded, and a download that doesn't match
      * its hash isn't given: either way nothing is found to load.
      */

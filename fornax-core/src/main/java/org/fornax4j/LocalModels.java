@@ -904,7 +904,8 @@ public final class LocalModels {
     /**
      * The model a name names, for use, resolved to its files ({@link Resolved}) without downloading or loading anything,
      * so that a caller can decide on the model itself, however it was named, before either. Refused as {@link #find}
-     * refuses the name. A path is resolved to its real path; any other name to the files a download of it fetches (a
+     * refuses the name. A path is resolved to its real path, or, for a file of the Hub cache whose snapshot entry is
+     * known, to the Hub's file the reference to it resolves to; any other name to the files a download of it fetches (a
      * catalogue set's, a model known by name's reference's, or the files a reference's tag picks), each as the disk has
      * it or, for one not downloaded, as the Hub names it now: its commit and hash, asked for as a download asks for them.
      * So only a model not wholly on disk asks the Hub, as {@link #find} would to download it, and never with
@@ -922,16 +923,16 @@ public final class LocalModels {
     public Resolved resolve(String model, Capability use, boolean fetch) {
         Found f = find(model, use, false);   // its refusals first, with no network
         if (!fetch && !downloaded(model, use)) findDownloaded(model, use);   // throws, saying it isn't on disk
-        if (!fetch && !f.files().isEmpty() && filesOnDisk(f).isEmpty())   // found before, gone since: not resolved to a download
-            throw notOnDisk(f.id(), downloadName(f.id()));
         String name = canonical(model, use);
         String role = use == Capability.TRANSCRIPTION ? "model" : "gguf";
         if (ModelReferences.isPath(name)) {
             Path real;
             try { real = Path.of(name).toRealPath(); }
             catch (IOException e) { throw new UncheckedIOException(name + ": " + e.getMessage(), e); }
-            return new Resolved(model, use, List.of(Resolved.File.local(role, real, hashes, hub.cacheRoot())), f, null, true);
+            return new Resolved(model, use, List.of(pathFile(role, Path.of(name), real)), f, null, true);
         }
+        if (!fetch && !f.files().isEmpty() && filesOnDisk(f).isEmpty())   // found before, gone since: not resolved to a download
+            throw notOnDisk(f.id(), downloadName(f.id()));
         ModelSet set;
         if (f.set() != null) set = f.set();
         else if (knownByName(use, f.id())) set = byNameSet(f.id(), byName.get(f.id()), sourceByName(f.id()).orElseThrow());
@@ -1074,17 +1075,67 @@ public final class LocalModels {
                 for (ModelSet.Source s : part.sources()) {
                     if (!folder.equals("models--" + s.repo().replace("/", "--")) || !s.file().equals(inRepo)) continue;
                     // a pinned file found in another snapshot is its pinned blob there: the file at the commit pinned
-                    if (s.pinned()) commit = s.revision();
-                    String blob = FileHashes.blobName(file, hub.cacheRoot()).orElse(null);
-                    if (blob != null && Resolved.isGitSha1(blob))   // a git file's blob, named for git's hash
-                        return Resolved.File.hub(role, s.repo(), commit, inRepo, Resolved.By.REPO_COMMIT, null, file, hashes, root);
-                    return Resolved.File.hub(role, s.repo(), commit, inRepo, Resolved.By.SHA256,
-                            blob != null && Resolved.isSha256(blob) ? blob : null, file, hashes, root);
+                    return cacheFile(role, s.repo(), s.pinned() ? s.revision() : commit, inRepo, file);
                 }
             }
         }
         try { return Resolved.File.local(role, file.toRealPath(), hashes, hub.cacheRoot()); }
         catch (IOException e) { throw new UncheckedIOException(file + ": " + e.getMessage(), e); }
+    }
+
+    /** A file of a repo's snapshot in the cache, told apart as its blob's name says: by git's hash, or by its SHA-256. */
+    private Resolved.File cacheFile(String role, String repo, String commit, String inRepo, Path file) {
+        String blob = FileHashes.blobName(file, hub.cacheRoot()).orElse(null);
+        if (blob != null && Resolved.isGitSha1(blob))   // a git file's blob, named for git's hash
+            return Resolved.File.hub(role, repo, commit, inRepo, Resolved.By.REPO_COMMIT, null, file, hashes, hub.cacheRoot());
+        return Resolved.File.hub(role, repo, commit, inRepo, Resolved.By.SHA256,
+                blob != null && Resolved.isSha256(blob) ? blob : null, file, hashes, hub.cacheRoot());
+    }
+
+    /**
+     * The file a path names, by its real path: the Hub's file, as a reference to it resolves, when it is a file of the
+     * cache whose snapshot entry is known for certain (the snapshot entry named, a snapshot's copy, or the one entry
+     * that links to the blob named); else a local file. A blob more than one entry links to, named by itself, can't say
+     * which it is: it stays a local file, with its name as its SHA-256.
+     */
+    private Resolved.File pathFile(String role, Path named, Path real) {
+        try {
+            Path root = hub.cacheRoot().toRealPath();
+            if (real.startsWith(root) && real.getNameCount() >= root.getNameCount() + 3) {
+                Path folder = root.resolve(real.getName(root.getNameCount()));
+                String dir = folder.getFileName().toString();
+                int split = dir.indexOf("--", "models--".length());
+                Path snapshots = folder.resolve("snapshots");
+                List<Path> entries = new java.util.ArrayList<>();
+                if (!dir.startsWith("models--") || split < 0) { /* not a repo's folder */ }
+                else if (real.startsWith(snapshots)) entries.add(real);   // a copy in its snapshot, where links fail
+                else if (FileHashes.blobName(real, root).isPresent()) {
+                    Path parent = named.toAbsolutePath().getParent();
+                    Path entry = parent == null ? null : parent.toRealPath().resolve(named.getFileName());
+                    if (entry != null && entry.startsWith(snapshots)) entries.add(entry);   // the link named
+                    else if (Files.isDirectory(snapshots)) {
+                        try (var walk = Files.walk(snapshots)) {   // the entries that link to the blob named
+                            walk.filter(e -> Files.isSymbolicLink(e) && linksTo(e, real)).forEach(entries::add);
+                        }
+                    }
+                }
+                if (entries.size() == 1 && snapshots.relativize(entries.get(0)).getNameCount() >= 2) {
+                    Path rel = snapshots.relativize(entries.get(0));
+                    String commit = rel.getName(0).toString();
+                    if (Resolved.isGitSha1(commit)) {
+                        String repo = dir.substring("models--".length(), split) + "/" + dir.substring(split + 2);
+                        String inRepo = rel.subpath(1, rel.getNameCount()).toString().replace(java.io.File.separatorChar, '/');
+                        return cacheFile(role, repo, commit, inRepo, real);
+                    }
+                }
+            }
+        } catch (IOException e) { /* the cache can't be read: by its real path */ }
+        return Resolved.File.local(role, real, hashes, hub.cacheRoot());
+    }
+
+    private static boolean linksTo(Path entry, Path real) {
+        try { return entry.toRealPath().equals(real); }
+        catch (IOException e) { return false; }
     }
 
     /** The Hub's or the disk's failure for a name, as {@link #locate} throws it. */
