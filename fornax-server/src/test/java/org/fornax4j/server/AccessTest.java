@@ -85,7 +85,9 @@ class AccessTest {
 
         @Override public void stop() {}
 
-        @Override public Optional<Identifier> identifier() { return Optional.ofNullable(identifier); }
+        @Override public Optional<Identifier> identifier() {
+            return identifier == null ? Optional.empty() : Optional.of(head -> identifier.identify(head));
+        }
 
         @Override public Optional<AccessPolicy> accessPolicy() {
             return policy == null ? Optional.empty() : Optional.of((caller, action) -> {
@@ -320,13 +322,16 @@ class AccessTest {
         p.recorder = e -> { if (failing.get()) throw new IOException("disk full"); };
         start(builder(p).recordFrom("rules").recordWait(true));
         assertEquals(200, chat().statusCode());   // answered before its record failed
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (logged.stream().noneMatch(l -> l.contains("until a record is written")) && System.nanoTime() < deadline)
+            Thread.sleep(10);
         assertEquals(503, chat().statusCode());   // the record can't be written: refused
         failing.set(false);
         assertEquals(503, chat().statusCode());   // refused, and its refusal recorded: records work again
         assertEquals(200, chat().statusCode());
         assertTrue(logged.stream().anyMatch(l -> l.contains("requests are refused (503) until a record is written")),
                 logged.toString());
-        var events = p.events;
+        var events = events(p, 2);   // the last answer can reach the client a moment before its record is in
         assertEquals(List.of(Event.Outcome.REFUSED, Event.Outcome.COMPLETED),
                 events.stream().map(Event::outcome).toList());
     }
@@ -342,6 +347,10 @@ class AccessTest {
         assertTrue(logged.stream().noneMatch(l -> l.startsWith("POST /v1/chat/completions ")), "not ended: " + logged);
         release.countDown();
         assertEquals(200, answer.get(10, TimeUnit.SECONDS).statusCode());
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (logged.stream().noneMatch(l -> l.startsWith("POST /v1/chat/completions ")) && System.nanoTime() < deadline)
+            Thread.sleep(10);
+        // the request ends (its exchange closed, its line logged) once its record is written: the record is in by then
         assertEquals(1, p.events.size());
     }
 
