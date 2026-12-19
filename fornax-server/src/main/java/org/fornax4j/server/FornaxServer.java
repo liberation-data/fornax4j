@@ -323,7 +323,7 @@ public final class FornaxServer implements AutoCloseable {
         Access madeAccess = null;
         try {
             // a supplier named that no plugin supplies, or an allowed-models file refused: before the pool is made
-            this.access = madeAccess = Access.of(b.accessSettings(accessLines), plugins.loaded(), log, b.nanos);
+            this.access = madeAccess = Access.of(b.accessSettings(accessLines), plugins.loaded(), log);
             this.maxBody = Math.min(b.maxBodyBytes, Integer.MAX_VALUE - 8);   // an array's most
             if (b.maxBufferedBytes < b.maxBodyBytes)
                 throw new IllegalArgumentException("maxBufferedBytes (" + b.maxBufferedBytes + ") must be at least maxBodyBytes ("
@@ -834,7 +834,6 @@ public final class FornaxServer implements AutoCloseable {
             status[0] = error(ex, ApiError.server(e));
         } finally {
             release(ex);
-            // before the close: a server that waits for its records holds the request open until its record is written
             // a request that ran no model and wasn't refused (/health, GET /v1/models) isn't a record
             if (context != null && !preflight && (context.refused() || !context.actions().isEmpty())) access.record(org.fornax4j.api.plugin.Event.of(context.caller(),
                     context.actions(), outcome(context, status[0]), status[0], started, clock.instant()));
@@ -849,12 +848,11 @@ public final class FornaxServer implements AutoCloseable {
     /**
      * Who the request is for, into {@code context}: the plugin's that identifies callers, from the request's head
      * ({@link Access#identify}), or the key it carried ({@link Access#byKey}). Refused (a 401 or 503 from the
-     * identifier; a 503 while a server that waits for its records can't write them) with the context marked refused.
+     * identifier) with the context marked refused.
      */
     private void identify(HttpExchange ex, CallContext context, String key) {
         try {
             context.identified(access.identifies() ? access.identify(head(ex)) : Access.byKey(key));
-            if (access.refusingForRecords()) throw Access.recordsUnavailable();
         } catch (ApiError e) {
             context.refuse();
             throw e;
@@ -2617,8 +2615,6 @@ public final class FornaxServer implements AutoCloseable {
         private java.nio.file.Path allowedModelsFile;
         /** Null for the plugins file's, or the default. */
         private Duration accessTimeout;
-        /** Null for the plugins file's, or the default (false). */
-        private Boolean recordWait;
         private boolean discovery;
         private Duration discoveryWait = Discovery.WAIT;
         /** The machine's name for the discovery folder; null for {@link org.fornax4j.api.ServerDiscovery#hostName()}. */
@@ -2783,8 +2779,9 @@ public final class FornaxServer implements AutoCloseable {
          * The plugin that records what was used ({@link org.fornax4j.api.plugin.UsageRecorder}, its
          * {@code ServerPlugin.usageRecorder()}): one event a request, refusals included, and one a call a plugin makes
          * on the server's models; never what was sent or answered. Null (the default) records nothing. The plugins file
-         * may name it instead ({@code record = NAME}). A record that fails is logged, and the request is unaffected,
-         * unless the server waits for its records ({@link #recordWait}).
+         * may name it instead ({@code record = NAME}). Records are written off the requests' threads, one at a time; a
+         * record that fails or doesn't answer in time ({@link #accessTimeout}) is logged, and the request is
+         * unaffected.
          */
         public Builder recordFrom(String plugin) { this.recordPlugin = plugin; return this; }
 
@@ -2802,8 +2799,8 @@ public final class FornaxServer implements AutoCloseable {
          * default) for none: every model runs, as before. With it, an action on a model on neither list is refused
          * (403) before anything loads or downloads, whatever the {@link #decisionFrom} plugin says. {@link #build}
          * fails if it can't be read, is malformed, or, on POSIX, could be written by someone other than root or the
-         * server's user, as for the {@link #keysFile}; while the server runs it is looked at again at most once a
-         * second, and one that turns bad refuses every request for a model (503) until it is good again.
+         * server's user, as for the {@link #keysFile}. It is read once, as the server is built: a change to it is seen
+         * by the next server started.
          */
         public Builder allowedModels(java.nio.file.Path file) { this.allowedModelsFile = file; return this; }
 
@@ -2825,31 +2822,17 @@ public final class FornaxServer implements AutoCloseable {
         }
 
         /**
-         * Whether each request waits for its record ({@link #recordFrom}) before it ends, within the
-         * {@link #accessTimeout}; and while records can't be written (the last one failed or took too long), new
-         * requests, and plugins' calls on the server's models, are refused (503) until one is written again, their
-         * refusals recorded too. Off by default: records
-         * are written off the requests' threads, and one that fails is logged. The plugins file may say it instead
-         * ({@code record-wait = true}).
-         */
-        public Builder recordWait(boolean wait) { this.recordWait = wait; return this; }
-
-        /**
          * The extension points' settings: this builder's, with the plugins file's {@code lines} where it gives none.
          *
-         * @throws IllegalArgumentException for a point, a time limit or a wait given both here and there, differently
+         * @throws IllegalArgumentException for a point or a time limit given both here and there, differently
          */
         Access.Settings accessSettings(PluginsFile.AccessLines lines) {
             var names = new Access.Names(callerPlugin, decisionPlugin, recordPlugin, allowedModelsPlugin).with(lines.names());
             if (accessTimeout != null && lines.timeout() != null && !accessTimeout.equals(lines.timeout()))
                 throw new IllegalArgumentException("the builder's accessTimeout (" + accessTimeout.toMillis() + " ms) and "
                         + "the plugins file's access-timeout-ms (" + lines.timeout().toMillis() + ") differ: give one");
-            if (recordWait != null && lines.recordWait() != null && !recordWait.equals(lines.recordWait()))
-                throw new IllegalArgumentException("the builder's recordWait and the plugins file's record-wait differ: "
-                        + "give one");
             Duration timeout = accessTimeout != null ? accessTimeout : lines.timeout() != null ? lines.timeout() : Access.DEFAULT_TIMEOUT;
-            boolean wait = recordWait != null ? recordWait : lines.recordWait() != null && lines.recordWait();
-            return new Access.Settings(names, allowedModelsFile, timeout, wait);
+            return new Access.Settings(names, allowedModelsFile, timeout);
         }
 
         /**

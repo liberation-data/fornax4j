@@ -120,7 +120,7 @@ class ExtensionPointsTest {
         assertThrows(IllegalArgumentException.class, () -> Action.of(Action.CHAT, "m", null, "a\nb"));
     }
 
-    @Test void anEventHasEveryActionAndAStartedOneHasNoEnd() {
+    @Test void anEventHasEveryActionAndAnEnd() {
         var now = java.time.Instant.now();
         var a = Action.of(Action.CHAT, "m");
         var b = Action.of(Action.IMAGES, "e");
@@ -129,10 +129,6 @@ class ExtensionPointsTest {
         assertEquals(a, e.action(), "the first");
         assertThrows(UnsupportedOperationException.class, () -> e.actions().add(a));
         assertNull(Event.of(null, null, Event.Outcome.REFUSED, 401, now, now).action());
-        var started = Event.started(Caller.of("c"), a, now);
-        assertEquals(Event.Outcome.STARTED, started.outcome());
-        assertNull(started.ended());
-        assertThrows(IllegalArgumentException.class, () -> Event.of(null, List.of(a), Event.Outcome.STARTED, 0, now, now));
         assertThrows(NullPointerException.class, () -> Event.of(null, List.of(a), Event.Outcome.COMPLETED, 200, now, null));
     }
 

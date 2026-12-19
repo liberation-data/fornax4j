@@ -552,46 +552,6 @@ class AccessTest {
                 "once a run of failures: " + logged);
     }
 
-    @Test void waitingARecordThatFailsRefusesRequestsUntilOneIsWritten() throws Exception {
-        var p = new Points("rules");
-        var failing = new java.util.concurrent.atomic.AtomicBoolean(true);
-        p.recorder = e -> { if (failing.get()) throw new IOException("disk full"); };
-        start(builder(p).recordFrom("rules").recordWait(true));
-        assertEquals(503, chat().statusCode());   // its STARTED record can't be written: it doesn't run
-        assertTrue(engines.requests.isEmpty(), "nothing ran");
-        long deadline = System.nanoTime() + 5_000_000_000L;
-        while (logged.stream().noneMatch(l -> l.contains("until a record is written")) && System.nanoTime() < deadline)
-            Thread.sleep(10);
-        assertEquals(503, chat().statusCode());   // the record can't be written: refused
-        failing.set(false);
-        assertEquals(503, chat().statusCode());   // refused, and its refusal recorded: records work again
-        assertEquals(200, chat().statusCode());
-        assertTrue(logged.stream().anyMatch(l -> l.contains("requests are refused (503) until a record is written")),
-                logged.toString());
-        var events = events(p, 3);   // the last answer can reach the client a moment before its record is in
-        assertEquals(List.of(Event.Outcome.REFUSED, Event.Outcome.STARTED, Event.Outcome.COMPLETED),
-                events.stream().map(Event::outcome).toList());
-    }
-
-    @Test void waitingARequestWaitsForItsRecord() throws Exception {
-        var p = new Points("rules");
-        var release = new CountDownLatch(1);
-        p.recorder = e -> release.await(10, TimeUnit.SECONDS);
-        start(builder(p).recordFrom("rules").recordWait(true));
-        var answer = http.sendAsync(HttpRequest.newBuilder(URI.create(server.url() + "/chat/completions"))
-                .POST(HttpRequest.BodyPublishers.ofString(CHAT)).build(), HttpResponse.BodyHandlers.ofString());
-        Thread.sleep(300);
-        assertTrue(logged.stream().noneMatch(l -> l.startsWith("POST /v1/chat/completions ")), "not ended: " + logged);
-        release.countDown();
-        assertEquals(200, answer.get(10, TimeUnit.SECONDS).statusCode());
-        long deadline = System.nanoTime() + 5_000_000_000L;
-        while (logged.stream().noneMatch(l -> l.startsWith("POST /v1/chat/completions ")) && System.nanoTime() < deadline)
-            Thread.sleep(10);
-        // the request ends (its exchange closed, its line logged) once its record is written: the record is in by then,
-        // after the one written before its model ran
-        assertEquals(List.of(Event.Outcome.STARTED, Event.Outcome.COMPLETED), p.events.stream().map(Event::outcome).toList());
-    }
-
     // ---- naming the suppliers ----
 
     @Test void aNamedSupplierMissingOrNotSuppliedStopsTheStart() {
@@ -612,11 +572,10 @@ class AccessTest {
     }
 
     @Test void thePluginsFileNamesSuppliersAndAJarNamedThatIsntThereStopsTheStart() throws Exception {
-        Path file = PluginJars.file(dir, List.of("decision = gone", "access-timeout-ms = 250", "record-wait = true"));
+        Path file = PluginJars.file(dir, List.of("decision = gone", "access-timeout-ms = 250"));
         var contents = PluginsFile.contents(file);
         assertEquals("gone", contents.access().names().decision());
         assertEquals(Duration.ofMillis(250), contents.access().timeout());
-        assertEquals(Boolean.TRUE, contents.access().recordWait());
         var e = assertThrows(IllegalArgumentException.class,
                 () -> FornaxServer.builder().port(0).engines(engines).log(logged::add).plugins(file).build());
         assertTrue(e.getMessage().contains("name plugin gone for its decision"), e.getMessage());
@@ -625,29 +584,24 @@ class AccessTest {
         Path named = PluginJars.file(dir, List.of("decision = rules"));
         var both = assertThrows(IllegalArgumentException.class, () -> builder(p).plugins(named).decisionFrom("other").build());
         assertTrue(both.getMessage().contains("name two plugins for decision: other and rules"), both.getMessage());
-        for (var bad : List.of("decision = Rules", "access-timeout-ms = 0", "record-wait = yes")) {
+        for (var bad : List.of("decision = Rules", "access-timeout-ms = 0", "record-wait = true")) {
             Path f = PluginJars.file(dir, List.of(bad));
             assertThrows(IllegalArgumentException.class, () -> PluginsFile.contents(f), bad);
         }
     }
 
-    @Test void theBuildersTimeLimitAndRecordWaitMustAgreeWithThePluginsFiles() throws Exception {
-        Path file = PluginJars.file(dir, List.of("access-timeout-ms = 250", "record-wait = true"));
+    @Test void theBuildersTimeLimitMustAgreeWithThePluginsFiles() throws Exception {
+        Path file = PluginJars.file(dir, List.of("access-timeout-ms = 250"));
         var lines = PluginsFile.contents(file).access();
         var timeout = assertThrows(IllegalArgumentException.class,
                 () -> FornaxServer.builder().accessTimeout(Duration.ofSeconds(1)).accessSettings(lines));
         assertTrue(timeout.getMessage().contains("accessTimeout (1000 ms) and the plugins file's access-timeout-ms (250)"),
                 timeout.getMessage());
-        var wait = assertThrows(IllegalArgumentException.class,
-                () -> FornaxServer.builder().recordWait(false).accessSettings(lines));
-        assertTrue(wait.getMessage().contains("recordWait and the plugins file's record-wait differ"), wait.getMessage());
         // the same in both, or given in one alone: the one given
-        var same = FornaxServer.builder().accessTimeout(Duration.ofMillis(250)).recordWait(true).accessSettings(lines);
+        var same = FornaxServer.builder().accessTimeout(Duration.ofMillis(250)).accessSettings(lines);
         assertEquals(Duration.ofMillis(250), same.timeout());
-        assertTrue(same.recordWait());
         var builders = FornaxServer.builder().accessTimeout(Duration.ofSeconds(2)).accessSettings(PluginsFile.AccessLines.NONE);
         assertEquals(Duration.ofSeconds(2), builders.timeout());
-        assertFalse(builders.recordWait());
         assertEquals(Access.DEFAULT_TIMEOUT, FornaxServer.builder().accessSettings(PluginsFile.AccessLines.NONE).timeout());
         // the plugins file's range, 1 ms to a minute
         for (var out : List.of(Duration.ZERO, Duration.ofNanos(999_999), Duration.ofMillis(60_001), Duration.ofDays(1))) {
@@ -812,39 +766,6 @@ class AccessTest {
         assertTrue(logged.stream().noneMatch(l -> l.contains("coming faster")), logged.toString());
     }
 
-    @Test void waitingARecordMadeAsTheServerStopsIsDroppedSayingSo() throws Exception {
-        var p = new Points("rules").recording();
-        start(builder(p).recordFrom("rules").recordWait(true));
-        var field = FornaxServer.class.getDeclaredField("access");
-        field.setAccessible(true);
-        var access = (Access) field.get(server);
-        server.close();
-        access.record(new Event(Caller.of("a"), null, Event.Outcome.COMPLETED, 200, java.time.Instant.EPOCH,
-                java.time.Instant.EPOCH, null));
-        assertTrue(logged.stream().anyMatch(l -> l.startsWith("the server is stopping: a record made after plugin rules")),
-                logged.toString());
-        assertTrue(logged.stream().noneMatch(l -> l.contains("failed recording")), logged.toString());
-        assertFalse(access.refusingForRecords());
-    }
-
-    @Test void waitingAPluginsCallsAreRefusedWhileRecordsCantBeWritten() throws Exception {
-        var provider = new Embedding();
-        engines.providers = List.of(provider);
-        var p = new Points("rules");
-        var failing = new java.util.concurrent.atomic.AtomicBoolean(true);
-        p.recorder = e -> { if (failing.get()) throw new IOException("disk full"); };
-        start(builder(p).recordFrom("rules").recordWait(true));
-        var fornax = p.ctx.fornax();
-        // its STARTED record can't be written: it doesn't run
-        var refused = assertThrows(AccessRefusedException.class, () -> fornax.embedder("bge-m3").embed(List.of("x")));
-        assertEquals(503, refused.status());
-        assertEquals(0, provider.embedded.get(), "the refused call never ran");
-        failing.set(false);
-        assertThrows(AccessRefusedException.class, () -> fornax.embedder("bge-m3").embed(List.of("x")));   // its refusal recorded
-        fornax.embedder("bge-m3").embed(List.of("x"));
-        assertEquals(1, provider.embedded.get());
-    }
-
     @Test void aPluginsCallsForARequestAreDecidedAtEachCallAsItsCallersByThePlugin() throws Exception {
         var provider = new Embedding();
         engines.providers = List.of(provider);
@@ -941,34 +862,43 @@ class AccessTest {
         var refused = post("/v1/embeddings", "{\"input\": \"hello\"}");
         assertEquals(403, refused.statusCode());
         assertTrue(refused.body().contains("this model isn't one this server runs for its callers"), refused.body());
-        // a change is seen at the next look
-        Files.writeString(f, "qwen3-embedding-0.6b\n");
-        now.addAndGet(KeysFile.INTERVAL_NANOS);
-        assertEquals(200, post("/v1/embeddings", "{\"input\": \"hello\"}").statusCode());
-        assertEquals(403, chat().statusCode());
     }
 
-    @Test void anAllowedModelsFileThatTurnsBadRefusesEveryModelUntilItIsGoodAgain() throws Exception {
+    /** Read once, at start: a change to it, good or bad, or its deletion, is seen by the next server started. */
+    @Test void theAllowedModelsFileIsReadOnceAtStart() throws Exception {
         Path f = allowedFile("qwen3-4b");
         start(FornaxServer.builder().port(0).engines(engines).log(logged::add).nanos(now::get).allowedModels(f));
         assertEquals(200, chat().statusCode());
-        Files.writeString(f, "qwen3-4b\nbad\u0007line\n");
-        now.addAndGet(KeysFile.INTERVAL_NANOS);
-        var r = chat();
-        assertEquals(503, r.statusCode());
-        assertFalse(r.body().contains("bad"), r.body());
-        now.addAndGet(KeysFile.INTERVAL_NANOS);
-        assertEquals(503, chat().statusCode());
-        assertEquals(1, logged.stream().filter(l -> l.equals("the allowed-models file " + f + " is malformed: line 2 has a "
-                + "control character in it; every request for a model is refused (503) until it is fixed")).count(),
-                "once a change: " + logged);
-        Files.delete(f);
-        now.addAndGet(KeysFile.INTERVAL_NANOS);
-        assertEquals(503, chat().statusCode());
-        Files.writeString(f, "qwen3-4b\n");
-        now.addAndGet(KeysFile.INTERVAL_NANOS);
-        assertEquals(200, chat().statusCode());
-        assertEquals(2, engines.requests.size(), "only the requests the file allowed ran");
+        for (String after : List.of("qwen3-embedding-0.6b\n", "qwen3-4b\nbad\u0007line\n", "")) {
+            if (after.isEmpty()) Files.delete(f);
+            else Files.writeString(f, after);
+            now.addAndGet(60 * KeysFile.INTERVAL_NANOS);
+            assertEquals(200, chat().statusCode(), after);
+            assertEquals(403, post("/v1/embeddings", "{\"input\": \"hello\"}").statusCode(), after);
+        }
+        assertEquals(List.of("allowed models: 1"), logged.stream().filter(l -> l.contains("allowed")).toList(),
+                "read once: " + logged);
+        server.close();
+        Files.writeString(f, "qwen3-embedding-0.6b\n");
+        start(FornaxServer.builder().port(0).engines(engines).log(logged::add).nanos(now::get).allowedModels(f));
+        assertEquals(200, post("/v1/embeddings", "{\"input\": \"hello\"}").statusCode(), "the next server's");
+        assertEquals(403, chat().statusCode());
+    }
+
+    @Test void anAllowedModelsFileThatIsBadAtStartStopsTheStart() throws Exception {
+        Path malformed = allowedFile("qwen3-4b", "bad\u0007line");
+        var e = assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().port(0).engines(engines)
+                .log(logged::add).allowedModels(malformed).build());
+        assertEquals("the allowed-models file " + malformed + " is malformed: line 2 has a control character in it",
+                e.getMessage());
+        Path gone = dir.resolve("no-such-allowed-models");
+        e = assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().port(0).engines(engines)
+                .log(logged::add).allowedModels(gone).build());
+        assertTrue(e.getMessage().startsWith("the allowed-models file " + gone + " "), e.getMessage());
+        Path folder = Files.createDirectories(dir.resolve("allowed-folder"));
+        e = assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().port(0).engines(engines)
+                .log(logged::add).allowedModels(folder).build());
+        assertTrue(e.getMessage().startsWith("the allowed-models file " + folder + " "), e.getMessage());
     }
 
     @Test void aModelIsAllowedByItsFilesSha256() throws Exception {
@@ -1034,56 +964,19 @@ class AccessTest {
         assertNull(ModelDigests.sha256(dir), "a folder has none");
     }
 
-    /** A look that fails unexpectedly refuses every model (null, a 503), logged once, as {@link KeysFile}'s does. */
-    @Test void anAllowedModelsFileLookThatThrowsRefusesEveryModel() throws Exception {
+    /** A read that fails unexpectedly stops the start, naming the file; a good one is the only read. */
+    @Test void anAllowedModelsFileReadThatThrowsStopsTheStart() throws Exception {
         Path f = allowedFile("qwen3-4b");
-        var failing = new java.util.concurrent.atomic.AtomicBoolean();
-        var a = new AllowedModelsFile(f, logged::add, now::get, p -> {
-            if (failing.get()) throw new IllegalStateException("boom");
-            return ApiKeys.read(p);
-        }, ApiKeys.processUid());
-        failing.set(true);
-        now.addAndGet(KeysFile.INTERVAL_NANOS);
-        assertNull(a.current());
-        now.addAndGet(KeysFile.INTERVAL_NANOS);
-        assertNull(a.current());
-        assertEquals(List.of("allowed models: 1", "the allowed-models file " + f + " can't be read (IllegalStateException: "
-                + "boom); every request for a model is refused (503) until it is fixed"), logged);
-        failing.set(false);
-        now.addAndGet(KeysFile.INTERVAL_NANOS);
-        assertEquals(Set.of("qwen3-4b"), a.current());
-    }
-
-    /**
-     * A look stuck in a read holds no lock the others wait on: they go on with the list there is until the look has
-     * gone {@link KeysFile#STALE_NANOS}, then every model is refused, logged once, as {@link KeysFile}'s are.
-     */
-    @Test void aStalledAllowedModelsLookRefusesEveryModelOnceItHasGone5s() throws Exception {
-        Path f = allowedFile("qwen3-4b");
-        var inRead = new CountDownLatch(1);
-        var release = new CountDownLatch(1);
-        var a = new AllowedModelsFile(f, logged::add, now::get, p -> {
-            if (Thread.currentThread().getName().equals("looker")) {
-                inRead.countDown();
-                try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-            }
-            return ApiKeys.read(p);
-        }, ApiKeys.processUid());
-        now.addAndGet(KeysFile.INTERVAL_NANOS);
-        Thread looker = new Thread(a::current, "looker");
-        looker.start();
-        assertTrue(inRead.await(5, TimeUnit.SECONDS));
-        now.addAndGet(KeysFile.STALE_NANOS - 1);
-        assertEquals(Set.of("qwen3-4b"), a.current(), "not stale yet: the list there is");
-        now.addAndGet(1);
-        assertNull(a.current(), "stale: a 503");
-        assertNull(a.current());
-        assertEquals(List.of("allowed models: 1", "the allowed-models file " + f + " has been read for over 5 s without an "
-                + "answer (a stalled file system?); every request for a model is refused (503) until it answers"), logged);
-        release.countDown();
-        looker.join(5000);
-        assertFalse(looker.isAlive());
-        assertEquals(Set.of("qwen3-4b"), a.current(), "answered: the list again");
+        var e = assertThrows(IllegalArgumentException.class, () -> new AllowedModelsFile(f, logged::add, p -> {
+            throw new IllegalStateException("boom");
+        }, ApiKeys.processUid()));
+        assertEquals("the allowed-models file " + f + " can't be read (IllegalStateException: boom)", e.getMessage());
+        var reads = new AtomicInteger();
+        var a = new AllowedModelsFile(f, logged::add, p -> { reads.incrementAndGet(); return ApiKeys.read(p); },
+                ApiKeys.processUid());
+        assertEquals(Set.of("qwen3-4b"), a.allowed());
+        assertEquals(Set.of("qwen3-4b"), a.allowed());
+        assertEquals(1, reads.get(), "read once");
     }
 
     @Test void anAllowedModelsFileOthersMayWriteStopsTheStart() throws Exception {
@@ -1458,21 +1351,6 @@ class AccessTest {
         }));
         assertEquals("revoked", refused.getMessage());
         assertEquals(1, provider.embedded.get(), "the call after the change never ran");
-    }
-
-    // ---- waiting for records: one before the model runs ----
-
-    @Test void waitingAnActionAllowedIsRecordedAsStartedBeforeItRuns() throws Exception {
-        var p = new Points("rules").allowing();
-        var ranBefore = new CopyOnWriteArrayList<Boolean>();
-        p.recorder = e -> { if (e.outcome() == Event.Outcome.STARTED) ranBefore.add(!engines.requests.isEmpty()); };
-        start(builder(p).decisionFrom("rules").recordFrom("rules").recordWait(true));
-        assertEquals(200, chat().statusCode());
-        var events = events(p, 2);
-        assertEquals(List.of(Event.Outcome.STARTED, Event.Outcome.COMPLETED), events.stream().map(Event::outcome).toList());
-        assertEquals(List.of(false), ranBefore, "written before the model ran");
-        assertNull(events.getFirst().ended());
-        assertEquals(List.of(Action.of(Action.CHAT, "qwen3-4b")), events.getFirst().actions());
     }
 
     // ---- bounded calls to the suppliers ----

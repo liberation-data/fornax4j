@@ -37,9 +37,8 @@ import java.util.regex.Pattern;
  * decision = echo
  * record = echo
  * allowed-models = echo
- * # how long each may take to answer, in milliseconds (default 5000); whether requests wait for their records
+ * # how long each may take to answer, in milliseconds (default 5000)
  * access-timeout-ms = 2000
- * record-wait = true
  * </pre>
  *
  * Nothing else is taken: an unknown line is refused, rather than a misspelt setting ignored, and so is a line given
@@ -68,10 +67,10 @@ final class PluginsFile {
 
     /**
      * What the file says of the server's extension points ({@link Access}): the plugin named for each, null for
-     * none; how long each may take, null for the default; whether requests wait for their records, null for the default.
+     * none; and how long each may take, null for the default.
      */
-    record AccessLines(Access.Names names, java.time.Duration timeout, Boolean recordWait) {
-        static final AccessLines NONE = new AccessLines(Access.Names.NONE, null, null);
+    record AccessLines(Access.Names names, java.time.Duration timeout) {
+        static final AccessLines NONE = new AccessLines(Access.Names.NONE, null);
     }
 
     /** All the file says: its plugins, and its extension points' lines. */
@@ -136,7 +135,6 @@ final class PluginsFile {
         boolean dirSet = false;
         Map<String, String> points = new TreeMap<>();
         java.time.Duration timeout = null;
-        Boolean recordWait = null;
         for (String key : p.stringPropertyNames()) {
             String value = p.getProperty(key).strip();
             if (POINTS.contains(key)) {
@@ -153,11 +151,6 @@ final class PluginsFile {
                 timeout = java.time.Duration.ofMillis(ms);
                 continue;
             }
-            if (key.equals("record-wait")) {
-                if (!value.equals("true") && !value.equals("false")) throw bad(file, key, "must be true or false");
-                recordWait = Boolean.valueOf(value);
-                continue;
-            }
             if (key.equals("dir")) {
                 if (value.isEmpty()) throw bad(file, key, "needs a folder");
                 dir = folder.resolve(value);
@@ -167,7 +160,7 @@ final class PluginsFile {
             int dot = key.indexOf('.', "plugin.".length());
             if (!key.startsWith("plugin.") || dot < 0 || dot == key.length() - 1)
                 throw bad(file, key, "isn't a setting here: dir, caller, decision, record, allowed-models, "
-                        + "access-timeout-ms, record-wait, or plugin.NAME.jar, .sha256, .listen or the plugin's own");
+                        + "access-timeout-ms, or plugin.NAME.jar, .sha256, .listen or the plugin's own");
             String name = key.substring("plugin.".length(), dot);
             if (!NAME.matcher(name).matches())
                 throw bad(file, key, "names a plugin " + name + ": a name is lower-case letters, digits and hyphens");
@@ -189,7 +182,7 @@ final class PluginsFile {
         }
         var names = new Access.Names(points.get("caller"), points.get("decision"), points.get("record"),
                 points.get("allowed-models"));
-        return new Contents(List.copyOf(entries), new AccessLines(names, timeout, recordWait));
+        return new Contents(List.copyOf(entries), new AccessLines(names, timeout));
     }
 
     private static byte[] sha256(Path file, String name, String hex) {

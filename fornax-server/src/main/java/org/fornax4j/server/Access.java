@@ -60,7 +60,7 @@ import java.util.function.Supplier;
  * <p>Where it is asked: a request's caller once its Host and Origin are checked, before its body is read
  * ({@link FornaxServer}); its actions after the model's name is resolved and before anything loads or downloads, once
  * per request ({@link AccessEngines}, and {@link GatedProviders} for the plugins' calls, at each call); its record as
- * it is answered, and, waiting for records, a {@link Event.Outcome#STARTED} one before each action allowed runs.
+ * it is answered, written off the request's thread.
  *
  * <p>Every decision is taken in a context ({@link CallContext}): a request's, a plugin's call's, or the server's own
  * ({@link #SERVER}). Work that reaches the rules in none is refused ({@link #decideHere}) and its call site logged, so
@@ -109,11 +109,9 @@ final class Access implements AutoCloseable {
      * @param names             the plugin named for each point
      * @param allowedModelsFile the allowed-models file, or null for none
      * @param timeout           how long a supplier may take to answer
-     * @param recordWait        whether each request waits for its record, and requests are refused while records
-     *                          can't be written
      */
-    record Settings(Names names, java.nio.file.Path allowedModelsFile, Duration timeout, boolean recordWait) {
-        static final Settings NONE = new Settings(Names.NONE, null, DEFAULT_TIMEOUT, false);
+    record Settings(Names names, java.nio.file.Path allowedModelsFile, Duration timeout) {
+        static final Settings NONE = new Settings(Names.NONE, null, DEFAULT_TIMEOUT);
 
         Settings {
             Objects.requireNonNull(names, "names");
@@ -146,7 +144,7 @@ final class Access implements AutoCloseable {
      * otherwise find {@link Settings#NONE} not yet made.
      */
     static final Access NONE = new Access(null, null, null, null, null,
-            new Settings(Names.NONE, null, DEFAULT_TIMEOUT, false), s -> {});
+            new Settings(Names.NONE, null, DEFAULT_TIMEOUT), s -> {});
 
     private final Supplied<Identifier> identifier;
     private final Supplied<AccessPolicy> policy;
@@ -154,13 +152,12 @@ final class Access implements AutoCloseable {
     private final Supplied<AllowedModels> list;
     private final AllowedModelsFile file;
     private final Duration timeout;
-    private final boolean recordWait;
     private final Consumer<String> log;
     /** Where the suppliers are called, each bounded; null with none. */
     private final ExecutorService calls;
-    /** Where records are written off the requests' threads, one at a time, in order; null when not. */
+    /** Where records are written off the requests' threads, one at a time, in order; null without a recorder. */
     private final ThreadPoolExecutor records;
-    /** Whether the last record written failed: logged once a run of them, and, waiting, refusing requests. */
+    /** Whether the last record written failed: logged once a run of them. */
     private final AtomicBoolean recordsFailing = new AtomicBoolean();
     /** Whether a record has been dropped for a full queue since the last written: logged once a run of them. */
     private final AtomicBoolean recordsDropped = new AtomicBoolean();
@@ -175,11 +172,10 @@ final class Access implements AutoCloseable {
         this.list = list;
         this.file = file;
         this.timeout = settings.timeout();
-        this.recordWait = settings.recordWait();
         this.log = log;
         boolean any = identifier != null || policy != null || recorder != null || list != null;
         this.calls = any ? Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("fornax-access-", 0).factory()) : null;
-        this.records = recorder != null && !recordWait ? new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+        this.records = recorder != null ? new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<>(RECORD_QUEUE), r -> {
                     Thread t = new Thread(r, "fornax-access-records");
                     t.setDaemon(true);
@@ -194,8 +190,7 @@ final class Access implements AutoCloseable {
      *                                  that throws as it is asked for its supplier, or one that supplies none; and as
      *                                  {@link AllowedModelsFile} refuses its file
      */
-    static Access of(Settings s, java.util.List<Plugins.Loaded> plugins, Consumer<String> log,
-                     java.util.function.LongSupplier nanos) {
+    static Access of(Settings s, java.util.List<Plugins.Loaded> plugins, Consumer<String> log) {
         Names n = s.names();
         if (n.allowedModels() != null && s.allowedModelsFile() != null)
             throw new IllegalArgumentException("the server has an allowed-models file (" + s.allowedModelsFile()
@@ -206,7 +201,7 @@ final class Access implements AutoCloseable {
         var policy = supplied(plugins, n.decision(), "decision", "accessPolicy", ServerPlugin::accessPolicy, t);
         var recorder = supplied(plugins, n.record(), "record", "usageRecorder", ServerPlugin::usageRecorder, t);
         var list = supplied(plugins, n.allowedModels(), "allowed-models", "allowedModels", ServerPlugin::allowedModels, t);
-        AllowedModelsFile file = s.allowedModelsFile() == null ? null : new AllowedModelsFile(s.allowedModelsFile(), log, nanos);
+        AllowedModelsFile file = s.allowedModelsFile() == null ? null : new AllowedModelsFile(s.allowedModelsFile(), log);
         for (var named : java.util.List.of(Optional.ofNullable(id), Optional.ofNullable(policy),
                 Optional.ofNullable(recorder), Optional.ofNullable(list)))
             named.ifPresent(x -> log.accept("plugin " + x.plugin() + " supplies the server's "
@@ -297,26 +292,18 @@ final class Access implements AutoCloseable {
     /**
      * Decides {@code kind} on the model {@code id} for {@code context}'s caller, by plugin {@code via} (null for the
      * server's routes and its own work): once in a request's context, at each call in a plugin's
-     * ({@link CallContext}); the allowed-models list first, then the policy. Waiting for records, an action allowed
-     * has a {@link Event.Outcome#STARTED} record written before it runs, and is refused (503) where that can't be.
-     * {@code sha256} gives the model file's SHA-256, or null; asked at most once, and only
+     * ({@link CallContext}); the allowed-models list first, then the policy. {@code sha256} gives the model file's SHA-256, or null; asked at most once, and only
      * where it is read: with a policy or a recorder, which may read it from the action, or where the allowed-models list
      * doesn't have the id and has a SHA-256 on it. So a list of ids alone never has a model's file hashed.
      *
      * @throws ApiError a 403 for a refusal, with the policy's reason or the list's; a 503 where a supplier failed, didn't
-     *                  answer in time, or gave null, or the allowed-models file isn't good, and while a server that
-     *                  waits for its records can't write them ({@link #refusingForRecords}), or its STARTED record
+     *                  answer in time, or gave null
      */
     void decide(CallContext context, String kind, String id, String via, Supplier<String> sha256, Engines engines) {
         ApiError kept = context.decided(Action.of(kind, id, null, via));
         if (kept == null) {
             Decided d = decideNow(context.caller(), kind, id, via, sha256, engines);
-            ApiError outcome = d.outcome();
-            // waiting for records: one that says it runs, before it runs, or it doesn't
-            if (outcome == CallContext.ALLOWED && recordWait && recorder != null
-                    && !recordNow(Event.started(context.caller(), d.action(), context.started())))
-                outcome = recordsUnavailable();
-            kept = context.decide(d.action(), outcome);
+            kept = context.decide(d.action(), d.outcome());
         }
         if (kept != CallContext.ALLOWED) throw kept;
     }
@@ -476,15 +463,9 @@ final class Access implements AutoCloseable {
         Action action = Action.of(kind, id, read ? digest(sha256) : null, via);
         // every context is identified before it decides
         if (caller == null) return new Decided(action, unidentified());
-        // a plugin's calls, which no request's identification refused: held to the records as requests are
-        if (refusingForRecords()) return new Decided(action, recordsUnavailable());
         Set<String> allowed = null;
-        if (file != null) {
-            allowed = file.current();
-            if (allowed == null)
-                return new Decided(action,
-                        unavailable("the server's list of the models it runs can't be read just now"));
-        } else if (list != null) {
+        if (file != null) allowed = file.allowed();
+        else if (list != null) {
             try { allowed = call(list, () -> list.supplier().allowedModels()); }
             catch (Exception e) {
                 failed(list, "listing the allowed models", e);
@@ -527,25 +508,13 @@ final class Access implements AutoCloseable {
 
     // ---- record ----
 
-    /** Whether requests are refused now, as their records can't be written and the server waits for them. */
-    boolean refusingForRecords() { return recordWait && recordsFailing.get(); }
-
-    /** A 503 while records can't be written ({@link #refusingForRecords}). */
-    static ApiError recordsUnavailable() {
-        return unavailable("the server can't keep its records just now");
-    }
-
     /**
-     * Records {@code event}: waiting for it, within the time limit, when the settings say, else on the records' own
-     * thread; nothing without a recorder. A record that fails is logged, once a run of them; as is one dropped, for a
-     * full queue or as the server is stopping ({@link #close}).
+     * Records {@code event} on the records' own thread, never waiting for it; nothing without a recorder. A record that
+     * fails is logged, once a run of them; as is one dropped, for a full queue or as the server is stopping
+     * ({@link #close}).
      */
     void record(Event event) {
         if (recorder == null) return;
-        if (recordWait) {
-            recordNow(event);
-            return;
-        }
         try {
             // each within the time limit, so one that hangs is a record failed, not every record after it stopped
             records.execute(() -> {
@@ -562,19 +531,6 @@ final class Access implements AutoCloseable {
         }
     }
 
-    /** Writes {@code event} and waits for it, within the time limit: whether it was written. */
-    private boolean recordNow(Event event) {
-        try {
-            call(recorder, () -> { recorder.supplier().record(event); return null; });
-            recorded();
-            return true;
-        } catch (Exception e) {
-            if (calls.isShutdown()) stopping();   // closed before it was written or while it was: not the plugin's failure
-            else recordFailed(e);
-            return false;
-        }
-    }
-
     /** Logs, once, a record dropped as the server is stopping ({@link #close}). */
     private void stopping() {
         if (recordsDropped.compareAndSet(false, true))
@@ -584,13 +540,12 @@ final class Access implements AutoCloseable {
     private void recorded() {
         recordsDropped.set(false);
         if (recordsFailing.compareAndSet(true, false))
-            log.accept("plugin " + recorder.plugin() + " records again" + (recordWait ? ": requests are answered" : ""));
+            log.accept("plugin " + recorder.plugin() + " records again");
     }
 
     private void recordFailed(Throwable e) {
         if (recordsFailing.compareAndSet(false, true))
-            log.accept("plugin " + recorder.plugin() + " failed recording a request: " + why(e)
-                    + (recordWait ? "; requests are refused (503) until a record is written" : ""));
+            log.accept("plugin " + recorder.plugin() + " failed recording a request: " + why(e));
     }
 
     // ---- calls ----

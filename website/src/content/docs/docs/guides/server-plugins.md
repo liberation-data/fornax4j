@@ -248,7 +248,7 @@ point; with none named, the server behaves as it always has.
 |---|---|---|---|
 | Who is asking (`caller`) | `identifier()`: an `Identifier`, a `Caller` from the request's head | once per request, after the `Host` and `Origin` checks and before the body is read | the API key: its name in the keys file, `(open)` with no keys |
 | Whether they may (`decision`) | `accessPolicy()`: an `AccessPolicy`, a `Decision` on a `Caller` and an `Action` | once per request (at each call for a plugin's), after the model's name is resolved and before anything loads or downloads | allowed |
-| What was done (`record`) | `usageRecorder()`: a `UsageRecorder`, given an `Event` | once per request that decided an action or was refused, as it ends (off the request's thread unless `record-wait`) | nothing recorded |
+| What was done (`record`) | `usageRecorder()`: a `UsageRecorder`, given an `Event` | once per request that decided an action or was refused, as it ends, off the request's thread | nothing recorded |
 | Which models may run (`allowed-models`) | `allowedModels()`: an `AllowedModels`, the ids and SHA-256s allowed | with each decision, before the policy | an `--allowed-models FILE`, or every model |
 
 Make the types with their factories (`Caller.of`, `Action.of`, `Decision.allow` and `refuse`, `Event.of`): a later
@@ -301,8 +301,6 @@ decision = sign-in
 record = usage
 # how long each may take to answer, in milliseconds (default 5000)
 access-timeout-ms = 2000
-# whether requests wait for their records (default false)
-record-wait = true
 ```
 
 A plugin named that the server hasn't, that fails to load, or that doesn't supply its point stops the server from
@@ -317,10 +315,7 @@ off by a rule changed meanwhile.
 
 Records are written off the requests' threads, each within the time limit, and may land a moment after the response;
 one that fails, takes too long, or finds 10,000 records already waiting is logged (once a run of them) and the request
-goes on. A recorder is called on many threads at once. With `record-wait`, each request waits for its record; before
-each action allowed runs, a `STARTED` record (no end time yet) is written, and the action refused (503) if it can't
-be; and while records can't be written the server refuses requests and plugins' calls on its models (503) until one
-is written again.
+goes on. A request never waits for its record.
 
 The SHA-256 an action carries, and an allowed-models list's SHA-256 lines, are the file's as it is decided; the engine
 opens it a moment later. A model file's hash is kept while its size, its times and, where the file system has them,
@@ -329,8 +324,10 @@ trusted as the server is: keep model folders writable only by the server's user 
 
 Without a plugin for it, `fornax server --allowed-models FILE` (`FornaxServer.builder().allowedModels(path)`) gives
 the list: one model to a line, its id as `GET /v1/models` lists it or the SHA-256 of its file, `#` for a comment. It
-says what runs, so it is held to the keys file's rules on who may write it, and is looked at again at most once a
-second while the server runs.
+says what runs, so it is held to the keys file's rules on who may write it. It is read once, at start: one that
+can't be read, isn't safe or is malformed stops the server from starting, and a change to it is seen by the next
+server started. A plugin's list (`allowedModels()`) is asked at each decision instead, so it may change while the
+server runs.
 
 ## A plugin from the app's own code
 

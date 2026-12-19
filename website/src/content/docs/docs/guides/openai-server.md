@@ -1374,8 +1374,8 @@ fornax server [-m MODEL]... [options]
                        written by no one else; see the server guide's Plugins
   --allowed-models F   run only the models the file F lists: one to a line, each a model's id as
                        GET /v1/models lists it, or the SHA-256 of its file (# for a comment); others
-                       are refused (403) before anything loads; the file and its folders must be
-                       root's or the server's user's, written by no one else
+                       are refused (403) before anything loads; read once, at start; the file and
+                       its folders must be root's or the server's user's, written by no one else
   --voice-plugin NAME  serve voice on this computer through the plugin NAME (one that listens and
                        speaks): GET /api/voice, and voice-only keys per user at /api/voice/keys,
                        beside /v1 and under its keys; see the server guide's Plugins
@@ -1720,8 +1720,8 @@ Without a plugin, `--allowed-models FILE` runs only the models the file lists, o
 loads or downloads, on every route, for a load, an unload, a pin, an unpin, a download or a download's cancel, and for the calls plugins make.
 A model given with `-m` that the file doesn't list stops the server from starting; a saved pin it doesn't list isn't
 pinned again (logged). A reference matches however it is spelled (`Owner/Repo@main:Q4_K_M` is `owner/repo:q4_k_m`). The file is held
-to the keys file's rules on who may write it, and read again within a second of a change; while it can't be read, or
-a read of it hangs for 5 s, every model is refused (503). A model in the Hugging Face cache is known by the SHA-256 its
+to the keys file's rules on who may write it, and read once, at start: one that can't be read, isn't safe or is
+malformed stops the server from starting, and a change to it is seen by the next server started. A model in the Hugging Face cache is known by the SHA-256 its
 blob is named by; any other model file is hashed the first time a SHA-256 on the list is checked against it (a read
 of the whole file, once while it is unchanged), and never for a list of ids alone.
 

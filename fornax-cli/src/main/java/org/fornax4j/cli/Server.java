@@ -84,8 +84,8 @@ final class Server {
                                    written by no one else; see the server guide's Plugins
               --allowed-models F   run only the models the file F lists: one to a line, each a model's id as
                                    GET /v1/models lists it, or the SHA-256 of its file (# for a comment); others
-                                   are refused (403) before anything loads; the file and its folders must be
-                                   root's or the server's user's, written by no one else
+                                   are refused (403) before anything loads; read once, at start; the file and
+                                   its folders must be root's or the server's user's, written by no one else
               --voice-plugin NAME  serve voice on this computer through the plugin NAME (one that listens and
                                    speaks): GET /api/voice, and voice-only keys per user at /api/voice/keys,
                                    beside /v1 and under its keys; see the server guide's Plugins
