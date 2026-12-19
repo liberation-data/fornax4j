@@ -154,7 +154,8 @@ public final class NativeLibrary {
         String m = "Fornax could not find " + file + " (searched " + dirs + " and the classpath for a "
                 + "fornax-natives jar). ";
         if (platform.equals("macos-x86_64"))
-            return m + "Fornax runs on Macs with Apple silicon only, not Intel Macs: it has no natives for them.";
+            return m + "Fornax runs on Macs with Apple silicon only, not Intel Macs: it has no natives for them. On an "
+                    + "Apple-silicon Mac, run an arm64 (aarch64) JDK rather than an x86_64 one under Rosetta.";
         return m + "Add the org.fornax4j:fornax-natives-<os>-<arch>-<backend> dependency, or set "
                 + "-Dfornax.library.path=<dir> (or FORNAX_LIBRARY_PATH) or -Dfornax." + name + ".lib=<file> to a full path.";
     }

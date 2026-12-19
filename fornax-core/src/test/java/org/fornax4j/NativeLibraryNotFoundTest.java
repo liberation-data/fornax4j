@@ -16,6 +16,7 @@ class NativeLibraryNotFoundTest {
     void anIntelMacIsToldThereAreNoNativesForIt() {
         String m = NativeLibrary.notFound("fornax_llama", "libfornax_llama.dylib", List.of("/x"), "macos-x86_64");
         assertTrue(m.contains("Apple silicon only, not Intel Macs"), m);
+        assertTrue(m.contains("arm64 (aarch64) JDK"), m);
         assertFalse(m.contains("build.sh") || m.contains("fornax.library.path"), m);
         assertFalse(m.contains("fornax-natives-<os>"), m);
     }
