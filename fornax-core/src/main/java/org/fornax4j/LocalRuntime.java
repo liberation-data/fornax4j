@@ -1097,15 +1097,16 @@ public final class LocalRuntime implements AutoCloseable {
         Map<Path, Pinned> before = before(beside);
         decide(g.gate(), beside, Gate.Kind.RUN);
         Map<Path, Pinned> pinned = same(beside, before, pins(beside, Map.of(role, real)));
-        Map<Path, Pinned> files = new LinkedHashMap<>(base.files());
-        files.remove(f.files().get(role));
-        files.putAll(pinned);
         Pinned p = pinned.get(real);
         Found keyed = new Found(LocalModels.variantKey(f.key(), role, p.real(), p.sha256()), v.id(), v.use(), v.files(),
                 v.set());
-        synchronized (decided) {   // kept only as the gate set now decided, on the model as it decided on it
-            if (gating.epoch() == g.epoch() && decided.get(f) == base) {
-                decided.put(keyed, new Decided(base.model(), files));
+        synchronized (decided) {   // kept only as the gate set now decided, with the model's own decision still held
+            Decided now = decided.get(f);
+            if (gating.epoch() == g.epoch() && now != null) {
+                Map<Path, Pinned> files = new LinkedHashMap<>(now.files());
+                files.remove(f.files().get(role));
+                files.putAll(pinned);
+                decided.put(keyed, new Decided(now.model(), files));
                 prune();
                 return keyed;
             }
