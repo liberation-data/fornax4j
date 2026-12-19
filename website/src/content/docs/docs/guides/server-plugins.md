@@ -246,7 +246,8 @@ point; with none named, the server behaves as it always has.
 An `Action` names the kind of work (`chat`, `embed`, `images`, `speak`, `transcribe`, `load`, `pin`, `download`, ...)
 and the model by the id `GET /v1/models` lists it by, with its file's SHA-256 where it is on disk, so an alias, a
 reference and a path that name one model can't be told apart to get round a rule. Every route is decided, a request
-that names no model with the default model it gets, and so are the calls plugins make through `ctx.fornax()`. An
+that names no model with the default model it gets, an image request that names a text encoder in place of its
+model's own on that model too, and so are the calls plugins make through `ctx.fornax()`. An
 `Event` says who asked, for what, how it ended and when: never what was sent or answered.
 
 The plugins file names the plugin for each point (the builder's `callerFrom`, `decisionFrom`, `recordFrom` and

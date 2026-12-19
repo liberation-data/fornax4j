@@ -186,6 +186,59 @@ class AccessTest {
         assertTrue(engines.managed.isEmpty(), "nothing loaded or pinned: " + engines.managed);
     }
 
+    @Test void anImageRequestsTextEncoderIsDecidedAsItsModelIs() throws Exception {
+        var p = new Points("rules");
+        p.policy = (c, a) -> a.model().equals("someone/enc-GGUF:Q8_0") ? Decision.refuse("not that encoder") : Decision.allow();
+        start(builder(p).decisionFrom("rules"));
+        String body = "{\"model\": \"flux2-klein\", \"prompt\": \"p\", \"size\": \"64x64\", \"text_encoder\": \"%s\"}";
+        var r = post("/v1/images/generations", body.formatted("someone/enc-GGUF:Q8_0"));
+        assertEquals(403, r.statusCode(), r.body());
+        assertTrue(engines.requests.isEmpty(), "nothing drawn");
+        assertEquals(200, post("/v1/images/generations", body.formatted("someone/other-GGUF:Q8_0")).statusCode());
+        assertEquals(List.of("flux2-klein", "someone/enc-GGUF:Q8_0", "flux2-klein", "someone/other-GGUF:Q8_0"),
+                p.asked.stream().map(Action::model).toList());
+        assertEquals(Set.of(Action.IMAGES), p.asked.stream().map(Action::kind).collect(java.util.stream.Collectors.toSet()));
+    }
+
+    @Test void aPluginsImageRequestsTextEncoderIsDecidedAsItsModelIs() throws Exception {
+        var drawn = new AtomicInteger();
+        engines.providers = List.of(new LocalProvider() {
+            @Override public Set<Capability> capabilities() { return Set.of(Capability.IMAGE); }
+
+            @Override public Model open(String id) {
+                return new org.fornax4j.api.ImageMaker() {
+                    @Override public List<org.fornax4j.api.Image> generate(org.fornax4j.api.ImageRequest request) {
+                        drawn.incrementAndGet();
+                        return List.of();
+                    }
+
+                    @Override public java.util.concurrent.CompletableFuture<List<org.fornax4j.api.Image>> generateAsync(
+                            org.fornax4j.api.ImageRequest request, java.util.function.Consumer<org.fornax4j.api.Progress> progress) {
+                        return java.util.concurrent.CompletableFuture.completedFuture(generate(request));
+                    }
+
+                    @Override public String id() { return id; }
+
+                    @Override public Set<Capability> capabilities() { return Set.of(Capability.IMAGE); }
+                };
+            }
+
+            @Override public List<ModelInfo> models() { return List.of(); }
+
+            @Override public void close() {}
+        });
+        var p = new Points("rules");
+        p.policy = (c, a) -> a.model().equals("/models/enc.gguf") ? Decision.refuse("not that encoder") : Decision.allow();
+        start(builder(p).decisionFrom("rules"));
+        var maker = p.ctx.fornax().open("flux2-klein").as(org.fornax4j.api.ImageMaker.class);
+        var request = org.fornax4j.api.ImageRequest.of("p").withSize(64, 64);
+        assertThrows(AccessRefusedException.class, () -> maker.generate(request.withTextEncoder("/models/enc.gguf")));
+        assertEquals(0, drawn.get(), "the refused call never ran");
+        maker.generate(request);
+        assertEquals(1, drawn.get());
+        assertEquals(List.of("flux2-klein", "/models/enc.gguf", "flux2-klein"), p.asked.stream().map(Action::model).toList());
+    }
+
     @Test void aVideoJobIsMadeUnderItsRequestsDecision() throws Exception {
         var seen = new AtomicReference<CallContext>();
         var made = new CountDownLatch(1);

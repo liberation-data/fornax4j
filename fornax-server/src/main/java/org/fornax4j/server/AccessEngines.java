@@ -31,7 +31,8 @@ import java.util.function.Consumer;
  * downloads a model first decides its action on the model's id, as {@link Engines#canonical} resolves the name, for
  * the caller of the request it runs for ({@link CallContext}), and only then calls the engines, so nothing is loaded
  * or downloaded for an action refused. A request that names no model gets the default model before it comes here
- * ({@link Engines#defaultModel}), so that is decided too. A request's checks and its run ({@code checkChat} then
+ * ({@link Engines#defaultModel}), so that is decided too; an image request that names a text encoder in place of its
+ * model's own ({@code text_encoder}) has its action decided on that model as well, as its file runs too. A request's checks and its run ({@code checkChat} then
  * {@code chat}) are one decision, as the context keeps what was decided. Work with no context is the server's own (its
  * start, its saved pins), and isn't decided.
  *
@@ -90,16 +91,19 @@ final class AccessEngines implements Engines {
 
     @Override public List<Image> images(String model, ImageJob job, Consumer<Progress> progress, Stopper stop) {
         gate(Action.IMAGES, model);
+        gate(Action.IMAGES, job.textEncoder());   // a text encoder it names in the model's own's place runs too
         return engines.images(model, job, progress, stop);
     }
 
     @Override public List<Image> edit(String model, EditJob job, Consumer<Progress> progress, Stopper stop) {
         gate(Action.EDIT, model);
+        gate(Action.EDIT, job.image().textEncoder());
         return engines.edit(model, job, progress, stop);
     }
 
     @Override public void checkEdit(String model, EditJob job) {
         gate(Action.EDIT, model);
+        gate(Action.EDIT, job.image().textEncoder());
         engines.checkEdit(model, job);
     }
 

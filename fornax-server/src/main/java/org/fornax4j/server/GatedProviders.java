@@ -7,8 +7,10 @@ import org.fornax4j.api.Detector;
 import org.fornax4j.api.Download;
 import org.fornax4j.api.DownloadProgress;
 import org.fornax4j.api.Embedder;
+import org.fornax4j.api.ImageEditRequest;
 import org.fornax4j.api.ImageEditor;
 import org.fornax4j.api.ImageMaker;
+import org.fornax4j.api.ImageRequest;
 import org.fornax4j.api.Model;
 import org.fornax4j.api.ModelInfo;
 import org.fornax4j.api.Reranker;
@@ -45,7 +47,8 @@ import java.util.function.Supplier;
  * The server's providers as a plugin's {@code Fornax} runs on them ({@code PluginContext.fornax()}), with the server's
  * access rules in front ({@link Access}): a plugin's calls go round the server's routes, and so round
  * {@link AccessEngines}, so they are decided here, by the same rules. Each call on a model it opened (a chat, a
- * transcription, ...) is decided as the call is made, before the provider loads or downloads anything, as are a load,
+ * transcription, ...) is decided as the call is made, before the provider loads or downloads anything (an image
+ * request's text encoder named in place of its model's own as well), as are a load,
  * a pin and a download; listing and the rest pass through. A call is decided for the caller of the context it runs in:
  * one a plugin set for a request on its own listener ({@code PluginContext.onBehalfOf}), decided once for all its
  * calls and recorded once as it ends ({@link HostedPlugin}); else the plugin's own ({@link Access#plugin}), each call
@@ -194,11 +197,26 @@ final class GatedProviders {
             }
             String kind = KINDS.get(declared);
             if (kind == null) return invoke(method, args);   // id(), capabilities(), is(): nothing runs
+            String encoder = textEncoder(args);
             return gate.run(kind, model.id(), () -> {
+                if (encoder != null) gate.decide(CallContext.current(), kind, encoder);
                 try { return invoke(method, args); }
                 catch (RuntimeException | Error e) { throw e; }
                 catch (Throwable t) { throw new java.lang.reflect.UndeclaredThrowableException(t); }
             });
+        }
+
+        /**
+         * The text encoder an image request among {@code args} names in its model's own's place, or null: its file runs
+         * too, so its action is decided on it as well, in the call's context.
+         */
+        private static String textEncoder(Object[] args) {
+            if (args != null)
+                for (Object a : args) {
+                    if (a instanceof ImageRequest r && r.textEncoder() != null) return r.textEncoder();
+                    if (a instanceof ImageEditRequest r && r.textEncoder() != null) return r.textEncoder();
+                }
+            return null;
         }
 
         private Object invoke(Method method, Object[] args) throws Throwable {
