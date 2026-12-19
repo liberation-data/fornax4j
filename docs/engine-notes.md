@@ -78,7 +78,7 @@ class on `SingleModelEngine`. Its bindings test is `SingleModelEngine.bind("forn
   soon as it is recorded, so an image step queued 32 and more submissions at once, and a whisper decode landing
   mid-step (its own library, its own Vulkan device) ran after all of them: up to the rest of the step.
   `native/patches/stable-diffusion.cpp/0034` keeps at most four of a backend's compute submissions in flight
-  (`GGML_VK_MAX_INFLIGHT`, 0 for upstream's unbounded): base.en's worst wait beside a step went from 1 to 4.6 s to
+  (`GGML_VK_MAX_INFLIGHT`, 0 for upstream's unbounded): base.en's worst wait beside a step went from 1–4.6 s to
   0.5 s or less on a Radeon 8060S, with no step slower at 512² or 1024². `native/test/inflight.sh` checks the bound
   and that the output is byte-equal to unbounded. llama.cpp's ggml isn't bounded: its work is chat, itself
   interactive, not the batch work the bound keeps out of live work's way; and a token's graph is many short
