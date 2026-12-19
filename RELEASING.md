@@ -198,7 +198,7 @@ release from before the single file (0.4.2 and earlier) it makes `fornax4j-docs.
 are exactly that release's docs. Its build fails if GitHub can't be reached, or the release has no docs zip yet; only
 `npm run dev`, away from CI, falls back to the working tree's pages, labelled an unreleased build. `/llms.txt` and
 `/llms-full.txt` are different: they are the site's current pages, built from main, and mark the pages the sidebar
-badges Next (`astro.config.mjs`) as the next release's, in llms.txt's line and under the page's title in
+badges Next (`src/sidebar.mjs`) as the next release's, in llms.txt's line and under the page's title in
 llms-full.txt. The freeze takes every Next badge and "Next: <version>" note off, and the release workflow fails on one left
 for the release or an earlier one; the build also warns about a Next page the latest release already holds. `npm test` also fails unless the docs' `org.fornax4j:fornax-*` coordinates (not the engines', ONNX
 Runtime's or ffmpeg's platform jars, which have a version of their own) name one released version, which the freeze sets

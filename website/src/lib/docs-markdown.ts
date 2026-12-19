@@ -413,16 +413,25 @@ const quoteAsides = (md: string): string => {
 
 export interface Section { label: string; urls: string[] }
 
+/** The docs sidebar's file, relative to website/: its own, so it can come with the docs pages (#1083). */
+export const SIDEBAR = 'src/sidebar.mjs';
+
+/** Where the sidebar's array starts in its file's text: `sidebar = [`, or `sidebar: [` in a config object. */
+const sidebarStart = (text: string): number => {
+    const m = /\bsidebar\s*[:=]\s*\[/.exec(text);
+    if (!m) {
+        throw new FlattenError(`${SIDEBAR} has no sidebar`);
+    }
+    return m.index;
+};
+
 /**
- * The docs sidebar's sections and their pages' URL paths, in order, read from astro.config.mjs's text (the config
- * imports Astro, which this pipeline doesn't need): `label: '...'` followed by `items`, then each `link: '/docs/...'`,
- * `slug: 'docs/...'` or bare `'docs/...'` entry.
+ * The docs sidebar's sections and their pages' URL paths, in order, read from the text of src/sidebar.mjs (SIDEBAR),
+ * which astro.config.mjs imports, from `sidebar = [` (or `sidebar: [`) on: `label: '...'` followed by `items`, then
+ * each `link: '/docs/...'`, `slug: 'docs/...'` or bare `'docs/...'` entry. Read as text, so this pipeline needs no Astro.
  */
 export const sidebarOf = (config: string): Section[] => {
-    const start = config.indexOf('sidebar:');
-    if (start < 0) {
-        throw new FlattenError('astro.config.mjs has no sidebar');
-    }
+    const start = sidebarStart(config);
     const sections: Section[] = [];
     const re = /label:\s*'([^']+)',\s*items|link:\s*'(\/docs\/[^']*)'|slug:\s*'(docs\/[^']*)'|'(docs\/[^']*)'/g;
     for (const m of config.slice(start).matchAll(re)) {
@@ -437,14 +446,11 @@ export const sidebarOf = (config: string): Section[] => {
 };
 
 /**
- * The URL paths of the pages the sidebar badges Next, read from astro.config.mjs's text as sidebarOf reads it: an item
+ * The URL paths of the pages the sidebar badges Next, read from src/sidebar.mjs's text as sidebarOf reads it: an item
  * `{ slug: 'docs/...', badge: { text: 'Next', ... } }` or `badge: 'Next'` (or `link: '/docs/...'`), its keys in any order.
  */
 export const nextPagesOf = (config: string): Set<string> => {
-    const start = config.indexOf('sidebar:');
-    if (start < 0) {
-        throw new FlattenError('astro.config.mjs has no sidebar');
-    }
+    const start = sidebarStart(config);
     const urls = new Set<string>();
     // `badge: { text: 'Next', ... }`, or Starlight's shorthand, `badge: 'Next'`.
     for (const m of config.slice(start).matchAll(/\{([^{}]*)badge:\s*(?:\{([^{}]*)\}|'([^']*)')([^{}]*)\}/g)) {
