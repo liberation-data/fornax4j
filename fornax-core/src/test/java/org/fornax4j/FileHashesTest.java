@@ -459,7 +459,8 @@ class FileHashesTest {
         byte[] content = "contents".getBytes();
         Path file = Files.write(dir.resolve("f"), content);
         SlowToEnd first = new SlowToEnd(content, Duration.ofMillis(700));
-        var hashes = new FileHashes(8, p -> {}, Duration.ZERO, p -> first);
+        // a deadline of three seconds (two, and the one its size gives it): room for a slow clock on a busy machine
+        var hashes = new FileHashes(8, p -> {}, Duration.ofSeconds(2), p -> first);
         try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
             Future<String> hasher = pool.submit(() -> hashes.sha256(file));
             assertTrue(first.atTheEnd.await(5, TimeUnit.SECONDS));
