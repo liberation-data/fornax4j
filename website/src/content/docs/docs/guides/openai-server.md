@@ -1892,15 +1892,17 @@ ltx-2.5-distilled
   makes no job.
 - **A video job is seen only by the caller that asked for it**: `GET /v1/videos`, `GET /v1/videos/{id}`, its
   `/content` and `DELETE` find only the jobs made with the same API key, by its name in the keys file (with
-  `--api-key`, the one key); another's is a 404. A server with no keys can't tell its callers apart, so they all see
-  every job.
+  `--api-key`, the one key; with a plugin that says who each request is for, by the name it gives); another's is a 404.
+  A server with no keys can't tell its callers apart, so they all see every job.
 - **The file is read once, at start**: a change to it takes a restart. It is held to the keys file's rule: root's or
   the server's user's, and neither it nor a directory above it writable by anyone else, or the server doesn't start.
 
-The list is checked through the runtime's model gate, which is set only when the server has an allowed-models file:
-without one, nothing is decided and the server works as it always has. The list covers what is asked of the server,
-over HTTP or through its plugins; code in the server's own JVM that uses fornax-core directly, and anyone who can
-write the model cache or the model files as the server's own OS user, are trusted as the server itself is.
+The list is checked through the runtime's model gate, before a plugin's own rules
+([Server plugins](/docs/guides/server-plugins/#rules-and-records)). The gate is set only when the server has an
+allowed-models file or such rules: without them, nothing is decided and the server works as it always has. The list
+covers what is asked of the server, over HTTP or through its plugins; code in the server's own JVM that uses
+fornax-core directly, and anyone who can write the model cache or the model files as the server's own OS user, are
+trusted as the server itself is.
 
 ## Checking it's your server
 
