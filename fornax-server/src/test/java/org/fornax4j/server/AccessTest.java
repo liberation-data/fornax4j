@@ -165,6 +165,27 @@ class AccessTest {
         assertEquals(Access.OPEN, p.askedFor.getFirst().name());
     }
 
+    @Test void everyRouteThatRunsAModelIsDecidedAsItsKindBeforeItRuns() throws Exception {
+        var p = new Points("rules");
+        p.policy = (c, a) -> Decision.refuse("nothing runs here");
+        start(builder(p).decisionFrom("rules"));
+        var routes = List.of(
+                List.of("/v1/chat/completions", "{\"model\": \"m\", \"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}", Action.CHAT),
+                List.of("/v1/embeddings", "{\"model\": \"m\", \"input\": \"Hi\"}", Action.EMBED),
+                List.of("/v1/rerank", "{\"model\": \"m\", \"query\": \"Hi\", \"documents\": [\"Hello\"]}", Action.RERANK),
+                List.of("/v1/decide", "{\"model\": \"m\", \"instruction\": \"Classify.\", \"labels\": [\"a\", \"b\"], \"inputs\": [\"x\"]}", Action.DECIDE),
+                List.of("/v1/images/generations", "{\"model\": \"m\", \"prompt\": \"p\", \"size\": \"64x64\"}", Action.IMAGES),
+                List.of("/v1/audio/speech", "{\"model\": \"m\", \"input\": \"Hi\"}", Action.SPEAK),
+                List.of("/v1/audio/songs", "{\"model\": \"m\", \"prompt\": \"folk\", \"duration\": 1, \"seed\": 7}", Action.SONG));
+        for (var q : routes) {
+            p.asked.clear();
+            var r = post(q.get(0), q.get(1));
+            assertEquals(403, r.statusCode(), q + ": " + r.body());
+            assertEquals(List.of(new Action(q.get(2), "m", null)), p.asked, q.get(0));
+        }
+        assertTrue(engines.requests.isEmpty(), "nothing ran: " + engines.requests);
+    }
+
     @Test void theDefaultModelIsDecidedForARequestThatNamesNone() throws Exception {
         var p = new Points("rules");
         p.policy = (c, a) -> a.model().equals("qwen3-embedding-0.6b") ? Decision.refuse("no embeddings here") : Decision.allow();
@@ -549,6 +570,27 @@ class AccessTest {
         assertThrows(AccessRefusedException.class, () -> m.as(Embedder.class).embed(List.of("x")));
         // the server's own handle for an embedding app isn't: it is the app's
         assertEquals(1, server.fornax().embedder("other").embed(List.of("x")).tokens());
+    }
+
+    @Test void aSupplierMayBeAskedForAnotherPluginsCallBeforeItsOwnStartHasReturned() throws Exception {
+        engines.providers = List.of(new Embedding());
+        var p = new Points("rules");   // started after "a": plugins start in the order of their names
+        var startedFirst = new AtomicReference<Boolean>();
+        p.policy = (c, a) -> {
+            startedFirst.compareAndSet(null, p.ctx != null);
+            return Decision.refuse("not yet");
+        };
+        var a = new ServerPlugin() {
+            @Override public String name() { return "a"; }
+
+            @Override public void start(PluginContext ctx) {
+                assertThrows(AccessRefusedException.class, () -> ctx.fornax().embedder("bge-m3").embed(List.of("x")));
+            }
+
+            @Override public void stop() {}
+        };
+        start(builder(p).plugin(a, null, Map.of()).decisionFrom("rules"));
+        assertEquals(Boolean.FALSE, startedFirst.get(), "asked while its own plugin hadn't started");
     }
 
     @Test void aPluginsLoadIsDecidedAndRecordedOnceThoughFornaxAsksEachProvider() throws Exception {

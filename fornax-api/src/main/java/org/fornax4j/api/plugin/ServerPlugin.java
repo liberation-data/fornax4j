@@ -26,7 +26,9 @@ import java.util.Optional;
  * that point (the plugins file's {@code caller}, {@code decision}, {@code record} and {@code allowed-models} lines, or
  * the server builder's), so loading a plugin never changes who may call the server; and a named plugin that doesn't
  * supply its point stops the server from starting. Each is asked for once, as the server loads its plugins, before
- * {@link #start}; the server calls it only once it answers requests, after {@code start} has returned.
+ * {@link #start}. The server may call it as soon as its plugins start, before this plugin's own {@code start} has
+ * returned: for a call another plugin makes on the server's models ({@link PluginContext#fornax}), or a request to its
+ * listener, as plugins start in the order of their names. One not ready to answer may throw: the server fails closed.
  */
 public interface ServerPlugin {
 
