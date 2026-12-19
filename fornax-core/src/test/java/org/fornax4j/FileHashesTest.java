@@ -96,4 +96,10 @@ class FileHashesTest {
         pool.shutdown();
         assertEquals(2, hashes.hashed());
     }
+
+    /** Git's hash of a file is git's own: {@code git hash-object} gives these for an empty file and for "hello\n". */
+    @Test void gitsHashIsGits() throws Exception {
+        assertEquals("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", FileHashes.gitSha1(Files.write(dir.resolve("empty"), new byte[0])));
+        assertEquals("ce013625030ba8dba906f756967f9e9ca394464a", FileHashes.gitSha1(Files.writeString(dir.resolve("hello"), "hello\n")));
+    }
 }

@@ -420,4 +420,26 @@ class ResolvedTest {
         assertEquals(ref, byPath);
         assertNotEquals(ref, models(hub, false, other.toString()).resolve(other.toString(), Capability.CHAT, false));
     }
+
+    /**
+     * A file put in a model folder after the model was resolved, found by the download in its place, is the file
+     * resolved when its bytes are, and refused when they aren't.
+     */
+    @Test void aFileInAModelFolderSinceIsTheFileResolvedWhenItsBytesAre() throws Exception {
+        byte[] content = InProcessDownloadTest.chatGguf(4096), changed = content.clone();
+        changed[changed.length - 1] = 7;
+        fake.add(REPO, FILE, content, true);
+        Path folders = dir.resolve("comfy");
+        var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).endpoint(fake.endpoint()).token(fake.token)
+                .modelFolders(new ModelFolders(List.of(folders))).offline(false).reserveBytes(0)
+                .retryDelay(Duration.ofMillis(10)).build();
+        var m = models(hub, true);
+        Resolved r = m.resolve(REPO + ":Q4_K_M", Capability.CHAT, true);
+        Path put = Files.write(Files.createDirectories(folders.resolve(REPO)).resolve(FILE), changed);
+        var e = assertThrows(UncheckedIOException.class, () -> m.find(r));
+        assertEquals(HubException.Reason.CHECKSUM_MISMATCH, ((HubException) e.getCause()).reason());
+        Files.write(put, content);
+        assertEquals(Map.of("gguf", put), m.find(r).files());
+        assertEquals(0, fake.contentRequests(), "nothing downloaded");
+    }
 }

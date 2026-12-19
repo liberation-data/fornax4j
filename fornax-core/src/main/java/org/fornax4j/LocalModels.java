@@ -1032,7 +1032,8 @@ public final class LocalModels {
             Resolved.File want = e.getValue();
             Path file = got.get(e.getKey());
             Resolved.File have = onDisk(e.getKey(), file, null);
-            if (!have.id().equals(want.id())) throw new UncheckedIOException(new HubException(HubException.Reason.CHECKSUM_MISMATCH,
+            if (!have.id().equals(want.id()) && !want.id().equals(contentId(have, want.by())))
+                throw new UncheckedIOException(new HubException(HubException.Reason.CHECKSUM_MISMATCH,
                     want.named(), r.name() + ": " + file + " isn't the file " + want.id() + " was resolved to"));
             out.put(e.getKey(), file);
         }
@@ -1109,6 +1110,23 @@ public final class LocalModels {
         String git = gitCopy(real, root.resolve(dir).resolve("blobs"));   // a copy in its snapshot
         return Resolved.File.hub(role, repo, commit, inRepo, git != null ? Resolved.By.GIT_SHA1 : Resolved.By.SHA256,
                 git, at, hashes);
+    }
+
+    /**
+     * The id a file outside the Hub cache would have as a file of the Hub known {@code by} its content hash, read from
+     * it now: a file found in a model folder in place of a download is the file resolved when its bytes are. Null for
+     * none: a file of the cache, one too large to be a git file, or {@code by} a path.
+     */
+    private static String contentId(Resolved.File have, Resolved.By by) {
+        if (have.by() != Resolved.By.PATH) return null;
+        Path file = have.onDisk().orElseThrow();
+        try {
+            return switch (by) {
+                case SHA256 -> "sha256:" + have.sha256().orElseThrow();
+                case GIT_SHA1 -> Files.size(file) > Resolved.GIT_FILE_MAX ? null : "git-sha1:" + FileHashes.gitSha1(file);
+                case PATH -> null;
+            };
+        } catch (IOException e) { throw new UncheckedIOException(file + ": " + e.getMessage(), e); }
     }
 
     /** Git's hash of a copy, when it is small enough to be a file the Hub keeps in git and {@code blobs} has it; else null. */
