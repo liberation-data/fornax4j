@@ -31,13 +31,14 @@ import java.util.function.Consumer;
  * pins, unpins or downloads a model first decides its action on the model's id, as {@link Engines#canonical} resolves the name (a path
  * by its real path, {@link Access#id}), for
  * the caller of the request it runs for ({@link CallContext}), and only then calls the engines, so nothing is loaded
- * or downloaded for an action refused. A request that names no model gets the default model before it comes here
+ * or downloaded for an action refused. Cancelling a download, which deletes its partial files, is decided as the
+ * download ({@link Action#DOWNLOAD}), so a caller refused a model can't stop another's download of it. A request that names no model gets the default model before it comes here
  * ({@link Engines#defaultModel}), so that is decided too; an image request that names a text encoder in place of its
  * model's own ({@code text_encoder}) has its action decided on that model as well, as its file runs too. A request's checks and its run ({@code checkChat} then
  * {@code chat}) are one decision, as the context keeps what was decided. Work with no context is the server's own (its
  * start, its saved pins), and isn't decided.
  *
- * <p>The rest (listing, estimating, cancelling a download) passes through: it runs nothing.
+ * <p>The rest (listing, estimating) passes through: it runs, changes and deletes nothing.
  */
 final class AccessEngines implements Engines {
     private final Engines engines;
@@ -168,6 +169,12 @@ final class AccessEngines implements Engines {
         return engines.download(model);
     }
 
+    /** Decided as the download it stops is: one refused leaves the download running and its files in place. */
+    @Override public Listed cancelDownload(String model) {
+        gate(Action.DOWNLOAD, model);
+        return engines.cancelDownload(model);
+    }
+
     // ---- passed through: nothing runs ----
 
     @Override public boolean makesVideo() { return engines.makesVideo(); }
@@ -183,8 +190,6 @@ final class AccessEngines implements Engines {
     }
 
     @Override public int defaultContextLength(String model) { return engines.defaultContextLength(model); }
-
-    @Override public Listed cancelDownload(String model) { return engines.cancelDownload(model); }
 
     @Override public boolean pinned(String model) { return engines.pinned(model); }
 

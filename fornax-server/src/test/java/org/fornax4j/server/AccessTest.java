@@ -231,6 +231,74 @@ class AccessTest {
                 engines.managed.stream().filter(m -> !m.endsWith("missing")).toList());
     }
 
+    /** A guest refused what the test names, and an operator (any key) allowed it. */
+    static Points guestRefused(String kind) {
+        var p = new Points("rules");
+        p.identifier = head -> new Caller(head.header("Authorization") == null ? "guest" : "operator");
+        p.policy = (c, a) -> c.name().equals("guest") && a.kind().equals(kind)
+                ? Decision.refuse("that is the operator's") : Decision.allow();
+        return p;
+    }
+
+    /** Stopping a download deletes its partial files: decided as the download, one refused leaves it running. */
+    @Test void cancellingADownloadIsDecidedAsTheDownload() throws Exception {
+        var p = guestRefused(Action.DOWNLOAD);
+        start(builder(p).callerFrom("rules").decisionFrom("rules"));
+        assertEquals(202, post("/v1/models/gemma/download", "", "Authorization", "Bearer op").statusCode());
+        var refused = delete("/v1/models/gemma/download");
+        assertEquals(403, refused.statusCode(), refused.body());
+        assertEquals(List.of("DOWNLOAD gemma"), engines.downloads, "still downloading, its files kept");
+        assertEquals(200, delete("/v1/models/gemma/download", "Authorization", "Bearer op").statusCode());
+        assertEquals(List.of("DOWNLOAD gemma", "CANCEL gemma"), engines.downloads);
+        assertEquals(List.of(new Action(Action.DOWNLOAD, "gemma", null), new Action(Action.DOWNLOAD, "gemma", null),
+                new Action(Action.DOWNLOAD, "gemma", null)), p.asked);
+    }
+
+    /**
+     * Stopping and deleting a video job is decided as a video on its model: one refused leaves it being made. Jobs
+     * aren't tied to a caller, so reading one's status isn't decided.
+     */
+    @Test void deletingAVideoJobIsDecidedAsAVideoOnItsModel() throws Exception {
+        var begun = new CountDownLatch(1);
+        var halted = new CountDownLatch(1);
+        var making = new StubEngines() {
+            @Override public VideoJob checkVideo(String model, org.fornax4j.api.VideoRequest request) {
+                return new VideoJob(model, request.withSeed(1), 1344, 896, 2);
+            }
+
+            @Override public org.fornax4j.api.Video video(VideoJob job,
+                    java.util.function.Consumer<org.fornax4j.api.VideoProgress> progress, org.fornax4j.internal.Stopper stop) {
+                begun.countDown();
+                long deadline = System.nanoTime() + 30_000_000_000L;
+                while (!stop.requested() && System.nanoTime() < deadline) {
+                    try { Thread.sleep(5); }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+                }
+                if (stop.requested()) halted.countDown();
+                throw new java.util.concurrent.CancellationException("stopped");
+            }
+        };
+        var p = guestRefused(Action.VIDEO);
+        start(FornaxServer.builder().port(0).engines(making).log(logged::add).nanos(now::get).plugin(p, null, Map.of())
+                .callerFrom("rules").decisionFrom("rules"));
+        var made = post("/v1/videos", "{\"model\": \"ltx-2.5-distilled\", \"prompt\": \"a kiln\", \"frames\": 9}",
+                "Authorization", "Bearer op");
+        assertEquals(200, made.statusCode(), made.body());
+        String id = (String) Json.object(made.body()).get("id");
+        assertTrue(begun.await(30, TimeUnit.SECONDS));
+        var refused = delete("/v1/videos/" + id);
+        assertEquals(403, refused.statusCode(), refused.body());
+        var status = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/videos/" + id))
+                .GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, status.statusCode(), status.body());
+        assertTrue(status.body().contains("\"in_progress\""), "still being made: " + status.body());
+        assertEquals(1, halted.getCount(), "still being made");
+        assertEquals(200, delete("/v1/videos/" + id, "Authorization", "Bearer op").statusCode());
+        assertTrue(halted.await(30, TimeUnit.SECONDS));
+        assertEquals(List.of(Action.VIDEO, Action.VIDEO, Action.VIDEO), p.asked.stream().map(Action::kind).toList());
+        assertTrue(p.asked.stream().allMatch(a -> a.model().equals("ltx-2.5-distilled")), p.asked.toString());
+    }
+
     HttpResponse<String> delete(String path, String... headers) throws Exception {
         var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path)).DELETE();
         for (int i = 0; i < headers.length; i += 2) b.header(headers[i], headers[i + 1]);
@@ -571,7 +639,12 @@ class AccessTest {
         assertEquals(Duration.ofSeconds(2), builders.timeout());
         assertFalse(builders.recordWait());
         assertEquals(Access.DEFAULT_TIMEOUT, FornaxServer.builder().accessSettings(PluginsFile.AccessLines.NONE).timeout());
-        assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().accessTimeout(Duration.ZERO));
+        // the plugins file's range, 1 ms to a minute
+        for (var out : List.of(Duration.ZERO, Duration.ofNanos(999_999), Duration.ofMillis(60_001), Duration.ofDays(1))) {
+            var e = assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().accessTimeout(out), out.toString());
+            assertTrue(e.getMessage().contains("must be from 1 ms to 60 s"), e.getMessage());
+        }
+        FornaxServer.builder().accessTimeout(Duration.ofMillis(1)).accessTimeout(Duration.ofSeconds(60));
     }
 
     // ---- plugins ----
@@ -724,6 +797,21 @@ class AccessTest {
         assertTrue(logged.stream().anyMatch(l -> l.startsWith("the server is stopping: a record made after plugin rules")),
                 logged.toString());
         assertTrue(logged.stream().noneMatch(l -> l.contains("coming faster")), logged.toString());
+    }
+
+    @Test void waitingARecordMadeAsTheServerStopsIsDroppedSayingSo() throws Exception {
+        var p = new Points("rules").recording();
+        start(builder(p).recordFrom("rules").recordWait(true));
+        var field = FornaxServer.class.getDeclaredField("access");
+        field.setAccessible(true);
+        var access = (Access) field.get(server);
+        server.close();
+        access.record(new Event(new Caller("a"), null, Event.Outcome.COMPLETED, 200, java.time.Instant.EPOCH,
+                java.time.Instant.EPOCH, null));
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("the server is stopping: a record made after plugin rules")),
+                logged.toString());
+        assertTrue(logged.stream().noneMatch(l -> l.contains("failed recording")), logged.toString());
+        assertFalse(access.refusingForRecords());
     }
 
     @Test void waitingAPluginsCallsAreRefusedWhileRecordsCantBeWritten() throws Exception {

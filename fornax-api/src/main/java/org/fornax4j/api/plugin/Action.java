@@ -39,7 +39,7 @@ public record Action(String kind, String model, String sha256) {
     public static final String STEMS = "stems";
     /** A song. */
     public static final String SONG = "song";
-    /** A video clip. */
+    /** A video clip made ({@code POST /v1/videos}), or a video job stopped and deleted ({@code DELETE /v1/videos/{id}}). */
     public static final String VIDEO = "video";
     /** Objects found in an image. */
     public static final String DETECT = "detect";
@@ -51,7 +51,10 @@ public record Action(String kind, String model, String sha256) {
     public static final String PIN = "pin";
     /** A model unpinned ({@code DELETE /v1/models/{id}/pin}). */
     public static final String UNPIN = "unpin";
-    /** A model downloaded ({@code POST /v1/models/{id}/download}). */
+    /**
+     * A model downloaded ({@code POST /v1/models/{id}/download}), or its download stopped and its partial files deleted
+     * ({@code DELETE /v1/models/{id}/download}).
+     */
     public static final String DOWNLOAD = "download";
 
     public Action {

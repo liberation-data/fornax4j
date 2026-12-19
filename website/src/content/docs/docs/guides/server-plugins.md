@@ -248,8 +248,11 @@ and the model by the id `GET /v1/models` lists it by, but a path by its real pat
 (so `/m/./a.gguf` and a link to `/m/a.gguf` are `/m/a.gguf`), with its file's SHA-256 where it is on disk, so an alias, a reference and a path that
 name one model can't be told apart to get round a rule. An allowed-models list may give a path as the server lists it. Every route is decided, a request
 that names no model with the default model it gets, an image request that names a text encoder in place of its
-model's own on that model too, and so are the calls plugins make through `ctx.fornax()`. An
-`Event` says who asked, for what, how it ended and when: never what was sent or answered.
+model's own on that model too, and so are the calls plugins make through `ctx.fornax()`. Stopping a download
+(`DELETE /v1/models/{id}/download`, which deletes its partial files) is decided as a `download` of the model, and
+stopping and deleting a video job (`DELETE /v1/videos/{id}`) as a `video` on the job's model: one refused leaves the
+download or the job as it was. Video jobs aren't tied to a caller, so reading a job's status or its clip isn't decided.
+An `Event` says who asked, for what, how it ended and when: never what was sent or answered.
 
 The plugins file names the plugin for each point (the builder's `callerFrom`, `decisionFrom`, `recordFrom` and
 `allowedModelsFrom` do the same):

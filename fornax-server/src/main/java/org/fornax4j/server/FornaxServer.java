@@ -2269,6 +2269,16 @@ public final class FornaxServer implements AutoCloseable {
         return image;
     }
 
+    /**
+     * Decides {@code kind} on {@code model} for this request's caller where the server has access rules
+     * ({@link Access#gates}), as {@link AccessEngines} decides what runs: for a route that changes a model's work
+     * without calling the engines.
+     */
+    private void gate(String kind, String model) {
+        CallContext context = CallContext.current();
+        if (context != null && access.gates()) access.decide(context, kind, own, model);
+    }
+
     /** {@code GET /v1/videos}: every job, newest first, as OpenAI's list has them. */
     private void listVideos(HttpExchange ex) throws IOException {
         List<Object> data = new ArrayList<>();
@@ -2276,8 +2286,14 @@ public final class FornaxServer implements AutoCloseable {
         json(ex, 200, Json.obj("object", "list", "data", data, "has_more", false));
     }
 
-    /** {@code DELETE /v1/videos/{id}}: the job stopped, if it is being made, and deleted with its file. */
+    /**
+     * {@code DELETE /v1/videos/{id}}: the job stopped, if it is being made, and deleted with its file. Decided first by
+     * the access rules as a {@code video} on the job's model ({@link Access#decide}), so a caller refused that model
+     * leaves the job as it was. Jobs aren't tied to the caller who asked for them, so a job's status and its clip
+     * ({@code GET}) are read without a decision, as the list is.
+     */
     private void deleteVideo(HttpExchange ex, String id) throws IOException {
+        gate(org.fornax4j.api.plugin.Action.VIDEO, videos.get(id).model);
         videos.delete(id);
         json(ex, 200, Json.obj("id", id, "object", "video.deleted", "deleted", true));
     }
@@ -2723,12 +2739,13 @@ public final class FornaxServer implements AutoCloseable {
          * (503) as if they had failed: 5 seconds unless the plugins file says ({@code access-timeout-ms}). Giving
          * this and a different one in the plugins file fails the build.
          *
-         * @throws IllegalArgumentException for a time that isn't above 0
+         * @throws IllegalArgumentException for a time under 1 ms or over a minute, as the plugins file's range is
          */
         public Builder accessTimeout(Duration timeout) {
             Objects.requireNonNull(timeout, "timeout");
-            if (timeout.isNegative() || timeout.isZero())
-                throw new IllegalArgumentException("the extension points' time limit must be above 0, not " + timeout);
+            if (timeout.compareTo(Duration.ofMillis(1)) < 0 || timeout.compareTo(Duration.ofMillis(PluginsFile.MAX_TIMEOUT_MS)) > 0)
+                throw new IllegalArgumentException("the extension points' time limit must be from 1 ms to "
+                        + PluginsFile.MAX_TIMEOUT_MS / 1000 + " s, not " + timeout.toMillis() + " ms");
             this.accessTimeout = timeout;
             return this;
         }

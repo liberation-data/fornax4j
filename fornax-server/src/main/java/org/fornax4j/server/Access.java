@@ -384,7 +384,10 @@ final class Access implements AutoCloseable {
             try {
                 call(recorder, () -> { recorder.supplier().record(event); return null; });
                 recorded();
-            } catch (Exception e) { recordFailed(e); }
+            } catch (Exception e) {
+                if (calls.isShutdown()) stopping();   // closed before it was written or while it was: not the plugin's failure
+                else recordFailed(e);
+            }
             return;
         }
         try {
@@ -394,13 +397,17 @@ final class Access implements AutoCloseable {
                 catch (Exception | LinkageError | AssertionError e) { recordFailed(e); }
             });
         } catch (RejectedExecutionException e) {
-            if (recordsDropped.compareAndSet(false, true))
-                log.accept(records.isShutdown()
-                        ? "the server is stopping: a record made after plugin " + recorder.plugin()
-                                + "'s last one is dropped"
-                        : "records are coming faster than plugin " + recorder.plugin() + " writes them: dropping "
-                                + "records until it catches up");
+            if (records.isShutdown()) stopping();
+            else if (recordsDropped.compareAndSet(false, true))
+                log.accept("records are coming faster than plugin " + recorder.plugin() + " writes them: dropping "
+                        + "records until it catches up");
         }
+    }
+
+    /** Logs, once, a record dropped as the server is stopping ({@link #close}). */
+    private void stopping() {
+        if (recordsDropped.compareAndSet(false, true))
+            log.accept("the server is stopping: a record made after plugin " + recorder.plugin() + "'s last one is dropped");
     }
 
     private void recorded() {

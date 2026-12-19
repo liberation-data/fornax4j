@@ -49,7 +49,8 @@ import java.util.function.Supplier;
  * {@link AccessEngines}, so they are decided here, by the same rules. Each call on a model it opened (a chat, a
  * transcription, ...) is decided as the call is made, before the provider loads or downloads anything (an image
  * request's text encoder named in place of its model's own as well), as are a load, an unload,
- * a pin, an unpin and a download; listing and the rest pass through. A call is decided for the caller of the context it runs in:
+ * a pin, an unpin and a download; listing and the rest pass through. A download is stopped only by its handle's
+ * {@code cancel}, which a plugin gets only from a download decided. A call is decided for the caller of the context it runs in:
  * one a plugin set for a request on its own listener ({@code PluginContext.onBehalfOf}), decided once for all its
  * calls and recorded once as it ends ({@link HostedPlugin}); else the plugin's own ({@link Access#plugin}), each call
  * decided and recorded on its own. A refusal is an {@link AccessRefusedException}.
