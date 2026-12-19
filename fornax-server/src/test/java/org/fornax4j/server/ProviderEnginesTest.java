@@ -3272,6 +3272,18 @@ class ProviderEnginesTest {
         }
     }
 
+    /** A download asked for with a gate set and the Hub out of reach is the Hub's error, as without a gate, not a 500. */
+    @Test void aDownloadWithTheHubOutOfReachIsTheHubsError() throws Exception {
+        try (var fake = new org.fornax4j.hub.FakeHub()) {
+            try (var e = engines(hub(fake), List.of(), 0, 1, PullListener.NONE, s -> {}, false)) {
+                e.runtime().gate((model, kind) -> {});
+                fake.stopHub();
+                var error = assertThrows(ApiError.class, () -> e.download("qwen3-0.6b"));
+                assertNotEquals(500, error.status, error.getMessage());
+            }
+        }
+    }
+
     /**
      * A download listed as downloading, with its bytes, from the route's answer on; joined by a second ask; served once
      * on disk though downloads aren't allowed; a failure listed with its code until the model's next download, which

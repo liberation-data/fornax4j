@@ -385,6 +385,9 @@ public abstract class InProcessProvider implements LocalProvider {
         Downloads.Download d;
         try { d = runtime.download(id); }
         catch (java.io.IOException e) { throw Downloads.error(e).failure(runtime.downloadId(id)); }
+        catch (java.io.UncheckedIOException e) {   // the Hub, resolving it for the gate
+            throw Downloads.error(e.getCause()).failure(runtime.downloadId(id));
+        }
         String setId = d != null ? d.set().id() : runtime.downloadId(id);
         if (d == null) return Download.done(runtime.info(setId, use, traits(setId, use)));
         PullListener told = p -> progress.accept(new DownloadProgress(setId, p.setBytesDone(), p.setBytesTotal()));

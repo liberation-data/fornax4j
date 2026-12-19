@@ -1077,6 +1077,7 @@ final class ProviderEngines implements Engines {
         try { d = runtime.download(model); }
         catch (IllegalArgumentException e) { throw apiError(e); }
         catch (java.io.IOException e) { throw ApiError.download(e); }
+        catch (UncheckedIOException e) { throw ApiError.download(e.getCause()); }   // the Hub, resolving it for the gate
         String id = d != null ? d.set().id() : runtime.downloadId(model);
         Listed l = listedNow(id);
         if (l == null) {   // not listed yet: a reference downloaded meanwhile, before the runtime marked it requested
