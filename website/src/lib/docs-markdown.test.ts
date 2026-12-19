@@ -466,6 +466,7 @@ test('the freeze\'s check flags another release, with or without v or -SNAPSHOT,
         '127.0.4.5, 0.4.50, 10.4.5, 0.4.5.1, 2.0.4.4, 0.4.5-rc.1 and 0.4.5-M1 are other numbers; 0.4.7 is no release yet.',
         'fornax-studio_0.4.5_amd64.deb, fornax-studio-0.4.4-1.x86_64.rpm',
         '0.4.4-0.4.5',
+        'compare/v0.4.4...v0.4.5 and 0.4.4..0.4.5',
     ].join('\n')), [
         'a.md:2 names 0.4.5, not 0.4.6',
         'a.md:3 names v0.4.4, not 0.4.6',
@@ -475,6 +476,10 @@ test('the freeze\'s check flags another release, with or without v or -SNAPSHOT,
         'a.md:7 names 0.4.4, not 0.4.6',
         'a.md:8 names 0.4.4, not 0.4.6',
         'a.md:8 names 0.4.5, not 0.4.6',
+        'a.md:9 names v0.4.4, not 0.4.6',
+        'a.md:9 names v0.4.5, not 0.4.6',
+        'a.md:9 names 0.4.4, not 0.4.6',
+        'a.md:9 names 0.4.5, not 0.4.6',
     ]);
     // In a data file too.
     assert.deepEqual(problemsOf('d.json', '{\n  "version": "0.4.5"\n}'), ['d.json:2 names 0.4.5, not 0.4.6']);
