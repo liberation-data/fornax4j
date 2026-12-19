@@ -7,6 +7,8 @@ package org.fornax4j;
  * through as it is.
  */
 public class GateRefusedException extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+
     private final transient Resolved model;
     private final Gate.Kind kind;
 
