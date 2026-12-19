@@ -100,7 +100,12 @@ public final class Resolved {
         /** Its path in the repo; empty for a local file. */
         public Optional<String> path() { return Optional.ofNullable(path); }
 
-        /** How it is told apart: by its SHA-256 ({@link #sha256()}), or by its repo, commit and path. */
+        /**
+         * How it is told apart: by its SHA-256 ({@link #sha256()}), or by its repo, commit and path. A small file the
+         * Hub keeps in git is {@link By#REPO_COMMIT} before it is downloaded and where its blob is named for git's hash,
+         * but {@link By#SHA256} where its snapshot holds a copy (links fail): for such a file its repo, commit and path
+         * are what tell it apart, whatever this says.
+         */
         public By by() { return by; }
 
         /** Where it is on disk, as resolved: empty for a file that is downloaded only when the model is found. */
@@ -110,7 +115,9 @@ public final class Resolved {
          * The SHA-256 of its contents, as lower-case hex, for a file told apart by it ({@link By#SHA256}): the Hub's,
          * for an LFS file; for a blob in the Hub cache, its name; for any other file on disk, worked out now from its
          * contents the first time it is asked for, one hash per file at a time and kept while the file is unchanged.
-         * Empty only for a file told apart by repo and commit ({@link By#REPO_COMMIT}), never for lack of a value.
+         * Empty only for a file told apart by repo and commit ({@link By#REPO_COMMIT}), never for lack of a value. For a
+         * small file the Hub keeps in git, its repo, commit and path are what tell it apart: this is empty or present as
+         * the cache has the file ({@link #by()}), so a rule for it matches those, not this.
          *
          * @throws java.io.UncheckedIOException when the file on disk has to be read and can't be
          */

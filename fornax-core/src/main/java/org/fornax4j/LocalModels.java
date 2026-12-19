@@ -1044,6 +1044,18 @@ public final class LocalModels {
     }
 
     /**
+     * Refuses what was resolved when a file of it isn't on disk, as {@link #findDownloaded} refuses a model that isn't
+     * downloaded: where nothing is downloaded, finding it must not download it.
+     *
+     * @throws UnknownModelException for files not all on disk, saying how to download them
+     */
+    void requireOnDisk(Resolved r) {
+        if (r.onDisk()) return;
+        String id = r.found() == null ? r.name() : r.found().id();
+        throw notOnDisk(id, r.found() == null ? id : downloadName(id));
+    }
+
+    /**
      * Each file of a set, as {@link FornaxHub#plan} has it: as it is on disk, or as the Hub names it now (a request
      * each, for a file not on disk, as a pull makes them).
      */

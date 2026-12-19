@@ -915,11 +915,14 @@ public final class LocalRuntime implements AutoCloseable {
 
     /**
      * The model {@link #resolveForCall} resolved, as the call takes it: with the files it was resolved to, those not on
-     * disk downloaded first and checked against what was resolved ({@link LocalModels#find(Resolved)}).
+     * disk downloaded first and checked against what was resolved ({@link LocalModels#find(Resolved)}); or, when models
+     * load only when told to ({@link Loading#EXPLICIT}), only if every file is on disk already, as such a call downloads
+     * nothing, whatever resolved it.
      *
+     * @throws UnknownModelException    when models load only when told to, for a model not wholly on disk
      * @throws IllegalArgumentException as {@link LocalModels#find(Resolved)} throws it
      */
-    public Found forCall(Resolved model) { return models.find(model); }
+    public Found forCall(Resolved model) { return models.find(fetchable(model)); }
 
     /**
      * The files of a catalogue set a call runs beside its model, resolved ({@link LocalModels#resolveCompanion}) as
@@ -933,9 +936,18 @@ public final class LocalRuntime implements AutoCloseable {
 
     /**
      * The files {@link #resolveCompanionForCall} resolved, by role, those not on disk downloaded first and checked
-     * against what was resolved ({@link LocalModels#files(Resolved)}).
+     * against what was resolved ({@link LocalModels#files(Resolved)}); when models load only when told to, only if they
+     * are on disk already, as {@link #forCall(Resolved)} finds a model.
+     *
+     * @throws UnknownModelException when models load only when told to, for files not all on disk
      */
-    public Map<String, Path> companionForCall(Resolved companion) { return models.files(companion); }
+    public Map<String, Path> companionForCall(Resolved companion) { return models.files(fetchable(companion)); }
+
+    /** What was resolved, refused when models load only when told to and it isn't wholly on disk: a call downloads nothing then. */
+    private Resolved fetchable(Resolved r) {
+        if (settings.loading() == Loading.EXPLICIT) models.requireOnDisk(r);
+        return r;
+    }
 
     /**
      * How a call leases the model {@link #forCall} gave it: loaded on demand ({@link ModelPool.Admission#ON_DEMAND}),
