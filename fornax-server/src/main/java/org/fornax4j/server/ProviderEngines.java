@@ -602,8 +602,8 @@ final class ProviderEngines implements Engines {
      * encoder Fornax4j can read, or one of another shape than the set's own, is a 400 on {@code text_encoder} in the
      * words {@code fornax image --text-encoder} refuses it with.
      */
-    private static void withTextEncoder(Found f, Path encoder) {
-        checkField("text_encoder", () -> ImageGeneration.withTextEncoder(f, encoder));
+    private void withTextEncoder(Found f, Path encoder) {
+        checkField("text_encoder", () -> ImageGeneration.withTextEncoder(runtime, f, encoder));
     }
 
     /**
@@ -1077,6 +1077,7 @@ final class ProviderEngines implements Engines {
         try { d = runtime.download(model); }
         catch (IllegalArgumentException e) { throw apiError(e); }
         catch (java.io.IOException e) { throw ApiError.download(e); }
+        catch (UncheckedIOException e) { throw ApiError.download(e.getCause()); }   // the Hub, resolving it for the gate
         String id = d != null ? d.set().id() : runtime.downloadId(model);
         Listed l = listedNow(id);
         if (l == null) {   // not listed yet: a reference downloaded meanwhile, before the runtime marked it requested
@@ -1096,7 +1097,10 @@ final class ProviderEngines implements Engines {
             throw ApiError.badRequest(model + " is a path: only a catalogue alias or an org/name:TAG reference is downloaded", "model");
         requireRoute(model);
         String id = runtime.downloadId(model);
-        var stopped = runtime.downloads().cancel(id, true);
+        java.util.Optional<Downloads.Download> stopped;
+        try { stopped = runtime.cancel(id, true); }   // through the runtime: its gate, if set, decides on it
+        catch (java.io.IOException e) { throw ApiError.download(e); }
+        catch (UncheckedIOException e) { throw ApiError.download(e.getCause()); }   // the Hub, resolving it for the gate
         if (stopped.isPresent()) {
             try { stopped.get().result().handle((files, e) -> null).get(30, java.util.concurrent.TimeUnit.SECONDS); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); }

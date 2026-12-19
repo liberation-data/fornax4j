@@ -157,6 +157,17 @@ class InProcessDownloadTest {
         }
     }
 
+    /** With a gate set and the Hub out of reach, a download fails as fornax-api's failure, as it does without a gate. */
+    @Test void aDownloadUnderAGateWithTheHubOutOfReachIsTheHubsFailure() throws Exception {
+        try (var p = provider(hub().build())) {
+            LocalRuntime.in(shared).gate((model, kind) -> {});
+            fake.stopHub();
+            var e = assertThrows(RuntimeException.class, () -> p.download("qwen3-0.6b", NONE));
+            assertFalse(e instanceof java.io.UncheckedIOException, e.toString());
+            assertTrue(e.getMessage().contains("hub_unreachable"), e.getMessage());
+        }
+    }
+
     /** A gated repo the token can't read is a {@link HubAccessDeniedException}, as a server's hub_access_denied is. */
     @Test void aGatedRepoTheTokenCantReadIsAHubAccessDeniedException() throws Exception {
         fake.add(REPO, "tiny-Q4_K_M.gguf", chatGguf(1000), true);

@@ -255,6 +255,12 @@ public abstract class InProcessProvider implements LocalProvider {
     /** The runtime its providers share: its settings say how models are loaded (a language model's context, slots). */
     protected final LocalRuntime runtime() { return runtime; }
 
+    /**
+     * Whether its runtime has a gate ({@link LocalRuntime#gate}): with one, a check of a model's own goes after the call
+     * is decided on (a {@code call}'s {@code as}), not before it, which reads the model first.
+     */
+    protected final boolean gated() { return runtime.gated(); }
+
     // ---- LocalProvider ----
 
     @Override public final Set<Capability> capabilities() { return capabilities; }
@@ -320,7 +326,7 @@ public abstract class InProcessProvider implements LocalProvider {
         Map<String, ModelInfo> out = new LinkedHashMap<>();
         for (LocalModels.Here h : models.here(uses, templateReader())) {
             if (!runs(ModelCatalog.byName(h.id()).orElse(null))) continue;   // another engine's set, its provider's to list
-            out.put(h.id(), LocalRuntime.info(h.id(), h.use(), own(h.traits()), pooled.get(LocalModels.key(h.use(), h.id())),
+            out.put(h.id(), LocalRuntime.info(h.id(), h.use(), own(h.traits()), pooled.get(runtime.poolKey(LocalModels.key(h.use(), h.id()))),
                     runtime.sizes(h.id(), h.use()), runtime.contexts(h.id(), h.use()), runtime.facts(h.id(), h.use()).name(),
                     runtime.voices(h.id(), h.use())));
         }
@@ -379,18 +385,22 @@ public abstract class InProcessProvider implements LocalProvider {
         Downloads.Download d;
         try { d = runtime.download(id); }
         catch (java.io.IOException e) { throw Downloads.error(e).failure(runtime.downloadId(id)); }
+        catch (java.io.UncheckedIOException e) {   // the Hub, resolving it for the gate
+            throw Downloads.error(e.getCause()).failure(runtime.downloadId(id));
+        }
         String setId = d != null ? d.set().id() : runtime.downloadId(id);
         if (d == null) return Download.done(runtime.info(setId, use, traits(setId, use)));
         PullListener told = p -> progress.accept(new DownloadProgress(setId, p.setBytesDone(), p.setBytesTotal()));
         d.listen(told);
         var result = new CompletableFuture<ModelInfo>();
+        var asker = org.fornax4j.internal.CallScope.key();   // listed for its caller, on the download's thread
         d.result().whenComplete((files, e) -> {
             d.unlisten(told);
             if (e == null) {
                 // its use again, now its file is on disk: a reference's name only guessed it, its header says
                 try {
                     Capability now = models.use(setId);
-                    result.complete(runtime.info(setId, now, traits(setId, now)));
+                    result.complete(org.fornax4j.internal.CallScope.call(asker, () -> runtime.info(setId, now, traits(setId, now))));
                 } catch (RuntimeException x) { result.completeExceptionally(x); }
                 return;
             }
@@ -398,7 +408,10 @@ public abstract class InProcessProvider implements LocalProvider {
             result.completeExceptionally(c instanceof java.util.concurrent.CancellationException ? c
                     : Downloads.error(c).failure(setId));
         });
-        return new Download(setId, result, () -> runtime.downloads().cancel(setId, true));
+        return new Download(setId, result, () -> {
+            try { runtime.cancel(setId, true); }
+            catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+        });
     }
 
     /**
@@ -705,7 +718,8 @@ public abstract class InProcessProvider implements LocalProvider {
         CompletableFuture<R> out = new CompletableFuture<>();
         Priority priority = Priority.forCall(GpuClasses.priority(use));   // here: the pool's thread has no class asked for
         try {
-            runtime.executor().execute(() -> {
+            // with who it is for bound, as on the calling thread: a gate decides on it for its caller (CallScope)
+            runtime.executor().execute(org.fornax4j.internal.CallScope.wrap(() -> {
                 if (out.isDone()) return;   // cancelled before it started
                 CallTiming[] timing = {null};
                 LoadListener timed = LoadListener.also(loads, t -> timing[0] = t);
@@ -714,7 +728,7 @@ public abstract class InProcessProvider implements LocalProvider {
                     out.complete(stamp.apply(r, timing[0]));
                 }
                 catch (Throwable t) { out.completeExceptionally(t); }
-            });
+            }));
         } catch (RejectedExecutionException e) { throw closed(e); }   // the Fornax closed since checkOpen
         return out;
     }
@@ -873,6 +887,7 @@ public abstract class InProcessProvider implements LocalProvider {
         Capability use = Capability.TRANSCRIPTION;
         // its decodes are live, or the class asked for here if lower: they run on the stream's thread, which has none
         Priority decoding = Priority.forCall(Priority.LIVE);
+        var asker = org.fornax4j.internal.CallScope.key();   // and who they are for, as for the class
         ModelPool.Hold[] taken = new ModelPool.Hold[1];   // given back if the call fails once it is taken: closed meanwhile
         ModelPool.Hold held;
         try {
@@ -895,9 +910,10 @@ public abstract class InProcessProvider implements LocalProvider {
                 }
                 try {
                     // live: each decode of a live transcription runs before batch work (GpuGate), unless lowered
-                    return InProcessProvider.this.<M, WindowDecoder.Decoded>call(id, use, UnaryOperator.identity(),
-                            LoadListener.NONE, m -> stopping(m, cancel, x -> decoder.apply(x).decode(pcm16k, prompt, language)),
-                            decoding, cancel::isDone);
+                    return org.fornax4j.internal.CallScope.call(asker, () -> InProcessProvider.this.<M, WindowDecoder.Decoded>call(
+                            id, use, UnaryOperator.identity(), LoadListener.NONE,
+                            m -> stopping(m, cancel, x -> decoder.apply(x).decode(pcm16k, prompt, language)),
+                            decoding, cancel::isDone));
                 } finally {
                     synchronized (this) { current = null; }
                 }

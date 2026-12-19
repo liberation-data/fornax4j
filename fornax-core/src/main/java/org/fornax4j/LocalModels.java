@@ -164,6 +164,21 @@ public final class LocalModels {
     /** The SHA-256s of files on disk that {@link Resolved.File#sha256()} was asked for: no other SHA-256 is worked out. */
     private final FileHashes hashes = new FileHashes();
 
+    /**
+     * Checks each model before it is leased or pinned ({@link #lease}, {@link #pin}), refusing by throwing: its runtime's
+     * check that a {@link Gate} decided on it ({@link LocalRuntime#gate}); nothing without one. Gives the model as it is
+     * leased: with a gate, a variant ({@link Found#withFile}) keyed by its file's contents as well as its path.
+     */
+    volatile java.util.function.UnaryOperator<Found> admit = f -> f;
+    /**
+     * With a {@link Gate}, a model's GGUF, given for its header to be read ({@link #gguf}: its chat template, for its
+     * traits or a call's tools): the file of the files INFO was decided on, refusing by throwing
+     * ({@link LocalRuntime#gate}); null without one.
+     */
+    volatile java.util.function.BiFunction<String, Capability, Optional<Path>> readable;
+    /** Told of each model as it is leased or pinned, once {@link #admit} lets it: for tests. */
+    volatile Consumer<Found> leasing = f -> {};
+
     /** A model name, found: its key in the pool, its files by role, and its catalogue set (null for a file or reference). */
     public record Found(String key, String id, Capability use, Map<String, Path> files, ModelSet set) {
         /** The file in this role, which the loader needs: a set without it is a broken catalogue entry, not a bad request. */
@@ -206,6 +221,14 @@ public final class LocalModels {
      * pool over these models keys a variant alike, and {@link #variantOf} reads any of them back.
      */
     public static String variantKey(String key, String role, Path real) { return key + VARIANT + role + " " + real + ")"; }
+
+    /**
+     * {@link #variantKey(String, String, Path)} with the file's SHA-256 after its path: a variant's key where a
+     * {@link Gate} decides on models, so that the file rewritten where it is is another model to the pool.
+     */
+    static String variantKey(String key, String role, Path real, String sha256) {
+        return key + VARIANT + role + " " + real + " sha256:" + sha256 + ")";
+    }
 
     /**
      * The key of the model a variant's key ({@link #variantKey}) is a variant of, which unloading that model unloads it
@@ -962,6 +985,45 @@ public final class LocalModels {
     }
 
     /**
+     * The files a download of {@code set} fetches ({@link LocalRuntime#download}), resolved as {@link #resolve} resolves
+     * a model's, for {@code use}: what a {@link Gate} decides a download, or its cancel, on. Never found: a download
+     * isn't a call.
+     *
+     * @throws UncheckedIOException when the Hub or the disk fails
+     */
+    Resolved resolveDownload(ModelSet set, Capability use) {
+        return new Resolved(set.id(), use, resolveFiles(set, set.id()), null, set, false);
+    }
+
+    /**
+     * A file on disk, in {@code role}, resolved as {@link #resolve} resolves a path's ({@link Resolved.File}: by its
+     * content hash in the Hub cache, else by its real path), as a file run beside a model: what a {@link Gate} decides a
+     * file put in place of a model's own ({@link Found#withFile}) on.
+     */
+    Resolved resolveFile(String role, Path file) {
+        return new Resolved(file.toString(), null, List.of(onDisk(role, file, null)), null, null, true);
+    }
+
+    /**
+     * The files of the optional group {@code group} of the catalogue set {@code id} names ({@link ModelSet#group}: an
+     * image set's prompt upsampler), resolved from the disk alone as {@link #resolve} resolves a model's, as files run
+     * beside a model: what a {@link Gate} decides them on ({@link LocalRuntime#groupForCall}). Never downloaded.
+     *
+     * @throws IllegalArgumentException for an id that is no catalogue set, or a set without the group
+     * @throws UnknownModelException    for a group not all on disk
+     * @throws UncheckedIOException     when the disk fails
+     */
+    Resolved resolveGroup(String id, String group) {
+        ModelSet set = ModelCatalog.byName(id).orElseThrow(() -> new IllegalArgumentException(id + " is no catalogue set"))
+                .group(group);
+        if (!hub.status(set).available())
+            throw new UnknownModelException(set.id() + " isn't all on disk here, and is never downloaded for a call");
+        Resolved r = new Resolved(set.id(), null, resolveFiles(set, set.id()), null, set, false);
+        requireOnDisk(r);
+        return r;
+    }
+
+    /**
      * The files of a catalogue set that an engine runs beside a model ({@link #companion}), resolved as
      * {@link #resolve} resolves a model: refused as {@link #companion} refuses it, and found with
      * {@link #files(Resolved)}.
@@ -986,7 +1048,8 @@ public final class LocalModels {
      * name is looked up again, so the files found are the files resolved. Its id and its key in the pool are those
      * {@link #find} gives the name it was resolved from: the pool keys a model by name, so two equal values resolved
      * from two names are two entries in it, and a value resolved at a new commit leases what is loaded under its name
-     * at an older one. A path's file is its real path (a split GGUF's first file by its name, beside its later files),
+     * at an older one (a runtime with a {@link Gate} keys it by what it resolved to instead:
+     * {@link LocalRuntime#forCall(Resolved)}). A path's file is its real path (a split GGUF's first file by its name, beside its later files),
      * and a reference downloaded now is refused, as {@link #find} refuses one, when its header says it is no model for
      * the use.
      *
@@ -1000,19 +1063,32 @@ public final class LocalModels {
         Capability use = base.use();
         boolean downloads = !r.onDisk();
         Map<String, Path> files = files(r);
-        Found f;
-        if (base.set() != null) f = new Found(base.key(), base.id(), use, files, base.set());
-        else {
-            Path main = files.get(r.files().get(0).role());
-            if (downloads && use != Capability.TRANSCRIPTION) {   // here just now, so its header is here to read
-                Capability actual = reread(base.id(), main);
-                checkNoUse(base.id());
-                checkExclusive(base.id(), use, actual);
-            }
-            f = new Found(base.key(), base.id(), use, Map.of(use == Capability.TRANSCRIPTION ? "model" : "gguf", main), null);
+        if (base.set() == null && downloads && use != Capability.TRANSCRIPTION) {   // here just now, so its header is here to read
+            Capability actual = reread(base.id(), files.get(r.files().get(0).role()));
+            checkNoUse(base.id());
+            checkExclusive(base.id(), use, actual);
         }
+        Found f = found(base, r, files);
         found.putIfAbsent(base.key(), f);
         return f;
+    }
+
+    /**
+     * The model resolved, wholly on disk, with the files it was resolved to, as {@link #find(Resolved)} finds it but not
+     * kept, as {@link #onDiskWithFiles} isn't: for what its files say of it to be read.
+     */
+    Found foundOnDisk(Resolved r) {
+        if (r.found() == null) throw new IllegalArgumentException(r.name() + " was resolved as files beside a model, not as one");
+        requireOnDisk(r);
+        return found(r.found(), r, files(r));
+    }
+
+    /** The model {@code base} names, with {@code files}, those {@code r} was resolved to. */
+    private static Found found(Found base, Resolved r, Map<String, Path> files) {
+        Capability use = base.use();
+        if (base.set() != null) return new Found(base.key(), base.id(), use, files, base.set());
+        Path main = files.get(r.files().get(0).role());
+        return new Found(base.key(), base.id(), use, Map.of(use == Capability.TRANSCRIPTION ? "model" : "gguf", main), null);
     }
 
     /**
@@ -1037,8 +1113,7 @@ public final class LocalModels {
             if (f.onDisk().isEmpty()) missing.put(f.role(), f);
         }
         if (missing.isEmpty()) return Collections.unmodifiableMap(out);
-        List<ModelSet.Part> parts = missing.values().stream().map(f -> new ModelSet.Part(f.role(), List.of(
-                new ModelSet.Source(f.named(), f.path().orElseThrow(), f.commit().orElseThrow(), f.knownSha256())))).toList();
+        List<ModelSet.Part> parts = missing.values().stream().map(LocalModels::pinned).toList();
         ModelSet pinned = new ModelSet(r.name(), r.set() == null ? null : r.set().kind(), r.name(), "files", parts, null,
                 false, List.of());
         log.accept("downloading " + r.name());
@@ -1056,6 +1131,29 @@ public final class LocalModels {
             out.put(e.getKey(), file);
         }
         return Collections.unmodifiableMap(out);
+    }
+
+    /** A file resolved, as a part to download at the commit it was resolved at, checked against the hash it was resolved with. */
+    private static ModelSet.Part pinned(Resolved.File f) {
+        return new ModelSet.Part(f.role(), List.of(
+                new ModelSet.Source(f.named(), f.path().orElseThrow(), f.commit().orElseThrow(), f.knownSha256())));
+    }
+
+    /**
+     * The set a download resolved ({@link #resolveDownload}) fetches, with each file of it the Hub names at a commit
+     * pinned to that commit and hash ({@link #files(Resolved)} pins them alike): a branch or tag that moves after it was
+     * resolved isn't followed, and a file the Hub then gives with another hash is refused, never downloaded.
+     */
+    ModelSet pinned(Resolved r) {
+        ModelSet set = r.set();
+        Map<String, Resolved.File> byRole = new java.util.HashMap<>();
+        r.files().forEach(f -> byRole.put(f.role(), f));
+        List<ModelSet.Part> parts = set.parts().stream().map(p -> {
+            Resolved.File f = byRole.get(p.role());
+            return f == null || f.named() == null || f.path().isEmpty() || f.commit().isEmpty() ? p : pinned(f);
+        }).toList();
+        return new ModelSet(set.id(), set.kind(), set.title(), set.engine(), parts, set.license(), set.gated(),
+                set.aliases(), set.capabilities(), set.optional(), set.fineTune());
     }
 
     /**
@@ -1255,7 +1353,7 @@ public final class LocalModels {
         Set<Path> out = new java.util.HashSet<>();
         for (Here h : listed) {
             if (ModelCatalog.byName(h.id()).isPresent()) continue;
-            try { gguf(h.id(), h.use()).map(CachedGgufs::real).ifPresent(out::add); }
+            try { onDiskGguf(h.id(), h.use()).map(CachedGgufs::real).ifPresent(out::add); }
             catch (RuntimeException e) { /* nothing to compare: its name is its own */ }
         }
         return out;
@@ -1366,9 +1464,16 @@ public final class LocalModels {
 
     /**
      * The model's GGUF, if it is on disk: a path, a model found for a request, a model known by name, or a cached
-     * catalogue or Hub file. Nothing is fetched.
+     * catalogue or Hub file. Nothing is fetched. Given for its header to be read: with a {@link Gate}, the file INFO is
+     * decided on first ({@link #readable}), and empty for a model it can't resolve.
      */
     public Optional<Path> gguf(String id, Capability use) {
+        var read = readable;
+        return read == null ? onDiskGguf(id, use) : read.apply(id, use);
+    }
+
+    /** {@link #gguf}, read from nothing: where the file is, for a listing to compare. */
+    private Optional<Path> onDiskGguf(String id, Capability use) {
         if (ModelReferences.isPath(id)) return onDisk(id);
         String name = canonical(id, use);
         Found f = found(use, name).orElse(null);
@@ -1427,6 +1532,8 @@ public final class LocalModels {
     <M extends AutoCloseable> ModelPool.Lease<M> lease(Found f, long extraBytes, int slots,
                                                        ModelPool.Admission admission, Object variant, boolean mustMatch,
                                                        Runnable waiting, Function<Found, M> loader) {
+        f = admit.apply(f);
+        leasing.accept(f);
         long size = sizeBytes(f, extraBytes);
         try { return pool.acquire(f.key(), size, slots, admission, variant, mustMatch, waiting, logged(f, loader)); }
         catch (UncheckedIOException e) { throw named(f, e); }
@@ -1452,6 +1559,8 @@ public final class LocalModels {
      */
     <M extends AutoCloseable> void pin(Found f, long extraBytes, int slots, Object variant, boolean mustMatch,
                                        Function<Found, M> loader) {
+        f = admit.apply(f);
+        leasing.accept(f);
         long size = sizeBytes(f, extraBytes);
         try { pool.pin(f.key(), size, slots, variant, mustMatch, logged(f, loader)); }
         catch (UncheckedIOException e) { throw named(f, e); }

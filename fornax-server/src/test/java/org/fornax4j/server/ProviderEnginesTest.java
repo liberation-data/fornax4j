@@ -2220,6 +2220,55 @@ class ProviderEnginesTest {
     }
 
     /**
+     * With a gate, a chat whose client had gone before its lease is decided on to run once by its provider, and leases
+     * nothing.
+     */
+    @Test void aGatedChatStoppedBeforeItsLeaseIsDecidedOnOnceAndLeasesNothing() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            List<org.fornax4j.Gate.Kind> runs = new java.util.concurrent.CopyOnWriteArrayList<>();
+            e.runtime().gate((model, kind) -> { if (kind == org.fornax4j.Gate.Kind.RUN) runs.add(kind); });
+            Stopper gone = new Stopper();
+            gone.stop();
+            int loaded = fake.loaded.size();
+            assertThrows(CancellationException.class, () -> fake.chatJson("qwen3-0.6b", "{}", null, gone, LoadListener.NONE));
+            assertEquals(1, runs.size(), "decided on once");
+            assertEquals(loaded, fake.loaded.size(), "nothing loaded for it");
+            assertTrue(e.runtime().pool().entries().isEmpty(), "nothing leased: " + e.runtime().pool().entries());
+            assertEquals(0, fake.chats.get(), "never run");
+        }
+    }
+
+    /**
+     * With a gate, each chat around a busy model is decided on to run once by its provider, the one whose client goes
+     * while it waits as well (its lease checked against that decision, not decided again), and that one never runs.
+     */
+    @Test void aGatedChatStoppedWhileItWaitsForABusyModelIsDecidedOnOnce() throws Exception {
+        var pool = java.util.concurrent.Executors.newCachedThreadPool();
+        try (var e = faked(List.of(), s -> {})) {
+            List<org.fornax4j.Gate.Kind> runs = new java.util.concurrent.CopyOnWriteArrayList<>();
+            e.runtime().gate((model, kind) -> { if (kind == org.fornax4j.Gate.Kind.RUN) runs.add(kind); });
+            fake.block = true;
+            var first = CompletableFuture.supplyAsync(() -> fake.chatJson("qwen3-0.6b", "{}", null, new Stopper(),
+                    LoadListener.NONE), pool);
+            assertTrue(fake.started.await(10, TimeUnit.SECONDS));
+            var queued = new CountDownLatch(1);
+            Stopper gone = new Stopper();
+            var waiting = CompletableFuture.supplyAsync(() -> fake.chatJson("qwen3-0.6b", "{}", null, gone,
+                    queued(queued)), pool);
+            assertTrue(queued.await(10, TimeUnit.SECONDS), "it waits for the model");
+            gone.stop();
+            fake.block = false;
+            assertEquals(Fake.REPLY, first.get(10, TimeUnit.SECONDS));
+            assertInstanceOf(CancellationException.class, failure(waiting));
+            assertEquals(1, fake.chats.get(), "the one whose client had gone never ran");
+            assertEquals(2, runs.size(), "each chat decided on once");
+        } finally {
+            fake.block = false;
+            pool.shutdownNow();
+        }
+    }
+
+    /**
      * End to end: a streamed batch chat whose client hangs up while it waits for the GPU leaves the gate's queue, and
      * is never run (#1054).
      */
@@ -3177,6 +3226,61 @@ class ProviderEnginesTest {
                 return fail(id + " not as awaited after 30 s: " + (l.isPresent() ? l.get().state() : "not listed")
                         + "; downloads " + e.runtime().downloads().statuses());
             Thread.sleep(10);
+        }
+    }
+
+    /** A download's cancel goes through the runtime: a gate set on it decides on it, and its refusal stops nothing. */
+    @Test void aCancelIsDecidedOnByTheRuntimesGate() throws Exception {
+        try (var fake = new org.fornax4j.hub.FakeHub()) {
+            fake.add("test-org/Big-GGUF", "big-Q4_K_M.gguf", 2_000_000, true);
+            fake.pauseMillis = 20;
+            try (var e = engines(hub(fake), List.of(), 0, 1, PullListener.NONE, s -> {}, false)) {
+                String big = "test-org/Big-GGUF:Q4_K_M";
+                assertTrue(e.download(big).underway());
+                List<org.fornax4j.Gate.Kind> kinds = new java.util.concurrent.CopyOnWriteArrayList<>();
+                e.runtime().gate((model, kind) -> {
+                    kinds.add(kind);
+                    throw new org.fornax4j.GateRefusedException(model, kind, "no");
+                });
+                assertThrows(org.fornax4j.GateRefusedException.class, () -> e.cancelDownload(big));
+                assertEquals(List.of(org.fornax4j.Gate.Kind.CANCEL), kinds);
+                assertTrue(e.runtime().downloads().active(e.runtime().downloadId(big)).isPresent(), "not cancelled");
+                e.runtime().gate(null);
+                assertEquals(Engines.Status.NOT_LOADED, e.cancelDownload(big).state().status());
+            }
+        }
+    }
+
+    /**
+     * A cancel the runtime's gate can't be asked about, the Hub out of reach as it resolves what the download fetches, is
+     * the Hub's error, as a download's is: not a 500.
+     */
+    @Test void aCancelWithTheHubOutOfReachIsTheHubsError() throws Exception {
+        try (var fake = new org.fornax4j.hub.FakeHub()) {
+            fake.add("test-org/Big-GGUF", "big-Q4_K_M.gguf", 2_000_000, true);
+            fake.pauseMillis = 20;
+            try (var e = engines(hub(fake), List.of(), 0, 1, PullListener.NONE, s -> {}, false)) {
+                String big = "test-org/Big-GGUF:Q4_K_M";
+                assertTrue(e.download(big).underway());   // no gate yet: none of it was decided on
+                e.runtime().gate((model, kind) -> {});
+                fake.stopHub();
+                var error = assertThrows(ApiError.class, () -> e.cancelDownload(big));
+                assertNotEquals(500, error.status, error.getMessage());
+                e.runtime().gate(null);
+                e.cancelDownload(big);
+            }
+        }
+    }
+
+    /** A download asked for with a gate set and the Hub out of reach is the Hub's error, as without a gate, not a 500. */
+    @Test void aDownloadWithTheHubOutOfReachIsTheHubsError() throws Exception {
+        try (var fake = new org.fornax4j.hub.FakeHub()) {
+            try (var e = engines(hub(fake), List.of(), 0, 1, PullListener.NONE, s -> {}, false)) {
+                e.runtime().gate((model, kind) -> {});
+                fake.stopHub();
+                var error = assertThrows(ApiError.class, () -> e.download("qwen3-0.6b"));
+                assertNotEquals(500, error.status, error.getMessage());
+            }
         }
     }
 

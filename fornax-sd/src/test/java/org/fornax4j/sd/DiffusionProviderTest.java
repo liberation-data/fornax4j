@@ -467,6 +467,7 @@ class DiffusionProviderTest {
      */
     @Test
     void aSetWithAnotherTextEncoderIsKeyedByItsFile() throws Exception {
+        provider().close();   // the runtime, without a gate
         Path own = flux2Klein("qwen3", 2560, 36);
         Path tuned = encoder(dir.resolve("tuned.gguf"), "qwen3", 2560, 36), again = encoder(dir.resolve("again.gguf"), "qwen3", 2560, 36);
         Path link = Files.createSymbolicLink(dir.resolve("link.gguf"), tuned);
@@ -475,12 +476,12 @@ class DiffusionProviderTest {
         for (var part : set.parts()) files.put(part.role(), dir.resolve("models").resolve(part.primary().file()));
         var found = new LocalModels.Found(LocalModels.key(Capability.IMAGE, "flux2-klein"), "flux2-klein", Capability.IMAGE, files, set);
         assertEquals(own, found.file("llm"));
-        var withTuned = ImageGeneration.withTextEncoder(found, tuned);
+        var withTuned = ImageGeneration.withTextEncoder(runtime, found, tuned);
         assertNotEquals(found.key(), withTuned.key(), "never the set with its own");
-        assertEquals(withTuned.key(), ImageGeneration.withTextEncoder(found, link).key(), "the same file, however named");
+        assertEquals(withTuned.key(), ImageGeneration.withTextEncoder(runtime, found, link).key(), "the same file, however named");
         Files.createDirectories(dir.resolve("x"));
-        assertEquals(withTuned.key(), ImageGeneration.withTextEncoder(found, dir.resolve("x/../tuned.gguf")).key());
-        assertNotEquals(withTuned.key(), ImageGeneration.withTextEncoder(found, again).key(), "another file of the same shape");
+        assertEquals(withTuned.key(), ImageGeneration.withTextEncoder(runtime, found, dir.resolve("x/../tuned.gguf")).key());
+        assertNotEquals(withTuned.key(), ImageGeneration.withTextEncoder(runtime, found, again).key(), "another file of the same shape");
         assertEquals(tuned.toRealPath(), withTuned.file("llm"), "what ImageGeneration.load gives the engine as its llm");
         assertEquals(found.file("vae"), withTuned.file("vae"));
         assertEquals("flux2-klein", withTuned.id());
@@ -498,5 +499,108 @@ class DiffusionProviderTest {
         assertEquals(3, back.getWidth());
         assertEquals(0xff8800, back.getRGB(0, 0) & 0xffffff);
         assertEquals(0x0011ff, back.getRGB(2, 1) & 0xffffff);
+    }
+
+    // ---- with a gate ----
+
+    /** The upsampler's model file, as the catalogue names it. */
+    static String upsamplerGguf() {
+        return ModelCatalog.require("flux3-klein").group(ModelCatalog.UPSAMPLER).parts().stream()
+                .filter(x -> x.role().equals(ModelCatalog.UPSAMPLER_MODEL)).findFirst().orElseThrow().primary().file();
+    }
+
+    /**
+     * With a gate, the prompt upsampler is decided on as files run beside the set (no use), after the set and before
+     * any of its files is read or loaded; refused, it never loads, and the refusal is what the caller gets.
+     */
+    @Test
+    void withAGateTheUpsamplerIsDecidedOnBeforeItLoads() throws Exception {
+        onDisk("flux3-klein");
+        upsamplerOnDisk();
+        var model = new StandIn();
+        List<String> events = new java.util.concurrent.CopyOnWriteArrayList<>();
+        PromptUpsampler.Loader loader = new PromptUpsampler.Loader() {
+            @Override public PromptUpsampler.Model load(Path gguf, Path mmproj) {
+                events.add("load " + gguf.getFileName());
+                return model.loader().load(gguf, mmproj);
+            }
+
+            @Override public long bytes(Path gguf, Path mmproj) { return 0; }
+        };
+        String gguf = Path.of(upsamplerGguf()).getFileName().toString();
+        try (var p = provider(loader)) {
+            runtime.gate((m, k) -> events.add(k + (m.use().isPresent() ? " set" : " beside") + " "
+                    + m.files().stream().map(f -> f.onDisk().map(x -> x.getFileName().toString()).orElse("?")).toList()));
+            ImageMaker flux3 = p.open("flux3-klein").as(ImageMaker.class);
+            model.caption = "a".repeat(Requests.MAX_IMAGE_PROMPT + 1);   // stops the call before the set loads
+            assertThrows(PromptUpsampler.TooLongException.class,
+                    () -> flux3.generate(ImageRequest.of("a fox").withSize(64, 64).withUpsample(true)));
+            assertEquals(3, events.size(), events.toString());
+            assertTrue(events.get(1).startsWith("RUN beside") && events.get(1).contains(gguf), events.toString());
+            assertEquals("load " + gguf, events.get(2));
+
+            events.clear();
+            runtime.gate((m, k) -> {
+                if (m.use().isEmpty()) throw new org.fornax4j.GateRefusedException(m, k, "not the upsampler");
+            });
+            assertThrows(org.fornax4j.GateRefusedException.class,
+                    () -> flux3.generate(ImageRequest.of("a fox").withSize(64, 64).withUpsample(true)));
+            var async = flux3.generateAsync(ImageRequest.of("a fox").withSize(64, 64).withUpsample(true), x -> {});
+            var e = assertThrows(java.util.concurrent.ExecutionException.class, () -> async.get(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertInstanceOf(org.fornax4j.GateRefusedException.class, e.getCause());
+            assertEquals(List.of(), events, "never loaded");
+            assertEquals(1, model.loads);
+        }
+    }
+
+    /** With a gate, an upsampler file rewritten after its decision and before it loads is refused, never loaded. */
+    @Test
+    void withAGateAnUpsamplerFileChangedBeforeItLoadsIsRefused() throws Exception {
+        onDisk("flux3-klein");
+        upsamplerOnDisk();
+        var model = new StandIn();
+        Path gguf = dir.resolve("models").resolve(ModelCatalog.require("flux3-klein").group(ModelCatalog.UPSAMPLER).parts()
+                .stream().filter(x -> x.role().equals(ModelCatalog.UPSAMPLER_MODEL)).findFirst().orElseThrow().primary().repo())
+                .resolve(upsamplerGguf());
+        PromptUpsampler.Loader loader = new PromptUpsampler.Loader() {
+            @Override public PromptUpsampler.Model load(Path g, Path mmproj) { return model.loader().load(g, mmproj); }
+
+            @Override public long bytes(Path g, Path mmproj) {   // asked after the decision, before the load
+                try { Files.writeString(gguf, "rewritten"); }
+                catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+                return 0;
+            }
+        };
+        try (var p = provider(loader)) {
+            runtime.gate((m, k) -> m.files().forEach(org.fornax4j.Resolved.File::sha256));
+            ImageMaker flux3 = p.open("flux3-klein").as(ImageMaker.class);
+            var e = assertThrows(org.fornax4j.GateRefusedException.class,
+                    () -> flux3.generate(ImageRequest.of("a fox").withSize(64, 64).withUpsample(true)));
+            assertTrue(e.getMessage().contains("changed"), e.getMessage());
+            assertEquals(0, model.loads);
+        }
+    }
+
+    /**
+     * With a gate, a text encoder in place of the set's own is decided on before its header is read: refused, the
+     * caller gets the refusal, not what the header would have said of its shape.
+     */
+    @Test
+    void withAGateATextEncoderIsDecidedOnBeforeItsHeaderIsRead() throws Exception {
+        flux2Klein("qwen3", 2560, 36);
+        Path other = encoder(dir.resolve("big.gguf"), "qwen3", 4096, 36);
+        Path refused = other.toRealPath();
+        var image = new BufferedImage(64, 64, BufferedImage.TYPE_INT_RGB);
+        var request = ImageRequest.of("a kiln").withSize(64, 64).withTextEncoder(other.toString());
+        try (var p = provider()) {
+            runtime.gate((m, k) -> {
+                if (m.files().stream().anyMatch(f -> f.onDisk().map(refused::equals).orElse(false)))
+                    throw new org.fornax4j.GateRefusedException(m, k, "not that encoder");
+            });
+            ImageMaker m = p.open("flux2-klein").as(ImageMaker.class);
+            assertThrows(org.fornax4j.GateRefusedException.class, () -> m.generate(request));
+            assertThrows(org.fornax4j.GateRefusedException.class, () -> p.edit("flux2-klein", request, List.of(image)));
+            assertTrue(runtime.pool().entries().isEmpty(), "nothing loaded");
+        }
     }
 }

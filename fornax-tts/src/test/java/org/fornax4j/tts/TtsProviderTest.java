@@ -136,4 +136,26 @@ class TtsProviderTest {
             assertEquals(List.of(new Voice("bm_george", "en-GB", "male")), runtime.voices("kokoro", Capability.SPEECH));
         }
     }
+
+    /**
+     * With a gate, speech streamed in-process is decided on with its caller's key bound, as a call made on the caller's
+     * thread is, though each piece is spoken on a thread of its own; and the gate's refusal is what the future fails with.
+     */
+    @Test
+    void streamedSpeechIsDecidedOnForItsCaller() throws Exception {
+        onDisk("kokoro", VoicesTest.mmproj("kokoro", "af_heart", VoicesTest.KOKORO));
+        var asker = org.fornax4j.internal.CallScope.of("test", "asker");
+        List<Object> keys = new java.util.concurrent.CopyOnWriteArrayList<>();
+        try (var p = provider()) {
+            runtime.gate((m, k) -> {
+                keys.add(java.util.Objects.requireNonNullElse(org.fornax4j.internal.CallScope.key(), "none"));
+                throw new org.fornax4j.GateRefusedException(m, k, "refused, so nothing loads");
+            });
+            Speaker s = p.open("kokoro").as(Speaker.class);
+            var f = org.fornax4j.internal.CallScope.call(asker, () -> s.speakAsync("Hi. And more.", null, 0, 0, c -> {}));
+            var e = assertThrows(java.util.concurrent.ExecutionException.class, () -> f.get(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertInstanceOf(org.fornax4j.GateRefusedException.class, e.getCause());
+        }
+        assertEquals(List.of(asker), keys, "decided once, for its caller");
+    }
 }
