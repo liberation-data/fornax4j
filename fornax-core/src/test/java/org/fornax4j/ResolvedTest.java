@@ -170,6 +170,35 @@ class ResolvedTest {
     }
 
     /**
+     * A file the Hub keeps in LFS, copied into its snapshot where links fail, is the Hub's file: known by its SHA-256,
+     * worked out from the copy only when asked, and once.
+     */
+    @Test void anLfsFileCopiedIntoItsSnapshotIsHashedWhenAsked() throws Exception {
+        byte[] content = InProcessDownloadTest.chatGguf(4096);
+        fake.add(REPO, FILE, content, true);
+        Resolved hub = models(hub(dir.resolve("hf")), true).resolve(REPO + ":Q4_K_M", Capability.CHAT, true);
+        String commit = FakeHub.commit(REPO);
+        Path folder = dir.resolve("b").resolve("models--Some-Org--Tiny-GGUF");
+        Path copy = Files.write(Files.createDirectories(folder.resolve("snapshots").resolve(commit)).resolve(FILE), content);
+        Files.createDirectories(folder.resolve("blobs"));
+        Files.createDirectories(folder.resolve("refs"));
+        Files.writeString(folder.resolve("refs").resolve("main"), commit);
+        var m = models(hub(dir.resolve("b")), false, copy.toString());
+        int asked = fake.requests();
+        Resolved copied = m.resolve(REPO + ":Q4_K_M", Capability.CHAT, false);
+        assertEquals(asked, fake.requests(), "from the cache alone");
+        Resolved.File f = copied.files().getFirst();
+        assertEquals(Resolved.By.SHA256, f.by());
+        assertEquals(Optional.of(commit), f.commit());
+        assertEquals(0, m.hashes().hashed(), "not hashed until asked");
+        assertEquals(hub, copied);
+        assertEquals(1, m.hashes().hashed());
+        assertEquals(hub, m.resolve(copy.toString(), Capability.CHAT, false), "by its path, the same");
+        assertEquals(1, m.hashes().hashed(), "kept while unchanged");
+        assertEquals(copy.toRealPath(), m.find(copied).file("gguf").toRealPath());
+    }
+
+    /**
      * A file laid out as the Hub cache lays files out, but outside the cache, is hashed when its SHA-256 is asked for:
      * its blob's name says nothing there. A file in the cache is its blob's name, read from nowhere.
      */
