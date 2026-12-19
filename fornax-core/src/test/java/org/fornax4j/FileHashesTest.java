@@ -181,6 +181,19 @@ class FileHashesTest {
         }
     }
 
+    /** A hash done well before its deadline leaves nothing waiting on the deadline's clock. */
+    @Test void aHashDoneLeavesNoDeadlineBehind() throws Exception {
+        Path file = Files.writeString(dir.resolve("f"), "contents");
+        var hashes = new FileHashes();
+        int before = FileHashes.deadlinesPending();
+        for (int i = 0; i < 5; i++) {
+            Files.writeString(file, "contents " + i);
+            hashes.sha256(file);
+        }
+        assertEquals(5, hashes.hashed());
+        assertEquals(before, FileHashes.deadlinesPending(), "each deadline taken off once its hash is done");
+    }
+
     /** An asker waiting on another's hash stops waiting when interrupted, and says so. */
     @Test void aWaitingAskerStopsWhenInterrupted() throws Exception {
         Stalled stalled = new Stalled();

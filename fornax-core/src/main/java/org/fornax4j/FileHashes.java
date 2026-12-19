@@ -19,8 +19,7 @@ import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -63,8 +62,19 @@ final class FileHashes {
     /** A hash being worked out, and the time ({@link System#nanoTime}) by which it has ended. */
     private record Running(CompletableFuture<Hashes> hashes, long until) {}
 
-    private static final ScheduledExecutorService DEADLINES = Executors.newSingleThreadScheduledExecutor(
-            Thread.ofPlatform().daemon().name("fornax-hash-deadline").factory());
+    /**
+     * Runs every hash's deadline: one daemon thread, made when a hash first needs it and gone once none has for a while.
+     * A deadline cancelled is taken off at once, so a hash done isn't held until its deadline's time.
+     */
+    private static final ScheduledThreadPoolExecutor DEADLINES = deadlines();
+
+    private static ScheduledThreadPoolExecutor deadlines() {
+        var d = new ScheduledThreadPoolExecutor(1, Thread.ofPlatform().daemon().name("fornax-hash-deadline").factory());
+        d.setRemoveOnCancelPolicy(true);
+        d.setKeepAliveTime(10, TimeUnit.SECONDS);
+        d.allowCoreThreadTimeOut(true);
+        return d;
+    }
 
     private final int max;
     private final Map<Path, Done> done;
@@ -89,6 +99,9 @@ final class FileHashes {
             @Override protected boolean removeEldestEntry(Map.Entry<Path, Done> eldest) { return size() > FileHashes.this.max; }
         };
     }
+
+    /** How many deadlines are waiting on the clock: for tests that a hash done leaves none behind. */
+    static int deadlinesPending() { return DEADLINES.getQueue().size(); }
 
     /** How many times a file has been read to hash it: for tests that nothing is hashed twice, or at all. */
     int hashed() { return hashed.get(); }
