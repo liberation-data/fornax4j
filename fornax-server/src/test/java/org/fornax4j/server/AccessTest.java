@@ -1,0 +1,177 @@
+package org.fornax4j.server;
+
+import org.fornax4j.MemoryReader;
+import org.fornax4j.hub.FornaxHub;
+import org.fornax4j.hub.ModelCatalog;
+import org.fornax4j.hub.ModelFolders;
+import org.fornax4j.hub.PullListener;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.UnaryOperator;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * The allowed-models file over HTTP, on a stand-in engine ({@link ProviderEnginesTest.Fake}): decided on through the
+ * runtime's gate, which the server sets only when it has one; and a video job kept to its caller.
+ */
+class AccessTest {
+    static final String CHAT = "qwen3-0.6b", OTHER = "qwen3-4b", VIDEO = "ltx-2.5-distilled";
+
+    @TempDir Path dir;
+    private ProviderEnginesTest.Fake fake;
+    private ProviderEngines engines;
+    private FornaxServer server;
+    private final HttpClient http = HttpClient.newHttpClient();
+    private final List<String> logged = new CopyOnWriteArrayList<>();
+
+    @BeforeEach void models() throws Exception {
+        Path meminfo = Files.createDirectories(dir.resolve("machine/proc")).resolve("meminfo");
+        Files.writeString(meminfo, "MemTotal: " + (16L << 20) + " kB\nMemAvailable: " + (6L << 20) + " kB\n");
+        for (String id : List.of(CHAT, OTHER, VIDEO))
+            for (var p : ModelCatalog.require(id).parts()) {
+                Path f = dir.resolve("models").resolve(p.primary().file());
+                Files.createDirectories(f.getParent());
+                Files.write(f, ProviderEnginesTest.header(1024));
+            }
+    }
+
+    @AfterEach void stop() { if (server != null) server.close(); }
+
+    /** The server over a fresh runtime, built by {@code b} as a test asks. */
+    private FornaxServer start(UnaryOperator<FornaxServer.Builder> b) throws Exception {
+        FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
+                .offline(true).build();
+        engines = new ProviderEngines(ProviderEnginesTest.settings(hub, List.of(), 0, 1, PullListener.NONE, s -> {}, false),
+                FornaxServer.LanguageEngine.LLAMA_CPP, List.of((config, shared) -> fake = new ProviderEnginesTest.Fake(shared)),
+                MemoryReader.linux(dir.resolve("machine")));
+        engines.ffmpeg(() -> "ffmpeg");
+        server = b.apply(FornaxServer.builder().port(0).engines(engines).log(logged::add)).build().start();
+        return server;
+    }
+
+    /** The allowed-models file, with {@code content}, the server's user's alone. */
+    private Path allowed(String content) {
+        try {
+            Path file = Files.writeString(dir.resolve("allowed.txt"), content);
+            Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-------"));
+            return file;
+        } catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+    }
+
+    private HttpResponse<String> send(String method, String path, String json, String key) throws Exception {
+        var r = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path))
+                .method(method, json == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(json));
+        if (json != null) r.header("Content-Type", "application/json");
+        if (key != null) r.header("Authorization", "Bearer " + key);
+        return http.send(r.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> chat(String model) throws Exception {
+        return send("POST", "/v1/chat/completions", "{\"model\": \"" + model + "\", \"messages\": [{\"role\": \"user\", "
+                + "\"content\": \"Hi\"}]}", null);
+    }
+
+    private HttpResponse<String> video(String key) throws Exception {
+        return send("POST", "/v1/videos", "{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}", key);
+    }
+
+    /** Without the file, no gate is set: the host may set its own, as before, and nothing is decided. */
+    @Test void withoutTheFileNoGateIsSet() throws Exception {
+        start(b -> b);
+        assertNotNull(engines.runtime().gate((model, kind) -> {}), "none set before");
+        assertEquals(200, chat(CHAT).statusCode());
+    }
+
+    /** A model the file lists runs; any other is a 403, and nothing of it loads. */
+    @Test void theFileListsWhatRuns() throws Exception {
+        start(b -> b.allowedModels(allowed("# what runs\n" + CHAT + "\n")));
+        assertThrows(IllegalStateException.class, () -> engines.runtime().gate((model, kind) -> {}), "the server's, set once");
+        assertEquals(200, chat(CHAT).statusCode());
+        var r = chat(OTHER);
+        assertEquals(403, r.statusCode(), r.body());
+        assertTrue(r.body().contains("permission_error"), r.body());
+        assertEquals(1, fake.loaded.size(), fake.loaded.toString());
+        assertTrue(fake.loaded.getFirst().contains(CHAT), fake.loaded.toString());
+        assertTrue(logged.contains("allowed models: 1"), logged.toString());
+    }
+
+    @Test void theFileTakesAMainFilesSha256() throws Exception {
+        Path main = dir.resolve("models").resolve(ModelCatalog.require(OTHER).parts().getFirst().primary().file());
+        Files.write(main, ProviderEnginesTest.header(2048));   // other bytes than CHAT's
+        String sha = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(main)));
+        start(b -> b.allowedModels(allowed(sha.toUpperCase(java.util.Locale.ROOT) + "\n")));
+        assertEquals(200, chat(OTHER).statusCode());
+        assertEquals(403, chat(CHAT).statusCode());
+    }
+
+    /** A file others may write is refused at start, as the keys file is: they could allow a model. */
+    @Test void aFileOthersMayWriteIsRefused() throws Exception {
+        Path file = allowed(CHAT + "\n");
+        Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-rw-rw-"));
+        var e = assertThrows(IllegalArgumentException.class, () -> start(b -> b.allowedModels(file)));
+        assertTrue(e.getMessage().contains("allowed-models file"), e.getMessage());
+        server = null;
+    }
+
+    /** A listing leaves out a model the file doesn't list, rather than failing. */
+    @Test void aListingLeavesOutWhatIsNotListed() throws Exception {
+        start(b -> b.allowedModels(allowed(CHAT + "\n")));
+        var r = send("GET", "/v1/models", null, null);
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().contains("\"" + CHAT + "\""), r.body());
+        assertFalse(r.body().contains("\"" + OTHER + "\""), r.body());
+        assertEquals(404, send("GET", "/v1/models/" + OTHER, null, null).statusCode(), "asked for by id, as one not here");
+    }
+
+    /** Work with no request behind it, the app's own through {@link FornaxServer#fornax()}, is held to the file alike. */
+    @Test void workWithNoRequestIsHeldToTheFile() throws Exception {
+        start(b -> b.allowedModels(allowed(CHAT + "\n")));
+        server.fornax().load(CHAT);
+        assertThrows(RuntimeException.class, () -> server.fornax().load(OTHER));
+        assertEquals(1, fake.loaded.size(), fake.loaded.toString());
+    }
+
+    /** A video the file doesn't list is refused when it is asked for, with the 403 a run gets: no job is made. */
+    @Test void aVideoIsDecidedOnAtSubmit() throws Exception {
+        start(b -> b.allowedModels(allowed(CHAT + "\n")));
+        var r = video(null);
+        assertEquals(403, r.statusCode(), r.body());
+        assertTrue(r.body().contains("permission_error"), r.body());
+        var listed = send("GET", "/v1/videos", null, null);
+        assertEquals(200, listed.statusCode(), listed.body());
+        assertFalse(listed.body().contains("\"video_"), listed.body());
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    /** A video job is its caller's, by its API key's name: another's is a 404 and isn't listed. */
+    @Test void aVideoJobIsItsCallersAlone() throws Exception {
+        Path keys = dir.resolve("keys");
+        String alice = ApiKeys.add(keys, "alice"), bob = ApiKeys.add(keys, "bob");
+        start(b -> b.keysFile(keys).allowedModels(allowed(VIDEO + "\n")));
+        var r = video(alice);
+        assertEquals(200, r.statusCode(), r.body());
+        String id = (String) ((Map<?, ?>) org.fornax4j.Json.parse(r.body())).get("id");
+        assertEquals(200, send("GET", "/v1/videos/" + id, null, alice).statusCode());
+        assertTrue(send("GET", "/v1/videos", null, alice).body().contains(id));
+        assertEquals(404, send("GET", "/v1/videos/" + id, null, bob).statusCode());
+        assertEquals(404, send("GET", "/v1/videos/" + id + "/content", null, bob).statusCode());
+        assertFalse(send("GET", "/v1/videos", null, bob).body().contains(id));
+        assertEquals(404, send("DELETE", "/v1/videos/" + id, null, bob).statusCode());
+        assertEquals(200, send("GET", "/v1/videos/" + id, null, alice).statusCode(), "still there for its caller");
+    }
+}

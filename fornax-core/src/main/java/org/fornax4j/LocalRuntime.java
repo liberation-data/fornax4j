@@ -1545,8 +1545,9 @@ public final class LocalRuntime implements AutoCloseable {
     /**
      * The pool key a model's own key ({@link LocalModels#key}) leads to: with a gate, the key of the contents its name
      * was last found with ({@link #keyed}), which another name may have loaded; else, and without a gate, the key itself.
+     * What a host looks a model up in the pool by ({@link ModelPool#entries}), to find the one its name shares.
      */
-    String poolKey(String key) {
+    public String poolKey(String key) {
         synchronized (decided) { return shared.getOrDefault(key, key); }
     }
 

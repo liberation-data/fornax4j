@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer;
 import org.fornax4j.Audio;
 import org.fornax4j.Budget;
 import org.fornax4j.gpu.GpuGate;
+import org.fornax4j.internal.CallScope;
 import org.fornax4j.LocalModels;
 import org.fornax4j.LocalRuntime;
 import org.fornax4j.ModelPool;
@@ -203,6 +204,11 @@ public final class FornaxServer implements AutoCloseable {
     private final HttpServer http;
     private final ExecutorService executor;
     private final Engines engines;
+    /**
+     * Which models it runs ({@link Builder#allowedModels}), which sets its runtime's gate where there is a list
+     * ({@link Access#gates}); {@link Access#NONE} for none.
+     */
+    private final Access access;
     /** Whether a request loads the model it names, or only the model routes load one: what {@code /health} says. */
     private final LocalRuntime.Loading loading;
     /** Whether {@code POST /v1/models/{id}/download} downloads ({@link Builder#downloadRoute}). */
@@ -309,6 +315,8 @@ public final class FornaxServer implements AutoCloseable {
             log.accept("warning: the voice plugin " + b.voicePlugin + " is none of this server's plugins: voice isn't available");
         Engines made = null;   // the engines made here, closed if the build fails after them (a test's own are its own)
         try {
+            // an allowed-models file refused: before the pool is made
+            this.access = Access.of(b.allowedModels, log);
             this.maxBody = Math.min(b.maxBodyBytes, Integer.MAX_VALUE - 8);   // an array's most
             if (b.maxBufferedBytes < b.maxBodyBytes)
                 throw new IllegalArgumentException("maxBufferedBytes (" + b.maxBufferedBytes + ") must be at least maxBodyBytes ("
@@ -321,6 +329,12 @@ public final class FornaxServer implements AutoCloseable {
             // stand-ins: no engine at all, so nothing native loads; the routes serve no model, the plugins the stand-ins
             this.engines = b.engines != null ? b.engines : (made = b.standInProvider != null ? new NoEngines(List.of(b.standInProvider))
                     : new ProviderEngines(b.settings(), b.languageEngine));
+            // the gate, before the runtime's first model loads (LocalRuntime#gate): what decides on every model it runs
+            if (access.gates()) {
+                if (!(engines instanceof ProviderEngines provided))
+                    throw new IllegalArgumentException("an allowed-models file needs the server's own engines");
+                provided.gate(access::check);
+            }
             // the pool's own, which a test's engines set apart from the builder's
             this.idleTimeout = engines instanceof ProviderEngines provided ? provided.runtime().settings().idleTimeout() : b.idleTimeout;
             // a test's own ProviderEngines too, with the models its settings start with, as the server's own are
@@ -334,6 +348,7 @@ public final class FornaxServer implements AutoCloseable {
             this.requested = b.dataDir != null && engines instanceof ProviderEngines provided
                     ? new SavedRequested(b.dataDir, provided.runtime(), provided::startedWith, log) : null;
             this.videos = new VideoJobs(engines, b.dataDir, b.clock, b.videoStorageBytes, log);
+            videos.access = access;
             this.http = HttpServer.create(new InetSocketAddress(address, b.port), 0);   // binds now: a port in use fails here
             // Platform threads: a generation is one long native call, which would pin a virtual thread's carrier throughout.
             this.executor = Executors.newCachedThreadPool(r -> {
@@ -729,11 +744,20 @@ public final class FornaxServer implements AutoCloseable {
                 return;
             }
             Priority asked = requestedPriority(h);
-            if (asked == null) r.handle(ex);
-            else Priority.where(asked, () -> {
-                r.handle(ex);
+            // with an allowed-models file, its caller's call, bound where its work runs: whose a video job is
+            Access.Call call = access.gates() ? Access.call(key != null ? key : Access.OPEN) : null;
+            IOException[] failed = {null};
+            CallScope.call(call == null ? null : call.bound(), () -> {
+                try {
+                    if (asked == null) r.handle(ex);
+                    else Priority.where(asked, () -> {
+                        r.handle(ex);
+                        return null;
+                    });
+                } catch (IOException e) { failed[0] = e; }
                 return null;
             });
+            if (failed[0] != null) throw failed[0];
             status[0] = ex.getResponseCode();
         } catch (Base64Json.Cut e) {
             // a 200 cut off mid-body: no error can follow it, so the connection is closed unended (below)
@@ -2459,6 +2483,8 @@ public final class FornaxServer implements AutoCloseable {
         private java.time.InstantSource clock = java.time.InstantSource.system();
         private long videoStorageBytes = VideoJobs.MAX_STORED_BYTES;
         private java.nio.file.Path pluginsFile;
+        /** The allowed-models file ({@link #allowedModels}); null for none. */
+        private java.nio.file.Path allowedModels;
         /** The plugins given to {@link #plugin}, in order. */
         private final List<Plugins.Spec> given = new ArrayList<>();
         private Duration pluginStopTimeout = Plugins.STOP_TIMEOUT;
@@ -2566,6 +2592,17 @@ public final class FornaxServer implements AutoCloseable {
          * unload. {@code /health} lists them.
          */
         public Builder plugins(java.nio.file.Path file) { this.pluginsFile = file; return this; }
+
+        /**
+         * Runs only the models the file lists ({@code fornax server --allowed-models FILE}): one to a line, each a
+         * model's id as {@code GET /v1/models} lists it, or the SHA-256 of its main file ({@code #} for a comment); any
+         * other is refused (403) before anything is downloaded, loaded or read, and left out of the listing. Read once,
+         * by {@link #build}, which fails for a file that can't be read, is malformed, or that someone other than root or
+         * the server's user could write, as for the {@link #keysFile}. With one, a video job is seen only by the caller
+         * whose request made it: by the name of its API key, or by any caller of a server with no keys. Null (the
+         * default) for none.
+         */
+        public Builder allowedModels(java.nio.file.Path file) { this.allowedModels = file; return this; }
 
         /**
          * A plugin from the embedding app's own code, run as a plugin from the {@link #plugins} file is, without a

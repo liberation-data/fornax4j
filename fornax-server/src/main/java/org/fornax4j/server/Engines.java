@@ -260,7 +260,8 @@ interface Engines extends AutoCloseable {
      * Throws as {@link #video} would for the model's name and the request, with nothing downloaded or loaded, so that a
      * clip refused is refused before it is queued: a name that names nothing here a 404; one of another kind, or a cfg
      * scale the set doesn't take, a 400; no ffmpeg to write the mp4 a 400; and, where models load only when told to, a
-     * model neither loaded nor loading a 409 ({@link ApiError#notLoaded}). The request's own values are the route's to
+     * model neither loaded nor loading a 409 ({@link ApiError#notLoaded}); then, where the server has an allowed-models
+     * file, the model decided on as the clip's run will be, a 403 for one it doesn't list. The request's own values are the route's to
      * check first ({@code Requests.video}). None but {@link ProviderEngines} makes video.
      */
     default VideoJob checkVideo(String model, VideoRequest request) {
