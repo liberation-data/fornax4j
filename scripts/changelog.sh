@@ -6,7 +6,8 @@
 #   changelog.sh release VERSION [DATE]   writes "## VERSION (DATE)" with that section into CHANGELOG.md, above the last
 #                                         release, and deletes the fragments (git rm): the release commit's step. Then
 #                                         makes the docs name VERSION where they named the last release, printing each
-#                                         change, and fails naming what is left to do by hand (website/scripts/
+#                                         change and then every mention of the last release left, for a human to read,
+#                                         and fails naming what is left to do by hand (website/scripts/
 #                                         docs-markdown.ts version --fix; RELEASING.md step 1)
 #   changelog.sh check BASE               for a pull request: fails when it changes shipped code and adds no fragment, or
 #                                         edits CHANGELOG.md's releases, or has a fragment that isn't well formed
@@ -89,7 +90,7 @@ release() {
     echo "Read these: the docs' mentions of $last, the last release, left after the fix. Each should be history:"
     (cd "$root/website" && grep -rnF -- "$last" src/content/docs src/data || echo "  (none)")
   fi
-  [ "$ok" = 0 ] || die "the docs aren't $version's yet: fix the lines above by hand, then run (in website/) node scripts/docs-markdown.ts version"
+  [ "$ok" = 0 ] || die "the docs aren't $version's yet: fix by hand the lines the check named, above the list to read, then run (in website/) node scripts/docs-markdown.ts version"
 }
 
 # Whether a path is code that ships: an engine or library module's main sources, its native shim or the CLI's launchers

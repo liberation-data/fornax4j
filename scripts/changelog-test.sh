@@ -152,7 +152,16 @@ expect 0 "the fragments are deleted" -- release 0.3.0 2026-03-03
 # the release then runs the docs' fix in website/; when the docs still need a hand it fails, the release written
 frag 2.fixed.md '- Two.'
 expect 0 "docs: version --fix in $d/website" -- release 0.4.0 2026-04-04
+# then it lists each mention of the last release (the second heading) left in the docs pages and data, to be read
+mkdir -p "$d/website/src/content/docs" "$d/website/src/data"; frag 21.fixed.md '- Twenty-one.'
+expect 0 "the last release, left after the fix. Each should be history:
+  (none)" -- release 0.4.1 2026-04-05
+echo 'Since 0.4.1, it does.' > "$d/website/src/content/docs/a.md"; echo '{"v": "0.3.0"}' > "$d/website/src/data/d.json"
+frag 22.fixed.md '- Twenty-two.'
+out=$(cl release 0.4.2 2026-04-06 2>&1) || fail "a release with mentions to read: $out"
+[[ $out == *"Read these: the docs' mentions of 0.4.1, the last release, left after the fix. Each should be history:
+src/content/docs/a.md:1:Since 0.4.1, it does."* && $out != *0.3.0* ]] || fail "the mentions to read: $out"
 frag 3.fixed.md '- Three.'; touch "$d/docs-fail"
-expect 1 "the docs aren't 0.5.0's yet: fix the lines above by hand" -- release 0.5.0 2026-05-05
+expect 1 "the docs aren't 0.5.0's yet: fix by hand the lines the check named" -- release 0.5.0 2026-05-05
 grep -qx '## 0.5.0 (2026-05-05)' "$d/CHANGELOG.md" || fail "a release whose docs need a hand wasn't written"
 echo "changelog.sh: all checks passed"
