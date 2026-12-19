@@ -309,8 +309,10 @@ status: it comes as OpenAI's error event, `data: {"error": {...}}`, with no `[DO
 an error. A model the server won't load at all (one it doesn't serve, or one that won't fit) is still refused with a
 status.
 
-When a client disconnects mid-stream, the generation stops, so the model is free for the next request. A
-non-streaming request runs to the end.
+When a client disconnects mid-stream, the generation stops, so the model is free for the next request. A streamed
+chat whose client goes while it still waits is dropped, its prompt never read: one waiting for its turn of the GPU (a
+`batch` or `background` request) leaves the queue at once, and one waiting for a slot or for its model in use gives
+its turn back as soon as it comes. A non-streaming request runs to the end.
 
 ### Embeddings
 

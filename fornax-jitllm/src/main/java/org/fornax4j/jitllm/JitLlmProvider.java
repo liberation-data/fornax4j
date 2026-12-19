@@ -168,7 +168,7 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
     /** The model's {@code cancel()} stops it: one request at a time, so it stops only this one. */
     @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop,
             LoadListener loads) {
-        return call(model, Capability.CHAT, loads,
+        return call(model, Capability.CHAT, loads, stop,   // given up while it waits: never run
                 (JitLlmModel m) -> stop.during(m::cancel, () -> m.chatJson(requestJson, onContent)));
     }
 
