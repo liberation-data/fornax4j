@@ -51,9 +51,16 @@ import java.util.function.Supplier;
  * request's text encoder named in place of its model's own as well), as are a load, an unload,
  * a pin, an unpin and a download; listing and the rest pass through. A download is stopped only by its handle's
  * {@code cancel}, which a plugin gets only from a download decided. A call is decided for the caller of the context it runs in:
- * one a plugin set for a request on its own listener ({@code PluginContext.onBehalfOf}), decided once for all its
- * calls and recorded once as it ends ({@link HostedPlugin}); else the plugin's own ({@link Access#plugin}), each call
- * decided and recorded on its own. A refusal is an {@link AccessRefusedException}.
+ * one a plugin set for a request on its own listener ({@code PluginContext.onBehalfOf}), each call decided as it is
+ * made and the whole recorded once as it ends ({@link HostedPlugin}); else the plugin's own ({@link Access#plugin}),
+ * each call decided and recorded on its own. Each is decided by the plugin ({@link Action#via}). The server's own
+ * providers, an embedding app's {@code FornaxServer.fornax()} runs on, are gated here too ({@link AccessEngines}), with
+ * no plugin's name: in a request, as its caller's; outside one, as the server's own ({@link Access#SERVER}).
+ * A refusal is an {@link AccessRefusedException}.
+ *
+ * <p>Every interface in fornax-api that extends {@link Model} is one of {@link #KINDS}, so each call that runs a model
+ * is decided; a model's {@link Model#as} that gives something else of a provider's own is refused, as it couldn't be
+ * decided.
  */
 final class GatedProviders {
     private GatedProviders() {}
@@ -62,7 +69,7 @@ final class GatedProviders {
      * The kind of work each capability interface's calls are, and the use its model is found for: so a call through
      * {@link Chat} is a {@link Action#CHAT} on the model as a chat model.
      */
-    private static final Map<Class<?>, String> KINDS = new LinkedHashMap<>();
+    static final Map<Class<?>, String> KINDS = new LinkedHashMap<>();   // package-private for tests
 
     static {
         KINDS.put(Chat.class, Action.CHAT);
@@ -79,8 +86,11 @@ final class GatedProviders {
         KINDS.put(Detector.class, Action.DETECT);
     }
 
-    /** What decides and records a plugin's calls: the rules, the engines that name its models, and its own caller. */
-    record Gate(Access access, Engines engines, Caller own, InstantSource clock) {
+    /**
+     * What decides and records a plugin's calls: the rules, the engines that name its models, its own caller, and its
+     * name ({@link Action#via}); or the server's own calls', as {@link Access#SERVER}, by no plugin.
+     */
+    record Gate(Access access, Engines engines, Caller own, String via, InstantSource clock) {
         /**
          * {@code call}, decided as {@code kind} on the model named {@code model} first: in this thread's context, or,
          * with none, in one of its own for the plugin's caller, recorded as the call ends (a future's as it completes).
@@ -98,8 +108,8 @@ final class GatedProviders {
                 decide(context, kind, model);
                 return call.get();
             }
-            CallContext own = new CallContext(this.own);
-            Instant started = clock.instant();
+            CallContext own = new CallContext(this.own, clock.instant(), true);
+            Instant started = own.started();
             T result;
             try {
                 result = CallContext.where(own, () -> {
@@ -118,12 +128,12 @@ final class GatedProviders {
         }
 
         private void decide(CallContext context, String kind, String model) {
-            try { access.decide(context, kind, engines, model); }
+            try { access.decide(context, kind, engines, model, via); }
             catch (ApiError e) { throw new AccessRefusedException(e.status, e.getMessage()); }
         }
 
         void record(CallContext context, Instant started, Event.Outcome outcome) {
-            access.record(new Event(context.caller(), context.first(), outcome, 0, started, clock.instant(), null));
+            access.record(Event.of(context.caller(), context.actions(), outcome, 0, started, clock.instant()));
         }
     }
 
@@ -200,7 +210,13 @@ final class GatedProviders {
             }
             if (declared == Model.class && method.getName().equals("as")) {
                 Object as = model.as((Class<?>) args[0]);
-                return as == model ? proxy : as instanceof Model m ? decided(m, gate) : as;
+                if (as == model) return proxy;
+                if (as == null) return null;
+                if (as instanceof Model m) return decided(m, gate);
+                // a provider's own object that isn't a Model (so none of the capability interfaces, which all are):
+                // its calls couldn't be decided, and might run the model, so it isn't given
+                throw new AccessRefusedException(503, "the server can't decide calls through "
+                        + ((Class<?>) args[0]).getSimpleName() + ", so it doesn't give it");
             }
             String kind = KINDS.get(declared);
             if (kind == null) return invoke(method, args);   // id(), capabilities(), is(): nothing runs

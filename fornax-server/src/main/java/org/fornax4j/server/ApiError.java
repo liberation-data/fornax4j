@@ -32,6 +32,8 @@ final class ApiError extends RuntimeException {
     final transient Map<String, Object> extra;
     /** For a 429 ({@link #busy}), the seconds its {@code Retry-After} says to wait; else null. */
     final Long retryAfter;
+    /** For a 401 an identifier refused with one ({@link #refusedBy}), its {@code WWW-Authenticate} value; else null. */
+    final String challenge;
 
     /** The longest message an error carries: one that quotes what was sent (a model's name, a bad number) is cut short. */
     static final int MAX_MESSAGE = 1000;
@@ -42,7 +44,13 @@ final class ApiError extends RuntimeException {
 
     private ApiError(int status, String type, String message, String param, String code, String model, Boolean pinned,
                      Long sizeBytes, Map<String, Object> extra, Long retryAfter) {
+        this(status, type, message, param, code, model, pinned, sizeBytes, extra, retryAfter, null);
+    }
+
+    private ApiError(int status, String type, String message, String param, String code, String model, Boolean pinned,
+                     Long sizeBytes, Map<String, Object> extra, Long retryAfter, String challenge) {
         super(shorten(message));
+        this.challenge = challenge;
         this.status = status;
         this.type = type;
         this.param = param;
@@ -60,7 +68,8 @@ final class ApiError extends RuntimeException {
      * whether the model is pinned whatever the answer.
      */
     ApiError about(String id, boolean pinned) {
-        ApiError e = new ApiError(status, type, getMessage(), param, code, id, pinned, sizeBytes, extra, retryAfter);
+        ApiError e = new ApiError(status, type, getMessage(), param, code, id, pinned, sizeBytes, extra, retryAfter,
+                challenge);
         e.setStackTrace(getStackTrace());
         return e;
     }
@@ -69,6 +78,16 @@ final class ApiError extends RuntimeException {
         if (m == null || m.length() <= MAX_MESSAGE) return m;
         int end = Character.isHighSurrogate(m.charAt(MAX_MESSAGE - 1)) ? MAX_MESSAGE - 1 : MAX_MESSAGE;   // never half a pair
         return m.substring(0, end) + "...";
+    }
+
+    /**
+     * The refusal an identifier threw ({@link org.fornax4j.api.plugin.IdentificationRefusedException}): its 401 or
+     * 403, its reason, and its {@code WWW-Authenticate} challenge, if any, for the reply's header.
+     */
+    static ApiError refusedBy(org.fornax4j.api.plugin.IdentificationRefusedException e) {
+        boolean unauthorized = e.status() == 401;
+        return new ApiError(e.status(), unauthorized ? "invalid_request_error" : "permission_error", e.getMessage(),
+                null, unauthorized ? "unauthorized" : "forbidden", null, null, null, null, null, e.challenge());
     }
 
     static ApiError badRequest(String message, String param) {

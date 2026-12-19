@@ -345,7 +345,7 @@ final class VideoJobs implements AutoCloseable {
         return j;
     }
 
-    private static ApiError notFound(String id) {
+    static ApiError notFound(String id) {
         return new ApiError(404, "invalid_request_error", "no video " + id + " here: it was deleted, or expired an hour "
                 + "after it was done (GET /v1/videos lists them)", null, "video_not_found");
     }

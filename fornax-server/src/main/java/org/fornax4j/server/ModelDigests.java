@@ -20,8 +20,13 @@ import java.util.concurrent.ConcurrentHashMap;
 final class ModelDigests {
     private ModelDigests() {}
 
-    /** A file's hash as last read, with what says it is still the same file. */
-    private record Known(long size, long modified, String sha256) {}
+    /**
+     * A file's hash as last read, with what says it is still the same file: its size and modified time, which a writer
+     * can set back, and, where the file system has them, its identity (inode) and its status-change time ({@code ctime}),
+     * which no writer can set back without the system's own rights: a file rewritten or replaced in place changes it.
+     * So a file kept by its hash isn't trusted on the times a writer chooses alone.
+     */
+    private record Known(long size, long modified, Object key, Object changed, String sha256) {}
 
     private static final Map<Path, Known> KNOWN = new ConcurrentHashMap<>();
 
@@ -35,10 +40,13 @@ final class ModelDigests {
             if (blob != null) return blob;
             BasicFileAttributes a = Files.readAttributes(real, BasicFileAttributes.class);
             if (!a.isRegularFile()) return null;
+            Object changed = changed(real);
             Known k = KNOWN.get(real);
-            if (k != null && k.size() == a.size() && k.modified() == a.lastModifiedTime().toMillis()) return k.sha256();
+            if (k != null && k.size() == a.size() && k.modified() == a.lastModifiedTime().toMillis()
+                    && java.util.Objects.equals(k.key(), a.fileKey()) && java.util.Objects.equals(k.changed(), changed))
+                return k.sha256();
             String sha = hash(real);
-            KNOWN.put(real, new Known(a.size(), a.lastModifiedTime().toMillis(), sha));
+            KNOWN.put(real, new Known(a.size(), a.lastModifiedTime().toMillis(), a.fileKey(), changed, sha));
             return sha;
         } catch (IOException | RuntimeException e) {
             return null;
@@ -60,6 +68,12 @@ final class ModelDigests {
         Path folder = file.toAbsolutePath().getParent();
         if (folder == null || !folder.toRealPath().startsWith(repo.resolve("snapshots"))) return null;
         return name.toLowerCase(Locale.ROOT);
+    }
+
+    /** The file's status-change time, where the file system gives it ({@code unix:ctime}); else null. */
+    private static Object changed(Path file) {
+        try { return Files.getAttribute(file, "unix:ctime"); }
+        catch (IOException | RuntimeException e) { return null; }
     }
 
     private static String hash(Path file) throws IOException {

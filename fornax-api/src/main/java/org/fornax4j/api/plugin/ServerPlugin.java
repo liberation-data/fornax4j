@@ -29,6 +29,11 @@ import java.util.Optional;
  * {@link #start}. The server may call it as soon as its plugins start, before this plugin's own {@code start} has
  * returned: for a call another plugin makes on the server's models ({@link PluginContext#fornax}), or a request to its
  * listener, as plugins start in the order of their names. One not ready to answer may throw: the server fails closed.
+ *
+ * <p><b>A loaded plugin is trusted.</b> It runs in the server's process with the server's rights, so load only plugins
+ * you would trust with the server itself. The server takes any {@link Caller} a plugin gives
+ * {@link PluginContext#onBehalfOf} as it is; what its access rules can see is that the call came through the plugin
+ * ({@link Action#via}).
  */
 public interface ServerPlugin {
 

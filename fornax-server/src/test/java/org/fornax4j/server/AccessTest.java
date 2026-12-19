@@ -161,7 +161,7 @@ class AccessTest {
         assertTrue(r.body().contains("\"forbidden\""), r.body());
         assertTrue(engines.requests.isEmpty(), "nothing ran");
         // the default model the request got, by the id the engines list it by; the caller its key's, here none
-        assertEquals(List.of(new Action(Action.CHAT, "qwen3-4b", null)), p.asked);
+        assertEquals(List.of(Action.of(Action.CHAT, "qwen3-4b")), p.asked);
         assertEquals(Access.OPEN, p.askedFor.getFirst().name());
     }
 
@@ -181,7 +181,7 @@ class AccessTest {
             p.asked.clear();
             var r = post(q.get(0), q.get(1));
             assertEquals(403, r.statusCode(), q + ": " + r.body());
-            assertEquals(List.of(new Action(q.get(2), "m", null)), p.asked, q.get(0));
+            assertEquals(List.of(Action.of(q.get(2), "m")), p.asked, q.get(0));
         }
         assertTrue(engines.requests.isEmpty(), "nothing ran: " + engines.requests);
     }
@@ -211,7 +211,7 @@ class AccessTest {
     @Test void anUnloadAndAnUnpinAreDecidedBeforeAnythingIsDone() throws Exception {
         Files.writeString(dir.resolve(SavedPins.FILE), "{\"pinned\": [\"missing\"]}");
         var p = new Points("rules");
-        p.identifier = head -> new Caller(head.header("Authorization") == null ? "guest" : "operator");
+        p.identifier = head -> Caller.of(head.header("Authorization") == null ? "guest" : "operator");
         p.policy = (c, a) -> c.name().equals("guest") && (a.kind().equals(Action.UNLOAD) || a.kind().equals(Action.UNPIN))
                 ? Decision.refuse("models are managed by the operator") : Decision.allow();
         start(builder(p).dataDir(dir).callerFrom("rules").decisionFrom("rules"));
@@ -223,8 +223,10 @@ class AccessTest {
         assertEquals(List.of("missing"), SavedPins.read(dir.resolve(SavedPins.FILE)));
         assertEquals(List.of("PIN qwen3-4b"), engines.managed.stream().filter(m -> !m.endsWith("missing")).toList(),
                 "still pinned and loaded");
-        assertEquals(List.of(Action.PIN, Action.UNLOAD, Action.UNPIN, Action.UNPIN),
+        // the saved pin restored at start first, decided as the server's own
+        assertEquals(List.of(Action.PIN, Action.PIN, Action.UNLOAD, Action.UNPIN, Action.UNPIN),
                 p.asked.stream().map(Action::kind).toList());
+        assertEquals(Access.SERVER, p.askedFor.getFirst());
         assertEquals(200, delete("/v1/models/qwen3-4b/pin", "Authorization", "Bearer op").statusCode());
         assertEquals(200, post("/v1/models/qwen3-4b/unload", "", "Authorization", "Bearer op").statusCode());
         assertEquals(List.of("PIN qwen3-4b", "UNPIN qwen3-4b", "UNLOAD qwen3-4b"),
@@ -234,7 +236,7 @@ class AccessTest {
     /** A guest refused what the test names, and an operator (any key) allowed it. */
     static Points guestRefused(String kind) {
         var p = new Points("rules");
-        p.identifier = head -> new Caller(head.header("Authorization") == null ? "guest" : "operator");
+        p.identifier = head -> Caller.of(head.header("Authorization") == null ? "guest" : "operator");
         p.policy = (c, a) -> c.name().equals("guest") && a.kind().equals(kind)
                 ? Decision.refuse("that is the operator's") : Decision.allow();
         return p;
@@ -250,8 +252,8 @@ class AccessTest {
         assertEquals(List.of("DOWNLOAD gemma"), engines.downloads, "still downloading, its files kept");
         assertEquals(200, delete("/v1/models/gemma/download", "Authorization", "Bearer op").statusCode());
         assertEquals(List.of("DOWNLOAD gemma", "CANCEL gemma"), engines.downloads);
-        assertEquals(List.of(new Action(Action.DOWNLOAD, "gemma", null), new Action(Action.DOWNLOAD, "gemma", null),
-                new Action(Action.DOWNLOAD, "gemma", null)), p.asked);
+        assertEquals(List.of(Action.of(Action.DOWNLOAD, "gemma"), Action.of(Action.DOWNLOAD, "gemma"),
+                Action.of(Action.DOWNLOAD, "gemma")), p.asked);
     }
 
     /**
@@ -278,7 +280,10 @@ class AccessTest {
                 throw new java.util.concurrent.CancellationException("stopped");
             }
         };
-        var p = guestRefused(Action.VIDEO);
+        var p = new Points("rules");
+        var closed = new java.util.concurrent.atomic.AtomicBoolean();
+        p.identifier = head -> Caller.of(head.header("Authorization") == null ? "guest" : "operator");
+        p.policy = (c, a) -> closed.get() ? Decision.refuse("video is closed for now") : Decision.allow();
         start(FornaxServer.builder().port(0).engines(making).log(logged::add).nanos(now::get).plugin(p, null, Map.of())
                 .callerFrom("rules").decisionFrom("rules"));
         var made = post("/v1/videos", "{\"model\": \"ltx-2.5-distilled\", \"prompt\": \"a kiln\", \"frames\": 9}",
@@ -286,10 +291,12 @@ class AccessTest {
         assertEquals(200, made.statusCode(), made.body());
         String id = (String) Json.object(made.body()).get("id");
         assertTrue(begun.await(30, TimeUnit.SECONDS));
-        var refused = delete("/v1/videos/" + id);
+        closed.set(true);
+        var refused = delete("/v1/videos/" + id, "Authorization", "Bearer op");
         assertEquals(403, refused.statusCode(), refused.body());
+        closed.set(false);
         var status = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/videos/" + id))
-                .GET().build(), HttpResponse.BodyHandlers.ofString());
+                .header("Authorization", "Bearer op").GET().build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(200, status.statusCode(), status.body());
         assertTrue(status.body().contains("\"in_progress\""), "still being made: " + status.body());
         assertEquals(1, halted.getCount(), "still being made");
@@ -307,14 +314,15 @@ class AccessTest {
 
     @Test void anImageRequestsTextEncoderIsDecidedAsItsModelIs() throws Exception {
         var p = new Points("rules");
-        p.policy = (c, a) -> a.model().equals("someone/enc-GGUF:Q8_0") ? Decision.refuse("not that encoder") : Decision.allow();
+        // a reference not in the cache is decided in its one form: owner/repo and a quant in lower case
+        p.policy = (c, a) -> a.model().equals("someone/enc-gguf:q8_0") ? Decision.refuse("not that encoder") : Decision.allow();
         start(builder(p).decisionFrom("rules"));
         String body = "{\"model\": \"flux2-klein\", \"prompt\": \"p\", \"size\": \"64x64\", \"text_encoder\": \"%s\"}";
         var r = post("/v1/images/generations", body.formatted("someone/enc-GGUF:Q8_0"));
         assertEquals(403, r.statusCode(), r.body());
         assertTrue(engines.requests.isEmpty(), "nothing drawn");
         assertEquals(200, post("/v1/images/generations", body.formatted("someone/other-GGUF:Q8_0")).statusCode());
-        assertEquals(List.of("flux2-klein", "someone/enc-GGUF:Q8_0", "flux2-klein", "someone/other-GGUF:Q8_0"),
+        assertEquals(List.of("flux2-klein", "someone/enc-gguf:q8_0", "flux2-klein", "someone/other-gguf:q8_0"),
                 p.asked.stream().map(Action::model).toList());
         assertEquals(Set.of(Action.IMAGES), p.asked.stream().map(Action::kind).collect(java.util.stream.Collectors.toSet()));
     }
@@ -403,7 +411,7 @@ class AccessTest {
                 throw new IllegalStateException("not made");
             }
         };
-        var context = new CallContext(new Caller("team-v"));
+        var context = new CallContext(Caller.of("team-v"));
         try (var jobs = new VideoJobs(making, null, java.time.InstantSource.system(), 1L << 20, m -> {})) {
             CallContext.where(context, () -> jobs.submit(new Engines.VideoJob("ltx-2.5-distilled",
                     org.fornax4j.api.VideoRequest.of("a kiln").withFrames(9).withSeed(1), 1344, 896, 2)));
@@ -469,7 +477,7 @@ class AccessTest {
     @Test void anIdentifiedCallerIsDecidedRecordedAndLogged() throws Exception {
         var p = new Points("rules").allowing().recording();
         p.identifier = head -> "Bearer team-a".equals(head.header("Authorization"))
-                ? new Caller("team-a", Priority.BACKGROUND, Map.of("team", "a")) : null;
+                ? Caller.of("team-a", Priority.BACKGROUND, Map.of("team", "a")) : null;
         start(builder(p).callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
         assertEquals(200, chat("Authorization", "Bearer team-a").statusCode());
         assertEquals(401, chat("Authorization", "Bearer nobody").statusCode());
@@ -478,7 +486,7 @@ class AccessTest {
         var events = events(p, 2);
         assertEquals(Event.Outcome.COMPLETED, events.get(0).outcome());
         assertEquals("team-a", events.get(0).caller().name());
-        assertEquals(new Action(Action.CHAT, "qwen3-4b", null), events.get(0).action());
+        assertEquals(Action.of(Action.CHAT, "qwen3-4b"), events.get(0).action());
         assertEquals(200, events.get(0).status());
         assertEquals(Event.Outcome.REFUSED, events.get(1).outcome());
         assertNull(events.get(1).caller());
@@ -490,7 +498,7 @@ class AccessTest {
 
     @Test void theIdentifiersCallerReplacesTheKeysOnTheRoutes() throws Exception {
         var p = new Points("rules");
-        p.identifier = head -> new Caller("anyone");
+        p.identifier = head -> Caller.of("anyone");
         start(builder(p).callerFrom("rules").apiKey("sk-1"));
         assertEquals(200, chat().statusCode());   // no key: the identifier decides who may call
         assertEquals(200, chat("Authorization", "Bearer wrong").statusCode());
@@ -513,7 +521,7 @@ class AccessTest {
     @Test void aCallersOwnClassLowersItsRequests() throws Exception {
         var p = new Points("rules").recording();
         var seen = new AtomicReference<Optional<Priority>>();
-        p.identifier = head -> new Caller("batch-jobs", Priority.BACKGROUND, Map.of());
+        p.identifier = head -> Caller.of("batch-jobs", Priority.BACKGROUND, Map.of());
         var watching = new StubEngines() {
             @Override public String chat(String model, String requestJson, boolean images, boolean tools,
                                          java.util.function.Consumer<String> onContent, org.fornax4j.internal.Stopper stop,
@@ -549,7 +557,8 @@ class AccessTest {
         var failing = new java.util.concurrent.atomic.AtomicBoolean(true);
         p.recorder = e -> { if (failing.get()) throw new IOException("disk full"); };
         start(builder(p).recordFrom("rules").recordWait(true));
-        assertEquals(200, chat().statusCode());   // answered before its record failed
+        assertEquals(503, chat().statusCode());   // its STARTED record can't be written: it doesn't run
+        assertTrue(engines.requests.isEmpty(), "nothing ran");
         long deadline = System.nanoTime() + 5_000_000_000L;
         while (logged.stream().noneMatch(l -> l.contains("until a record is written")) && System.nanoTime() < deadline)
             Thread.sleep(10);
@@ -559,8 +568,8 @@ class AccessTest {
         assertEquals(200, chat().statusCode());
         assertTrue(logged.stream().anyMatch(l -> l.contains("requests are refused (503) until a record is written")),
                 logged.toString());
-        var events = events(p, 2);   // the last answer can reach the client a moment before its record is in
-        assertEquals(List.of(Event.Outcome.REFUSED, Event.Outcome.COMPLETED),
+        var events = events(p, 3);   // the last answer can reach the client a moment before its record is in
+        assertEquals(List.of(Event.Outcome.REFUSED, Event.Outcome.STARTED, Event.Outcome.COMPLETED),
                 events.stream().map(Event::outcome).toList());
     }
 
@@ -578,8 +587,9 @@ class AccessTest {
         long deadline = System.nanoTime() + 5_000_000_000L;
         while (logged.stream().noneMatch(l -> l.startsWith("POST /v1/chat/completions ")) && System.nanoTime() < deadline)
             Thread.sleep(10);
-        // the request ends (its exchange closed, its line logged) once its record is written: the record is in by then
-        assertEquals(1, p.events.size());
+        // the request ends (its exchange closed, its line logged) once its record is written: the record is in by then,
+        // after the one written before its model ran
+        assertEquals(List.of(Event.Outcome.STARTED, Event.Outcome.COMPLETED), p.events.stream().map(Event::outcome).toList());
     }
 
     // ---- naming the suppliers ----
@@ -692,8 +702,11 @@ class AccessTest {
         // a model's handle taken as another interface is held to the rules too
         Model m = fornax.open("other");
         assertThrows(AccessRefusedException.class, () -> m.as(Embedder.class).embed(List.of("x")));
-        // the server's own handle for an embedding app isn't: it is the app's
-        assertEquals(1, server.fornax().embedder("other").embed(List.of("x")).tokens());
+        // the server's own handle for an embedding app is too, outside a request as the server's own
+        assertThrows(AccessRefusedException.class, () -> server.fornax().embedder("other").embed(List.of("x")));
+        assertEquals(Access.SERVER, p.askedFor.getLast());
+        assertNull(p.asked.getLast().via(), "the server's own, through no plugin");
+        assertEquals("rules", p.asked.getFirst().via(), "the plugin's own call, through it");
     }
 
     @Test void aSupplierMayBeAskedForAnotherPluginsCallBeforeItsOwnStartHasReturned() throws Exception {
@@ -792,7 +805,7 @@ class AccessTest {
         field.setAccessible(true);
         var access = (Access) field.get(server);
         server.close();
-        access.record(new Event(new Caller("a"), null, Event.Outcome.COMPLETED, 200, java.time.Instant.EPOCH,
+        access.record(new Event(Caller.of("a"), null, Event.Outcome.COMPLETED, 200, java.time.Instant.EPOCH,
                 java.time.Instant.EPOCH, null));
         assertTrue(logged.stream().anyMatch(l -> l.startsWith("the server is stopping: a record made after plugin rules")),
                 logged.toString());
@@ -806,7 +819,7 @@ class AccessTest {
         field.setAccessible(true);
         var access = (Access) field.get(server);
         server.close();
-        access.record(new Event(new Caller("a"), null, Event.Outcome.COMPLETED, 200, java.time.Instant.EPOCH,
+        access.record(new Event(Caller.of("a"), null, Event.Outcome.COMPLETED, 200, java.time.Instant.EPOCH,
                 java.time.Instant.EPOCH, null));
         assertTrue(logged.stream().anyMatch(l -> l.startsWith("the server is stopping: a record made after plugin rules")),
                 logged.toString());
@@ -822,22 +835,22 @@ class AccessTest {
         p.recorder = e -> { if (failing.get()) throw new IOException("disk full"); };
         start(builder(p).recordFrom("rules").recordWait(true));
         var fornax = p.ctx.fornax();
-        fornax.embedder("bge-m3").embed(List.of("x"));   // runs; its record fails
+        // its STARTED record can't be written: it doesn't run
         var refused = assertThrows(AccessRefusedException.class, () -> fornax.embedder("bge-m3").embed(List.of("x")));
         assertEquals(503, refused.status());
-        assertEquals(1, provider.embedded.get(), "the refused call never ran");
+        assertEquals(0, provider.embedded.get(), "the refused call never ran");
         failing.set(false);
         assertThrows(AccessRefusedException.class, () -> fornax.embedder("bge-m3").embed(List.of("x")));   // its refusal recorded
         fornax.embedder("bge-m3").embed(List.of("x"));
-        assertEquals(2, provider.embedded.get());
+        assertEquals(1, provider.embedded.get());
     }
 
-    @Test void aPluginsCallsForARequestAreDecidedOnceAsItsCallers() throws Exception {
+    @Test void aPluginsCallsForARequestAreDecidedAtEachCallAsItsCallersByThePlugin() throws Exception {
         var provider = new Embedding();
         engines.providers = List.of(provider);
         var p = new Points("rules").allowing().recording();
         start(builder(p).decisionFrom("rules").recordFrom("rules"));
-        var team = new Caller("team-a", Priority.BATCH, Map.of());
+        var team = Caller.of("team-a", Priority.BATCH, Map.of());
         int made = p.ctx.onBehalfOf(team, () -> {
             var e = p.ctx.fornax().embedder("bge-m3");
             e.embed(List.of("x"));
@@ -845,10 +858,12 @@ class AccessTest {
             return provider.embedded.get();
         });
         assertEquals(2, made);
-        assertEquals(List.of(team), p.askedFor, "decided once, as team-a's");
+        assertEquals(List.of(team, team), p.askedFor, "decided at each call, as team-a's");
+        assertEquals(List.of("rules", "rules"), p.asked.stream().map(Action::via).toList(), "through the plugin");
         var events = events(p, 1);
         assertEquals(1, events.size());
         assertEquals(team, events.getFirst().caller());
+        assertEquals(List.of(Action.of(Action.EMBED, "bge-m3", null, "rules")), events.getFirst().actions(), "each once");
     }
 
     @Test void aPluginsCallsForARequestRefusedAreRecordedOnceAsItsCallersRefusal() throws Exception {
@@ -857,7 +872,7 @@ class AccessTest {
         var p = new Points("rules").recording();
         p.policy = (c, a) -> Decision.refuse("not for " + c.name());
         start(builder(p).decisionFrom("rules").recordFrom("rules"));
-        var team = new Caller("team-a");
+        var team = Caller.of("team-a");
         var refused = assertThrows(AccessRefusedException.class, () -> p.ctx.onBehalfOf(team,
                 () -> p.ctx.fornax().embedder("bge-m3").embed(List.of("x"))));
         assertEquals(403, refused.status());
@@ -872,7 +887,7 @@ class AccessTest {
     @Test void aPluginListenersRequestIsIdentifiedAsTheServersRoutesAre() throws Exception {
         int port = freePort();
         var p = new Points("rules");
-        p.identifier = head -> head.path().equals("/listen") && "t".equals(head.header("x-team")) ? new Caller("team-t") : null;
+        p.identifier = head -> head.path().equals("/listen") && "t".equals(head.header("x-team")) ? Caller.of("team-t") : null;
         server = FornaxServer.builder().port(0).engines(engines).log(logged::add).nanos(now::get)
                 .plugin(p, new InetSocketAddress(InetAddress.getLoopbackAddress(), port), Map.of())
                 .callerFrom("rules").build().start();
@@ -1115,5 +1130,344 @@ class AccessTest {
                 AllowedModelsFile.parse("# a comment\n\nqwen3-4b\n  org/name:Q4_K_M  \r\n" + "AB".repeat(32) + "\n"));
         var e = assertThrows(IllegalArgumentException.class, () -> AllowedModelsFile.parse("ok\nbad\u0007line\n"));
         assertEquals("line 2 has a control character in it", e.getMessage());
+    }
+
+    // ---- fail closed: the server's own work, and work with no context ----
+
+    @Test void savedPinsAreRestoredAtStartAsTheServersOwnAndOneRefusedIsntPinned() throws Exception {
+        Files.writeString(dir.resolve(SavedPins.FILE), "{\"pinned\": [\"forbidden-model\", \"qwen3-4b\"]}");
+        var p = new Points("rules").recording();
+        p.policy = (c, a) -> a.model().equals("forbidden-model") ? Decision.refuse("not that one") : Decision.allow();
+        start(builder(p).dataDir(dir).decisionFrom("rules").recordFrom("rules"));
+        assertFalse(p.askedFor.isEmpty());
+        assertTrue(p.askedFor.stream().allMatch(Access.SERVER::equals), p.askedFor.toString());
+        assertFalse(engines.managed.contains("PIN forbidden-model"), "never pinned: " + engines.managed);
+        assertTrue(engines.managed.contains("PIN qwen3-4b"), "the one allowed is: " + engines.managed);
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("not pinning forbidden-model again") && l.contains("not that one")),
+                logged.toString());
+        var start = events(p, 1).getFirst();
+        assertEquals(Access.SERVER, start.caller(), "the server's start is one record, as its own");
+        assertEquals(Set.of("forbidden-model", "qwen3-4b"),
+                start.actions().stream().map(Action::model).collect(java.util.stream.Collectors.toSet()));
+    }
+
+    @Test void aModelItStartsWithIsDecidedAndOneRefusedStopsTheStart() throws Exception {
+        var hub = org.fornax4j.hub.FornaxHub.builder().cacheRoot(dir.resolve("hf"))
+                .modelFolders(new org.fornax4j.hub.ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
+        var real = ProviderEnginesTest.engines(hub, List.of("qwen3-4b"), 0, 1, org.fornax4j.hub.PullListener.NONE,
+                s -> {}, true);
+        try {
+            var p = new Points("rules");
+            p.policy = (c, a) -> Decision.refuse("not at start");
+            var built = FornaxServer.builder().port(0).engines(real).log(logged::add).plugin(p, null, Map.of())
+                    .decisionFrom("rules").build();
+            var e = assertThrows(IllegalStateException.class, built::start);
+            assertTrue(e.getMessage().contains("not at start"), e.getMessage());
+            assertEquals(List.of(Action.of(Action.LOAD, "qwen3-4b")), p.asked);
+            assertEquals(List.of(Access.SERVER), p.askedFor);
+        } finally {
+            real.close();
+        }
+    }
+
+    @Test void aCallWithNoContextIsRefusedAndWhereItCameFromLoggedOnce() throws Exception {
+        var p = new Points("rules").allowing();
+        start(builder(p).decisionFrom("rules"));
+        Engines gated = server.gated();
+        var thrown = new CopyOnWriteArrayList<Throwable>();
+        for (int i = 0; i < 2; i++) {
+            Thread t = new Thread(() -> {
+                try { gated.embed("bge-m3", List.of("x")); }
+                catch (Throwable e) { thrown.add(e); }
+            });
+            t.start();
+            t.join();
+        }
+        assertEquals(2, thrown.size());
+        for (Throwable e : thrown) assertEquals(503, assertInstanceOf(ApiError.class, e).status);
+        assertTrue(engines.models.isEmpty(), "nothing ran: " + engines.models);
+        assertTrue(p.asked.isEmpty(), "the policy wasn't asked: there was no one to ask for");
+        assertEquals(1, logged.stream().filter(l -> l.contains("reached the access rules with no request or server context")
+                && l.contains("AccessTest")).count(), logged.toString());
+    }
+
+    @Test void anAppRouteUsingTheServersFornaxIsDecidedAsItsRequestsCaller() throws Exception {
+        var provider = new Embedding();
+        engines.providers = List.of(provider);
+        var p = new Points("rules");
+        p.policy = (c, a) -> Decision.refuse("nothing runs");
+        FornaxServer[] self = new FornaxServer[1];
+        var refusal = new AtomicReference<AccessRefusedException>();
+        server = self[0] = builder(p).decisionFrom("rules").route("/app/embed", ex -> {
+            try { self[0].fornax().embedder("forbidden").embed(List.of("x")); }
+            catch (AccessRefusedException e) { refusal.set(e); }
+            ex.sendResponseHeaders(204, -1);
+            ex.close();
+        }).build().start();
+        assertEquals(403, post("/v1/embeddings", "{\"model\": \"forbidden\", \"input\": \"x\"}").statusCode());
+        assertEquals(204, post("/app/embed", "").statusCode());
+        assertEquals(403, refusal.get().status());
+        assertEquals(0, provider.embedded.get(), "the model never ran for the app route's caller");
+        assertEquals(List.of(Access.OPEN, Access.OPEN), p.askedFor.stream().map(Caller::name).toList());
+        assertNull(p.asked.getLast().via(), "the server's own, through no plugin");
+    }
+
+    // ---- one id for a model however it is named ----
+
+    @Test void aReferenceSpelledAnotherWayIsDecidedAsOneId() throws Exception {
+        var hub = org.fornax4j.hub.FornaxHub.builder().cacheRoot(dir.resolve("hf"))
+                .modelFolders(new org.fornax4j.hub.ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
+        var real = ProviderEnginesTest.engines(hub, List.of(), 0, 1, org.fornax4j.hub.PullListener.NONE, s -> {}, true);
+        try {
+            var p = new Points("rules");
+            String banned = "someone/some-model-gguf:q4_k_m";   // not in the cache: its one form, in lower case
+            p.policy = (c, a) -> a.model().equals(banned) ? Decision.refuse("banned") : Decision.allow();
+            start(FornaxServer.builder().port(0).engines(real).log(logged::add).plugin(p, null, Map.of())
+                    .decisionFrom("rules"));
+            String chat = "{\"model\": \"%s\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}";
+            for (String spelled : List.of("someone/some-model-GGUF:Q4_K_M", "someone/some-model-GGUF@main:Q4_K_M",
+                    "Someone/Some-Model-GGUF:Q4_K_M", "someone/some-model-GGUF:q4_k_m")) {
+                var r = post("/v1/chat/completions", chat.formatted(spelled));
+                assertEquals(403, r.statusCode(), spelled + " " + r.body());
+            }
+            assertEquals(Set.of(banned), p.asked.stream().map(Action::model).collect(java.util.stream.Collectors.toSet()));
+        } finally {
+            real.close();
+        }
+    }
+
+    @Test void aCachedReferenceIsDecidedByTheFileItPicksHoweverItIsTagged() throws Exception {
+        String commit = "a".repeat(40);
+        Path repo = Files.createDirectories(dir.resolve("hf/models--someone--some-model-GGUF"));
+        Files.createDirectories(repo.resolve("refs"));
+        Files.writeString(repo.resolve("refs/main"), commit);
+        Path snap = Files.createDirectories(repo.resolve("snapshots/" + commit));
+        Files.writeString(snap.resolve("Some-Model-Q4_K_M.gguf"), "x");
+        var hub = org.fornax4j.hub.FornaxHub.builder().cacheRoot(dir.resolve("hf"))
+                .modelFolders(new org.fornax4j.hub.ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
+        var real = ProviderEnginesTest.engines(hub, List.of(), 0, 1, org.fornax4j.hub.PullListener.NONE, s -> {}, true);
+        try {
+            String id = "someone/some-model-gguf:Some-Model-Q4_K_M.gguf";
+            for (String spelled : List.of("someone/some-model-GGUF:Q4_K_M", "someone/some-model-GGUF@main:q4_k_m",
+                    "Someone/Some-Model-GGUF:Q4_K_M", "someone/some-model-GGUF:Some-Model-Q4_K_M.gguf",
+                    "someone/some-model-GGUF"))
+                assertEquals(id, Access.referenceId(spelled, real), spelled);
+            // a catalogue id, and a name that isn't a reference, are as they are
+            assertEquals("qwen3-4b", Access.referenceId("qwen3-4b", real));
+        } finally {
+            real.close();
+        }
+    }
+
+    @Test void anAllowedModelsListMayGiveAReferenceSpelledAnotherWay() throws Exception {
+        start(FornaxServer.builder().port(0).engines(engines).log(logged::add).nanos(now::get)
+                .allowedModels(allowedFile("Someone/Some-Model-GGUF@main:Q4_K_M")));
+        String body = "{\"input\": \"hello\", \"model\": \"%s\"}";
+        assertEquals(200, post("/v1/embeddings", body.formatted("someone/some-model-GGUF:q4_k_m")).statusCode());
+        assertEquals(403, post("/v1/embeddings", body.formatted("someone/some-model-GGUF:Q8_0")).statusCode());
+    }
+
+    @Test void aPathModelRunsByTheRealPathItWasDecidedBy() throws Exception {
+        Path file = Files.writeString(Files.createDirectories(dir.resolve("m")).resolve("a.gguf"), "x");
+        Path link = Files.createSymbolicLink(dir.resolve("link.gguf"), file);
+        start(builder(new Points("rules").allowing()).decisionFrom("rules"));
+        assertEquals(200, post("/v1/embeddings", "{\"input\": \"hello\", \"model\": \"" + link + "\"}").statusCode());
+        assertEquals(List.of(file.toRealPath().toString()), engines.models, "the file decided, not the link");
+    }
+
+    @Test void aModelFileRewrittenInPlaceIsHashedAgainThoughItsSizeAndTimeAreSetBack() throws Exception {
+        Path f = Files.writeString(dir.resolve("a.gguf"), "aaaa");
+        try { assumeTrue(Files.getAttribute(f, "unix:ctime") != null); }
+        catch (UnsupportedOperationException | IllegalArgumentException e) { assumeTrue(false, "no ctime here"); }
+        var modified = Files.getLastModifiedTime(f);
+        String before = ModelDigests.sha256(f);
+        Thread.sleep(20);
+        Files.writeString(f, "bbbb");
+        Files.setLastModifiedTime(f, modified);
+        assertNotEquals(before, ModelDigests.sha256(f));
+    }
+
+    // ---- the public types' new shapes ----
+
+    @Test void anIdentifierMayRefuseWithItsOwnStatusReasonAndChallenge() throws Exception {
+        var p = new Points("rules").recording();
+        p.identifier = head -> {
+            if (head.header("authorization") == null)
+                throw new org.fornax4j.api.plugin.IdentificationRefusedException(401, "sign in with the team's token",
+                        "Bearer realm=\"team\"");
+            throw new org.fornax4j.api.plugin.IdentificationRefusedException(403, "this server is for the research team");
+        };
+        start(builder(p).callerFrom("rules").recordFrom("rules"));
+        var none = chat();
+        assertEquals(401, none.statusCode());
+        assertEquals(Optional.of("Bearer realm=\"team\""), none.headers().firstValue("WWW-Authenticate"));
+        assertTrue(none.body().contains("sign in with the team's token"), none.body());
+        var other = chat("Authorization", "Bearer x");
+        assertEquals(403, other.statusCode());
+        assertTrue(other.headers().firstValue("WWW-Authenticate").isEmpty());
+        assertTrue(other.body().contains("this server is for the research team"), other.body());
+        assertEquals(List.of(Event.Outcome.REFUSED, Event.Outcome.REFUSED),
+                events(p, 2).stream().map(Event::outcome).toList());
+    }
+
+    @Test void theOlderAdmitCarriesTheIdentifiersCaller() throws Exception {
+        int port = freePort();
+        var p = new Points("rules");
+        p.identifier = head -> "Bearer t".equals(head.header("authorization")) ? Caller.of("team-t") : null;
+        server = FornaxServer.builder().port(0).engines(engines).log(logged::add).nanos(now::get)
+                .plugin(p, new InetSocketAddress(InetAddress.getLoopbackAddress(), port), Map.of())
+                .callerFrom("rules").build().start();
+        Admission in = p.ctx.guard().admit("POST", "127.0.0.1:" + port, null, "Bearer t");
+        assertTrue(in.admitted(), String.valueOf(in.refusal()));
+        assertEquals("team-t", in.caller().name());
+    }
+
+    @Test void aRequestsRecordHasEveryActionDecidedAndOneThatRunsNoModelIsNone() throws Exception {
+        var p = new Points("rules").allowing().recording();
+        start(builder(p).decisionFrom("rules").recordFrom("rules"));
+        var health = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/health")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, health.statusCode());
+        String body = "{\"model\": \"flux2-klein\", \"prompt\": \"p\", \"size\": \"64x64\", \"text_encoder\": \"someone/enc-GGUF:Q8_0\"}";
+        assertEquals(200, post("/v1/images/generations", body).statusCode());
+        var events = events(p, 1);   // records are written in order: the health check's would be first
+        assertEquals(1, events.size(), events.toString());
+        assertEquals(List.of(Action.of(Action.IMAGES, "flux2-klein"), Action.of(Action.IMAGES, "someone/enc-gguf:q8_0")),
+                events.getFirst().actions());
+    }
+
+    // ---- a plugin's session sees a rule changed ----
+
+    @Test void aPolicyThatChangesItsMindMidSessionIsSeenAtTheSessionsNextCall() throws Exception {
+        var provider = new Embedding();
+        engines.providers = List.of(provider);
+        var open = new java.util.concurrent.atomic.AtomicBoolean(true);
+        var p = new Points("rules");
+        p.policy = (c, a) -> open.get() ? Decision.allow() : Decision.refuse("revoked");
+        start(builder(p).decisionFrom("rules"));
+        var refused = assertThrows(AccessRefusedException.class, () -> p.ctx.onBehalfOf(Caller.of("team-a"), () -> {
+            var e = p.ctx.fornax().embedder("bge-m3");
+            e.embed(List.of("x"));
+            open.set(false);
+            return e.embed(List.of("y"));
+        }));
+        assertEquals("revoked", refused.getMessage());
+        assertEquals(1, provider.embedded.get(), "the call after the change never ran");
+    }
+
+    // ---- waiting for records: one before the model runs ----
+
+    @Test void waitingAnActionAllowedIsRecordedAsStartedBeforeItRuns() throws Exception {
+        var p = new Points("rules").allowing();
+        var ranBefore = new CopyOnWriteArrayList<Boolean>();
+        p.recorder = e -> { if (e.outcome() == Event.Outcome.STARTED) ranBefore.add(!engines.requests.isEmpty()); };
+        start(builder(p).decisionFrom("rules").recordFrom("rules").recordWait(true));
+        assertEquals(200, chat().statusCode());
+        var events = events(p, 2);
+        assertEquals(List.of(Event.Outcome.STARTED, Event.Outcome.COMPLETED), events.stream().map(Event::outcome).toList());
+        assertEquals(List.of(false), ranBefore, "written before the model ran");
+        assertNull(events.getFirst().ended());
+        assertEquals(List.of(Action.of(Action.CHAT, "qwen3-4b")), events.getFirst().actions());
+    }
+
+    // ---- bounded calls to the suppliers ----
+
+    @Test void callsPastTheirTimeLimitHoldAPlaceAndPastTheLimitAreRefusedAtOnce() throws Exception {
+        var running = new AtomicInteger();
+        var release = new java.util.concurrent.atomic.AtomicBoolean();
+        var p = new Points("rules");
+        p.policy = (c, a) -> {
+            running.incrementAndGet();
+            try {
+                while (!release.get()) {
+                    try { Thread.sleep(20); }
+                    catch (InterruptedException ignored) { /* one that ignores its interrupt */ }
+                }
+            } finally { running.decrementAndGet(); }
+            return Decision.allow();
+        };
+        start(builder(p).decisionFrom("rules").accessTimeout(Duration.ofMillis(50)));
+        try {
+            for (int i = 0; i < Access.MAX_IN_FLIGHT + 6; i++) assertEquals(503, chat().statusCode());
+            Thread.sleep(200);
+            assertEquals(Access.MAX_IN_FLIGHT, running.get(), "no more left running than the limit");
+            assertTrue(logged.stream().anyMatch(l -> l.contains("calls to it are still running")), logged.toString());
+        } finally {
+            release.set(true);
+        }
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (running.get() > 0 && System.nanoTime() < deadline) Thread.sleep(10);
+        assertEquals(200, chat().statusCode(), "once they end, it is asked again");
+    }
+
+    @Test void aSupplierNotGivenInTimeStopsTheStart() {
+        var p = new Points("rules") {
+            @Override public Optional<AccessPolicy> accessPolicy() {
+                try { Thread.sleep(10_000); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                return Optional.of((c, a) -> Decision.allow());
+            }
+        };
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> builder(p).decisionFrom("rules").accessTimeout(Duration.ofMillis(100)).build());
+        assertTrue(e.getMessage().contains("didn't give the server's decision"), e.getMessage());
+    }
+
+    @Test void aRecordThatHangsIsARecordFailedAndTheNextAreWritten() throws Exception {
+        var p = new Points("rules").allowing();
+        var first = new java.util.concurrent.atomic.AtomicBoolean(true);
+        p.recorder = e -> { if (first.getAndSet(false)) Thread.sleep(60_000); };
+        start(builder(p).decisionFrom("rules").recordFrom("rules").accessTimeout(Duration.ofMillis(200)));
+        assertEquals(200, chat().statusCode());
+        assertEquals(200, chat().statusCode());
+        assertEquals(1, events(p, 1).size(), "the second written, the first given up");
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("plugin rules failed recording a request: ")
+                && l.contains("no answer within")), logged.toString());
+    }
+
+    // ---- video jobs are their caller's ----
+
+    @Test void aVideoJobIsSeenOnlyByItsCaller() throws Exception {
+        var begun = new CountDownLatch(1);
+        var making = new StubEngines() {
+            @Override public VideoJob checkVideo(String model, org.fornax4j.api.VideoRequest request) {
+                return new VideoJob(model, request.withSeed(1), 1344, 896, 2);
+            }
+
+            @Override public org.fornax4j.api.Video video(VideoJob job,
+                    java.util.function.Consumer<org.fornax4j.api.VideoProgress> progress, org.fornax4j.internal.Stopper stop) {
+                begun.countDown();
+                long deadline = System.nanoTime() + 30_000_000_000L;
+                while (!stop.requested() && System.nanoTime() < deadline) {
+                    try { Thread.sleep(5); }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+                }
+                throw new java.util.concurrent.CancellationException("stopped");
+            }
+        };
+        var p = new Points("rules").allowing();
+        p.identifier = head -> head.header("Authorization") == null ? null
+                : Caller.of(head.header("Authorization").substring("Bearer ".length()));
+        start(FornaxServer.builder().port(0).engines(making).log(logged::add).nanos(now::get).plugin(p, null, Map.of())
+                .callerFrom("rules").decisionFrom("rules"));
+        var made = post("/v1/videos", "{\"model\": \"ltx-2.5-distilled\", \"prompt\": \"a kiln\", \"frames\": 9}",
+                "Authorization", "Bearer alice");
+        assertEquals(200, made.statusCode(), made.body());
+        String id = (String) Json.object(made.body()).get("id");
+        assertTrue(begun.await(30, TimeUnit.SECONDS));
+        assertEquals(200, get("/v1/videos/" + id, "alice").statusCode());
+        assertTrue(get("/v1/videos", "alice").body().contains(id));
+        // another caller: as if there were no such job
+        assertEquals(404, get("/v1/videos/" + id, "bob").statusCode());
+        assertEquals(404, get("/v1/videos/" + id + "/content", "bob").statusCode());
+        assertFalse(get("/v1/videos", "bob").body().contains(id));
+        assertEquals(404, delete("/v1/videos/" + id, "Authorization", "Bearer bob").statusCode());
+        assertEquals(200, get("/v1/videos/" + id, "alice").statusCode(), "still there");
+        assertEquals(200, delete("/v1/videos/" + id, "Authorization", "Bearer alice").statusCode());
+    }
+
+    HttpResponse<String> get(String path, String caller) throws Exception {
+        return http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path))
+                .header("Authorization", "Bearer " + caller).GET().build(), HttpResponse.BodyHandlers.ofString());
     }
 }

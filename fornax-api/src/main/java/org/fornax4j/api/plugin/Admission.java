@@ -8,7 +8,8 @@ import java.util.Objects;
  *
  * @param refusal   why it is refused, or null when it may go on
  * @param headers   the CORS headers to add to the response, on a refusal too (so the page that sent it can read why);
- *                  empty for a request from no allowed web page
+ *                  empty for a request from no allowed web page. A refusal by an identifier that gave a challenge
+ *                  ({@link IdentificationRefusedException#challenge}) has it here too, as {@code WWW-Authenticate}
  * @param preflight whether it is a CORS preflight that may go on, which the plugin answers with 204 and
  *                  {@code headers}, and nothing else
  * @param caller    who is asking, for a request admitted by {@link PluginGuard#admit(RequestHead)}; null for one

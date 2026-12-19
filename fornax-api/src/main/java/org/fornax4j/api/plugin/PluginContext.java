@@ -63,11 +63,16 @@ public interface PluginContext {
 
     /**
      * Runs {@code op} on this thread with the calls it makes on the server's models ({@link #fornax}) made as
-     * {@code caller}: the server's access rules ({@link AccessPolicy}) decide them as that caller's, once for all of
-     * {@code op} as they decide once for a request, its records ({@link UsageRecorder}) record one event for it, and its
-     * calls run at no higher a class than the caller's own ({@link Caller#priority}). For the calls a plugin makes for a
-     * request on its own listener, with the caller its guard gave ({@link PluginGuard#admit(RequestHead)}). Calls made
-     * outside it are the plugin's own, each decided and recorded as {@code (plugin NAME)}'s.
+     * {@code caller}: the server's access rules ({@link AccessPolicy}) decide each call as that caller's, by this
+     * plugin ({@link Action#via}), so that a rule changed while a long session runs applies from its next call; its
+     * records ({@link UsageRecorder}) record one event for it, with every action decided in it; and its calls run at no
+     * higher a class than the caller's own ({@link Caller#priority}). For the calls a plugin makes for a request on its
+     * own listener, with the caller its guard gave ({@link PluginGuard#admit(RequestHead)}). Calls made outside it are
+     * the plugin's own, each decided and recorded as {@code (plugin NAME)}'s.
+     *
+     * <p>A loaded plugin is trusted: the server takes any caller it is given here, as the plugin built it, and can't
+     * tell whether the plugin identified it. What the rules can tell is that the call came through this plugin
+     * ({@link Action#via}): a rule that mustn't be met through a plugin can refuse an action whose {@code via} isn't null.
      *
      * <p>On a server older than this method, {@code op} runs at the caller's class, and nothing else.
      */

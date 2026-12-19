@@ -124,7 +124,7 @@ final class Plugins implements AutoCloseable {
 
         /** What decides and records {@code plugin}'s calls, its own caller theirs where no request is behind them. */
         GatedProviders.Gate gate(String plugin) {
-            return new GatedProviders.Gate(access, engines, Access.plugin(plugin), clock);
+            return new GatedProviders.Gate(access, engines, Access.plugin(plugin), plugin, clock);
         }
     }
 

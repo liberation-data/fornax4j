@@ -336,7 +336,7 @@ public final class FornaxServer implements AutoCloseable {
             // stand-ins: no engine at all, so nothing native loads; the routes serve no model, the plugins the stand-ins
             this.own = b.engines != null ? b.engines : (made = b.standInProvider != null ? new NoEngines(List.of(b.standInProvider))
                     : new ProviderEngines(b.settings(), b.languageEngine));
-            this.engines = access.gates() ? new AccessEngines(own, access) : own;
+            this.engines = access.gates() ? new AccessEngines(own, access, b.clock) : own;
             // the pool's own, which a test's engines set apart from the builder's
             this.idleTimeout = own instanceof ProviderEngines provided ? provided.runtime().settings().idleTimeout() : b.idleTimeout;
             // a test's own ProviderEngines too, with the models its settings start with, as the server's own are
@@ -359,6 +359,7 @@ public final class FornaxServer implements AutoCloseable {
             });
             http.setExecutor(executor);
             http.createContext("/", this::handle);
+            // with access rules, over the providers with the rules in front (AccessEngines): an app's calls are decided
             this.fornax = Hosting.over(engines.providers());
         } catch (IOException | RuntimeException | Error e) {   // the plugins' jars' copies, else left behind
             // and the model pool's reaper thread: a port in use fails here, and a caller that tries another port
@@ -389,6 +390,9 @@ public final class FornaxServer implements AutoCloseable {
 
     /** What it runs requests on, without its access rules: for tests, to see the runtime a server made from its Builder. */
     Engines engines() { return own; }
+
+    /** What its routes run on, with its access rules in front where it has any: for tests. */
+    Engines gated() { return engines; }
 
     /** Its plugins: for tests. */
     Plugins plugins() { return plugins; }
@@ -425,13 +429,21 @@ public final class FornaxServer implements AutoCloseable {
             videos.start();   // the clips of earlier servers no longer running: their jobs went with them
             // what the voice routes look for: listing the devices loads the engine library, so not on a request's time
             if (voice && gpu == null) gpu = java.util.concurrent.CompletableFuture.supplyAsync(() -> anyGpu(engines.devices()));
-            if (requested != null) requested.restore();   // first: a saved pin of one needs it served
-            if (pins != null) pins.restore(engines);
-            warm.run();
-            if (pins != null) pins.pinLoaded(engines);   // a model it starts with that is saved as pinned loads as a pin
-            if (warmUp && own instanceof ProviderEngines provided)
-                provided.warmUp(pins == null ? List.of() : pins.pinned(engines), log);
-            // once the models it starts with are loaded, before requests come; one that fails stops the start
+            asServer(() -> {
+                if (requested != null) requested.restore();   // first: a saved pin of one needs it served
+                if (pins != null) pins.restore(engines);
+                // the models it starts with, held to the rules as a load is: one refused stops the start, as one that
+                // won't load does, since the server would otherwise run a model its rules refuse
+                if (access.gates() && own instanceof ProviderEngines provided)
+                    for (String name : provided.startsWith())
+                        access.decideHere(org.fornax4j.api.plugin.Action.LOAD, own, name);
+                warm.run();
+                if (pins != null) pins.pinLoaded(engines);   // a model it starts with that is saved as pinned loads as a pin
+                if (warmUp && own instanceof ProviderEngines provided)
+                    provided.warmUp(pins == null ? List.of() : pins.pinned(engines), log);
+            });
+            // once the models it starts with are loaded, before requests come; one that fails stops the start. Outside
+            // the server's context: a plugin's calls from its start are its own
             plugins.start(new Plugins.Host(own.providers(), origins, keys, log, pluginAudio::decoder,
                     new Plugins.Gates(access, own, clock)));
         }
@@ -445,6 +457,32 @@ public final class FornaxServer implements AutoCloseable {
         // and let the lock go, when the file isn't this server's to write (the next server's may be there)
         if (discovery != null) synchronized (closing) { if (!closed) publish(); }
         return this;
+    }
+
+    /**
+     * Runs {@code work}, the server's own with no request behind it, in the server's context ({@link CallContext#server})
+     * where it has access rules: what it decides is decided as {@link Access#SERVER}'s, and recorded once as it ends, if
+     * it decided anything. Without access rules, as before: no context.
+     */
+    private void asServer(Runnable work) {
+        if (!access.gates()) {
+            work.run();
+            return;
+        }
+        CallContext context = CallContext.server(clock.instant());
+        var outcome = org.fornax4j.api.plugin.Event.Outcome.FAILED;
+        try {
+            CallContext.where(context, () -> {
+                work.run();
+                return null;
+            });
+            outcome = org.fornax4j.api.plugin.Event.Outcome.COMPLETED;
+        } finally {
+            if (!context.actions().isEmpty())
+                access.record(org.fornax4j.api.plugin.Event.of(context.caller(), context.actions(),
+                        context.refused() ? org.fornax4j.api.plugin.Event.Outcome.REFUSED : outcome, 0,
+                        context.started(), clock.instant()));
+        }
     }
 
     /**
@@ -470,6 +508,11 @@ public final class FornaxServer implements AutoCloseable {
      * it does nothing: the server's {@link #close} ends it, after its plugins stop and before the models unload, and a
      * call on it throws from then on. One under way isn't stopped, as a route's chat is: unloading waits for it, as for
      * a plugin's ({@link #close(Duration)} at most its timeout).
+     *
+     * <p>Where the server has access rules ({@link Builder#decisionFrom} and the rest), its calls are held to them: in
+     * a request the server is answering (an app's own route, {@link Builder#route}), as that request's caller; outside
+     * one, as the server's own ({@code (server)}), each recorded. A refusal is an
+     * {@link org.fornax4j.api.plugin.AccessRefusedException}.
      */
     public Fornax fornax() { return fornax; }
 
@@ -694,7 +737,7 @@ public final class FornaxServer implements AutoCloseable {
             if (rest.endsWith("/content") && rest.indexOf('/') == rest.length() - "/content".length() && rest.length() > "/content".length())
                 return get ? ex -> videoContent(ex, rest.substring(0, rest.indexOf('/'))) : null;
             if (!rest.isEmpty() && rest.indexOf('/') < 0) {
-                if (get) return ex -> json(ex, 200, videos.get(rest).json());
+                if (get) return ex -> json(ex, 200, video(rest).json());
                 return method.equals("DELETE") ? ex -> deleteVideo(ex, rest) : null;
             }
         }
@@ -722,8 +765,8 @@ public final class FornaxServer implements AutoCloseable {
         String key = null;
         Base64Json.Cut cut = null;
         // who it is for and what was decided of it, with its extension points; none without, the server as it was
-        CallContext context = access.active() ? new CallContext(null) : null;
-        java.time.Instant started = context == null ? null : clock.instant();
+        CallContext context = access.active() ? new CallContext(null, clock.instant(), true) : null;
+        java.time.Instant started = context == null ? null : context.started();
         boolean preflight = false;
         try {
             var h = ex.getRequestHeaders();
@@ -788,8 +831,9 @@ public final class FornaxServer implements AutoCloseable {
         } finally {
             release(ex);
             // before the close: a server that waits for its records holds the request open until its record is written
-            if (context != null && !preflight) access.record(new org.fornax4j.api.plugin.Event(context.caller(),
-                    context.first(), outcome(context, status[0]), status[0], started, clock.instant(), null));
+            // a request that ran no model and wasn't refused (/health, GET /v1/models) isn't a record
+            if (context != null && !preflight && (context.refused() || !context.actions().isEmpty())) access.record(org.fornax4j.api.plugin.Event.of(context.caller(),
+                    context.actions(), outcome(context, status[0]), status[0], started, clock.instant()));
             if (cut == null) ex.close();   // its close would end a cut reply's chunks as if it were whole
             String caller = access.identifies() && context != null && context.caller() != null ? context.caller().name() : null;
             log.accept(String.format(Locale.ROOT, "%s %s %d %.2fs", method, path, status[0], (System.nanoTime() - t0) / 1e9)
@@ -2275,25 +2319,49 @@ public final class FornaxServer implements AutoCloseable {
      * without calling the engines.
      */
     private void gate(String kind, String model) {
-        CallContext context = CallContext.current();
-        if (context != null && access.gates()) access.decide(context, kind, own, model);
+        if (access.gates()) access.decideHere(kind, own, model);
     }
 
-    /** {@code GET /v1/videos}: every job, newest first, as OpenAI's list has them. */
+    /**
+     * The video job {@code id}, where this request's caller may see it ({@link #sees}): a 404 as for a job not there
+     * otherwise, so that a caller can't learn of another's jobs.
+     */
+    private VideoJobs.Job video(String id) {
+        VideoJobs.Job j = videos.get(id);
+        if (!sees(j)) throw VideoJobs.notFound(id);
+        return j;
+    }
+
+    /**
+     * Whether this request's caller may see, fetch or delete the video job {@code j}: with access rules
+     * ({@link Access#gates}), only its own caller's (by name) and the server's own ({@link Access#SERVER}); without,
+     * every one, as before.
+     */
+    private boolean sees(VideoJobs.Job j) {
+        if (!access.gates()) return true;
+        CallContext now = CallContext.current();
+        var caller = now == null ? null : now.caller();
+        if (caller == null) return false;
+        if (caller.equals(Access.SERVER)) return true;
+        var owner = j.context == null ? null : j.context.caller();
+        return owner != null && owner.name().equals(caller.name());
+    }
+
+    /** {@code GET /v1/videos}: every job this request's caller may see ({@link #sees}), newest first, as OpenAI's list has them. */
     private void listVideos(HttpExchange ex) throws IOException {
         List<Object> data = new ArrayList<>();
-        for (var j : videos.list()) data.add(j.json());
+        for (var j : videos.list()) if (sees(j)) data.add(j.json());
         json(ex, 200, Json.obj("object", "list", "data", data, "has_more", false));
     }
 
     /**
      * {@code DELETE /v1/videos/{id}}: the job stopped, if it is being made, and deleted with its file. Decided first by
      * the access rules as a {@code video} on the job's model ({@link Access#decide}), so a caller refused that model
-     * leaves the job as it was. Jobs aren't tied to the caller who asked for them, so a job's status and its clip
-     * ({@code GET}) are read without a decision, as the list is.
+     * leaves the job as it was. With access rules, a job is its caller's: another's is a 404 here, as on its status,
+     * its clip and the list ({@link #sees}), which are read without a decision.
      */
     private void deleteVideo(HttpExchange ex, String id) throws IOException {
-        gate(org.fornax4j.api.plugin.Action.VIDEO, videos.get(id).model);
+        gate(org.fornax4j.api.plugin.Action.VIDEO, video(id).model);
         videos.delete(id);
         json(ex, 200, Json.obj("id", id, "object", "video.deleted", "deleted", true));
     }
@@ -2305,6 +2373,7 @@ public final class FornaxServer implements AutoCloseable {
     private void videoContent(HttpExchange ex, String id) throws IOException {
         for (String v : query(ex.getRequestURI().getRawQuery(), "variant"))
             if (!v.equals("video")) throw ApiError.badRequest("variant must be video: no thumbnail or spritesheet is made", "variant");
+        video(id);   // another caller's: a 404
         var content = videos.content(id);
         try (InputStream in = content.in()) {
             release(ex);
@@ -2454,6 +2523,7 @@ public final class FornaxServer implements AutoCloseable {
                     ex.getResponseHeaders().set("x-should-retry", "false");
                 else if (e.status == 503) ex.getResponseHeaders().set("Retry-After", "1");
                 if (e.retryAfter != null) ex.getResponseHeaders().set("Retry-After", String.valueOf(e.retryAfter));
+                if (e.challenge != null) ex.getResponseHeaders().set("WWW-Authenticate", e.challenge);
                 json(ex, e.status, e.body());
             }
         } catch (IOException ignored) { /* the client has gone */ }

@@ -70,16 +70,18 @@ final class HostedPlugin implements PluginContext {
     @Override public Optional<AudioDecoder> audioDecoder() { return audio.get(); }
 
     /**
-     * {@code op} in a context of {@code caller}'s ({@link CallContext}), where the plugin's calls are decided once for
-     * all of it and at no higher a class than the caller's; recorded once as it ends, its outcome as it ended. Without
-     * extension points to hold it to, as the interface's default: at the caller's class, and nothing else.
+     * {@code op} in a context of {@code caller}'s ({@link CallContext}), where the plugin's calls are decided at each
+     * call, by this plugin ({@code via}), and run at no higher a class than the caller's; recorded once as it ends, with
+     * every action decided in it, its outcome as it ended. The caller is taken as the plugin gives it: a loaded plugin
+     * is trusted. Without extension points to hold it to, as the interface's default: at the caller's class, and
+     * nothing else.
      */
     @Override public <T, X extends Throwable> T onBehalfOf(Caller caller, Priority.Op<T, X> op) throws X {
         Objects.requireNonNull(caller, "caller");
         Objects.requireNonNull(op, "op");
         if (!gates.access().gates()) return PluginContext.super.onBehalfOf(caller, op);
-        CallContext context = new CallContext(caller);
-        java.time.Instant started = gates.clock().instant();
+        CallContext context = new CallContext(caller, gates.clock().instant(), false);
+        java.time.Instant started = context.started();
         boolean ok = false;
         try {
             T result = CallContext.where(context, op);
@@ -126,13 +128,14 @@ final class HostedPlugin implements PluginContext {
             this.access = access;
         }
 
-        /** The keys, as before; or, where a plugin identifies callers, it, from these headers alone, with no caller given. */
+        /**
+         * The keys, as before, with no caller given; or, where a plugin identifies callers, it, from these headers alone,
+         * with the caller it gave.
+         */
         @Override public Admission admit(String method, String host, String origin, String authorization) {
             if (!access.identifies()) return check(keyed, method, host, origin, authorization, key -> null);
-            return check(unkeyed, method, host, origin, authorization, key -> {
-                access.identify(head(method, host, origin, authorization));
-                return null;
-            });
+            return check(unkeyed, method, host, origin, authorization,
+                    key -> access.identify(head(method, host, origin, authorization)));
         }
 
         /** As the server's routes have it: the keys' caller, or the identifier's, from the whole head. */
@@ -181,6 +184,7 @@ final class HostedPlugin implements PluginContext {
             }
             Map<String, String> headers = new LinkedHashMap<>();
             cors.forEach((k, v) -> headers.put(headerCase(k), String.join(", ", v)));
+            if (refused != null && refused.challenge != null) headers.put("WWW-Authenticate", refused.challenge);
             return new Admission(refused == null ? null : new Admission.Refusal(refused.status,
                     refused.code != null ? refused.code : refused.type, refused.getMessage()), headers,
                     preflight && refused == null, caller);

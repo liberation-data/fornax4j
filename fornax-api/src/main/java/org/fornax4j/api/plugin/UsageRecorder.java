@@ -6,9 +6,12 @@ package org.fornax4j.api.plugin;
  * recorded.
  *
  * <p>By default the server records off the request's thread, and a record that fails is logged, the request unaffected.
- * With the server set to wait for its records, each request waits for its own, within the server's time limit, and
- * while records can't be written (the last one threw or took too long) the server refuses requests and plugins' calls
- * on its models (503) until one is written again. Called on one thread at a time when not waiting, on many when waiting.
+ * With the server set to wait for its records, each request waits for its own, within the server's time limit; a
+ * {@link Event.Outcome#STARTED} record is written before each action allowed runs, and the action refused (503) where it
+ * can't be; and while records can't be written (the last one threw or took too long) the server refuses requests and
+ * plugins' calls on its models (503) until one is written again.
+ *
+ * <p>Called on many threads, at once: make it safe for that, whatever the server's settings.
  */
 @FunctionalInterface
 public interface UsageRecorder {

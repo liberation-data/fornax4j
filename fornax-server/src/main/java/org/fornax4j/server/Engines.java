@@ -396,6 +396,13 @@ interface Engines extends AutoCloseable {
     default String digest(String id) { return null; }
 
     /**
+     * The first file of the model {@code id} names, where it is on disk: a path's file, or a reference's in the Hugging
+     * Face cache; null where it isn't, or isn't known. From the disk alone, never the Hub. What its access rules decide a
+     * reference by ({@link Access#referenceId}).
+     */
+    default java.nio.file.Path file(String id) { return null; }
+
+    /**
      * The model a request for use (chat, embeddings, reranking, images, image edits, speech, transcription, stem
      * separation or video) that names none gets, or null.
      */

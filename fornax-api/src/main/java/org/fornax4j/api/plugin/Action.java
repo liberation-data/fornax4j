@@ -6,19 +6,28 @@ import java.util.Objects;
  * What a caller asks the server to do, as its access rules ({@link AccessPolicy}) are asked about it: the kind of work
  * and the model it would run on, named as the server resolved it. Asked after the name is resolved and before
  * anything is loaded or downloaded, so a refusal costs nothing, and an alias, a reference and a path that name one model
- * can't be told apart to get round a rule.
+ * can't be told apart to get round a rule. Make one with {@link #of(String, String)} or
+ * {@link #of(String, String, String, String)}: a later version may add components, and keeps these factories as they are.
  *
  * @param kind   the kind of work: one of this type's constants ({@link #CHAT}, {@link #EMBED}, ..., {@link #LOAD},
- *               {@link #UNLOAD}, {@link #PIN}, {@link #UNPIN}, {@link #DOWNLOAD}); a later server may add kinds
- * @param model  the model's id: a catalogue alias as its catalogue id and a reference as given, as the server lists
- *               them ({@code GET /v1/models}); a path on disk as its real path (links followed, {@code .} and
- *               {@code ..} gone), which the listing doesn't give (it lists a path as it was named), so that two
- *               spellings of one file are one id
+ *               {@link #UNLOAD}, {@link #PIN}, {@link #UNPIN}, {@link #DOWNLOAD}); a later server may add kinds, so a
+ *               policy should refuse a kind it doesn't know rather than allow it
+ * @param model  the model's id, one for each model however it is named: a catalogue alias as its catalogue id; a
+ *               path on disk as its real path (links followed, {@code .} and {@code ..} gone); a Hugging Face
+ *               reference ({@code owner/repo[@revision][:tag]}) with its {@code owner/repo} in lower case, no
+ *               {@code @main}, and, where the server's cache has the model, the tag the path in the repo of the file it
+ *               picks ({@code owner/repo:Model-Q4_K_M.gguf} for {@code Owner/Repo@main:q4_k_m}); a reference not in the
+ *               cache yet keeps its tag, a quant in lower case. The listing ({@code GET /v1/models}) gives paths and
+ *               references as they were named, so a rule on one should be written in this form
  * @param sha256 the SHA-256 of the model's file, in lower-case hex, where it is on disk: a model of one file, that
  *               file; a catalogue set of several, the first its catalogue entry lists. Null for a model not (or not
- *               wholly) on disk yet
+ *               wholly) on disk yet. Read when it is decided: the server loads the file later, and a file changed
+ *               between the two isn't seen (whoever may write the model files is trusted with what runs)
+ * @param via    the plugin whose call it is, by its name: for a call a plugin makes on its own or for a caller it names
+ *               ({@link PluginContext#onBehalfOf}); null for a request to the server's routes, and for the server's
+ *               own work. So a rule can tell "plugin X, for alice" from alice herself
  */
-public record Action(String kind, String model, String sha256) {
+public record Action(String kind, String model, String sha256, String via) {
     /** A chat completion. */
     public static final String CHAT = "chat";
     /** Embeddings. */
@@ -62,5 +71,15 @@ public record Action(String kind, String model, String sha256) {
         Objects.requireNonNull(model, "model");
         if (sha256 != null && (sha256.length() != 64 || !sha256.chars().allMatch(c -> c >= '0' && c <= '9' || c >= 'a' && c <= 'f')))
             throw new IllegalArgumentException("a model's sha256 is 64 lower-case hex digits");
+        if (via != null && (via.isEmpty() || via.chars().anyMatch(Character::isISOControl)))
+            throw new IllegalArgumentException("a plugin's name, via, is one line and not empty");
+    }
+
+    /** {@code kind} on {@code model}, its file's SHA-256 not known, asked directly (no plugin's call). */
+    public static Action of(String kind, String model) { return new Action(kind, model, null, null); }
+
+    /** {@code kind} on {@code model}, with its file's SHA-256 (null for not known), by plugin {@code via} (null for none). */
+    public static Action of(String kind, String model, String sha256, String via) {
+        return new Action(kind, model, sha256, via);
     }
 }

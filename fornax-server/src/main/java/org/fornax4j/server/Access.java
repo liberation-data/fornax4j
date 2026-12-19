@@ -6,16 +6,20 @@ import org.fornax4j.api.plugin.AllowedModels;
 import org.fornax4j.api.plugin.Caller;
 import org.fornax4j.api.plugin.Decision;
 import org.fornax4j.api.plugin.Event;
+import org.fornax4j.api.plugin.IdentificationRefusedException;
 import org.fornax4j.api.plugin.Identifier;
 import org.fornax4j.api.plugin.RequestHead;
 import org.fornax4j.api.plugin.ServerPlugin;
 import org.fornax4j.api.plugin.UsageRecorder;
+import org.fornax4j.hub.ModelCatalog;
+import org.fornax4j.hub.ModelRef;
 import org.fornax4j.hub.ModelReferences;
 
 import java.io.IOException;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -30,6 +34,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -54,14 +59,24 @@ import java.util.function.Supplier;
  *
  * <p>Where it is asked: a request's caller once its Host and Origin are checked, before its body is read
  * ({@link FornaxServer}); its actions after the model's name is resolved and before anything loads or downloads, once
- * per request ({@link AccessEngines}, and {@link GatedProviders} for the plugins' calls); its record as it is answered.
+ * per request ({@link AccessEngines}, and {@link GatedProviders} for the plugins' calls, at each call); its record as
+ * it is answered, and, waiting for records, a {@link Event.Outcome#STARTED} one before each action allowed runs.
+ *
+ * <p>Every decision is taken in a context ({@link CallContext}): a request's, a plugin's call's, or the server's own
+ * ({@link #SERVER}). Work that reaches the rules in none is refused ({@link #decideHere}) and its call site logged, so
+ * a new path that hops threads without its request's context fails closed rather than running undecided.
  */
 final class Access implements AutoCloseable {
     /** How long a supplier may take to answer, unless the settings say. */
     static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(5);
     /** The caller of a request to a server with no keys. */
     static final String OPEN = "(open)";
-    /** The most records waiting to be written off the requests' threads: past it, a record is dropped and logged. */
+    /** The caller of the server's own work, with no request behind it ({@link CallContext#server}). */
+    static final Caller SERVER = Caller.of("(server)");
+    /**
+     * The most records waiting to be written off the requests' threads: past it, a record is dropped, which counts as a
+     * record failed (logged once a run of them).
+     */
     static final int RECORD_QUEUE = 10_000;
 
     /** The plugins the server's settings name for each point, by name; null for the default. */
@@ -108,8 +123,22 @@ final class Access implements AutoCloseable {
         }
     }
 
-    /** A plugin's supplier for a point: its plugin's name and class loader, which it is called with. */
-    private record Supplied<T>(String plugin, T supplier, ClassLoader loader) {}
+    /**
+     * The most calls to one supplier that may be running at once, those past their time limit included: a call past
+     * its limit is answered 503 but may go on running (a supplier that ignores its interrupt), so past this many a call
+     * is refused (503) at once, until some end, rather than each request leaving one more behind.
+     */
+    static final int MAX_IN_FLIGHT = 64;
+
+    /**
+     * A plugin's supplier for a point: its plugin's name and class loader, which it is called with, and the calls to it
+     * running now ({@link #MAX_IN_FLIGHT}).
+     */
+    private record Supplied<T>(String plugin, T supplier, ClassLoader loader, java.util.concurrent.Semaphore inFlight) {
+        Supplied(String plugin, T supplier, ClassLoader loader) {
+            this(plugin, supplier, loader, new java.util.concurrent.Semaphore(MAX_IN_FLIGHT));
+        }
+    }
 
     /** No extension points: the server as it was. */
     static final Access NONE = new Access(null, null, null, null, null, Settings.NONE, s -> {});
@@ -130,6 +159,8 @@ final class Access implements AutoCloseable {
     private final AtomicBoolean recordsFailing = new AtomicBoolean();
     /** Whether a record has been dropped for a full queue since the last written: logged once a run of them. */
     private final AtomicBoolean recordsDropped = new AtomicBoolean();
+    /** The call sites that reached the rules with no context, each logged once ({@link #decideHere}). */
+    private final Set<String> contextless = ConcurrentHashMap.newKeySet();
 
     private Access(Supplied<Identifier> identifier, Supplied<AccessPolicy> policy, Supplied<UsageRecorder> recorder,
                    Supplied<AllowedModels> list, AllowedModelsFile file, Settings settings, Consumer<String> log) {
@@ -165,10 +196,11 @@ final class Access implements AutoCloseable {
             throw new IllegalArgumentException("the server has an allowed-models file (" + s.allowedModelsFile()
                     + ") and names plugin " + n.allowedModels() + " for its allowed-models list: give it one or the other");
         if (!n.any() && s.allowedModelsFile() == null) return NONE;
-        var id = supplied(plugins, n.caller(), "caller", "identifier", ServerPlugin::identifier);
-        var policy = supplied(plugins, n.decision(), "decision", "accessPolicy", ServerPlugin::accessPolicy);
-        var recorder = supplied(plugins, n.record(), "record", "usageRecorder", ServerPlugin::usageRecorder);
-        var list = supplied(plugins, n.allowedModels(), "allowed-models", "allowedModels", ServerPlugin::allowedModels);
+        Duration t = s.timeout();
+        var id = supplied(plugins, n.caller(), "caller", "identifier", ServerPlugin::identifier, t);
+        var policy = supplied(plugins, n.decision(), "decision", "accessPolicy", ServerPlugin::accessPolicy, t);
+        var recorder = supplied(plugins, n.record(), "record", "usageRecorder", ServerPlugin::usageRecorder, t);
+        var list = supplied(plugins, n.allowedModels(), "allowed-models", "allowedModels", ServerPlugin::allowedModels, t);
         AllowedModelsFile file = s.allowedModelsFile() == null ? null : new AllowedModelsFile(s.allowedModelsFile(), log, nanos);
         for (var named : java.util.List.of(Optional.ofNullable(id), Optional.ofNullable(policy),
                 Optional.ofNullable(recorder), Optional.ofNullable(list)))
@@ -177,22 +209,36 @@ final class Access implements AutoCloseable {
         return new Access(id, policy, recorder, list, file, s, log);
     }
 
-    /** {@code name}'s supplier for {@code point}, by {@code get} ({@code method}); null for no name. */
+    /**
+     * {@code name}'s supplier for {@code point}, by {@code get} ({@code method}), asked within {@code timeout} on a
+     * thread of its own: one that doesn't answer in time stops the start, as one that throws does. Null for no name.
+     */
     private static <T> Supplied<T> supplied(java.util.List<Plugins.Loaded> plugins, String name, String point,
-                                            String method, Function<ServerPlugin, Optional<T>> get) {
+                                            String method, Function<ServerPlugin, Optional<T>> get, Duration timeout) {
         if (name == null) return null;
         Plugins.Loaded l = plugins.stream().filter(p -> p.name().equals(name)).findFirst()
                 .orElseThrow(() -> new IllegalArgumentException("the server's settings name plugin " + name + " for its "
                         + point + ", and none of its plugins is named " + name + ": it doesn't start without it"));
         Optional<T> given;
-        ClassLoader before = Thread.currentThread().getContextClassLoader();
-        Thread.currentThread().setContextClassLoader(l.loader);
-        try { given = get.apply(l.plugin); }
-        catch (RuntimeException | LinkageError e) {
+        var asked = new java.util.concurrent.FutureTask<Optional<T>>(() -> {
+            Thread.currentThread().setContextClassLoader(l.loader);
+            return get.apply(l.plugin);
+        });
+        Thread.ofVirtual().name("fornax-access-" + point).start(asked);
+        try { given = asked.get(timeout.toNanos(), TimeUnit.NANOSECONDS); }
+        catch (TimeoutException e) {
+            asked.cancel(true);
+            throw new IllegalArgumentException("plugin " + name + " didn't give the server's " + point + " ("
+                    + method + "()) within " + timeout.toMillis() + " ms: the server doesn't start without it");
+        } catch (InterruptedException e) {
+            asked.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new IllegalArgumentException("interrupted asking plugin " + name + " for the server's " + point, e);
+        } catch (ExecutionException e) {
+            Throwable c = e.getCause();
+            if (!(c instanceof RuntimeException || c instanceof LinkageError)) throw new IllegalStateException(c);
             throw new IllegalArgumentException("plugin " + name + " failed giving the server's " + point + " ("
-                    + method + "()): " + HostedPlugin.Log.oneLine(e.toString()), e);
-        } finally {
-            Thread.currentThread().setContextClassLoader(before);
+                    + method + "()): " + HostedPlugin.Log.oneLine(c.toString()), c);
         }
         if (given == null || given.isEmpty())
             throw new IllegalArgumentException("the server's settings name plugin " + name + " for its " + point
@@ -210,21 +256,23 @@ final class Access implements AutoCloseable {
     boolean gates() { return policy != null || list != null || file != null || recorder != null; }
 
     /** The caller a request carrying the key named {@code key} (null for none) is, by default. */
-    static Caller byKey(String key) { return new Caller(key == null ? OPEN : key); }
+    static Caller byKey(String key) { return Caller.of(key == null ? OPEN : key); }
 
     /** The caller of the calls a plugin makes on its own, with no request behind them. */
-    static Caller plugin(String name) { return new Caller("(plugin " + name + ")", null, Map.of("plugin", name)); }
+    static Caller plugin(String name) { return Caller.of("(plugin " + name + ")", null, Map.of("plugin", name)); }
 
     // ---- caller ----
 
     /**
      * Who sent the request, by the plugin that identifies callers.
      *
-     * @throws ApiError a 401 when it knows no one, a 503 when it throws or doesn't answer in time; each generic
+     * @throws ApiError a 401 when it knows no one, a 503 when it throws or doesn't answer in time, each generic; and the
+     *                  401 or 403 it refused with ({@link IdentificationRefusedException}), with its reason and challenge
      */
     Caller identify(RequestHead head) {
         Caller c;
         try { c = call(identifier, () -> identifier.supplier().identify(head)); }
+        catch (IdentificationRefusedException e) { throw ApiError.refusedBy(e); }
         catch (Exception e) {
             failed(identifier, "identifying a caller", e);
             throw unavailable("the server couldn't identify the request's caller just now");
@@ -242,35 +290,119 @@ final class Access implements AutoCloseable {
     // ---- decision ----
 
     /**
-     * Decides {@code kind} on the model {@code id} for {@code context}'s caller, once in the context: the allowed-models
-     * list first, then the policy. {@code sha256} gives the model file's SHA-256, or null; asked at most once, and only
+     * Decides {@code kind} on the model {@code id} for {@code context}'s caller, by plugin {@code via} (null for the
+     * server's routes and its own work): once in a request's context, at each call in a plugin's
+     * ({@link CallContext}); the allowed-models list first, then the policy. Waiting for records, an action allowed
+     * has a {@link Event.Outcome#STARTED} record written before it runs, and is refused (503) where that can't be.
+     * {@code sha256} gives the model file's SHA-256, or null; asked at most once, and only
      * where it is read: with a policy or a recorder, which may read it from the action, or where the allowed-models list
      * doesn't have the id and has a SHA-256 on it. So a list of ids alone never has a model's file hashed.
      *
      * @throws ApiError a 403 for a refusal, with the policy's reason or the list's; a 503 where a supplier failed, didn't
      *                  answer in time, or gave null, or the allowed-models file isn't good, and while a server that
-     *                  waits for its records can't write them ({@link #refusingForRecords})
+     *                  waits for its records can't write them ({@link #refusingForRecords}), or its STARTED record
      */
-    void decide(CallContext context, String kind, String id, Supplier<String> sha256) {
-        Action probe = new Action(kind, id, null);
-        ApiError kept = context.decided(probe);
+    void decide(CallContext context, String kind, String id, String via, Supplier<String> sha256, Engines engines) {
+        ApiError kept = context.decided(Action.of(kind, id, null, via));
         if (kept == null) {
-            Decided d = decideNow(context.caller(), kind, id, sha256);
-            kept = context.decide(d.action(), d.outcome());
+            Decided d = decideNow(context.caller(), kind, id, via, sha256, engines);
+            ApiError outcome = d.outcome();
+            // waiting for records: one that says it runs, before it runs, or it doesn't
+            if (outcome == CallContext.ALLOWED && recordWait && recorder != null
+                    && !recordNow(Event.started(context.caller(), d.action(), context.started())))
+                outcome = recordsUnavailable();
+            kept = context.decide(d.action(), outcome);
         }
         if (kept != CallContext.ALLOWED) throw kept;
     }
 
     /**
-     * {@link #decide(CallContext, String, String, Supplier)} on the model {@code model} names: by its id as
+     * {@link #decide(CallContext, String, String, String, Supplier, Engines)} on the model {@code model} names: by its id as
      * {@code engines} resolve it ({@link Engines#canonical}), a path on disk by its real path ({@link #id}), and its
      * file's SHA-256 as {@code engines} read it ({@link Engines#digest}) from the name as resolved, so that a file in
      * the Hugging Face cache is still known by its blob's name. What both gates ask, the routes' ({@link AccessEngines})
      * and the plugins' ({@link GatedProviders}).
      */
-    void decide(CallContext context, String kind, Engines engines, String model) {
+    String decide(CallContext context, String kind, Engines engines, String model, String via) {
         String resolved = engines.canonical(model);
-        decide(context, kind, id(resolved), () -> engines.digest(resolved));
+        String id = id(resolved, engines);
+        decide(context, kind, id, via, () -> engines.digest(resolved), engines);
+        return ModelReferences.isPath(resolved) ? id : model;
+    }
+
+    /**
+     * The id {@code resolved} is decided by: a path's real path ({@link #id(String)}); a Hugging Face reference in one
+     * form however it is spelled ({@link #referenceId}); else as it is.
+     */
+    static String id(String resolved, Engines engines) {
+        if (ModelReferences.isPath(resolved)) return id(resolved);
+        return referenceId(resolved, engines);
+    }
+
+    /**
+     * A reference ({@code owner/repo[@revision][:tag]}) in the one form it is decided by, so that one file named
+     * another way can't get round a rule on it: its {@code owner/repo} in lower case (the Hub doesn't tell them apart),
+     * without {@code @main} (the default); and its tag the path in the repo of the file it picks, where the Hugging Face
+     * cache has it ({@code :Q4_K_M}, {@code :q4_k_m}, {@code :FILE.gguf} and no tag, for a repo of one model, all one
+     * id), read from the disk alone. A model not in the cache keeps its tag, a quant in lower case (as it is matched in
+     * any case) and a file's name as given. A catalogue id, or a name that isn't a reference, is as it is.
+     */
+    static String referenceId(String resolved, Engines engines) {
+        if (resolved == null || ModelCatalog.byName(resolved).isPresent()) return resolved;
+        var parsed = ModelRef.tryParse(resolved);
+        if (parsed.isEmpty()) return resolved;
+        ModelRef r = parsed.get();
+        String revision = "main".equals(r.revision()) ? null : r.revision();
+        ModelRef plain = new ModelRef(r.repo(), revision, r.tag());
+        String tag = r.tag();
+        java.nio.file.Path file;
+        try { file = engines.file(plain.toString()); }
+        catch (RuntimeException e) { file = null; }
+        String inRepo = file == null ? null : pathInSnapshot(file);
+        if (inRepo != null) tag = inRepo;
+        else if (tag != null && !tag.contains(".")) tag = tag.toLowerCase(Locale.ROOT);
+        return new ModelRef(r.repo().toLowerCase(Locale.ROOT), revision, tag).toString();
+    }
+
+    /** The file's path in its repo, where it is in a Hugging Face cache's snapshot ({@code snapshots/COMMIT/...}); else null. */
+    private static String pathInSnapshot(java.nio.file.Path file) {
+        java.nio.file.Path p = file.toAbsolutePath().normalize();
+        for (int i = p.getNameCount() - 3; i >= 0; i--)
+            if (p.getName(i).toString().equals("snapshots"))
+                return p.subpath(i + 2, p.getNameCount()).toString().replace(java.io.File.separatorChar, '/');
+        return null;
+    }
+
+    /**
+     * {@link #decide(CallContext, String, Engines, String, String)} in this thread's context, for the server's routes
+     * (no plugin's call). With none, refused: a 503, its call site logged once. The server sets a context around all
+     * its work, a request's and its own ({@link CallContext#server}), so work with none has lost the one it ran for,
+     * on a thread it hopped to, and isn't run undecided.
+     *
+     * @return the name to run the model by: a path's real path, as decided, so that the engines load the file decided
+     *         and not one a link names by then; else {@code model} as given
+     */
+    String decideHere(String kind, Engines engines, String model) {
+        CallContext context = CallContext.current();
+        if (context == null) {
+            String site = callSite();
+            if (contextless.add(site))
+                log.accept("a " + kind + " reached the access rules with no request or server context, at " + site
+                        + ": refused (503)");
+            throw unavailable("the server couldn't decide on the request just now");
+        }
+        return decide(context, kind, engines, model, null);
+    }
+
+    /** The first frame outside the gates: where work with no context came from. */
+    private static String callSite() {
+        return StackWalker.getInstance().walk(frames -> frames
+                .filter(f -> !f.getClassName().equals(Access.class.getName())
+                        && !f.getClassName().equals(AccessEngines.class.getName())
+                        && !(f.getClassName().equals(FornaxServer.class.getName()) && f.getMethodName().equals("gate")))
+                .findFirst()
+                .map(f -> f.getClassName() + "." + f.getMethodName() + ":" + f.getLineNumber())
+                .orElse("(unknown)"));
     }
 
     /**
@@ -297,6 +429,18 @@ final class Access implements AutoCloseable {
         return false;
     }
 
+    /**
+     * Whether {@code allowed} lists the model whose id is {@code id} by a reference spelled another way
+     * ({@link #referenceId}): a list may give one as it was pulled.
+     */
+    private static boolean listedByReference(Set<String> allowed, String id, Engines engines) {
+        if (engines == null || ModelRef.tryParse(id).isEmpty()) return false;
+        for (String m : allowed)
+            if (m != null && !AllowedModelsFile.sha256(m) && !ModelReferences.isPath(m) && ModelRef.tryParse(m).isPresent()
+                    && id.equals(referenceId(m, engines))) return true;
+        return false;
+    }
+
     /** What was decided of an action, with the action as it was decided: its SHA-256 where one was read. */
     private record Decided(Action action, ApiError outcome) {}
 
@@ -309,10 +453,11 @@ final class Access implements AutoCloseable {
         catch (RuntimeException e) { return null; }
     }
 
-    private Decided decideNow(Caller caller, String kind, String id, Supplier<String> sha256) {
+    private Decided decideNow(Caller caller, String kind, String id, String via, Supplier<String> sha256,
+                              Engines engines) {
         // a policy or a recorder may read the hash from the action: it is the file's, whatever else is decided
         boolean read = policy != null || recorder != null;
-        Action action = new Action(kind, id, read ? digest(sha256) : null);
+        Action action = Action.of(kind, id, read ? digest(sha256) : null, via);
         // every context is identified before it decides
         if (caller == null) return new Decided(action, unidentified());
         // a plugin's calls, which no request's identification refused: held to the records as requests are
@@ -334,9 +479,10 @@ final class Access implements AutoCloseable {
                 return new Decided(action, unavailable(UNLISTED));
             }
         }
-        if (allowed != null && !allowed.contains(id) && !listedByPath(allowed, id)) {
+        if (allowed != null && !allowed.contains(id) && !listedByPath(allowed, id)
+                && !listedByReference(allowed, id, engines)) {
             if (!read && allowed.stream().anyMatch(m -> m != null && AllowedModelsFile.sha256(m)))
-                action = new Action(kind, id, digest(sha256));
+                action = Action.of(kind, id, digest(sha256), via);
             if (action.sha256() == null || !allowed.contains(action.sha256()))
                 return new Decided(action, refused("this model isn't one this server runs for its callers"));
         }
@@ -381,26 +527,35 @@ final class Access implements AutoCloseable {
     void record(Event event) {
         if (recorder == null) return;
         if (recordWait) {
-            try {
-                call(recorder, () -> { recorder.supplier().record(event); return null; });
-                recorded();
-            } catch (Exception e) {
-                if (calls.isShutdown()) stopping();   // closed before it was written or while it was: not the plugin's failure
-                else recordFailed(e);
-            }
+            recordNow(event);
             return;
         }
         try {
+            // each within the time limit, so one that hangs is a record failed, not every record after it stopped
             records.execute(() -> {
-                Thread.currentThread().setContextClassLoader(recorder.loader());
-                try { recorder.supplier().record(event); recorded(); }
-                catch (Exception | LinkageError | AssertionError e) { recordFailed(e); }
+                try { call(recorder, () -> { recorder.supplier().record(event); return null; }); recorded(); }
+                catch (Exception | LinkageError | AssertionError e) {
+                    if (calls.isShutdown()) stopping();
+                    else recordFailed(e);
+                }
             });
         } catch (RejectedExecutionException e) {
             if (records.isShutdown()) stopping();
-            else if (recordsDropped.compareAndSet(false, true))
-                log.accept("records are coming faster than plugin " + recorder.plugin() + " writes them: dropping "
-                        + "records until it catches up");
+            else recordFailed(new IllegalStateException("records are coming faster than it writes them: "
+                    + RECORD_QUEUE + " waiting; this one is dropped"));
+        }
+    }
+
+    /** Writes {@code event} and waits for it, within the time limit: whether it was written. */
+    private boolean recordNow(Event event) {
+        try {
+            call(recorder, () -> { recorder.supplier().record(event); return null; });
+            recorded();
+            return true;
+        } catch (Exception e) {
+            if (calls.isShutdown()) stopping();   // closed before it was written or while it was: not the plugin's failure
+            else recordFailed(e);
+            return false;
         }
     }
 
@@ -430,25 +585,44 @@ final class Access implements AutoCloseable {
      * @throws TimeoutException past it (the call interrupted), and whatever {@code c} throws
      */
     private <T> T call(Supplied<?> s, Callable<T> c) throws Exception {
+        if (!s.inFlight().tryAcquire())
+            throw new IllegalStateException(MAX_IN_FLIGHT + " calls to it are still running, past their time limit");
+        AtomicBoolean ran = new AtomicBoolean(), released = new AtomicBoolean();
+        Runnable release = () -> { if (released.compareAndSet(false, true)) s.inFlight().release(); };
         Future<T> f;
         try {
             f = calls.submit(() -> {
-                Thread.currentThread().setContextClassLoader(s.loader());
-                return c.call();
+                ran.set(true);
+                try {
+                    Thread.currentThread().setContextClassLoader(s.loader());
+                    return c.call();
+                } finally { release.run(); }
             });
-        } catch (RejectedExecutionException e) { throw new IllegalStateException("the server is closing", e); }
+        } catch (RejectedExecutionException e) {
+            release.run();
+            throw new IllegalStateException("the server is closing", e);
+        }
         try { return f.get(timeout.toNanos(), TimeUnit.NANOSECONDS); }
         catch (TimeoutException e) {
-            f.cancel(true);
+            stop(f, ran, release);
             throw new TimeoutException("no answer within " + timeout.toMillis() + " ms");
         } catch (InterruptedException e) {
-            f.cancel(true);
+            stop(f, ran, release);
             Thread.currentThread().interrupt();
             throw e;
         } catch (ExecutionException e) {
             if (e.getCause() instanceof Exception x) throw x;
             throw new IllegalStateException(e.getCause());
         }
+    }
+
+    /**
+     * Cancels {@code f}, interrupting its call; one cancelled before it began never runs, so its place among the calls
+     * in flight is given back here; one running gives it back as it ends.
+     */
+    private static void stop(Future<?> f, AtomicBoolean ran, Runnable release) {
+        f.cancel(true);
+        if (!ran.get()) release.run();
     }
 
     /** Logs a supplier's failure on one line: its exception, or a null answer. Never what the request held. */

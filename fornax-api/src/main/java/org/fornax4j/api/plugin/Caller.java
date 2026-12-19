@@ -12,7 +12,12 @@ import java.util.Objects;
  * ({@link Identifier}), so that an organisation's own access rules ({@link AccessPolicy}) and records
  * ({@link UsageRecorder}) can say who did what. By default the server identifies a caller by its API key: the key's
  * name in the keys file, {@code (discovery)} for the discovery file's token, and {@code (open)} on a server that takes
- * no keys. A call a plugin makes on its own, with no request behind it, is the plugin's: {@code (plugin NAME)}.
+ * no keys. A call a plugin makes on its own, with no request behind it, is the plugin's: {@code (plugin NAME)}; the
+ * server's own work, with no request behind it (its saved pins at start, an embedding app's {@code FornaxServer.fornax()}
+ * outside a request), is {@code (server)}'s.
+ *
+ * <p>Make one with {@link #of(String)} or {@link #of(String, Priority, Map)}: a later version may add components, and
+ * keeps these factories as they are.
  *
  * @param name       how the server's log and records name it: from 1 to 200 characters, none of them a control
  *                   character (the request log has it on its line)
@@ -39,5 +44,12 @@ public record Caller(String name, Priority priority, Map<String, String> attribu
     }
 
     /** A caller of no class of its own and no attributes. */
-    public Caller(String name) { this(name, null, Map.of()); }
+    public static Caller of(String name) { return new Caller(name, null, Map.of()); }
+
+    /**
+     * A caller of the class {@code priority} (null for none of its own) and these {@code attributes} (null for none).
+     */
+    public static Caller of(String name, Priority priority, Map<String, String> attributes) {
+        return new Caller(name, priority, attributes);
+    }
 }

@@ -13,8 +13,10 @@ public interface PluginGuard {
      * origin allowed with {@code --cors}, which gets CORS headers, on a refusal too), a preflight (an {@code OPTIONS}
      * with an {@code Origin}, which carries no credentials and is answered), and, when the server has API keys,
      * {@code authorization} as {@code Bearer <key>} for one of them. Where the server's settings name an
-     * {@link Identifier}, that identifies the caller in place of the keys, from these headers alone; give
-     * {@link #admit(RequestHead)} the whole head instead, to have the caller too.
+     * {@link Identifier}, that identifies the caller in place of the keys, from these headers alone, and a request
+     * admitted carries the caller it gave ({@link Admission#caller}). Without one, this method gives no caller, as
+     * before: give {@link #admit(RequestHead)} the whole head instead, to have the caller the keys name, and so an
+     * identifier that reads more than these headers sees them.
      *
      * @param method        the request's method ({@code GET}, {@code OPTIONS}, ...)
      * @param authorization the {@code Authorization} header, or null

@@ -20,12 +20,12 @@ import java.util.function.Supplier;
  * @param headers    every header the request has, each name in lower case, its values in the order sent:
  *                   read-only
  * @param client     the address the request came from; null where it isn't known
- * @param bodySha256 the SHA-256 of the request's body, asked for when it is needed, or null where the server can't
- *                   give it (as now: the body isn't read yet). It is here so that a request signed over its body can be
+ * @param bodySha256 the SHA-256 of the request's body, in lower-case hex as {@link Action#sha256} is, asked for when
+ *                   it is needed; or null where the server can't give it (as now: the body isn't read yet). It is here so that a request signed over its body can be
  *                   checked by a later server without a change to this type
  */
 public record RequestHead(String method, String path, Map<String, List<String>> headers, InetSocketAddress client,
-                          Supplier<byte[]> bodySha256) {
+                          Supplier<String> bodySha256) {
 
     public RequestHead {
         Objects.requireNonNull(method, "method");

@@ -4,7 +4,11 @@ import org.fornax4j.api.Priority;
 import org.fornax4j.api.plugin.Action;
 import org.fornax4j.api.plugin.Caller;
 
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -13,25 +17,46 @@ import java.util.concurrent.ConcurrentHashMap;
  * its priority as it is made ({@link VideoJobs}), and read where the decision is taken ({@link AccessEngines},
  * {@link GatedProviders}). A {@code ThreadLocal} set and restored around the work, as {@link Priority#where}'s is.
  *
- * <p>Work with none (the server's own: its start, its saved pins, an embedding app's {@code FornaxServer.fornax()})
- * has no request behind it, and isn't decided.
+ * <p>A request's context decides each action once, for the rest of the request ({@link #once}); a plugin's
+ * {@code onBehalfOf} decides at each call. The server's own work, with no request behind it (its saved pins at start),
+ * runs in a context of the server's own ({@link #server}). Where the server has access rules, work that reaches them
+ * with no context at all is refused ({@link Access#decideHere}): a thread that lost its request's context fails closed.
  */
 final class CallContext {
     private static final ThreadLocal<CallContext> CURRENT = new ThreadLocal<>();
 
     /** Who it is for; null until identified, and for a request refused before. */
     private volatile Caller caller;
-    /** What was decided of each action, by its kind and model: a refusal, or {@link #ALLOWED}. */
+    /** When it came in, for its records. */
+    private final Instant started;
+    /** Whether an action is decided once for all of it (a request), or at each call ({@code onBehalfOf}). */
+    private final boolean once;
+    /** What was decided of each action, by its kind, model and plugin: a refusal, or {@link #ALLOWED}. */
     private final Map<String, ApiError> decided = new ConcurrentHashMap<>();
-    /** The first action decided, for its record; null for none. */
-    private volatile Action first;
+    /** Every action decided, by its kind, model and plugin, in the order first decided, as first decided. */
+    private final Map<String, Action> actions = new LinkedHashMap<>();   // guarded by itself
     /** Whether its caller or its access rules refused it: its record's outcome. */
     private volatile boolean refused;
 
     /** What {@link #decided} holds for an action allowed (a map holds no null). */
     static final ApiError ALLOWED = new ApiError(200, "allowed", "allowed", null, null);
 
-    CallContext(Caller caller) { this.caller = caller; }
+    /**
+     * @param caller  who it is for; null until identified
+     * @param started when it came in
+     * @param once    whether an action is decided once for all of it, else at each call
+     */
+    CallContext(Caller caller, Instant started, boolean once) {
+        this.caller = caller;
+        this.started = Objects.requireNonNull(started, "started");
+        this.once = once;
+    }
+
+    /** A request's: each action decided once, from now. */
+    CallContext(Caller caller) { this(caller, Instant.now(), true); }
+
+    /** The server's own work, with no request behind it, from {@code started}: decided as {@link Access#SERVER}. */
+    static CallContext server(Instant started) { return new CallContext(Access.SERVER, started, true); }
 
     /** The context set on this thread, or null for none. */
     static CallContext current() { return CURRENT.get(); }
@@ -56,25 +81,35 @@ final class CallContext {
 
     void identified(Caller c) { this.caller = c; }
 
-    Action first() { return first; }
+    Instant started() { return started; }
+
+    /** Every action decided in it, each once, in the order first decided: its record's. */
+    List<Action> actions() {
+        synchronized (actions) { return List.copyOf(actions.values()); }
+    }
 
     boolean refused() { return refused; }
 
     void refuse() { refused = true; }
 
-    /** What was decided of {@code action} in this context, or null when nothing yet. */
-    ApiError decided(Action action) { return decided.get(key(action)); }
+    /** What was decided of {@code action} in this context, or null when nothing yet, or when it decides at each call. */
+    ApiError decided(Action action) { return once ? decided.get(key(action)) : null; }
 
     /**
-     * Keeps what was decided of {@code action} ({@link #ALLOWED}, or the refusal), the first decided for its record;
-     * gives what is kept, which is the first decision where two threads decided the same action at once.
+     * Keeps what was decided of {@code action} ({@link #ALLOWED}, or the refusal), and the action for its record; gives
+     * what is kept: deciding once, the first decision where two threads decided the same action at once, else this one.
      */
     ApiError decide(Action action, ApiError outcome) {
-        ApiError kept = decided.putIfAbsent(key(action), outcome);
-        if (first == null) first = action;
+        String key = key(action);
+        synchronized (actions) { actions.putIfAbsent(key, action); }
+        if (!once) {
+            if (outcome != ALLOWED) refused = true;
+            return outcome;
+        }
+        ApiError kept = decided.putIfAbsent(key, outcome);
         if (kept == null && outcome != ALLOWED) refused = true;
         return kept == null ? outcome : kept;
     }
 
-    private static String key(Action a) { return a.kind() + " " + a.model(); }
+    private static String key(Action a) { return a.kind() + " " + a.model() + " " + a.via(); }
 }

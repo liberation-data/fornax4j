@@ -20,16 +20,16 @@ import static org.junit.jupiter.api.Assertions.*;
 class ExtensionPointsTest {
 
     @Test void aCallerHasANameOnOneLineAndReadOnlyAttributes() {
-        assertThrows(IllegalArgumentException.class, () -> new Caller(""));
-        assertThrows(IllegalArgumentException.class, () -> new Caller("x".repeat(Caller.MAX_NAME + 1)));
-        assertThrows(IllegalArgumentException.class, () -> new Caller("a\nb"));
+        assertThrows(IllegalArgumentException.class, () -> Caller.of(""));
+        assertThrows(IllegalArgumentException.class, () -> Caller.of("x".repeat(Caller.MAX_NAME + 1)));
+        assertThrows(IllegalArgumentException.class, () -> Caller.of("a\nb"));
         var given = new HashMap<>(Map.of("team", "a"));
-        var c = new Caller("a", Priority.BATCH, given);
+        var c = Caller.of("a", Priority.BATCH, given);
         given.put("team", "b");
         assertEquals(Map.of("team", "a"), c.attributes(), "copied as given");
         assertThrows(UnsupportedOperationException.class, () -> c.attributes().put("x", "y"));
-        assertEquals(Map.of(), new Caller("a").attributes());
-        assertNull(new Caller("a").priority());
+        assertEquals(Map.of(), Caller.of("a").attributes());
+        assertNull(Caller.of("a").priority());
     }
 
     @Test void aDecisionIsAllowedOrRefusedWithAReasonToShow() {
@@ -43,10 +43,10 @@ class ExtensionPointsTest {
     }
 
     @Test void anActionsSha256IsLowerCaseHexOrNone() {
-        assertNull(new Action(Action.CHAT, "m", null).sha256());
-        assertEquals("ab".repeat(32), new Action(Action.CHAT, "m", "ab".repeat(32)).sha256());
-        assertThrows(IllegalArgumentException.class, () -> new Action(Action.CHAT, "m", "AB".repeat(32)));
-        assertThrows(IllegalArgumentException.class, () -> new Action(Action.CHAT, "m", "not-a-sha"));
+        assertNull(Action.of(Action.CHAT, "m").sha256());
+        assertEquals("ab".repeat(32), Action.of(Action.CHAT, "m", "ab".repeat(32), null).sha256());
+        assertThrows(IllegalArgumentException.class, () -> Action.of(Action.CHAT, "m", "AB".repeat(32), null));
+        assertThrows(IllegalArgumentException.class, () -> Action.of(Action.CHAT, "m", "not-a-sha", null));
         List<String> kinds = new ArrayList<>();
         for (var f : Action.class.getFields()) if (f.getType() == String.class) kinds.add(f.getName());
         assertEquals(17, kinds.size(), kinds.toString());
@@ -64,8 +64,8 @@ class ExtensionPointsTest {
 
     @Test void onlyAnAdmittedRequestHasACaller() {
         var refusal = new Admission.Refusal(401, "invalid_api_key", "no");
-        assertThrows(IllegalArgumentException.class, () -> new Admission(null, Map.of(), true, new Caller("c")));
-        assertThrows(IllegalArgumentException.class, () -> new Admission(refusal, Map.of(), false, new Caller("c")));
+        assertThrows(IllegalArgumentException.class, () -> new Admission(null, Map.of(), true, Caller.of("c")));
+        assertThrows(IllegalArgumentException.class, () -> new Admission(refusal, Map.of(), false, Caller.of("c")));
         assertNull(new Admission(null, Map.of(), false).caller());
     }
 
@@ -107,7 +107,49 @@ class ExtensionPointsTest {
             @Override public PluginGuard guard() { return null; }
         };
         assertEquals(Optional.of(Priority.BACKGROUND),
-                older.onBehalfOf(new Caller("c", Priority.BACKGROUND, Map.of()), Priority::requested));
-        assertEquals(Optional.empty(), older.onBehalfOf(new Caller("c"), Priority::requested));
+                older.onBehalfOf(Caller.of("c", Priority.BACKGROUND, Map.of()), Priority::requested));
+        assertEquals(Optional.empty(), older.onBehalfOf(Caller.of("c"), Priority::requested));
+    }
+
+    @Test void theFactoriesMakeWhatTheConstructorsDo() {
+        assertEquals(new Caller("a", null, Map.of()), Caller.of("a"));
+        assertEquals(new Caller("a", Priority.BATCH, Map.of("team", "x")), Caller.of("a", Priority.BATCH, Map.of("team", "x")));
+        assertEquals(new Action(Action.CHAT, "m", null, null), Action.of(Action.CHAT, "m"));
+        assertEquals("p", Action.of(Action.CHAT, "m", null, "p").via());
+        assertThrows(IllegalArgumentException.class, () -> Action.of(Action.CHAT, "m", null, ""));
+        assertThrows(IllegalArgumentException.class, () -> Action.of(Action.CHAT, "m", null, "a\nb"));
+    }
+
+    @Test void anEventHasEveryActionAndAStartedOneHasNoEnd() {
+        var now = java.time.Instant.now();
+        var a = Action.of(Action.CHAT, "m");
+        var b = Action.of(Action.IMAGES, "e");
+        var e = Event.of(Caller.of("c"), new ArrayList<>(List.of(a, b)), Event.Outcome.COMPLETED, 200, now, now);
+        assertEquals(List.of(a, b), e.actions());
+        assertEquals(a, e.action(), "the first");
+        assertThrows(UnsupportedOperationException.class, () -> e.actions().add(a));
+        assertNull(Event.of(null, null, Event.Outcome.REFUSED, 401, now, now).action());
+        var started = Event.started(Caller.of("c"), a, now);
+        assertEquals(Event.Outcome.STARTED, started.outcome());
+        assertNull(started.ended());
+        assertThrows(IllegalArgumentException.class, () -> Event.of(null, List.of(a), Event.Outcome.STARTED, 0, now, now));
+        assertThrows(NullPointerException.class, () -> Event.of(null, List.of(a), Event.Outcome.COMPLETED, 200, now, null));
+    }
+
+    @Test void anIdentifierRefusesWith401Or403AReasonAndPerhapsAChallenge() {
+        var e = new IdentificationRefusedException(401, "sign in", "Bearer realm=\"x\"");
+        assertEquals(401, e.status());
+        assertEquals("sign in", e.getMessage());
+        assertEquals("Bearer realm=\"x\"", e.challenge());
+        assertNull(new IdentificationRefusedException(403, "not you").challenge());
+        assertThrows(IllegalArgumentException.class, () -> new IdentificationRefusedException(500, "no"));
+        assertThrows(IllegalArgumentException.class, () -> new IdentificationRefusedException(401, " "));
+        assertThrows(IllegalArgumentException.class, () -> new IdentificationRefusedException(401, "a\nb"));
+        assertThrows(IllegalArgumentException.class, () -> new IdentificationRefusedException(401, "no", "a\r\nb"));
+    }
+
+    @Test void aRequestHeadsBodyDigestIsHexAsAnActionsIs() {
+        var head = new RequestHead("POST", "/", Map.of(), null, () -> "ab".repeat(32));
+        assertEquals("ab".repeat(32), head.bodySha256().get());
     }
 }
