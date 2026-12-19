@@ -2774,8 +2774,7 @@ public final class FornaxServer implements AutoCloseable {
         /**
          * Whether a sliding-window language model (gpt-oss, Gemma 2 to 4) is loaded with its window cache as large as its
          * context (default true), so that a chat keeps the start of its prompt the last request shared and reads only
-         * the rest ({@code usage.prompt_tokens_details.cached_tokens}). False gives it the window's size, llama.cpp's own
-         * default: less memory, about 1.6 GB less for gpt-oss-20b at 64K tokens and more for Gemma 3 at a long context,
+         * the rest. False gives it the window's size, llama-server's default: less memory, about 1.6 GB less for gpt-oss-20b at 64K tokens and more for Gemma 3 at a long context,
          * and every prompt read whole. The budget counts what each takes. Other models are the same either way.
          */
         public Builder fullWindowCache(boolean full) { this.fullWindowCache = full; return this; }

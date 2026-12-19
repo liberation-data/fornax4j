@@ -123,7 +123,7 @@ public final class LocalRuntime implements AutoCloseable {
      * @param fullWindowCache whether a sliding-window language model (gpt-oss, Gemma 2 to 4) is loaded with its window
      *                       cache as large as its context, as other layers' are, so that a chat keeps the start of its
      *                       prompt the last one shared and reads only the rest: true unless given. False gives it the
-     *                       window's size, as llama.cpp's own default: less memory (about 1.6 GB less for gpt-oss-20b at
+     *                       window's size, as llama-server's default: less memory (about 1.6 GB less for gpt-oss-20b at
      *                       64K tokens), and every prompt read whole. The budget counts either. Other models are the
      *                       same either way
      * @param models         the models it was started with ({@code -m}), which may be named whether or not they are

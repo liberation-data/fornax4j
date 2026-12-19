@@ -89,7 +89,7 @@ final class ChatSlots {
         Path file = f.file("gguf");
         String gguf = file.toString(), stamp = LocalModels.stamp(file);
         if (stamp.isEmpty()) return kvCacheBytes.bytes(gguf, (int) tokens, slots, fullWindowCache);
-        String key = gguf + "#" + stamp + "#" + tokens;
+        String key = gguf + "#" + stamp + "#" + tokens + "#" + slots;
         String why = unreadable.get(key);
         if (why != null) throw new GgufHeaders.Unreadable(why);
         try { return kvBytes.computeIfAbsent(key, k -> kvCacheBytes.bytes(gguf, (int) tokens, slots, fullWindowCache)); }

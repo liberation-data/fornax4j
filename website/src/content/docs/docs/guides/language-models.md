@@ -282,7 +282,7 @@ cache: about 1.6 GB more for gpt-oss-20b at a 64K context, and more for Gemma 3 
 are five in six. The model pool's budget counts it, and when a model may not fit, the memory line `fornax chat` prints
 says so: `KV cache 3.2 GB, estimated (window cache at full context, +1.6 GB, for prompt reuse)`.
 
-Where memory matters more than the first token's wait, turn it off for the model, and it has llama.cpp's own
+Where memory matters more than the first token's wait, turn it off for the model, and it has llama-server's
 window-sized cache and reads every prompt whole; other models are the same either way:
 
 - in Java, load it with `new LlamaModel(gguf, null, -1, 65536, 1, false)`: the mmproj (or `null`), GPU layers, context,
@@ -297,7 +297,7 @@ What reads the whole prompt as before:
 
 - a prompt with images or audio, and the next chat after one;
 - a model whose memory can't take tokens off its end: a recurrent or hybrid one (Mamba, RWKV, Qwen3.5, LFM2);
-- the first chat after `complete`, `decide` or a failed call.
+- the first chat after `complete` or `decide`, and a slot's first after its request failed.
 
 ### A reply that follows a JSON schema
 

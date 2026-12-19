@@ -145,6 +145,28 @@ class PromptReuseIT {
         }
     }
 
+    /**
+     * A raw completion or a decide in between uses the memory otherwise: the chat after either keeps nothing, and is the
+     * same as a whole read; the one after that keeps its start again.
+     */
+    @Test
+    void aCompleteOrADecideInBetweenLeavesNothingKept() {
+        String path = path(REPO, FILE);
+        Supplier<LlamaModel> load = () -> new LlamaModel(path, -1, CONTEXT);
+        String req = request(messages(facts(130, -1), "Where does the blue lynx number 7 live?"));
+        String decide = "{\"requests\":[{\"messages\":[{\"role\":\"user\",\"content\":\"Is the sky blue?\"}]}],"
+                + "\"labels\":[\"yes\",\"no\"]}";
+        try (LlamaModel model = load.get()) {
+            Reply first = chat(model, req);
+            assertEquals(kept(first.prompt(), first.prompt()), chat(model, req).cached());
+            model.complete(facts(130, -1), BatchedLlamaIT.GREEDY.withMaxTokens(2), null);
+            assertEquals(0, sameAsCold(load, req, chat(model, req)).cached(), "after complete");
+            assertTrue(chat(model, req).cached() > 0);
+            model.decideJson(decide, List.of());
+            assertEquals(0, sameAsCold(load, req, chat(model, req)).cached(), "after decide");
+        }
+    }
+
     /** Two slots, each keeping its own chat's start: requests one at a time, each alone in its steps. */
     @Test
     void eachSlotKeepsItsOwnChat() {

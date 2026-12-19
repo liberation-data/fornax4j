@@ -72,6 +72,19 @@ class ChatSlotsTest {
     }
 
     /**
+     * Two slots of 4096 tokens and one of 8192 are the same context, but without a full window cache not the same KV
+     * cache (a window each): each is read and kept apart, so neither is held to the other's figure.
+     */
+    @Test
+    void theSlotsAreKeptApartWithTheSameContext(@TempDir Path dir) throws Exception {
+        Path gguf = Files.write(dir.resolve("chat.gguf"), new byte[16]);
+        var f = found(gguf.toString(), Capability.CHAT, Map.of("gguf", gguf));
+        var s = new ChatSlots(2, false, (g, tokens, sequences, full) -> (long) tokens + 1000L * sequences);
+        assertEquals(8192 + 1000L, s.kvBytes(f, 1, new LocalRuntime.Context(8192)));
+        assertEquals(8192 + 2000L, s.kvBytes(f, 2, DEFAULT), "two windows");
+    }
+
+    /**
      * The KV cache depends on the size alone: it is counted on one slot too, the default as much as a size asked for,
      * each size read once; a context of no known size (the model's own, its header not saying) is counted as none.
      */

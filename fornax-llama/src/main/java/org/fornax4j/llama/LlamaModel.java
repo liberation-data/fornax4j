@@ -867,7 +867,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
      * take them, and whether a sliding-window model's window cache is as large as the context.
      *
      * <p>A sliding-window model (gpt-oss, Gemma 2 to 4) attends to the last few thousand tokens in most layers, and
-     * llama.cpp's own default caches only those. With {@code fullWindowCache} (what every other constructor loads), that
+     * llama-server's default caches only those. With {@code fullWindowCache} (what every other constructor loads), that
      * cache is as large as the context, as its other layers' are, so that a chat keeps the start of its prompt the last
      * one shared and reads only the rest ({@link #chatJson}'s {@code cached_tokens}): it costs about 1.6 GB more for
      * gpt-oss-20b at 64K tokens, and more for Gemma 3 at a long context ({@link #kvCacheBytes(String, int, int, boolean)}
