@@ -18,7 +18,8 @@ import java.util.Set;
 /**
  * A file whose content the server takes as its operator's word, and the check that no one else could have written it,
  * on POSIX ({@link #unsafe}): the keys file ({@link KeysFile}), whose keys open the server, and the plugins file
- * ({@link PluginsFile}), whose plugins run in it. Whoever could write such a file, a directory on its path or a link
+ * ({@link PluginsFile}), whose plugins run in it, and the allowed-models file ({@link AllowedModelsFile}), which says
+ * what models run. Whoever could write such a file, a directory on its path or a link
  * on the way to it could make it say what they like, so each is held to the same rule, sshd's StrictModes: root's or
  * the server's user's, and written by no one else. One check, so that the two files never drift apart in what they
  * refuse; each refusal names its own file and what its writer could do ({@link Kind}). The keys file's writer
@@ -40,6 +41,9 @@ final class OwnedFile {
     /** The plugins file ({@link PluginsFile}). */
     static final Kind PLUGINS =
             new Kind("the plugins file", "name a plugin", "the plugins folder in the server's data folder");
+
+    /** The allowed-models file ({@link AllowedModelsFile}). */
+    static final Kind ALLOWED_MODELS = new Kind("the allowed-models file", "allow a model", "~/.config/fornax");
 
     /**
      * The plugins file's {@code dir}, where its jars are. Whoever could write it couldn't run a jar of their own, as

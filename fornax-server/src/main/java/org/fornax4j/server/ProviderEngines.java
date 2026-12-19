@@ -1159,6 +1159,9 @@ final class ProviderEngines implements Engines {
         return listed(f.id(), f.use(), pooled());
     }
 
+    /** The models the server starts with ({@code -m}), as given: what its start loads ({@link #warm}). */
+    List<String> startsWith() { return configured; }
+
     /**
      * Whether the server was started with this model ({@code -m}), by its id as listed: served whenever it is given and
      * only then, so neither a load nor a download of it is kept for the next start ({@link SavedRequested}).
@@ -1190,6 +1193,41 @@ final class ProviderEngines implements Engines {
             ModelPool.Entry e = pooled().get(LocalModels.key(use, models.canonical(model, use)));
             return e != null && e.pinned();
         } catch (RuntimeException e) { return false; }   // a name that names nothing isn't pinned
+    }
+
+    /**
+     * The model's files as they are on disk ({@link LocalModels#onDiskWithFiles}), for the use its name has, and the
+     * first one's SHA-256 ({@link ModelDigests}): read from the Hugging Face cache's blob name where it has one, else
+     * hashed once and kept while the file is unchanged.
+     */
+    @Override public String digest(String id) {
+        try {
+            var files = models.onDiskWithFiles(id, models.use(id)).map(LocalModels.Found::files).orElse(Map.of());
+            return files.isEmpty() ? null : ModelDigests.sha256(files.values().iterator().next());
+        } catch (RuntimeException e) { return null; }   // a name that names nothing, or a disk that fails: not known
+    }
+
+    /**
+     * The model's first file on disk ({@link LocalModels#onDisk}); for a reference not in the cache by its case, the
+     * file of the repo the cache has in another case, as the Hub doesn't tell them apart.
+     */
+    @Override public java.nio.file.Path file(String id) {
+        try {
+            var found = models.onDisk(id);
+            if (found.isPresent()) return found.get();
+            var ref = ModelRef.tryParse(id);
+            if (ref.isEmpty()) return null;
+            String folder = "models--" + ref.get().repo().replace("/", "--");
+            try (var folders = java.nio.file.Files.list(runtime.settings().hub().cacheRoot())) {
+                for (var f : folders.map(p -> p.getFileName().toString())
+                        .filter(n -> n.equalsIgnoreCase(folder) && !n.equals(folder)).toList()) {
+                    String repo = f.substring("models--".length()).replaceFirst("--", "/");
+                    var other = models.onDisk(new ModelRef(repo, ref.get().revision(), ref.get().tag()).toString());
+                    if (other.isPresent()) return other.get();
+                }
+            }
+        } catch (java.io.IOException | RuntimeException e) { /* not known */ }
+        return null;
     }
 
     @Override public String canonical(String model) {

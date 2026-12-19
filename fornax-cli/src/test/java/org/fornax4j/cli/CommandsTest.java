@@ -775,6 +775,25 @@ class CommandsTest {
     }
 
     /**
+     * {@code --allowed-models FILE} reaches the server, which refuses a file it can't read before it starts, naming it;
+     * a blank one is refused before anything starts.
+     */
+    @Test
+    void aServerReadsTheAllowedModelsFileItIsGiven() throws Exception {
+        var hub = org.fornax4j.hub.FornaxHub.builder().cacheRoot(tmp.resolve("hub")).offline(true).build();
+        var ps = new PrintStream(err, true, StandardCharsets.UTF_8);
+        Set<String> options = Set.of("port", "api-key", "data-dir", "allowed-models");
+        var blank = assertThrows(Args.UsageException.class, () -> Server.run(args(options, "--port", "0",
+                "--allowed-models", " "), hub, ps, ps));
+        assertEquals("--allowed-models needs a file", blank.getMessage());
+        Path data = Files.createDirectories(tmp.resolve("data"));
+        Path missing = tmp.resolve("allowed.txt");
+        var e = assertThrows(IllegalArgumentException.class, () -> Server.run(args(options, "--port", "0", "--api-key", "",
+                "--data-dir", data.toString(), "--allowed-models", missing.toString()), hub, ps, ps));
+        assertTrue(e.getMessage().startsWith("the allowed-models file " + missing), e.getMessage());
+    }
+
+    /**
      * {@code --voice-plugin NAME} reaches the server: its voice routes answer, under its key, that the plugin named
      * isn't running (none is loaded here); a blank name is refused before anything starts.
      */

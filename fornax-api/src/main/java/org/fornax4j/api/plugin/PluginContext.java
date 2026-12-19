@@ -1,6 +1,7 @@
 package org.fornax4j.api.plugin;
 
 import org.fornax4j.api.Fornax;
+import org.fornax4j.api.Priority;
 
 import java.net.InetSocketAddress;
 import java.util.Map;
@@ -59,4 +60,24 @@ public interface PluginContext {
      * <p>Empty from a server older than this method, too, so a plugin calls it on any server.
      */
     default Optional<AudioDecoder> audioDecoder() { return Optional.empty(); }
+
+    /**
+     * Runs {@code op} on this thread with the calls it makes on the server's models ({@link #fornax}) made as
+     * {@code caller}: the server's access rules ({@link AccessPolicy}) decide each call as that caller's, by this
+     * plugin ({@link Action#via}), so that a rule changed while a long session runs applies from its next call; its
+     * records ({@link UsageRecorder}) record one event for it, with every action decided in it; and its calls run at no
+     * higher a class than the caller's own ({@link Caller#priority}). For the calls a plugin makes for a request on its
+     * own listener, with the caller its guard gave ({@link PluginGuard#admit(RequestHead)}). Calls made outside it are
+     * the plugin's own, each decided and recorded as {@code (plugin NAME)}'s.
+     *
+     * <p>A loaded plugin is trusted: the server takes any caller it is given here, as the plugin built it, and can't
+     * tell whether the plugin identified it. What the rules can tell is that the call came through this plugin
+     * ({@link Action#via}): a rule that mustn't be met through a plugin can refuse an action whose {@code via} isn't null.
+     *
+     * <p>On a server older than this method, {@code op} runs at the caller's class, and nothing else.
+     */
+    default <T, X extends Throwable> T onBehalfOf(Caller caller, Priority.Op<T, X> op) throws X {
+        java.util.Objects.requireNonNull(caller, "caller");
+        return caller.priority() == null ? op.call() : Priority.where(caller.priority(), op);
+    }
 }

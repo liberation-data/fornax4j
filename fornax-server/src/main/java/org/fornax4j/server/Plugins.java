@@ -96,10 +96,35 @@ final class Plugins implements AutoCloseable {
      * its audio decoder (empty where it can't decode), asked for when a plugin asks.
      */
     record Host(List<LocalProvider> providers, Set<String> origins, Supplier<KeySet> keys, Consumer<String> log,
-                Supplier<Optional<AudioDecoder>> audio) {
+                Supplier<Optional<AudioDecoder>> audio, Gates gates) {
+        /** A host whose plugins' calls and listeners aren't held to extension points: the server's defaults. */
+        Host(List<LocalProvider> providers, Set<String> origins, Supplier<KeySet> keys, Consumer<String> log,
+             Supplier<Optional<AudioDecoder>> audio) {
+            this(providers, origins, keys, log, audio, Gates.NONE);
+        }
+
         /** A host that offers no audio decoder. */
         Host(List<LocalProvider> providers, Set<String> origins, Supplier<KeySet> keys, Consumer<String> log) {
             this(providers, origins, keys, log, Optional::empty);
+        }
+    }
+
+    /**
+     * How the server's extension points ({@link Access}) hold a plugin to them: its listener's requests identified as
+     * the server's own are ({@link HostedPlugin.Checks}), and its calls on the server's models decided and recorded
+     * ({@link GatedProviders}), by the engines that name the models, at the time {@code clock} tells.
+     */
+    record Gates(Access access, Engines engines, java.time.InstantSource clock) {
+        static final Gates NONE = new Gates(Access.NONE, null, java.time.InstantSource.system());
+
+        /** The providers {@code plugin}'s {@code Fornax} runs on: {@code providers}, with the rules in front if any. */
+        List<LocalProvider> providers(List<LocalProvider> providers, String plugin) {
+            return access.gates() ? GatedProviders.over(providers, gate(plugin)) : providers;
+        }
+
+        /** What decides and records {@code plugin}'s calls, its own caller theirs where no request is behind them. */
+        GatedProviders.Gate gate(String plugin) {
+            return new GatedProviders.Gate(access, engines, Access.plugin(plugin), plugin, clock);
         }
     }
 
@@ -460,7 +485,7 @@ final class Plugins implements AutoCloseable {
     private void start(Loaded l, Host host) {
         synchronized (lock) {
             if (state != State.STARTING) throw closedBefore(l);
-            l.fornax = Hosting.over(host.providers());
+            l.fornax = Hosting.over(host.gates().providers(host.providers(), l.name()));
             l.starting = Thread.currentThread();
             l.move(Phase.LOADED, Phase.STARTING);
         }
