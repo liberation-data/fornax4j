@@ -541,16 +541,16 @@ final class Access implements AutoCloseable {
 
     /**
      * On the records' thread: tells the recorder how many records were dropped since it was last told, if any, within
-     * the time limit. One that throws or doesn't answer in time is logged with the count, which isn't given again.
+     * the time limit. One that throws or doesn't answer in time, or that the server stops before, is logged with the
+     * count, which isn't given again.
      */
     private void reportDropped() {
         long n = dropped.getAndSet(0);
         if (n == 0) return;
         try { call(recorder, () -> { recorder.supplier().dropped(n); return null; }); }
         catch (Exception | LinkageError | AssertionError e) {
-            if (!calls.isShutdown())
-                log.accept("plugin " + recorder.plugin() + " failed taking the count of " + n + " records dropped: "
-                        + why(e));
+            log.accept("plugin " + recorder.plugin() + " failed taking the count of " + n + " records dropped: "
+                    + why(e));
         }
     }
 
@@ -626,7 +626,10 @@ final class Access implements AutoCloseable {
 
     private static String why(Throwable e) { return HostedPlugin.Log.oneLine(e.toString()); }
 
-    /** Stops calling the suppliers; a record still queued is written first, within the time limit. */
+    /**
+     * Stops calling the suppliers; a record still queued is written first, within the time limit. A count of records
+     * dropped that the recorder hasn't been given by then is logged here, never given to it off the records' thread.
+     */
     @Override public void close() {
         if (records != null) {
             records.shutdown();
@@ -634,5 +637,9 @@ final class Access implements AutoCloseable {
             catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         }
         if (calls != null) calls.shutdownNow();
+        long n = dropped.getAndSet(0);
+        if (n > 0)
+            log.accept("the server is stopping: plugin " + recorder.plugin() + " wasn't given the count of " + n
+                    + " records dropped");
     }
 }

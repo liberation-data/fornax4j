@@ -1467,6 +1467,26 @@ class AccessTest {
         for (var e : events) assertEquals(Set.of(e.request()), Set.copyOf(ids(e.actions())));
     }
 
+    @Test void anOnBehalfOfInsideAnotherOutsideARequestSharesItsId() throws Exception {
+        var provider = new Embedding();
+        engines.providers = List.of(provider);
+        var p = new Points("rules").allowing().recording();
+        start(builder(p).decisionFrom("rules").recordFrom("rules"));
+        var outer = Caller.of("team-a");
+        var inner = Caller.of("team-b");
+        p.ctx.onBehalfOf(outer, () -> {
+            p.ctx.fornax().embedder("bge-m3").embed(List.of("x"));
+            return p.ctx.onBehalfOf(inner, () -> p.ctx.fornax().embedder("bge-m3").embed(List.of("y")));
+        });
+        var events = events(p, 2);   // the inner one's, as it ends; then the outer one's
+        assertEquals(List.of(inner, outer), events.stream().map(Event::caller).toList(), events.toString());
+        String id = events.get(1).request();
+        assertTrue(ID.matcher(id).matches(), id);
+        assertEquals(List.of(id, id), events.stream().map(Event::request).toList(),
+                "the inner record carries the outer id");
+        assertEquals(List.of(id, id), ids(p.asked), "every call in either");
+    }
+
     @Test void aPluginsCallsInsideARequestShareItsId() throws Exception {
         var provider = new Embedding();
         engines.providers = List.of(provider);
@@ -1618,6 +1638,73 @@ class AccessTest {
         assertEquals(1 + Access.RECORD_QUEUE, p.events.size(), "the records after it written");
         assertTrue(logged.contains("plugin rules failed taking the count of 2 records dropped: java.io.IOException: "
                 + "ledger offline"), logged.toString());
+    }
+
+    /** Holds the records' thread itself, so no record queued behind it runs until {@code release}. */
+    static void holdRecordsThread(Access access, CountDownLatch release) throws Exception {
+        var field = Access.class.getDeclaredField("records");
+        field.setAccessible(true);
+        var held = new CountDownLatch(1);
+        ((java.util.concurrent.ExecutorService) field.get(access)).execute(() -> {
+            held.countDown();
+            try { release.await(60, TimeUnit.SECONDS); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        });
+        assertTrue(held.await(10, TimeUnit.SECONDS));
+    }
+
+    @Test void aCountOfDropsNotGivenByTheTimeTheServerStopsIsLoggedAsItStops() throws Exception {
+        var p = new Points("rules");
+        var counts = new CopyOnWriteArrayList<Long>();
+        p.recorder = new UsageRecorder() {
+            @Override public void record(Event e) {}
+
+            @Override public void dropped(long count) { counts.add(count); }
+        };
+        start(builder(p).recordFrom("rules").accessTimeout(Duration.ofMillis(500)));
+        var access = access();
+        var release = new CountDownLatch(1);
+        holdRecordsThread(access, release);
+        for (int i = 0; i < Access.RECORD_QUEUE + 3; i++) access.record(ANY);
+        server.close();
+        assertTrue(logged.contains("the server is stopping: plugin rules wasn't given the count of 3 records dropped"),
+                "logged on the closing thread, as close returns: " + logged);
+        release.countDown();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (logged.stream().noneMatch(l -> l.startsWith("the server is stopping: a record made after"))
+                && System.nanoTime() < deadline) Thread.sleep(10);
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("the server is stopping: a record made after")),
+                logged.toString());
+        assertEquals(List.of(), counts, "never given to the recorder off its thread, nor after the server stopped");
+        assertEquals(1, logged.stream().filter(l -> l.contains("records dropped")).count(), "once: " + logged);
+    }
+
+    @Test void aCountOfDropsTheServerStopsBeforeGivingIsLoggedWithTheCount() throws Exception {
+        var p = new Points("rules");
+        var inDropped = new CountDownLatch(1);
+        p.recorder = new UsageRecorder() {
+            @Override public void record(Event e) {}
+
+            @Override public void dropped(long count) throws Exception {
+                inDropped.countDown();
+                new CountDownLatch(1).await(60, TimeUnit.SECONDS);
+            }
+        };
+        start(builder(p).recordFrom("rules").accessTimeout(Duration.ofSeconds(2)));
+        var access = access();
+        var release = new CountDownLatch(1);
+        holdRecordsThread(access, release);
+        for (int i = 0; i < Access.RECORD_QUEUE + 2; i++) access.record(ANY);
+        var closing = Thread.ofVirtual().start(server::close);
+        Thread.sleep(300);
+        release.countDown();   // the count taken on the records' thread, dropped() hanging as the server stops
+        assertTrue(inDropped.await(10, TimeUnit.SECONDS));
+        closing.join(10_000);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (logged.stream().noneMatch(l -> l.contains("the count of 2 records dropped"))
+                && System.nanoTime() < deadline) Thread.sleep(10);
+        assertEquals(1, logged.stream().filter(l -> l.contains("the count of 2 records dropped")).count(),
+                logged.toString());
     }
 
     // ---- bounded calls to the suppliers ----

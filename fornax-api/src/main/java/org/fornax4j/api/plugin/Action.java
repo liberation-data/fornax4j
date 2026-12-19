@@ -36,8 +36,9 @@ import java.util.Objects;
  *                work at start (its saved pins, the models it starts with) has one id for that start, shared by every
  *                action it decides and its one record. Outside a request, each call a plugin makes on its own, and
  *                each call on an embedding app's {@code FornaxServer.fornax()}, has an id of its own; each
- *                {@link PluginContext#onBehalfOf} has one, shared by every call in it and its record. Null for an
- *                action not made by the server (the factories')
+ *                {@link PluginContext#onBehalfOf} has one, shared by every call in it and its record, and by an
+ *                {@code onBehalfOf} run inside it, whose own record carries it too. Null for an action not made by the
+ *                server (the factories')
  */
 public record Action(String kind, String model, String sha256, String via, String request) {
     /** A chat completion. */

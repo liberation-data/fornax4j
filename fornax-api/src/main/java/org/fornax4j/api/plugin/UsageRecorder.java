@@ -22,7 +22,8 @@ public interface UsageRecorder {
     /**
      * Says that {@code count} records were dropped (above 0) since the last call, for a queue that was full. Called on
      * the records' thread before the next record is written, never on a request's, within the server's time limit; one
-     * that throws or takes too long is logged with the count, as a record that fails is. Does nothing by default.
+     * that throws or takes too long is logged with the count, as a record that fails is; so is a count the server
+     * stops before giving. Does nothing by default.
      */
     default void dropped(long count) throws Exception {}
 }
