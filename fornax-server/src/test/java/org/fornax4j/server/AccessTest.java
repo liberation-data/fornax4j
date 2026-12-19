@@ -239,6 +239,40 @@ class AccessTest {
         assertEquals(List.of("flux2-klein", "/models/enc.gguf", "flux2-klein"), p.asked.stream().map(Action::model).toList());
     }
 
+    @Test void aPathModelIsDecidedByItsRealPathHoweverItIsSpelled() throws Exception {
+        Path file = Files.writeString(Files.createDirectories(dir.resolve("m")).resolve("a.gguf"), "x");
+        Path link = Files.createSymbolicLink(dir.resolve("link.gguf"), file);
+        String real = file.toRealPath().toString();
+        List<String> spellings = List.of(dir + "/m/./a.gguf", dir + "/m/../m/a.gguf", link.toString(), real);
+        var p = new Points("rules");
+        p.policy = (c, a) -> a.model().equals(real) ? Decision.refuse("not that file") : Decision.allow();
+        engines.providers = List.of(new Embedding());
+        start(builder(p).decisionFrom("rules"));
+        for (String model : spellings) {
+            var r = post("/v1/embeddings", "{\"input\": \"hello\", \"model\": \"" + model + "\"}");
+            assertEquals(403, r.statusCode(), model + ": " + r.body());
+            // a plugin's call alike
+            assertThrows(AccessRefusedException.class, () -> p.ctx.fornax().embedder(model).embed(List.of("x")), model);
+        }
+        assertTrue(engines.models.isEmpty(), "nothing embedded: " + engines.models);
+        assertEquals(Set.of(real), p.asked.stream().map(Action::model).collect(java.util.stream.Collectors.toSet()));
+        // a name that isn't a file here is its own id, as given
+        assertEquals("org/name:Q8_0", Access.id("org/name:Q8_0"));
+        assertEquals(dir + "/gone/./a.gguf", Access.id(dir + "/gone/./a.gguf"));
+    }
+
+    @Test void anAllowedModelsListMayGiveAPathAsTheServerListsIt() throws Exception {
+        Path file = Files.writeString(Files.createDirectories(dir.resolve("m")).resolve("a.gguf"), "x");
+        Path link = Files.createSymbolicLink(dir.resolve("link.gguf"), file);
+        Files.writeString(dir.resolve("m/b.gguf"), "y");
+        start(FornaxServer.builder().port(0).engines(engines).log(logged::add).nanos(now::get)
+                .allowedModels(allowedFile(link.toString())));
+        String body = "{\"input\": \"hello\", \"model\": \"%s\"}";
+        assertEquals(200, post("/v1/embeddings", body.formatted(dir + "/m/./a.gguf")).statusCode());
+        assertEquals(200, post("/v1/embeddings", body.formatted(link)).statusCode());
+        assertEquals(403, post("/v1/embeddings", body.formatted(dir + "/m/./b.gguf")).statusCode());
+    }
+
     @Test void aVideoJobIsMadeUnderItsRequestsDecision() throws Exception {
         var seen = new AtomicReference<CallContext>();
         var made = new CountDownLatch(1);

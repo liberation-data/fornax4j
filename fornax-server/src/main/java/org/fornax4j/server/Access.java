@@ -10,7 +10,11 @@ import org.fornax4j.api.plugin.Identifier;
 import org.fornax4j.api.plugin.RequestHead;
 import org.fornax4j.api.plugin.ServerPlugin;
 import org.fornax4j.api.plugin.UsageRecorder;
+import org.fornax4j.hub.ModelReferences;
 
+import java.io.IOException;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
@@ -257,6 +261,42 @@ final class Access implements AutoCloseable {
         if (kept != CallContext.ALLOWED) throw kept;
     }
 
+    /**
+     * {@link #decide(CallContext, String, String, Supplier)} on the model {@code model} names: by its id as
+     * {@code engines} resolve it ({@link Engines#canonical}), a path on disk by its real path ({@link #id}), and its
+     * file's SHA-256 as {@code engines} read it ({@link Engines#digest}) from the name as resolved, so that a file in
+     * the Hugging Face cache is still known by its blob's name. What both gates ask, the routes' ({@link AccessEngines})
+     * and the plugins' ({@link GatedProviders}).
+     */
+    void decide(CallContext context, String kind, Engines engines, String model) {
+        String resolved = engines.canonical(model);
+        decide(context, kind, id(resolved), () -> engines.digest(resolved));
+    }
+
+    /**
+     * The id a model is decided by: {@code resolved} as it is, but for a path on disk, its real path (links followed,
+     * {@code .} and {@code ..} gone), so that one file isn't two ids to the policy and the allowed-models list, and
+     * {@code /m/./a.gguf} can't get round a rule on {@code /m/a.gguf}; where that can't be read (the file gone since),
+     * the path made absolute and normalised.
+     */
+    static String id(String resolved) {
+        if (!ModelReferences.isPath(resolved)) return resolved;
+        Path p = Path.of(resolved);
+        try { return p.toRealPath().toString(); }
+        catch (IOException | RuntimeException e) { return p.toAbsolutePath().normalize().toString(); }
+    }
+
+    /**
+     * Whether {@code allowed} lists the model whose id is {@code id} by a path that names the same file ({@link #id}):
+     * a list may give a path as the server lists it, not as its real path. Only for an id that is an absolute path.
+     */
+    private static boolean listedByPath(Set<String> allowed, String id) {
+        try { if (!Path.of(id).isAbsolute()) return false; }
+        catch (InvalidPathException e) { return false; }
+        for (String m : allowed) if (m != null && !AllowedModelsFile.sha256(m) && id(m).equals(id)) return true;
+        return false;
+    }
+
     /** What was decided of an action, with the action as it was decided: its SHA-256 where one was read. */
     private record Decided(Action action, ApiError outcome) {}
 
@@ -294,7 +334,7 @@ final class Access implements AutoCloseable {
                 return new Decided(action, unavailable(UNLISTED));
             }
         }
-        if (allowed != null && !allowed.contains(id)) {
+        if (allowed != null && !allowed.contains(id) && !listedByPath(allowed, id)) {
             if (!read && allowed.stream().anyMatch(m -> m != null && AllowedModelsFile.sha256(m)))
                 action = new Action(kind, id, digest(sha256));
             if (action.sha256() == null || !allowed.contains(action.sha256()))

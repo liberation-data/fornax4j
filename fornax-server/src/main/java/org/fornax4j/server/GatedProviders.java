@@ -117,8 +117,7 @@ final class GatedProviders {
         }
 
         private void decide(CallContext context, String kind, String model) {
-            String id = engines.canonical(model);
-            try { access.decide(context, kind, id, () -> engines.digest(id)); }
+            try { access.decide(context, kind, engines, model); }
             catch (ApiError e) { throw new AccessRefusedException(e.status, e.getMessage()); }
         }
 

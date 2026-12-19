@@ -28,7 +28,8 @@ import java.util.function.Consumer;
 
 /**
  * The server's engines with its access rules in front ({@link Access#decide}): every method that runs, loads, pins or
- * downloads a model first decides its action on the model's id, as {@link Engines#canonical} resolves the name, for
+ * downloads a model first decides its action on the model's id, as {@link Engines#canonical} resolves the name (a path
+ * by its real path, {@link Access#id}), for
  * the caller of the request it runs for ({@link CallContext}), and only then calls the engines, so nothing is loaded
  * or downloaded for an action refused. A request that names no model gets the default model before it comes here
  * ({@link Engines#defaultModel}), so that is decided too; an image request that names a text encoder in place of its
@@ -57,8 +58,7 @@ final class AccessEngines implements Engines {
     private void gate(String kind, String model) {
         CallContext context = CallContext.current();
         if (context == null || model == null) return;
-        String id = engines.canonical(model);
-        access.decide(context, kind, id, () -> engines.digest(id));
+        access.decide(context, kind, engines, model);
     }
 
     // ---- decided ----
