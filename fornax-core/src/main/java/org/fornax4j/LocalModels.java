@@ -1538,8 +1538,15 @@ public final class LocalModels {
         f = by.apply(f);
         leasing.accept(f);
         long size = sizeBytes(f, extraBytes);
-        try { return pool.acquire(f.key(), size, slots, admission, variant, mustMatch, waiting, logged(f, admitted(by, loader))); }
+        ModelPool.Lease<M> lease;
+        try { lease = pool.acquire(f.key(), size, slots, admission, variant, mustMatch, waiting, logged(f, admitted(by, loader))); }
         catch (UncheckedIOException e) { throw named(f, e); }
+        // lent a model another call loaded, under a gate set since: not to this one, which that gate never decided on
+        if (changedSince(by)) {
+            lease.close();
+            throw changedSince(f, by);
+        }
+        return lease;
     }
 
     /**
@@ -1566,8 +1573,13 @@ public final class LocalModels {
         f = by.apply(f);
         leasing.accept(f);
         long size = sizeBytes(f, extraBytes);
-        try { pool.pin(f.key(), size, slots, variant, mustMatch, logged(f, admitted(by, loader))); }
+        boolean pinned;
+        try { pinned = pool.pin(f.key(), size, slots, variant, mustMatch, logged(f, admitted(by, loader))); }
         catch (UncheckedIOException e) { throw named(f, e); }
+        if (changedSince(by)) {   // as for a lease: a pin this made is taken back
+            if (pinned) pool.unpin(f.key());
+            throw changedSince(f, by);
+        }
     }
 
     /**
@@ -1587,17 +1599,32 @@ public final class LocalModels {
     public static long diskBytes(Found f) { return ModelPool.sizeOf(f.files().values().toArray(Path[]::new)); }
 
     /**
-     * {@code loader}, for a model let in by {@code by}: one let in with no gate is refused if a gate is set before it
-     * loads. Its slot is in the pool by then, so a gate set later sees it there ({@link LocalRuntime#gate}).
+     * {@code loader}, for a model let in by {@code by}: refused if, as it loads, a gate is set that didn't let it in
+     * ({@link #changedSince}). Its slot is in the pool by then, so a gate set later sees it there
+     * ({@link LocalRuntime#gate}).
      */
     private <M extends AutoCloseable> Function<Found, M> admitted(java.util.function.UnaryOperator<Found> by,
                                                                   Function<Found, M> loader) {
-        if (by != UNGATED) return loader;
         return f -> {
-            if (admit != UNGATED) throw new GateRefusedException(null, null, f.id() + " was found with no gate, and a "
-                    + "gate was set before it loaded: a call finds it again");
+            if (changedSince(by)) throw changedSince(f, by);
             return loader.apply(f);
         };
+    }
+
+    /**
+     * Whether a gate is set now other than the one that let a model in by {@code by}: one let in with no gate, or by a
+     * gate since removed or replaced, which the gate set now never decided on. Each gate set has an {@link #admit} of
+     * its own, so {@code by} is the one in force only if it is {@link #admit} still.
+     */
+    private boolean changedSince(java.util.function.UnaryOperator<Found> by) {
+        var now = admit;
+        return now != UNGATED && now != by;
+    }
+
+    /** The refusal of {@code f}, let in by {@code by}, under a gate set since ({@link #changedSince}). */
+    private static GateRefusedException changedSince(Found f, java.util.function.UnaryOperator<Found> by) {
+        return new GateRefusedException(null, null, f.id() + " was let in " + (by == UNGATED ? "with no gate"
+                : "by a gate since changed") + ", and a gate was set before it was used: a call finds it again");
     }
 
     private <M extends AutoCloseable> Supplier<M> logged(Found f, Function<Found, M> loader) {

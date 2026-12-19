@@ -479,8 +479,9 @@ public final class LocalRuntime implements AutoCloseable {
      * Has {@code gate} decide on every model before it is used through this runtime's API, from now on. With none set
      * (the default) nothing is decided, resolved, hashed or asked of the Hub for it, and the runtime works as it did
      * before there was a gate. Set once, by whoever embeds the runtime, before its first model loads: a second gate, or
-     * one set while a model is loaded or loading in the pool (with no decision), is refused. See {@link Gate} for what
-     * it covers.
+     * one set while a model is loaded or loading in the pool (with no decision), is refused. A lease or pin let in
+     * before it, with none, that reaches the pool once it is set is refused ({@link GateRefusedException}: a call finds
+     * it again). See {@link Gate} for what it covers.
      *
      * @return the key that alone replaces or removes it ({@link #gate(GateKey, Gate)})
      * @throws IllegalStateException for a gate set already, or a model loaded or loading in the pool

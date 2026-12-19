@@ -142,6 +142,54 @@ class GateTest {
         assertEquals(List.of(), runtime.pool().entries().stream().filter(ModelPool.Entry::loaded).toList());
     }
 
+    /**
+     * A call let in with no gate that reaches the pool once a gate is set, and finds its model loaded there by a call the
+     * gate decided on, is refused rather than lent it: the gate never decided on it.
+     */
+    @Test void aLeaseWithNoGateFindingAModelLoadedUnderTheGateSetSinceIsRefused() throws Exception {
+        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
+        List<Resolved> on = new CopyOnWriteArrayList<>();
+        runtime.models().leasing = f -> {
+            runtime.models().leasing = g -> {};
+            gate((model, kind) -> on.add(model));
+            chat(local.toString());   // decided on, and loaded
+        };
+        assertThrows(GateRefusedException.class, () -> chat(local.toString()));
+        assertFalse(on.isEmpty());
+        assertEquals(1, provider.loaded.size(), "loaded once, by the call decided on");
+    }
+
+    /** As a lease: a pin let in with no gate that finds its model loaded under a gate set since is refused, and pins nothing. */
+    @Test void aPinWithNoGateFindingAModelLoadedUnderTheGateSetSinceIsRefused() throws Exception {
+        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
+        runtime.models().leasing = f -> {
+            runtime.models().leasing = g -> {};
+            gate((model, kind) -> {});
+            chat(local.toString());
+        };
+        assertThrows(GateRefusedException.class, () -> runtime.manage(local.toString(), LocalProvider.Action.PIN));
+        assertEquals(1, provider.loaded.size());
+        assertEquals(List.of(), runtime.pool().entries().stream().filter(ModelPool.Entry::pinned).toList(), "not pinned");
+    }
+
+    /**
+     * A load let in by a gate, which is removed and set again before the load runs (the pool empty meanwhile), is
+     * refused: the gate set then never decided on it.
+     */
+    @Test void aLoadLetInByAGateSinceRemovedAndSetAgainIsRefused() throws Exception {
+        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
+        gate((model, kind) -> {});
+        List<Resolved> again = new CopyOnWriteArrayList<>();
+        runtime.models().leasing = f -> {
+            runtime.models().leasing = g -> {};
+            gate(null);
+            gate((model, kind) -> again.add(model));
+        };
+        assertThrows(GateRefusedException.class, () -> chat(local.toString()));
+        assertEquals(List.of(), again, "the gate set again decided on nothing");
+        assertEquals(List.of(), runtime.pool().entries().stream().filter(ModelPool.Entry::loaded).toList());
+    }
+
     /** A reference, and a path to its file in the Hub cache: one model, decided on alike, and loaded once. */
     @Test void twoNamesForTheSameFileShareOneLoadedModel() throws Exception {
         Path link = cachedReference();
