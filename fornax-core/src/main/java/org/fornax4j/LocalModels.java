@@ -13,6 +13,7 @@ import org.fornax4j.hub.ModelReferences;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.hub.ModelSet.Kind;
 import org.fornax4j.hub.PullListener;
+import org.fornax4j.hub.PullPlan;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -160,6 +161,8 @@ public final class LocalModels {
     private final Map<String, String> noUse = new ConcurrentHashMap<>();
     /** The GGUF models in the hub's cache that run by reference, which {@link #here} lists and {@link #find} serves (#747). */
     private final CachedGgufs cached;
+    /** The SHA-256s of files on disk that {@link Resolved.File#sha256()} was asked for: nothing else hashes a file. */
+    private final FileHashes hashes = new FileHashes();
 
     /** A model name, found: its key in the pool, its files by role, and its catalogue set (null for a file or reference). */
     public record Found(String key, String id, Capability use, Map<String, Path> files, ModelSet set) {
@@ -895,6 +898,200 @@ public final class LocalModels {
             return hub.pull(m, pulls);
         } catch (IOException e) { throw new UncheckedIOException(m.id() + ": " + e.getMessage(), e); }
     }
+
+    // ---- resolving ----
+
+    /**
+     * The model a name names, for use, resolved to its files ({@link Resolved}) without downloading or loading anything,
+     * so that a caller can decide on the model itself, however it was named, before either. Refused as {@link #find}
+     * refuses the name. A path is resolved to its real path; any other name to the files a download of it fetches (a
+     * catalogue set's, a model known by name's reference's, or the files a reference's tag picks), each as the disk has
+     * it or, for one not downloaded, as the Hub names it now: its commit and hash, asked for as a download asks for them.
+     * So only a model not wholly on disk asks the Hub, as {@link #find} would to download it, and never with
+     * {@code fetch} false, where a model not on disk is refused as {@link #findDownloaded} refuses it. Nothing is hashed
+     * here: a file's SHA-256 is worked out when {@link Resolved.File#sha256()} is asked for it.
+     *
+     * @param fetch whether the model may be downloaded when it is found ({@link #find(Resolved)}): false where models
+     *              load only when told to, and nothing is downloaded
+     * @throws UnknownModelException    as {@link #find} and {@link #findDownloaded} throw it, or for a reference whose
+     *                                  repo, revision or file isn't on the Hub
+     * @throws IllegalArgumentException as {@link #find} throws it, or for a reference whose file isn't a GGUF (but for
+     *                                  transcription)
+     * @throws UncheckedIOException     when the Hub or the disk fails
+     */
+    public Resolved resolve(String model, Capability use, boolean fetch) {
+        Found f = find(model, use, false);   // its refusals first, with no network
+        if (!fetch && !downloaded(model, use)) findDownloaded(model, use);   // throws, saying it isn't on disk
+        String name = canonical(model, use);
+        String role = use == Capability.TRANSCRIPTION ? "model" : "gguf";
+        if (ModelReferences.isPath(name)) {
+            Path real;
+            try { real = Path.of(name).toRealPath(); }
+            catch (IOException e) { throw new UncheckedIOException(name + ": " + e.getMessage(), e); }
+            return new Resolved(model, use, List.of(Resolved.File.local(role, real, hashes, hub.cacheRoot())), f, null, true);
+        }
+        ModelSet set;
+        if (f.set() != null) set = f.set();
+        else if (knownByName(use, f.id())) set = byNameSet(f.id(), byName.get(f.id()), sourceByName(f.id()).orElseThrow());
+        else {
+            try { set = hub.resolve(ModelRef.parse(f.id())); }   // the cache's, else the Hub's list, as a fetch has it
+            catch (IOException e) { throw hubFailure(f.id(), e); }
+        }
+        List<Resolved.File> files = resolveFiles(set, f.id());
+        if (f.set() == null && use != Capability.TRANSCRIPTION && !files.get(0).role().equals("gguf"))
+            throw new IllegalArgumentException(f.id() + " isn't a GGUF model (it names "
+                    + files.stream().map(Resolved.File::role).toList() + ")");
+        return new Resolved(model, use, files, f, set, false);
+    }
+
+    /**
+     * The files of a catalogue set that an engine runs beside a model ({@link #companion}), resolved as
+     * {@link #resolve} resolves a model: refused as {@link #companion} refuses it, and found with
+     * {@link #files(Resolved)}.
+     *
+     * @throws UnknownModelException as {@link #companion} throws it
+     * @throws IllegalStateException for an id the catalogue hasn't, or a set of another kind
+     * @throws UncheckedIOException  when the Hub or the disk fails
+     */
+    public Resolved resolveCompanion(String id, Kind kind, boolean fetch) {
+        ModelSet m = ModelCatalog.byName(id).filter(s -> s.kind() == kind)
+                .orElseThrow(() -> new IllegalStateException("the catalogue has no " + kind + " set " + id));
+        if (!hub.status(m).available()) {
+            if (!servable(m.id())) throw notServed(m.id(), "isn't downloaded");
+            if (!fetch) throw notOnDisk(m.id(), m.id());
+        }
+        return new Resolved(m.id(), null, resolveFiles(m, m.id()), null, m, false);
+    }
+
+    /**
+     * The model resolved ({@link #resolve}), found with the files it was resolved to: those on disk as they were
+     * resolved, and those that weren't downloaded now ({@link #files(Resolved)}), checked against what was resolved. No
+     * name is looked up again, so the files found are the files resolved. Its key in the pool and its id are those
+     * {@link #find} gives the name it was resolved from, a path's file is its real path, and a reference downloaded
+     * now is refused, as {@link #find} refuses one, when its header says it is no model for the use.
+     *
+     * @throws IllegalArgumentException for files resolved beside a model ({@link #resolveCompanion}), and as
+     *                                  {@link #find} refuses a reference downloaded now
+     * @throws UncheckedIOException     as {@link #files(Resolved)} throws it
+     */
+    public Found find(Resolved r) {
+        Found base = r.found();
+        if (base == null) throw new IllegalArgumentException(r.name() + " was resolved as files beside a model, not as one");
+        Capability use = base.use();
+        boolean downloads = !r.onDisk();
+        Map<String, Path> files = files(r);
+        Found f;
+        if (base.set() != null) f = new Found(base.key(), base.id(), use, files, base.set());
+        else {
+            Path main = files.get(r.files().get(0).role());
+            if (downloads && use != Capability.TRANSCRIPTION) {   // here just now, so its header is here to read
+                Capability actual = reread(base.id(), main);
+                checkNoUse(base.id());
+                checkExclusive(base.id(), use, actual);
+            }
+            f = new Found(base.key(), base.id(), use, Map.of(use == Capability.TRANSCRIPTION ? "model" : "gguf", main), null);
+        }
+        found.putIfAbsent(base.key(), f);
+        return f;
+    }
+
+    /**
+     * The files resolved ({@link #resolve}, {@link #resolveCompanion}), by role: those on disk as they were resolved;
+     * the others downloaded now, at the commit they were resolved at, and checked against the hash they were resolved
+     * with before they are given: the Hub must name that hash for the file still, and the download must have it
+     * ({@link FornaxHub#pull}). A file found in their place that has another hash (one put in a model folder
+     * meanwhile) is refused, never given.
+     *
+     * @throws UnknownModelException for a file no longer on the Hub
+     * @throws UncheckedIOException  when the Hub or the disk fails, or a file doesn't match what was resolved (a
+     *                               {@link HubException} of {@link HubException.Reason#CHECKSUM_MISMATCH}, as its cause)
+     */
+    public Map<String, Path> files(Resolved r) {
+        Map<String, Path> out = new LinkedHashMap<>();
+        Map<String, Resolved.File> missing = new LinkedHashMap<>();
+        for (Resolved.File f : r.files()) {
+            out.put(f.role(), f.onDisk().orElse(null));
+            if (f.onDisk().isEmpty()) missing.put(f.role(), f);
+        }
+        if (missing.isEmpty()) return Collections.unmodifiableMap(out);
+        List<ModelSet.Part> parts = missing.values().stream().map(f -> new ModelSet.Part(f.role(), List.of(
+                new ModelSet.Source(f.named(), f.path().orElseThrow(), f.commit().orElseThrow(), f.knownSha256())))).toList();
+        ModelSet pinned = new ModelSet(r.name(), r.set() == null ? null : r.set().kind(), r.name(), "files", parts, null,
+                false, List.of());
+        log.accept("downloading " + r.name());
+        Map<String, Path> got;
+        try { got = hub.pull(pinned, pulls); }
+        catch (IOException e) { throw hubFailure(r.name(), e); }
+        for (var e : missing.entrySet()) {
+            Resolved.File want = e.getValue();
+            Path file = got.get(e.getKey());
+            Resolved.File have = present(e.getKey(), pinned.parts().stream().filter(p -> p.role().equals(e.getKey()))
+                    .findFirst().orElseThrow(), file);
+            boolean same = want.by() == Resolved.By.REPO_COMMIT ? have.id().equals(want.id())
+                    : have.sha256().equals(want.sha256());
+            if (!same) throw new UncheckedIOException(new HubException(HubException.Reason.CHECKSUM_MISMATCH,
+                    want.named(), r.name() + ": " + file + " isn't the file " + want.id() + " was resolved to"));
+            out.put(e.getKey(), file);
+        }
+        return Collections.unmodifiableMap(out);
+    }
+
+    /**
+     * Each file of a set, as {@link FornaxHub#plan} has it: as it is on disk, or as the Hub names it now (a request
+     * each, for a file not on disk, as a pull makes them).
+     */
+    private List<Resolved.File> resolveFiles(ModelSet set, String name) {
+        PullPlan plan;
+        try { plan = hub.plan(set); }
+        catch (IOException e) { throw hubFailure(name, e); }
+        List<Resolved.File> out = new java.util.ArrayList<>();
+        for (PullPlan.Item i : plan.items()) {
+            String role = i.part().role();
+            if (!i.needed()) { out.add(present(role, i.part(), i.present())); continue; }
+            // an LFS file's etag is its SHA-256; a git file's is git's own hash, so it is told apart by repo and commit
+            boolean lfs = Resolved.isSha256(i.etag());
+            out.add(Resolved.File.hub(role, i.source().repo(), i.commit(), i.source().file(),
+                    lfs ? Resolved.By.SHA256 : Resolved.By.REPO_COMMIT, lfs ? i.etag() : null, null, hashes, hub.cacheRoot()));
+        }
+        return out;
+    }
+
+    /**
+     * A file of a part on disk: a file of the Hub's when it is the part's in a snapshot of the cache
+     * ({@code models--<owner>--<name>/snapshots/<commit>/<path>}), with its blob's name as its hash where the blob
+     * ({@link FileHashes#blobName}) is named for one; else a local file, by its real path.
+     */
+    private Resolved.File present(String role, ModelSet.Part part, Path file) {
+        Path root = hub.cacheRoot().toAbsolutePath().normalize(), abs = file.toAbsolutePath().normalize();
+        if (abs.startsWith(root)) {
+            Path rel = root.relativize(abs);
+            if (rel.getNameCount() >= 4 && rel.getName(1).toString().equals("snapshots")
+                    && Resolved.isGitSha1(rel.getName(2).toString())) {
+                String folder = rel.getName(0).toString(), commit = rel.getName(2).toString();
+                String inRepo = rel.subpath(3, rel.getNameCount()).toString().replace(java.io.File.separatorChar, '/');
+                for (ModelSet.Source s : part.sources()) {
+                    if (!folder.equals("models--" + s.repo().replace("/", "--")) || !s.file().equals(inRepo)) continue;
+                    String blob = FileHashes.blobName(file, hub.cacheRoot()).orElse(null);
+                    if (blob != null && Resolved.isGitSha1(blob))   // a git file's blob, named for git's hash
+                        return Resolved.File.hub(role, s.repo(), commit, inRepo, Resolved.By.REPO_COMMIT, null, file, hashes, root);
+                    return Resolved.File.hub(role, s.repo(), commit, inRepo, Resolved.By.SHA256,
+                            blob != null && Resolved.isSha256(blob) ? blob : null, file, hashes, root);
+                }
+            }
+        }
+        try { return Resolved.File.local(role, file.toRealPath(), hashes, hub.cacheRoot()); }
+        catch (IOException e) { throw new UncheckedIOException(file + ": " + e.getMessage(), e); }
+    }
+
+    /** The Hub's or the disk's failure for a name, as {@link #locate} throws it. */
+    private static RuntimeException hubFailure(String name, IOException e) {
+        if (e instanceof HubException h && h.reason() == HubException.Reason.NOT_FOUND)
+            return new UnknownModelException(name + ": " + e.getMessage(), e);
+        return new UncheckedIOException(name + ": " + e.getMessage(), e);
+    }
+
+    /** The hashes {@link Resolved.File#sha256()} works out, for tests that nothing more is hashed. */
+    FileHashes hashes() { return hashes; }
 
     // ---- what is here ----
 

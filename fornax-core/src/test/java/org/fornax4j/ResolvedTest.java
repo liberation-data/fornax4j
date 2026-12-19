@@ -1,0 +1,248 @@
+package org.fornax4j;
+
+import org.fornax4j.api.Capability;
+import org.fornax4j.hub.FakeHub;
+import org.fornax4j.hub.FornaxHub;
+import org.fornax4j.hub.HubException;
+import org.fornax4j.hub.ModelCatalog;
+import org.fornax4j.hub.ModelFolders;
+import org.fornax4j.hub.ModelSet;
+import org.fornax4j.hub.PullListener;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.time.Duration;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * A model's name resolved to its files ({@link LocalModels#resolve}): every spelling of a model to the same value,
+ * cached or not; a git file by its repo and commit; a blob's name taken as its hash only in the Hub cache; files
+ * downloaded after resolving checked against what was resolved; and nothing hashed or asked of the Hub by the calls that
+ * don't resolve. Against a Hub on localhost ({@link FakeHub}), no models, no GPU.
+ */
+class ResolvedTest {
+    static final String REPO = "Some-Org/Tiny-GGUF", FILE = "tiny-Q4_K_M.gguf";
+
+    @TempDir Path dir;
+    final List<String> logged = new CopyOnWriteArrayList<>();
+    FakeHub fake;
+
+    @BeforeEach void start() throws IOException { fake = new FakeHub(); }
+
+    @AfterEach void stop() { fake.close(); }
+
+    FornaxHub hub(Path cacheRoot) {
+        return FornaxHub.builder().cacheRoot(cacheRoot).endpoint(fake.endpoint()).token(fake.token)
+                .modelFolders(ModelFolders.none()).offline(false).reserveBytes(0).retryDelay(Duration.ofMillis(10)).build();
+    }
+
+    LocalModels models(FornaxHub hub, boolean allowDownloads, String... configured) {
+        return new LocalModels(hub, new ModelPool(1L << 30, null), List.of(configured), allowDownloads, Map.of(), Map.of(),
+                PullListener.NONE, logged::add, LocalModels.Wording.IN_PROCESS);
+    }
+
+    static String sha256(byte[] b) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(b));
+    }
+
+    /**
+     * A file in a Hugging Face cache laid out as the Hub's tools lay it out: {@code blobs/<blob>}, and a link to it at
+     * {@code snapshots/<commit>/<path>}, with {@code refs/main} naming the commit.
+     */
+    static Path cached(Path root, String repo, String commit, String path, byte[] content, String blob) throws IOException {
+        Path folder = root.resolve("models--" + repo.replace("/", "--"));
+        Path b = Files.write(Files.createDirectories(folder.resolve("blobs")).resolve(blob), content);
+        Path link = folder.resolve("snapshots").resolve(commit).resolve(path);
+        Files.createDirectories(link.getParent());
+        Files.createSymbolicLink(link, link.getParent().relativize(b));
+        Files.createDirectories(folder.resolve("refs"));
+        Files.writeString(folder.resolve("refs").resolve("main"), commit);
+        return link;
+    }
+
+    /**
+     * A reference with and without {@code @main}, at its commit, by quant tag in either case or by the file it picks, and
+     * before and after it is downloaded: one model, so one value, its repo in lower case, at the Hub's commit, with the
+     * Hub's SHA-256. Resolving downloads nothing, and finding it gives the file resolved.
+     */
+    @Test void everySpellingOfAReferenceResolvesAlikeCachedOrNot() throws Exception {
+        byte[] content = InProcessDownloadTest.chatGguf(4096);
+        fake.add(REPO, FILE, content, true);
+        String commit = FakeHub.commit(REPO);
+        var m = models(hub(dir.resolve("hf")), true);
+
+        Resolved before = m.resolve(REPO + ":Q4_K_M", Capability.CHAT, true);
+        assertFalse(before.onDisk(), "nothing downloaded by resolving");
+        assertEquals(0, fake.contentRequests());
+        Resolved.File f = before.files().getFirst();
+        assertEquals(Optional.of("some-org/tiny-gguf"), f.repo());
+        assertEquals(Optional.of(commit), f.commit());
+        assertEquals(Optional.of(FILE), f.path());
+        assertEquals(Resolved.By.SHA256, f.by());
+        assertEquals(Optional.of(sha256(content)), f.sha256(), "the Hub's");
+        for (String spelling : List.of(REPO + "@main:Q4_K_M", REPO + ":q4_k_m", REPO + ":" + FILE, REPO + "@" + commit + ":Q4_K_M"))
+            assertEquals(before, m.resolve(spelling, Capability.CHAT, true), spelling);
+
+        var found = m.find(before);
+        Path file = found.file("gguf");
+        assertArrayEquals(content, Files.readAllBytes(file));
+        assertEquals(dir.resolve("hf").resolve("models--Some-Org--Tiny-GGUF/snapshots/" + commit + "/" + FILE),
+                file.toAbsolutePath().normalize(), "the commit resolved");
+
+        for (String spelling : List.of(REPO + ":Q4_K_M", REPO + "@main:Q4_K_M", REPO + ":" + FILE, REPO + "@" + commit + ":q4_k_m")) {
+            Resolved after = m.resolve(spelling, Capability.CHAT, true);
+            assertTrue(after.onDisk(), spelling);
+            assertEquals(before, after, spelling + ": cached, the same model");
+            assertEquals(Optional.of(sha256(content)), after.files().getFirst().sha256(), "its blob's name");
+        }
+        assertEquals(0, m.hashes().hashed(), "a blob in the cache is named for its hash: nothing read");
+    }
+
+    /** A repo named in another case is the same repo on the Hub, so the same model, though each cache keeps its own folder. */
+    @Test void aRepoInAnotherCaseIsTheSameModel() throws Exception {
+        byte[] content = InProcessDownloadTest.chatGguf(2048);
+        String commit = "c".repeat(40), sha = sha256(content);
+        cached(dir.resolve("a"), REPO, commit, FILE, content, sha);
+        cached(dir.resolve("b"), REPO.toLowerCase(java.util.Locale.ROOT), commit, FILE, content, sha);
+        Resolved upper = models(hub(dir.resolve("a")), false, REPO + ":Q4_K_M").resolve(REPO + ":Q4_K_M", Capability.CHAT, false);
+        String lower = REPO.toLowerCase(java.util.Locale.ROOT) + ":q4_k_m";
+        Resolved other = models(hub(dir.resolve("b")), false, lower).resolve(lower, Capability.CHAT, false);
+        assertEquals(upper, other);
+        assertEquals(upper.identity(), other.identity());
+        assertEquals(0, fake.requests(), "both from the cache alone");
+    }
+
+    /**
+     * A small file the Hub keeps in git has git's hash, not a SHA-256: it is told apart by its repo, commit and path,
+     * never by a missing hash, before it is downloaded and after.
+     */
+    @Test void aGitFileIsToldApartByRepoAndCommit() throws Exception {
+        fake.add("some-org/configs", "config.json", "{\"a\":1}".getBytes(), false);
+        var m = models(hub(dir.resolve("hf")), true);
+        Resolved before = m.resolve("some-org/configs:config.json", Capability.TRANSCRIPTION, true);
+        Resolved.File f = before.files().getFirst();
+        assertEquals(Resolved.By.REPO_COMMIT, f.by());
+        assertEquals(Optional.empty(), f.sha256());
+        assertEquals(Optional.of(FakeHub.commit("some-org/configs")), f.commit());
+        assertEquals("hf:some-org/configs@" + FakeHub.commit("some-org/configs") + "/config.json", f.id());
+
+        m.find(before);
+        Resolved after = m.resolve("some-org/configs:config.json", Capability.TRANSCRIPTION, true);
+        assertTrue(after.onDisk());
+        assertEquals(before, after);
+        assertEquals(Resolved.By.REPO_COMMIT, after.files().getFirst().by(), "its blob is named for git's hash");
+    }
+
+    /**
+     * A file laid out as the Hub cache lays files out, but outside the cache, is hashed when its SHA-256 is asked for:
+     * its blob's name says nothing there. A file in the cache is its blob's name, read from nowhere.
+     */
+    @Test void aFileOutsideTheCacheIsHashedWhateverItsFoldersAreNamed() throws Exception {
+        byte[] content = InProcessDownloadTest.chatGguf(1024);
+        String named = "a".repeat(64), commit = "b".repeat(40);
+        Path elsewhere = cached(dir.resolve("elsewhere"), "o/x", commit, "x.gguf", content, named);
+        var hub = hub(dir.resolve("hf"));
+        var m = models(hub, false, elsewhere.toString());
+        Resolved r = m.resolve(elsewhere.toString(), Capability.CHAT, false);
+        Resolved.File f = r.files().getFirst();
+        assertEquals(Optional.empty(), f.repo(), "a local file");
+        assertEquals("file:" + elsewhere.toRealPath(), f.id(), "by its real path");
+        assertEquals(0, m.hashes().hashed(), "not hashed until asked");
+        assertEquals(Optional.of(sha256(content)), f.sha256());
+        assertEquals(1, m.hashes().hashed());
+
+        Path inCache = cached(dir.resolve("hf"), "o/y", commit, "y.gguf", content, sha256(content));
+        var n = models(hub, false, inCache.toString());
+        assertEquals(Optional.of(sha256(content)), n.resolve(inCache.toString(), Capability.CHAT, false).files().getFirst().sha256());
+        assertEquals(0, n.hashes().hashed(), "a blob in the cache is named for its contents");
+        assertEquals(r.files().getFirst().role(), "gguf");
+        assertEquals(elsewhere.toRealPath(), m.find(r).file("gguf"), "found as resolved: its real path");
+    }
+
+    /**
+     * A file the Hub serves with another hash after it was resolved isn't downloaded, and a download that doesn't match
+     * its hash isn't given: either way nothing is found to load.
+     */
+    @Test void aDownloadThatDoesntMatchWhatWasResolvedIsRefused() throws Exception {
+        var m = models(hub(dir.resolve("hf")), true);
+        fake.add(REPO, FILE, InProcessDownloadTest.chatGguf(4096), true);
+        Resolved r = m.resolve(REPO + ":Q4_K_M", Capability.CHAT, true);
+        byte[] other = InProcessDownloadTest.chatGguf(4096);
+        other[other.length - 1] = 7;
+        fake.add(REPO, FILE, other, true);   // the same path, other contents, since it was resolved
+        var e = assertThrows(UncheckedIOException.class, () -> m.find(r));
+        assertEquals(HubException.Reason.CHECKSUM_MISMATCH, ((HubException) e.getCause()).reason());
+        assertEquals(0, fake.contentRequests(), "refused before any download");
+
+        Resolved now = m.resolve(REPO + ":Q4_K_M", Capability.CHAT, true);
+        fake.corrupt(fake.add(REPO, FILE, other, true));
+        var bad = assertThrows(UncheckedIOException.class, () -> m.find(now));
+        assertEquals(HubException.Reason.CHECKSUM_MISMATCH, ((HubException) bad.getCause()).reason());
+        try (Stream<Path> s = Files.walk(dir.resolve("hf"))) {
+            assertTrue(s.noneMatch(p -> p.getFileName().toString().equals(FILE)), "nothing in a snapshot to load");
+        }
+    }
+
+    /** The files an engine runs beside a model resolve as a model does, from the cache alone, and are found as resolved. */
+    @Test void aCompanionResolvesFromTheCache() throws Exception {
+        ModelSet vad = ModelCatalog.byName("silero-vad").orElseThrow();
+        ModelSet.Source s = vad.parts().getFirst().primary();
+        Path file = cached(dir.resolve("hf"), s.repo(), s.revision(), s.file(), new byte[]{1, 2, 3}, s.sha256());
+        var m = models(hub(dir.resolve("hf")), false);
+        Resolved r = m.resolveCompanion("silero-vad", ModelSet.Kind.VAD, false);
+        assertEquals(Optional.empty(), r.use());
+        assertEquals(Optional.of(s.sha256()), r.files().getFirst().sha256());
+        assertEquals(Map.of("model", file), m.files(r));
+        assertThrows(IllegalArgumentException.class, () -> m.find(r), "files beside a model, not a model");
+        assertEquals(0, fake.requests());
+    }
+
+    /** Where nothing is downloaded, a model not on disk is refused as it is today, without asking the Hub. */
+    @Test void withoutDownloadsAModelNotOnDiskIsRefusedUnasked() {
+        fake.add(REPO, FILE, InProcessDownloadTest.chatGguf(1024), true);
+        var m = models(hub(dir.resolve("hf")), true);
+        assertThrows(UnknownModelException.class, () -> m.resolve(REPO + ":Q4_K_M", Capability.CHAT, false));
+        assertEquals(0, fake.requests());
+    }
+
+    /**
+     * The calls that don't resolve are as they were: finding a model by name, downloaded or not, hashes nothing, and
+     * asks the Hub only what a download asks; a model found once, or in the cache, asks it nothing.
+     */
+    @Test void findingByNameHashesNothingAndAsksNothingMore() throws Exception {
+        byte[] content = InProcessDownloadTest.chatGguf(4096);
+        fake.add(REPO, FILE, content, true);
+        var m = models(hub(dir.resolve("hf")), true);
+        m.find(REPO + ":Q4_K_M", Capability.CHAT, true);
+        int asked = fake.requests();
+        m.find(REPO + ":Q4_K_M", Capability.CHAT, true);
+        assertEquals(asked, fake.requests(), "found once: no Hub");
+        Path local = Files.write(dir.resolve("local.gguf"), content);
+        var cached = models(hub(dir.resolve("hf")), false, local.toString());
+        cached.find(REPO + ":Q4_K_M", Capability.CHAT, true);
+        cached.findDownloaded(local.toString(), Capability.CHAT);
+        cached.use(local.toString());
+        cached.here(LocalModels.USES);
+        assertEquals(asked, fake.requests(), "in the cache: no Hub");
+        assertEquals(0, m.hashes().hashed());
+        assertEquals(0, cached.hashes().hashed(), "nothing hashed");
+
+        cached.resolve(REPO + ":Q4_K_M", Capability.CHAT, false);
+        assertEquals(asked, fake.requests(), "resolving what is cached asks nothing either");
+        assertEquals(0, cached.hashes().hashed());
+    }
+}

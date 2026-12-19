@@ -901,6 +901,43 @@ public final class LocalRuntime implements AutoCloseable {
     }
 
     /**
+     * The model a call names, for use, resolved to its files ({@link LocalModels#resolve}) before anything is
+     * downloaded or loaded: what a caller that decides on a model, whatever name it is given by, decides on; then
+     * {@link #forCall(Resolved)} finds it. Refused as {@link #forCall(String, Capability)} refuses the name, and, when
+     * models load only when told to ({@link Loading#EXPLICIT}), resolved only if it is on disk already.
+     *
+     * @throws UnknownModelException    as {@link LocalModels#resolve} throws it
+     * @throws IllegalArgumentException as {@link LocalModels#resolve} throws it
+     */
+    public Resolved resolveForCall(String name, Capability use) {
+        return models.resolve(name, use, settings.loading() != Loading.EXPLICIT);
+    }
+
+    /**
+     * The model {@link #resolveForCall} resolved, as the call takes it: with the files it was resolved to, those not on
+     * disk downloaded first and checked against what was resolved ({@link LocalModels#find(Resolved)}).
+     *
+     * @throws IllegalArgumentException as {@link LocalModels#find(Resolved)} throws it
+     */
+    public Found forCall(Resolved model) { return models.find(model); }
+
+    /**
+     * The files of a catalogue set a call runs beside its model, resolved ({@link LocalModels#resolveCompanion}) as
+     * {@link #resolveForCall} resolves a model, and as {@link #companionForCall(String, ModelSet.Kind)} finds them.
+     *
+     * @throws UnknownModelException as {@link LocalModels#resolveCompanion} throws it
+     */
+    public Resolved resolveCompanionForCall(String id, ModelSet.Kind kind) {
+        return models.resolveCompanion(id, kind, settings.loading() != Loading.EXPLICIT);
+    }
+
+    /**
+     * The files {@link #resolveCompanionForCall} resolved, by role, those not on disk downloaded first and checked
+     * against what was resolved ({@link LocalModels#files(Resolved)}).
+     */
+    public Map<String, Path> companionForCall(Resolved companion) { return models.files(companion); }
+
+    /**
      * How a call leases the model {@link #forCall} gave it: loaded on demand ({@link ModelPool.Admission#ON_DEMAND}),
      * or, when models load only when told to, only if it is loaded already ({@link ModelPool.Admission#EXISTING}), so
      * that a model unloaded since it was found isn't loaded again by the call.
