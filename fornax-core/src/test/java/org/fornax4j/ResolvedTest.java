@@ -478,4 +478,58 @@ class ResolvedTest {
         assertNotEquals(r, now);
         assertEquals(r.files().getFirst().sha256(), f.sha256());
     }
+
+    /**
+     * A split GGUF resolved before it is downloaded is all its files, and is found with each downloaded beside the
+     * first, at the commit resolved: as the same reference resolves once it is on disk.
+     */
+    @Test void aSplitGgufResolvedBeforeItsDownloadIsFoundWithEveryFile() throws Exception {
+        byte[] first = InProcessDownloadTest.chatGguf(2048), second = new byte[]{4, 5, 6};
+        fake.add(REPO, "tiny-Q4_K_M-00001-of-00002.gguf", first, true);
+        fake.add(REPO, "tiny-Q4_K_M-00002-of-00002.gguf", second, true);
+        var m = models(hub(dir.resolve("hf")), true);
+        Resolved r = m.resolve(REPO + ":Q4_K_M", Capability.CHAT, true);
+        assertFalse(r.onDisk());
+        assertEquals(2, r.files().size(), r.toString());
+        Path loaded = m.find(r).file("gguf");
+        assertEquals(List.of(loaded, loaded.resolveSibling("tiny-Q4_K_M-00002-of-00002.gguf")), GgufWeights.files(loaded));
+        assertArrayEquals(second, Files.readAllBytes(GgufWeights.files(loaded).get(1)));
+        assertEquals(r, m.resolve(REPO + ":Q4_K_M", Capability.CHAT, false), "on disk now, the same model");
+    }
+
+    /**
+     * Every catalogue set on disk (a vision model's projector, an image model's text encoder and VAE, a transcription
+     * model's files, ONNX sets) resolves with no Hub, and is found with the files finding it by name gives it.
+     */
+    @Test void everyCatalogueSetOnDiskIsFoundAsResolved() throws Exception {
+        Path root = dir.resolve("hf");
+        int n = 0;
+        for (ModelSet set : ModelCatalog.all())
+            for (ModelSet.Part part : set.parts()) {
+                ModelSet.Source s = part.primary();
+                byte[] content = (set.id() + " " + part.role() + " " + n++).getBytes();
+                String commit = s.revision().matches("[0-9a-f]{40}") ? s.revision() : FakeHub.commit(s.repo());
+                Path link = root.resolve("models--" + s.repo().replace("/", "--")).resolve("snapshots").resolve(commit)
+                        .resolve(s.file());
+                if (!Files.exists(link, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+                    cached(root, s.repo(), commit, s.file(), content, s.sha256() != null ? s.sha256() : sha256(content));
+            }
+        var m = models(hub(root), false);
+        var kinds = java.util.EnumSet.noneOf(ModelSet.Kind.class);
+        for (ModelSet set : ModelCatalog.all()) {
+            Optional<Capability> use = LocalModels.USES.stream().filter(u -> {
+                try { m.find(set.id(), u, false); return true; } catch (RuntimeException e) { return false; }
+            }).findFirst();
+            if (use.isEmpty()) continue;
+            Resolved r = m.resolve(set.id(), use.get(), false);
+            assertTrue(r.onDisk(), set.id());
+            assertEquals(set.parts().size(), r.files().size(), set.id());
+            assertEquals(m.findDownloaded(set.id(), use.get()).files(), m.find(r).files(), set.id());
+            kinds.add(set.kind());
+        }
+        assertTrue(kinds.containsAll(List.of(ModelSet.Kind.CHAT, ModelSet.Kind.VISION, ModelSet.Kind.IMAGE,
+                ModelSet.Kind.TRANSCRIPTION, ModelSet.Kind.DETECTION)), kinds.toString());
+        assertEquals(0, fake.requests());
+        assertEquals(0, m.hashes().hashed());
+    }
 }
