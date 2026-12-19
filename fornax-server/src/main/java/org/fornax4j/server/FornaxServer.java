@@ -2683,8 +2683,9 @@ public final class FornaxServer implements AutoCloseable {
          * allowed-models list allows. The plugins file may name it instead ({@code decision = NAME}), and {@link #build}
          * fails for a plugin it can't find, as for {@link #callerFrom}. Asked once per request, after the model's name
          * is resolved and before anything is loaded or downloaded: on every route, for a request that names no model
-         * (with the model it gets), for a load, a pin or a download, for a text encoder an image request names in
-         * place of its model's own, and for the calls plugins make on the server's models. A refusal is a 403 with the rule's reason; a policy that fails or doesn't answer in time, a 503.
+         * (with the model it gets), for a load, an unload, a pin, an unpin or a download, for a text encoder an image
+         * request names in place of its model's own, and for the calls plugins make on the server's models. A refusal is
+         * a 403 with the rule's reason; a policy that fails or doesn't answer in time, a 503.
          */
         public Builder decisionFrom(String plugin) { this.decisionPlugin = plugin; return this; }
 

@@ -553,6 +553,27 @@ class AccessTest {
         }
     }
 
+    @Test void theBuildersTimeLimitAndRecordWaitMustAgreeWithThePluginsFiles() throws Exception {
+        Path file = PluginJars.file(dir, List.of("access-timeout-ms = 250", "record-wait = true"));
+        var lines = PluginsFile.contents(file).access();
+        var timeout = assertThrows(IllegalArgumentException.class,
+                () -> FornaxServer.builder().accessTimeout(Duration.ofSeconds(1)).accessSettings(lines));
+        assertTrue(timeout.getMessage().contains("accessTimeout (1000 ms) and the plugins file's access-timeout-ms (250)"),
+                timeout.getMessage());
+        var wait = assertThrows(IllegalArgumentException.class,
+                () -> FornaxServer.builder().recordWait(false).accessSettings(lines));
+        assertTrue(wait.getMessage().contains("recordWait and the plugins file's record-wait differ"), wait.getMessage());
+        // the same in both, or given in one alone: the one given
+        var same = FornaxServer.builder().accessTimeout(Duration.ofMillis(250)).recordWait(true).accessSettings(lines);
+        assertEquals(Duration.ofMillis(250), same.timeout());
+        assertTrue(same.recordWait());
+        var builders = FornaxServer.builder().accessTimeout(Duration.ofSeconds(2)).accessSettings(PluginsFile.AccessLines.NONE);
+        assertEquals(Duration.ofSeconds(2), builders.timeout());
+        assertFalse(builders.recordWait());
+        assertEquals(Access.DEFAULT_TIMEOUT, FornaxServer.builder().accessSettings(PluginsFile.AccessLines.NONE).timeout());
+        assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().accessTimeout(Duration.ZERO));
+    }
+
     // ---- plugins ----
 
     /** A provider whose one model embeds, standing for the server's: what a plugin's Fornax runs on. */
