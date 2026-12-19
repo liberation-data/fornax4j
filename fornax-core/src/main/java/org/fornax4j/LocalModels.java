@@ -169,6 +169,11 @@ public final class LocalModels {
      * check that a {@link Gate} decided on it ({@link LocalRuntime#gate}); nothing without one.
      */
     volatile Consumer<Found> admit = f -> {};
+    /**
+     * Whether a model's chat template may be read now ({@link #template}): its runtime's {@link Gate} deciding INFO on
+     * it first, refusing by throwing ({@link LocalRuntime#gate}); always, without one.
+     */
+    volatile java.util.function.BiPredicate<String, Capability> mayRead = (id, use) -> true;
     /** Told of each model as it is leased or pinned, once {@link #admit} lets it: for tests. */
     volatile Consumer<Found> leasing = f -> {};
 
@@ -981,6 +986,15 @@ public final class LocalModels {
     }
 
     /**
+     * A file on disk, in {@code role}, resolved as {@link #resolve} resolves a path's ({@link Resolved.File}: by its
+     * content hash in the Hub cache, else by its real path), as a file run beside a model: what a {@link Gate} decides a
+     * file put in place of a model's own ({@link Found#withFile}) on.
+     */
+    Resolved resolveFile(String role, Path file) {
+        return new Resolved(file.toString(), null, List.of(onDisk(role, file, null)), null, null, true);
+    }
+
+    /**
      * The files of a catalogue set that an engine runs beside a model ({@link #companion}), resolved as
      * {@link #resolve} resolves a model: refused as {@link #companion} refuses it, and found with
      * {@link #files(Resolved)}.
@@ -1381,7 +1395,8 @@ public final class LocalModels {
      */
     public Optional<Set<Capability>> template(String id, Capability use, Function<Path, Set<Capability>> read) {
         if (use != Capability.CHAT || read == null) return Optional.of(Set.of());
-        return gguf(id, use).map(read);
+        Optional<Path> gguf = gguf(id, use);
+        return gguf.isPresent() && !mayRead.test(id, use) ? Optional.of(Set.of()) : gguf.map(read);
     }
 
     /**

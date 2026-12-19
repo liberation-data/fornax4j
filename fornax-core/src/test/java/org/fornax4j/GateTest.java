@@ -149,4 +149,117 @@ class GateTest {
         assertEquals(Gate.Kind.RUN, e.kind());
         assertThrows(GateRefusedException.class, () -> runtime.sizes(local.toString(), Capability.CHAT), "not UNKNOWN");
     }
+
+    /** A text encoder in place of a model's own is decided on at each lease of the model with it, on its own file. */
+    @Test void aFileInPlaceOfAModelsOwnIsDecidedOnAtEachLease() throws Exception {
+        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
+        Path other = Files.write(dir.resolve("other.gguf"), InProcessDownloadTest.chatGguf(3072));
+        runtime.gate((model, kind) -> decided.add(model));
+        Found variant = runtime.forCall(local.toString(), Capability.CHAT).withFile("gguf", other);
+        decided.clear();
+        for (int i = 0; i < 2; i++)
+            try (var lease = runtime.models().lease(variant, 0, 1, f -> (AutoCloseable) () -> {})) { assertNotNull(lease); }
+        assertEquals(2, decided.size(), "one decision a lease, on the file put in place");
+        assertEquals("file:" + other.toRealPath(), decided.get(0).files().getFirst().id());
+        assertTrue(decided.get(0).use().isEmpty(), "a file run beside the model, decided as such");
+
+        Path refused = other.toRealPath();
+        runtime.gate((model, kind) -> { if (model.files().getFirst().onDisk().orElseThrow().equals(refused))
+            throw new GateRefusedException(model, kind, "not that one"); });
+        Found again = runtime.forCall(local.toString(), Capability.CHAT).withFile("gguf", other);
+        assertThrows(GateRefusedException.class, () -> runtime.models().lease(again, 0, 1, f -> (AutoCloseable) () -> {}));
+    }
+
+    /** A split GGUF's later file, rewritten after its decision, is refused at the lease as its first file would be. */
+    @Test void aSplitModelsLaterFileIsCheckedAtItsLease() throws Exception {
+        Path first = Files.write(dir.resolve("split-00001-of-00002.gguf"), InProcessDownloadTest.chatGguf(2048));
+        Path later = Files.write(dir.resolve("split-00002-of-00002.gguf"), new byte[] {1, 2, 3});
+        runtime.gate((model, kind) -> decided.add(model));
+        Found f = runtime.forCall(first.toString(), Capability.CHAT);
+        assertEquals(2, decided.getFirst().files().size(), "both files decided on");
+        Files.write(later, new byte[] {4, 5, 6, 7});
+        var e = assertThrows(GateRefusedException.class, () -> runtime.load(f));
+        assertTrue(e.getMessage().contains(later.getFileName().toString()), e.getMessage());
+        assertEquals(List.of(), provider.loaded);
+    }
+
+    /** Files run beside a model, given to the engine by path, are the files decided on when they are given. */
+    @Test void companionFilesAreCheckedWhenTheyAreGiven() throws Exception {
+        var s = org.fornax4j.hub.ModelCatalog.byName("silero-vad").orElseThrow().parts().getFirst().primary();
+        Path folder = dir.resolve("hf").resolve("models--" + s.repo().replace("/", "--"));
+        Path copy = Files.createDirectories(folder.resolve("snapshots").resolve(s.revision())).resolve(s.file());
+        Files.write(copy, "vad".getBytes());   // a copy in its snapshot, where links fail
+        Files.createDirectories(folder.resolve("refs"));
+        Files.writeString(folder.resolve("refs").resolve("main"), s.revision());
+        gateHashing();
+        Resolved r = runtime.resolveCompanionForCall("silero-vad", org.fornax4j.hub.ModelSet.Kind.VAD);
+        assertEquals(copy.toRealPath(), runtime.companionForCall(r).get("model").toRealPath());
+        runtime.gate((model, kind) -> {});   // a gate that asks no hash: what is given is checked all the same
+        Files.write(copy, "changed".getBytes());
+        var e = assertThrows(GateRefusedException.class, () -> runtime.companionForCall(r));
+        assertTrue(e.getMessage().contains("changed"), e.getMessage());
+    }
+
+    /** With a gate, a chat model's template is read for its traits only once INFO is decided on it: opened or listed. */
+    @Test void aTemplateIsReadOnlyOnceDecidedOn() throws Exception {
+        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
+        List<String> events = new CopyOnWriteArrayList<>();
+        provider.close();
+        provider = new GateCoverageTest.Stub(shared) {
+            @Override public boolean readsTemplates() { return true; }
+            @Override public java.util.Set<Capability> templateTraits(Path gguf) {
+                events.add("read");
+                return java.util.Set.of();
+            }
+        };
+        runtime.gate((model, kind) -> events.add(kind.name()));
+        provider.open(local.toString());
+        assertEquals(List.of("INFO", "read"), events);
+
+        events.clear();
+        runtime.gate((model, kind) -> { throw new GateRefusedException(model, kind, "no"); });
+        assertThrows(GateRefusedException.class, () -> provider.open(local.toString()));
+        assertEquals(List.of(), events, "nothing read");
+    }
+
+    /** What is kept of decisions is bounded: decisions no lease took are let go, those of models in the pool kept. */
+    @Test void decisionsKeptAreBounded() throws Exception {
+        runtime.gate((model, kind) -> {});
+        runtime.decisionsKept = 4;
+        Path loaded = Files.write(dir.resolve("loaded.gguf"), InProcessDownloadTest.chatGguf(2048));
+        chat(loaded.toString());
+        Found held = runtime.forCall(loaded.toString(), Capability.CHAT);
+        for (int i = 0; i < 20; i++)
+            runtime.forCall(Files.write(dir.resolve("m" + i + ".gguf"), InProcessDownloadTest.chatGguf(2048 + i)).toString(),
+                    Capability.CHAT);
+        assertTrue(runtime.decisionsHeld() <= 4 + 1, "held " + runtime.decisionsHeld());
+        runtime.load(held);   // its model is in the pool: its decision kept
+    }
+
+    /** Two names sharing one loaded model: each lists it as loaded once used, and unloading either unloads it. */
+    @Test void namesSharingAModelListAndUnloadItAlike() throws Exception {
+        Path link = cachedReference();
+        runtime.gate((model, kind) -> {});
+        chat(REF);
+        chat(link.toString());
+        assertEquals(1, provider.loaded.size());
+        assertEquals(org.fornax4j.api.ModelInfo.State.LOADED,
+                runtime.info(link.toString(), Capability.CHAT, java.util.Set.of()).state(), "loaded, under its other name");
+        runtime.manage(link.toString(), LocalProvider.Action.UNLOAD, 0, f -> {});
+        assertEquals(List.of(), runtime.pool().entries().stream().filter(ModelPool.Entry::loaded).toList(), "unloaded");
+        chat(link.toString());
+        runtime.manage(REF, LocalProvider.Action.UNLOAD, 0, f -> {});
+        assertEquals(List.of(), runtime.pool().entries().stream().filter(ModelPool.Entry::loaded).toList());
+    }
+
+    /** A file rewritten while the gate decides on it is refused: what is pinned is what the decision saw. */
+    @Test void aFileRewrittenWhileDecidedOnIsRefused() throws Exception {
+        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
+        runtime.gate((model, kind) -> {
+            try { Files.write(local, InProcessDownloadTest.chatGguf(3072)); }
+            catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
+        });
+        var e = assertThrows(GateRefusedException.class, () -> runtime.forCall(local.toString(), Capability.CHAT));
+        assertTrue(e.getMessage().contains("changed"), e.getMessage());
+    }
 }

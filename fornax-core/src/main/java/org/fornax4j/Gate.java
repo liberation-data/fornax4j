@@ -6,7 +6,8 @@ package org.fornax4j;
  * always has. So that a host's rules about models (which may run, be loaded, pinned or downloaded) hold however a model
  * was named, a decision is made on the model {@link Resolved resolved}, after the name is resolved and before anything
  * is downloaded or leased, on the very value whose files are then used; and a lease of a model no decision let through
- * is refused.
+ * is refused. Names whose files are the same share one loaded model, which each lists, unloads and unpins alike once
+ * it has been found by it.
  *
  * <p>It covers callers that go through the runtime's own API: its providers' calls (sync, async and deferred), its
  * loads, pins, unloads and unpins, its downloads and their cancels, its estimates and its listings' sizes, voices,
@@ -41,9 +42,10 @@ public interface Gate {
         /** What loading it would take is worked out ({@link LocalRuntime#estimate}). */
         ESTIMATE,
         /**
-         * What its files say of it is read for a listing, without loading it: its sizes, voices, contexts and facts
-         * ({@link LocalRuntime#sizes}, {@link LocalRuntime#voices}, {@link LocalRuntime#contexts},
-         * {@link LocalRuntime#facts}).
+         * What its files say of it is read for a listing or an open, without loading it: its sizes, voices, contexts
+         * and facts ({@link LocalRuntime#sizes}, {@link LocalRuntime#voices}, {@link LocalRuntime#contexts},
+         * {@link LocalRuntime#facts}), and a chat model's template, for its traits. Naming a model reads only what
+         * resolving it needs (a path's header, for what it is for), as for any decision.
          */
         INFO
     }
@@ -52,8 +54,12 @@ public interface Gate {
      * Lets {@code kind} be done with {@code model} by returning, or refuses it by throwing: a
      * {@link GateRefusedException}, or any other exception, which the runtime throws as one with it as its cause. Called
      * on the thread that asked, so a host can read who asked from that thread. It may ask the model's files for their
-     * SHA-256 ({@link Resolved.File#sha256()}): a file whose hash it asked for is then checked again when it is leased,
-     * and refused if it has changed since.
+     * SHA-256 ({@link Resolved.File#sha256()}). A file the Hub keeps in git that isn't downloaded yet has none
+     * ({@link Resolved.File#contentId()} empty): it is decided on by its repo, commit and path, and decided on again,
+     * with its SHA-256, once downloaded and before it is opened. Each file that loads (a split GGUF's later files, and a
+     * file put in place of a model's own, decided on as a file run beside it, among them) is pinned to its contents
+     * once found, and checked again at each lease, and files run beside a model as they are given to its engine: one
+     * changed since is refused.
      */
     void check(Resolved model, Kind kind);
 }

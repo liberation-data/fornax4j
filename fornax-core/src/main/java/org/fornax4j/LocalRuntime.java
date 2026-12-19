@@ -268,11 +268,18 @@ public final class LocalRuntime implements AutoCloseable {
     private volatile Gate gate;
     /**
      * With a gate: each model found for a decision that lets it be leased (to run, load or pin it), with what was
-     * decided, which {@link #admit} checks a lease against. By value: the same files under the same key are the same model.
+     * decided, which {@link #admit} checks a lease against, the least recently used first ({@link #prune}). By value:
+     * the same files under the same key are the same model. Its lock guards the maps below too.
      */
-    private final Map<Found, Decided> decided = new ConcurrentHashMap<>();
-    /** With a gate: the pool key of each model by its use and identity ({@link #keyed}), and the identity of each key. */
-    private final Map<String, String> keys = new ConcurrentHashMap<>(), identities = new ConcurrentHashMap<>();
+    private final Map<Found, Decided> decided = new LinkedHashMap<>(16, 0.75f, true);
+    /**
+     * With a gate: the pool key of each model by its contents ({@link #keyed}), the contents of each key, and the key
+     * a name's own key leads to where that is another's ({@link #poolKey}).
+     */
+    private final Map<String, String> keys = new java.util.HashMap<>(), identities = new java.util.HashMap<>(),
+            shared = new java.util.HashMap<>();
+    /** How many decisions no pooled model holds are kept at most ({@link #prune}). */
+    volatile int decisionsKept = 256;
     /** Numbers the keys of a name's models resolved to other content than the first ({@link #keyed}). */
     private final java.util.concurrent.atomic.AtomicInteger contents = new java.util.concurrent.atomic.AtomicInteger();
     /** Told of each model served as requested ({@link #requested}): nothing unless its host says. */
@@ -457,6 +464,7 @@ public final class LocalRuntime implements AutoCloseable {
     public void gate(Gate gate) {
         this.gate = gate;
         models.admit = gate == null ? f -> {} : this::admit;
+        models.mayRead = gate == null ? (id, use) -> true : this::informs;
     }
 
     /** The threads async calls run on. */
@@ -664,13 +672,20 @@ public final class LocalRuntime implements AutoCloseable {
                     }
                 }
                 case UNLOAD -> {
-                    pool.unload(f.key());
-                    // and its variants (LocalModels.VARIANT: an image set with another text encoder), which no listing
-                    // names and so nothing else unloads: an unload is how a host gets the model's memory back
-                    for (ModelPool.Entry e : pool.entries())
-                        if (!e.key().equals(f.key()) && LocalModels.variantOf(e.key()).equals(f.key())) pool.unload(e.key());
+                    // with a gate, the model its name loaded and the one its contents now share with another name
+                    // (poolKey): names that share a model unload it alike
+                    for (String k : new java.util.LinkedHashSet<>(List.of(f.key(), poolKey(f.key())))) {
+                        pool.unload(k);
+                        // and its variants (LocalModels.VARIANT: an image set with another text encoder), which no listing
+                        // names and so nothing else unloads: an unload is how a host gets the model's memory back
+                        for (ModelPool.Entry e : pool.entries())
+                            if (!e.key().equals(k) && LocalModels.variantOf(e.key()).equals(k)) pool.unload(e.key());
+                    }
                 }
-                case UNPIN -> pool.unpin(f.key());
+                case UNPIN -> {
+                    pool.unpin(f.key());
+                    if (!poolKey(f.key()).equals(f.key())) pool.unpin(poolKey(f.key()));
+                }
             }
             return f;
         } catch (IllegalArgumentException e) { throw refused(e); }
@@ -860,7 +875,8 @@ public final class LocalRuntime implements AutoCloseable {
 
     /** The pool's entry for this key, or null if it isn't there (not loaded). */
     private ModelPool.Entry entry(String key) {
-        return pool.entries().stream().filter(e -> e.key().equals(key)).findFirst().orElse(null);
+        String k = poolKey(key);
+        return pool.entries().stream().filter(e -> e.key().equals(k)).findFirst().orElse(null);
     }
 
     /**
@@ -1005,8 +1021,13 @@ public final class LocalRuntime implements AutoCloseable {
      */
     public Map<String, Path> companionForCall(Resolved companion) {
         Gate g = gate;
-        if (g != null) decide(g, fetchable(companion), Gate.Kind.RUN);
-        return models.files(fetchable(companion));
+        if (g == null) return models.files(fetchable(companion));
+        Map<Path, Pinned> before = before(fetchable(companion));
+        decide(g, companion, Gate.Kind.RUN);
+        Map<String, Path> files = models.files(companion);
+        Resolved on = onDisk(g, companion, Gate.Kind.RUN, files);
+        same(on, before, pins(on, files));   // what is given is what was decided on
+        return files;
     }
 
     /** What was resolved, refused when models load only when told to and it isn't wholly on disk: a call downloads nothing then. */
@@ -1142,16 +1163,19 @@ public final class LocalRuntime implements AutoCloseable {
 
     // ---- the gate ----
 
+    /** How many decisions are kept now: for tests. */
+    int decisionsHeld() { synchronized (decided) { return decided.size(); } }
+
     /**
-     * What a decision let be leased: the model decided on, and each file found for it by the path it is opened by,
-     * with what {@link #admit} checks it against.
+     * What a decision let be leased: the model decided on, and each file that loads for it (a split GGUF's later files
+     * among them) by the path it is opened by, with what {@link #admit} checks it against.
      */
     private record Decided(Resolved model, Map<Path, Pinned> files) {}
 
     /**
-     * A file as it was decided on: its real path then, and the SHA-256 it must have (null where none was known without
-     * reading it); {@code always}, checked against that SHA-256 at every lease, for a file whose hash was worked out
-     * from it (one the gate asked the SHA-256 of, a file kept in git); else only once its path leads elsewhere.
+     * A file as it was decided on: its real path then, and the SHA-256 it has ({@link Resolved.File#contentId()});
+     * {@code always}, hashed again at every lease (kept by {@link FileHashes} while the file is unchanged), for any file
+     * but a blob of the Hub cache, named for its SHA-256, which is checked by where its path leads.
      */
     private record Pinned(Path real, String sha256, boolean always) {}
 
@@ -1164,13 +1188,100 @@ public final class LocalRuntime implements AutoCloseable {
 
     /**
      * {@code kind} decided on {@code r}, then the model found with the files resolved ({@link LocalModels#find(Resolved)},
-     * downloading those not on disk) under its identity's key ({@link #keyed}); and, if a lease follows, kept as what
-     * was decided ({@link #decided}).
+     * downloading those not on disk; decided on again once on disk where a file had no SHA-256 before: {@link #onDisk}),
+     * each file that loads pinned to its contents ({@link #pins}: those on disk already, before the decision, so that
+     * what the gate decided on is what is pinned, {@link #same}), under its contents' key ({@link #keyed}); and, if a
+     * lease follows, kept as what was decided ({@link #decided}).
      */
     private Found decideAndFind(Gate g, Resolved r, Gate.Kind kind, boolean leases) {
+        Map<Path, Pinned> before = before(r);
         decide(g, r, kind);
-        Found f = keyed(models.find(r), r);
-        return leases ? decided(f, r) : f;
+        Found f = models.find(r);
+        Map<String, Path> at = loadsFrom(f, r);
+        Resolved on = onDisk(g, r, kind, at);
+        Map<Path, Pinned> pins = same(on, before, pins(on, at));
+        StringBuilder identity = new StringBuilder(f.use().toString());
+        on.files().forEach(x -> identity.append(' ').append(x.role()).append('=').append(pins.get(at.get(x.role())).sha256()));
+        synchronized (decided) {
+            Found k = keyed(f, identity.toString());
+            if (leases) {
+                decided.put(k, new Decided(on, pins));
+                prune();
+            }
+            return k;
+        }
+    }
+
+    /** {@code r}'s files pinned ({@link #pins}) before the decision on it, if all are on disk; else none. */
+    private Map<Path, Pinned> before(Resolved r) {
+        if (!r.onDisk()) return Map.of();
+        Map<String, Path> at = new LinkedHashMap<>();
+        r.files().forEach(x -> at.put(x.role(), x.onDisk().orElseThrow()));
+        return pins(r, at);
+    }
+
+    /**
+     * {@code after}, once each file pinned {@code before} the decision has the SHA-256 it had then: a file rewritten
+     * while it was decided on is refused, not pinned to contents no decision saw.
+     */
+    private static Map<Path, Pinned> same(Resolved r, Map<Path, Pinned> before, Map<Path, Pinned> after) {
+        before.forEach((p, pin) -> {
+            Pinned now = after.get(p);
+            if (now == null || !now.sha256().equals(pin.sha256())) throw changed(r, p);
+        });
+        return after;
+    }
+
+    /**
+     * Where each file of {@code r} loads from, by role: the model found's own files, and a split GGUF's later files
+     * beside its first, by name, where its engine opens them.
+     */
+    private static Map<String, Path> loadsFrom(Found f, Resolved r) {
+        Map<String, Path> at = new LinkedHashMap<>();
+        Path main = f.files().get(r.files().getFirst().role());
+        for (Resolved.File file : r.files()) {
+            Path p = f.files().get(file.role());
+            at.put(file.role(), p != null ? p : main.resolveSibling(Path.of(file.path().orElse(file.role())).getFileName()));
+        }
+        return at;
+    }
+
+    /**
+     * {@code r} with each file downloaded since it was resolved on disk, where {@code at} has it; decided on again, before
+     * any is opened, when one of them had no SHA-256 until then (a file the Hub keeps in git: decided on before by its
+     * repo, commit and path), so that a rule on contents ({@link Resolved.File#contentId()}) holds for it too.
+     */
+    private static Resolved onDisk(Gate g, Resolved r, Gate.Kind kind, Map<String, Path> at) {
+        if (r.onDisk()) return r;
+        Resolved now = r.downloaded(at);
+        if (r.files().stream().anyMatch(x -> x.contentId().isEmpty())) decide(g, now, kind);
+        return now;
+    }
+
+    /**
+     * Each file of {@code r}, all on disk, by the path it loads from: its contents' SHA-256 ({@link Resolved.File#sha256()},
+     * which checks a git-kept file's git hash, and a copy's bytes against its id, in the read), and, for a file whose
+     * SHA-256 was known without reading it but that isn't the blob named for it, its bytes checked against that SHA-256.
+     *
+     * @throws GateRefusedException for a file that isn't what was resolved: changed since
+     */
+    private Map<Path, Pinned> pins(Resolved r, Map<String, Path> at) {
+        Map<Path, Pinned> out = new LinkedHashMap<>();
+        for (Resolved.File file : r.files()) {
+            Path p = at.get(file.role());
+            String sha;
+            try { sha = file.sha256().orElseThrow(); }
+            catch (java.io.UncheckedIOException e) {
+                if (e.getCause() instanceof HubException h && h.reason() == HubException.Reason.CHECKSUM_MISMATCH)
+                    throw changed(r, p);
+                throw e;
+            }
+            Path real = real(p);
+            boolean blob = sha.equals(file.knownSha256()) && real.getFileName().toString().equals(sha);
+            if (!blob && !models.hashes().sha256(p).equals(sha)) throw changed(r, p);
+            out.put(p, new Pinned(real, sha, !blob));
+        }
+        return out;
     }
 
     /** {@link #warm}'s find of a model it was started with: decided on as a load first, where there is a gate. */
@@ -1187,14 +1298,16 @@ public final class LocalRuntime implements AutoCloseable {
     private void decideFor(Found f, Gate.Kind kind) {
         Gate g = gate;
         if (g == null) return;
-        Decided d = decidedFor(f);
+        Decided d;
+        synchronized (decided) { d = decided.get(f); }
         if (d == null) throw notDecided(f);
         decide(g, d.model(), kind);
     }
 
     /**
      * With a gate, INFO decided on the model by this name, on disk: true once let; false where it can't be resolved,
-     * and so has nothing to say of it.
+     * and so has nothing to say of it. Before anything is read from its files for a listing or an open: its sizes,
+     * voices, contexts, facts, and its chat template ({@link LocalModels#template}).
      */
     private boolean informs(String id, Capability use) {
         Gate g = gate;
@@ -1215,86 +1328,131 @@ public final class LocalRuntime implements AutoCloseable {
         Resolved r;
         try { r = models.resolve(name, use, false); }
         catch (RuntimeException e) {
-            r = decided.entrySet().stream().filter(d -> d.getKey().key().equals(f.key())).map(d -> d.getValue().model())
-                    .findFirst().orElseThrow(() -> e);
+            String key = poolKey(f.key());
+            synchronized (decided) {
+                r = decided.entrySet().stream().filter(d -> d.getKey().key().equals(key)).map(d -> d.getValue().model())
+                        .findFirst().orElseThrow(() -> e);
+            }
         }
         decide(g, r, action == LocalProvider.Action.UNLOAD ? Gate.Kind.UNLOAD : Gate.Kind.UNPIN);
         return f;
     }
 
     /**
-     * The model found, under the pool key of what it was resolved to: the key of the first name it was found by, so
-     * that two names for the same files share one loaded model; and for a name found before for other files (a new
-     * commit, a file whose content the gate hashed and found changed), a key of its own after the name's
-     * ({@link LocalModels#VARIANT}), so that it never leases the older load. Only with a gate: without, a model is
-     * keyed by its name, as it always was.
+     * The model found, under the pool key of its contents ({@code identity}: its use and each file's SHA-256): the key
+     * of the first name it was found by, so that two names for the same files share one loaded model (the other name
+     * then lists and unloads it by that key: {@link #poolKey}); and for a name found before for other contents (a new
+     * commit, a file rewritten), a key of its own after the name's ({@link LocalModels#VARIANT}), so that it never
+     * leases the older load. Only with a gate: without, a model is keyed by its name, as it always was. Under
+     * {@link #decided}'s lock.
      */
-    private Found keyed(Found f, Resolved r) {
-        String key = keys.computeIfAbsent(f.use() + " " + r.identity(), i -> {
+    private Found keyed(Found f, String identity) {
+        String key = keys.computeIfAbsent(identity, i -> {
             String k = identities.putIfAbsent(f.key(), i) == null ? f.key()
                     : f.key() + LocalModels.VARIANT + "content " + contents.incrementAndGet() + ")";
             identities.putIfAbsent(k, i);
             return k;
         });
+        if (key.equals(f.key())) shared.remove(f.key());
+        else shared.put(f.key(), key);
         return key.equals(f.key()) ? f : new Found(key, f.id(), f.use(), f.files(), f.set());
     }
 
     /**
-     * Keeps the model found as decided on {@code r}, each file by the path it is opened by with its real path and the
-     * SHA-256 it must have: the one worked out for the gate, the one known without reading it, or, for a file kept in
-     * git, its own, read now once it is checked against git's hash it was decided on.
+     * The pool key a model's own key ({@link LocalModels#key}) leads to: with a gate, the key of the contents its name
+     * was last found with ({@link #keyed}), which another name may have loaded; else, and without a gate, the key itself.
      */
-    private Found decided(Found f, Resolved r) {
-        Map<Path, Pinned> files = new LinkedHashMap<>();
-        for (Resolved.File file : r.files()) {
-            Path p = f.files().get(file.role());
-            if (p == null) continue;   // a reference's later parts, which its engine opens beside the first
-            String sha = file.knownSha256();
-            boolean always = false;
-            if (file.by() == Resolved.By.GIT_SHA1) {
-                if (!file.id().equals("git-sha1:" + gitSha1(p))) throw changed(r, f, p);
-                sha = models.hashes().sha256(p);
-                always = true;
-            }
-            files.put(p, new Pinned(real(p), sha, always));
-        }
-        decided.put(f, new Decided(r, Map.copyOf(files)));
-        return f;
+    String poolKey(String key) {
+        synchronized (decided) { return shared.getOrDefault(key, key); }
     }
 
     /**
-     * The lease's check, with a gate ({@link LocalModels#admit}): the model was found for a decision, here, and each of
-     * its files is the one decided on: its path leads where it did, or its contents have the SHA-256 decided on; one
-     * whose hash was worked out is hashed again if it has changed since (as {@link FileHashes} tells).
+     * Keeps what is kept of decisions bounded, under {@link #decided}'s lock: past {@link #decisionsKept}, those of
+     * models not in the pool go first, the least recently used first (a model found and not leased since is found again
+     * by its next call); past twice as many, any. The keys, and names sharing them, go with the last decision and pool
+     * entry that holds them.
+     */
+    private void prune() {
+        if (decided.size() <= decisionsKept) return;
+        Set<String> live = new java.util.HashSet<>();
+        pool.entries().forEach(e -> live.add(e.key()));
+        for (var it = decided.keySet().iterator(); decided.size() > decisionsKept && it.hasNext(); )
+            if (!live.contains(it.next().key())) it.remove();
+        for (var it = decided.keySet().iterator(); decided.size() > 2 * decisionsKept && it.hasNext(); ) {
+            it.next();
+            it.remove();
+        }
+        Set<String> names = new java.util.HashSet<>();
+        decided.keySet().forEach(x -> {
+            live.add(x.key());
+            names.add(LocalModels.key(x.use(), x.id()));
+        });
+        identities.keySet().retainAll(live);
+        keys.values().retainAll(live);
+        shared.values().retainAll(live);
+        shared.keySet().retainAll(names);
+    }
+
+    /**
+     * The lease's check, with a gate ({@link LocalModels#admit}): the model was found for a decision here, or is a
+     * variant of one ({@link #variant}), and each file that loads is the one decided on ({@link #check}).
      *
      * @throws GateRefusedException for a model no decision found, or a file that isn't the one decided on
      */
     private void admit(Found f) {
-        Decided d = decidedFor(f);
+        Decided d;
+        synchronized (decided) { d = decided.get(f); }
+        if (d == null) d = variant(f);
         if (d == null) throw notDecided(f);
+        check(d);
+    }
+
+    /**
+     * Each file decided on is the one decided on still: by where its path leads, for a blob of the Hub cache, and by its
+     * SHA-256 for any other, hashed again only if it has changed since (as {@link FileHashes} tells), as for a blob
+     * whose path now leads elsewhere.
+     */
+    private void check(Decided d) {
         for (var e : d.files().entrySet()) {
             Pinned p = e.getValue();
             if (!p.always() && real(e.getKey()).equals(p.real())) continue;
-            if (p.sha256() == null || !models.hashes().sha256(e.getKey()).equals(p.sha256())) throw changed(d.model(), f, e.getKey());
+            if (!models.hashes().sha256(e.getKey()).equals(p.sha256())) throw changed(d.model(), e.getKey());
         }
     }
 
     /**
-     * What was decided for the model found: for it, or, for a variant of it ({@link Found#withFile}), for the model it
-     * is a variant of, whose files it has but one.
+     * What was decided for a variant of a model decided on ({@link Found#withFile}: an image set with another text
+     * encoder): the file in place of the model's own decided on now, at this lease, as a file run beside the model
+     * ({@link Gate.Kind#RUN}, no use), and pinned to its contents with the model's other files; null for no such model.
      */
-    private Decided decidedFor(Found f) {
-        Decided d = decided.get(f);
+    private Decided variant(Found f) {
         int at = f.key().lastIndexOf(LocalModels.VARIANT);
-        if (d != null || at < 0) return d;
+        if (at < 0) return null;
         String base = f.key().substring(0, at);
-        for (var e : decided.entrySet()) {
-            Found b = e.getKey();
-            if (b.key().equals(base) && b.id().equals(f.id()) && b.files().keySet().equals(f.files().keySet())
-                    && b.files().entrySet().stream().filter(x -> !x.getValue().equals(f.files().get(x.getKey()))).count() <= 1)
-                return e.getValue();
+        Found of = null;
+        Decided d = null;
+        synchronized (decided) {
+            for (var e : decided.entrySet()) {
+                Found b = e.getKey();
+                if (b.key().equals(base) && b.id().equals(f.id()) && b.files().keySet().equals(f.files().keySet())
+                        && b.files().entrySet().stream().filter(x -> !x.getValue().equals(f.files().get(x.getKey()))).count() == 1) {
+                    of = b;
+                    d = e.getValue();
+                    break;
+                }
+            }
         }
-        return null;
+        if (d == null) return null;
+        Found model = of;
+        String role = f.files().keySet().stream().filter(k -> !model.files().get(k).equals(f.files().get(k))).findFirst().orElseThrow();
+        Path file = f.files().get(role);
+        Resolved beside = models.resolveFile(role, file);
+        Gate g = gate;
+        if (g != null) decide(g, beside, Gate.Kind.RUN);
+        Map<Path, Pinned> files = new LinkedHashMap<>(d.files());
+        files.remove(model.files().get(role));
+        files.putAll(pins(beside, Map.of(role, file)));
+        return new Decided(d.model(), files);
     }
 
     private static GateRefusedException notDecided(Found f) {
@@ -1302,17 +1460,12 @@ public final class LocalRuntime implements AutoCloseable {
                 + "runtime (a call, forCall, manage) before it is leased");
     }
 
-    private static GateRefusedException changed(Resolved r, Found f, Path file) {
-        return new GateRefusedException(r, null, f.id() + ": " + file + " isn't the file decided on: it has changed since");
+    private static GateRefusedException changed(Resolved r, Path file) {
+        return new GateRefusedException(r, null, r.name() + ": " + file + " isn't the file decided on: it has changed since");
     }
 
     private static Path real(Path p) {
         try { return p.toRealPath(); }
-        catch (IOException e) { throw new java.io.UncheckedIOException(p + ": " + e.getMessage(), e); }
-    }
-
-    private static String gitSha1(Path p) {
-        try { return FileHashes.gitSha1(p); }
         catch (IOException e) { throw new java.io.UncheckedIOException(p + ": " + e.getMessage(), e); }
     }
 

@@ -366,7 +366,7 @@ class GateCoverageTest {
     }
 
     /** An engine that loads nothing, answers every chat with "ok" and every embedding with none. */
-    static final class Stub extends InProcessProvider {
+    static class Stub extends InProcessProvider {
         Stub(Shared shared) { super(shared, EnumSet.of(Capability.CHAT, Capability.EMBEDDING)); }
 
         @Override protected Model model(String id, Set<Capability> traits) { return new Handle(id, traits); }

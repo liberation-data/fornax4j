@@ -320,7 +320,7 @@ public abstract class InProcessProvider implements LocalProvider {
         Map<String, ModelInfo> out = new LinkedHashMap<>();
         for (LocalModels.Here h : models.here(uses, templateReader())) {
             if (!runs(ModelCatalog.byName(h.id()).orElse(null))) continue;   // another engine's set, its provider's to list
-            out.put(h.id(), LocalRuntime.info(h.id(), h.use(), own(h.traits()), pooled.get(LocalModels.key(h.use(), h.id())),
+            out.put(h.id(), LocalRuntime.info(h.id(), h.use(), own(h.traits()), pooled.get(runtime.poolKey(LocalModels.key(h.use(), h.id()))),
                     runtime.sizes(h.id(), h.use()), runtime.contexts(h.id(), h.use()), runtime.facts(h.id(), h.use()).name(),
                     runtime.voices(h.id(), h.use())));
         }

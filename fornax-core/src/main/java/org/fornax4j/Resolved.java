@@ -6,6 +6,7 @@ import org.fornax4j.hub.ModelSet;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -282,6 +283,16 @@ public final class Resolved {
     public boolean onDisk() { return files.stream().allMatch(f -> f.onDisk != null); }
 
     LocalModels.Found found() { return found; }
+
+    /**
+     * This value with each file that wasn't on disk at the path {@code at} gives for its role, as downloaded since
+     * ({@link LocalModels#files}): what a {@link Gate} decides on again once a git-kept file has a SHA-256.
+     */
+    Resolved downloaded(Map<String, Path> at) {
+        return new Resolved(name, use, files.stream().map(f -> f.onDisk != null || at.get(f.role) == null ? f
+                : new File(f.role, f.named, f.commit, f.path, f.by, f.hash, at.get(f.role), f.hashes, f.id)).toList(),
+                found, set, path);
+    }
 
     ModelSet set() { return set; }
 
