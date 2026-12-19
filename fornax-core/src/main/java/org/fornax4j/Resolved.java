@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 /**
@@ -34,6 +35,10 @@ import java.util.stream.Collectors;
  * git-kept one's worked out from its bytes. Before a git-kept file is downloaded it has no SHA-256 (the Hub gives only
  * git's hash for it), so a decision needed then is made on its repo, commit and path, and made again on its
  * {@link File#contentId()} once it is on disk, before it is opened.
+ *
+ * <p>A blob of the Hub cache is known by its name, unread: Fornax4j's own downloads checked that name against its bytes,
+ * but a blob another tool wrote into the cache, or a git-kept file downloaded without its size known, is taken by its
+ * name all the same. Whoever can write the cache as the server's OS user is trusted for what it holds.
  *
  * <p>A value is resolved before anything is downloaded or loaded, so a caller can decide on it first; then
  * {@link LocalModels#find(Resolved)} (or {@link LocalModels#files(Resolved)}) downloads what isn't on disk yet, checked
@@ -67,8 +72,15 @@ public final class Resolved {
         private final String hash;
         private final Path onDisk;
         private final FileHashes hashes;
+        /** Its {@link #id()}, set once and fixed from then on: shared with the same file in another role. */
+        private final AtomicReference<String> id;
 
         private File(String role, String repo, String commit, String path, By by, String hash, Path onDisk, FileHashes hashes) {
+            this(role, repo, commit, path, by, hash, onDisk, hashes, new AtomicReference<>());
+        }
+
+        private File(String role, String repo, String commit, String path, By by, String hash, Path onDisk, FileHashes hashes,
+                     AtomicReference<String> id) {
             this.role = Objects.requireNonNull(role, "role");
             this.named = repo;
             this.repo = repo == null ? null : repo.toLowerCase(Locale.ROOT);
@@ -78,6 +90,12 @@ public final class Resolved {
             this.hash = hash;
             this.onDisk = onDisk;
             this.hashes = hashes;
+            this.id = id;
+            if (id.get() == null) switch (by) {   // known without reading it; else at first need
+                case SHA256 -> { if (hash != null) id.set("sha256:" + hash); }
+                case GIT_SHA1 -> id.set("git-sha1:" + hash);
+                case PATH -> id.set("file:" + onDisk);
+            }
         }
 
         /**
@@ -102,7 +120,7 @@ public final class Resolved {
         }
 
         /** The same file in another role. */
-        File as(String role) { return new File(role, named, commit, path, by, hash, onDisk, hashes); }
+        File as(String role) { return new File(role, named, commit, path, by, hash, onDisk, hashes, id); }
 
         /** The repo as the Hub was asked for it, in its own case, which a download of the file asks for. */
         String named() { return named; }
@@ -141,7 +159,9 @@ public final class Resolved {
          * the Hub keeps in git ({@link By#GIT_SHA1}) that is on disk, linked or copied, worked out now from its contents
          * the first time it is asked for, one hash per file at a time and kept while the file is unchanged. A git-kept
          * file's git hash is worked out in that same read and must be the one it is known by, so a blob of the cache
-         * whose bytes aren't what its name says is refused here rather than given a SHA-256.
+         * whose bytes aren't what its name says is refused here rather than given a SHA-256. Likewise an LFS file copied
+         * into its snapshot, once its {@link #id()} is known (worked out from it at first need, and fixed from then on),
+         * must still hash to that id: one rewritten since is refused rather than given another SHA-256.
          *
          * <p>Empty only for a git-kept file not downloaded yet, for which the Hub gives git's hash alone: a decision
          * needed before its download is made on its {@link #repo()}, {@link #commit()} and {@link #path()}, and must be
@@ -150,13 +170,22 @@ public final class Resolved {
          * rule meant to hold in every state compares; {@link #contentId()} gives it as such a rule matches it.
          *
          * @throws java.io.UncheckedIOException when the file on disk has to be read and can't be, or a git-kept file's
-         *                                      bytes don't have the git hash it is known by (a
+         *                                      bytes don't have the git hash it is known by, or a copy's bytes no
+         *                                      longer the SHA-256 its id fixed (a
          *                                      {@link org.fornax4j.hub.HubException} of
          *                                      {@link org.fornax4j.hub.HubException.Reason#CHECKSUM_MISMATCH}, as its cause)
          */
         public Optional<String> sha256() {
             if (hash != null && by == By.SHA256) return Optional.of(hash);
             if (onDisk == null) return Optional.empty();
+            if (by == By.SHA256) {   // a copy in its snapshot: its id, once known, is what its bytes must hash to
+                String now = hashes.sha256(onDisk);
+                if (!id.compareAndSet(null, "sha256:" + now) && !id.get().equals("sha256:" + now))
+                    throw new java.io.UncheckedIOException(new org.fornax4j.hub.HubException(
+                            org.fornax4j.hub.HubException.Reason.CHECKSUM_MISMATCH, named, onDisk + " is known as "
+                            + id.get() + ", but its bytes hash to " + now + ": changed since it was resolved"));
+                return Optional.of(now);
+            }
             if (by != By.GIT_SHA1) return Optional.of(hashes.sha256(onDisk));
             FileHashes.Hashes h = hashes.withGitSha1(onDisk);
             if (!hash.equals(h.gitSha1()))
@@ -182,28 +211,32 @@ public final class Resolved {
          * What it is, as a string: {@code sha256:<hex>} or {@code git-sha1:<hex>} for a file of the Hub, the same at
          * any repo, commit or path and in any state of the cache, or {@code file:<real path>} for one outside the Hub
          * cache. Reads the file only for an LFS file copied into its snapshot where links fail, whose SHA-256 is worked
-         * out as {@link #sha256()} works it out. A Hub file found in a model folder, outside the Hub cache, is known by
-         * its path here, so its id differs from the {@code sha256:} one it has when not on disk; compare
-         * {@link #sha256()} for a rule meant to hold in every state.
+         * out as {@link #sha256()} works it out, the first time any of this, {@link #equals} or {@link #hashCode} needs
+         * it: from then on its id is fixed, so a value's equality and hash code hold for its life, whatever happens to
+         * the file after (a {@link #sha256()} of one rewritten since is refused). A Hub file found in a model folder,
+         * outside the Hub cache, is known by its path here, so its id differs from the {@code sha256:} one it has when
+         * not on disk; compare {@link #sha256()} for a rule meant to hold in every state.
          *
          * <p>A git-kept file's id is git's hash in every state, before its download and after, so values stay equal
          * across states of the cache; that hash locates the file and checks its download, but doesn't pin its exact
          * contents. A rule, list or record that pins contents matches {@link #contentId()}, not this.
          */
         public String id() {
-            return switch (by) {
-                case SHA256 -> "sha256:" + sha256().orElseThrow();
-                case GIT_SHA1 -> "git-sha1:" + hash;
-                case PATH -> "file:" + onDisk;
-            };
+            String known = id.get();
+            if (known != null) return known;
+            id.compareAndSet(null, "sha256:" + hashes.sha256(onDisk));   // a copy, at first need: fixed from then on
+            return id.get();
         }
 
         /** The same role and {@link #id()}: what it holds, wherever it came from. */
-        @Override public boolean equals(Object o) { return o instanceof File f && role.equals(f.role) && id().equals(f.id()); }
+        @Override public boolean equals(Object o) {
+            return o == this || o instanceof File f && role.equals(f.role) && id().equals(f.id());
+        }
 
         @Override public int hashCode() { return Objects.hash(role, id()); }
 
-        @Override public String toString() { return role + "=" + id(); }
+        /** Its role and {@link #id()}, read from nothing: {@code sha256:?} for a copy whose SHA-256 isn't known yet. */
+        @Override public String toString() { String known = id.get(); return role + "=" + (known != null ? known : "sha256:?"); }
     }
 
     private final String name;
@@ -244,14 +277,20 @@ public final class Resolved {
 
     boolean path() { return path; }
 
-    /** Its files' roles and ids ({@link File#id}), as one string: the same for every spelling of the model. */
-    public String identity() { return files.stream().map(File::toString).collect(Collectors.joining(", ")); }
+    /**
+     * Its files' roles and ids ({@link File#id}), as one string: the same for every spelling of the model. Works out a
+     * copy's SHA-256 if it isn't known yet, as {@link File#id} does.
+     */
+    public String identity() { return files.stream().map(f -> f.role() + "=" + f.id()).collect(Collectors.joining(", ")); }
 
     @Override public boolean equals(Object o) { return o instanceof Resolved r && use == r.use && files.equals(r.files); }
 
     @Override public int hashCode() { return Objects.hash(use, files); }
 
-    @Override public String toString() { return name + " -> " + identity(); }
+    /** Its name and files, read from nothing ({@link File#toString}). */
+    @Override public String toString() {
+        return name + " -> " + files.stream().map(File::toString).collect(Collectors.joining(", "));
+    }
 
     static boolean isSha256(String s) { return s.matches("[0-9a-f]{64}"); }
 

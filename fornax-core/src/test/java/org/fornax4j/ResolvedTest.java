@@ -348,6 +348,44 @@ class ResolvedTest {
     }
 
     /**
+     * A copy's identity is worked out once, at first need, and fixed from then on: printing it reads nothing, a set
+     * holding it still holds it after the copy is rewritten, and the rewritten copy's SHA-256 is refused rather than
+     * given as another.
+     */
+    @Test void aCopysIdentityIsFixedOnceKnown() throws Exception {
+        byte[] content = InProcessDownloadTest.chatGguf(4096);
+        fake.add(REPO, FILE, content, true);
+        Resolved hub = models(hub(dir.resolve("hf")), true).resolve(REPO + ":Q4_K_M", Capability.CHAT, true);
+        String commit = FakeHub.commit(REPO);
+        Path folder = dir.resolve("b").resolve("models--Some-Org--Tiny-GGUF");
+        Path copy = Files.write(Files.createDirectories(folder.resolve("snapshots").resolve(commit)).resolve(FILE), content);
+        Files.createDirectories(folder.resolve("blobs"));
+        Files.createDirectories(folder.resolve("refs"));
+        Files.writeString(folder.resolve("refs").resolve("main"), commit);
+        var m = models(hub(dir.resolve("b")), false, copy.toString());
+        Resolved copied = m.resolve(REPO + ":Q4_K_M", Capability.CHAT, false);
+        Resolved.File f = copied.files().getFirst();
+        assertEquals("gguf=sha256:?", f.toString(), "not known yet");
+        assertTrue(copied.toString().endsWith("gguf=sha256:?"), copied.toString());
+        assertEquals(0, m.hashes().hashed(), "printing reads nothing");
+
+        java.util.Set<Resolved> set = new java.util.HashSet<>(List.of(copied));
+        int hash = copied.hashCode();
+        assertEquals(1, m.hashes().hashed());
+        assertEquals("gguf=sha256:" + sha256(content), f.toString(), "known now");
+
+        Files.write(copy, InProcessDownloadTest.chatGguf(8192));   // rewritten since
+        assertTrue(set.contains(copied), "the same value, so still held");
+        assertEquals(hash, copied.hashCode());
+        assertEquals(hub, copied);
+        assertEquals("sha256:" + sha256(content), f.id());
+        assertEquals(1, m.hashes().hashed(), "its identity read once");
+        var refused = assertThrows(UncheckedIOException.class, f::sha256);
+        assertEquals(HubException.Reason.CHECKSUM_MISMATCH, ((HubException) refused.getCause()).reason());
+        assertEquals(hub, copied, "its identity holds still");
+    }
+
+    /**
      * A file laid out as the Hub cache lays files out, but outside the cache, is hashed when its SHA-256 is asked for:
      * its blob's name says nothing there. A file in the cache is its blob's name, read from nowhere.
      */
@@ -423,6 +461,69 @@ class ResolvedTest {
         Resolved here = models(hub, false, local.resolve(one).toString()).resolve(local.resolve(one).toString(), Capability.CHAT, false);
         assertEquals(List.of("file:" + local.resolve(one).toRealPath(), "file:" + local.resolve(two).toRealPath()),
                 here.files().stream().map(Resolved.File::id).toList());
+    }
+
+    /**
+     * A split GGUF's first file named through a link is the files that load: the engine opens the file the link leads
+     * to and finds the later files beside that, not beside the link, so those are the files it resolves to.
+     */
+    @Test void aSplitGgufThroughALinkIsTheFilesThatLoad() throws Exception {
+        byte[] first = InProcessDownloadTest.chatGguf(2048);
+        String one = "x-Q4_K_M-00001-of-00002.gguf", two = "x-Q4_K_M-00002-of-00002.gguf";
+        Path real = Files.createDirectories(dir.resolve("R")), named = Files.createDirectories(dir.resolve("L"));
+        Files.write(real.resolve(one), first);
+        Files.write(real.resolve(two), new byte[]{'B'});
+        Path link = Files.createSymbolicLink(named.resolve(one), real.resolve(one));
+        Files.write(named.resolve(two), new byte[]{'A'});   // beside the link, but not what loads
+        var hub = hub(dir.resolve("hf"));
+        var m = models(hub, false, link.toString());
+        Resolved r = m.resolve(link.toString(), Capability.CHAT, false);
+        Path loaded = m.find(r).file("gguf");
+        assertEquals(GgufWeights.files(loaded).stream().map(p -> "file:" + toReal(p)).toList(),
+                r.files().stream().map(Resolved.File::id).toList(), "what it resolves to is what loads");
+        assertEquals(List.of("file:" + real.resolve(one).toRealPath(), "file:" + real.resolve(two).toRealPath()),
+                r.files().stream().map(Resolved.File::id).toList());
+        Path direct = real.resolve(one);
+        assertEquals(models(hub, false, direct.toString()).resolve(direct.toString(), Capability.CHAT, false), r,
+                "the same as the file it leads to");
+    }
+
+    /** A link of another name to a split GGUF's first file is all the files that load with it, as that file is. */
+    @Test void aLinkOfAnotherNameToASplitGgufIsAllItsFiles() throws Exception {
+        byte[] first = InProcessDownloadTest.chatGguf(2048);
+        String one = "x-Q4_K_M-00001-of-00002.gguf", two = "x-Q4_K_M-00002-of-00002.gguf";
+        Path real = Files.createDirectories(dir.resolve("R"));
+        Files.write(real.resolve(one), first);
+        Files.write(real.resolve(two), new byte[]{'B'});
+        Path link = Files.createSymbolicLink(dir.resolve("m.gguf"), real.resolve(one));
+        var hub = hub(dir.resolve("hf"));
+        var m = models(hub, false, link.toString());
+        Resolved r = m.resolve(link.toString(), Capability.CHAT, false);
+        Path loaded = m.find(r).file("gguf");
+        assertEquals(GgufWeights.files(loaded).stream().map(p -> "file:" + toReal(p)).toList(),
+                r.files().stream().map(Resolved.File::id).toList(), "both files load, so both are resolved");
+        assertEquals(2, r.files().size(), r.toString());
+        Path direct = real.resolve(one);
+        assertEquals(models(hub, false, direct.toString()).resolve(direct.toString(), Capability.CHAT, false), r);
+    }
+
+    /** A split GGUF whose later file is no regular file (a link to a device) is refused when resolved, never read. */
+    @Test void aSplitGgufWhoseLaterFileIsntARegularFileIsRefused() throws Exception {
+        Path zero = Path.of("/dev/zero");
+        org.junit.jupiter.api.Assumptions.assumeTrue(Files.exists(zero), "a device to link to");
+        String one = "x-Q4_K_M-00001-of-00002.gguf", two = "x-Q4_K_M-00002-of-00002.gguf";
+        Path folder = Files.createDirectories(dir.resolve("models"));
+        Files.write(folder.resolve(one), InProcessDownloadTest.chatGguf(2048));
+        Files.createSymbolicLink(folder.resolve(two), zero);
+        var m = models(hub(dir.resolve("hf")), false, folder.resolve(one).toString());
+        var refused = assertTimeoutPreemptively(Duration.ofSeconds(10), () -> assertThrows(UncheckedIOException.class,
+                () -> m.resolve(folder.resolve(one).toString(), Capability.CHAT, false)));
+        assertTrue(refused.getMessage().contains("isn't a regular file"), refused.getMessage());
+        assertEquals(0, m.hashes().hashed());
+    }
+
+    static Path toReal(Path p) {
+        try { return p.toRealPath(); } catch (IOException e) { throw new UncheckedIOException(e); }
     }
 
     /**

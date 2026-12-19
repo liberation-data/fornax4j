@@ -927,12 +927,16 @@ public final class LocalModels {
         String name = canonical(model, use);
         String role = use == Capability.TRANSCRIPTION ? "model" : "gguf";
         if (ModelReferences.isPath(name)) {
-            Path file = Path.of(name);
-            List<Resolved.File> files = new java.util.ArrayList<>(List.of(onDisk(role, file, null)));
-            List<String> parts = GgufFiles.allParts(List.of(String.valueOf(file.getFileName())));
-            if (parts.get(0).equals(String.valueOf(file.getFileName())))   // a split GGUF's later files load beside it
+            Resolved.File main = onDisk(role, Path.of(name), null);
+            List<Resolved.File> files = new java.util.ArrayList<>(List.of(main));
+            // the files that load: a split GGUF's later files are found beside the path it is loaded from, by that
+            // path's name (whatever the name given, or a link, says), as the engine finds them
+            Path loaded = main.onDisk().orElseThrow();
+            String loadedName = String.valueOf(loaded.getFileName());
+            List<String> parts = GgufFiles.allParts(List.of(loadedName));
+            if (parts.get(0).equals(loadedName))
                 for (String later : parts.subList(1, parts.size())) {
-                    Resolved.File part = onDisk(later, file.resolveSibling(later), null);
+                    Resolved.File part = onDisk(later, loaded.resolveSibling(later), null);
                     files.add(part.as(part.path().orElse(later)));   // in the role its reference gives it
                 }
             return new Resolved(model, use, files, f, null, true);
@@ -1094,11 +1098,18 @@ public final class LocalModels {
      * its SHA-256); else by its SHA-256, worked out when asked. Any other file is known by its real path. Where it came
      * from is the snapshot entry it is, when it is one: its repo, its commit (a file of {@code part} pinned to a commit,
      * found as its pinned blob in another snapshot, is at the commit pinned) and its path there.
+     *
+     * <p>A blob's name is taken as its hash without reading it. That holds for a blob Fornax4j's own download wrote,
+     * which checked its bytes against the name; a blob written into the cache by another tool, or a git-kept file whose
+     * download didn't know its size, is taken by its name all the same, so whoever can write the cache as the server's
+     * OS user is trusted for what it holds.
+     *
+     * @throws UncheckedIOException when the file isn't there, or isn't a regular file
      */
     private Resolved.File onDisk(String role, Path file, ModelSet.Part part) {
         Path real, entry, root;
         try {
-            real = file.toRealPath();
+            real = FileHashes.regularFile(file);
             Path parent = file.toAbsolutePath().getParent();
             entry = parent == null ? real : parent.toRealPath().resolve(file.getFileName());   // the link named, not its blob
         } catch (IOException e) { throw new UncheckedIOException(file + ": " + e.getMessage(), e); }

@@ -3,19 +3,29 @@ package org.fornax4j;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.AsynchronousCloseException;
+import java.nio.channels.FileChannel;
+import java.nio.channels.ReadableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -120,5 +130,113 @@ class FileHashesTest {
         assertEquals(2, hashes.hashed());
         assertEquals(FileHashes.gitSha1(other), hashes.withGitSha1(other).gitSha1());
         assertEquals(3, hashes.hashed(), "a SHA-256 kept alone is read again for git's hash");
+    }
+    /** A read that waits until its channel is closed: a file whose bytes never come. */
+    static final class Stalled implements ReadableByteChannel {
+        final CountDownLatch reading = new CountDownLatch(1), closed = new CountDownLatch(1);
+
+        @Override public int read(ByteBuffer b) throws IOException {
+            reading.countDown();
+            try { closed.await(); } catch (InterruptedException e) { throw new InterruptedIOException(); }
+            throw new AsynchronousCloseException();
+        }
+
+        @Override public boolean isOpen() { return closed.getCount() > 0; }
+
+        @Override public void close() { closed.countDown(); }
+    }
+
+    /** Only a regular file is hashed: a link to a device or a pipe, or a folder, is refused at once, never read. */
+    @Test void onlyARegularFileIsHashed() throws Exception {
+        var hashes = new FileHashes();
+        List<Path> notFiles = new ArrayList<>(List.of(Files.createDirectory(dir.resolve("folder.gguf"))));
+        Path zero = Path.of("/dev/zero");
+        if (Files.exists(zero)) notFiles.add(Files.createSymbolicLink(dir.resolve("zero.gguf"), zero));
+        Path fifo = dir.resolve("pipe.gguf");
+        try {
+            if (new ProcessBuilder("mkfifo", fifo.toString()).start().waitFor() == 0)
+                notFiles.add(Files.createSymbolicLink(dir.resolve("to-pipe.gguf"), fifo));
+        } catch (IOException e) { /* no mkfifo here: the others still show it */ }
+        for (Path p : notFiles) {
+            var refused = assertTimeoutPreemptively(Duration.ofSeconds(5),
+                    () -> assertThrows(UncheckedIOException.class, () -> hashes.sha256(p)), p.toString());
+            assertTrue(refused.getMessage().contains("isn't a regular file"), refused.getMessage());
+            assertThrows(UncheckedIOException.class, () -> hashes.withGitSha1(p), p.toString());
+        }
+        assertEquals(0, hashes.hashed(), "none read");
+    }
+
+    /** A read that doesn't end by its deadline fails, rather than holding its file, and its waiters, for ever. */
+    @Test void aReadPastItsDeadlineFails() {
+        var hashes = new FileHashes(8, p -> {}, Duration.ofMillis(300), p -> new Stalled());
+        Path file = assertDoesNotThrow(() -> Files.writeString(dir.resolve("f"), "contents"));
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<String> first = pool.submit(() -> hashes.sha256(file));
+            Future<String> second = pool.submit(() -> hashes.sha256(file));
+            for (Future<String> f : List.of(first, second)) {
+                var failed = assertThrows(ExecutionException.class, () -> f.get(10, TimeUnit.SECONDS));
+                assertInstanceOf(UncheckedIOException.class, failed.getCause());
+                assertTrue(failed.getCause().getMessage().contains("deadline"), failed.getCause().getMessage());
+            }
+        }
+    }
+
+    /** An asker waiting on another's hash stops waiting when interrupted, and says so. */
+    @Test void aWaitingAskerStopsWhenInterrupted() throws Exception {
+        Stalled stalled = new Stalled();
+        var hashes = new FileHashes(8, p -> {}, Duration.ofMinutes(5), p -> stalled);
+        Path file = Files.writeString(dir.resolve("f"), "contents");
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            Future<String> hashing = pool.submit(() -> hashes.sha256(file));
+            assertTrue(stalled.reading.await(5, TimeUnit.SECONDS));
+            var waiting = new java.util.concurrent.atomic.AtomicReference<Thread>();
+            Future<String> waiter = pool.submit(() -> { waiting.set(Thread.currentThread()); return hashes.sha256(file); });
+            while (waiting.get() == null) Thread.onSpinWait();
+            Thread.sleep(200);   // in its wait
+            waiting.get().interrupt();
+            var stopped = assertThrows(ExecutionException.class, () -> waiter.get(5, TimeUnit.SECONDS));
+            assertInstanceOf(InterruptedIOException.class, stopped.getCause().getCause());
+            stalled.close();
+            assertThrows(ExecutionException.class, () -> hashing.get(5, TimeUnit.SECONDS));
+        }
+        assertEquals(1, hashes.hashed(), "the waiter read nothing");
+    }
+
+    /** A reader of the file that rewrites it after its first read, {@code times} times. */
+    static FileHashes.Reader changing(int times, byte[] rewrite) {
+        AtomicInteger left = new AtomicInteger(times);
+        return p -> {
+            FileChannel in = FileChannel.open(p);
+            return new ReadableByteChannel() {
+                @Override public int read(ByteBuffer b) throws IOException {
+                    int n = in.read(b);
+                    if (left.getAndDecrement() > 0) Files.write(p, rewrite);   // changed under the read
+                    return n;
+                }
+                @Override public boolean isOpen() { return in.isOpen(); }
+                @Override public void close() throws IOException { in.close(); }
+            };
+        };
+    }
+
+    /** A file that changes while it is read is read again, and its hash is of the bytes that held still. */
+    @Test void aFileChangedWhileReadIsReadAgain() throws Exception {
+        Path file = Files.writeString(dir.resolve("f"), "first");
+        var hashes = new FileHashes(8, p -> {}, FileHashes.DEFAULT_BASE, changing(1, "second, longer".getBytes()));
+        assertEquals(sha256("second, longer".getBytes()), hashes.sha256(file));
+        assertEquals(2, hashes.hashed());
+        assertEquals(sha256("second, longer".getBytes()), hashes.sha256(file));
+        assertEquals(2, hashes.hashed(), "kept once it held still");
+    }
+
+    /** A file that changes every time it is read has no hash: a few reads, then it fails, keeping nothing. */
+    @Test void aFileThatNeverHoldsStillHasNoHash() throws Exception {
+        Path file = Files.writeString(dir.resolve("f"), "first");
+        var hashes = new FileHashes(8, p -> {}, FileHashes.DEFAULT_BASE,
+                changing(Integer.MAX_VALUE, "x".getBytes()));
+        var refused = assertThrows(UncheckedIOException.class, () -> hashes.sha256(file));
+        assertTrue(refused.getMessage().contains("changed"), refused.getMessage());
+        assertEquals(FileHashes.TRIES, hashes.hashed());
+        assertThrows(UncheckedIOException.class, () -> hashes.withGitSha1(file));
     }
 }

@@ -1,18 +1,30 @@
 package org.fornax4j;
 
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.channels.ReadableByteChannel;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.util.LinkedHashMap;
+import java.time.Duration;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
@@ -28,6 +40,17 @@ import java.util.function.Consumer;
 final class FileHashes {
     /** How many files' hashes are kept: far more than the models one process serves. */
     static final int DEFAULT_MAX = 1024;
+    /** How long a hash may take beyond the time its file's size gives it ({@link #MIN_RATE}). */
+    static final Duration DEFAULT_BASE = Duration.ofMinutes(10);
+    /** The slowest read, in bytes a second, a file's hash is given time for: past it, the hash fails. */
+    static final long MIN_RATE = 8L << 20;
+    /** How many times a file that changes while it is read is read again before its hash fails. */
+    static final int TRIES = 3;
+
+    /** Opens a file to read it whole: the file system, but for tests. */
+    interface Reader {
+        ReadableByteChannel open(Path real) throws IOException;
+    }
 
     /** What changes when a file does. */
     private record Stamp(Object fileKey, long size, long modified, long changed) {}
@@ -37,19 +60,31 @@ final class FileHashes {
 
     private record Done(Stamp stamp, Hashes hashes) {}
 
+    /** A hash being worked out, and the time ({@link System#nanoTime}) by which it has ended. */
+    private record Running(CompletableFuture<Hashes> hashes, long until) {}
+
+    private static final ScheduledExecutorService DEADLINES = Executors.newSingleThreadScheduledExecutor(
+            Thread.ofPlatform().daemon().name("fornax-hash-deadline").factory());
+
     private final int max;
     private final Map<Path, Done> done;
-    private final ConcurrentHashMap<Path, CompletableFuture<Hashes>> running = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Path, Running> running = new ConcurrentHashMap<>();
     private final AtomicInteger hashed = new AtomicInteger();
     /** Told of each file as it starts to be hashed: for tests, which slow it down to make askers overlap. */
     private final Consumer<Path> starting;
+    private final Duration base;
+    private final Reader reader;
 
     FileHashes() { this(DEFAULT_MAX, p -> {}); }
 
-    FileHashes(int max, Consumer<Path> starting) {
+    FileHashes(int max, Consumer<Path> starting) { this(max, starting, DEFAULT_BASE, FileChannel::open); }
+
+    FileHashes(int max, Consumer<Path> starting, Duration base, Reader reader) {
         if (max < 1) throw new IllegalArgumentException("max " + max);
         this.max = max;
         this.starting = starting;
+        this.base = Objects.requireNonNull(base, "base");
+        this.reader = Objects.requireNonNull(reader, "reader");
         this.done = new LinkedHashMap<>(16, 0.75f, true) {
             @Override protected boolean removeEldestEntry(Map.Entry<Path, Done> eldest) { return size() > FileHashes.this.max; }
         };
@@ -60,55 +95,100 @@ final class FileHashes {
 
     /**
      * The SHA-256 of the file, as lower-case hex: the one kept for it if the file hasn't changed since, else read now.
+     * Only a regular file is hashed. A hash has a deadline, {@link #DEFAULT_BASE} and the time its size takes at
+     * {@link #MIN_RATE}: one not done by then fails. A file that changes while it is read is read again, up to
+     * {@link #TRIES} times, and then its hash fails: a hash is given only for bytes that held still while read. An
+     * asker of a file another is hashing waits for that hash, until its deadline, and stops waiting when interrupted.
      *
-     * @throws UncheckedIOException when the file can't be read
+     * @throws UncheckedIOException when the file can't be read, isn't a regular file, changes each time it is read,
+     *                              or isn't read by its deadline, or the asker is interrupted while it waits
      */
     String sha256(Path file) { return hash(file, false).sha256(); }
 
     /**
      * The SHA-256 of the file and git's hash of it, {@code sha1("blob " + size + "\0" + bytes)}, both worked out in one
-     * read: those kept for it if the file hasn't changed since and git's was worked out then too, else read now.
+     * read: those kept for it if the file hasn't changed since and git's was worked out then too, else read now, as
+     * {@link #sha256} reads it.
      *
-     * @throws UncheckedIOException when the file can't be read
+     * @throws UncheckedIOException as {@link #sha256} throws it
      */
     Hashes withGitSha1(Path file) { return hash(file, true); }
 
-    private Hashes hash(Path file, boolean git) {
+    /**
+     * The file's real path, when that is a regular file: what can be hashed, and what a model is loaded from.
+     *
+     * @throws UncheckedIOException when it can't be found, or isn't a regular file (a device, a pipe, a folder)
+     */
+    static Path regularFile(Path file) {
         Path real;
         try { real = file.toRealPath(); }
         catch (IOException e) { throw new UncheckedIOException(file + ": " + e.getMessage(), e); }
+        if (!Files.isRegularFile(real))
+            throw new UncheckedIOException(new IOException(file + (file.equals(real) ? "" : " (" + real + ")")
+                    + " isn't a regular file: only a regular file is a model's file"));
+        return real;
+    }
+
+    private Hashes hash(Path file, boolean git) {
+        Path real = regularFile(file);
         while (true) {
             Optional<Hashes> kept = kept(real, stamp(real), git);
             if (kept.isPresent()) return kept.get();
-            CompletableFuture<Hashes> mine = new CompletableFuture<>();
-            CompletableFuture<Hashes> other = running.putIfAbsent(real, mine);
+            Running mine = new Running(new CompletableFuture<>(), System.nanoTime() + deadline(stamp(real).size()));
+            Running other = running.putIfAbsent(real, mine);
             if (other != null) {   // another asker is hashing it: wait, then take what it kept (or hash, if it changed)
-                try { other.join(); }
-                catch (CompletionException | java.util.concurrent.CancellationException e) { /* asked again below */ }
+                await(real, other);
                 continue;
             }
             try {
-                Stamp before = stamp(real);
-                kept = kept(real, before, git);   // finished between the look above and this one's turn
-                if (kept.isPresent()) {
-                    mine.complete(kept.get());
-                    return kept.get();
-                }
-                hashed.incrementAndGet();
-                starting.accept(real);
-                Hashes h = digest(real, git ? before.size() : -1);
-                Stamp after = stamp(real);
-                if (before.equals(after))   // changed while read: not kept, so the next asker reads it again
-                    synchronized (done) { done.put(real, new Done(after, h)); }
-                mine.complete(h);
+                Hashes h = read(real, git, mine.until());
+                mine.hashes().complete(h);
                 return h;
             } catch (RuntimeException | Error e) {   // either way, its waiters ask again
-                mine.completeExceptionally(e);
+                mine.hashes().completeExceptionally(e);
                 throw e;
             } finally {
                 running.remove(real, mine);
             }
         }
+    }
+
+    /** Waits for another asker's hash of a file, until a little past its deadline, and as long as this one isn't interrupted. */
+    private static void await(Path real, Running other) {
+        long left = other.until() - System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        try {
+            other.hashes().get(Math.max(left, 0), TimeUnit.NANOSECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new UncheckedIOException(new InterruptedIOException(real + ": interrupted while waiting for its hash"));
+        } catch (TimeoutException e) {
+            throw new UncheckedIOException(new IOException(real + ": its hash wasn't done by its deadline"));
+        } catch (ExecutionException | CancellationException e) { /* failed: asked again */ }
+    }
+
+    /** Reads a file until its bytes hold still while read, up to {@link #TRIES} times; keeps and gives their hashes. */
+    private Hashes read(Path real, boolean git, long until) {
+        for (int i = 0; i < TRIES; i++) {
+            Stamp before = stamp(real);
+            Optional<Hashes> kept = kept(real, before, git);   // finished between the look above and this one's turn
+            if (kept.isPresent()) return kept.get();
+            hashed.incrementAndGet();
+            starting.accept(real);
+            Hashes h = digest(real, before.size(), git, until);
+            if (h != null && before.equals(stamp(real))) {
+                synchronized (done) { done.put(real, new Done(before, h)); }
+                return h;
+            }   // changed while read: read again
+        }
+        throw new UncheckedIOException(new IOException(real + " changed each of the " + TRIES
+                + " times it was read: no hash is given for bytes that didn't hold still"));
+    }
+
+    /** The time a hash of a file of {@code size} bytes is given, in nanoseconds. */
+    private long deadline(long size) {
+        long forSize = size / MIN_RATE >= TimeUnit.DAYS.toSeconds(365) ? TimeUnit.DAYS.toNanos(365)
+                : TimeUnit.SECONDS.toNanos(size / MIN_RATE + 1);
+        return base.toNanos() + forSize;
     }
 
     private Optional<Hashes> kept(Path real, Stamp now, boolean git) {
@@ -130,28 +210,49 @@ final class FileHashes {
         } catch (IOException e) { throw new UncheckedIOException(real + ": " + e.getMessage(), e); }
     }
 
-    /** Its SHA-256, and for a {@code size} of 0 or more git's hash of it too, as of that size, in one read. */
-    private static Hashes digest(Path real, long size) {
-        if (size < 0) {
-            try { return new Hashes(BundledNatives.sha256(real), null); }
-            catch (IOException e) { throw new UncheckedIOException(real + ": " + e.getMessage(), e); }
-        }
-        try (java.io.InputStream in = Files.newInputStream(real)) {
-            var sha256 = java.security.MessageDigest.getInstance("SHA-256");
-            var sha1 = java.security.MessageDigest.getInstance("SHA-1");
-            sha1.update(("blob " + size + "\0").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
-            byte[] buf = new byte[1 << 16];
-            for (int n; (n = in.read(buf)) > 0; ) {
-                sha256.update(buf, 0, n);
-                sha1.update(buf, 0, n);
+    /**
+     * Its SHA-256, and git's hash of it too where asked, as of {@code size} bytes, in one read; null when it doesn't
+     * have that many bytes (it changed). Fails when not done by {@code until}: the file is closed then, which ends a
+     * read that waits.
+     */
+    private Hashes digest(Path real, long size, boolean git, long until) {
+        if (!Files.isRegularFile(real))
+            throw new UncheckedIOException(new IOException(real + " isn't a regular file: only a regular file is hashed"));
+        AtomicBoolean late = new AtomicBoolean();
+        try (ReadableByteChannel in = reader.open(real)) {
+            ScheduledFuture<?> deadline = DEADLINES.schedule(() -> {
+                late.set(true);
+                try { in.close(); } catch (IOException e) { /* closed either way */ }
+            }, until - System.nanoTime(), TimeUnit.NANOSECONDS);
+            try {
+                var sha256 = java.security.MessageDigest.getInstance("SHA-256");
+                var sha1 = git ? java.security.MessageDigest.getInstance("SHA-1") : null;
+                if (sha1 != null) sha1.update(("blob " + size + "\0").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+                ByteBuffer buf = ByteBuffer.allocate(1 << 16);
+                long read = 0;
+                for (int n; (n = in.read(buf.clear())) >= 0; ) {
+                    if (late.get() || System.nanoTime() - until > 0) throw late(real);
+                    read += n;
+                    if (read > size) return null;   // longer than it was: changed
+                    sha256.update(buf.array(), 0, n);
+                    if (sha1 != null) sha1.update(buf.array(), 0, n);
+                }
+                if (read != size) return null;
+                var hex = java.util.HexFormat.of();
+                return new Hashes(hex.formatHex(sha256.digest()), sha1 == null ? null : hex.formatHex(sha1.digest()));
+            } finally {
+                deadline.cancel(false);
             }
-            var hex = java.util.HexFormat.of();
-            return new Hashes(hex.formatHex(sha256.digest()), hex.formatHex(sha1.digest()));
         } catch (IOException e) {
+            if (late.get()) throw late(real);
             throw new UncheckedIOException(real + ": " + e.getMessage(), e);
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);   // every JDK has both
         }
+    }
+
+    private UncheckedIOException late(Path real) {
+        return new UncheckedIOException(new IOException(real + " wasn't read by its deadline, so it has no hash"));
     }
 
     /** Git's hash of a file, {@code sha1("blob " + size + "\0" + bytes)}, as lower-case hex: read whole, for a small file. */
@@ -166,9 +267,11 @@ final class FileHashes {
 
     /**
      * The name of the blob a file is, when its real path is a blob in the Hugging Face cache at {@code cacheRoot}
-     * ({@code <root>/models--<owner>--<name>/blobs/<name>}): a blob there is named for its contents, by the download
-     * that checked them, so its name is its hash. Empty for a file anywhere else, however its folders are named: its
-     * name says nothing, and it is hashed.
+     * ({@code <root>/models--<owner>--<name>/blobs/<name>}): a blob there is named for its contents, so its name is
+     * taken as its hash, unread. That name was checked against the bytes by Fornax4j's own downloads; a blob written
+     * into the cache by another tool, or a git-kept file downloaded without its size known, is taken by its name all
+     * the same, so whoever can write the cache as the server's OS user is trusted for what it holds. Empty for a file
+     * anywhere else, however its folders are named: its name says nothing, and it is hashed.
      */
     static Optional<String> blobName(Path file, Path cacheRoot) {
         try {
