@@ -1567,6 +1567,40 @@ class InProcessProviderTest {
     }
 
     /**
+     * An open stream that hears no speech holds no turn of the gate: listen()'s own call (interactive, for the
+     * stream's hold) is given back as it returns, two minutes of silence make no read, and a stream closed in the
+     * middle of a read gives that read's live turn back, so nothing is left running to park batch work (#1045).
+     */
+    @Test
+    void anIdleStreamHoldsNoTurnAndAReadCutShortGivesItsBack() throws Exception {
+        String id = whisperFile().toString();
+        try (var p = new Hears(shared, hub())) {
+            var gate = GpuGate.of("0");
+            long live = gate.stats().liveTurns();
+            var s = ((Hears.Handle) p.open(id)).listen(ListenOptions.of(16000), ev -> {}, new ListeningTest.FakeVad());
+            try {
+                float[] silence = new float[120 * 16000];
+                for (int at = 0; at < silence.length; at += 20 * 16000) {   // 20 s at a time, within its backlog
+                    ListeningTest.feed((Listening) s, java.util.Arrays.copyOfRange(silence, at, at + 20 * 16000), 320);
+                    s.finish().get(20, TimeUnit.SECONDS);
+                }
+                assertEquals(live, gate.stats().liveTurns(), "no read of silence");
+                assertEquals(0, gate.stats().liveRunning());
+                assertEquals(0, gate.stats().interactiveRunning(), "listen()'s own turn given back");
+
+                p.blockUntilStopped = true;
+                s.feed(oneTurn());
+                assertTrue(p.reading.await(20, TimeUnit.SECONDS), "a read started");
+                assertEquals(1, gate.stats().liveRunning(), "the read's turn");
+            } finally { s.close(); }
+            assertTrue(p.loaded.getFirst().stopped, "the read stopped");
+            assertEquals(live + 1, gate.stats().liveTurns());
+            assertEquals(0, gate.stats().liveRunning(), "its turn given back");
+            assertEquals(0, gate.stats().interactiveRunning());
+        }
+    }
+
+    /**
      * A call made where a lower class is asked for ({@link Priority#where}) runs at it: a background chat takes the
      * device's batch turn as a background call; one asking for a higher class keeps its own, as a request may only
      * lower its class (#975).

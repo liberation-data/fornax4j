@@ -187,7 +187,7 @@ class FornaxServerTest {
             assertTrue(((Number) get(r, "gpu", "0", "live_turns")).longValue() >= 1, r.toString());
             for (String k : List.of("interactive_running", "batch_running", "batch_parked", "batch_waiting",
                     "interactive_turns", "batch_turns", "parks", "yields", "parked_ms", "longest_park_ms",
-                    "max_park_steps", "last_job"))
+                    "max_park_steps", "starved_steps", "last_job"))
                 assertTrue(((Map<?, ?>) get(r, "gpu", "0")).containsKey(k), k + " in " + r);
         }
     }
@@ -346,11 +346,12 @@ class FornaxServerTest {
     @Test void theLastBatchJobIsAnObjectOfFigures() {
         assertNull(FornaxServer.job(null));
         var j = new org.fornax4j.gpu.GpuGate.Job("IMAGE:flux2-klein", 16, 5, java.time.Duration.ofMillis(3200),
-                java.time.Duration.ofMillis(1100), 0);
+                java.time.Duration.ofMillis(1100), 0, 2);
         assertEquals(Map.of("what", "IMAGE:flux2-klein", "yield_points", 16L, "yields", 5L, "waited_ms", 3200.0,
-                "longest_park_ms", 1100.0, "max_park_steps", 0L), FornaxServer.job(j));
+                "longest_park_ms", 1100.0, "max_park_steps", 0L, "starved_steps", 2L), FornaxServer.job(j));
         assertEquals("{\"what\":\"IMAGE:flux2-klein\",\"yield_points\":16,\"yields\":5,\"waited_ms\":3200.0,"
-                + "\"longest_park_ms\":1100.0,\"max_park_steps\":0}", Json.write(FornaxServer.job(j)));
+                + "\"longest_park_ms\":1100.0,\"max_park_steps\":0,\"starved_steps\":2}",
+                Json.write(FornaxServer.job(j)));
     }
 
     /** A client that sent it again by itself would fail the model's replacement too, and that is the last one. */

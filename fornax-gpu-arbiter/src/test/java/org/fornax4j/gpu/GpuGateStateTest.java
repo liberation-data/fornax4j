@@ -105,9 +105,11 @@ class GpuGateStateTest {
             @Override public void close() {}
         };
 
-        Rig(String device, Duration maxPark) {
+        Rig(String device, Duration maxPark) { this(device, maxPark, GpuGate.DEFAULT_STARVE_WINDOW); }
+
+        Rig(String device, Duration maxPark, Duration starveWindow) {
             this.device = device;
-            this.g = new GpuGate(device, Duration.ZERO, maxPark);
+            this.g = new GpuGate(device, Duration.ZERO, maxPark, starveWindow);
             log.setLevel(java.util.logging.Level.ALL);
             log.setUseParentHandlers(false);
             log.addHandler(handler);
@@ -206,16 +208,30 @@ class GpuGateStateTest {
      * A row of {@link State}'s table: from where, by what, to where, and the gate's and the turn's figures and the
      * lines said, as {@link #figures} puts them. Lines are patterns, at JUL's levels (DEBUG is FINE).
      */
-    record Row(State from, String by, State to, String figures, List<String> lines, Duration maxPark, Event event) {
+    record Row(State from, String by, State to, String figures, List<String> lines, Duration maxPark,
+               Duration starveWindow, Event event) {
         String name() { return from + " -- " + by + " --> " + to; }
     }
 
     static Row row(State from, String by, State to, String figures, List<String> lines, Event e) {
-        return new Row(from, by, to, figures, lines, Duration.ZERO, e);
+        return new Row(from, by, to, figures, lines, Duration.ZERO, GpuGate.DEFAULT_STARVE_WINDOW, e);
     }
 
     static Row maxParkRow(State from, String by, State to, String figures, List<String> lines, Event e) {
-        return new Row(from, by, to, figures, lines, MAX_PARK, e);
+        return new Row(from, by, to, figures, lines, MAX_PARK, GpuGate.DEFAULT_STARVE_WINDOW, e);
+    }
+
+    /** A row on a gate whose starvation window is {@link #STARVE_WINDOW}, and no maxPark. */
+    static Row starvedRow(State from, String by, State to, String figures, List<String> lines, Event e) {
+        return new Row(from, by, to, figures, lines, Duration.ZERO, STARVE_WINDOW, e);
+    }
+
+    /** A starved row's window: a call parked more than half of it, 200 ms, is starved. */
+    static final Duration STARVE_WINDOW = Duration.ofMillis(400);
+    /** The line a park that ends starved says, for interactive work, after {@code at} (" at step 1", or none). */
+    static String starvedLine(String at) {
+        return "INFO an image parked 0\\.\\d s" + at + " for interactive work; starved, parked 0\\.\\d s of the last"
+                + " 0\\.4 s, it runs its next step";
     }
 
     /**
@@ -342,6 +358,31 @@ class GpuGateStateTest {
                             var next = r.entering("an image", () -> false);
                             r.at(State.PARKED_AT_START, r.parked());
                             return next.get(10, TimeUnit.SECONDS);
+                        }),
+                starvedRow(State.PARKED_AT_START, "the call starved, no live call", State.RUNNING,
+                        "live=0 interactive=1 batchTurns=1 waiting=0 parks=1 yields=0 maxParkSteps=0"
+                                + " | points=0 yielded=0 steps=0 | lastJob=none",
+                        List.of(starvedLine("")), r -> {
+                            r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
+                            var next = r.entering("an image", () -> false);
+                            r.at(State.PARKED_AT_START, r.parked());
+                            var t = next.get(10, TimeUnit.SECONDS);
+                            assertEquals(1, t.job().starvedSteps(), t.job().toString());
+                            assertEquals(1, r.g.stats().starvedSteps());
+                            return t;
+                        }),
+                starvedRow(State.PARKED_AT_START, "starved, a live call running: it parks on",
+                        State.PARKED_AT_START,
+                        "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=0 maxParkSteps=0"
+                                + " | points=0 yielded=0 steps=0 | lastJob=none",
+                        List.of(), r -> {
+                            r.later(r.g.enter(WorkClass.LIVE, "a decode"));
+                            r.entering("an image", () -> false);
+                            var t = r.parked();
+                            r.at(State.PARKED_AT_START, t);
+                            Thread.sleep(400);   // starved at 200 ms, but live work goes first
+                            assertEquals(0, r.g.stats().starvedSteps());
+                            return t;
                         }),
                 row(State.PARKED_AT_START, "a stop (and enter gives up)", State.CLOSED,
                         "live=1 interactive=0 batchTurns=1 waiting=0 parks=1 yields=0 maxParkSteps=0"
@@ -537,6 +578,19 @@ class GpuGateStateTest {
                             var p = r.yielding(t, () -> false);
                             r.at(State.PARKED, r.parked());
                             p.await();
+                            return t;
+                        }),
+                starvedRow(State.PARKED, "the call starved, no live call", State.RUNNING,
+                        "live=0 interactive=1 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=none",
+                        List.of(starvedLine(" at step 1")), r -> {
+                            var t = r.later(r.g.enter(WorkClass.BATCH, "an image"));
+                            r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
+                            var p = r.yielding(t, () -> false);
+                            r.at(State.PARKED, r.parked());
+                            p.await();
+                            assertEquals(1, t.job().starvedSteps(), t.job().toString());
+                            assertEquals(1, r.g.stats().starvedSteps());
                             return t;
                         }),
                 row(State.PARKED, "a stop", State.RUNNING,
@@ -818,7 +872,9 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=another | background turns=1 waiting=1"
                                 + " queue=[BACKGROUND]",
-                        List.of("FINE an index yielded at step 1 for interactive work, waited \\d+ ms"), r -> {
+                        // batch work held its park, then interactive work too: the line names both, in that order
+                        List.of("FINE an index yielded at step 1 for batch and interactive work, waited \\d+ "
+                                + "ms"), r -> {
                             var t = r.later(r.g.enter(WorkClass.BACKGROUND, "an index"));
                             var p = handedOver(r, t, () -> false);
                             var image = r.g.batchTurn();
@@ -832,12 +888,12 @@ class GpuGateStateTest {
                             assertSame(t, r.g.batchTurn());
                             return t;
                         }),
-                row(State.HANDED_OVER, "live work came and went: it takes the turn back, its park for live work",
+                row(State.HANDED_OVER, "live work came and went: it takes the turn back, its park for both",
                         State.RUNNING,
                         "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
                                 + " | points=1 yielded=1 steps=0 | lastJob=another | background turns=1 waiting=0"
                                 + " queue=[]",
-                        List.of("FINE an index yielded at step 1 for live work, waited \\d+ ms"), r -> {
+                        List.of("FINE an index yielded at step 1 for batch and live work, waited \\d+ ms"), r -> {
                             var t = r.later(r.g.enter(WorkClass.BACKGROUND, "an index"));
                             var p = handedOver(r, t, () -> false);
                             var image = r.g.batchTurn();
@@ -1075,7 +1131,7 @@ class GpuGateStateTest {
     Stream<DynamicTest> eachMoveOfTheTable() {
         var n = new AtomicLong();
         return rows().stream().map(row -> DynamicTest.dynamicTest(row.name(), () -> {
-            try (var r = new Rig("row-" + n.incrementAndGet(), row.maxPark())) {
+            try (var r = new Rig("row-" + n.incrementAndGet(), row.maxPark(), row.starveWindow())) {
                 var t = row.event().on(r);
                 if (t != null) assertEquals(row.to(), t.state());
                 // the state as the gate's clients see it (fornax-core's ModelThread.checkpoint)
@@ -1096,7 +1152,7 @@ class GpuGateStateTest {
     static final int RUNS = 1200;
     /** What a job's summary line says, after the device. */
     static final Pattern SUMMARY_LINE = Pattern.compile(".+: (\\d+) yield points?, yielded (\\d+)×, waited [0-9.]+ s "
-            + "\\(longest park [0-9.]+ s\\), (\\d+) maxPark steps?");
+            + "\\(longest park [0-9.]+ s\\), (\\d+) maxPark steps?(?:, (\\d+) starved steps?)?");
 
     /** What one run's gate logged, by its device; the handler throws or dawdles on some lines, as the run's seed says. */
     static final Map<String, Book> BOOKS = new ConcurrentHashMap<>();
@@ -1130,8 +1186,8 @@ class GpuGateStateTest {
      * stops, and live and interactive work coming and going, while the log handler throws or dawdles. After each run the
      * books must add up: the gate's totals are the sums of the jobs said at their closes, each turn closed once, the
      * last job is the last call's, a call no cancel closed counts each of its yield points once, no background call
-     * took a maxPark step, nothing is left parked, and nothing escaped a yield point. Throughout, the queue for the
-     * batch turn has every batch call before every background one, so a batch call runs before a background call
+     * took a maxPark or starved step, nothing is left parked, and nothing escaped a yield point. Throughout, the queue
+     * for the batch turn has every batch call before every background one, so a batch call runs before a background call
      * queued, whenever each came; at most one call runs with the batch turn, its holder; a background call handed
      * over is never beside a background holder; and a background call no stop or cancel reached never runs a step
      * while a batch call waits for the turn or live or interactive work runs. The scripts keep the rule that a turn's
@@ -1142,6 +1198,36 @@ class GpuGateStateTest {
      */
     @Test
     void randomInterleavingsKeepTheBooks() throws Exception {
+        long starved = interleavings(FIRST_SEED, RUNS, false);
+        if (RUNS > 100) assertTrue(starved > 0, "no run starved a call, so none tried the bound's moves");
+    }
+
+    /** The first seed and how many runs of {@link #randomInterleavingsBesideThreeOverlappingInteractiveCallers}. */
+    static final long OVERLAP_FIRST_SEED = 50_000;
+    static final int OVERLAP_RUNS = 300;
+
+    /**
+     * The random interleavings, with their higher work three interactive callers whose calls overlap throughout (#1045's
+     * long chats beside an image job): each opens its next call before it closes the one before, so interactive work
+     * runs on the device from the start of the run until its batch calls are all done, and the linger never lapses.
+     * One of them makes a short live call now and then, beside its interactive one, and the batch workers make live
+     * calls of their own between steps. maxPark is zero, so only the starvation bound lets a parked batch call go on:
+     * every run still ends (a batch call left parked for ever would hold its worker, and the run, past its 10 s), each
+     * caller makes its calls, entering at once, and the books add up as in every run. Batch calls only, as background
+     * work has no bound and would wait out the callers; and a cancel from another thread stops the call as it closes
+     * it, as fornax-core's cancel does, since a call's park closed under it waits for higher work to end or a stop.
+     */
+    @Test
+    void randomInterleavingsBesideThreeOverlappingInteractiveCallers() throws Exception {
+        long starved = interleavings(OVERLAP_FIRST_SEED, OVERLAP_RUNS, true);
+        assertTrue(starved > 0, "no run starved a call, so none tried the bound's moves");
+    }
+
+    /**
+     * Runs {@code runs} random interleavings from {@code firstSeed}, its log lines kept in each run's book, not the
+     * console: the starved steps they ran.
+     */
+    static long interleavings(long firstSeed, int runs, boolean overlapping) throws Exception {
         var log = java.util.logging.Logger.getLogger(GpuGate.class.getName());
         var h = new java.util.logging.Handler() {
             @Override public void publish(java.util.logging.LogRecord rec) {
@@ -1158,14 +1244,15 @@ class GpuGateStateTest {
         log.setLevel(java.util.logging.Level.ALL);
         log.setUseParentHandlers(false);   // thousands of summaries: not for the console
         log.addHandler(h);
-        long t0 = System.nanoTime();
+        long t0 = System.nanoTime(), starved = 0;
+        String rerun = overlapping ? "OVERLAP_FIRST_SEED" : "FIRST_SEED";
         try {
-            for (long seed = FIRST_SEED; seed < FIRST_SEED + RUNS; seed++) {
+            for (long seed = firstSeed; seed < firstSeed + runs; seed++) {
                 try {
-                    run(seed);
+                    starved += run(seed, overlapping);
                 } catch (Throwable e) {
-                    throw new AssertionError("seed " + seed + " (set FIRST_SEED = " + seed + " and RUNS = 1 to rerun it): "
-                            + e.getMessage(), e);
+                    throw new AssertionError("seed " + seed + " (set " + rerun + " = " + seed + " and its runs to 1 to "
+                            + "rerun it): " + e.getMessage(), e);
                 } finally {
                     BOOKS.remove("prop-" + seed);
                 }
@@ -1175,7 +1262,10 @@ class GpuGateStateTest {
             log.setLevel(level);
             log.setUseParentHandlers(parents);
         }
-        System.out.printf("GpuGateStateTest: %d random interleavings in %.1f s%n", RUNS, (System.nanoTime() - t0) / 1e9);
+        System.out.printf("GpuGateStateTest: %d random interleavings%s in %.1f s, %d starved steps%n", runs,
+                overlapping ? " beside three overlapping interactive callers" : "", (System.nanoTime() - t0) / 1e9,
+                starved);
+        return starved;
     }
 
     /**
@@ -1231,7 +1321,11 @@ class GpuGateStateTest {
         }
     }
 
-    static void run(long seed) throws Exception {
+    /**
+     * One run, its books checked; the starved steps it ran. Overlapping, its higher work is three interactive callers
+     * whose calls overlap until its batch calls are done (see {@link #randomInterleavingsBesideThreeOverlappingInteractiveCallers}).
+     */
+    static long run(long seed, boolean overlapping) throws Exception {
         var r = new Random(seed);
         String device = "prop-" + seed;
         var book = new Book(r.nextLong());
@@ -1242,15 +1336,28 @@ class GpuGateStateTest {
             case 1 -> Duration.ofMillis(2);
             default -> Duration.ofMillis(5);
         };
-        GpuGate g = new GpuGate(device, linger, maxPark);
+        // a call parked more than half of it is starved: so some runs' calls are, and some never
+        Duration starveWindow = switch (r.nextInt(3)) {
+            case 0 -> Duration.ZERO;
+            case 1 -> Duration.ofMillis(4);
+            default -> GpuGate.DEFAULT_STARVE_WINDOW;
+        };
+        if (overlapping) {   // only the starvation bound lets a parked batch call go on, its window short or longer
+            maxPark = Duration.ZERO;
+            starveWindow = r.nextBoolean() ? Duration.ofMillis(4) : Duration.ofMillis(20);
+        }
+        GpuGate g = new GpuGate(device, linger, maxPark, starveWindow);
         var escaped = new CopyOnWriteArrayList<Throwable>();
         var turns = new CopyOnWriteArrayList<GpuGate.Turn>();          // every turn given out
         var ownTurns = new CopyOnWriteArrayList<GpuGate.Turn>();       // those known to hold a batch turn of their own
         var liveEnters = new AtomicLong();
         var interactiveEnters = new AtomicLong();
         var yieldThreads = new ConcurrentHashMap<GpuGate.Turn, Set<Thread>>();   // each turn's yield points' threads
-        int batchWorkers = 1 + r.nextInt(3), higherWorkers = 1 + r.nextInt(3);
+        int batchWorkers = 1 + r.nextInt(3), higherWorkers = overlapping ? 3 : 1 + r.nextInt(3);
         var go = new CountDownLatch(1);
+        var batchDone = new CountDownLatch(batchWorkers);   // the overlapping callers' work runs until it is down
+        var callersCalls = new AtomicLong[higherWorkers];
+        var worstEnter = new AtomicLong();                   // the longest an overlapping caller took to enter
         List<Thread> threads = new ArrayList<>();
         for (int w = 0; w < batchWorkers; w++) {
             var script = new Random(r.nextLong());
@@ -1258,14 +1365,53 @@ class GpuGateStateTest {
             threads.add(Thread.ofPlatform().unstarted(() -> {
                 try {
                     go.await();
-                    batchWorker(g, worker, script, turns, ownTurns, liveEnters, yieldThreads, escaped);
+                    batchWorker(g, worker, script, turns, ownTurns, liveEnters, yieldThreads, escaped, overlapping);
                 } catch (Throwable e) {
                     escaped.add(e);
+                } finally {
+                    batchDone.countDown();
                 }
             }));
         }
         for (int w = 0; w < higherWorkers; w++) {
             var script = new Random(r.nextLong());
+            var calls = callersCalls[w] = new AtomicLong();
+            boolean livesToo = w == 0;
+            if (overlapping) {
+                threads.add(Thread.ofPlatform().unstarted(() -> {
+                    try {
+                        go.await();
+                        // hand over hand: the next call opened before the last one closes, so this caller's work
+                        // never stops until the batch calls are done
+                        interactiveEnters.incrementAndGet();
+                        var t = g.enter(WorkClass.INTERACTIVE, "a chat");
+                        turns.add(t);
+                        while (batchDone.getCount() > 0) {
+                            busy(script.nextInt(200));
+                            if (livesToo && script.nextInt(10) == 0) {   // a short live call, now and then
+                                liveEnters.incrementAndGet();
+                                try (var live = g.enter(WorkClass.LIVE, "a voice turn")) {
+                                    turns.add(live);
+                                    busy(script.nextInt(100));
+                                }
+                            }
+                            interactiveEnters.incrementAndGet();
+                            long t0 = System.nanoTime();
+                            var next = g.enter(WorkClass.INTERACTIVE, "a chat");
+                            worstEnter.accumulateAndGet(System.nanoTime() - t0, Math::max);
+                            turns.add(next);
+                            t.close();
+                            calls.incrementAndGet();
+                            t = next;
+                        }
+                        t.close();
+                        calls.incrementAndGet();
+                    } catch (Throwable e) {
+                        escaped.add(e);
+                    }
+                }));
+                continue;
+            }
             threads.add(Thread.ofPlatform().unstarted(() -> {
                 try {
                     go.await();
@@ -1316,6 +1462,7 @@ class GpuGateStateTest {
         } finally {
             running.set(false);
             sampler.join(10_000);
+            while (batchDone.getCount() > 0) batchDone.countDown();   // a run failed: its callers stop too
         }
 
         assertEquals(List.of(), escaped, "escaped");
@@ -1329,7 +1476,7 @@ class GpuGateStateTest {
 
         // the gate's totals are the sums of the jobs said at their closes, one for each batch turn
         List<String> summaries = new ArrayList<>();
-        long yields = 0, maxParkSteps = 0;
+        long yields = 0, maxParkSteps = 0, starvedSteps = 0;
         synchronized (book.lines) {
             for (String line : book.lines) {
                 Matcher m = SUMMARY_LINE.matcher(line);
@@ -1337,6 +1484,7 @@ class GpuGateStateTest {
                 summaries.add(line.substring(("GPU " + device + ": ").length()));
                 yields += Long.parseLong(m.group(2));
                 maxParkSteps += Long.parseLong(m.group(3));
+                if (m.group(4) != null) starvedSteps += Long.parseLong(m.group(4));
             }
         }
         assertEquals(List.of(), book.errors, "a move the table doesn't have");
@@ -1346,19 +1494,32 @@ class GpuGateStateTest {
                 "a job said for each batch or background turn, once: " + summaries);
         assertEquals(s.yields(), yields, "yields");
         assertEquals(s.maxParkSteps(), maxParkSteps, "maxPark steps");
+        assertEquals(s.starvedSteps(), starvedSteps, "starved steps");
+        if (starveWindow.isZero()) assertEquals(0, s.starvedSteps(), "no bound, no starved step");
+        if (overlapping) {
+            assertEquals(0, s.maxParkSteps(), "no maxPark: " + s);
+            for (int w = 0; w < higherWorkers; w++)
+                assertTrue(callersCalls[w].get() > 0, "caller " + w + " made no call: " + s);
+            // never held up: the gate's lock its only wait, wide for a loaded machine's scheduling
+            assertTrue(worstEnter.get() < TimeUnit.MILLISECONDS.toNanos(250),
+                    "an interactive caller waited " + worstEnter.get() / 1e6 + " ms to enter");
+        }
         assertTrue(s.parks() >= s.yields() && s.parks() <= s.yields() + s.batchTurns() + s.backgroundTurns(),
                 "parks: each a yield, or one at a call's start: " + s);
-        assertTrue(s.maxParkSteps() <= s.parks() && s.longestPark().compareTo(s.parked()) <= 0,
-                "a maxPark step ends a park; the longest park is one of them: " + s);
+        assertTrue(s.maxParkSteps() + s.starvedSteps() <= s.parks() && s.longestPark().compareTo(s.parked()) <= 0,
+                "a maxPark or starved step ends a park; the longest park is one of them: " + s);
         for (var t : ownTurns) {   // a job's own figures fit together, and within the gate's
             var j = t.job();
-            assertTrue(j.yields() <= j.yieldPoints() && j.maxParkSteps() <= j.yields() + 1
+            assertTrue(j.yields() <= j.yieldPoints() && j.maxParkSteps() + j.starvedSteps() <= j.yields() + 1
                     && j.longestPark().compareTo(j.waited()) <= 0 && j.longestPark().compareTo(s.longestPark()) <= 0,
                     j + " in " + s);
         }
         // background work has no bound: none of its calls ran a step for maxPark; each one that started had a turn
         var backgrounds = ownTurns.stream().filter(t -> t.priority() == WorkClass.BACKGROUND).toList();
-        for (var t : backgrounds) assertEquals(0, t.job().maxParkSteps(), t.job().toString());
+        for (var t : backgrounds) {
+            assertEquals(0, t.job().maxParkSteps(), t.job().toString());
+            assertEquals(0, t.job().starvedSteps(), t.job().toString());
+        }
         assertTrue(s.backgroundTurns() >= backgrounds.size(), backgrounds.size() + " background calls ran in " + s);
         var unclaimed = new ArrayList<>(summaries);
         for (var t : ownTurns)
@@ -1370,6 +1531,7 @@ class GpuGateStateTest {
         last.yieldPoint(() -> false);
         last.close();
         assertEquals(last.job(), g.stats().lastJob());
+        return s.starvedSteps();
     }
 
     /**
@@ -1381,11 +1543,12 @@ class GpuGateStateTest {
      */
     static void batchWorker(GpuGate g, int worker, Random script, List<GpuGate.Turn> turns,
                             List<GpuGate.Turn> ownTurns, AtomicLong liveEnters,
-                            Map<GpuGate.Turn, Set<Thread>> yieldThreads, List<Throwable> escaped)
+                            Map<GpuGate.Turn, Set<Thread>> yieldThreads, List<Throwable> escaped,
+                            boolean batchOnly)
             throws InterruptedException {
         for (int j = 0, jobs = 1 + script.nextInt(4); j < jobs; j++) {
             var stop = new AtomicBoolean(script.nextInt(5) == 0);
-            WorkClass priority = script.nextInt(3) == 0 ? WorkClass.BACKGROUND : WorkClass.BATCH;
+            WorkClass priority = script.nextInt(3) == 0 && !batchOnly ? WorkClass.BACKGROUND : WorkClass.BATCH;
             GpuGate.Turn t;
             try {
                 t = g.enter(priority, "job-" + worker + "-" + j, stop::get);
@@ -1403,7 +1566,9 @@ class GpuGateStateTest {
             for (int k = 0; k < steps; k++) {
                 if (k == cancelAt) {
                     var closeIt = t;
-                    boolean stopIt = script.nextBoolean();
+                    // beside overlapping callers, as fornax-core's cancel: higher work never ends to free a park
+                    // closed under its call without a stop
+                    boolean stopIt = script.nextBoolean() || batchOnly;
                     canceller = Thread.ofPlatform().start(() -> {
                         if (stopIt) stop.set(true);
                         closeIt.wake();

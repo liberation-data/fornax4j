@@ -1381,8 +1381,8 @@ public final class FornaxServer implements AutoCloseable {
      * {@code /health}'s {@code gpu}: each device's GPU gate ({@link GpuGate}) by its key, with what runs on it now
      * ({@code state}: idle, live, interactive, batch, batch parked, background or background parked), the calls running
      * and waiting, the turns of each class, batch and background work's parks: how many, how many of them at a yield
-     * point, their time in all and the longest, and the steps a long park let run, and the last batch or background
-     * call's summary ({@link #job}).
+     * point, their time in all and the longest, and the steps a long park or a starved call's let run, and the last
+     * batch or background call's summary ({@link #job}).
      */
     static Map<String, Object> gpuGates() {
         Map<String, Object> out = new java.util.TreeMap<>();
@@ -1394,7 +1394,7 @@ public final class FornaxServer implements AutoCloseable {
                 "live_turns", g.liveTurns(), "interactive_turns", g.interactiveTurns(), "batch_turns", g.batchTurns(),
                 "background_turns", g.backgroundTurns(), "parks", g.parks(), "yields", g.yields(),
                 "parked_ms", millis(g.parked()), "longest_park_ms", millis(g.longestPark()), "max_park_steps", g.maxParkSteps(),
-                "last_job", job(g.lastJob()))));
+                "starved_steps", g.starvedSteps(), "last_job", job(g.lastJob()))));
         return out;
     }
 
@@ -1406,7 +1406,7 @@ public final class FornaxServer implements AutoCloseable {
         if (j == null) return null;
         return Json.obj("what", j.what(), "yield_points", j.yieldPoints(), "yields", j.yields(),
                 "waited_ms", millis(j.waited()), "longest_park_ms", millis(j.longestPark()),
-                "max_park_steps", j.maxParkSteps());
+                "max_park_steps", j.maxParkSteps(), "starved_steps", j.starvedSteps());
     }
 
     private static double millis(Duration d) { return d.toNanos() / 1e6; }
