@@ -221,6 +221,30 @@ class ResolvedTest {
     }
 
     /**
+     * A split GGUF is all its files, by a path to its first file as by its reference: a path's model is loaded with
+     * the later files beside it, so they are part of what it resolves to.
+     */
+    @Test void aSplitGgufByPathIsAllItsFilesAsByReference() throws Exception {
+        byte[] first = InProcessDownloadTest.chatGguf(2048), second = new byte[]{4, 5, 6};
+        String commit = "c".repeat(40), one = "tiny-Q4_K_M-00001-of-00002.gguf", two = "tiny-Q4_K_M-00002-of-00002.gguf";
+        Path root = dir.resolve("hf");
+        Path link = cached(root, REPO, commit, one, first, sha256(first));
+        cached(root, REPO, commit, two, second, sha256(second));
+        var hub = hub(root);
+        Resolved ref = models(hub, false, REPO + ":Q4_K_M").resolve(REPO + ":Q4_K_M", Capability.CHAT, false);
+        assertEquals(2, ref.files().size(), ref.toString());
+        Resolved byPath = models(hub, false, link.toString()).resolve(link.toString(), Capability.CHAT, false);
+        assertEquals(ref, byPath);
+
+        Path local = Files.createDirectories(dir.resolve("local"));   // outside the cache: by path, each file
+        Files.write(local.resolve(one), first);
+        Files.write(local.resolve(two), second);
+        Resolved here = models(hub, false, local.resolve(one).toString()).resolve(local.resolve(one).toString(), Capability.CHAT, false);
+        assertEquals(List.of("file:" + local.resolve(one).toRealPath(), "file:" + local.resolve(two).toRealPath()),
+                here.files().stream().map(Resolved.File::id).toList());
+    }
+
+    /**
      * A GGUF transcription model is the file in the role finding it gives it ({@code model}), by reference as by a path
      * to its file in the cache: one file, one identity, however it is named.
      */

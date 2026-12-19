@@ -904,8 +904,8 @@ public final class LocalModels {
     /**
      * The model a name names, for use, resolved to its files ({@link Resolved}) without downloading or loading anything,
      * so that a caller can decide on the model itself, however it was named, before either. Refused as {@link #find}
-     * refuses the name. A path is resolved to the file it names ({@link Resolved.File}: by its content hash in the Hub
-     * cache, else by its real path); any other name to the files a download of it fetches (a
+     * refuses the name. A path is resolved to the file it names, and a split GGUF's first file to its later files
+     * beside it too ({@link Resolved.File}: by its content hash in the Hub cache, else by its real path); any other name to the files a download of it fetches (a
      * catalogue set's, a model known by name's reference's, or the files a reference's tag picks), each as the disk has
      * it or, for one not downloaded, as the Hub names it now: its commit and hash, asked for as a download asks for them.
      * So only a model not wholly on disk asks the Hub, as {@link #find} would to download it, and never with
@@ -926,8 +926,17 @@ public final class LocalModels {
         if (!fetch && !downloaded(model, use)) findDownloaded(model, use);   // throws, saying it isn't on disk
         String name = canonical(model, use);
         String role = use == Capability.TRANSCRIPTION ? "model" : "gguf";
-        if (ModelReferences.isPath(name))
-            return new Resolved(model, use, List.of(onDisk(role, Path.of(name), null)), f, null, true);
+        if (ModelReferences.isPath(name)) {
+            Path file = Path.of(name);
+            List<Resolved.File> files = new java.util.ArrayList<>(List.of(onDisk(role, file, null)));
+            List<String> parts = GgufFiles.allParts(List.of(String.valueOf(file.getFileName())));
+            if (parts.get(0).equals(String.valueOf(file.getFileName())))   // a split GGUF's later files load beside it
+                for (String later : parts.subList(1, parts.size())) {
+                    Resolved.File part = onDisk(later, file.resolveSibling(later), null);
+                    files.add(part.as(part.path().orElse(later)));   // in the role its reference gives it
+                }
+            return new Resolved(model, use, files, f, null, true);
+        }
         if (!fetch && !f.files().isEmpty() && filesOnDisk(f).isEmpty())   // found before, gone since: not resolved to a download
             throw notOnDisk(f.id(), downloadName(f.id()));
         ModelSet set;
