@@ -8,6 +8,7 @@ import java.io.InterruptedIOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.AsynchronousCloseException;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.ReadableByteChannel;
 import java.nio.file.Files;
@@ -255,5 +256,105 @@ class FileHashesTest {
         assertTrue(refused.getMessage().contains("changed"), refused.getMessage());
         assertEquals(FileHashes.TRIES, hashes.hashed());
         assertThrows(UncheckedIOException.class, () -> hashes.withGitSha1(file));
+    }
+
+    /**
+     * An open that doesn't return by its deadline (a file that became a pipe, a stalled mount) fails its hash then, even
+     * while the open stays stuck, and frees the file: a later asker starts a hash of its own.
+     */
+    @Test void anOpenPastItsDeadlineFreesTheFile() throws Exception {
+        Path file = Files.writeString(dir.resolve("f"), "contents");
+        CountDownLatch opening = new CountDownLatch(1), release = new CountDownLatch(1);
+        AtomicInteger opens = new AtomicInteger();
+        var hashes = new FileHashes(8, p -> {}, Duration.ofMillis(200), p -> {
+            if (opens.getAndIncrement() == 0) {   // the first open stalls until released
+                opening.countDown();
+                try { release.await(); } catch (InterruptedException e) { throw new InterruptedIOException(); }
+            }
+            return FileChannel.open(p);
+        });
+        ExecutorService pool = Executors.newFixedThreadPool(2, Thread.ofPlatform().daemon().factory());   // the stuck one isn't waited for
+        try {
+            Future<String> stuck = pool.submit(() -> hashes.sha256(file));
+            assertTrue(opening.await(5, TimeUnit.SECONDS));
+            Future<String> waiter = pool.submit(() -> hashes.sha256(file));
+            var failed = assertThrows(ExecutionException.class, () -> waiter.get(4, TimeUnit.SECONDS));
+            assertTrue(failed.getCause().getMessage().contains("deadline"), failed.getCause().getMessage());
+            String later = assertTimeoutPreemptively(Duration.ofSeconds(4), () -> hashes.sha256(file),
+                    "a later asker isn't held by the stuck open");
+            assertEquals(sha256("contents".getBytes()), later);
+            assertFalse(stuck.isDone(), "the first open is still stuck");
+            release.countDown();
+            var stuckFailed = assertThrows(ExecutionException.class, () -> stuck.get(5, TimeUnit.SECONDS));
+            assertTrue(stuckFailed.getCause().getMessage().contains("deadline"), stuckFailed.getCause().getMessage());
+        } finally {
+            release.countDown();
+            pool.shutdown();
+        }
+    }
+
+    /** Askers waiting on a hash that runs past its deadline fail with it, together, rather than each taking a deadline in turn. */
+    @Test void askersOfAStalledFileFailTogether() throws Exception {
+        Path file = Files.writeString(dir.resolve("f"), "contents");
+        var hashes = new FileHashes(8, p -> {}, Duration.ofMillis(300), p -> new Stalled());
+        int askers = 4;
+        CountDownLatch go = new CountDownLatch(1);
+        List<Future<String>> asked = new ArrayList<>();
+        try (ExecutorService pool = Executors.newFixedThreadPool(askers)) {
+            for (int i = 0; i < askers; i++) asked.add(pool.submit(() -> { go.await(); return hashes.sha256(file); }));
+            long start = System.nanoTime();
+            go.countDown();
+            for (Future<String> f : asked) {
+                var failed = assertThrows(ExecutionException.class, () -> f.get(20, TimeUnit.SECONDS));
+                assertTrue(failed.getCause().getMessage().contains("deadline"), failed.getCause().getMessage());
+            }
+            long took = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            // one deadline is the base and a second for the file's size, about 1.3 s: one each in turn would be over 5 s
+            assertTrue(took < 3_500, "took " + took + " ms");
+        }
+        assertEquals(1, hashes.hashed(), "one read, its failure shared");
+    }
+
+    /** A read that stops when the reading thread is interrupted. */
+    static final class StopsOnInterrupt implements ReadableByteChannel {
+        final CountDownLatch reading = new CountDownLatch(1);
+        volatile boolean open = true;
+
+        @Override public int read(ByteBuffer b) throws IOException {
+            reading.countDown();
+            try { new CountDownLatch(1).await(); } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                open = false;
+                throw new ClosedByInterruptException();
+            }
+            return -1;
+        }
+
+        @Override public boolean isOpen() { return open; }
+
+        @Override public void close() { open = false; }
+    }
+
+    /** A hasher interrupted while it reads says so; an asker waiting on it isn't failed by that, and hashes the file itself. */
+    @Test void anInterruptedHashersWaiterTakesOver() throws Exception {
+        Path file = Files.writeString(dir.resolve("f"), "contents");
+        StopsOnInterrupt first = new StopsOnInterrupt();
+        AtomicInteger opens = new AtomicInteger();
+        var hashes = new FileHashes(8, p -> {}, FileHashes.DEFAULT_BASE,
+                p -> opens.getAndIncrement() == 0 ? first : FileChannel.open(p));
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            var hashing = new java.util.concurrent.atomic.AtomicReference<Thread>();
+            Future<String> hasher = pool.submit(() -> { hashing.set(Thread.currentThread()); return hashes.sha256(file); });
+            assertTrue(first.reading.await(5, TimeUnit.SECONDS));
+            Future<String> waiter = pool.submit(() -> hashes.sha256(file));
+            Thread.sleep(200);   // in its wait
+            hashing.get().interrupt();
+            var stopped = assertThrows(ExecutionException.class, () -> hasher.get(5, TimeUnit.SECONDS));
+            var cause = assertInstanceOf(InterruptedIOException.class, stopped.getCause().getCause());
+            assertTrue(cause.getMessage().contains("interrupted"), cause.getMessage());
+            assertFalse(stopped.getCause().getMessage().contains("null"), stopped.getCause().getMessage());
+            assertEquals(sha256("contents".getBytes()), waiter.get(5, TimeUnit.SECONDS));
+        }
+        assertEquals(2, hashes.hashed());
     }
 }

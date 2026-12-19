@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
+import java.nio.channels.ClosedByInterruptException;
 import java.nio.channels.FileChannel;
 import java.nio.channels.ReadableByteChannel;
 import java.nio.file.Files;
@@ -25,6 +26,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 /**
@@ -112,6 +114,8 @@ final class FileHashes {
      * {@link #MIN_RATE}: one not done by then fails. A file that changes while it is read is read again, up to
      * {@link #TRIES} times, and then its hash fails: a hash is given only for bytes that held still while read. An
      * asker of a file another is hashing waits for that hash, until its deadline, and stops waiting when interrupted.
+     * When that hash fails, its waiters fail with it, all at once; only when it failed because its own thread was
+     * interrupted does a waiter hash the file itself.
      *
      * @throws UncheckedIOException when the file can't be read, isn't a regular file, changes each time it is read,
      *                              or isn't read by its deadline, or the asker is interrupted while it waits
@@ -154,10 +158,10 @@ final class FileHashes {
                 continue;
             }
             try {
-                Hashes h = read(real, git, mine.until());
+                Hashes h = read(real, git, mine);
                 mine.hashes().complete(h);
                 return h;
-            } catch (RuntimeException | Error e) {   // either way, its waiters ask again
+            } catch (RuntimeException | Error e) {   // its waiters fail with it, or ask again (await)
                 mine.hashes().completeExceptionally(e);
                 throw e;
             } finally {
@@ -166,7 +170,12 @@ final class FileHashes {
         }
     }
 
-    /** Waits for another asker's hash of a file, until a little past its deadline, and as long as this one isn't interrupted. */
+    /**
+     * Waits for another asker's hash of a file, until a little past its deadline, and as long as this one isn't
+     * interrupted. When that hash failed on the file (it isn't a regular file, changed each time it was read, wasn't
+     * read by its deadline, or couldn't be read), this fails the same way at once; when it failed otherwise, its own
+     * thread interrupted or an error of its own, this returns, and the file is asked of again.
+     */
     private static void await(Path real, Running other) {
         long left = other.until() - System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         try {
@@ -176,18 +185,21 @@ final class FileHashes {
             throw new UncheckedIOException(new InterruptedIOException(real + ": interrupted while waiting for its hash"));
         } catch (TimeoutException e) {
             throw new UncheckedIOException(new IOException(real + ": its hash wasn't done by its deadline"));
-        } catch (ExecutionException | CancellationException e) { /* failed: asked again */ }
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof UncheckedIOException u && !(u.getCause() instanceof InterruptedIOException))
+                throw new UncheckedIOException(u.getCause().getMessage(), u.getCause());   // the file's failure is shared
+        } catch (CancellationException e) { /* asked again */ }
     }
 
     /** Reads a file until its bytes hold still while read, up to {@link #TRIES} times; keeps and gives their hashes. */
-    private Hashes read(Path real, boolean git, long until) {
+    private Hashes read(Path real, boolean git, Running mine) {
         for (int i = 0; i < TRIES; i++) {
             Stamp before = stamp(real);
             Optional<Hashes> kept = kept(real, before, git);   // finished between the look above and this one's turn
             if (kept.isPresent()) return kept.get();
             hashed.incrementAndGet();
             starting.accept(real);
-            Hashes h = digest(real, before.size(), git, until);
+            Hashes h = digest(real, before.size(), git, mine);
             if (h != null && before.equals(stamp(real))) {
                 synchronized (done) { done.put(real, new Done(before, h)); }
                 return h;
@@ -225,43 +237,57 @@ final class FileHashes {
 
     /**
      * Its SHA-256, and git's hash of it too where asked, as of {@code size} bytes, in one read; null when it doesn't
-     * have that many bytes (it changed). Fails when not done by {@code until}: the file is closed then, which ends a
-     * read that waits.
+     * have that many bytes (it changed). Fails when not done by the hash's deadline, which is set before the file is
+     * opened: then the file is closed, which ends a read that waits, and the hash fails and lets its file go at once,
+     * for its waiters and later askers, even while an open that waits (a pipe, a stalled mount) holds this thread.
      */
-    private Hashes digest(Path real, long size, boolean git, long until) {
+    private Hashes digest(Path real, long size, boolean git, Running mine) {
         if (!Files.isRegularFile(real))
             throw new UncheckedIOException(new IOException(real + " isn't a regular file: only a regular file is hashed"));
         AtomicBoolean late = new AtomicBoolean();
+        AtomicReference<ReadableByteChannel> opened = new AtomicReference<>();
+        ScheduledFuture<?> deadline = DEADLINES.schedule(() -> {
+            late.set(true);
+            close(opened.get());
+            mine.hashes().completeExceptionally(late(real));
+            running.remove(real, mine);
+        }, mine.until() - System.nanoTime(), TimeUnit.NANOSECONDS);
         try (ReadableByteChannel in = reader.open(real)) {
-            ScheduledFuture<?> deadline = DEADLINES.schedule(() -> {
-                late.set(true);
-                try { in.close(); } catch (IOException e) { /* closed either way */ }
-            }, until - System.nanoTime(), TimeUnit.NANOSECONDS);
-            try {
-                var sha256 = java.security.MessageDigest.getInstance("SHA-256");
-                var sha1 = git ? java.security.MessageDigest.getInstance("SHA-1") : null;
-                if (sha1 != null) sha1.update(("blob " + size + "\0").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
-                ByteBuffer buf = ByteBuffer.allocate(1 << 16);
-                long read = 0;
-                for (int n; (n = in.read(buf.clear())) >= 0; ) {
-                    if (late.get() || System.nanoTime() - until > 0) throw late(real);
-                    read += n;
-                    if (read > size) return null;   // longer than it was: changed
-                    sha256.update(buf.array(), 0, n);
-                    if (sha1 != null) sha1.update(buf.array(), 0, n);
-                }
-                if (read != size) return null;
-                var hex = java.util.HexFormat.of();
-                return new Hashes(hex.formatHex(sha256.digest()), sha1 == null ? null : hex.formatHex(sha1.digest()));
-            } finally {
-                deadline.cancel(false);
+            opened.set(in);
+            if (late.get()) throw late(real);   // opened after its deadline
+            var sha256 = java.security.MessageDigest.getInstance("SHA-256");
+            var sha1 = git ? java.security.MessageDigest.getInstance("SHA-1") : null;
+            if (sha1 != null) sha1.update(("blob " + size + "\0").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            ByteBuffer buf = ByteBuffer.allocate(1 << 16);
+            long read = 0;
+            for (int n; (n = in.read(buf.clear())) >= 0; ) {
+                if (late.get() || System.nanoTime() - mine.until() > 0) throw late(real);
+                read += n;
+                if (read > size) return null;   // longer than it was: changed
+                sha256.update(buf.array(), 0, n);
+                if (sha1 != null) sha1.update(buf.array(), 0, n);
             }
+            if (read != size) return null;
+            var hex = java.util.HexFormat.of();
+            return new Hashes(hex.formatHex(sha256.digest()), sha1 == null ? null : hex.formatHex(sha1.digest()));
         } catch (IOException e) {
             if (late.get()) throw late(real);
+            if (e instanceof ClosedByInterruptException || e instanceof InterruptedIOException) {
+                var stopped = new InterruptedIOException(real + ": interrupted while it was read, so it has no hash");
+                stopped.initCause(e);
+                throw new UncheckedIOException(stopped);
+            }
             throw new UncheckedIOException(real + ": " + e.getMessage(), e);
         } catch (java.security.NoSuchAlgorithmException e) {
             throw new IllegalStateException(e);   // every JDK has both
+        } finally {
+            deadline.cancel(false);
         }
+    }
+
+    private static void close(ReadableByteChannel in) {
+        if (in == null) return;
+        try { in.close(); } catch (IOException e) { /* closed either way */ }
     }
 
     private UncheckedIOException late(Path real) {

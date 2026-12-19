@@ -62,7 +62,14 @@ public final class Resolved {
     /** The largest file the Hub keeps in git: any larger one is in LFS. */
     static final long GIT_FILE_MAX = 10L << 20;
 
-    /** One file of a resolved model, in its role ({@code gguf}, {@code mmproj}, {@code vae}, ...). */
+    /**
+     * One file of a resolved model, in its role ({@code gguf}, {@code mmproj}, {@code vae}, ...).
+     *
+     * <p>{@link #equals} and {@link #hashCode} compare its {@link #id()}, so, as {@link #id()} does, they can throw
+     * {@link java.io.UncheckedIOException} the first time they need the id of an LFS file copied into its snapshot and
+     * the file can't be read; so can {@link Resolved#equals}, {@link Resolved#hashCode} and {@link Resolved#identity()},
+     * which compare its files.
+     */
     public static final class File {
         private final String role;
         /** Where it came from. {@code named}: the repo as the Hub was asked for it, which a download asks for again; {@code repo}: in lower case. */
@@ -220,6 +227,9 @@ public final class Resolved {
          * <p>A git-kept file's id is git's hash in every state, before its download and after, so values stay equal
          * across states of the cache; that hash locates the file and checks its download, but doesn't pin its exact
          * contents. A rule, list or record that pins contents matches {@link #contentId()}, not this.
+         *
+         * @throws java.io.UncheckedIOException when its id has to be worked out (a copy whose SHA-256 isn't known yet)
+         *                                      and the file can't be read, as {@link #sha256()} throws it
          */
         public String id() {
             String known = id.get();
