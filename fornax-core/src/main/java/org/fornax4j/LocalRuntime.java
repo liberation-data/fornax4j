@@ -469,7 +469,9 @@ public final class LocalRuntime implements AutoCloseable {
      * as it did before there was a gate. Set once, by whoever embeds the runtime, before its first call: it is never
      * replaced or removed (a runtime with another gate, or none, is another runtime), and once anything has been asked
      * of the runtime with no gate, none is set, so that nothing found, decided or loaded without a gate is ever used
-     * under one. See {@link Gate} for what it covers.
+     * under one. Reading what a model's header says ({@link #facts}, {@link LocalModels#gguf}, a model opened, sizes for
+     * a use no provider here runs) asks nothing of it: a gate set after decides on the model before it is read again.
+     * See {@link Gate} for what it covers.
      *
      * @throws IllegalStateException for a gate set already, or a runtime used already with none
      */

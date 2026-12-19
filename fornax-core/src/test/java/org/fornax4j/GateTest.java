@@ -140,6 +140,26 @@ class GateTest {
     }
 
     /**
+     * A header read before a gate (a model's facts and GGUF, a model opened, a size where no provider runs the use) is
+     * no use: a gate is set after it, and decides on the model before it is read again or leased, a model opened before
+     * it included.
+     */
+    @Test void aGateIsSetAfterHeaderReads() throws Exception {
+        String local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString();
+        assertNotNull(runtime.facts(local, Capability.CHAT));
+        assertTrue(runtime.models().gguf(local, Capability.CHAT).isPresent());
+        assertEquals(LocalRuntime.Sizes.UNKNOWN, runtime.sizes(local, Capability.IMAGE));
+        Chat opened = (Chat) provider.open(local);
+        List<Gate.Kind> kinds = new CopyOnWriteArrayList<>();
+        gate((model, kind) -> kinds.add(kind));
+        assertTrue(runtime.gated());
+        runtime.facts(local, Capability.CHAT);
+        opened.chat(List.of(Message.user("hi")));
+        assertEquals(List.of(Gate.Kind.INFO, Gate.Kind.RUN), kinds);
+        assertEquals(1, provider.loaded.size());
+    }
+
+    /**
      * {@code path}, on a runtime asked nothing before it, trying to set a gate as it leases its model (after what it found
      * with no gate, and before the pool), and once it is done: refused each time, so that what it found with no decision
      * never loads, nor is lent or pinned, under a gate. It goes on as with none: its model loaded under its name.
