@@ -7,7 +7,7 @@
     <artifactId>metal-smoke</artifactId>
     <version>1</version>
     <properties>
-        <fornax.version>0.4.3</fornax.version>
+        <fornax.version>0.4.5</fornax.version>
     </properties>
     <!-- The BOM names the natives jar at its own version (#795), which may be an earlier release's. -->
     <dependencyManagement>

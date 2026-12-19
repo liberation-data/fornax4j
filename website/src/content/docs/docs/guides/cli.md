@@ -24,7 +24,7 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
 
   `jbang app install fornax@fornax4j` puts it on your `PATH` as `fornax`. The aliases are in
   [jbang-catalog.json](https://github.com/liberation-data/fornax4j/blob/main/jbang-catalog.json), and run
-  `org.fornax4j:fornax-cli`, which JBang can also run by those coordinates: `jbang org.fornax4j:fornax-cli:0.4.3 chat qwen3-4b`
+  `org.fornax4j:fornax-cli`, which JBang can also run by those coordinates: `jbang org.fornax4j:fornax-cli:0.4.5 chat qwen3-4b`
   (add `--java 22+ -R--enable-native-access=ALL-UNNAMED`, as the aliases do).
 - **With install.sh**, on Linux x86_64 or an Apple-silicon Mac, for a machine with no JBang, such
   as a server. It downloads the `fornax-cli` zip for your platform from the
@@ -53,7 +53,7 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
   made under your umask: `fornax` and `fornax/server` lose group and others' write, and it says which it changed.
   It touches nothing inside `server`: the server makes `hosts` and each machine's folder in it `700` itself. Run it
   again to update;
-  `FORNAX_VERSION=0.4.3` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
+  `FORNAX_VERSION=0.4.5` installs that release, and `FORNAX_HOME` and `FORNAX_BIN_DIR` move the two folders
   (`XDG_DATA_HOME`, if set, moves the first to `$XDG_DATA_HOME/fornax`). To uninstall, delete those two:
   `~/.local/share/fornax` and `~/.local/bin/fornax` (on macOS, also `~/Library/Application Support/fornax`, where
   `fornax server` saves its pins).
@@ -65,13 +65,13 @@ fornax video ltx-2.5-distilled "a fox in the snow at dusk"   # a clip with sound
 
   ```sh
   git clone https://github.com/liberation-data/fornax4j.git && cd fornax4j
-  native/build.sh vulkan               # the engines, or skip this and add -Pfornax.cli.nativesVersion=0.4.3 below
+  native/build.sh vulkan               # the engines, or skip this and add -Pfornax.cli.nativesVersion=0.4.5 below
   ./gradlew :fornax-cli:installDist      # -> fornax-cli/build/install/fornax-cli/bin/fornax and lib/
   export PATH="$PWD/fornax-cli/build/install/fornax-cli/bin:$PATH"
   ```
 
   The distribution's `lib/` holds the Fornax4j jars and the natives jar for each platform built in `build/native/`.
-  `-Pfornax.cli.nativesVersion=0.4.3` takes this platform's natives jar from Maven Central instead. Copy the
+  `-Pfornax.cli.nativesVersion=0.4.5` takes this platform's natives jar from Maven Central instead. Copy the
   `fornax-cli` folder anywhere; `bin/fornax` can also be reached through a symlink.
 
 `fornax info` shows which Java, engines and cache it uses, and the devices models would run on: its Backend line names
