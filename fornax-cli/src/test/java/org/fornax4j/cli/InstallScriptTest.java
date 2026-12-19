@@ -6,6 +6,7 @@ import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -13,11 +14,14 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -40,7 +44,10 @@ class InstallScriptTest {
     @TempDir Path tmp;
     Path home;
     Path dist;
-    /** The shell install() runs the script with. */
+    /**
+     * The shell install() runs the script with, and its options ("bash --posix"); with -s last ("zsh -s"), the script
+     * goes to it on stdin, as it does from curl ... | zsh.
+     */
     String shell = "sh";
 
     record Run(int code, String output) {}
@@ -83,11 +90,14 @@ class InstallScriptTest {
     }
 
     Run install(Path script, Map<String, String> env) throws Exception {
-        var pb = new ProcessBuilder(shell, script.toString()).redirectErrorStream(true);
+        boolean piped = shell.endsWith(" -s");
+        List<String> command = new ArrayList<>(List.of(shell.split(" ")));
+        if (!piped) command.add(script.toString());
+        var pb = new ProcessBuilder(command).redirectErrorStream(true);
         Map<String, String> e = pb.environment();
         for (String v : List.of("FORNAX_JAVA", "FORNAX_HOME", "FORNAX_BIN_DIR", "FORNAX_VERSION", "XDG_DATA_HOME",
-                "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "XDG_CONFIG_HOME", "FORNAX_TEST_ROOT",
-                "FORNAX_TEST_JAVA_HOME", "FORNAX_DATA_DIR")) e.remove(v);
+                "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "XDG_CONFIG_HOME", "XDG_DATA_DIRS",
+                "XDG_CONFIG_DIRS", "FORNAX_TEST_ROOT", "FORNAX_TEST_JAVA_HOME", "FORNAX_DATA_DIR")) e.remove(v);
         e.put("HOME", home.toString());
         e.put("JAVA_HOME", Path.of(LauncherTest.java()).getParent().getParent().toString());
         e.put("FORNAX_DIST_URL", "file://" + dist);
@@ -95,11 +105,47 @@ class InstallScriptTest {
         e.put("FORNAX_TEST_JAVA_HOME", script(tmp.resolve("no-java-home/java_home"), "exit 1\n").toString());
         e.putAll(env);
         Process p = pb.start();
+        // fed beside the read below, as curl feeds it: a pipe may hold less than the script (16 KiB at first on macOS),
+        // and a shell that stops early leaves the rest unread, as curl's
+        var stdin = p.getOutputStream();
+        if (!piped) stdin.close();
+        else Thread.startVirtualThread(() -> {
+            try (stdin) { Files.copy(script, stdin); } catch (IOException ignored) {}
+        });
         String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         return new Run(p.waitFor(), out);
     }
 
     Run install() throws Exception { return install(Map.of()); }
+
+    /** install(env) on Linux: uname stood in for, first on PATH (before any PATH env gives), so a Mac runs it too. */
+    Run installOnLinux(Map<String, String> env) throws Exception {
+        Path fake = script(tmp.resolve("linux/uname"), "case \"$1\" in -s) echo Linux ;; -m) echo x86_64 ;; esac\n")
+                .getParent();
+        Map<String, String> e = new HashMap<>(env);
+        e.put("PATH", fake + ":" + env.getOrDefault("PATH", System.getenv("PATH")));
+        return install(e);
+    }
+
+    Run installOnLinux() throws Exception { return installOnLinux(Map.of()); }
+
+    /** Runs the script with zsh from here on, as a user may; skips the test where there's no zsh, but fails on CI. */
+    void withZsh() {
+        assumeTrue(shellThere("zsh"), "no zsh on PATH");
+        shell = "zsh";
+    }
+
+    /**
+     * Whether the shell command is on PATH, for a test to skip it where it isn't; with FORNAX_TEST_ALL_SHELLS set (as
+     * ci.yml sets it) it fails instead, so a shell CI no longer installs can't go untested unseen.
+     */
+    static boolean shellThere(String command) {
+        boolean there =
+                Stream.of(System.getenv("PATH").split(":")).anyMatch(d -> Files.isExecutable(Path.of(d, command)));
+        if (System.getenv("FORNAX_TEST_ALL_SHELLS") != null)
+            assertTrue(there, "no " + command + " on PATH, which FORNAX_TEST_ALL_SHELLS asks for");
+        return there;
+    }
 
     Path link() { return home.resolve(".local/bin/fornax"); }
 
@@ -474,15 +520,14 @@ class InstallScriptTest {
     void saysWhenTheresNoVulkanLoader() throws Exception {
         // On Linux (uname stood in for, so a Mac runs it too), with an ldconfig that lists no libvulkan.so.1, then one
         Path fake = tmp.resolve("fake");
-        script(fake.resolve("uname"), "case \"$1\" in -s) echo Linux ;; -m) echo x86_64 ;; esac\n");
         script(fake.resolve("ldconfig"), "echo '\tlibc.so.6 (libc6,x86-64) => /lib64/libc.so.6'\n");
         String path = fake + ":" + System.getenv("PATH");
-        Run none = install(Map.of("PATH", path));
+        Run none = installOnLinux(Map.of("PATH", path));
         assertEquals(0, none.code(), none.output());
         assertTrue(none.output().contains("No Vulkan loader (libvulkan.so.1) found"), none.output());
 
         script(fake.resolve("ldconfig"), "echo '\tlibvulkan.so.1 (libc6,x86-64) => /lib64/libvulkan.so.1'\n");
-        Run there = install(Map.of("PATH", path));
+        Run there = installOnLinux(Map.of("PATH", path));
         assertEquals(0, there.code(), there.output());
         assertFalse(there.output().contains("No Vulkan loader"), there.output());
     }
@@ -521,7 +566,7 @@ class InstallScriptTest {
     @Test
     void fixesTheDefaultDiscoveryFoldersAnOlderVersionMade() throws Exception {
         oldDataDir(data());
-        Run r = install();
+        Run r = installOnLinux();
         assertEquals(0, r.code(), r.output());
         assertEquals("1755", mode(data()));
         assertEquals("755", mode(data().resolve("server")));
@@ -536,7 +581,7 @@ class InstallScriptTest {
         oldDataDir(data());
         List<String> inside = List.of("hosts", "hosts/box", "videos", "plugins");
         for (String f : inside) folder(data().resolve("server/" + f), "775");
-        Run r = install();
+        Run r = installOnLinux();
         assertEquals(0, r.code(), r.output());
         assertEquals("755", mode(data().resolve("server")));
         for (String f : inside) {
@@ -549,7 +594,7 @@ class InstallScriptTest {
     void leavesASetgidServerFolder() throws Exception {
         oldDataDir(data());
         chmod("2775", data().resolve("server"));
-        Run r = install();
+        Run r = installOnLinux();
         assertEquals(0, r.code(), r.output());
         assertEquals("1755", mode(data()));
         assertEquals("2775", mode(data().resolve("server")));
@@ -577,7 +622,7 @@ class InstallScriptTest {
     @Test
     void saysWhatItCantFixInAFolderThatIsntTheUsers() throws Exception {
         oldDataDir(data());
-        Run r = install(someoneElseAfter(1));
+        Run r = installOnLinux(someoneElseAfter(1));
         assertEquals(0, r.code(), r.output());
         assertEquals("1775", mode(data()));
         assertEquals("775", mode(data().resolve("server")));
@@ -591,7 +636,7 @@ class InstallScriptTest {
     void fixesFornaxAndSaysWhatItCantFixInAServerThatIsntTheUsers() throws Exception {
         // id's calls: the folder that holds fornax, fornax, then server
         oldDataDir(data());
-        Run r = install(someoneElseAfter(2));
+        Run r = installOnLinux(someoneElseAfter(2));
         assertEquals(0, r.code(), r.output());
         assertEquals("1755", mode(data()));
         assertEquals("775", mode(data().resolve("server")));
@@ -603,7 +648,7 @@ class InstallScriptTest {
     @Test
     void fixesFornaxWithoutAServerFolder() throws Exception {
         folder(data(), "775");
-        Run r = install();
+        Run r = installOnLinux();
         assertEquals(0, r.code(), r.output());
         assertEquals("755", mode(data()));
         assertFalse(Files.exists(data().resolve("server")));
@@ -615,7 +660,7 @@ class InstallScriptTest {
         // fornax needs no change, but whoever it belongs to could put a link in server's place before the chmod
         oldDataDir(data());
         chmod("755", data());
-        Run r = install(someoneElseAfter(1));
+        Run r = installOnLinux(someoneElseAfter(1));
         assertEquals(0, r.code(), r.output());
         assertEquals("775", mode(data().resolve("server")));
         assertFalse(r.output().contains("Fixed:") || r.output().contains("left "), r.output());
@@ -626,7 +671,7 @@ class InstallScriptTest {
         // Whoever else may write the folder that holds fornax could put a link in its place before the chmod
         Path xdg = oldDataDir(tmp.resolve("xdg/fornax")).getParent();
         chmod("775", xdg);
-        Run r = install(Map.of("XDG_DATA_HOME", xdg.toString()));
+        Run r = installOnLinux(Map.of("XDG_DATA_HOME", xdg.toString()));
         assertEquals(0, r.code(), r.output());
         assertEquals("1775", mode(xdg.resolve("fornax")));
         assertEquals("775", mode(xdg.resolve("fornax/server")));
@@ -637,7 +682,7 @@ class InstallScriptTest {
 
         // sticky, as /tmp is: others can't move what is the user's in it
         chmod("1777", xdg);
-        Run sticky = install(Map.of("XDG_DATA_HOME", xdg.toString()));
+        Run sticky = installOnLinux(Map.of("XDG_DATA_HOME", xdg.toString()));
         assertEquals(0, sticky.code(), sticky.output());
         assertEquals("755", mode(xdg.resolve("fornax/server")));
     }
@@ -646,7 +691,7 @@ class InstallScriptTest {
     void touchesNothingInAFolderOfSomeoneElses() throws Exception {
         // The folder that holds fornax isn't root's or the user's: whoever it belongs to could put a link in its place
         oldDataDir(data());
-        Run r = install(someoneElseAfter(0));
+        Run r = installOnLinux(someoneElseAfter(0));
         assertEquals(0, r.code(), r.output());
         assertEquals("1775", mode(data()));
         assertEquals("775", mode(data().resolve("server")));
@@ -661,7 +706,7 @@ class InstallScriptTest {
                 .filter(Files::isExecutable).findFirst().orElseThrow().toString();
         Path fake = script(tmp.resolve("fake/chmod"), "[ \"$1\" != go-w ] || exit 1\nexec '" + chmod + "' \"$@\"\n")
                 .getParent();
-        Run r = install(Map.of("PATH", fake + ":" + System.getenv("PATH")));
+        Run r = installOnLinux(Map.of("PATH", fake + ":" + System.getenv("PATH")));
         assertEquals(0, r.code(), r.output());
         assertEquals("1775", mode(data()));
         assertEquals("775", mode(data().resolve("server")));
@@ -673,10 +718,9 @@ class InstallScriptTest {
 
     @Test
     void fixesTheFoldersInZsh() throws Exception {
-        assumeTrue(Stream.of(System.getenv("PATH").split(":")).anyMatch(d -> Files.isExecutable(Path.of(d, "zsh"))));
-        shell = "zsh";
+        withZsh();
         oldDataDir(data());
-        Run r = install();
+        Run r = installOnLinux();
         assertEquals(0, r.code(), r.output());
         assertEquals("1755", mode(data()));
         assertEquals("755", mode(data().resolve("server")));
@@ -688,7 +732,7 @@ class InstallScriptTest {
         Path elsewhere = oldDataDir(tmp.resolve("elsewhere/fornax"));
         folder(data(), "755");
         Files.createSymbolicLink(data().resolve("server"), elsewhere.resolve("server"));
-        Run r = install();
+        Run r = installOnLinux();
         assertEquals(0, r.code(), r.output());
         assertEquals("775", mode(elsewhere.resolve("server")));
         assertFalse(r.output().contains("Fixed:") || r.output().contains("left "), r.output());
@@ -700,7 +744,7 @@ class InstallScriptTest {
         }
         Files.delete(link());
         Files.createSymbolicLink(data(), moved);
-        Run top = install();
+        Run top = installOnLinux();
         assertEquals(0, top.code(), top.output());
         assertEquals("1775", mode(moved));
         assertEquals("775", mode(moved.resolve("server")));
@@ -711,7 +755,7 @@ class InstallScriptTest {
     void leavesTheDataDirItIsToldOfAloneAndFixesTheDefault() throws Exception {
         Path told = oldDataDir(tmp.resolve("told/fornax"));
         oldDataDir(data());
-        Run r = install(Map.of("FORNAX_DATA_DIR", told.resolve("server").toString()));
+        Run r = installOnLinux(Map.of("FORNAX_DATA_DIR", told.resolve("server").toString()));
         assertEquals(0, r.code(), r.output());
         assertEquals("1775", mode(told));
         assertEquals("775", mode(told.resolve("server")));
@@ -723,13 +767,13 @@ class InstallScriptTest {
     void fixesTheFoldersUnderAFullXdgDataHomeOnly() throws Exception {
         Path xdg = oldDataDir(tmp.resolve("xdg/fornax"));
         oldDataDir(data());
-        Run r = install(Map.of("XDG_DATA_HOME", xdg.getParent().toString()));
+        Run r = installOnLinux(Map.of("XDG_DATA_HOME", xdg.getParent().toString()));
         assertEquals(0, r.code(), r.output());
         assertEquals("755", mode(xdg.resolve("server")));
         assertEquals("775", mode(data().resolve("server")));
 
         // one that isn't a full path the server doesn't take, so the default is fixed
-        Run relative = install(Map.of("XDG_DATA_HOME", "share", "FORNAX_HOME", tmp.resolve("versions").toString(),
+        Run relative = installOnLinux(Map.of("XDG_DATA_HOME", "share", "FORNAX_HOME", tmp.resolve("versions").toString(),
                 "FORNAX_BIN_DIR", tmp.resolve("bin").toString()));
         assertEquals(0, relative.code(), relative.output());
         assertEquals("755", mode(data().resolve("server")));
@@ -753,12 +797,12 @@ class InstallScriptTest {
     void leavesFoldersThatAreRightAsTheyAreAndSaysNothing() throws Exception {
         folder(data(), "1700");
         folder(data().resolve("server"), "2755");   // setgid, but needs nothing, so nothing is said of it
-        Run first = install();
+        Run first = installOnLinux();
         assertEquals(0, first.code(), first.output());
         // fornax's own ctime changes as versions go in and out of it
         Object ctime = Files.getAttribute(data().resolve("server"), "unix:ctime");
         Thread.sleep(20);
-        Run again = install();
+        Run again = installOnLinux();
         assertEquals(0, again.code(), again.output());
         for (Run r : List.of(first, again)) {
             assertFalse(r.output().contains("Fixed:") || r.output().contains("left "), r.output());
@@ -771,7 +815,7 @@ class InstallScriptTest {
 
     @Test
     void makesNoDiscoveryFolder() throws Exception {
-        Run r = install();
+        Run r = installOnLinux();
         assertEquals(0, r.code(), r.output());
         assertFalse(Files.exists(data().resolve("server")));
         assertFalse(r.output().contains("Fixed:"), r.output());
@@ -805,16 +849,90 @@ class InstallScriptTest {
             Files.writeString(file, "{}");
         }
         Path fake = Files.createTempDirectory(tmp, "bin");
-        script(fake.resolve("uname"), "case $1 in -s) echo Linux ;; *) echo x86_64 ;; esac\n");
         script(fake.resolve("ldconfig"), "echo '" + libraries + "'\n");
         Map<String, String> e = new HashMap<>(Map.of("PATH", fake + ":" + System.getenv("PATH"), "FORNAX_TEST_ROOT", root.toString()));
         e.putAll(env);
-        Run r = install(e);
-        assertEquals(0, r.code(), r.output());
+        Run r = installOnLinux(e);
+        assertEquals(0, r.code(), shell + ": " + r.output());
         return r.output();
     }
 
     static final String VULKAN = "libvulkan.so.1", ROCM = "https://fornax4j.org/docs/platforms/#linux-amd-with-rocm";
+
+    @Test
+    void checksTheGpuInZsh() throws Exception {
+        // zsh fails a glob that matches nothing, and doesn't split $gpus, unless the script runs it as sh
+        withZsh();
+        String none = gpuAdvice(null, List.of(), VULKAN);
+        assertFalse(none.contains("GPU:"), none);
+        String two = gpuAdvice("0x1002 0x10de", List.of(), VULKAN);
+        assertTrue(two.contains("GPU:     AMD, NVIDIA"), two);
+        assertTrue(two.contains("No Vulkan driver for the AMD GPU"), two);
+        assertTrue(two.contains("No Vulkan driver for the NVIDIA GPU"), two);
+        // and finds a driver, in a folder XDG_DATA_DIRS names among others
+        String found = gpuAdvice("0x10de", List.of("/data/share/vulkan/icd.d/nvidia_icd.json"), VULKAN,
+                Map.of("XDG_DATA_DIRS", "/usr/share:/data/share"));
+        assertTrue(found.contains("GPU:     NVIDIA"), found);
+        assertFalse(found.contains("No Vulkan driver") || found.contains("bad substitution"), found);
+    }
+
+    /** What everyShellSaysTheSame runs the script with, where it's on PATH: sh first, which the rest must match. */
+    static final List<String> SHELLS =
+            List.of("sh", "dash", "bash --posix", "bash", "zsh", "zsh -s", "busybox sh", "mksh");
+
+    /** A machine gpuAdvice sets up and runs the script on, and what sh must say there. */
+    record Case(String name, Callable<String> run, Predicate<String> right) {}
+
+    @Test
+    void everyShellSaysTheSame() throws Exception {
+        // zsh, even as sh, once stopped at a nested ${HOME:-} in a list it split with IFS=: (a bad substitution), and
+        // before that at a glob that matched nothing
+        List<Case> cases = List.of(
+                new Case("no GPU card", () -> gpuAdvice(null, List.of(), VULKAN), out -> !out.contains("GPU:")),
+                new Case("two GPUs and a connector", () -> gpuAdvice("0x1002 0x10de", List.of(), VULKAN),
+                        out -> out.contains("GPU:     AMD, NVIDIA") && out.contains("No Vulkan driver for the AMD GPU")
+                                && out.contains("No Vulkan driver for the NVIDIA GPU")),
+                new Case("a driver in a folder with a space, among XDG_DATA_DIRS", () -> gpuAdvice("0x10de",
+                        List.of("/opt/a b/vulkan/icd.d/nvidia_icd.json"), VULKAN,
+                        Map.of("XDG_DATA_DIRS", "/usr/local/share::/opt/a b:/srv/share")),
+                        out -> out.contains("GPU:     NVIDIA") && !out.contains("No Vulkan driver")),
+                // split unquoted, /u* was a glob, which matched /usr and never the folder of that name
+                new Case("a driver in a folder with a glob character, last in XDG_DATA_DIRS before a colon",
+                        () -> gpuAdvice("0x10de", List.of("/u*/vulkan/icd.d/nvidia_icd.json"), VULKAN,
+                                Map.of("XDG_DATA_DIRS", "/srv/share:/u*:")),
+                        out -> out.contains("GPU:     NVIDIA") && !out.contains("No Vulkan driver")),
+                new Case("drivers in HOME's folders, with no XDG_* set", () -> gpuAdvice("0x1002 0x10de",
+                        List.of(home + "/.config/vulkan/icd.d/radeon_icd.json",
+                                home + "/.local/share/vulkan/icd.d/nvidia_icd.json"), VULKAN),
+                        out -> out.contains("GPU:     AMD, NVIDIA") && !out.contains("No Vulkan driver")),
+                new Case("no Vulkan loader", () -> gpuAdvice("0x1002", List.of(), "libm.so.6"),
+                        out -> out.contains("No Vulkan loader (libvulkan.so.1) found")));
+        List<String> shells = SHELLS.stream().filter(s -> shellThere(s.split(" ")[0])).toList();
+        for (Case c : cases) {
+            String first = null;
+            for (String s : shells) {
+                shell = s;
+                try (Stream<Path> all = Files.walk(home)) {   // a new install each time, in the same place
+                    all.sorted(Comparator.reverseOrder()).forEach(p -> p.toFile().delete());
+                }
+                Files.createDirectories(home);
+                String out = c.run().call(), what = s + ", " + c.name() + ":\n" + out;
+                for (String error : List.of("bad substitution", "no matches found", "parameter not set", "unbound")) {
+                    assertFalse(out.contains(error), what);
+                }
+                String last = out.strip().lines().reduce((a, b) -> b).orElseThrow();
+                assertTrue(last.contains("fornax chat qwen3-4b"), what);   // the PATH and first-run advice
+                // gpuAdvice's folders have a number in their names that differs from run to run
+                String normal = out.replace(tmp.toString(), "<tmp>").replaceAll("<tmp>/(root|bin)\\d+", "<tmp>/$1");
+                if (first == null) {
+                    assertTrue(c.right().test(out), what);
+                    first = normal;
+                } else {
+                    assertEquals(first, normal, what);
+                }
+            }
+        }
+    }
 
     @Test
     void tellsAnAmdGpuAboutRocm() throws Exception {
@@ -890,6 +1008,10 @@ class InstallScriptTest {
             String out = gpuAdvice("0x10de", List.of(), VULKAN, Map.of(name, "/opt/my.json"));
             assertFalse(out.contains("No Vulkan driver"), name + ": " + out);
         }
+        // but not in /vulkan/icd.d, which an empty folder in a list (:: in it, or a colon at either end) would name
+        String empty = gpuAdvice("0x10de", List.of("/vulkan/icd.d/nvidia_icd.json"), VULKAN,
+                Map.of("XDG_DATA_DIRS", ":/usr/share::/srv/share:", "XDG_CONFIG_DIRS", ""));
+        assertTrue(empty.contains("No Vulkan driver for the NVIDIA GPU"), empty);
     }
 
     @Test
