@@ -479,10 +479,11 @@ public final class LocalRuntime implements AutoCloseable {
      * Has {@code gate} decide on every model before it is used through this runtime's API, from now on. With none set
      * (the default) nothing is decided, resolved, hashed or asked of the Hub for it, and the runtime works as it did
      * before there was a gate. Set once, by whoever embeds the runtime, before its first model loads: a second gate, or
-     * one set once a model is in the pool (loaded with no decision), is refused. See {@link Gate} for what it covers.
+     * one set while a model is loaded or loading in the pool (with no decision), is refused. See {@link Gate} for what
+     * it covers.
      *
      * @return the key that alone replaces or removes it ({@link #gate(GateKey, Gate)})
-     * @throws IllegalStateException for a gate set already, or a model in the pool
+     * @throws IllegalStateException for a gate set already, or a model loaded or loading in the pool
      */
     public GateKey gate(Gate gate) {
         Objects.requireNonNull(gate, "gate");
@@ -503,9 +504,10 @@ public final class LocalRuntime implements AutoCloseable {
      * gate set then). A call being decided on while a gate is set is decided on again by the one set (or, a gate
      * removed, goes on as calls do without one), before what it decided is kept or acted on; a model found before is
      * leased only as the one set decides on it anew (a call finds it again). A gate set again once removed is held to
-     * {@link #gate(Gate)}'s rule: no model in the pool, as one loaded meanwhile had no decision.
+     * {@link #gate(Gate)}'s rule: no model loaded or loading in the pool, as one loaded meanwhile had no decision.
      *
-     * @throws IllegalStateException for a key that isn't the gate's, or a gate set again with a model in the pool
+     * @throws IllegalStateException for a key that isn't the gate's, or a gate set again with a model loaded or loading
+     *                               in the pool
      */
     public void gate(GateKey key, Gate gate) {
         synchronized (decided) {
@@ -517,6 +519,7 @@ public final class LocalRuntime implements AutoCloseable {
     /** Sets {@code gate}, under {@link #decided}'s lock. */
     private void set(Gate gate) {
         boolean first = gate != null && gating.gate() == null;
+        if (first) refuseOverUngated();   // before anything is set, so a load under way with none isn't refused for it
         gating = new Gating(gate, gating.epoch() + 1);
         decided.clear();
         shared.clear();
@@ -524,12 +527,23 @@ public final class LocalRuntime implements AutoCloseable {
         models.readable = gate == null ? null : this::readable;
         // the pool looked at once the gate is set: a load let in with none either is in it now, or sees the gate and is
         // refused (LocalModels.admitted)
-        int loaded = first ? pool.entries().size() : 0;
-        if (loaded > 0) {
-            set(null);
-            throw new IllegalStateException("a gate is set before the runtime's first model loads: "
-                    + loaded + " in its pool had no decision");
+        if (first) {
+            try { refuseOverUngated(); }
+            catch (IllegalStateException e) {
+                set(null);
+                throw e;
+            }
         }
+    }
+
+    /**
+     * Refuses a gate while a model is loaded or loading in the pool: it had no decision. A slot left by one unloaded,
+     * or whose load failed, holds nothing, and loads again only through a lease the gate set decides on.
+     */
+    private void refuseOverUngated() {
+        long loaded = pool.entries().stream().filter(e -> e.loaded() || e.loading()).count();
+        if (loaded > 0) throw new IllegalStateException("a gate is set before the runtime's first model loads: "
+                + loaded + " in its pool had no decision");
     }
 
     /** Whether a gate is set ({@link #gate(Gate)}). */

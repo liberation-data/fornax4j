@@ -107,6 +107,7 @@ class GateTest {
      * first gave, or set again, once removed, over a model loaded meanwhile with no decision.
      */
     @Test void aGateIsSetOnceAndChangedOnlyWithItsKey() throws Exception {
+        assertThrows(NullPointerException.class, () -> runtime.gate(null), "none is no gate to set");
         LocalRuntime.GateKey first = runtime.gate((model, kind) -> {});
         assertThrows(IllegalStateException.class, () -> runtime.gate((model, kind) -> {}));
         assertThrows(IllegalStateException.class, () -> runtime.gate(null, (model, kind) -> {}));
@@ -117,6 +118,19 @@ class GateTest {
         chat(Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString());   // with no gate
         assertThrows(IllegalStateException.class, () -> runtime.gate(first, (model, kind) -> {}),
                 "a model loaded with no decision would be leased under it");
+    }
+
+    /**
+     * A model loaded with no gate and since unloaded, or whose load failed, leaves nothing loaded: a gate set then is
+     * let in, and the next load of it is decided on.
+     */
+    @Test void aGateIsSetOnceModelsLoadedWithNoneAreGone() throws Exception {
+        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
+        chat(local.toString());
+        runtime.manage(local.toString(), LocalProvider.Action.UNLOAD);
+        gate((model, kind) -> decided.add(model));
+        chat(local.toString());
+        assertFalse(decided.isEmpty(), "decided on as it loads again");
     }
 
     /** A gate set while a load found with none is on its way into the pool: the load is refused, not let in under it. */
