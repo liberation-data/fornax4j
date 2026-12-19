@@ -13,98 +13,105 @@ import java.util.stream.Collectors;
 /**
  * A model's name resolved once to the files it stands for ({@link LocalModels#resolve}): what the model is, however it
  * was named. A name can be spelled several ways (a Hub reference with or without {@code @main}, in another case, with a
- * quant tag or the name of the file the tag picks, before or after it is downloaded, or a path through a link), and
- * each spelling resolves to the same files: for a file on the Hub its repo in lower case, the commit and the path in
- * the repo; for a file on disk outside the Hub cache, its real path. A path to a file of the Hub cache (a snapshot's
- * link, or its blob) is the Hub's file, as the reference resolves, when the cache says which snapshot entry it is; a
- * blob that several entries link to, named by itself, can't say, so it is a file by its real path. Two values are equal
- * when they are for the same use and the same files in the same roles, whatever names they came from. A rule meant to
- * hold for every spelling of a file, a blob named by itself included, matches its {@link File#sha256()} (or, for a
- * file told apart by {@link By#REPO_COMMIT}, its repo, commit and path), which every file has.
+ * quant tag or the name of the file the tag picks, before or after it is downloaded, a path to its file in the Hub
+ * cache, or a path through a link), and each spelling resolves to the same files, as each file is known by what it
+ * holds: a file of the Hub by its content hash, a file on disk outside the Hub cache by its real path. Two values are
+ * equal when they are for the same use and the same files in the same roles, whatever names they came from, and
+ * whatever repo or commit each file was found at: where a file came from ({@link File#repo()}, {@link File#commit()},
+ * {@link File#path()}) is kept beside it, for a rule about a repo or a commit, but isn't what it is.
  *
  * <p>A value is resolved before anything is downloaded or loaded, so a caller can decide on it first; then
  * {@link LocalModels#find(Resolved)} (or {@link LocalModels#files(Resolved)}) downloads what isn't on disk yet, checked
  * against what was resolved, and gives the files resolved, with no second lookup by name in between.
  */
 public final class Resolved {
-    /** How a file is told apart from any other. */
+    /** How a file is known. */
     public enum By {
-        /** By the SHA-256 of its contents: an LFS file on the Hub, or a file on disk. */
+        /** By the SHA-256 of its contents: a file the Hub keeps in LFS (a model's weights). */
         SHA256,
         /**
-         * By its repo, commit and path: a small file the Hub keeps in git rather than LFS (a JSON config, a tokenizer),
-         * whose Hub hash is git's, not a SHA-256. A commit's file never changes, so these name its contents as well.
+         * By git's hash of its contents, {@code sha1("blob " + size + "\0" + bytes)}: a small file the Hub keeps in git
+         * rather than LFS (a JSON config, a tokenizer), whose Hub hash is git's.
          */
-        REPO_COMMIT
+        GIT_SHA1,
+        /** By its real path: a file on disk outside the Hub cache, which would have to be read whole to be known by content. */
+        PATH
     }
+
+    /** The largest file the Hub keeps in git: any larger one is in LFS. */
+    static final long GIT_FILE_MAX = 10L << 20;
 
     /** One file of a resolved model, in its role ({@code gguf}, {@code mmproj}, {@code vae}, ...). */
     public static final class File {
         private final String role;
-        /** {@code named}: the repo as the Hub was asked for it, which a download asks for again; {@code repo}: in lower case. */
+        /** Where it came from. {@code named}: the repo as the Hub was asked for it, which a download asks for again; {@code repo}: in lower case. */
         private final String named, repo, commit, path;
         private final By by;
-        private final String sha256;
+        /** Its hash as {@link #by} says, known without reading it: null for a file by path, or a copy's SHA-256 not worked out yet. */
+        private final String hash;
         private final Path onDisk;
         private final FileHashes hashes;
-        private final Path cacheRoot;
 
-        private File(String role, String repo, String commit, String path, By by, String sha256, Path onDisk,
-                     FileHashes hashes, Path cacheRoot) {
+        private File(String role, String repo, String commit, String path, By by, String hash, Path onDisk, FileHashes hashes) {
             this.role = Objects.requireNonNull(role, "role");
             this.named = repo;
             this.repo = repo == null ? null : repo.toLowerCase(Locale.ROOT);
             this.commit = commit;
             this.path = path;
             this.by = Objects.requireNonNull(by, "by");
-            this.sha256 = sha256;
+            this.hash = hash;
             this.onDisk = onDisk;
             this.hashes = hashes;
-            this.cacheRoot = cacheRoot;
         }
 
-        /** A file of a repo on the Hub at a commit; {@code onDisk} null for one not downloaded yet. */
-        static File hub(String role, String repo, String commit, String path, By by, String sha256, Path onDisk,
-                        FileHashes hashes, Path cacheRoot) {
-            Objects.requireNonNull(repo, "repo");
-            Objects.requireNonNull(commit, "commit");
-            Objects.requireNonNull(path, "path");
-            if (by == By.SHA256 && sha256 == null && onDisk == null)   // nothing to hash it from: it would have no id
-                throw new IllegalArgumentException(repo + " " + path + ": no SHA-256, and not on disk to work it out");
-            return new File(role, repo, commit, path, by, by == By.SHA256 ? sha256 : null, onDisk, hashes, cacheRoot);
+        /**
+         * A file of the Hub, by its content hash ({@link By#SHA256} or {@link By#GIT_SHA1}), from {@code repo} at
+         * {@code commit} (null where that isn't known: a blob named by itself); {@code onDisk} null for one not
+         * downloaded yet. A SHA-256 may be null only for a file on disk, worked out from it when asked.
+         */
+        static File hub(String role, String repo, String commit, String path, By by, String hash, Path onDisk,
+                        FileHashes hashes) {
+            boolean ok = switch (by) {
+                case SHA256 -> hash == null ? onDisk != null && hashes != null : isSha256(hash);
+                case GIT_SHA1 -> hash != null && isGitSha1(hash);
+                case PATH -> false;
+            };
+            if (!ok) throw new IllegalArgumentException(repo + " " + path + ": no " + by + " hash, but " + hash);
+            return new File(role, repo, commit, path, by, hash, onDisk, hashes);
         }
 
-        /** A file on disk outside the Hub's own files, by its real path. */
-        static File local(String role, Path real, FileHashes hashes, Path cacheRoot) {
-            return new File(role, null, null, null, By.SHA256, null, Objects.requireNonNull(real, "real"), hashes, cacheRoot);
+        /** A file on disk outside the Hub cache, by its real path. */
+        static File local(String role, Path real, FileHashes hashes) {
+            return new File(role, null, null, null, By.PATH, null, Objects.requireNonNull(real, "real"), hashes);
         }
 
         /** The same file in another role. */
-        File as(String role) { return new File(role, named, commit, path, by, sha256, onDisk, hashes, cacheRoot); }
+        File as(String role) { return new File(role, named, commit, path, by, hash, onDisk, hashes); }
 
         /** The repo as the Hub was asked for it, in its own case, which a download of the file asks for. */
         String named() { return named; }
 
         /** The SHA-256 known without reading the file: the Hub's, or a cache blob's name; null for none. */
-        String knownSha256() { return sha256; }
+        String knownSha256() { return by == By.SHA256 ? hash : null; }
 
         /** Its role in the model: the key it has in {@link LocalModels.Found#files}'s or a catalogue set's files. */
         public String role() { return role; }
 
-        /** The repo on the Hub it is from, in lower case, as the Hub doesn't tell names apart by case; empty for a local file. */
+        /**
+         * The repo on the Hub it came from, in lower case, as the Hub doesn't tell names apart by case: where it is from,
+         * not what it is. Empty for a file outside the Hub cache, or a blob of the cache named by itself.
+         */
         public Optional<String> repo() { return Optional.ofNullable(repo); }
 
-        /** The commit of the repo it is at; empty for a local file. */
+        /** The commit of the repo it came from; empty where {@link #repo()} is. */
         public Optional<String> commit() { return Optional.ofNullable(commit); }
 
-        /** Its path in the repo; empty for a local file. */
+        /** Its path in the repo it came from; empty where {@link #repo()} is. */
         public Optional<String> path() { return Optional.ofNullable(path); }
 
         /**
-         * How it is told apart: by its SHA-256 ({@link #sha256()}), or by its repo, commit and path. A small file the
-         * Hub keeps in git is {@link By#REPO_COMMIT} before it is downloaded and where its blob is named for git's hash,
-         * but {@link By#SHA256} where its snapshot holds a copy (links fail): for such a file its repo, commit and path
-         * are what tell it apart, whatever this says.
+         * How it is known: by its SHA-256, by git's hash (a small file the Hub keeps in git, before it is downloaded and
+         * after), or, outside the Hub cache, by its real path.
          */
         public By by() { return by; }
 
@@ -112,35 +119,33 @@ public final class Resolved {
         public Optional<Path> onDisk() { return Optional.ofNullable(onDisk); }
 
         /**
-         * The SHA-256 of its contents, as lower-case hex, for a file told apart by it ({@link By#SHA256}): the Hub's,
-         * for an LFS file; for a blob in the Hub cache, its name; for any other file on disk, worked out now from its
-         * contents the first time it is asked for, one hash per file at a time and kept while the file is unchanged.
-         * Empty only for a file told apart by repo and commit ({@link By#REPO_COMMIT}), never for lack of a value. For a
-         * small file the Hub keeps in git, its repo, commit and path are what tell it apart: this is empty or present as
-         * the cache has the file ({@link #by()}), so a rule for it matches those, not this.
+         * The SHA-256 of its contents, as lower-case hex: the Hub's, for a file it keeps in LFS; for a blob in the Hub
+         * cache, its name; for a file by its path, or an LFS file copied into its snapshot where links fail, worked out
+         * now from its contents the first time it is asked for, one hash per file at a time and kept while the file is
+         * unchanged. Empty for a file known by git's hash ({@link By#GIT_SHA1}), which {@link #id()} gives.
          *
          * @throws java.io.UncheckedIOException when the file on disk has to be read and can't be
          */
         public Optional<String> sha256() {
-            if (by == By.REPO_COMMIT) return Optional.empty();
-            if (sha256 != null) return Optional.of(sha256);
-            Optional<String> blob = FileHashes.blobName(onDisk, cacheRoot).filter(Resolved::isSha256);
-            return Optional.of(blob.orElseGet(() -> hashes.sha256(onDisk)));
+            if (by == By.GIT_SHA1) return Optional.empty();
+            return Optional.of(hash != null ? hash : hashes.sha256(onDisk));
         }
 
         /**
-         * What tells this file apart, as a string: {@code hf:<repo>@<commit>/<path>} for a file on the Hub,
-         * {@code file:<real path>} for one on disk outside the Hub's files, or for a blob of the Hub cache named by
-         * itself that several snapshot entries link to. As that blob's id isn't its Hub file's, a rule meant for every
-         * spelling matches {@link #sha256()} (with {@link #repo()}, {@link #commit()} and {@link #path()} for
-         * {@link By#REPO_COMMIT}). Never reads the file.
+         * What it is, as a string: {@code sha256:<hex>} or {@code git-sha1:<hex>} for a file of the Hub, the same at
+         * any repo, commit or path and in any state of the cache, or {@code file:<real path>} for one outside the Hub
+         * cache. Reads the file only for an LFS file copied into its snapshot where links fail, whose SHA-256 is worked
+         * out as {@link #sha256()} works it out.
          */
-        public String id() { return repo != null ? "hf:" + repo + "@" + commit + "/" + path : "file:" + onDisk; }
+        public String id() {
+            return switch (by) {
+                case SHA256 -> "sha256:" + sha256().orElseThrow();
+                case GIT_SHA1 -> "git-sha1:" + hash;
+                case PATH -> "file:" + onDisk;
+            };
+        }
 
-        /**
-         * The same role and id: a Hub file's repo, commit and path name its contents however it is told apart, which a
-         * copy in its snapshot (where links fail) can't say.
-         */
+        /** The same role and {@link #id()}: what it holds, wherever it came from. */
         @Override public boolean equals(Object o) { return o instanceof File f && role.equals(f.role) && id().equals(f.id()); }
 
         @Override public int hashCode() { return Objects.hash(role, id()); }

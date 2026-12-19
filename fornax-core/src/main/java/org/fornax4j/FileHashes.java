@@ -120,6 +120,16 @@ final class FileHashes {
         catch (IOException e) { throw new UncheckedIOException(real + ": " + e.getMessage(), e); }
     }
 
+    /** Git's hash of a file, {@code sha1("blob " + size + "\0" + bytes)}, as lower-case hex: read whole, for a small file. */
+    static String gitSha1(Path file) throws IOException {
+        byte[] bytes = Files.readAllBytes(file);
+        try {
+            java.security.MessageDigest d = java.security.MessageDigest.getInstance("SHA-1");
+            d.update(("blob " + bytes.length + "\0").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            return java.util.HexFormat.of().formatHex(d.digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+    }
+
     /**
      * The name of the blob a file is, when its real path is a blob in the Hugging Face cache at {@code cacheRoot}
      * ({@code <root>/models--<owner>--<name>/blobs/<name>}): a blob there is named for its contents, by the download

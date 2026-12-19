@@ -917,7 +917,9 @@ public final class LocalRuntime implements AutoCloseable {
      * The model {@link #resolveForCall} resolved, as the call takes it: with the files it was resolved to, those not on
      * disk downloaded first and checked against what was resolved ({@link LocalModels#find(Resolved)}); or, when models
      * load only when told to ({@link Loading#EXPLICIT}), only if every file is on disk already, as such a call downloads
-     * nothing, whatever resolved it.
+     * nothing, whatever resolved it. The {@link Found} carries the files resolved, but its key in the pool is the one
+     * its name has ({@link LocalModels#find(Resolved)}): the pool keys models by name, not by what was resolved, so a
+     * lease of it may share a model loaded by that name from other files (at an older commit).
      *
      * @throws UnknownModelException    when models load only when told to, for a model not wholly on disk
      * @throws IllegalArgumentException as {@link LocalModels#find(Resolved)} throws it

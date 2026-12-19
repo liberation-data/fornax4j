@@ -30,7 +30,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * A model's name resolved to its files ({@link LocalModels#resolve}): every spelling of a model to the same value,
- * cached or not; a git file by its repo and commit; a blob's name taken as its hash only in the Hub cache; files
+ * cached or not, at any commit that has the same bytes; a git file by git's hash; a blob's name taken as its hash only
+ * in the Hub cache; files
  * downloaded after resolving checked against what was resolved; and nothing hashed or asked of the Hub by the calls that
  * don't resolve. Against a Hub on localhost ({@link FakeHub}), no models, no GPU.
  */
@@ -126,25 +127,46 @@ class ResolvedTest {
         assertEquals(0, fake.requests(), "both from the cache alone");
     }
 
+    static String gitSha1(byte[] b) throws Exception {
+        MessageDigest d = MessageDigest.getInstance("SHA-1");
+        d.update(("blob " + b.length + "\0").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+        return HexFormat.of().formatHex(d.digest(b));
+    }
+
     /**
-     * A small file the Hub keeps in git has git's hash, not a SHA-256: it is told apart by its repo, commit and path,
-     * never by a missing hash, before it is downloaded and after.
+     * A small file the Hub keeps in git has git's hash, not a SHA-256: it is known by that, never by a missing hash,
+     * and is the same file before it is downloaded, after (its snapshot entry a link to its blob), and as a copy in its
+     * snapshot where links fail, hashed as git hashes it.
      */
-    @Test void aGitFileIsToldApartByRepoAndCommit() throws Exception {
-        fake.add("some-org/configs", "config.json", "{\"a\":1}".getBytes(), false);
+    @Test void aGitFileIsKnownByGitsHashInEveryCacheState() throws Exception {
+        String repo = "some-org/configs", commit = FakeHub.commit(repo);
+        byte[] content = "{\"a\":1}".getBytes();
+        fake.add(repo, "config.json", content, false);
         var m = models(hub(dir.resolve("hf")), true);
-        Resolved before = m.resolve("some-org/configs:config.json", Capability.TRANSCRIPTION, true);
+        Resolved before = m.resolve(repo + ":config.json", Capability.TRANSCRIPTION, true);
         Resolved.File f = before.files().getFirst();
-        assertEquals(Resolved.By.REPO_COMMIT, f.by());
+        assertEquals(Resolved.By.GIT_SHA1, f.by());
         assertEquals(Optional.empty(), f.sha256());
-        assertEquals(Optional.of(FakeHub.commit("some-org/configs")), f.commit());
-        assertEquals("hf:some-org/configs@" + FakeHub.commit("some-org/configs") + "/config.json", f.id());
+        assertEquals(Optional.of(commit), f.commit(), "where it came from");
+        assertEquals("git-sha1:" + gitSha1(content), f.id());
 
         m.find(before);
-        Resolved after = m.resolve("some-org/configs:config.json", Capability.TRANSCRIPTION, true);
-        assertTrue(after.onDisk());
-        assertEquals(before, after);
-        assertEquals(Resolved.By.REPO_COMMIT, after.files().getFirst().by(), "its blob is named for git's hash");
+        Resolved linked = m.resolve(repo + ":config.json", Capability.TRANSCRIPTION, true);
+        assertTrue(linked.onDisk());
+        assertEquals(before, linked);
+        assertEquals(Resolved.By.GIT_SHA1, linked.files().getFirst().by(), "its blob is named for git's hash");
+
+        Path folder = dir.resolve("b").resolve("models--some-org--configs");   // where links fail: a copy, and its blob
+        Files.write(Files.createDirectories(folder.resolve("blobs")).resolve(gitSha1(content)), content);
+        Path copy = Files.write(Files.createDirectories(folder.resolve("snapshots").resolve(commit)).resolve("config.json"), content);
+        Files.createDirectories(folder.resolve("refs"));
+        Files.writeString(folder.resolve("refs").resolve("main"), commit);
+        var c = models(hub(dir.resolve("b")), true, copy.toString());
+        Resolved copied = c.resolve(repo + ":config.json", Capability.TRANSCRIPTION, true);
+        assertTrue(copied.onDisk());
+        assertEquals(before, copied);
+        assertEquals(Optional.of(commit), copied.files().getFirst().commit());
+        assertEquals(before, c.resolve(copy.toString(), Capability.TRANSCRIPTION, false), "by its path, the same");
     }
 
     /**
@@ -218,10 +240,10 @@ class ResolvedTest {
     }
 
     /**
-     * A blob two snapshots link to, named by itself, can't say which commit it is of: it is by its real path, and its
-     * SHA-256 (its name) is there as for every spelling. Each snapshot's link is the Hub's file at that commit.
+     * A blob two snapshots link to, named by itself, can't say which commit it came from, but is known by its SHA-256
+     * (its name), as each snapshot's link is, which comes from its own commit.
      */
-    @Test void aBlobOfSeveralSnapshotsIsByItsSha256() throws Exception {
+    @Test void aBlobOfSeveralSnapshotsIsKnownByItsSha256() throws Exception {
         byte[] content = InProcessDownloadTest.chatGguf(2048);
         String sha = sha256(content);
         Path root = dir.resolve("hf");
@@ -231,13 +253,14 @@ class ResolvedTest {
         var hub = hub(root);
         var m = models(hub, false, blob.toString(), first.toString(), second.toString());
         Resolved.File bare = m.resolve(blob.toString(), Capability.CHAT, false).files().getFirst();
-        assertEquals("file:" + blob, bare.id());
-        assertEquals(Optional.of(sha), bare.sha256());
+        assertEquals("sha256:" + sha, bare.id(), "by its contents, from its name");
+        assertEquals(Optional.empty(), bare.commit(), "which of the commits it came from, a blob can't say");
         Resolved.File a = m.resolve(first.toString(), Capability.CHAT, false).files().getFirst();
         Resolved.File b = m.resolve(second.toString(), Capability.CHAT, false).files().getFirst();
         assertEquals(Optional.of("c".repeat(40)), a.commit());
         assertEquals(Optional.of("d".repeat(40)), b.commit());
-        assertEquals(a.sha256(), b.sha256());
+        assertEquals(a, b, "the same bytes at two commits: one file");
+        assertEquals(a, bare);
         assertEquals(0, m.hashes().hashed());
     }
 
@@ -331,24 +354,6 @@ class ResolvedTest {
     }
 
     /**
-     * A git file in a cache where links fail, so its snapshot entry is a copy that names no blob, is the same file as
-     * before it was downloaded.
-     */
-    @Test void aGitFileCopiedIntoItsSnapshotIsTheSameFile() throws Exception {
-        String repo = "some-org/configs", commit = FakeHub.commit(repo);
-        fake.add(repo, "config.json", "{\"a\":1}".getBytes(), false);
-        Resolved before = models(hub(dir.resolve("a")), true).resolve(repo + ":config.json", Capability.TRANSCRIPTION, true);
-        Path folder = dir.resolve("b").resolve("models--some-org--configs");
-        Files.write(Files.createDirectories(folder.resolve("blobs")).resolve("e".repeat(40)), "{\"a\":1}".getBytes());
-        Files.write(Files.createDirectories(folder.resolve("snapshots").resolve(commit)).resolve("config.json"), "{\"a\":1}".getBytes());
-        Files.createDirectories(folder.resolve("refs"));
-        Files.writeString(folder.resolve("refs").resolve("main"), commit);
-        Resolved copied = models(hub(dir.resolve("b")), true).resolve(repo + ":config.json", Capability.TRANSCRIPTION, true);
-        assertTrue(copied.onDisk());
-        assertEquals(before, copied);
-    }
-
-    /**
      * Where nothing is downloaded, a model found once whose file is gone since is refused, never resolved to a download:
      * finding it would download it.
      */
@@ -377,5 +382,42 @@ class ResolvedTest {
         var e = assertThrows(IllegalArgumentException.class, () -> m.find(r));
         assertTrue(e.getMessage().contains("reranker"), e.getMessage());
         assertTrue(m.found(Capability.CHAT, REPO + ":Q4_K_M").isEmpty(), "not kept as found");
+    }
+
+    /**
+     * A repo whose {@code main} moved on to a commit that left the file as it was: the file is the same, cached at the
+     * old commit or on the Hub at the new one, and only where it came from differs.
+     */
+    @Test void aFileUnchangedAcrossAMoveOfMainKeepsItsIdentity() throws Exception {
+        byte[] content = InProcessDownloadTest.chatGguf(2048);
+        fake.add(REPO, FILE, content, true);
+        String old = "c".repeat(40);
+        cached(dir.resolve("old"), REPO, old, FILE, content, sha256(content));
+        Resolved cachedAtOld = models(hub(dir.resolve("old")), false, REPO + ":Q4_K_M").resolve(REPO + ":Q4_K_M", Capability.CHAT, false);
+        Resolved onTheHubNow = models(hub(dir.resolve("new")), true).resolve(REPO + ":Q4_K_M", Capability.CHAT, true);
+        assertEquals(Optional.of(old), cachedAtOld.files().getFirst().commit());
+        assertEquals(Optional.of(FakeHub.commit(REPO)), onTheHubNow.files().getFirst().commit());
+        assertEquals(cachedAtOld, onTheHubNow);
+        assertEquals(cachedAtOld.identity(), onTheHubNow.identity());
+    }
+
+    /**
+     * A path to a file in a snapshot at another commit than the reference's (one pinned to an older commit) is the
+     * reference's file when its bytes are the same, and another file when they aren't.
+     */
+    @Test void aPathIntoAnotherSnapshotIsTheReferencesFileWhenItsBytesAre() throws Exception {
+        byte[] content = InProcessDownloadTest.chatGguf(2048), changed = content.clone();
+        changed[changed.length - 1] = 9;
+        Path root = dir.resolve("hf");
+        Path pinned = cached(root, REPO, "c".repeat(40), FILE, content, sha256(content));
+        Path other = cached(root, REPO, "e".repeat(40), "tiny-Q8_0.gguf", changed, sha256(changed));
+        cached(root, REPO, "d".repeat(40), FILE, content, sha256(content));   // main, now
+        var hub = hub(root);
+        Resolved ref = models(hub, false, REPO + ":Q4_K_M").resolve(REPO + ":Q4_K_M", Capability.CHAT, false);
+        assertEquals(Optional.of("d".repeat(40)), ref.files().getFirst().commit());
+        Resolved byPath = models(hub, false, pinned.toString()).resolve(pinned.toString(), Capability.CHAT, false);
+        assertEquals(Optional.of("c".repeat(40)), byPath.files().getFirst().commit(), "where it came from");
+        assertEquals(ref, byPath);
+        assertNotEquals(ref, models(hub, false, other.toString()).resolve(other.toString(), Capability.CHAT, false));
     }
 }

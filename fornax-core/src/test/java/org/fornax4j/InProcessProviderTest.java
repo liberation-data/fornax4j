@@ -772,7 +772,7 @@ class InProcessProviderTest {
                     () -> LocalRuntime.in(shared).resolveCompanionForCall("silero-vad", ModelSet.Kind.VAD));
             // nor is what was resolved elsewhere, with a file not on disk, downloaded for a call
             Resolved.File missing = Resolved.File.hub("gguf", "org/model-GGUF", "c".repeat(40), "model-Q4_K_M.gguf",
-                    Resolved.By.SHA256, "a".repeat(64), null, null, null);
+                    Resolved.By.SHA256, "a".repeat(64), null, null);
             Resolved elsewhere = new Resolved("org/model-GGUF:Q4_K_M", Capability.CHAT, List.of(missing),
                     new LocalModels.Found("CHAT:org/model-GGUF:Q4_K_M", "org/model-GGUF:Q4_K_M", Capability.CHAT, Map.of(),
                             null), null, false);
