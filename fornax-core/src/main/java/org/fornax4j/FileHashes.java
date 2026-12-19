@@ -271,13 +271,13 @@ final class FileHashes {
             for (int n; (n = in.read(buf.clear())) >= 0; ) {
                 if (late.get() || System.nanoTime() - mine.until() > 0) throw late(real);
                 read += n;
-                if (read > size) return ended(late, real, null);   // longer than it was: changed
+                if (read > size) return ended(late, mine, real, null);   // longer than it was: changed
                 sha256.update(buf.array(), 0, n);
                 if (sha1 != null) sha1.update(buf.array(), 0, n);
             }
-            if (read != size) return ended(late, real, null);
+            if (read != size) return ended(late, mine, real, null);
             var hex = java.util.HexFormat.of();
-            return ended(late, real,
+            return ended(late, mine, real,
                     new Hashes(hex.formatHex(sha256.digest()), sha1 == null ? null : hex.formatHex(sha1.digest())));
         } catch (IOException e) {
             if (!late.compareAndSet(false, true)) throw late(real);
@@ -296,10 +296,11 @@ final class FileHashes {
 
     /**
      * What a read gives, once it has ended before its deadline: the end and the deadline are settled by one
-     * compare-and-set, so when the deadline came first (and failed its waiters) the read fails the same way.
+     * compare-and-set, so when the deadline came first (and failed its waiters) the read fails the same way. An end
+     * past the deadline's time fails too, though its clock is late, as each read before it does.
      */
-    private Hashes ended(AtomicBoolean late, Path real, Hashes h) {
-        if (!late.compareAndSet(false, true)) throw late(real);
+    private Hashes ended(AtomicBoolean late, Running mine, Path real, Hashes h) {
+        if (!late.compareAndSet(false, true) || System.nanoTime() - mine.until() > 0) throw late(real);
         return h;
     }
 

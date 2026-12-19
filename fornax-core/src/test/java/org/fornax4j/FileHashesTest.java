@@ -454,6 +454,37 @@ class FileHashesTest {
         assertEquals(2, hashes.hashed(), "nothing was kept from the late read: it is read again");
     }
 
+    /**
+     * A read that ends past its deadline fails, for its hasher and its waiter, even when the deadline's clock is held
+     * up (a busy machine): the end is checked against the deadline's time, as each read before it is.
+     */
+    @Test void aReadEndingPastItsDeadlineFailsWhileTheClockIsLate() throws Exception {
+        byte[] content = "contents".getBytes();
+        Path file = Files.write(dir.resolve("f"), content);
+        SlowToEnd first = new SlowToEnd(content, Duration.ofMillis(1_500));
+        var hashes = new FileHashes(8, p -> {}, Duration.ZERO, p -> first);
+        var clock = FileHashes.class.getDeclaredField("DEADLINES");
+        clock.setAccessible(true);
+        CountDownLatch held = new CountDownLatch(1), holding = new CountDownLatch(1);
+        ((java.util.concurrent.ScheduledExecutorService) clock.get(null)).execute(() -> {
+            holding.countDown();
+            try { held.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        });
+        try (ExecutorService pool = Executors.newFixedThreadPool(2)) {
+            assertTrue(holding.await(5, TimeUnit.SECONDS));
+            Future<String> hasher = pool.submit(() -> hashes.sha256(file));
+            assertTrue(first.atTheEnd.await(5, TimeUnit.SECONDS));
+            Future<String> waiter = pool.submit(() -> hashes.sha256(file));
+            for (Future<String> f : List.of(hasher, waiter)) {
+                var failed = assertThrows(ExecutionException.class, () -> f.get(10, TimeUnit.SECONDS));
+                assertTrue(failed.getCause().getMessage().contains("deadline"), failed.getCause().getMessage());
+            }
+        } finally {
+            held.countDown();
+        }
+        assertEquals(1, hashes.hashed());
+    }
+
     /** A read that ends just before its deadline gives its hash to its hasher and its waiter alike. */
     @Test void aReadEndingJustBeforeItsDeadlineGivesItsHashToAll() throws Exception {
         byte[] content = "contents".getBytes();
