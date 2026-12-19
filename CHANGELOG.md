@@ -1,5 +1,148 @@
 # Changelog
 
+## 0.4.5 (2026-12-19)
+
+Fornax4j Server now writes a discovery file, so Java clients on the same machine find a running server and its
+token with `ServerDiscovery.find()`, and it can warm its models up before it answers. llama.cpp moves to b13264, which
+brings Qwen4-35B-A3B to the catalogue and a plain error for a model too new for the engine. On Vulkan, long GPU
+submissions are split to fit a time budget. A video can be given its end frame as well as its first, every speech model
+honours a speed, and the GPU gate is a module of its own that any Java program can use. Fornax4j Studio 0.4.5 ships on
+this release.
+
+### Behaviour changes
+
+- `fornax server` writes a discovery file and takes a lock on its data directory by default: a second server on the
+  same data directory and machine now exits with code 3, naming the one that runs. The server refuses to start when
+  others could change its data directory or a folder on the path to it, and gives the `chmod` for each folder that
+  fixes it. Older versions made the default folders under the user's umask, so under a umask of 002 others in the
+  user's group could change them; the install script fixes those on install or upgrade. `--no-discovery` turns
+  discovery off. See Fornax4j Server below ([#939](https://github.com/liberation-data/fornax4j/issues/939),
+  [#1040](https://github.com/liberation-data/fornax4j/issues/1040)).
+- On Vulkan, a GPU submission now keeps to a time budget of 300 ms by default, and a long matrix product or
+  convolution is split into pieces to fit it, with output bit-identical to before. `-Dfornax.gpu.submitBudgetMs=0`
+  turns it off. See Models and engines below ([#1014](https://github.com/liberation-data/fornax4j/issues/1014)).
+- llama.cpp is pinned at 6f57741 (b13264, 2026-12-13), past ggml-org/llama.cpp#33626, which reads Qwen4's
+  architecture and tokenizer ([#351](https://github.com/liberation-data/fornax4j/issues/351)). On Vulkan devices with
+  cooperative matrices, llama.cpp now runs most 2D and 3D convolutions with stride 1 on a faster halo kernel of its
+  own; the submit time budget splits a long one into pieces on that kernel, its output bit-identical as before.
+- The GPU gate moves to a module of its own, `fornax-gpu-arbiter` (`org.fornax4j.gpu.GpuGate`, with its class enum
+  `WorkClass`): plain Java with nothing of Fornax4j's in its API, so any Java program can use it to share a GPU.
+  `fornax-core` brings it in. It was `org.fornax4j.GpuGate` in `fornax-core`, taking fornax-api's `Priority`, so an
+  import changes and `enter` now takes a `WorkClass`. A use's default class is now `GpuClasses.priority(Capability)` in `fornax-core`, and
+  `GpuClasses.of(Priority)` gives the gate's class for fornax-api's `Priority`
+  ([#975](https://github.com/liberation-data/fornax4j/issues/975)).
+- `fornax-jitllm` runs on jitllm 3.2.0, which needs a TornadoVM 8.3.0 (or newer) SDK; jitllm now stops at a stop
+  sequence while generating, so Fornax4j no longer holds the stream back for it. On jitllm, Llama 3.1 and 3.2 prompts
+  now carry the template's date lines in every conversation, about 20 tokens more, so `prompt_tokens` rise and
+  replies may differ slightly ([#943](https://github.com/liberation-data/fornax4j/issues/943)).
+- Speech at a speed other than 1 now comes at the rate asked for: Kokoro's was slightly off (1.15 gave about 1.10),
+  and ZONOS3's speed is now a stretch that keeps its pitch, so speech at a set speed sounds a little different. A
+  record pattern on `Speech` or `SpeechChunk` names the new `speedMethod` component too; the old constructors are kept.
+  See Speech, video and audio below ([#993](https://github.com/liberation-data/fornax4j/issues/993)).
+
+### Fornax4j Server
+
+- `fornax server` writes a discovery file, `server.json` in a folder named for the machine in its data directory
+  (`hosts/<host>/server.json` there, so machines sharing a data directory each get their own server, and `hosts/` is the
+  only folder there that isn't the server's own, so no machine's name collides with one of the server's folders), once
+  it is listening: its loopback URL and port, its pid and when that process started, its Fornax4j version, when it
+  started, and a token made for this start, which it takes as `Authorization: Bearer <token>` beside any `--api-key` or
+  `--keys`. The file is owner-only (0600, or an owner-only ACL on Windows), written whole and renamed into place (tried
+  again for a moment when a reader on Windows holds it open), and deleted on a clean exit. A lock on `server.lock`
+  beside it keeps one server per data directory and machine: a second exits with code 3 and `a Fornax4j server is
+  already running at <url> (pid <pid>)`, or a message saying one is starting and what to do if none is; a file system
+  without locks fails the start with a message that says so. `--no-discovery` turns it off;
+  `FornaxServer.builder().discovery(true)` turns it on in-process. Java clients find a live server with fornax-api's
+  `ServerDiscovery.find()`, which takes only a file that is the user's own (no link, their owner, not readable by group
+  or others), on POSIX in a folder that is theirs and that no one else may write, reached by a path no one else could
+  change (sshd's StrictModes; the server makes any missing folder 0700, never changes one that is there, and refuses to
+  start on a path others could change, with the `chmod` for each folder that fixes it; the install script makes its
+  folders its user's alone), read within 2 seconds, and whose `url` is on `127.0.0.1` or `[::1]` literally (never a name
+  such as `localhost`), checks that the pid is alive, and then has the server prove it holds the token (the
+  `X-Desk-Challenge` attestation, which a server with discovery now answers with the token's key whether or not it has
+  API keys, still letting every request in when it has none) before the token is ever sent: a wall-clock step or a pid
+  namespace no longer makes a live server look stale. `ServerDiscovery.hostName()` gives the machine's folder name: on
+  Windows from `GetComputerNameExW` in UTF-16, as Node and Python get it, and normalised after stripping ASCII
+  whitespace only, so every language lands on the same folder
+  ([#939](https://github.com/liberation-data/fornax4j/issues/939))
+- `fornax server --warm-up` (`FornaxServer.builder().warmUp(true)`) runs one small request on each `-m` model, and on
+  each saved pin, before the server answers: a one-token chat, a second of silence transcribed, a short sentence
+  spoken, one image in one step. The first client's request then doesn't pay the engine's first-run costs. Each
+  warm-up's time is logged; off by default ([#1001](https://github.com/liberation-data/fornax4j/issues/1001)).
+- The install script, run to install or upgrade, fixes the folders `fornax server` keeps its discovery file in by
+  default, which older versions made under the user's umask and so, under a umask of 002, others in the user's group
+  could change, which the server now refuses: `fornax` and `fornax/server` lose group and others' write. It touches
+  nothing inside `server`, as the server makes `hosts` and each machine's folder in it 0700 itself. It changes only the
+  platform's default folders (never `FORNAX_DATA_DIR`'s or a `--data-dir`), only real folders that are the user's own
+  and not setgid, none when others could change the folder that holds `fornax`, and `server` not when `fornax` is left
+  so; it follows no link, makes none, and says what it changed. A folder it can't fix is named, with the `chmod` for
+  it, and the install goes on ([#1040](https://github.com/liberation-data/fornax4j/issues/1040)).
+
+### Models and engines
+
+- Qwen4 35B-A3B is in the catalogue as `qwen4-35b` (alias `vision:qwen4-35b`, `LlamaModel.Weights.QWEN4_35B`): a
+  mixture of experts with about 3B parameters active per token, chat and images with a 1M-token context, Q4_K_M in
+  three files with a Q8_0 mmproj, about 33 GB, for 64 GB machines. `fornax chat`, `fornax see` and Studio's Inspect
+  window take it. It reasons briefly before it answers, so thinking stays on by default
+  ([#351](https://github.com/liberation-data/fornax4j/issues/351)).
+- A model that llama.cpp can't load because it is newer than Fornax4j's llama.cpp is refused in plain words, where the
+  error gave only `unable to load model: <path>`: "this model needs a newer Fornax4j engine: its tokenizer 'qwen4' is
+  unknown to this version", or its architecture or its tokenizer model, with llama.cpp's own words and the path. The
+  CLI, the server and Studio show it ([#351](https://github.com/liberation-data/fornax4j/issues/351)).
+- On Vulkan, a time budget per GPU submission, `-Dfornax.gpu.submitBudgetMs` (300 ms by default, `0` off;
+  `GGML_VK_SUBMIT_BUDGET_MS`). ggml's Vulkan backend times its submissions on the GPU, learns how fast the GPU runs
+  each kind of heavy op, and sizes submissions to fit. A single matrix product, convolution or 3D im2col predicted to
+  run longer is recorded in pieces over parts of its output, each its own submission, with output bit-identical to the
+  unsplit op ([#1014](https://github.com/liberation-data/fornax4j/issues/1014)).
+
+### Speech, video and audio
+
+- A speech speed every model honours: `Speaker.speak(text, voice, speed)`, a server's `/v1/audio/speech` `speed` (as
+  OpenAI's) and `fornax speak --speed` take 0.25 to 4 times the model's pace, and none ignores or refuses it. Kokoro
+  paces itself, and its speed is now the rate asked for: its phonemes' durations were rounded one by one, so 1.15 gave
+  about 1.10 times the pace and 1.4 jumped to 1.52; an engine patch carries the rounding along, and speed 1 is as
+  before. ZONOS3, VoxCPM2 and LFM3-Audio speak at their own pace and are stretched to the speed in-process, keeping
+  their pitch (WSOLA), each streamed sentence alone, starting and ending on its own samples so the sentences join as
+  before; ZONOS3's engine used to take the speed itself, coarsely, and VoxCPM2 and LFM3-Audio refused one other than 1.
+  `Speech.speedMethod()` and `SpeechChunk.speedMethod()` say which (`SpeedMethod`: `OWN`, `NATIVE`, `STRETCH`), and a
+  server says it in its `X-Fornax-Speed-Method` header and as `speed_method` on each streamed `speech.audio.delta`,
+  which `RemoteServer` reads. From 0.8 to 1.3 every catalogue speech model is tested word-perfect through Whisper, its
+  length within 5% of the speed asked for, Kokoro's pitch within 3% and the stretch without clicks. A record pattern on
+  `Speech` names four components now and one on `SpeechChunk` six; the old constructors are kept
+  ([#993](https://github.com/liberation-data/fornax4j/issues/993)).
+- The install script, run with zsh (`zsh install.sh`, or piped to `zsh`), finishes on a Linux machine with no GPU card
+  (it stopped with `no matches found` after installing, before its PATH and first-run advice), and names each GPU's
+  missing Vulkan driver, or finds it, on one with a GPU, as it does under `sh`
+  ([#1061](https://github.com/liberation-data/fornax4j/issues/1061)).
+- A video's end frame, beside its first: `VideoRequest.withEndImage(image)` in fornax-api, `end_image` on a server's
+  `POST /v1/videos` (beside `input_reference`), `fornax video --last FILE` (beside `--first`), and `endImage` on
+  Studio's `/api/video`. It is made the clip's as the first frame is (cropped about its centre, scaled, and for
+  two-stage passed through one H.264 frame), and checked the same way, its refusals naming the end frame. The same
+  picture as first and end frame makes a loop; the video guide has the recipe. `VideoRequest`'s constructor without an
+  end frame is kept ([#1025](https://github.com/liberation-data/fornax4j/issues/1025)).
+
+### Studio
+
+- Studio's fine-tune plan (`POST /api/models/finetune/plan`) gives what `fornax pull` offers: for each variant of the
+  diffusion model, whether it fits this machine (`room`: `fits`, `tight` or `no`, with `roomWhy`), what its set takes,
+  whether it is downloaded and which is recommended; and the licence and risk notes to show before the download
+  ([#976](https://github.com/liberation-data/fornax4j/issues/976), [#931](https://github.com/liberation-data/fornax4j/issues/931))
+- Studio's backend splits a track into its stems on a Fornax4j server: `POST /api/stems` takes a WAV and a stems model
+  the server serves (HTDemucs), and answers as its song route does, with a WAV per stem in Studio's outputs. With no
+  server it's refused (`needs_server`) in words that say what runs it, as Studio's own pool has no stems engine yet;
+  the placement's features name it `stems`, `needsServer` there. For the Sound app's Stems mode
+  ([#1031](https://github.com/liberation-data/fornax4j/issues/1031)).
+
+### Fixes
+
+- A grey image given to a llama.cpp vision model (`LlamaModel.Image.of`, `Image.decode` and `Image.read`) reaches it at
+  the levels it stores, as fornax-sd's and fornax-onnx's images do, where it was converted to sRGB and brightened (a
+  level of 100 became 168) ([#302](https://github.com/liberation-data/fornax4j/issues/302)).
+- A WAV of more than 2 GB of samples (a stereo one of 2^29 frames, about 3 hours at 48 kHz: stems, or a long file
+  decoded), written by `Audio.writeWav`, `Audio.track()` or a server's reply, is refused with an
+  `IllegalArgumentException` saying so, where its header's size overflowed an int and it failed with an unclear one (a
+  negative buffer capacity) or a `BufferOverflowException`
+  ([#993](https://github.com/liberation-data/fornax4j/issues/993)).
 ## 0.4.4 (2026-12-17)
 
 Image, edit, video, transcription and speech calls now say how far they have got (all but speech also about how long
