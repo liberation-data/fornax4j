@@ -20,7 +20,10 @@ import static org.junit.jupiter.api.Assumptions.assumeFalse;
  * chat template, greedy, so the same reasoning and the same answer over the first {@link #MAX_TOKENS} tokens. For a
  * model that reasons at length those tokens are all reasoning, and the answer compared is the empty one. Greedy
  * decoding on another GPU backend can differ by a token from the one the reference was made with; the references here
- * were made with llama-server on HIP, and Fornax matches them on Vulkan too. On the CPU alone a long reply drifts from
+ * were made with llama-server on HIP, and Fornax matches them on Vulkan too, except where a backend's own reference
+ * ({@code chat/<name>.<backend>.txt}, from llama-server on that backend) says otherwise: since llama.cpp b13264 (#1035)
+ * llama-server on Vulkan takes another word partway through DeepSeek-R1-0528-Qwen3-8B's reasoning ("I remember" for
+ * HIP's "I know"), and Fornax with it. On the CPU alone a long reply drifts from
  * them (a model's reasoning takes another word partway), so the check is skipped there, saying so: the CPU build is
  * tested for running, not as a model's reference (#646).
  */
@@ -33,9 +36,14 @@ final class ChatReference {
     /** One question and llama-server's reply to it: its reasoning (empty if none) and its answer. */
     record Reply(String question, String reasoning, String text) {}
 
-    /** The replies in {@code chat/<name>.txt}, one a line: question, reasoning and answer, tab-separated and escaped. */
+    /**
+     * The replies in {@code chat/<name>.<backend>.txt} where this backend has its own reference, else in
+     * {@code chat/<name>.txt}, one a line: question, reasoning and answer, tab-separated and escaped.
+     */
     static List<Reply> read(String name) {
-        try (InputStream in = ChatReference.class.getResourceAsStream("/chat/" + name + ".txt")) {
+        String path = path(name, backend());
+        System.out.println(name + ": compared with " + path);
+        try (InputStream in = ChatReference.class.getResourceAsStream(path)) {
             assertNotNull(in, "no reference for " + name + ": run scripts/chat-reference.sh");
             List<Reply> replies = new String(in.readAllBytes(), StandardCharsets.UTF_8).lines().map(l -> {
                 String[] f = l.split("\t", -1);
@@ -61,6 +69,18 @@ final class ChatReference {
             assertEquals(want.reasoning().strip(), r.reasoning().strip(), "the reasoning, for " + want.question());
             assertEquals(want.text().strip(), r.text().strip(), "the answer, for " + want.question());
         }
+    }
+
+    /** The resource of {@code name}'s reference for {@code backend}: its own where there is one, else the shared one. */
+    static String path(String name, String backend) {
+        String own = "/chat/" + name + "." + backend + ".txt";
+        return ChatReference.class.getResource(own) != null ? own : "/chat/" + name + ".txt";
+    }
+
+    /** The backend of the first device that isn't the CPU, lower case ({@code vulkan}, {@code hip}, {@code metal}); {@code cpu} if none. */
+    static String backend() {
+        return Devices.list().stream().filter(d -> d.type() != Devices.Type.CPU).findFirst()
+                .map(d -> d.backend().toLowerCase(java.util.Locale.ROOT)).orElse("cpu");
     }
 
     /** Whether the engine found no device but the CPU (a CPU build, or a GPU build with no usable GPU): {@link Devices#list}. */
