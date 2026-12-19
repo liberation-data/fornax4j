@@ -828,6 +828,19 @@ class InstallScriptTest {
     static final String VULKAN = "libvulkan.so.1", ROCM = "https://fornax4j.org/docs/platforms/#linux-amd-with-rocm";
 
     @Test
+    void checksTheGpuInZsh() throws Exception {
+        // zsh fails a glob that matches nothing and doesn't split $gpus unless the script runs it as sh
+        assumeTrue(Stream.of(System.getenv("PATH").split(":")).anyMatch(d -> Files.isExecutable(Path.of(d, "zsh"))));
+        shell = "zsh";
+        String none = gpuAdvice(null, List.of(), VULKAN);
+        assertFalse(none.contains("GPU:"), none);
+        String two = gpuAdvice("0x1002 0x10de", List.of(), VULKAN);
+        assertTrue(two.contains("GPU:     AMD, NVIDIA"), two);
+        assertTrue(two.contains("No Vulkan driver for the AMD GPU"), two);
+        assertTrue(two.contains("No Vulkan driver for the NVIDIA GPU"), two);
+    }
+
+    @Test
     void tellsAnAmdGpuAboutRocm() throws Exception {
         String without = gpuAdvice("0x1002", List.of("radeon_icd.x86_64.json"), VULKAN);
         assertTrue(without.contains("GPU:     AMD"), without);

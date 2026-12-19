@@ -37,6 +37,9 @@
 #
 # fornax itself reads FORNAX_JAVA, JAVA_HOME or java on PATH for its Java, as this script does to check it.
 
+# Run as zsh install.sh, or piped to zsh, this is still a POSIX sh script: a glob that matches nothing stays as it is,
+# and unquoted variables split into words.
+if [ -n "${ZSH_VERSION:-}" ]; then emulate sh; fi
 set -eu
 
 REPO=https://github.com/liberation-data/fornax4j
