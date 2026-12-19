@@ -1,0 +1,109 @@
+gpt-oss tool calls whose recipient has no functions. namespace (#1046), in llama.cpp's gpt-oss parser. The harmony format
+names a call's recipient "to=functions.NAME"; gpt-oss-20b sometimes writes it bare, as
+"<|channel|>commentary to=web_search <|constrain|>json<|message|>{...}". The parser opened a call only on
+" to=functions.", so that reply matched nothing, was "unparsed peg-native output", and the request failed instead of
+returning the call.
+
+A rule for the bare form now reads it as the call, for the request's own tools only: the name must be one of them, and
+the constraint (" json", " <|constrain|>json") is optional as in the namespaced form. It is not a grammar trigger, since
+" to=" alone would also hold "to=assistant" to a tool call, so the bare form is parsed, not constrained while generated.
+A bare name that isn't one of the request's tools still matches nothing, and the reply is refused as before. The same
+change takes "comment" for the "commentary" channel, which gpt-oss-120b writes sometimes.
+
+This is ggml-org/llama.cpp PR #34156 (https://github.com/ggml-org/llama.cpp/pull/34156) as it is, its test-chat cases
+with it. Upstream master (2026-12-19) opens a call only on " to=functions."; drop this patch once the PR is merged.
+Tested by native/test/gptoss_recipient.sh, on llama.cpp's copy of gpt-oss's template and on gpt-oss-20b's own template
+and tokens (its vocabulary alone loaded), with no model run, and by tests/test-chat.
+
+--- a/common/parsers/gpt-oss.cpp
++++ b/common/parsers/gpt-oss.cpp
+@@ -70,7 +70,9 @@ common_chat_params common_chat_params_init_gpt_oss(const common_chat_template &
+         auto start           = p.rule("start", start_assistant);
+         auto end             = p.rule("end", p.token("<|end|>"));
+         auto content         = p.rule("message-content", p.until(p.token("<|end|>")));
+-        auto channel         = p.token("<|channel|>") + (p.literal("commentary") | p.literal("analysis"));
++        // gpt-oss-120b sometimes writes "comment" instead of "commentary"
++        auto commentary      = p.literal("commentary") | p.literal("comment");
++        auto channel         = p.token("<|channel|>") + (commentary | p.literal("analysis"));
+         auto constrain_type  = p.chars("[A-Za-z0-9_-]", 1, -1);
+         auto constraint      = p.optional(p.chars("[ ]", 1, -1) + p.optional(p.token("<|constrain|>")) + constrain_type);
+ 
+@@ -85,7 +87,7 @@ common_chat_params common_chat_params_init_gpt_oss(const common_chat_template &
+         }
+ 
+         auto analysis = p.ref("analysis");
+-        auto preamble = p.rule("preamble", p.token("<|channel|>") + p.literal("commentary") + p.token("<|message|>") + p.content(content) + end);
++        auto preamble = p.rule("preamble", p.token("<|channel|>") + commentary + p.token("<|message|>") + p.content(content) + end);
+         auto final_msg = p.rule("final", stray_commentary + p.token("<|channel|>") + p.literal("final") + constraint + p.token("<|message|>") + p.content(content));
+ 
+         // Consume any unsolicited tool calls, e.g. builtin functions
+@@ -128,7 +130,9 @@ common_chat_params common_chat_params_init_gpt_oss(const common_chat_template &
+             auto to_functions = p.tool_open(p.literal(" to=functions."));
+             auto tool_call = p.choice({
+                 p.trigger_rule("tool-call-in-role", start_assistant + to_functions, in_role),
+-                p.trigger_rule("tool-call-in-channel", start_assistant + channel + to_functions, in_channel)
++                p.trigger_rule("tool-call-in-channel", start_assistant + channel + to_functions, in_channel),
++                // gpt-oss-120b sometimes omits the functions namespace. Not a trigger: " to=" alone would also constrain " to=assistant"
++                p.rule("tool-call-in-channel-bare", start_assistant + channel + p.tool_open(p.literal(" to=")) + in_channel)
+             });
+ 
+             if (inputs.tool_choice == COMMON_CHAT_TOOL_CHOICE_REQUIRED) {
+--- a/tests/test-chat.cpp
++++ b/tests/test-chat.cpp
+@@ -8222,6 +8222,56 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
+             .expect(message_assist_thoughts)
+             .run();
+ 
++        // With tools, "<|channel|>commentary to=assistant" must not start a tool call
++        tst.test(
++               "<|channel|>commentary to=assistant<|channel|>analysis<|message|>I'm\nthinking<|end|><|start|>assistant<|channel|>final<|message|>Hello, world!\nWhat's "
++               "up?")
++            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
++            .tools({ special_function_tool })
++            .expect(message_assist_thoughts)
++            .run();
++
++        // gpt-oss-120b writes "comment" instead of "commentary"
++        tst.test("<|channel|>comment<|message|>Hello, world!\nWhat's up?").expect(message_assist).run();
++
++        tst.test(
++               "<|channel|>analysis<|message|>I'm\nthinking<|end|>"
++               "<|start|>assistant<|channel|>comment to=functions.special_function <|constrain|>json<|message|>{\"arg1\": 1}")
++            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
++            .tools({ special_function_tool })
++            .expect(message_assist_call_thoughts)
++            .run();
++
++        // gpt-oss-120b omits the functions namespace, accepted for declared tools
++        tst.test(
++               "<|channel|>analysis<|message|>I'm\nthinking<|end|>"
++               "<|start|>assistant<|channel|>commentary to=special_function <|constrain|>json<|message|>{\"arg1\": 1}")
++            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
++            .tools({ special_function_tool })
++            .expect(message_assist_call_thoughts)
++            .run();
++
++        tst.test(
++               "<|channel|>analysis<|message|>I'm\nthinking<|end|>"
++               "<|start|>assistant<|channel|>comment to=special_function code<|message|>{\"arg1\": 1}")
++            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
++            .tools({ special_function_tool })
++            .expect(message_assist_call_thoughts)
++            .run();
++
++        tst.test("<|channel|>commentary to=special_function_with_opt<|message|>{\"arg1\": 1}")
++            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
++            .tools({ special_function_tool, special_function_tool_with_optional_param })
++            .expect(simple_assist_msg("", "", "special_function_with_opt", "{\"arg1\": 1}"))
++            .run();
++
++        tst.test("<|channel|>commentary to=special_function<|message|>{\"arg1\": 1}")
++            .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
++            .tools({ special_function_tool })
++            .tool_choice(COMMON_CHAT_TOOL_CHOICE_REQUIRED)
++            .expect(message_assist_call)
++            .run();
++
+         // Continuation tests
+         tst.test("world!\nWhat's up?")
+             .reasoning_format(COMMON_REASONING_FORMAT_AUTO)
