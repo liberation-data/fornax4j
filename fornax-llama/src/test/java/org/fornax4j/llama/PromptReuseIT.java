@@ -185,6 +185,52 @@ class PromptReuseIT {
         }
     }
 
+    /**
+     * A chat given up while it waits for the model (its client gone, #1054), through the provider as a server runs it,
+     * never reaches the engine: no slot is taken and nothing is removed, so the start the chat before kept stays for
+     * the next. Serial, where running it would have replaced that start, and with two slots.
+     */
+    @Test
+    void aChatStoppedWhileQueuedLeavesTheKeptStartAlone() throws Exception {
+        String path = path(REPO, FILE);
+        String req = request(messages(facts(130, -1), "Where does the blue lynx number 7 live?"));
+        String other = request(messages(facts(90, 3), "Where does the violet badger number 4 live?"));
+        for (int parallel : new int[] {1, 2}) {
+            var d = org.fornax4j.LocalRuntime.Settings.defaults();
+            var runtime = new org.fornax4j.LocalRuntime(new org.fornax4j.LocalRuntime.Settings(d.hub(), d.budgetBytes(),
+                    d.idleTimeout(), CONTEXT, parallel, List.of(), true, d.embeddings(), d.embeddingSha256(), d.wording(),
+                    d.pulls(), s -> {}));
+            var pool = java.util.concurrent.Executors.newCachedThreadPool();
+            try (var shared = new org.fornax4j.api.internal.SharedState()) {
+                shared.put(org.fornax4j.LocalRuntime.class, runtime);
+                try (var provider = new LlamaProvider(shared)) {
+                    var none = org.fornax4j.internal.LoadListener.NONE;
+                    Reply first = Reply.of(provider.chatJson(path, req, null, new org.fornax4j.internal.Stopper(), none));
+                    String key = runtime.pool().entries().getFirst().key();
+                    List<org.fornax4j.ModelPool.Lease<LlamaModel>> held = new ArrayList<>();
+                    for (int i = 0; i < parallel; i++)   // every slot (the serial model) in use
+                        held.add(runtime.pool().acquire(key, 0, parallel, () -> { throw new AssertionError("loaded already"); }));
+                    var queued = new java.util.concurrent.CountDownLatch(1);
+                    var gone = new org.fornax4j.internal.Stopper();
+                    var waiting = java.util.concurrent.CompletableFuture.supplyAsync(() -> provider.chatJson(path, other,
+                            null, gone, new org.fornax4j.internal.LoadListener.Forwarding(none) {
+                                @Override public void waiting() { queued.countDown(); }
+                            }), pool);
+                    assertTrue(queued.await(30, java.util.concurrent.TimeUnit.SECONDS), "it waits for the model");
+                    gone.stop();
+                    held.forEach(org.fornax4j.ModelPool.Lease::close);
+                    var e = assertThrows(java.util.concurrent.ExecutionException.class,
+                            () -> waiting.get(30, java.util.concurrent.TimeUnit.SECONDS));
+                    assertInstanceOf(java.util.concurrent.CancellationException.class, e.getCause());
+                    Reply again = Reply.of(provider.chatJson(path, req, null, new org.fornax4j.internal.Stopper(), none));
+                    assertEquals(first.answer(), again.answer());
+                    assertEquals(kept(again.prompt(), again.prompt()), again.cached(),
+                            "parallel " + parallel + ": the start kept before the stopped chat");
+                }
+            } finally { pool.shutdownNow(); }
+        }
+    }
+
     /** Two slots, each keeping its own chat's start: requests one at a time, each alone in its steps. */
     @Test
     void eachSlotKeepsItsOwnChat() {
