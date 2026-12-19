@@ -66,7 +66,8 @@ import java.util.stream.Stream;
  *       shouldn't take it.</li>
  *   <li>A job leaves the map in one place, {@link #retire}, whether deleted, expired or closed: it is stopped there and
  *       its file deleted, so a job's bytes, file and slot go together.</li>
- *   <li>Every key sees every job, as every key may do everything on this server.</li>
+ *   <li>Every key sees every job, as every key may do everything on this server; with an allowed-models file, a
+ *       caller sees only its own ({@link #sees}).</li>
  * </ul>
  */
 final class VideoJobs implements AutoCloseable {

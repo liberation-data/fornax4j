@@ -53,10 +53,13 @@ class AccessTest {
     @AfterEach void stop() { if (server != null) server.close(); }
 
     /** The server over a fresh runtime, built by {@code b} as a test asks. */
-    private FornaxServer start(UnaryOperator<FornaxServer.Builder> b) throws Exception {
+    private FornaxServer start(UnaryOperator<FornaxServer.Builder> b) throws Exception { return start(List.of(), b); }
+
+    /** {@link #start(UnaryOperator)}, the server started with {@code models} ({@code -m}). */
+    private FornaxServer start(List<String> models, UnaryOperator<FornaxServer.Builder> b) throws Exception {
         FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
                 .offline(true).build();
-        engines = new ProviderEngines(ProviderEnginesTest.settings(hub, List.of(), 0, 1, PullListener.NONE, s -> {}, false),
+        engines = new ProviderEngines(ProviderEnginesTest.settings(hub, models, 0, 1, PullListener.NONE, s -> {}, false),
                 FornaxServer.LanguageEngine.LLAMA_CPP, List.of((config, shared) -> fake = new ProviderEnginesTest.Fake(shared)),
                 MemoryReader.linux(dir.resolve("machine")));
         engines.ffmpeg(() -> "ffmpeg");
@@ -126,6 +129,39 @@ class AccessTest {
         var e = assertThrows(IllegalArgumentException.class, () -> start(b -> b.allowedModels(file)));
         assertTrue(e.getMessage().contains("allowed-models file"), e.getMessage());
         server = null;
+    }
+
+    /** A file over the keys file's 1 MiB is refused at start as the allowed-models file it is, by its path. */
+    @Test void aFileTooBigIsRefusedNamingIt() {
+        Path file = allowed("#".repeat(ApiKeys.MAX_BYTES + 1));
+        var e = assertThrows(IllegalArgumentException.class, () -> start(b -> b.allowedModels(file)));
+        assertTrue(e.getMessage().contains("allowed-models file " + file), e.getMessage());
+        assertFalse(e.getMessage().contains("keys file"), e.getMessage());
+        server = null;
+    }
+
+    /**
+     * A model loaded by one name is listed as loaded by another for the same files: looked up in the pool by the key
+     * the gate shares between them ({@code LocalRuntime#poolKey}).
+     */
+    @Test void aModelLoadedByAnotherNameIsListedLoaded() throws Exception {
+        String path = dir.resolve("models").resolve(ModelCatalog.require(CHAT).parts().getFirst().primary().file())
+                .toRealPath().toString();
+        start(List.of(path), b -> b.allowedModels(allowed(CHAT + "\n" + path + "\n")));
+        var p = chat(path);
+        assertEquals(200, p.statusCode(), p.body());
+        assertEquals(200, chat(CHAT).statusCode());
+        assertEquals(1, fake.loaded.size(), "one load for the two names: " + fake.loaded);
+        var r = send("GET", "/v1/models/" + CHAT, null, null);
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().replace(" ", "").contains("\"loaded\":true"), r.body());
+    }
+
+    /** A refused model's default context is the refusal, not "no context" (-1). */
+    @Test void aRefusedModelsContextIsTheRefusal() throws Exception {
+        start(b -> b.allowedModels(allowed(CHAT + "\n")));
+        assertThrows(org.fornax4j.GateRefusedException.class, () -> engines.defaultContextLength(OTHER));
+        assertNotEquals(-1, engines.defaultContextLength(CHAT));
     }
 
     /** A listing leaves out a model the file doesn't list, rather than failing. */

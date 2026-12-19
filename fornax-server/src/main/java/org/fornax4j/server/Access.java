@@ -51,8 +51,8 @@ final class Access {
      * SHA-256 of its main file as {@code sha256sum} prints it (kept in lower case); blank lines and those starting
      * {@code #} skipped. It says what runs, so it is held to the keys file's rule ({@link OwnedFile#unsafe}).
      *
-     * @throws IllegalArgumentException naming the file, for one that can't be read, isn't regular, isn't safe, or has a
-     *                                  line with a control character in it
+     * @throws IllegalArgumentException naming the file, for one that can't be read, isn't regular, is over 1 MiB,
+     *                                  isn't safe, or has a line with a control character in it
      */
     static Set<String> allowedModels(Path file, KeysFile.Reader reader, int uid, Consumer<String> log) {
         String name = "the allowed-models file " + file;
@@ -61,6 +61,10 @@ final class Access {
         byte[] bytes;
         try { bytes = reader.read(file); }
         catch (IOException e) { throw new IllegalArgumentException(name + " " + OwnedFile.reason(e)); }
+        catch (IllegalArgumentException e) {   // over the read's 1 MiB
+            throw new IllegalArgumentException(name + " is malformed: "
+                    + e.getMessage().replace("a keys file", "an allowed-models file"));
+        }
         String unsafe = OwnedFile.unsafe(file, uid, OwnedFile.ALLOWED_MODELS);
         if (unsafe != null) throw new IllegalArgumentException(name + " " + unsafe);
         Set<String> out = new LinkedHashSet<>();
