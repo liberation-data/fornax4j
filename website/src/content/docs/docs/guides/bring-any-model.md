@@ -7,7 +7,7 @@ description: Pull a model that isn't in Fornax4j's catalogue from any Hugging Fa
 limit. `fornax pull` takes any Hugging Face repo, and whatever it downloads loads by the same reference in Java, on
 Fornax4j Server and in Fornax4j Studio. This page walks through it with
 [Qwen2.5 1.5B Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF), a 1.1 GB chat model under Apache-2.0
-that isn't in the catalogue. Every output below is from a real run of `fornax` 0.3.8, trimmed.
+that isn't in the catalogue. Every output below is from a real run of `fornax` 0.3.8, trimmed. <!-- version-history -->
 
 First check that an engine runs what you want to pull: see [What loads](#what-loads). For a chat model that means a
 GGUF file, which most model families publish, often in a repo whose name ends in `-GGUF`.
@@ -240,7 +240,7 @@ try (Fornax fornax = Fornax.open()) {   // in-process, or on the Fornax4j Server
 A fornax is a type of oven used for baking or roasting food.
 ```
 
-Both ran with `org.fornax4j:fornax-llama`, `fornax-api` and the natives jar at 0.3.8 on the classpath
+Both ran on 0.3.8, with `org.fornax4j:fornax-llama`, `fornax-api` and the natives jar on the classpath
 ([Maven and Gradle](/docs/maven-and-gradle/)).
 
 ### On Fornax4j Server

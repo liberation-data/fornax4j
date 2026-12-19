@@ -9,9 +9,9 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMPONENTS } from './docs-components.ts';
 import {
-    FORMAT, FlattenError, SIDEBAR, UNRELEASED, absolute, docsZip, flatten, fullTextOf, fullTextOfZip, indexOf, isVersion,
-    manifestOf, nextLineOf, nextPagesOf, parseFrontMatter, releasedVersionOf, sidebarOf, unzip as unzipEntries, urlPathOf,
-    zip, zipPathOf, type FlattenContext, type Page,
+    FORMAT, FlattenError, SIDEBAR, UNRELEASED, absolute, docsZip, fixVersions, flatten, freezeProblemsOf, fullTextOf,
+    fullTextOfZip, indexOf, isVersion, knownVersionsOf, manifestOf, nextLineOf, nextPagesOf, parseFrontMatter,
+    releasedVersionOf, sidebarOf, unzip as unzipEntries, urlPathOf, zip, zipPathOf, type FlattenContext, type Page,
 } from './docs-markdown.ts';
 
 const URL_ = 'https://fornax4j.org/docs/guides/cli/';
@@ -444,6 +444,168 @@ test('the docs\' version: a pre-release counts, a code block\'s other numbers do
     ]), '0.4.2');
 });
 
+// The freeze's check: the docs name no release but the current one, CHANGELOG.md's top heading, except as history.
+const CHANGELOG = '# Changelog\n\n## Unreleased\n\n## 0.4.6 (2026-12-20)\n\n- Six.\n\n## 0.4.5 (2026-12-19)\n\n## 0.4.4 (2026-12-17)\n\n## 0.3.8\n';
+const src = (file: string, text: string) => ({ file, text });
+/** The problems of one file, each without its quoted line. */
+const problemsOf = (file: string, text: string, sidebar?: string): string[] =>
+    freezeProblemsOf([src(file, text)], CHANGELOG, sidebar).map((p) => p.replace(/: ".*"$/, ''));
+
+test('the released versions are CHANGELOG.md\'s X.Y.Z headings, newest first; none is an error', () => {
+    assert.deepEqual(knownVersionsOf(CHANGELOG), ['0.4.6', '0.4.5', '0.4.4', '0.3.8']);
+    assert.throws(() => knownVersionsOf('# Changelog\n\n## Unreleased\n'), FlattenError);
+});
+
+test('the freeze\'s check flags another release, with or without v or -SNAPSHOT, never part of a longer number', () => {
+    assert.deepEqual(problemsOf('a.md', [
+        'org.fornax4j:fornax-bom:0.4.6, v0.4.6, 0.4.6-SNAPSHOT and fornax4j-docs-0.4.6.zip are current.',
+        'org.fornax4j:fornax-bom:0.4.5',
+        'git checkout v0.4.4 && build',
+        'V=0.4.5-SNAPSHOT',
+        'It ends 0.3.8.',
+        '127.0.4.5, 0.4.50, 10.4.5, 0.4.5.1, 2.0.4.4, 0.4.5-rc.1 and 0.4.5-M1 are other numbers; 0.4.7 is no release yet.',
+        'fornax-studio_0.4.5_amd64.deb, fornax-studio-0.4.4-1.x86_64.rpm',
+        '0.4.4-0.4.5',
+        'compare/v0.4.4...v0.4.5 and 0.4.4..0.4.5',
+    ].join('\n')), [
+        'a.md:2 names 0.4.5, not 0.4.6',
+        'a.md:3 names v0.4.4, not 0.4.6',
+        'a.md:4 names 0.4.5-SNAPSHOT, not 0.4.6',
+        'a.md:5 names 0.3.8, not 0.4.6',
+        'a.md:7 names 0.4.5, not 0.4.6',
+        'a.md:7 names 0.4.4, not 0.4.6',
+        'a.md:8 names 0.4.4, not 0.4.6',
+        'a.md:8 names 0.4.5, not 0.4.6',
+        'a.md:9 names v0.4.4, not 0.4.6',
+        'a.md:9 names v0.4.5, not 0.4.6',
+        'a.md:9 names 0.4.4, not 0.4.6',
+        'a.md:9 names 0.4.5, not 0.4.6',
+    ]);
+    // In a data file too.
+    assert.deepEqual(problemsOf('d.json', '{\n  "version": "0.4.5"\n}'), ['d.json:2 names 0.4.5, not 0.4.6']);
+});
+
+test('history passes: each allow-phrase, any case, covers the mention it is next to', () => {
+    for (const line of ['since 0.4.5', 'From 0.4.5', 'up to 0.3.8', 'until v0.4.5', 'before 0.4.4', 'after 0.4.4', 'on 0.3.8',
+        '0.4.5 or later', '0.4.4 or newer', '0.3.8 Or Earlier', '0.4.5 or older', 'Studio (0.4.1 or later)']) {
+        assert.deepEqual(problemsOf('a.md', `It works ${line}.`), [], line);
+    }
+    // Only the mention it covers: the coordinates on the same line are flagged.
+    assert.deepEqual(problemsOf('a.md', 'Since 0.4.4, org.fornax4j:fornax-bom:0.4.5 has it'), ['a.md:1 names 0.4.5, not 0.4.6']);
+    // A phrase that isn't next to the mention doesn't cover it.
+    assert.deepEqual(problemsOf('a.md', 'since then, 0.4.5'), ['a.md:1 names 0.4.5, not 0.4.6']);
+});
+
+test('history passes: a trailing marker, .md\'s HTML comment and .mdx\'s JSX one, covers its line', () => {
+    assert.deepEqual(problemsOf('a.md', 'A real run of fornax 0.3.8. <!-- version-history -->'), []);
+    assert.deepEqual(problemsOf('a.mdx', 'A real run of fornax 0.3.8. {/* version-history */}'), []);
+    // Each file's own: MDX can't hold an HTML comment, and .md would show the JSX one.
+    assert.deepEqual(problemsOf('a.mdx', 'fornax 0.3.8 <!-- version-history -->'), ['a.mdx:1 names 0.3.8, not 0.4.6']);
+    assert.deepEqual(problemsOf('a.md', 'fornax 0.3.8 {/* version-history */}'), ['a.md:1 names 0.3.8, not 0.4.6']);
+    // Trailing only, and only its own line.
+    assert.deepEqual(problemsOf('a.md', '<!-- version-history --> fornax 0.3.8\nfornax 0.3.8'),
+        ['a.md:1 names 0.3.8, not 0.4.6', 'a.md:2 names 0.3.8, not 0.4.6']);
+});
+
+test('a marker on a line of its own covers the fenced code block just after it, and only that block', () => {
+    const text = [
+        'Run before 0.4.5:', //             1
+        '<!-- version-history -->', //      2
+        '```sh', //                         3
+        'fornax --version   # 0.4.4', //    4
+        '```', //                           5
+        '```sh', //                         6
+        'jbang org.fornax4j:fornax-cli:0.4.4', // 7
+        '```', //                           8
+        '<!-- version-history -->', //      9
+        '', //                             10
+        '```sh', //                        11
+        'fornax 0.4.4', //                 12
+        '```', //                          13
+    ].join('\n');
+    assert.deepEqual(problemsOf('a.md', text), ['a.md:7 names 0.4.4, not 0.4.6', 'a.md:12 names 0.4.4, not 0.4.6']);
+    assert.deepEqual(problemsOf('a.mdx', '{/* version-history */}\n~~~\n0.4.4\n```\n0.4.5\n~~~\n0.4.5'), ['a.mdx:7 names 0.4.5, not 0.4.6']);
+    // Inside a block, a marker would be published with the code.
+    assert.deepEqual(problemsOf('a.md', '```sh\nfornax 0.4.4 <!-- version-history -->\n```'), [
+        'a.md:2 has a version-history marker inside a code block, where it would show: put it on a line of its own just before the block',
+    ]);
+});
+
+test('a line saying next with a released version is a stale Next note; a later version\'s note stays', () => {
+    assert.deepEqual(problemsOf('a.md', [
+        ':::note[Next: 0.4.6]', //                            1: the current release
+        '(next release, 0.4.5)', //                           2: an earlier one
+        'Next: 0.4.7, not out yet.', //                       3: a later one
+        'NEXT time, since 0.4.4', //                          4: any case, history or not
+        'onNext(0.4.6) and nextToken 0.4.6', //               5: not the word
+        'From the next start: 0.4.4 <!-- version-history -->', // 6: a marker covers it
+    ].join('\n')), [
+        'a.md:1 is a Next note for a released version (0.4.6)',
+        'a.md:2 is a Next note for a released version (0.4.5)',
+        'a.md:2 names 0.4.5, not 0.4.6',
+        'a.md:4 is a Next note for a released version (0.4.4)',
+    ]);
+    assert.deepEqual(problemsOf('d.json', '{"note": "Next: 0.4.6"}'), ['d.json:1 is a Next note for a released version (0.4.6)']);
+});
+
+test('given the sidebar, the check flags a page it still badges Next', () => {
+    assert.deepEqual(problemsOf('a.md', 'fine', "export const sidebar = [{ label: 'G', items: [{ slug: 'docs/guides/cli' }] }]"), []);
+    assert.deepEqual(problemsOf('a.md', 'fine', "export const sidebar = [{ label: 'G', items: [{ slug: 'docs/guides/cli', badge: 'Next' }] }]"),
+        [`${SIDEBAR} still badges 1 page Next: /docs/guides/cli/`]);
+});
+
+test('the freeze\'s fix makes the previous release\'s flagged mentions current, and touches nothing else', () => {
+    const before = [
+        'implementation(platform("org.fornax4j:fornax-bom:0.4.5")) and v0.4.5, twice: 0.4.5', // 1: all three
+        'Since 0.4.5, it streams; 0.4.5 or later.', //       2: history
+        'Studio 0.4.5 <!-- version-history -->', //          3: marked
+        'org.fornax4j:fornax-bom:0.4.4', //                  4: flagged, but not the previous release: by hand
+        'V=0.4.5-SNAPSHOT and 127.0.4.5', //                 5
+        'org.fornax4j:fornax-bom:0.4.6', //                  6: current
+    ].join('\n');
+    const { fixed, changes } = fixVersions([src('a.md', before), src('b.md', 'since 0.4.5'), src('d.json', '"0.4.5"')], CHANGELOG);
+    assert.deepEqual(fixed, [
+        src('a.md', [
+            'implementation(platform("org.fornax4j:fornax-bom:0.4.6")) and v0.4.6, twice: 0.4.6',
+            'Since 0.4.5, it streams; 0.4.5 or later.',
+            'Studio 0.4.5 <!-- version-history -->',
+            'org.fornax4j:fornax-bom:0.4.4',
+            'V=0.4.6-SNAPSHOT and 127.0.4.5',
+            'org.fornax4j:fornax-bom:0.4.6',
+        ].join('\n')),
+        src('d.json', '"0.4.6"'),
+    ]);
+    assert.deepEqual(changes, [
+        'a.md:1: implementation(platform("org.fornax4j:fornax-bom:0.4.5")) and v0.4.5, twice: 0.4.5 -> '
+            + 'implementation(platform("org.fornax4j:fornax-bom:0.4.6")) and v0.4.6, twice: 0.4.6',
+        'a.md:5: V=0.4.5-SNAPSHOT and 127.0.4.5 -> V=0.4.6-SNAPSHOT and 127.0.4.5',
+        'd.json:1: "0.4.5" -> "0.4.6"',
+    ]);
+    // What is left is what the fix can't know: the release before the previous one.
+    assert.deepEqual(freezeProblemsOf(fixed, CHANGELOG).map((p) => p.replace(/: ".*"$/, '')), ['a.md:4 names 0.4.4, not 0.4.6']);
+    assert.deepEqual(fixVersions([src('a.md', '0.4.5')], '## 0.4.5\n'), { fixed: [], changes: [] });
+});
+
+test('version-history markers are left out of the docs zip, its one file and llms-full.txt', () => {
+    const marked = (mdx: boolean) => flatten(page([
+        `A real run of fornax 0.3.8. ${mdx ? '{/* version-history */}' : '<!-- version-history -->'}`,
+        '',
+        mdx ? '{/* version-history */}' : '<!-- version-history -->',
+        '```sh',
+        'fornax 0.4.4',
+        '```',
+    ].join('\n')), ctx({ mdx }));
+    for (const mdx of [false, true]) {
+        assert.equal(body(marked(mdx)), 'A real run of fornax 0.3.8.\n\n```sh\nfornax 0.4.4\n```', mdx ? '.mdx' : '.md');
+    }
+    const flat: Page[] = [{ ...pages[0], markdown: marked(false) }, { ...pages[1], markdown: marked(true) }];
+    const about = { summary: 'Java and models.', version: '0.4.6', commit: 'c'.repeat(40) };
+    for (const out of [...unzipEntries(docsZip(flat, sidebar, about)).map((e) => e.data.toString()), fullTextOf(flat, sidebar, about),
+        fullTextOf(flat, sidebar, { summary: 'Java and models.' })]) {
+        assert.doesNotMatch(out, /version-history/);
+    }
+});
+
 // The real docs: every page flattens, and nothing of MDX is left outside code.
 const website = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const docsDir = join(website, 'src/content/docs/docs');
@@ -473,6 +635,15 @@ test('every real docs page flattens, with no component, import, expression or co
         }
         assert.match(md, /^# \S/, `${rel}: no title`);
     }
+});
+
+test('the real docs are the current release\'s, CHANGELOG.md\'s top heading: no other release but as history, no stale Next note', () => {
+    const dataDir = join(website, 'src/data');
+    const sources = [...files(join(website, 'src/content/docs')),
+        ...readdirSync(dataDir).filter((f) => f.endsWith('.json')).map((f) => join(dataDir, f))]
+        .map((file) => ({ file: relative(website, file), text: readFileSync(file, 'utf8') }));
+    assert.ok(sources.some((s) => s.file.endsWith('.json')));
+    assert.deepEqual(freezeProblemsOf(sources, readFileSync(join(website, '..', 'CHANGELOG.md'), 'utf8')), []);
 });
 
 test('the real docs name one released version', () => {

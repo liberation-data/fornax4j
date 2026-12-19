@@ -54,6 +54,10 @@ npm test          # src/lib's tests (node:test)
   `fornax4j-docs-<version>.zip` and `.md` from it (format in [RELEASING.md](../RELEASING.md)). A page it can't flatten
   fails the build: a new component in `src/components/docs/` needs a renderer there too, and JSX goes in
   a component, not in a page's `{...}`.
+  `npm test` also fails unless the docs pages and `src/data/*.json` are the current release's, the top heading of
+  `CHANGELOG.md`: another release named only as history (`since 0.4.3`, `0.4.3 or later`, or a `version-history`
+  marker), and no line saying Next with a released version. The release freeze makes them so (`scripts/changelog.sh
+  release` runs `node scripts/docs-markdown.ts version --fix`; [RELEASING.md](../RELEASING.md) step 1).
 - `scripts/video.sh` makes the explainer's web copy, HLS segments, poster, end frame and captions in `public/video/`
   from the video build's mp4; the page reads its length from the playlist, and serves the poster as AVIF, WebP and
   JPEG at the player's widths (`getImage`, as for the splash), lazily.
