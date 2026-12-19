@@ -57,8 +57,13 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
 // ends inside of, and so its tokens. A logprobs that isn't a boolean, or a top_logprobs that isn't a whole
 // number from 0 to 20 or is above 0 without "logprobs": true, fails the call with 7; 0 without it asks for nothing.
 // *out_response_json: {"message": {"role", "content", "reasoning_content", "tool_calls": [...]},
-//                      "finish_reason": "stop|length|tool_calls", "usage": {"prompt_tokens", "completion_tokens"},
-//                      "logprobs": [...] (with "logprobs": true)}
+//                      "finish_reason": "stop|length|tool_calls", "usage": {"prompt_tokens", "completion_tokens",
+//                      "prompt_tokens_details": {"cached_tokens"}}, "logprobs": [...] (with "logprobs": true)}
+// A text-only prompt that begins as the handle's last chat prompt did keeps that start in the memory: cached_tokens
+// of its tokens, in whole ubatches (n_ubatch, 512), are not decoded again, and the reply is the same to the last bit as
+// a whole read's on a fresh memory (#1043). A prompt with media, any other call, and a model whose memory can't take
+// tokens off its end (recurrent, hybrid) read the next prompt whole. A sliding-window model's chat context has a window
+// cache as large as the context (llama.cpp's swa_full), so that it can keep a start too.
 // cb (optional) receives each new piece of the message's content as it's parsed, and an empty piece for each token that
 // adds no content (reasoning, a tool call), so that returning non-zero can stop those too. With "stream_reasoning": true
 // it also receives each new piece of the reasoning, marked by a leading 0x01 byte. With "stream_tool_calls": true it
@@ -186,6 +191,9 @@ int fornax_llama_rerank(fornax_llama * h, const char * query, const char ** docs
 // free slots and advance together, one fornax_llama_batch_step at a time: each step decodes one token for every
 // running request plus chunks of new prompts, in one batch, then samples each request with its own sampler (and its
 // own grammar, stops and seed). A handle is used from one thread at a time; the serial generation calls refuse it.
+// A chat goes to the free slot whose last chat prompt shares the most of its start, and keeps it there, as
+// fornax_llama_chat_json does: the same to the last bit as a whole read when its prompt is decoded alone in each step
+// (with other requests in a step, a batch's sums differ from a serial call's anyway). A raw prompt is read whole.
 
 // Called with each request's new text (seq: its slot): its n bytes, which may hold a NUL byte. Return non-zero to stop
 // that request.

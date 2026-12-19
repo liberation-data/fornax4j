@@ -1318,6 +1318,9 @@ the model's header, besides its files). A client that hangs up, or whose deadlin
 A streaming client that reads more slowly than the model generates is never waited for, which would hold up every
 slot: once it falls a whole buffer behind (1024 pieces), its request stops with an error event
 ([overflow](/docs/guides/threading/#streaming)).
+Each slot keeps the start of its last chat's prompt, so a conversation's next turn or a tool call's second round
+reads only what is new ([how](/docs/guides/language-models/#a-prompt-that-starts-as-the-last-one-did)); a model
+without slots does the same with its one.
 Vision models still answer one request at a time, since a model with slots takes no images yet. Under
 `FORNAX_ISOLATION=process` ([isolation](/docs/guides/isolation/)) each model runs in a worker process of its own,
 and one with slots batches there. The

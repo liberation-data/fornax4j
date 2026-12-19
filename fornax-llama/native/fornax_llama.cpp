@@ -134,7 +134,9 @@ struct fornax_llama_slot {
     chat_sampler_ptr chat_smpl;                     // with a session: its grammar, stops and seed
     sampler_ptr raw_smpl;                           // a raw prompt's
     std::vector<llama_token> prompt;
-    size_t fed = 0;                                 // prompt tokens decoded so far
+    size_t fed = 0;                                 // prompt tokens decoded so far, those kept from the last request's too
+    size_t alone = 0;                               // of them, those decoded as a whole read does: see keep_prompt
+    int cached = 0;                                 // prompt tokens kept from the slot's last request (#1043)
     llama_token next = LLAMA_TOKEN_NULL;            // sampled, to decode in the next step
     int pos = 0, generated = 0, max_tokens = -1, i_batch = -1, n_adding = 0;
     std::string raw, sent_content, text;            // text: a raw prompt's output
@@ -163,6 +165,9 @@ struct fornax_llama {
     // CPU can take seconds (a whole call may be one batch); cb only gets a say between batches.
     std::atomic<bool> cancelled{false};
     std::vector<fornax_llama_slot> slots;  // not empty: a handle from fornax_llama_create_batched
+    // For each sequence (one, or a batched handle's slots): the start of its last chat prompt that its memory holds as a
+    // whole read of a prompt beginning with it would leave it (keep_prompt), for the next chat to keep (#1043).
+    std::vector<std::vector<llama_token>> kept = std::vector<std::vector<llama_token>>(1);
 };
 
 namespace {
@@ -258,6 +263,76 @@ int decode(fornax_llama * h, const llama_token * cur, int n_cur, int pos, fornax
         if (int r = process(h); r != 0) return r;
     }
     return 0;
+}
+
+// ---- a chat prompt's start kept from the request before (#1043) ----
+//
+// A chat whose prompt begins as its sequence's last one did keeps that start in the memory and decodes only the rest,
+// with the same result to the last bit as a whole read on a fresh memory. A whole read decodes the prompt from position
+// 0 in batches of n_batch, which llama.cpp splits into ubatches of n_ubatch: a ubatch starts at a multiple of n_ubatch
+// (n_batch is one, or the prompt fits one batch), and each is the same computation, its shape and the cells before it
+// alike, however the prompt goes on after it. Kept, a start is whole ubatches, and the rest is decoded from a multiple
+// of n_ubatch, so it meets the same ubatches as a whole read would. A ubatch of another length runs other kernels
+// (other GPU tiles, other sums), whose last bits differ: a part ubatch is never kept, nor what generation decoded a
+// token at a time, nor the prompt's last ubatch, whose graph gave the logits. Freed cells read as a fresh memory's
+// (native/patches/llama.cpp/0031), and the rest's cells follow the kept ones as a whole read's do (seq_rm leaves the
+// cache's head at the first one it frees).
+
+// Whether this handle's memory can keep a prompt's start, as above. A recurrent or hybrid memory holds a sequence's
+// last state only, and can't take tokens off its end. An encoder's model reads its prompt whole, and a diffusion
+// model's isn't decoded in order. A sliding-window model's chat context has a full-size window cache (full_swa_cache):
+// one of the window's size would reuse the cells of positions its window has passed, so that what it holds, and in
+// which cells, would depend on what came before, and a start kept would have lost the positions the rest attends to.
+bool keeps_prompts(const fornax_llama * h) {
+    const uint32_t n_batch = llama_n_batch(h->ctx), n_ubatch = llama_n_ubatch(h->ctx);
+    return !llama_model_is_recurrent(h->model) && !llama_model_is_hybrid(h->model) && !llama_model_is_diffusion(h->model)
+           && !llama_model_has_encoder(h->model)
+           && (n_batch % n_ubatch == 0 || n_batch >= llama_n_ctx(h->ctx));
+}
+
+// A chat context's sliding-window cache, for a model with one (gpt-oss, Gemma 2 to 4): as large as the context, so that
+// its cells hold every position in order, as the other layers' do, and a prompt's start can be kept (keeps_prompts). Its
+// layers still attend to their window only. fornax_llama_kv_bytes counts every layer's cache at the context's size
+// already.
+void full_swa_cache(llama_context_params & cp) { cp.swa_full = true; }
+
+// How many of prompt's first tokens sequence seq keeps from its last chat: the start the two share, in whole ubatches,
+// short of the prompt's last token (decoded, it gives the logits).
+int kept_tokens(const fornax_llama * h, int seq, const std::vector<llama_token> & prompt) {
+    if (!keeps_prompts(h) || prompt.empty()) return 0;
+    const auto & k = h->kept[seq];
+    size_t n = 0;
+    while (n < k.size() && n + 1 < prompt.size() && k[n] == prompt[n]) n++;
+    const size_t u = llama_n_ubatch(h->ctx);
+    return (int) (n / u * u);
+}
+
+// Sequence seq's memory with prompt's first `cached` tokens kept (kept_tokens) and the rest taken off, or emptied for
+// none; returns the tokens kept. Until keep_prompt, it keeps no more than those.
+int keep_start(fornax_llama * h, int seq, const std::vector<llama_token> & prompt, int cached) {
+    llama_memory_t mem = llama_get_memory(h->ctx);
+    h->kept[seq].clear();
+    if (cached > 0 && llama_memory_seq_rm(mem, seq, cached, -1)) {
+        h->kept[seq].assign(prompt.begin(), prompt.begin() + cached);
+        return cached;
+    }
+    // A serial handle's one sequence: cleared as every whole read was before (#1043), the same cells for it
+    if (h->slots.empty()) llama_memory_clear(mem, true);
+    else llama_memory_seq_rm(mem, seq, -1, -1);
+    return 0;
+}
+
+// Records that sequence seq's memory holds prompt's first `alone` tokens as a whole read decodes them: what the next
+// chat may keep of them (kept_tokens), whole ubatches short of the last one.
+void keep_prompt(fornax_llama * h, int seq, const std::vector<llama_token> & prompt, size_t alone) {
+    if (!keeps_prompts(h) || prompt.empty()) return;
+    const size_t u = llama_n_ubatch(h->ctx), n = std::min(alone, prompt.size() - 1) / u * u;
+    h->kept[seq].assign(prompt.begin(), prompt.begin() + (ptrdiff_t) n);
+}
+
+// The memory was used otherwise (media, decide, a raw prompt, a failure): no sequence keeps a chat prompt's start.
+void forget_prompts(fornax_llama * h) {
+    for (auto & k : h->kept) k.clear();
 }
 
 // Samples and decodes until end of turn, max_tokens or a full context, starting from logits already computed for
@@ -516,6 +591,7 @@ int eval_chunks(fornax_llama * h, const mtmd_input_chunks * chunks, int * out_po
     const int n_ctx = (int) llama_n_ctx(h->ctx);
     const int n = (int) mtmd_helper_get_n_tokens(chunks);
     if (n >= n_ctx) return fail("prompt (" + std::to_string(n) + " tokens) exceeds context " + std::to_string(n_ctx), 2);
+    forget_prompts(h);  // read whole, and nothing of it kept: an image's tokens aren't a text prompt's
     llama_memory_clear(llama_get_memory(h->ctx), true);
     llama_pos new_pos = 0;
     if (int r = (mtmd_helper_eval_chunks(h->mctx, h->ctx, chunks, 0, 0, (int) llama_n_batch(h->ctx), true, &new_pos)); r != 0)
@@ -877,10 +953,11 @@ bool chat_feed(const llama_vocab * vocab, common_chat_session & session, llama_t
     return false;
 }
 
-// The response JSON: the parsed message (content, reasoning, tool calls), why it ended, and the token counts.
+// The response JSON: the parsed message (content, reasoning, tool calls), why it ended, and the token counts: of the
+// prompt's, `cached` were kept from the request before (#1043).
 // With lp (a request with logprobs), "logprobs": the content's tokens, as logprobs.content lists them; the content the
 // parser gives only at the end places the tokens still pending, and what it hasn't placed then never was content.
-std::string chat_response(common_chat_session & session, std::string finish, int n_prompt, int generated,
+std::string chat_response(common_chat_session & session, std::string finish, int n_prompt, int cached, int generated,
                           chat_logprobs * lp) {
     common_chat_msg msg = session.finish();
     if (lp) place_logprobs(*lp, msg.content);
@@ -894,6 +971,7 @@ std::string chat_response(common_chat_session & session, std::string finish, int
     common_json usage = common_json::object();
     usage["prompt_tokens"] = (int64_t) n_prompt;
     usage["completion_tokens"] = (int64_t) generated;
+    usage["prompt_tokens_details"] = common_json{{"cached_tokens", (int64_t) cached}};  // as OpenAI counts them
     res["usage"] = usage;
     if (lp) res["logprobs"] = logprobs_json(lp->placed.begin(), lp->placed.end());
     return res.dump();
@@ -937,16 +1015,21 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
         if (!smpl) return fail("failed to initialise the sampler (bad grammar?)", 6);
 
         const int max_tokens = request_int(req, "max_tokens", -1);
-        llama_memory_clear(llama_get_memory(h->ctx), true);
         std::string finish = "stop", raw, sent_content, sent_reasoning;
         std::string * reasoning = req.value("stream_reasoning", false) ? &sent_reasoning : nullptr;
         std::vector<common_chat_tool_call> sent_calls;
         auto * calls = req.value("stream_tool_calls", false) ? &sent_calls : nullptr;
         int pos = 0, generated = 0, cells = 0;  // cells: of the context used (more than pos after an M-RoPE image)
-        std::vector<llama_token> cur = prompt;  // empty when the prompt went in with its media
+        std::vector<llama_token> cur;  // the prompt's tokens to decode: none when it went in with its media
+        int cached = 0;                // its first tokens, kept from the chat before
         if (with_media) {
             if (int rc = eval_chunks(h, chunks.get(), &pos, &cells); rc != 0) return rc;
+        } else {
+            cached = keep_start(h, 0, prompt, kept_tokens(h, 0, prompt));
+            cur.assign(prompt.begin() + cached, prompt.end());
+            pos = cells = cached;
         }
+        bool prompt_in = with_media;
         while (true) {
             if (max_tokens > 0 && generated >= max_tokens) { finish = "length"; break; }
             if (!cur.empty()) {
@@ -956,6 +1039,8 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
                 if (r != 0) return fail("llama_process failed: " + std::to_string(r), 3);
                 pos += (int) cur.size();
                 cells += (int) cur.size();
+                if (!prompt_in) keep_prompt(h, 0, prompt, prompt.size());
+                prompt_in = true;
             }
             synchronize(h);
             llama_token tok = common_sampler_sample(smpl.get(), h->ctx, -1);
@@ -969,7 +1054,7 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
             cur.assign(1, tok);
         }
 
-        *out_response_json = dup(chat_response(session, finish, n_prompt, generated, lp));
+        *out_response_json = dup(chat_response(session, finish, n_prompt, cached, generated, lp));
         return 0;
     });
 }
@@ -1091,6 +1176,7 @@ int decide_impl(fornax_llama * h, const char * request_json, const std::vector<m
     size_t longest = 0;
     for (const auto & l : labels) longest = std::max(longest, l.size());
     llama_memory_t mem = llama_get_memory(h->ctx);
+    forget_prompts(h);  // its pieces and labels aren't a chat's whole read
     llama_memory_clear(mem, true);
     // The shared piece the memory holds first, evaluated as a piece of its own (empty: nothing to reuse, as after
     // media or a request with nothing shared).
@@ -1474,10 +1560,16 @@ struct rerank_pairs {
 
 // ---- continuous batching ----
 
-// Frees a slot's sampler and its cells in the context, ready for the next request.
-void release_slot(fornax_llama * h, int seq) {
+// Frees a slot's sampler, ready for the next request, and its cells in the context; with keep, a chat's prompt stays in
+// them, for the slot's next chat to keep its start (#1043).
+void release_slot(fornax_llama * h, int seq, bool keep = false) {
     fornax_llama_slot & s = h->slots[seq];
-    llama_memory_seq_rm(llama_get_memory(h->ctx), seq, -1, -1);
+    if (keep && s.session) {
+        keep_prompt(h, seq, s.prompt, s.alone);
+    } else {
+        h->kept[seq].clear();
+        llama_memory_seq_rm(llama_get_memory(h->ctx), seq, -1, -1);
+    }
     s = fornax_llama_slot();
 }
 
@@ -1488,7 +1580,7 @@ void finish_slot(fornax_llama * h, int seq, const std::string & finish, fornax_l
     int rc = 0;
     try {
         if (s.session) {
-            res = chat_response(*s.session, finish, (int) s.prompt.size(), s.generated,
+            res = chat_response(*s.session, finish, (int) s.prompt.size(), s.cached, s.generated,
                                 s.logprobs.top >= 0 ? &s.logprobs : nullptr);
         } else {
             common_json r = common_json::object();
@@ -1501,7 +1593,7 @@ void finish_slot(fornax_llama * h, int seq, const std::string & finish, fornax_l
         rc = fail(std::string("chat: ") + e.what(), 7);
         res = g_err;
     }
-    release_slot(h, seq);
+    release_slot(h, seq, true);
     if (done) done(seq, rc, res.c_str(), user);
 }
 
@@ -1511,14 +1603,25 @@ void fail_slot(fornax_llama * h, int seq, int rc, fornax_llama_done_cb done, voi
     if (done) done(seq, rc, e.c_str(), user);
 }
 
-// A free slot for a new request, or minus the error code (with the error set).
-int free_slot(fornax_llama * h) {
+// A free slot for a new request, or minus the error code (with the error set): for a chat (its slot given), the one that
+// keeps the most of its prompt from its last chat; else, and between equals, the one that keeps least, so that another
+// prompt's start stays for its next chat (#1043).
+int free_slot(fornax_llama * h, const fornax_llama_slot * chat = nullptr) {
     if (h->slots.empty()) return -fail("this model wasn't loaded with slots (fornax_llama_create_batched)", 16);
-    for (size_t i = 0; i < h->slots.size(); i++) if (!h->slots[i].busy) return (int) i;
-    return -fail("every slot is busy", 15);
+    int best = -1, best_kept = 0;
+    for (size_t i = 0; i < h->slots.size(); i++) {
+        if (h->slots[i].busy) continue;
+        const int k = chat && chat->session ? kept_tokens(h, (int) i, chat->prompt) : 0;
+        if (best < 0 || k > best_kept || (k == best_kept && h->kept[i].size() < h->kept[best].size())) {
+            best = (int) i;
+            best_kept = k;
+        }
+    }
+    return best >= 0 ? best : -fail("every slot is busy", 15);
 }
 
-// Takes a tokenized request into slot seq, or fails (and frees it) when the prompt doesn't fit a slot's context.
+// Takes a tokenized request into slot seq, or fails (and frees it) when the prompt doesn't fit a slot's context. A
+// chat keeps the start of its prompt the slot's last one shared (#1043); a raw prompt starts on an empty one.
 int start_slot(fornax_llama * h, int seq, fornax_llama_slot && s) {
     const int n_ctx_seq = (int) llama_n_ctx_seq(h->ctx);
     if ((int) s.prompt.size() >= n_ctx_seq) {
@@ -1528,6 +1631,9 @@ int start_slot(fornax_llama * h, int seq, fornax_llama_slot && s) {
         return fail("empty prompt", 1);
     }
     s.busy = true;
+    s.cached = keep_start(h, seq, s.prompt, s.session ? kept_tokens(h, seq, s.prompt) : 0);
+    s.fed = s.alone = (size_t) s.cached;
+    s.pos = s.cached;
     h->slots[seq] = std::move(s);
     return 0;
 }
@@ -1548,6 +1654,7 @@ fornax_llama * fornax_llama_create(const char * model_path, int n_gpu_layers, in
     if (!h) return nullptr;
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx   = n_ctx > 0 ? n_ctx : 0;
+    full_swa_cache(cp);
     h->ctx = llama_init_from_model(h->model, cp);
     if (!h->ctx) { g_err = "failed to create llama_context"; discard(h); return nullptr; }
     h->batch = llama_batch_ext_init(h->ctx);
@@ -1569,6 +1676,7 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
     // model moved meanwhile would, and a slots model's busy requests would then wait for a step that refuses).
     if (int rc = require_generative(h); rc != 0) return rc;
     return on_handle(h, "complete", [&]() -> int {
+    forget_prompts(h);
     llama_memory_clear(llama_get_memory(h->ctx), true);
 
     const int len = (int) strlen(prompt);
@@ -1834,6 +1942,7 @@ fornax_llama * fornax_llama_create_batched(const char * model_path, int n_gpu_la
     cp.n_ctx      = (uint32_t) n_ctx_slot * (uint32_t) n_slots;
     cp.n_seq_max  = (uint32_t) n_slots;
     cp.kv_unified = false;
+    full_swa_cache(cp);
     h->ctx = llama_init_from_model(h->model, cp);
     if (!h->ctx) { g_err = "failed to create llama_context"; discard(h); return nullptr; }
     h->batch = llama_batch_ext_init(h->ctx);
@@ -1845,6 +1954,7 @@ fornax_llama * fornax_llama_create_batched(const char * model_path, int n_gpu_la
         return nullptr;
     }
     h->slots.resize(n_slots);
+    h->kept.resize(n_slots);
     return h;
 }
 
@@ -1855,8 +1965,7 @@ int fornax_llama_n_ctx_slot(fornax_llama * h) { return h->slots.empty() ? (int) 
 int fornax_llama_batch_add_json(fornax_llama * h, const char * request_json, int * out_seq) {
     *out_seq = -1;  // before the model's breaker can refuse the call
     return on_handle_no_compute(h, "chat", [&]() -> int {
-    const int seq = free_slot(h);
-    if (seq < 0) return -seq;
+    if (int seq = free_slot(h); seq < 0) return -seq;
     fornax_llama_slot s;
     try {
         common_json req = common_json::parse(request_json);
@@ -1872,6 +1981,7 @@ int fornax_llama_batch_add_json(fornax_llama * h, const char * request_json, int
     } catch (const std::exception & e) {
         return fail(std::string("chat: ") + e.what(), 7);
     }
+    const int seq = free_slot(h, &s);
     if (int rc = start_slot(h, seq, std::move(s)); rc != 0) return rc;
     *out_seq = seq;
     return 0;
@@ -1990,7 +2100,11 @@ int batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fornax_llama_do
         fornax_llama_slot & s = h->slots[i];
         if (!s.busy || s.n_adding == 0) continue;
         s.pos += s.n_adding;
-        if (s.next == LLAMA_TOKEN_NULL) s.fed += s.n_adding;  // a prompt chunk, not a generated token
+        if (s.next == LLAMA_TOKEN_NULL) {  // a prompt chunk, not a generated token
+            // alone in its batch, and after the same: as a whole read decodes it, with the slot to itself (#1043)
+            if (s.alone == s.fed && s.n_adding == n) s.alone += (size_t) s.n_adding;
+            s.fed += (size_t) s.n_adding;
+        }
         s.n_adding = 0;
         if (s.i_batch < 0) continue;  // more prompt to go
         const int idx = s.i_batch;
@@ -2045,7 +2159,9 @@ int fornax_llama_batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fo
     // Every request ends here, the model having failed now or before (DEAD), or the step having thrown (7). A failed model's
     // slots are left as they are: releasing one would work on the context. After a throw the model goes on, so each slot's
     // sequence is cleared, as fail_slot does, or the next request in it would start on this one's cells.
+    // An idle slot's cells aren't the batch's, but what a throw left isn't known: none keeps its last prompt (#1043).
     const std::string why = g_err;
+    if (rc != DEAD) forget_prompts(h);
     for (size_t i = 0; i < h->slots.size(); i++) {
         if (!h->slots[i].busy) continue;
         if (rc != DEAD) try { release_slot(h, (int) i); } catch (...) {}

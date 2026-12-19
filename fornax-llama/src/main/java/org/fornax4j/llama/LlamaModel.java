@@ -1331,9 +1331,13 @@ public final class LlamaModel implements FailableModel, GpuWork {
      * <pre>
      * request:  {"messages": [...], "tools": [...], "tool_choice": "auto", "max_tokens": 512, "temperature": 0.7, "seed": 1}
      * response: {"message": {"role": "assistant", "content": "...", "reasoning_content": "...", "tool_calls": [...]},
-     *            "finish_reason": "stop|length|tool_calls", "usage": {"prompt_tokens": n, "completion_tokens": n}}
+     *            "finish_reason": "stop|length|tool_calls", "usage": {"prompt_tokens": n, "completion_tokens": n,
+     *            "prompt_tokens_details": {"cached_tokens": n}}}
      * </pre>
      * Messages and tools use OpenAI's chat completions format. onContent (optional) streams the message content.
+     * {@code cached_tokens} of the prompt's were kept from the model's (or slot's) last chat, whose prompt began the same
+     * way, rather than read again: whole 512-token ubatches, so that the reply is the same to the last bit as a whole
+     * read's. A prompt with media, and a recurrent or hybrid model's, is read whole (0).
      *
      * <p>A model whose template has no tool-call format, which llama.cpp would drop the tools on, calls them through
      * Fornax4j's generic format ({@link GenericTools}): the answer is then streamed whole at the end, one tool is called
