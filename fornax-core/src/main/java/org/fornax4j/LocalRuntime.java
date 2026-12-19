@@ -252,8 +252,9 @@ public final class LocalRuntime implements AutoCloseable {
     /** The downloads asked for ({@link #download}), into its hub's cache. */
     private final Downloads downloads = new Downloads(Downloads.DEFAULT_AT_ONCE);
     /**
-     * What each set's last download started with a gate was decided on, by the set's id: what a cancel of it is decided
-     * on. Kept while {@link #downloads} keeps the download (under way, or failed), and until the gate is removed or replaced.
+     * What each set's last download started with a gate was decided on, by the set's id: what the download fetches, which
+     * a cancel of it is decided on by whichever gate is set then. Kept while {@link #downloads} keeps the download (under
+     * way, or failed), whatever gate is set meanwhile: it records what is fetched, not a decision.
      */
     private final Map<String, Resolved> downloading = new ConcurrentHashMap<>();
     /**
@@ -469,7 +470,8 @@ public final class LocalRuntime implements AutoCloseable {
      * it did before there was a gate. Set by whoever embeds the runtime, before its first call. A gate removed or
      * replaced takes what it decided with it: no lease follows from its decisions, and names it found sharing a model are
      * keyed by their own names again (what each pooled model's contents are is kept, so new content still never leases an
-     * older load). A call being decided on while a gate is set is decided on again by the one set (or, a gate removed,
+     * older load; so is what each download under way fetches, which a cancel of it is decided on by the gate set then). A
+     * call being decided on while a gate is set is decided on again by the one set (or, a gate removed,
      * goes on as calls do without one), before what it decided is kept or acted on; a model found before is leased only
      * as the one set decides on it anew (a call finds it again). See {@link Gate} for what it covers.
      */
@@ -477,7 +479,6 @@ public final class LocalRuntime implements AutoCloseable {
         synchronized (decided) {
             gating = new Gating(gate, gating.epoch() + 1);
             decided.clear();
-            downloading.clear();
             shared.clear();
             models.admit = gate == null ? f -> f : this::admit;
             models.readable = gate == null ? null : this::readable;
@@ -1731,9 +1732,9 @@ public final class LocalRuntime implements AutoCloseable {
 
     /**
      * Cancels the download of this id under way ({@link Downloads#cancel}), as a host's cancel and fornax-api's
-     * {@code Download.cancel} ask; with a gate, decided on first, as what a download of the id fetches: what its
-     * {@link #download} was decided on, without asking the Hub, for one started under the gate set now; else what the id
-     * names now, resolved as {@link #download} resolves it.
+     * {@code Download.cancel} ask; with a gate, decided on first by the gate set now, as what a download of the id
+     * fetches: what its {@link #download} was decided on, without asking the Hub, for one started under a gate (this one
+     * or another before it); else what the id names now, resolved as {@link #download} resolves it.
      *
      * @return the download cancelled; empty for none under way
      * @throws IOException as {@link #download} throws it, resolving what the id names for the gate

@@ -325,7 +325,33 @@ class GateTest {
         assertSame(on.get(0), on.get(1), "decided on what the download was decided on");
     }
 
-    /** What a download was decided on is kept only while Downloads keeps the download, and goes with the gate. */
+    /**
+     * A download started under one gate is cancelled under the gate set after it with the Hub out of reach: decided on by
+     * that gate, as what the download was decided on.
+     */
+    @Test void aDownloadIsCancelledOfflineUnderTheGateSetSince() throws Exception {
+        fake.add(REPO, FILE, 1 << 20, true);
+        fake.pauseMillis = 50;
+        List<Resolved> first = new CopyOnWriteArrayList<>();
+        runtime.gate((model, kind) -> first.add(model));
+        var d = runtime.download(REF);
+        List<Resolved> on = new CopyOnWriteArrayList<>();
+        List<Gate.Kind> kinds = new CopyOnWriteArrayList<>();
+        runtime.gate((model, kind) -> {
+            on.add(model);
+            kinds.add(kind);
+        });
+        fake.stopHub();
+        assertSame(d, runtime.cancel(d.set().id(), true).orElseThrow());
+        assertThrows(java.util.concurrent.CancellationException.class, () -> d.result().join());
+        assertEquals(List.of(Gate.Kind.CANCEL), kinds);
+        assertSame(first.get(0), on.get(0), "decided on what the download was decided on");
+    }
+
+    /**
+     * What a download was decided on is kept only while Downloads keeps the download, whichever gate is set: it says what
+     * the download fetches, which a cancel asks the gate set then about.
+     */
     @Test void aDownloadsDecisionIsNotKeptOnceItIsGone() throws Exception {
         fake.add(REPO, FILE, 1 << 20, true);
         fake.add("Some-Org/Other-GGUF", FILE, 4096, true);
@@ -336,8 +362,9 @@ class GateTest {
         assertThrows(java.util.concurrent.CancellationException.class, () -> d.result().join());
         runtime.download("Some-Org/Other-GGUF:Q4_K_M").result().get();
         assertTrue(runtime.downloadDecisionsHeld() <= 1, "held " + runtime.downloadDecisionsHeld());
+        int held = runtime.downloadDecisionsHeld();
         runtime.gate(null);
-        assertEquals(0, runtime.downloadDecisionsHeld());
+        assertEquals(held, runtime.downloadDecisionsHeld(), "kept with the download, not with the gate");
     }
 
     /** A gate removed or replaced takes its decisions, and which names share a model, with it. */

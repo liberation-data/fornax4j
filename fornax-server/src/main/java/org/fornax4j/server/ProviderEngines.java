@@ -1099,6 +1099,7 @@ final class ProviderEngines implements Engines {
         java.util.Optional<Downloads.Download> stopped;
         try { stopped = runtime.cancel(id, true); }   // through the runtime: its gate, if set, decides on it
         catch (java.io.IOException e) { throw ApiError.download(e); }
+        catch (UncheckedIOException e) { throw ApiError.download(e.getCause()); }   // the Hub, resolving it for the gate
         if (stopped.isPresent()) {
             try { stopped.get().result().handle((files, e) -> null).get(30, java.util.concurrent.TimeUnit.SECONDS); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); }

@@ -3252,6 +3252,27 @@ class ProviderEnginesTest {
     }
 
     /**
+     * A cancel the runtime's gate can't be asked about, the Hub out of reach as it resolves what the download fetches, is
+     * the Hub's error, as a download's is: not a 500.
+     */
+    @Test void aCancelWithTheHubOutOfReachIsTheHubsError() throws Exception {
+        try (var fake = new org.fornax4j.hub.FakeHub()) {
+            fake.add("test-org/Big-GGUF", "big-Q4_K_M.gguf", 2_000_000, true);
+            fake.pauseMillis = 20;
+            try (var e = engines(hub(fake), List.of(), 0, 1, PullListener.NONE, s -> {}, false)) {
+                String big = "test-org/Big-GGUF:Q4_K_M";
+                assertTrue(e.download(big).underway());   // no gate yet: none of it was decided on
+                e.runtime().gate((model, kind) -> {});
+                fake.stopHub();
+                var error = assertThrows(ApiError.class, () -> e.cancelDownload(big));
+                assertNotEquals(500, error.status, error.getMessage());
+                e.runtime().gate(null);
+                e.cancelDownload(big);
+            }
+        }
+    }
+
+    /**
      * A download listed as downloading, with its bytes, from the route's answer on; joined by a second ask; served once
      * on disk though downloads aren't allowed; a failure listed with its code until the model's next download, which
      * a cancel forgets; a cancel answering with the model as listed after.
