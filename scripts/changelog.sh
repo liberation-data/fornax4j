@@ -79,8 +79,17 @@ release() {
     if git -C "$root" ls-files --error-unmatch "$f" >/dev/null 2>&1; then git -C "$root" rm -q -f "$f"; else rm "$f"; fi
   done
   echo "CHANGELOG.md has $version ($date); the fragments are deleted"
-  (cd "$root/website" && node scripts/docs-markdown.ts version --fix) \
-    || die "the docs aren't $version's yet: fix the lines above by hand, then run (in website/) node scripts/docs-markdown.ts version"
+  local ok=0
+  (cd "$root/website" && node scripts/docs-markdown.ts version --fix) || ok=$?
+  # The check reads versions as history by their wording; a human reads what is left of the last release, which the
+  # check lets through as history or can't see (RELEASING.md step 1)
+  local last
+  last=$(sed -n 's/^## \([0-9][0-9.]*\) .*/\1/p' "$file" | sed -n 2p)
+  if [ -n "$last" ]; then
+    echo "Read these: the docs' mentions of $last, the last release, left after the fix. Each should be history:"
+    (cd "$root/website" && grep -rnF -- "$last" src/content/docs src/data || echo "  (none)")
+  fi
+  [ "$ok" = 0 ] || die "the docs aren't $version's yet: fix the lines above by hand, then run (in website/) node scripts/docs-markdown.ts version"
 }
 
 # Whether a path is code that ships: an engine or library module's main sources, its native shim or the CLI's launchers
