@@ -781,14 +781,14 @@ const compareVersions = (a: string, b: string): number => {
 
 /**
  * What keeps the docs from being release <version>'s at its freeze (RELEASING.md step 1), each naming where: the pages'
- * org.fornax4j coordinates name another version (or none, or several: releasedVersionOf); the sidebar (astro.config.mjs)
- * still badges a page Next; or a page or data file still says "Next: <version>" (a `:::note[Next: 0.4.6]` aside, or "(next release, 0.4.6)" in a line, any case) for
+ * org.fornax4j coordinates name another version (or none, or several: releasedVersionOf); the sidebar (src/sidebar.mjs's
+ * text, SIDEBAR) still badges a page Next; or a page or data file still says "Next: <version>" (a `:::note[Next: 0.4.6]` aside, or "(next release, 0.4.6)" in a line, any case) for
  * this release or an earlier one. Notes for a later release may stay. The release workflow runs it before the tag, on
  * the dry run too (`docs-markdown.ts version --release <version>`); main between releases names the last one, so
  * nothing else does.
  */
 export const freezeProblemsOf = (
-    pages: { file: string; text: string }[], data: { file: string; text: string }[], config: string, version: string,
+    pages: { file: string; text: string }[], data: { file: string; text: string }[], sidebar: string, version: string,
 ): string[] => {
     const problems: string[] = [];
     try {
@@ -810,9 +810,9 @@ export const freezeProblemsOf = (
         }
         problems.push(e.message);
     }
-    const next = [...nextPagesOf(config)];
+    const next = [...nextPagesOf(sidebar)];
     if (next.length) {
-        problems.push(`astro.config.mjs still badges ${next.length} page${next.length > 1 ? 's' : ''} Next: ${next.join(', ')}`);
+        problems.push(`${SIDEBAR} still badges ${next.length} page${next.length > 1 ? 's' : ''} Next: ${next.join(', ')}`);
     }
     for (const { file, text } of [...pages, ...data]) {
         text.split('\n').forEach((line, i) => {

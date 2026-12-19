@@ -192,7 +192,7 @@ if (command === 'release') {
         }
         const dataDir = join(website, 'src/data');
         const data = sourcesOf(readdirSync(dataDir).filter((f) => f.endsWith('.json')).map((f) => join(dataDir, f)));
-        const problems = freezeProblemsOf(pages, data, config, release);
+        const problems = freezeProblemsOf(pages, data, sidebarText, release);
         if (problems.length) {
             console.error(`The docs aren't Fornax4j ${release}'s: the freeze (RELEASING.md step 1) names the version in them `
                 + `and takes off every Next badge and note:\n  ${problems.join('\n  ')}`);

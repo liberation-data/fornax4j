@@ -447,15 +447,15 @@ test('the docs\' version: a pre-release counts, a code block\'s other numbers do
 test('the freeze\'s check: the docs name the release, no Next badge, no Next note for it or an earlier release', () => {
     const doc = (file: string, text: string) => ({ file, text });
     const pages = [doc('a.md', 'org.fornax4j:fornax-bom:0.4.6'), doc('b.md', ':::note[Next: 0.4.7]\nLater.\n:::')];
-    const sidebar = "sidebar: [{ label: 'Guides', items: [{ slug: 'docs/guides/cli' }] }]";
+    const sidebar = "export const sidebar = [{ label: 'Guides', items: [{ slug: 'docs/guides/cli' }] }];";
     assert.deepEqual(freezeProblemsOf(pages, [], sidebar, '0.4.6'), []);
     assert.deepEqual(freezeProblemsOf(pages, [], sidebar, '0.4.7'), [
         'the docs name Fornax4j 0.4.6, not 0.4.7: a.md',
         'b.md:1 still says "Next: 0.4.7"',
     ]);
     assert.deepEqual(freezeProblemsOf([...pages, doc('c.md', 'Before.\n:::note[Next: 0.4.6]')], [doc('d.json', '{"n": "Next: 0.4.5"}')],
-        "sidebar: [{ slug: 'docs/guides/cli', badge: 'Next' }]", '0.4.6'), [
-        'astro.config.mjs still badges 1 page Next: /docs/guides/cli/',
+        "export const sidebar = [{ label: 'Guides', items: [{ slug: 'docs/guides/cli', badge: 'Next' }] }];", '0.4.6'), [
+        'src/sidebar.mjs still badges 1 page Next: /docs/guides/cli/',
         'c.md:2 still says "Next: 0.4.6"',
         'd.json:1 still says "Next: 0.4.5"',
     ]);
