@@ -5,6 +5,7 @@
 // just after one (each of its last submissions whose fence wasn't yet signalled), and the bound it named.
 //   inflight_test <dir> chain   64 matmuls one after another (32 submissions with GGML_VK_MAX_NODES_PER_SUBMIT=1)
 //   inflight_test <dir> split   one long matmul, which a small submit budget (0033) records in pieces, each submitted
+//                              on its own
 #include "ggml.h"
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
