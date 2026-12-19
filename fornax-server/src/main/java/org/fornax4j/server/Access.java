@@ -239,7 +239,9 @@ final class Access implements AutoCloseable {
 
     /**
      * Decides {@code kind} on the model {@code id} for {@code context}'s caller, once in the context: the allowed-models
-     * list first, then the policy. {@code sha256} gives the model file's SHA-256, or null; asked once, where needed.
+     * list first, then the policy. {@code sha256} gives the model file's SHA-256, or null; asked at most once, and only
+     * where it is read: with a policy or a recorder, which may read it from the action, or where the allowed-models list
+     * doesn't have the id and has a SHA-256 on it. So a list of ids alone never has a model's file hashed.
      *
      * @throws ApiError a 403 for a refusal, with the policy's reason or the list's; a 503 where a supplier failed, didn't
      *                  answer in time, or gave null, or the allowed-models file isn't good, and while a server that
@@ -249,49 +251,68 @@ final class Access implements AutoCloseable {
         Action probe = new Action(kind, id, null);
         ApiError kept = context.decided(probe);
         if (kept == null) {
-            String sha = null;
-            try { sha = sha256.get(); }
-            catch (RuntimeException e) { /* not known: none */ }
-            Action action = new Action(kind, id, sha);
-            kept = context.decide(action, decideNow(context.caller(), action));
+            Decided d = decideNow(context.caller(), kind, id, sha256);
+            kept = context.decide(d.action(), d.outcome());
         }
         if (kept != CallContext.ALLOWED) throw kept;
     }
 
-    private ApiError decideNow(Caller caller, Action action) {
-        if (caller == null) return unidentified();   // every context is identified before it decides
+    /** What was decided of an action, with the action as it was decided: its SHA-256 where one was read. */
+    private record Decided(Action action, ApiError outcome) {}
+
+    /** A 503's message where the plugin's allowed-models list failed. */
+    private static final String UNLISTED = "the server couldn't check its list of the models it runs just now";
+
+    /** {@code sha256}'s answer, or null where it fails: not known. */
+    private static String digest(Supplier<String> sha256) {
+        try { return sha256.get(); }
+        catch (RuntimeException e) { return null; }
+    }
+
+    private Decided decideNow(Caller caller, String kind, String id, Supplier<String> sha256) {
+        // a policy or a recorder may read the hash from the action: it is the file's, whatever else is decided
+        boolean read = policy != null || recorder != null;
+        Action action = new Action(kind, id, read ? digest(sha256) : null);
+        // every context is identified before it decides
+        if (caller == null) return new Decided(action, unidentified());
         // a plugin's calls, which no request's identification refused: held to the records as requests are
-        if (refusingForRecords()) return recordsUnavailable();
+        if (refusingForRecords()) return new Decided(action, recordsUnavailable());
         Set<String> allowed = null;
         if (file != null) {
             allowed = file.current();
-            if (allowed == null) return unavailable("the server's list of the models it runs can't be read just now");
+            if (allowed == null)
+                return new Decided(action,
+                        unavailable("the server's list of the models it runs can't be read just now"));
         } else if (list != null) {
             try { allowed = call(list, () -> list.supplier().allowedModels()); }
             catch (Exception e) {
                 failed(list, "listing the allowed models", e);
-                return unavailable("the server couldn't check its list of the models it runs just now");
+                return new Decided(action, unavailable(UNLISTED));
             }
             if (allowed == null) {
                 failed(list, "listing the allowed models", null);
-                return unavailable("the server couldn't check its list of the models it runs just now");
+                return new Decided(action, unavailable(UNLISTED));
             }
         }
-        if (allowed != null && !allowed.contains(action.model())
-                && (action.sha256() == null || !allowed.contains(action.sha256())))
-            return refused("this model isn't one this server runs for its callers");
-        if (policy == null) return CallContext.ALLOWED;
+        if (allowed != null && !allowed.contains(id)) {
+            if (!read && allowed.stream().anyMatch(m -> m != null && AllowedModelsFile.sha256(m)))
+                action = new Action(kind, id, digest(sha256));
+            if (action.sha256() == null || !allowed.contains(action.sha256()))
+                return new Decided(action, refused("this model isn't one this server runs for its callers"));
+        }
+        if (policy == null) return new Decided(action, CallContext.ALLOWED);
+        Action asked = action;
         Decision d;
-        try { d = call(policy, () -> policy.supplier().decide(caller, action)); }
+        try { d = call(policy, () -> policy.supplier().decide(caller, asked)); }
         catch (Exception e) {
             failed(policy, "deciding", e);
-            return unavailable("the server couldn't decide on the request just now");
+            return new Decided(action, unavailable("the server couldn't decide on the request just now"));
         }
         if (d == null) {
             failed(policy, "deciding", null);
-            return unavailable("the server couldn't decide on the request just now");
+            return new Decided(action, unavailable("the server couldn't decide on the request just now"));
         }
-        return d.allowed() ? CallContext.ALLOWED : refused(d.reason());
+        return new Decided(action, d.allowed() ? CallContext.ALLOWED : refused(d.reason()));
     }
 
     private static ApiError refused(String reason) {

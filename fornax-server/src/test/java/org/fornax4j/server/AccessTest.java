@@ -636,11 +636,49 @@ class AccessTest {
         assertEquals(403, post("/v1/embeddings", "{\"input\": \"hello\"}").statusCode());
     }
 
+    /** A model's file is hashed only where a hash is read: never for a list of ids alone that has the model. */
+    @Test void aModelsFileIsHashedOnlyWhereItsHashIsRead() throws Exception {
+        String sha = "ab".repeat(32);
+        var hashed = new AtomicInteger();
+        var hashing = new StubEngines() {
+            @Override public String digest(String id) { hashed.incrementAndGet(); return id.equals("qwen3-4b") ? sha : null; }
+        };
+        Path ids = allowedFile("qwen3-4b");
+        server = FornaxServer.builder().port(0).engines(hashing).log(logged::add).nanos(now::get).allowedModels(ids).build().start();
+        assertEquals(200, chat().statusCode());
+        assertEquals(403, post("/v1/embeddings", "{\"input\": \"hello\"}").statusCode());
+        assertEquals(0, hashed.get(), "a list of ids: nothing hashed");
+        server.close();
+        Path both = allowedFile("qwen3-embedding-0.6b", "cd".repeat(32));
+        server = FornaxServer.builder().port(0).engines(hashing).log(logged::add).nanos(now::get).allowedModels(both).build().start();
+        assertEquals(200, post("/v1/embeddings", "{\"input\": \"hello\"}").statusCode());
+        assertEquals(0, hashed.get(), "the id on the list: nothing hashed");
+        assertEquals(403, chat().statusCode());
+        assertEquals(1, hashed.get(), "an id not on a list with a hash on it: hashed");
+        server.close();
+        var p = new Points("rules").allowing();
+        server = FornaxServer.builder().port(0).engines(hashing).log(logged::add).nanos(now::get).plugin(p, null, Map.of())
+                .decisionFrom("rules").allowedModels(ids).build().start();
+        assertEquals(200, chat().statusCode());
+        assertEquals(2, hashed.get(), "a policy may read it: hashed");
+        assertEquals(sha, p.asked.get(0).sha256());
+    }
+
     @Test void aModelFilesSha256IsItsBlobsNameOrItsHashKeptWhileItIsUnchanged() throws Exception {
         String sha = "cd".repeat(32);
-        Path blob = Files.writeString(Files.createDirectories(dir.resolve("hub/blobs")).resolve(sha), "x");
-        Path link = Files.createSymbolicLink(Files.createDirectories(dir.resolve("hub/snapshots/r")).resolve("m.gguf"), blob);
+        Path blob = Files.writeString(Files.createDirectories(dir.resolve("hub/models--org--m/blobs")).resolve(sha), "x");
+        Path link = Files.createSymbolicLink(
+                Files.createDirectories(dir.resolve("hub/models--org--m/snapshots/r")).resolve("m.gguf"), blob);
         assertEquals(sha, ModelDigests.sha256(link), "the Hub's name for it, unread");
+        String x = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881";   // sha256 of "x"
+        assertEquals(x, ModelDigests.sha256(blob), "a blob not reached through its snapshot: hashed");
+        Path other = Files.writeString(Files.createDirectories(dir.resolve("elsewhere/blobs")).resolve(sha), "x");
+        Path otherLink = Files.createSymbolicLink(
+                Files.createDirectories(dir.resolve("elsewhere/snapshots/r")).resolve("m.gguf"), other);
+        assertEquals(x, ModelDigests.sha256(otherLink), "a blobs folder outside a models-- one: hashed");
+        Path stranger = Files.createSymbolicLink(
+                Files.createDirectories(dir.resolve("hub/models--org--n/snapshots/r")).resolve("m.gguf"), blob);
+        assertEquals(x, ModelDigests.sha256(stranger), "another repo's snapshot linking to it: hashed");
         Path plain = Files.writeString(dir.resolve("plain.gguf"), "abc");
         assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", ModelDigests.sha256(plain));
         Files.writeString(plain, "abd");
@@ -648,6 +686,58 @@ class AccessTest {
         assertEquals("a52d159f262b2c6ddb724a61840befc36eb30c88877a4030b65cbe86298449c9", ModelDigests.sha256(plain), "hashed again");
         assertNull(ModelDigests.sha256(dir.resolve("gone")));
         assertNull(ModelDigests.sha256(dir), "a folder has none");
+    }
+
+    /** A look that fails unexpectedly refuses every model (null, a 503), logged once, as {@link KeysFile}'s does. */
+    @Test void anAllowedModelsFileLookThatThrowsRefusesEveryModel() throws Exception {
+        Path f = allowedFile("qwen3-4b");
+        var failing = new java.util.concurrent.atomic.AtomicBoolean();
+        var a = new AllowedModelsFile(f, logged::add, now::get, p -> {
+            if (failing.get()) throw new IllegalStateException("boom");
+            return ApiKeys.read(p);
+        }, ApiKeys.processUid());
+        failing.set(true);
+        now.addAndGet(KeysFile.INTERVAL_NANOS);
+        assertNull(a.current());
+        now.addAndGet(KeysFile.INTERVAL_NANOS);
+        assertNull(a.current());
+        assertEquals(List.of("allowed models: 1", "the allowed-models file " + f + " can't be read (IllegalStateException: "
+                + "boom); every request for a model is refused (503) until it is fixed"), logged);
+        failing.set(false);
+        now.addAndGet(KeysFile.INTERVAL_NANOS);
+        assertEquals(Set.of("qwen3-4b"), a.current());
+    }
+
+    /**
+     * A look stuck in a read holds no lock the others wait on: they go on with the list there is until the look has
+     * gone {@link KeysFile#STALE_NANOS}, then every model is refused, logged once, as {@link KeysFile}'s are.
+     */
+    @Test void aStalledAllowedModelsLookRefusesEveryModelOnceItHasGone5s() throws Exception {
+        Path f = allowedFile("qwen3-4b");
+        var inRead = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var a = new AllowedModelsFile(f, logged::add, now::get, p -> {
+            if (Thread.currentThread().getName().equals("looker")) {
+                inRead.countDown();
+                try { release.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            }
+            return ApiKeys.read(p);
+        }, ApiKeys.processUid());
+        now.addAndGet(KeysFile.INTERVAL_NANOS);
+        Thread looker = new Thread(a::current, "looker");
+        looker.start();
+        assertTrue(inRead.await(5, TimeUnit.SECONDS));
+        now.addAndGet(KeysFile.STALE_NANOS - 1);
+        assertEquals(Set.of("qwen3-4b"), a.current(), "not stale yet: the list there is");
+        now.addAndGet(1);
+        assertNull(a.current(), "stale: a 503");
+        assertNull(a.current());
+        assertEquals(List.of("allowed models: 1", "the allowed-models file " + f + " has been read for over 5 s without an "
+                + "answer (a stalled file system?); every request for a model is refused (503) until it answers"), logged);
+        release.countDown();
+        looker.join(5000);
+        assertFalse(looker.isAlive());
+        assertEquals(Set.of("qwen3-4b"), a.current(), "answered: the list again");
     }
 
     @Test void anAllowedModelsFileOthersMayWriteStopsTheStart() throws Exception {
