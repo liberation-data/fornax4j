@@ -167,6 +167,24 @@ class PromptReuseIT {
         }
     }
 
+    /**
+     * A chat stopped at its first piece (cancel) leaves its prompt in the memory as a whole read would: the same request
+     * next keeps its start, and is the same as a whole read. With slots too, where the stopped request's slot keeps it.
+     */
+    @Test
+    void aStoppedChatLeavesItsStartKept() {
+        String path = path(REPO, FILE);
+        String req = request(messages(facts(130, -1), "Where does the blue lynx number 7 live?"));
+        for (Supplier<LlamaModel> load : List.<Supplier<LlamaModel>>of(() -> new LlamaModel(path, -1, CONTEXT),
+                () -> new LlamaModel(path, -1, CONTEXT, 2))) {
+            try (LlamaModel model = load.get()) {
+                assertEquals("stop", Json.get(Json.parse(model.chatJson(req, piece -> model.cancel())), "finish_reason"));
+                Reply again = sameAsCold(load, req, chat(model, req));
+                assertEquals(kept(again.prompt(), again.prompt()), again.cached(), "after a stopped chat");
+            }
+        }
+    }
+
     /** Two slots, each keeping its own chat's start: requests one at a time, each alone in its steps. */
     @Test
     void eachSlotKeepsItsOwnChat() {

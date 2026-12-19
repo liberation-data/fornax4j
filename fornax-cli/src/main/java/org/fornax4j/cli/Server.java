@@ -31,7 +31,7 @@ import java.util.Set;
 final class Server {
     static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file", "shutdown-seconds", "plugins", "voice-plugin");
     static final Set<String> FLAGS = Set.of("allow-downloads", "no-download-route", "exit-on-stdin-eof", "warm-up", "no-discovery",
-            "no-full-window-cache");
+            Fit.NO_FULL_WINDOW_CACHE);
     static final Map<String, String> SHORT = Map.of("m", "model");
 
     static final String USAGE = """
@@ -254,7 +254,7 @@ final class Server {
                 .keysFile(keys == null ? null : Path.of(keys))
                 .plugins(pluginsFile(plugins, dataDir)).voicePlugin(voicePlugin)
                 .idleTimeout(idle == 0 ? null : Duration.ofMinutes(idle)).contextSize(ctx).parallel(parallel)
-                .fullWindowCache(!a.has("no-full-window-cache"))
+                .fullWindowCache(!a.has(Fit.NO_FULL_WINDOW_CACHE))
                 .languageEngine(engine)
                 .allowDownloads(a.has("allow-downloads")).warmUp(a.has("warm-up"))
                 .downloadRoute(!a.has("no-download-route")).discovery(!a.has("no-discovery"))
