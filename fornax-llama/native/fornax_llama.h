@@ -26,8 +26,11 @@ void fornax_llama_set_load_progress(float * fraction);
 //     library's, so with two models in one process a failure in one may fail a call of the other made at the same time
 //     (towards refusing). fornax_llama_batch_step fails every busy request with it.
 
-// n_gpu_layers: -1 = all. n_ctx: 0 = model default.
-fornax_llama * fornax_llama_create(const char * model_path, int n_gpu_layers, int n_ctx);
+// n_gpu_layers: -1 = all. n_ctx: 0 = model default. swa_full: 1 gives a sliding-window model (gpt-oss, Gemma 2 to 4) a
+// window cache as large as the context (llama.cpp's swa_full), so that a chat keeps the start of its prompt the last one
+// shared (fornax_llama_chat_json); 0, the window's size, as llama.cpp's default: less memory, and every prompt read
+// whole. Other models are the same either way.
+fornax_llama * fornax_llama_create(const char * model_path, int n_gpu_layers, int n_ctx, int swa_full);
 
 // Raw completion of an already-formatted prompt.
 int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens, float temperature, float top_p,
@@ -62,8 +65,8 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
 // A text-only prompt that begins as the handle's last chat prompt did keeps that start in the memory: cached_tokens
 // of its tokens, in whole ubatches (n_ubatch, 512), are not decoded again, and the reply is the same to the last bit as
 // a whole read's on a fresh memory (#1043). A prompt with media, any other call, and a model whose memory can't take
-// tokens off its end (recurrent, hybrid) read the next prompt whole. A sliding-window model's chat context has a window
-// cache as large as the context (llama.cpp's swa_full), so that it can keep a start too.
+// tokens off its end (recurrent, hybrid) read the next prompt whole. A sliding-window model keeps a start only with a
+// window cache as large as the context (swa_full, fornax_llama_create's), as it is by default.
 // cb (optional) receives each new piece of the message's content as it's parsed, and an empty piece for each token that
 // adds no content (reasoning, a tool call), so that returning non-zero can stop those too. With "stream_reasoning": true
 // it also receives each new piece of the reasoning, marked by a leading 0x01 byte. With "stream_tool_calls": true it
@@ -85,7 +88,8 @@ int fornax_llama_chat_json(fornax_llama * h, const char * request_json, fornax_l
 // A vision (or audio) language model: the language model's GGUF plus its mmproj GGUF (the vision or audio encoder,
 // or both, and the projector).
 // A handle from fornax_llama_create_mm also does everything a fornax_llama_create handle does.
-fornax_llama * fornax_llama_create_mm(const char * model_path, const char * mmproj_path, int n_gpu_layers, int n_ctx);
+fornax_llama * fornax_llama_create_mm(const char * model_path, const char * mmproj_path, int n_gpu_layers, int n_ctx,
+                                      int swa_full);
 
 // 1 if the handle takes images (it was created with an mmproj that has a vision encoder), else 0.
 int fornax_llama_supports_vision(fornax_llama * h);
@@ -202,8 +206,9 @@ typedef int (*fornax_llama_piece_cb)(int seq, const char * piece, size_t n, void
 // {"text", "finish_reason", "usage"}), or the error code and message. The slot is free again by then.
 typedef void (*fornax_llama_done_cb)(int seq, int rc, const char * response, void * user);
 
-// n_slots: 1 to llama_max_parallel_sequences(). n_ctx_slot: each slot's context (> 0).
-fornax_llama * fornax_llama_create_batched(const char * model_path, int n_gpu_layers, int n_ctx_slot, int n_slots);
+// n_slots: 1 to llama_max_parallel_sequences(). n_ctx_slot: each slot's context (> 0). swa_full: as fornax_llama_create's.
+fornax_llama * fornax_llama_create_batched(const char * model_path, int n_gpu_layers, int n_ctx_slot, int n_slots,
+                                           int swa_full);
 int fornax_llama_n_slots(fornax_llama * h);       // 0 for a handle that isn't batched
 int fornax_llama_n_ctx_slot(fornax_llama * h);    // a slot's context (the whole context when not batched)
 
@@ -221,8 +226,10 @@ void fornax_llama_batch_cancel(fornax_llama * h, int seq);
 int fornax_llama_batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fornax_llama_done_cb on_done, void * user);
 
 // An estimate of the KV cache n_ctx tokens of context take (F16 keys and values, every layer), from the GGUF's header
-// alone: no weights are loaded. -1 when the file can't be read.
-int64_t fornax_llama_kv_bytes(const char * model_path, int n_ctx);
+// alone: no weights are loaded. -1 when the file can't be read. n_seq: the sequences (slots) that share the context,
+// each n_ctx / n_seq tokens. swa_full: as the create call's; without it, a sliding-window model's window layers count
+// each sequence's window and a ubatch only, where its header or architecture says which layers they are.
+int64_t fornax_llama_kv_bytes(const char * model_path, int n_ctx, int n_seq, int swa_full);
 
 // What the GGUF's chat template can do, from its header alone (no weights, no backend), as a bitmask:
 //   1: it has a tool-call format: a chat with tools, one of them required, gets the grammar a call is held to;

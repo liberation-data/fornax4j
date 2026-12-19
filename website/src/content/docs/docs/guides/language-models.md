@@ -278,7 +278,20 @@ the piece where two prompts part. `usage.prompt_tokens_details.cached_tokens` sa
 A model with sliding-window layers (gpt-oss, Gemma 2 to 4) keeps a start too. Its window layers' cache is as large as
 the context, as the other layers' is, so that it holds every position in order rather than reusing the cells of those
 its window has passed; those layers still attend to their window only. That takes more memory than a window-sized
-cache (for gpt-oss-20b at a 64K context, about 1.6 GB more), which the model pool's budget already counted.
+cache: about 1.6 GB more for gpt-oss-20b at a 64K context, and more for Gemma 3 at a long context, whose window layers
+are five in six. The model pool's budget counts it, and when a model may not fit, the memory line `fornax chat` prints
+says so: `KV cache 3.2 GB, estimated (window cache at full context, +1.6 GB, for prompt reuse)`.
+
+Where memory matters more than the first token's wait, turn it off for the model, and it has llama.cpp's own
+window-sized cache and reads every prompt whole; other models are the same either way:
+
+- in Java, load it with `new LlamaModel(gguf, null, -1, 65536, 1, false)`: the mmproj (or `null`), GPU layers, context,
+  slots, and `fullWindowCache`;
+- on [Fornax4j Server](/docs/guides/openai-server/), start it with `--no-full-window-cache` (or
+  `FornaxServer.builder().fullWindowCache(false)`), for every model it loads;
+- in `fornax chat`, `--no-full-window-cache`.
+
+`LlamaModel.kvCacheBytes(gguf, contextTokens, slots, fullWindowCache)` says what the KV cache takes either way.
 
 What reads the whole prompt as before:
 

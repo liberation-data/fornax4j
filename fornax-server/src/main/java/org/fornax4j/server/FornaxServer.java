@@ -2423,6 +2423,7 @@ public final class FornaxServer implements AutoCloseable {
         private Duration idleTimeout = ModelPool.DEFAULT_IDLE_TIMEOUT;
         private int contextSize = LocalRuntime.Settings.DEFAULT_CONTEXT;
         private int parallel = 1;
+        private boolean fullWindowCache = true;
         private FornaxHub hub;
         private PullListener pulls = PullListener.logging();
         private Consumer<String> log = logger();
@@ -2770,6 +2771,15 @@ public final class FornaxServer implements AutoCloseable {
             return this;
         }
 
+        /**
+         * Whether a sliding-window language model (gpt-oss, Gemma 2 to 4) is loaded with its window cache as large as its
+         * context (default true), so that a chat keeps the start of its prompt the last request shared and reads only
+         * the rest ({@code usage.prompt_tokens_details.cached_tokens}). False gives it the window's size, llama.cpp's own
+         * default: less memory, about 1.6 GB less for gpt-oss-20b at 64K tokens and more for Gemma 3 at a long context,
+         * and every prompt read whole. The budget counts what each takes. Other models are the same either way.
+         */
+        public Builder fullWindowCache(boolean full) { this.fullWindowCache = full; return this; }
+
         /** Where models are found and downloaded (default {@link FornaxHub#standard()}). */
         public Builder hub(FornaxHub hub) { this.hub = hub; return this; }
 
@@ -2868,7 +2878,7 @@ public final class FornaxServer implements AutoCloseable {
         LocalRuntime.Settings settings() {
             long budgetBytes = budget().bytes();
             return new LocalRuntime.Settings(hub != null ? hub : FornaxHub.standard(), budgetBytes,
-                    pinCapBytes < 0 ? budgetBytes / 2 : pinCapBytes, idleTimeout, contextSize, parallel, models,
+                    pinCapBytes < 0 ? budgetBytes / 2 : pinCapBytes, idleTimeout, contextSize, parallel, fullWindowCache, models,
                     allowDownloads, loading, LocalRuntime.EMBEDDINGS, LocalRuntime.EMBEDDING_SHA256,
                     ProviderEngines.wording(loading), pulls, log);
         }

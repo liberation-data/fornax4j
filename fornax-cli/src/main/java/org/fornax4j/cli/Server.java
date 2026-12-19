@@ -30,7 +30,8 @@ import java.util.Set;
  */
 final class Server {
     static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file", "shutdown-seconds", "plugins", "voice-plugin");
-    static final Set<String> FLAGS = Set.of("allow-downloads", "no-download-route", "exit-on-stdin-eof", "warm-up", "no-discovery");
+    static final Set<String> FLAGS = Set.of("allow-downloads", "no-download-route", "exit-on-stdin-eof", "warm-up", "no-discovery",
+            "no-full-window-cache");
     static final Map<String, String> SHORT = Map.of("m", "model");
 
     static final String USAGE = """
@@ -102,6 +103,11 @@ final class Server {
                                    jitllm's embedding models: at most 2048)
               --parallel N         chat requests each language model answers at once, decoded together in one batch
                                    (default 1); each gets its own --ctx, which --budget-gb counts. Vision models: 1
+              --no-full-window-cache
+                                   give a sliding-window model (gpt-oss, Gemma 2 to 4) a window cache of the window's
+                                   size, not its context's: less memory (about 1.6 GB less for gpt-oss-20b at 64K
+                                   tokens), but each request reads its whole prompt again, where with the full cache
+                                   (the default) one that starts as the last did reads only the rest
               --engine E           what runs language and embedding models: llama.cpp (default) or jitllm, a Java
                                    engine on the GPU through TornadoVM (needs TORNADOVM_HOME; no tools, JSON
                                    schemas, images, --parallel or BERT embedding models such as bge-m3)
@@ -248,6 +254,7 @@ final class Server {
                 .keysFile(keys == null ? null : Path.of(keys))
                 .plugins(pluginsFile(plugins, dataDir)).voicePlugin(voicePlugin)
                 .idleTimeout(idle == 0 ? null : Duration.ofMinutes(idle)).contextSize(ctx).parallel(parallel)
+                .fullWindowCache(!a.has("no-full-window-cache"))
                 .languageEngine(engine)
                 .allowDownloads(a.has("allow-downloads")).warmUp(a.has("warm-up"))
                 .downloadRoute(!a.has("no-download-route")).discovery(!a.has("no-discovery"))

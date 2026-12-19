@@ -25,7 +25,7 @@ final class GgufHeaders {
 
     private GgufHeaders(NativeLibrary lib) {
         chatTraits = lib.function("fornax_llama_chat_traits", FunctionDescriptor.of(JAVA_INT, ADDRESS));
-        kvBytes = lib.function("fornax_llama_kv_bytes", FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT));
+        kvBytes = lib.function("fornax_llama_kv_bytes", FunctionDescriptor.of(JAVA_LONG, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT));
         lastError = lib.function("fornax_llama_last_error", FunctionDescriptor.of(ADDRESS));
     }
 
@@ -60,14 +60,15 @@ final class GgufHeaders {
     }
 
     /**
-     * The bytes of the KV cache for a context of {@code contextTokens}, as {@link LlamaModel#kvCacheBytes} says. A GGUF
-     * without the keys it's worked out from ({@code <arch>.block_count} and the rest) is 0, as is a model with no
-     * attention layers: the engine can't tell them apart from the header, so neither is refused here.
+     * The bytes of the KV cache for a context of {@code contextTokens} that {@code sequences} share, with or without
+     * {@code fullWindowCache}, as {@link LlamaModel#kvCacheBytes(String, int, int, boolean)} says. A GGUF without the
+     * keys it's worked out from ({@code <arch>.block_count} and the rest) is 0, as is a model with no attention layers:
+     * the engine can't tell them apart from the header, so neither is refused here.
      * @throws Unreadable if the file can't be read as a GGUF
      */
-    long kvBytes(String gguf, int contextTokens) {
+    long kvBytes(String gguf, int contextTokens, int sequences, boolean fullWindowCache) {
         try (Arena a = Arena.ofConfined()) {
-            long n = (long) kvBytes.invokeExact(NativeLibrary.cString(a, gguf), contextTokens);
+            long n = (long) kvBytes.invokeExact(NativeLibrary.cString(a, gguf), contextTokens, sequences, fullWindowCache ? 1 : 0);
             if (n < 0) throw new Unreadable(error());
             return n;
         } catch (RuntimeException e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }

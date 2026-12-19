@@ -14,12 +14,29 @@ import java.util.List;
 /** Whether the model a command is about to load fits in memory ({@link MemoryCheck}), unless {@code --force} was given. */
 final class Fit {
     static final String FLAG = "force";
+    /** A sliding-window model's window cache at its window's size, not its context's ({@code LlamaModel}'s fullWindowCache). */
+    static final String NO_FULL_WINDOW_CACHE = "no-full-window-cache";
 
     private Fit() {}
 
-    /** A language model in llama.cpp. mmproj may be null. */
+    /** A language model in llama.cpp, a sliding-window one with its full window cache. mmproj may be null. */
     static void llama(Args a, Path gguf, Path mmproj, int gpuLayers, int ctx, PrintStream err) {
-        language("fornax_llama", a, gguf, mmproj, gpuLayers, () -> ctx > 0 ? kv(() -> LlamaModel.kvCacheBytes(gguf.toString(), ctx)) : 0, err);
+        llama(a, gguf, mmproj, gpuLayers, ctx, true, err);
+    }
+
+    /**
+     * A language model in llama.cpp, with or without a sliding-window model's full window cache: what that cache adds
+     * is said in the memory line ({@link MemoryCheck#languageModel(String, Path, Collection, int, java.util.function.LongSupplier,
+     * java.util.function.LongSupplier, java.util.function.Consumer)}). mmproj may be null.
+     */
+    static void llama(Args a, Path gguf, Path mmproj, int gpuLayers, int ctx, boolean fullWindowCache, PrintStream err) {
+        if (a.has(FLAG)) return;
+        String g = gguf.toString();
+        java.util.function.LongSupplier kv = () -> ctx > 0 ? kv(() -> LlamaModel.kvCacheBytes(g, ctx, 1, fullWindowCache)) : 0;
+        java.util.function.LongSupplier window = () -> ctx > 0 && fullWindowCache
+                ? kv.getAsLong() - kv(() -> LlamaModel.kvCacheBytes(g, ctx, 1, false)) : 0;
+        refusals(() -> MemoryCheck.languageModel("fornax_llama", gguf, mmproj == null ? List.of() : List.of(mmproj), gpuLayers,
+                kv, window, notice(err)));
     }
 
     /** A speech model, which fornax-tts loads with its own copy of llama.cpp. */

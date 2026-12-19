@@ -17,8 +17,15 @@ import java.util.function.ToLongBiFunction;
  * server or {@code Fornax.open()} loads it.
  */
 final class ChatSlots {
+    /** A KV cache's bytes: GGUF, context tokens, the sequences that share them, whether the window cache is full. */
+    @FunctionalInterface
+    interface KvBytes {
+        long bytes(String gguf, int contextTokens, int sequences, boolean fullWindowCache);
+    }
+
     private final int parallel;
-    private final ToLongBiFunction<String, Integer> kvCacheBytes;
+    private final boolean fullWindowCache;
+    private final KvBytes kvCacheBytes;
     /**
      * Each model's KV cache, by GGUF, its {@link LocalModels#stamp}, slots and context: read from its header once, not
      * on every request or listing, and again once the file is replaced (pulled again), as its header may differ.
@@ -32,14 +39,25 @@ final class ChatSlots {
     private final Map<String, String> unreadable = new ConcurrentHashMap<>();
 
     /**
-     * @param parallel     the slots a chat model is loaded with ({@code parallel}, 1 for none)
-     * @param kvCacheBytes the KV cache's size (GGUF, context tokens): {@code LlamaProvider::kvCacheBytes}, but in tests;
-     *                     {@link GgufHeaders.Unreadable} for a file whose header can't be sized
+     * @param parallel        the slots a chat model is loaded with ({@code parallel}, 1 for none)
+     * @param fullWindowCache whether a sliding-window model's window cache is as large as its context
+     *                        ({@link org.fornax4j.LocalRuntime.Settings#fullWindowCache})
+     * @param kvCacheBytes    the KV cache's size: {@code LlamaProvider::kvCacheBytes}, but in tests;
+     *                        {@link GgufHeaders.Unreadable} for a file whose header can't be sized
      */
-    ChatSlots(int parallel, ToLongBiFunction<String, Integer> kvCacheBytes) {
+    ChatSlots(int parallel, boolean fullWindowCache, KvBytes kvCacheBytes) {
         this.parallel = parallel;
+        this.fullWindowCache = fullWindowCache;
         this.kvCacheBytes = kvCacheBytes;
     }
+
+    /** With a full window cache, and the KV cache's size (GGUF, context tokens) the same for any number of slots. */
+    ChatSlots(int parallel, ToLongBiFunction<String, Integer> kvCacheBytes) {
+        this(parallel, true, (gguf, tokens, sequences, full) -> kvCacheBytes.applyAsLong(gguf, tokens));
+    }
+
+    /** Whether a sliding-window model is loaded with its window cache as large as its context. */
+    boolean fullWindowCache() { return fullWindowCache; }
 
     /**
      * A model's slots: {@code parallel} for a chat model, except a vision model, whose images a model with slots can't
@@ -56,7 +74,8 @@ final class ChatSlots {
      * the same size asked for are held to the same figure, and a listing says what a load takes. 0 for a context of no
      * known size (the model's own, its header not saying). Each slot's context is counted rounded up to a multiple of
      * 256 tokens, as llama.cpp rounds it when it loads the model: a size that isn't one would otherwise be held to less
-     * than it takes. A file that can't be stat'ed isn't kept: its next asking reads it again. A header that can't be
+     * than it takes. A sliding-window model's window layers count each slot's window, not its context, without a full
+     * window cache ({@link #fullWindowCache}). A file that can't be stat'ed isn't kept: its next asking reads it again. A header that can't be
      * sized is kept too, and said again ({@link GgufHeaders.Unreadable}); a failure of the reader isn't.
      *
      * @throws GgufHeaders.Unreadable if the file's header can't be sized
@@ -69,11 +88,11 @@ final class ChatSlots {
                     + "context than an engine takes");
         Path file = f.file("gguf");
         String gguf = file.toString(), stamp = LocalModels.stamp(file);
-        if (stamp.isEmpty()) return kvCacheBytes.applyAsLong(gguf, (int) tokens);
+        if (stamp.isEmpty()) return kvCacheBytes.bytes(gguf, (int) tokens, slots, fullWindowCache);
         String key = gguf + "#" + stamp + "#" + tokens;
         String why = unreadable.get(key);
         if (why != null) throw new GgufHeaders.Unreadable(why);
-        try { return kvBytes.computeIfAbsent(key, k -> kvCacheBytes.applyAsLong(gguf, (int) tokens)); }
+        try { return kvBytes.computeIfAbsent(key, k -> kvCacheBytes.bytes(gguf, (int) tokens, slots, fullWindowCache)); }
         catch (GgufHeaders.Unreadable e) {
             unreadable.put(key, e.getMessage());
             throw e;

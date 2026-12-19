@@ -120,6 +120,12 @@ public final class LocalRuntime implements AutoCloseable {
      *                       java.util.function.ToIntFunction)}); either way capped at the model's trained window
      *                       ({@link #context})
      * @param parallel       chat requests a language model takes at once: its slots, each with contextSize tokens
+     * @param fullWindowCache whether a sliding-window language model (gpt-oss, Gemma 2 to 4) is loaded with its window
+     *                       cache as large as its context, as other layers' are, so that a chat keeps the start of its
+     *                       prompt the last one shared and reads only the rest: true unless given. False gives it the
+     *                       window's size, as llama.cpp's own default: less memory (about 1.6 GB less for gpt-oss-20b at
+     *                       64K tokens), and every prompt read whole. The budget counts either. Other models are the
+     *                       same either way
      * @param models         the models it was started with ({@code -m}), which may be named whether or not they are
      *                       downloaded, and which {@link #warm} loads
      * @param allowDownloads whether a name not among them, and not downloaded, may be: it is downloaded on first use
@@ -132,8 +138,8 @@ public final class LocalRuntime implements AutoCloseable {
      * @param log            where "downloading ...", "loading ..." and "loaded ..." go
      */
     public record Settings(FornaxHub hub, long budgetBytes, long pinCapBytes, Duration idleTimeout, int contextSize,
-                           int parallel, List<String> models, boolean allowDownloads, Loading loading,
-                           Map<String, String> embeddings, Map<String, String> embeddingSha256,
+                           int parallel, boolean fullWindowCache, List<String> models, boolean allowDownloads,
+                           Loading loading, Map<String, String> embeddings, Map<String, String> embeddingSha256,
                            LocalModels.Wording wording, PullListener pulls, Consumer<String> log) {
 
         /** The context a language model gets by default: llama.cpp's chat default, as Fornax4j Server's. */
@@ -170,6 +176,15 @@ public final class LocalRuntime implements AutoCloseable {
             models = List.copyOf(models);
             embeddings = Collections.unmodifiableMap(new LinkedHashMap<>(embeddings));
             embeddingSha256 = Map.copyOf(embeddingSha256);
+        }
+
+        /** These settings with a sliding-window model's window cache as large as its context ({@link #fullWindowCache}). */
+        public Settings(FornaxHub hub, long budgetBytes, long pinCapBytes, Duration idleTimeout, int contextSize,
+                        int parallel, List<String> models, boolean allowDownloads, Loading loading,
+                        Map<String, String> embeddings, Map<String, String> embeddingSha256,
+                        LocalModels.Wording wording, PullListener pulls, Consumer<String> log) {
+            this(hub, budgetBytes, pinCapBytes, idleTimeout, contextSize, parallel, true, models, allowDownloads, loading,
+                    embeddings, embeddingSha256, wording, pulls, log);
         }
 
         /**

@@ -25,7 +25,7 @@ class LlamaSlotsTest {
     /** A worker's config with slots for a mode that isn't chat (the parent never sends one) is refused as it loads. */
     @Test void slotsAreForChatOnly() {
         var e = assertThrows(IllegalArgumentException.class,
-                () -> new LlamaService(LlamaService.config(NONE, null, LlamaModel.Mode.EMBED, -1, 2048, 2)));
+                () -> new LlamaService(LlamaService.config(NONE, null, LlamaModel.Mode.EMBED, -1, 2048, 2, true)));
         assertTrue(e.getMessage().contains("slots are for chat"), e.getMessage());
     }
 }

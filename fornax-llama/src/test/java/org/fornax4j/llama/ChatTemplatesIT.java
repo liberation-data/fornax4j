@@ -55,8 +55,8 @@ class ChatTemplatesIT {
                 java.time.Duration.ofSeconds(60), org.fornax4j.Worker.Options.DEFAULT)) {
             assertEquals(ChatTemplates.classify(qwen), helper.chatTraits(qwen));
             assertNotEquals(ProcessHandle.current().pid(), helper.pid());
-            assertEquals(LlamaModel.kvCacheBytes(qwen.toString(), 4096), helper.kvBytes(qwen.toString(), 4096));
-            var x = assertThrows(IllegalStateException.class, () -> helper.kvBytes(qwen + ".missing", 4096));
+            assertEquals(LlamaModel.kvCacheBytes(qwen.toString(), 4096), helper.kvBytes(qwen.toString(), 4096, 1, true));
+            var x = assertThrows(IllegalStateException.class, () -> helper.kvBytes(qwen + ".missing", 4096, 1, true));
             assertNotNull(x.getMessage());
             ChatTemplates.Read missing = helper.chatTraits(Path.of(qwen + ".missing"));
             assertEquals(ChatTemplates.classify(Path.of(qwen + ".missing")).bits(), missing.bits());

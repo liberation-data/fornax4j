@@ -54,16 +54,31 @@ public final class MemoryCheck {
      */
     public static void languageModel(String library, Path gguf, Collection<Path> others, int gpuLayers, LongSupplier kvCache,
                                      Consumer<String> notice) {
-        languageModel(library, gguf, others, gpuLayers, kvCache, notice, MemoryReader.thisMachine());
+        languageModel(library, gguf, others, gpuLayers, kvCache, () -> 0, notice);
+    }
+
+    /**
+     * {@link #languageModel(String, Path, Collection, int, LongSupplier, Consumer)} for a sliding-window model whose
+     * window cache is as large as its context, so that a chat keeps the start of its prompt: {@code windowCache} is
+     * what that adds to the KV cache, over a cache of the window's size (0 for none), and is said in its words.
+     */
+    public static void languageModel(String library, Path gguf, Collection<Path> others, int gpuLayers, LongSupplier kvCache,
+                                     LongSupplier windowCache, Consumer<String> notice) {
+        languageModel(library, gguf, others, gpuLayers, kvCache, windowCache, notice, MemoryReader.thisMachine());
     }
 
     static void languageModel(String library, Path gguf, Collection<Path> others, int gpuLayers, LongSupplier kvCache,
                               Consumer<String> notice, MemoryReader reader) {
+        languageModel(library, gguf, others, gpuLayers, kvCache, () -> 0, notice, reader);
+    }
+
+    static void languageModel(String library, Path gguf, Collection<Path> others, int gpuLayers, LongSupplier kvCache,
+                              LongSupplier windowCache, Consumer<String> notice, MemoryReader reader) {
         if (off()) return;
         var gpu = gpu(library);
         long files = sizes(GgufWeights.files(gguf));
         long beside = sizes(others), kv = Math.clamp(kvCache.getAsLong(), 0, 1L << 60);
-        var parts = parts(files, beside, kv);
+        var parts = parts(files, beside, kv, kv > 0 ? Math.clamp(windowCache.getAsLong(), 0, kv) : 0);
         if (!GgufWeights.kvOfEveryLayer(gguf)) parts = new Parts(parts.words(), 0);
         check(gguf.getFileName().toString(), need(gguf, gpuLayers, gpu, files, beside, kv), parts, gpu.flatMap(g -> reader.room(g && gpuLayers != 0)), notice);
     }
@@ -149,8 +164,15 @@ public final class MemoryCheck {
     }
 
     /** What a language model's figure is made of. */
-    static Parts parts(long files, long others, long kv) {
+    static Parts parts(long files, long others, long kv) { return parts(files, others, kv, 0); }
+
+    /**
+     * What a language model's figure is made of, {@code window} of its KV cache what a sliding-window model's window cache
+     * at the context's size adds for reusing a prompt's start (0 for none).
+     */
+    static Parts parts(long files, long others, long kv, long window) {
         return new Parts("weights " + gb(files) + (others > 0 ? ", with it " + gb(others) : "") + (kv > 0 ? ", KV cache " + gb(kv) + ", estimated" : "")
+                + (kv > 0 && window > 0 ? " (window cache at full context, +" + gb(window) + ", for prompt reuse)" : "")
                 + "; working memory isn't counted", kv);
     }
 

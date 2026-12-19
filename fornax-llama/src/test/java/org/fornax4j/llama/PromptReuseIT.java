@@ -241,6 +241,38 @@ class PromptReuseIT {
         assumeTrue(ran > 0, "no sliding-window model downloaded");
     }
 
+    /**
+     * Without a full window cache (the load option), a sliding-window model reads every prompt whole, keeping nothing:
+     * the same prompt again gives the same reply as a whole read on a model loaded fresh the same way. Its cold reply
+     * next to the full cache's is printed, for the record: the window cache's size changes the shape of the window
+     * layers' attention, so their last bits may differ, though a whole read is a whole read either way.
+     */
+    @Test
+    void withoutAFullWindowCacheASlidingWindowModelReadsEveryPromptWhole() {
+        int ran = 0;
+        for (String[] m : List.of(new String[] {GenericToolsIT.REPO, GenericToolsIT.FILE},
+                new String[] {"ggml-org/gemma-4-E4B-it-GGUF", "gemma-4-E4B-it-Q8_0.gguf"},
+                new String[] {"ggml-org/gpt-oss-20b-GGUF", "gpt-oss-20b-MXFP4.gguf"})) {
+            String path = cached(m[0], m[1]);
+            if (path == null) continue;
+            Supplier<LlamaModel> load = () -> new LlamaModel(path, null, -1, CONTEXT, 1, false);
+            String req = userFacts(90, "Where does the red otter number 0 live?");
+            try (LlamaModel model = load.get()) {
+                Reply first = chat(model, req);
+                assertEquals(0, first.cached());
+                Reply again = sameAsCold(load, req, chat(model, req));
+                assertTrue(again.prompt() > UBATCH, "prompt " + again.prompt());
+                assertEquals(0, again.cached(), m[1] + ": kept " + again.cached() + " without a full window cache");
+            }
+            Reply windowCold = cold(load, req), fullCold = cold(() -> new LlamaModel(path, -1, CONTEXT), req);
+            System.out.printf("[reuse] %s cold, window cache %s full: %s%n--- window: %s%n--- full:   %s%n", m[1],
+                    windowCold.answer().equals(fullCold.answer()) ? "the same as" : "NOT the same as",
+                    Json.get(fullCold.answer(), "message", "content"), windowCold.json(), fullCold.json());
+            ran++;
+        }
+        assumeTrue(ran > 0, "no sliding-window model downloaded");
+    }
+
     /** Tools as an app sends them: a few functions with their JSON schemas. */
     static List<Map<String, Object>> tools() {
         List<Map<String, Object>> tools = new ArrayList<>();

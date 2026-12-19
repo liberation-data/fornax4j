@@ -168,6 +168,9 @@ struct fornax_llama {
     // For each sequence (one, or a batched handle's slots): the start of its last chat prompt that its memory holds as a
     // whole read of a prompt beginning with it would leave it (keep_prompt), for the next chat to keep (#1043).
     std::vector<std::vector<llama_token>> kept = std::vector<std::vector<llama_token>>(1);
+    // A chat context's sliding-window cache is as large as the context (swa_full, full_window_cache), as it is unless the
+    // load said otherwise: a sliding-window model keeps a prompt's start only then (keeps_prompts).
+    bool swa_full = false;
 };
 
 namespace {
@@ -280,21 +283,24 @@ int decode(fornax_llama * h, const llama_token * cur, int n_cur, int pos, fornax
 
 // Whether this handle's memory can keep a prompt's start, as above. A recurrent or hybrid memory holds a sequence's
 // last state only, and can't take tokens off its end. An encoder's model reads its prompt whole, and a diffusion
-// model's isn't decoded in order. A sliding-window model's chat context has a full-size window cache (full_swa_cache):
-// one of the window's size would reuse the cells of positions its window has passed, so that what it holds, and in
-// which cells, would depend on what came before, and a start kept would have lost the positions the rest attends to.
+// model's isn't decoded in order. A sliding-window model keeps one only with a full-size window cache
+// (full_window_cache): one of the window's size reuses the cells of positions its window has passed, so that what it
+// holds, and in which cells, would depend on what came before, and a start kept would have lost the positions the rest
+// attends to.
 bool keeps_prompts(const fornax_llama * h) {
     const uint32_t n_batch = llama_n_batch(h->ctx), n_ubatch = llama_n_ubatch(h->ctx);
     return !llama_model_is_recurrent(h->model) && !llama_model_is_hybrid(h->model) && !llama_model_is_diffusion(h->model)
-           && !llama_model_has_encoder(h->model)
+           && !llama_model_has_encoder(h->model) && (h->swa_full || llama_model_n_swa(h->model) == 0)
            && (n_batch % n_ubatch == 0 || n_batch >= llama_n_ctx(h->ctx));
 }
 
-// A chat context's sliding-window cache, for a model with one (gpt-oss, Gemma 2 to 4): as large as the context, so that
-// its cells hold every position in order, as the other layers' do, and a prompt's start can be kept (keeps_prompts). Its
-// layers still attend to their window only. fornax_llama_kv_bytes counts every layer's cache at the context's size
-// already.
-void full_swa_cache(llama_context_params & cp) { cp.swa_full = true; }
+// A chat context's sliding-window cache, for a model with one (gpt-oss, Gemma 2 to 4): with swa_full (the default), as
+// large as the context, so that its cells hold every position in order, as the other layers' do, and a prompt's start
+// can be kept (keeps_prompts); its layers still attend to their window only. Without, the window's size (plus a ubatch),
+// as llama.cpp's own default: less memory, and every prompt read whole. fornax_llama_kv_bytes counts either.
+void full_window_cache(fornax_llama * h, llama_context_params & cp, int swa_full) {
+    cp.swa_full = h->swa_full = swa_full != 0;
+}
 
 // How many of prompt's first tokens sequence seq keeps from its last chat: the start the two share, in whole ubatches,
 // short of the prompt's last token (decoded, it gives the logits).
@@ -1647,14 +1653,14 @@ const char * fornax_llama_last_error(void) { return g_err.c_str(); }
 // (an aligned float, stored whole: another thread may read it). Null stops it. The float must outlive the create call.
 void fornax_llama_set_load_progress(float * fraction) { t_load_progress = fraction; }
 
-fornax_llama * fornax_llama_create(const char * model_path, int n_gpu_layers, int n_ctx) {
+fornax_llama * fornax_llama_create(const char * model_path, int n_gpu_layers, int n_ctx, int swa_full) {
     if (const char * why = fornax_failed::load_scope::refusal()) { g_err = why; return nullptr; }
     fornax_failed::load_scope loading;
     auto * h = load_model(model_path, n_gpu_layers);
     if (!h) return nullptr;
     llama_context_params cp = llama_context_default_params();
     cp.n_ctx   = n_ctx > 0 ? n_ctx : 0;
-    full_swa_cache(cp);
+    full_window_cache(h, cp, swa_full);
     h->ctx = llama_init_from_model(h->model, cp);
     if (!h->ctx) { g_err = "failed to create llama_context"; discard(h); return nullptr; }
     h->batch = llama_batch_ext_init(h->ctx);
@@ -1725,10 +1731,11 @@ int fornax_llama_chat_json(fornax_llama * h, const char * request_json, fornax_l
     return chat_json_impl(h, request_json, {}, {}, cb, user, out_response_json);
 }
 
-fornax_llama * fornax_llama_create_mm(const char * model_path, const char * mmproj_path, int n_gpu_layers, int n_ctx) {
+fornax_llama * fornax_llama_create_mm(const char * model_path, const char * mmproj_path, int n_gpu_layers, int n_ctx,
+                                      int swa_full) {
     if (const char * why = fornax_failed::load_scope::refusal()) { g_err = why; return nullptr; }
     fornax_failed::load_scope loading;
-    fornax_llama * h = fornax_llama_create(model_path, n_gpu_layers, n_ctx);
+    fornax_llama * h = fornax_llama_create(model_path, n_gpu_layers, n_ctx, swa_full);
     if (!h) return nullptr;
     mtmd_helper_log_set(log_line, nullptr);
     mtmd_context_params mp = mtmd_context_params_default();
@@ -1925,7 +1932,8 @@ int fornax_llama_rerank(fornax_llama * h, const char * query, const char ** docs
     });
 }
 
-fornax_llama * fornax_llama_create_batched(const char * model_path, int n_gpu_layers, int n_ctx_slot, int n_slots) {
+fornax_llama * fornax_llama_create_batched(const char * model_path, int n_gpu_layers, int n_ctx_slot, int n_slots,
+                                           int swa_full) {
     if (const char * why = fornax_failed::load_scope::refusal()) { g_err = why; return nullptr; }
     fornax_failed::load_scope loading;
     if (n_slots < 1 || n_slots > (int) llama_max_parallel_sequences()) {
@@ -1942,7 +1950,7 @@ fornax_llama * fornax_llama_create_batched(const char * model_path, int n_gpu_la
     cp.n_ctx      = (uint32_t) n_ctx_slot * (uint32_t) n_slots;
     cp.n_seq_max  = (uint32_t) n_slots;
     cp.kv_unified = false;
-    full_swa_cache(cp);
+    full_window_cache(h, cp, swa_full);
     h->ctx = llama_init_from_model(h->model, cp);
     if (!h->ctx) { g_err = "failed to create llama_context"; discard(h); return nullptr; }
     h->batch = llama_batch_ext_init(h->ctx);
@@ -2172,7 +2180,40 @@ int fornax_llama_batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fo
     return -fail(why, rc);
 }
 
-int64_t fornax_llama_kv_bytes(const char * model_path, int n_ctx) {
+namespace {
+// How many of a sliding-window model's n_layer layers attend to the window only, from its header, as llama.cpp's
+// load_swa_pattern reads it: <arch>.attention.sliding_window_pattern, a flag for each layer or every how many layers
+// one is full (the others window layers); else the architecture's own pattern. -1 where neither says: counted as full.
+int64_t window_layers(gguf_context * g, const std::string & a, int64_t n_layer) {
+    const int64_t id = gguf_find_key(g, (a + ".attention.sliding_window_pattern").c_str());
+    int64_t n_pattern = -1;
+    if (id >= 0) {
+        switch (gguf_get_kv_type(g, id)) {
+            case GGUF_TYPE_UINT32: n_pattern = gguf_get_val_u32(g, id); break;
+            case GGUF_TYPE_INT32:  n_pattern = gguf_get_val_i32(g, id); break;
+            case GGUF_TYPE_ARRAY: {
+                const enum gguf_type t = gguf_get_arr_type(g, id);
+                if (t != GGUF_TYPE_BOOL && t != GGUF_TYPE_UINT8 && t != GGUF_TYPE_INT8) return -1;
+                const auto * flags = static_cast<const uint8_t *>(gguf_get_arr_data(g, id));
+                int64_t n = 0;
+                for (int64_t il = 0; il < std::min<int64_t>(n_layer, (int64_t) gguf_get_arr_n(g, id)); il++) n += flags[il] != 0;
+                return n;
+            }
+            default: return -1;
+        }
+    } else {
+        // llama.cpp's load_swa_pattern defaults (src/models/<arch>.cpp), for the sliding-window models Fornax4j runs
+        static const std::pair<const char *, int64_t> defaults[] = {
+            {"gemma2", 2}, {"gemma3", 6}, {"gemma3n", 5}, {"gpt-oss", 2}, {"cohere2", 4}};
+        for (const auto & [arch, n] : defaults) if (a == arch) n_pattern = n;
+    }
+    if (n_pattern < 0) return -1;
+    if (n_pattern == 0) return n_layer;   // every layer
+    return n_layer / n_pattern * (n_pattern - 1) + std::min(n_layer % n_pattern, n_pattern - 1);
+}
+}  // namespace
+
+int64_t fornax_llama_kv_bytes(const char * model_path, int n_ctx, int n_seq, int swa_full) {
     return guarded("the GGUF header", (int64_t) -1, [&]() -> int64_t {
     llama_log_set(log_line, nullptr);   // gguf's errors (the file's keys among them), as load_model's: called before it
     gguf_init_params gp = {/*no_alloc*/ true, /*ctx*/ nullptr};
@@ -2194,7 +2235,14 @@ int64_t fornax_llama_kv_bytes(const char * model_path, int n_ctx) {
     const int64_t n_head = u32(a + ".attention.head_count", 1), n_head_kv = u32(a + ".attention.head_count_kv", n_head);
     const int64_t head = n_head > 0 ? n_embd / n_head : 0;
     const int64_t k_len = u32(a + ".attention.key_length", head), v_len = u32(a + ".attention.value_length", head);
-    return n_layer * (int64_t) n_ctx * n_head_kv * (k_len + v_len) * 2;   // F16 keys and values, as llama.cpp's default
+    const int64_t full = n_layer * (int64_t) n_ctx * n_head_kv * (k_len + v_len) * 2;   // F16 keys and values, as llama.cpp's default
+    // A sliding-window model's window layers: with swa_full, a cache the context's size, as every other layer's; without,
+    // each sequence's the window's size and a ubatch (512), rounded up to 256 cells, as llama_kv_cache_iswa makes it.
+    const int64_t n_swa = u32(a + ".attention.sliding_window", a == "gemma2" ? 4096 : 0);   // Gemma 2's default, as llama.cpp's
+    const int64_t swa_layers = n_swa > 0 ? window_layers(g, a, n_layer) : 0;
+    if (swa_full || swa_layers <= 0 || n_seq < 1) return full;
+    const int64_t per_seq = n_ctx / n_seq, cells = std::min(per_seq, (std::min(per_seq, n_swa + 512) + 255) / 256 * 256);
+    return full - swa_layers * (per_seq - cells) * n_seq * n_head_kv * (k_len + v_len) * 2;
     });
 }
 

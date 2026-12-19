@@ -36,8 +36,8 @@ public final class LlamaService implements WorkerService {
         Wire.In in = new Wire.In(config);
         String gguf = in.string(), mmproj = in.string();
         Mode mode = Mode.valueOf(in.string());
-        int gpuLayers = in.integer(), contextSize = in.integer();
-        model = LlamaModel.inProcess(gguf, mmproj, mode, gpuLayers, contextSize, in.integer());
+        int gpuLayers = in.integer(), contextSize = in.integer(), slots = in.integer();
+        model = LlamaModel.inProcess(gguf, mmproj, mode, gpuLayers, contextSize, slots, in.bool());
     }
 
     /** An embed or rerank stops within its batch (#308); chat stops through its Call. */
@@ -92,9 +92,10 @@ public final class LlamaService implements WorkerService {
 
     // ---- the encoding, shared with LlamaModel's isolated side ----
 
-    static byte[] config(String gguf, String mmproj, Mode mode, int gpuLayers, int contextSize, int slots) {
+    static byte[] config(String gguf, String mmproj, Mode mode, int gpuLayers, int contextSize, int slots,
+                         boolean fullWindowCache) {
         return new Wire.Out().string(gguf).string(mmproj).string(mode.name()).integer(gpuLayers).integer(contextSize)
-                .integer(slots).toBytes();
+                .integer(slots).bool(fullWindowCache).toBytes();
     }
 
     /** audio goes as mono: the parent has already mixed it down and resampled it to the model's rate. */
