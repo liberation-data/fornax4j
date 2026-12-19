@@ -1398,6 +1398,11 @@ fornax server [-m MODEL]... [options]
                        jitllm's embedding models: at most 2048)
   --parallel N         chat requests each language model answers at once, decoded together in one batch
                        (default 1); each gets its own --ctx, which --budget-gb counts. Vision models: 1
+  --no-full-window-cache
+                       give a sliding-window model (gpt-oss, Gemma 2 to 4) a window cache of the window's
+                       size, not its context's: less memory (about 1.6 GB less for gpt-oss-20b at 64K
+                       tokens), but each request reads its whole prompt again, where with the full cache
+                       (the default) one that starts as the last did reads only the rest
   --engine E           what runs language and embedding models: llama.cpp (default) or jitllm, a Java
                        engine on the GPU through TornadoVM (needs TORNADOVM_HOME; no tools, JSON
                        schemas, images, --parallel or BERT embedding models such as bge-m3)
