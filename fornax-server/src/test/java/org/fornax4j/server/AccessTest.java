@@ -1275,6 +1275,52 @@ class AccessTest {
         assertEquals(List.of(file.toRealPath().toString()), engines.models, "the file decided, not the link");
     }
 
+    @Test void aModelAPluginOpensByAPathIsOpenedByTheRealPathItsCallsAreDecidedBy() throws Exception {
+        Path file = Files.writeString(Files.createDirectories(dir.resolve("m")).resolve("a.gguf"), "x");
+        Path link = Files.createSymbolicLink(dir.resolve("link.gguf"), file);
+        String real = file.toRealPath().toString();
+        var opened = new CopyOnWriteArrayList<String>();
+        var embedding = new Embedding();
+        engines.providers = List.of(new LocalProvider() {
+            @Override public Set<Capability> capabilities() { return embedding.capabilities(); }
+
+            @Override public Model open(String id) {
+                opened.add(id);
+                return embedding.open(id);
+            }
+
+            @Override public List<ModelInfo> models() { return embedding.models(); }
+
+            @Override public void close() {}
+        });
+        var p = new Points("rules").allowing();
+        start(builder(p).decisionFrom("rules"));
+        Model m = p.ctx.fornax().open(link.toString());
+        assertEquals(List.of(real), opened, "the provider runs the file decided, not whatever the link names at a call");
+        assertEquals(real, m.id());
+        assertEquals(1, m.as(Embedder.class).embed(List.of("x")).tokens());
+        assertEquals(List.of(real), p.asked.stream().map(Action::model).toList());
+    }
+
+    @Test void aModelItStartsWithByAPathIsLoadedByTheRealPathItIsDecidedBy() throws Exception {
+        Path file = Files.writeString(Files.createDirectories(dir.resolve("m")).resolve("a.gguf"), "x");
+        Path link = Files.createSymbolicLink(dir.resolve("link.gguf"), file);
+        String real = file.toRealPath().toString();
+        var hub = org.fornax4j.hub.FornaxHub.builder().cacheRoot(dir.resolve("hf"))
+                .modelFolders(new org.fornax4j.hub.ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
+        var p = new Points("rules");
+        p.policy = (c, a) -> Decision.refuse("not at start");
+        try (var ruled = FornaxServer.builder().port(0).hub(hub).model(link.toString()).log(logged::add)
+                .plugin(p, null, Map.of()).decisionFrom("rules").build();
+             var plain = FornaxServer.builder().port(0).hub(hub).model(link.toString()).log(logged::add).build()) {
+            assertEquals(List.of(real), ((ProviderEngines) ruled.engines()).startsWith(), "what its start loads");
+            assertEquals(List.of(link.toString()), ((ProviderEngines) plain.engines()).startsWith(), "without rules, as given");
+            var e = assertThrows(IllegalStateException.class, ruled::start);
+            assertTrue(e.getMessage().contains("not at start"), e.getMessage());
+            assertEquals(List.of(real), p.asked.stream().map(Action::model).toList(), "decided on the name it loads");
+        }
+    }
+
     @Test void anImageRequestsTextEncoderRunsByTheRealPathItWasDecidedBy() throws Exception {
         Path file = Files.writeString(Files.createDirectories(dir.resolve("m")).resolve("enc.gguf"), "x");
         Path link = Files.createSymbolicLink(dir.resolve("enc-link.gguf"), file);

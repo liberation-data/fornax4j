@@ -262,7 +262,7 @@ round a rule:
 
 - a catalogue alias by its catalogue id (`qwen3-4b`);
 - a path by its real path (so `/m/./a.gguf` and a link to `/m/a.gguf` are `/m/a.gguf`), which is also what the engines
-  then load;
+  then load, and what a model a plugin opens by a path is opened by (its `id()` is the real path);
 - a Hugging Face reference with its `owner/repo` in lower case and no `@main`; where the server's cache has the model,
   its tag is the path in the repo of the file it picks, so `Owner/Repo:Q4_K_M`, `owner/repo@main:q4_k_m`,
   `owner/repo:Model-Q4_K_M.gguf` and, for a repo of one model, `owner/repo` are all `owner/repo:Model-Q4_K_M.gguf`.
@@ -281,7 +281,8 @@ leaves the download or the job as it was. With access rules, a video job is its 
 its status, its clip, its deletion, and doesn't see it listed.
 
 The server's own work, with no request behind it, is decided too, as the caller `(server)`: the models it starts with
-(`-m`), a refusal of which stops the start, since the server would otherwise run a model its rules refuse; and its
+(`-m`), a refusal of which stops the start, since the server would otherwise run a model its rules refuse (one given
+by a path is loaded, and listed, by its real path, as a request's would be); and its
 saved pins, one refused being logged and not pinned. Fornax4j Studio's own pages reach its models through its
 embedded server's `fornax()` outside a request, so they are decided as `(server)` as well. Work that reaches the rules
 with no request or server context at all is refused (503) and where it came from logged once, so a path that loses its

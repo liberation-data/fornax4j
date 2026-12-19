@@ -336,6 +336,17 @@ final class Access implements AutoCloseable {
     }
 
     /**
+     * The name {@link #decide(CallContext, String, Engines, String, String)} gives {@code model} to run by, without
+     * deciding anything: a path's real path ({@link #id(String)}), else {@code model} as given. So a handle opened on a
+     * model holds the name its calls are each decided by, and the engines load the file decided, not one a link
+     * names by then ({@link GatedProviders}).
+     */
+    static String runBy(Engines engines, String model) {
+        String resolved = engines.canonical(model);
+        return ModelReferences.isPath(resolved) ? id(resolved) : model;
+    }
+
+    /**
      * The id {@code resolved} is decided by: a path's real path ({@link #id(String)}); a Hugging Face reference in one
      * form however it is spelled ({@link #referenceId}); else as it is.
      */

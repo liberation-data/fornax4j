@@ -161,9 +161,13 @@ final class GatedProviders {
     private record Gated(LocalProvider provider, Gate gate) implements LocalProvider {
         @Override public Set<Capability> capabilities() { return provider.capabilities(); }
 
-        /** The model, its calls decided as they are made ({@link #decided}); nothing runs here, so nothing is decided. */
+        /**
+         * The model, its calls decided as they are made ({@link #decided}); nothing runs here, so nothing is decided.
+         * Opened by the name a call on it is decided by ({@link Access#runBy}), a path by its real path, so that each
+         * call runs the file decided and not one the path given names by then, or names now that another was loaded.
+         */
         @Override public Model open(String id) {
-            Model m = provider.open(id);
+            Model m = provider.open(Access.runBy(gate.engines(), id));
             return m == null ? null : decided(m, gate);
         }
 

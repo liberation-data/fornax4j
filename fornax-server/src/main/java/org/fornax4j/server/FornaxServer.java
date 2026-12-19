@@ -334,8 +334,12 @@ public final class FornaxServer implements AutoCloseable {
             this.budget = b.budget();
             log.accept((budget.source() == Budget.Source.DEFAULT ? "warning: " : "") + budget.describe());
             // stand-ins: no engine at all, so nothing native loads; the routes serve no model, the plugins the stand-ins
+            // with access rules, the models it starts with by the names they are decided by (Access#runBy), as the
+            // routes run theirs: a path by its real path, so the start loads the file decided, and a request for it
+            // by another spelling finds it loaded
             this.own = b.engines != null ? b.engines : (made = b.standInProvider != null ? new NoEngines(List.of(b.standInProvider))
-                    : new ProviderEngines(b.settings(), b.languageEngine));
+                    : new ProviderEngines(access.gates() ? b.settings(b.models.stream().map(Access::id).toList())
+                            : b.settings(), b.languageEngine));
             this.engines = access.gates() ? new AccessEngines(own, access, b.clock) : own;
             // the pool's own, which a test's engines set apart from the builder's
             this.idleTimeout = own instanceof ProviderEngines provided ? provided.runtime().settings().idleTimeout() : b.idleTimeout;
@@ -3129,7 +3133,10 @@ public final class FornaxServer implements AutoCloseable {
          * The runtime's settings, its every choice from this builder: the in-process providers and the language models
          * then find and keep models as the server's options say ({@link ProviderEngines}).
          */
-        LocalRuntime.Settings settings() {
+        LocalRuntime.Settings settings() { return settings(models); }
+
+        /** {@link #settings()}, starting with {@code models} in place of the models given. */
+        LocalRuntime.Settings settings(List<String> models) {
             long budgetBytes = budget().bytes();
             return new LocalRuntime.Settings(hub != null ? hub : FornaxHub.standard(), budgetBytes,
                     pinCapBytes < 0 ? budgetBytes / 2 : pinCapBytes, idleTimeout, contextSize, parallel, models,
