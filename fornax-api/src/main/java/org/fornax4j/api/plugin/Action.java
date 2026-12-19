@@ -10,9 +10,10 @@ import java.util.Objects;
  *
  * @param kind   the kind of work: one of this type's constants ({@link #CHAT}, {@link #EMBED}, ..., {@link #LOAD},
  *               {@link #PIN}, {@link #DOWNLOAD}); a later server may add kinds
- * @param model  the model's id as the server lists it ({@code GET /v1/models}): a catalogue alias as its catalogue id,
- *               a reference as given, and a path on disk as its real path (links followed, {@code .} and {@code ..}
- *               gone), so that two spellings of one file are one id
+ * @param model  the model's id: a catalogue alias as its catalogue id and a reference as given, as the server lists
+ *               them ({@code GET /v1/models}); a path on disk as its real path (links followed, {@code .} and
+ *               {@code ..} gone), which the listing doesn't give (it lists a path as it was named), so that two
+ *               spellings of one file are one id
  * @param sha256 the SHA-256 of the model's file, in lower-case hex, where it is on disk: a model of one file, that
  *               file; a catalogue set of several, the first its catalogue entry lists. Null for a model not (or not
  *               wholly) on disk yet

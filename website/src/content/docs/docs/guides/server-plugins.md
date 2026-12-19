@@ -244,8 +244,8 @@ point; with none named, the server behaves as it always has.
 | Which models may run (`allowed-models`) | `allowedModels()`: an `AllowedModels`, the ids and SHA-256s allowed | with each decision, before the policy | an `--allowed-models FILE`, or every model |
 
 An `Action` names the kind of work (`chat`, `embed`, `images`, `speak`, `transcribe`, `load`, `pin`, `download`, ...)
-and the model by the id `GET /v1/models` lists it by (a path by its real path, so `/m/./a.gguf` and a link to
-`/m/a.gguf` are `/m/a.gguf`), with its file's SHA-256 where it is on disk, so an alias, a reference and a path that
+and the model by the id `GET /v1/models` lists it by, but a path by its real path, which the listing doesn't give
+(so `/m/./a.gguf` and a link to `/m/a.gguf` are `/m/a.gguf`), with its file's SHA-256 where it is on disk, so an alias, a reference and a path that
 name one model can't be told apart to get round a rule. An allowed-models list may give a path as the server lists it. Every route is decided, a request
 that names no model with the default model it gets, an image request that names a text encoder in place of its
 model's own on that model too, and so are the calls plugins make through `ctx.fornax()`. An
