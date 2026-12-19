@@ -804,15 +804,17 @@ const HISTORY_AFTER = /^\s+or\s+(?:later|newer|earlier|older)\b/i;
 interface Mention { file: string; line: number; at: number; text: string; version: string; marked: boolean; allowed: boolean; next: boolean }
 
 /**
- * Every mention of a released version in the sources, line by line: 0.4.3, v0.4.3 or 0.4.3-SNAPSHOT, never part of a
- * longer number (127.0.4.3, 0.4.30). `allowed` when an allow-phrase covers it; `marked` when a marker covers its line:
+ * Every mention of a released version in the sources, line by line: 0.4.3, v0.4.3 or 0.4.3-SNAPSHOT, in a file name
+ * too (fornax-studio_0.4.3_amd64.deb), never part of a longer number (127.0.4.3, 0.4.30) or a pre-release (0.4.3-rc.1). `allowed` when an allow-phrase covers it; `marked` when a marker covers its line:
  * the line's own trailing marker, or a marker on a line of its own just before a fenced code block, which covers that
  * block. `next` is whether its line says next, any case. A marker inside a fenced code block is an error: the code is
  * published as written, so the marker would show.
  */
 const mentionsOf = (sources: Source[], versions: string[]): { mentions: Mention[]; problems: string[] } => {
     const alternatives = [...versions].sort((a, b) => b.length - a.length).map((v) => v.replace(/\./g, '\\.')).join('|');
-    const re = new RegExp(String.raw`(?<![\w.])v?(${alternatives})(?:-SNAPSHOT)?(?![\w-]|\.[0-9])`, 'gi');
+    // A file name's _ or - around it doesn't make it part of something longer (fornax-studio_0.4.4_amd64.deb,
+    // 0.4.3-0.4.4); a pre-release's suffix (0.5.0-rc.1) does: that is another version.
+    const re = new RegExp(String.raw`(?<![A-Za-z0-9.])v?(${alternatives})(?:-SNAPSHOT)?(?![A-Za-z0-9]|\.[0-9]|-(?:rc|alpha|beta|m)\.?[0-9])`, 'gi');
     const mentions: Mention[] = [];
     const problems: string[] = [];
     for (const { file, text } of sources) {
