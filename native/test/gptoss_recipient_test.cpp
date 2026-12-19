@@ -1,10 +1,11 @@
 // gpt-oss tool calls whose recipient has no functions. namespace, from llama.cpp's own chat code, with no model: patch
 // 0034 (#1046). gpt-oss-20b sometimes writes "commentary to=web_search <|constrain|>json" for a declared tool where the
-// harmony format says "to=functions.web_search"; the parser now reads that as the call, and the namespaced form as
-// before. A bare name that isn't one of the request's tools, and "to=assistant", are no call. The reply is fed a token at
-// a time, then finished, as fornax_llama.cpp's chat_feed does, the template's special tokens as tokens of their own.
-// Given gpt-oss's GGUF too, its vocabulary alone is loaded (no weights, no backend), and the reply is its tokens and the
-// template its own, as a loaded model's are.
+// harmony format says "to=functions.web_search"; the parser now reads that as the call (after a preamble too, and in
+// the "comment" channel), and the namespaced form as before. A bare name that isn't one of the request's tools, and
+// "to=assistant", are no call, not even part way through the reply. The reply is fed a token at a time, then finished,
+// as fornax_llama.cpp's chat_feed does, the template's special tokens as tokens of their own.
+// Given gpt-oss's GGUF too, its vocabulary alone is loaded (no weights, no backend), and the reply is its tokens and
+// the template its own, as a loaded model's are.
 #include "chat.h"
 #include "common.h"
 #include "llama.h"
@@ -57,6 +58,7 @@ static common_chat_input tokenize(const std::string & text) {
 
 struct parsed {
     bool threw = false;
+    bool streamed_call = false;   // a feed's message had a named tool call, which a stream would have sent on
     common_chat_msg msg;
 };
 
@@ -85,7 +87,7 @@ static parsed parse(const common_chat_templates * t, const std::string & raw,
         for (const auto & [piece, tok] : pieces(raw.substr(prompt.size()))) {
             common_chat_input chunk;
             chunk.append(piece, tok);
-            s.feed(chunk);
+            for (const auto & c : s.feed(chunk).tool_calls) out.streamed_call |= !c.name.empty();
         }
         out.msg = s.finish();
     } catch (const std::exception &) {
@@ -139,10 +141,17 @@ int main(int argc, char ** argv) {
     // to=assistant is no call: the final message is the content
     auto assistant = parse(t.get(), "<|start|>assistant<|channel|>commentary to=assistant<|channel|>analysis<|message|>Thinking.<|end|>"
                                     "<|start|>assistant<|channel|>final<|message|>Hello.");
-    CHECK(!assistant.threw && assistant.msg.tool_calls.empty() && assistant.msg.content == "Hello.");
+    CHECK(!assistant.threw && assistant.msg.tool_calls.empty() && assistant.msg.content == "Hello." && !assistant.streamed_call);
     // a bare name that isn't one of the request's tools is no call (the reply is refused as unparsed, as before)
     auto unknown = parse(t.get(), "<|start|>assistant<|channel|>commentary to=web_fetch <|constrain|>json<|message|>" + args);
-    CHECK(unknown.threw || unknown.msg.tool_calls.empty());
+    CHECK((unknown.threw || unknown.msg.tool_calls.empty()) && !unknown.streamed_call);
+    // after a preamble, whose text names the tool as " to=web_search": the text is the content, not a call
+    auto preamble = parse(t.get(), "<|start|>assistant<|channel|>commentary<|message|>I'll send it to=web_search now.<|end|>"
+                                   "<|start|>assistant<|channel|>commentary to=web_search<|message|>" + args);
+    CHECK(one_call(preamble, "web_search", args) && preamble.msg.content == "I'll send it to=web_search now.");
+    // "comment" for "commentary", as gpt-oss-120b writes it sometimes
+    CHECK(one_call(parse(t.get(), "<|start|>assistant<|channel|>comment to=web_search <|constrain|>json<|message|>" + args),
+                   "web_search", args));
     t.reset();
     if (model) llama_model_free(model);
     printf("ok\n");
