@@ -1016,7 +1016,10 @@ public final class LocalModels {
      * the others downloaded now, at the commit they were resolved at, and checked against the hash they were resolved
      * with before they are given: the Hub must name that hash for the file still, and the download must have it
      * ({@link FornaxHub#pull}). A file found in their place that has another hash (one put in a model folder
-     * meanwhile) is refused, never given.
+     * meanwhile) is refused, never given. A file the Hub keeps in git, downloaded here, is read once more (it is small)
+     * so that its bytes, not only its blob's name, have the git hash it was resolved with, as
+     * {@link Resolved.File#sha256()} checks it. Files on disk when resolved are given as they are, read for nothing:
+     * their {@link Resolved.File#contentId()} reads and checks them when asked.
      *
      * @throws UnknownModelException for a file no longer on the Hub
      * @throws UncheckedIOException  when the Hub or the disk fails, or a file doesn't match what was resolved (a
@@ -1045,6 +1048,7 @@ public final class LocalModels {
             if (!have.id().equals(want.id()) && !want.id().equals(contentId(have, want.by())))
                 throw new UncheckedIOException(new HubException(HubException.Reason.CHECKSUM_MISMATCH,
                     want.named(), r.name() + ": " + file + " isn't the file " + want.id() + " was resolved to"));
+            if (have.by() == Resolved.By.GIT_SHA1) have.sha256();   // its bytes, not only its blob's name
             out.put(e.getKey(), file);
         }
         return Collections.unmodifiableMap(out);
@@ -1083,7 +1087,8 @@ public final class LocalModels {
 
     /**
      * A file on disk, known by what it holds where the Hub cache says so without reading it: a blob of the cache (under
-     * its real root) is named for its hash, a SHA-256 or, for a file the Hub keeps in git, git's. A copy in a snapshot,
+     * its real root) is named for its hash, a SHA-256 or, for a file the Hub keeps in git, git's (whose bytes are checked
+     * against that name when its SHA-256 is first asked for, {@link Resolved.File#sha256()}). A copy in a snapshot,
      * where links fail, is known by git's hash when it is small enough to be a git file and the cache has its blob by
      * that hash (a pull keeps it; a tool that moves the blob into the snapshot leaves none, and such a copy is known by
      * its SHA-256); else by its SHA-256, worked out when asked. Any other file is known by its real path. Where it came

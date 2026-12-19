@@ -102,4 +102,23 @@ class FileHashesTest {
         assertEquals("e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", FileHashes.gitSha1(Files.write(dir.resolve("empty"), new byte[0])));
         assertEquals("ce013625030ba8dba906f756967f9e9ca394464a", FileHashes.gitSha1(Files.writeString(dir.resolve("hello"), "hello\n")));
     }
+
+    /** A file's SHA-256 and git's hash of it are worked out in one read, and kept for both kinds of asker while unchanged. */
+    @Test void gitsHashAndTheSha256InOneRead() throws Exception {
+        Path file = Files.writeString(dir.resolve("hello"), "hello\n");
+        var hashes = new FileHashes();
+        FileHashes.Hashes h = hashes.withGitSha1(file);
+        assertEquals("ce013625030ba8dba906f756967f9e9ca394464a", h.gitSha1());
+        assertEquals(sha256("hello\n".getBytes()), h.sha256());
+        assertEquals(1, hashes.hashed(), "one read for both");
+        assertEquals(h.sha256(), hashes.sha256(file));
+        assertEquals(h, hashes.withGitSha1(file));
+        assertEquals(1, hashes.hashed(), "kept");
+
+        Path other = Files.writeString(dir.resolve("other"), "other");
+        hashes.sha256(other);
+        assertEquals(2, hashes.hashed());
+        assertEquals(FileHashes.gitSha1(other), hashes.withGitSha1(other).gitSha1());
+        assertEquals(3, hashes.hashed(), "a SHA-256 kept alone is read again for git's hash");
+    }
 }

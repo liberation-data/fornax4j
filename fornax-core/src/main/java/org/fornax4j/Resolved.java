@@ -26,6 +26,15 @@ import java.util.stream.Collectors;
  * to hold in every state should compare {@link File#sha256()}, which a file by its path gives too (worked out from its
  * contents when asked), rather than {@link #equals}, {@link #identity()} or {@link File#id()}.
  *
+ * <p>Git's hash locates a file, SHA-256 pins its contents. A small file the Hub keeps in git (a JSON config, a
+ * tokenizer) is known in {@link File#id()} by git's hash ({@code git-sha1:<hex>}), as the Hub names it: that finds the
+ * file at its repo and commit, and checks that a download, or a copy on disk, is the file named. But a SHA-1 match
+ * doesn't pin a file's exact contents, so a rule, list or record that means "these exact bytes" matches
+ * {@link File#contentId()} ({@code sha256:<hex>}), never {@link File#id()}: it is a SHA-256 for every file on disk, a
+ * git-kept one's worked out from its bytes. Before a git-kept file is downloaded it has no SHA-256 (the Hub gives only
+ * git's hash for it), so a decision needed then is made on its repo, commit and path, and made again on its
+ * {@link File#contentId()} once it is on disk, before it is opened.
+ *
  * <p>A value is resolved before anything is downloaded or loaded, so a caller can decide on it first; then
  * {@link LocalModels#find(Resolved)} (or {@link LocalModels#files(Resolved)}) downloads what isn't on disk yet, checked
  * against what was resolved, and gives the files resolved, with no second lookup by name in between.
@@ -37,7 +46,8 @@ public final class Resolved {
         SHA256,
         /**
          * By git's hash of its contents, {@code sha1("blob " + size + "\0" + bytes)}: a small file the Hub keeps in git
-         * rather than LFS (a JSON config, a tokenizer), whose Hub hash is git's.
+         * rather than LFS (a JSON config, a tokenizer), whose Hub hash is git's. Git's hash locates it and checks its
+         * download; its {@link File#contentId()}, a SHA-256 once it is on disk, is what pins its contents.
          */
         GIT_SHA1,
         /** By its real path: a file on disk outside the Hub cache, which would have to be read whole to be known by content. */
@@ -79,7 +89,7 @@ public final class Resolved {
                         FileHashes hashes) {
             boolean ok = switch (by) {
                 case SHA256 -> hash == null ? onDisk != null && hashes != null : isSha256(hash);
-                case GIT_SHA1 -> hash != null && isGitSha1(hash);
+                case GIT_SHA1 -> hash != null && isGitSha1(hash) && (onDisk == null || hashes != null);
                 case PATH -> false;
             };
             if (!ok) throw new IllegalArgumentException(repo + " " + path + ": no " + by + " hash, but " + hash);
@@ -116,8 +126,9 @@ public final class Resolved {
         public Optional<String> path() { return Optional.ofNullable(path); }
 
         /**
-         * How it is known: by its SHA-256, by git's hash (a small file the Hub keeps in git, before it is downloaded and
-         * after), or, outside the Hub cache, by its real path.
+         * How it is known in {@link #id()}: by its SHA-256, by git's hash (a small file the Hub keeps in git, before it
+         * is downloaded and after; on disk it has a SHA-256 too, {@link #sha256()}), or, outside the Hub cache, by its
+         * real path.
          */
         public By by() { return by; }
 
@@ -125,19 +136,47 @@ public final class Resolved {
         public Optional<Path> onDisk() { return Optional.ofNullable(onDisk); }
 
         /**
-         * The SHA-256 of its contents, as lower-case hex: the Hub's, for a file it keeps in LFS; for a blob in the Hub
-         * cache, its name; for a file by its path, or an LFS file copied into its snapshot where links fail, worked out
-         * now from its contents the first time it is asked for, one hash per file at a time and kept while the file is
-         * unchanged. Empty for a file known by git's hash ({@link By#GIT_SHA1}), which {@link #id()} gives. Unlike
-         * {@link #id()}, it is the same for a Hub file found in a model folder (known by its path) as for that file not
-         * on disk or in the Hub cache, so it is what a rule meant to hold in every state compares.
+         * The SHA-256 of its contents, as lower-case hex: the Hub's, for a file it keeps in LFS; for an LFS blob in the
+         * Hub cache, its name; for a file by its path, an LFS file copied into its snapshot where links fail, or a file
+         * the Hub keeps in git ({@link By#GIT_SHA1}) that is on disk, linked or copied, worked out now from its contents
+         * the first time it is asked for, one hash per file at a time and kept while the file is unchanged. A git-kept
+         * file's git hash is worked out in that same read and must be the one it is known by, so a blob of the cache
+         * whose bytes aren't what its name says is refused here rather than given a SHA-256.
          *
-         * @throws java.io.UncheckedIOException when the file on disk has to be read and can't be
+         * <p>Empty only for a git-kept file not downloaded yet, for which the Hub gives git's hash alone: a decision
+         * needed before its download is made on its {@link #repo()}, {@link #commit()} and {@link #path()}, and must be
+         * made again on this SHA-256 once the file is on disk, before it is opened. Unlike {@link #id()}, it is the same
+         * for a Hub file found in a model folder (known by its path) as for that file in the Hub cache, so it is what a
+         * rule meant to hold in every state compares; {@link #contentId()} gives it as such a rule matches it.
+         *
+         * @throws java.io.UncheckedIOException when the file on disk has to be read and can't be, or a git-kept file's
+         *                                      bytes don't have the git hash it is known by (a
+         *                                      {@link org.fornax4j.hub.HubException} of
+         *                                      {@link org.fornax4j.hub.HubException.Reason#CHECKSUM_MISMATCH}, as its cause)
          */
         public Optional<String> sha256() {
-            if (by == By.GIT_SHA1) return Optional.empty();
-            return Optional.of(hash != null ? hash : hashes.sha256(onDisk));
+            if (hash != null && by == By.SHA256) return Optional.of(hash);
+            if (onDisk == null) return Optional.empty();
+            if (by != By.GIT_SHA1) return Optional.of(hashes.sha256(onDisk));
+            FileHashes.Hashes h = hashes.withGitSha1(onDisk);
+            if (!hash.equals(h.gitSha1()))
+                throw new java.io.UncheckedIOException(new org.fornax4j.hub.HubException(
+                        org.fornax4j.hub.HubException.Reason.CHECKSUM_MISMATCH, named, onDisk + " is known by git's hash "
+                        + hash + ", but its bytes hash to " + h.gitSha1() + ": changed or damaged since it was downloaded"));
+            return Optional.of(h.sha256());
         }
+
+        /**
+         * What a rule, list or record that pins a file's exact contents matches: {@code sha256:<hex>}, its
+         * {@link #sha256()}, for every file on disk (a file the Hub keeps in LFS, one it keeps in git, linked or copied,
+         * and a file by its path) and for an LFS file not downloaded yet, whose SHA-256 the Hub gives. Empty for a
+         * git-kept file not downloaded yet: match it again once it is on disk, before it is opened. Never git's hash,
+         * which {@link #id()} may be: git's hash locates a file and checks a download, but a SHA-1 match doesn't pin a
+         * file's exact contents.
+         *
+         * @throws java.io.UncheckedIOException as {@link #sha256()} throws it
+         */
+        public Optional<String> contentId() { return sha256().map(h -> "sha256:" + h); }
 
         /**
          * What it is, as a string: {@code sha256:<hex>} or {@code git-sha1:<hex>} for a file of the Hub, the same at
@@ -146,6 +185,10 @@ public final class Resolved {
          * out as {@link #sha256()} works it out. A Hub file found in a model folder, outside the Hub cache, is known by
          * its path here, so its id differs from the {@code sha256:} one it has when not on disk; compare
          * {@link #sha256()} for a rule meant to hold in every state.
+         *
+         * <p>A git-kept file's id is git's hash in every state, before its download and after, so values stay equal
+         * across states of the cache; that hash locates the file and checks its download, but doesn't pin its exact
+         * contents. A rule, list or record that pins contents matches {@link #contentId()}, not this.
          */
         public String id() {
             return switch (by) {

@@ -22,7 +22,8 @@ import java.util.function.Consumer;
  * hashed waits for that hash rather than reading the file again. What is worked out is kept for the
  * {@link #DEFAULT_MAX} files asked of most recently, each with what changes when the file does (its file key, which is
  * its inode where there is one, its size, its modification and change times), so a file rewritten in place, even with
- * its old size and modification time put back, is hashed again.
+ * its old size and modification time put back, is hashed again. For a file the Hub keeps in git, git's hash of it is
+ * worked out in the same read ({@link #withGitSha1}), so its git hash can be checked as its SHA-256 is worked out.
  */
 final class FileHashes {
     /** How many files' hashes are kept: far more than the models one process serves. */
@@ -31,11 +32,14 @@ final class FileHashes {
     /** What changes when a file does. */
     private record Stamp(Object fileKey, long size, long modified, long changed) {}
 
-    private record Done(Stamp stamp, String sha256) {}
+    /** A file's hashes, as lower-case hex: its SHA-256, and git's hash of it where that was asked for, else null. */
+    record Hashes(String sha256, String gitSha1) {}
+
+    private record Done(Stamp stamp, Hashes hashes) {}
 
     private final int max;
     private final Map<Path, Done> done;
-    private final ConcurrentHashMap<Path, CompletableFuture<String>> running = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Path, CompletableFuture<Hashes>> running = new ConcurrentHashMap<>();
     private final AtomicInteger hashed = new AtomicInteger();
     /** Told of each file as it starts to be hashed: for tests, which slow it down to make askers overlap. */
     private final Consumer<Path> starting;
@@ -59,15 +63,25 @@ final class FileHashes {
      *
      * @throws UncheckedIOException when the file can't be read
      */
-    String sha256(Path file) {
+    String sha256(Path file) { return hash(file, false).sha256(); }
+
+    /**
+     * The SHA-256 of the file and git's hash of it, {@code sha1("blob " + size + "\0" + bytes)}, both worked out in one
+     * read: those kept for it if the file hasn't changed since and git's was worked out then too, else read now.
+     *
+     * @throws UncheckedIOException when the file can't be read
+     */
+    Hashes withGitSha1(Path file) { return hash(file, true); }
+
+    private Hashes hash(Path file, boolean git) {
         Path real;
         try { real = file.toRealPath(); }
         catch (IOException e) { throw new UncheckedIOException(file + ": " + e.getMessage(), e); }
         while (true) {
-            Optional<String> kept = kept(real, stamp(real));
+            Optional<Hashes> kept = kept(real, stamp(real), git);
             if (kept.isPresent()) return kept.get();
-            CompletableFuture<String> mine = new CompletableFuture<>();
-            CompletableFuture<String> other = running.putIfAbsent(real, mine);
+            CompletableFuture<Hashes> mine = new CompletableFuture<>();
+            CompletableFuture<Hashes> other = running.putIfAbsent(real, mine);
             if (other != null) {   // another asker is hashing it: wait, then take what it kept (or hash, if it changed)
                 try { other.join(); }
                 catch (CompletionException | java.util.concurrent.CancellationException e) { /* asked again below */ }
@@ -75,19 +89,19 @@ final class FileHashes {
             }
             try {
                 Stamp before = stamp(real);
-                kept = kept(real, before);   // finished between the look above and this one's turn
+                kept = kept(real, before, git);   // finished between the look above and this one's turn
                 if (kept.isPresent()) {
                     mine.complete(kept.get());
                     return kept.get();
                 }
                 hashed.incrementAndGet();
                 starting.accept(real);
-                String sha = digest(real);
+                Hashes h = digest(real, git ? before.size() : -1);
                 Stamp after = stamp(real);
                 if (before.equals(after))   // changed while read: not kept, so the next asker reads it again
-                    synchronized (done) { done.put(real, new Done(after, sha)); }
-                mine.complete(sha);
-                return sha;
+                    synchronized (done) { done.put(real, new Done(after, h)); }
+                mine.complete(h);
+                return h;
             } catch (RuntimeException | Error e) {   // either way, its waiters ask again
                 mine.completeExceptionally(e);
                 throw e;
@@ -97,10 +111,11 @@ final class FileHashes {
         }
     }
 
-    private Optional<String> kept(Path real, Stamp now) {
+    private Optional<Hashes> kept(Path real, Stamp now, boolean git) {
         synchronized (done) {
             Done d = done.get(real);
-            return d != null && d.stamp().equals(now) ? Optional.of(d.sha256()) : Optional.empty();
+            return d != null && d.stamp().equals(now) && (!git || d.hashes().gitSha1() != null)
+                    ? Optional.of(d.hashes()) : Optional.empty();
         }
     }
 
@@ -115,9 +130,28 @@ final class FileHashes {
         } catch (IOException e) { throw new UncheckedIOException(real + ": " + e.getMessage(), e); }
     }
 
-    private static String digest(Path real) {
-        try { return BundledNatives.sha256(real); }
-        catch (IOException e) { throw new UncheckedIOException(real + ": " + e.getMessage(), e); }
+    /** Its SHA-256, and for a {@code size} of 0 or more git's hash of it too, as of that size, in one read. */
+    private static Hashes digest(Path real, long size) {
+        if (size < 0) {
+            try { return new Hashes(BundledNatives.sha256(real), null); }
+            catch (IOException e) { throw new UncheckedIOException(real + ": " + e.getMessage(), e); }
+        }
+        try (java.io.InputStream in = Files.newInputStream(real)) {
+            var sha256 = java.security.MessageDigest.getInstance("SHA-256");
+            var sha1 = java.security.MessageDigest.getInstance("SHA-1");
+            sha1.update(("blob " + size + "\0").getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            byte[] buf = new byte[1 << 16];
+            for (int n; (n = in.read(buf)) > 0; ) {
+                sha256.update(buf, 0, n);
+                sha1.update(buf, 0, n);
+            }
+            var hex = java.util.HexFormat.of();
+            return new Hashes(hex.formatHex(sha256.digest()), hex.formatHex(sha1.digest()));
+        } catch (IOException e) {
+            throw new UncheckedIOException(real + ": " + e.getMessage(), e);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);   // every JDK has both
+        }
     }
 
     /** Git's hash of a file, {@code sha1("blob " + size + "\0" + bytes)}, as lower-case hex: read whole, for a small file. */

@@ -169,6 +169,155 @@ class ResolvedTest {
         assertEquals(before, c.resolve(copy.toString(), Capability.TRANSCRIPTION, false), "by its path, the same");
     }
 
+    /** The SHA-256 of {@link #CONFIG}, as {@code sha256sum} gives it. */
+    static final String CONFIG_SHA256 = "015abd7f5cc57a2dd94b7590f04ad8084273905ee33ec5cebeae62276a97f862";
+
+    /** A small file the Hub keeps in git: {@code {"a":1}}, whose git hash is {@code daa5053e...}. */
+    static final byte[] CONFIG = "{\"a\":1}".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+
+    /** A Hugging Face cache at {@code root} holding a git-kept file as a pull leaves it where links fail: its blob, and a copy. */
+    static Path copiedGitFile(Path root, String repo, String commit, byte[] blob, byte[] copy) throws IOException {
+        Path folder = root.resolve("models--" + repo.replace("/", "--"));
+        Files.write(Files.createDirectories(folder.resolve("blobs")).resolve(gitSha1Unchecked(blob)), blob);
+        Path c = Files.write(Files.createDirectories(folder.resolve("snapshots").resolve(commit)).resolve("config.json"), copy);
+        Files.createDirectories(folder.resolve("refs"));
+        Files.writeString(folder.resolve("refs").resolve("main"), commit);
+        return c;
+    }
+
+    static String gitSha1Unchecked(byte[] b) {
+        try { return gitSha1(b); }
+        catch (Exception e) { throw new IllegalStateException(e); }
+    }
+
+    /**
+     * A git-kept file on disk has the SHA-256 of its bytes, linked to its blob or copied into its snapshot: worked out
+     * only when asked, once, in the read that checks its git hash. Before its download it has none: the Hub gives only
+     * git's hash, so a rule decides then on its repo, commit and path, and again on its SHA-256 once it is on disk.
+     */
+    @Test void aGitKeptFileOnDiskHasTheSha256OfItsBytes() throws Exception {
+        assertEquals(CONFIG_SHA256, sha256(CONFIG), "the known value");
+        String repo = "some-org/configs", commit = FakeHub.commit(repo);
+        fake.add(repo, "config.json", CONFIG, false);
+        var m = models(hub(dir.resolve("hf")), true);
+        Resolved before = m.resolve(repo + ":config.json", Capability.TRANSCRIPTION, true);
+        Resolved.File f = before.files().getFirst();
+        assertEquals(Optional.empty(), f.sha256(), "not on disk: no SHA-256 yet");
+        assertEquals(Optional.empty(), f.contentId());
+        assertEquals("git-sha1:" + gitSha1(CONFIG), f.id(), "located by git's hash");
+        assertEquals(Optional.of(repo), f.repo());
+        assertEquals(Optional.of("config.json"), f.path());
+
+        m.find(before);
+        Resolved linked = m.resolve(repo + ":config.json", Capability.TRANSCRIPTION, true);
+        var n = models(hub(dir.resolve("hf")), true);
+        Resolved.File l = n.resolve(repo + ":config.json", Capability.TRANSCRIPTION, true).files().getFirst();
+        assertEquals(linked, n.resolve(repo + ":config.json", Capability.TRANSCRIPTION, true));
+        assertEquals(0, n.hashes().hashed(), "not hashed until asked");
+        assertEquals(Optional.of(CONFIG_SHA256), l.sha256(), "linked: the SHA-256 of its bytes");
+        assertEquals(1, n.hashes().hashed());
+        assertEquals(Optional.of("sha256:" + CONFIG_SHA256), l.contentId());
+        assertEquals(Optional.of(CONFIG_SHA256), l.sha256());
+        assertEquals(1, n.hashes().hashed(), "once");
+        assertEquals("git-sha1:" + gitSha1(CONFIG), l.id(), "its id as before its download");
+        assertEquals(before, linked, "equal in every state of the cache");
+
+        Path copy = copiedGitFile(dir.resolve("b"), repo, commit, CONFIG, CONFIG);
+        var c = models(hub(dir.resolve("b")), true, copy.toString());
+        Resolved copied = c.resolve(repo + ":config.json", Capability.TRANSCRIPTION, true);
+        Resolved.File cf = copied.files().getFirst();
+        assertEquals(Resolved.By.GIT_SHA1, cf.by());
+        int read = c.hashes().hashed();
+        assertEquals(Optional.of(CONFIG_SHA256), cf.sha256(), "copied: the SHA-256 of its bytes");
+        assertEquals(Optional.of(CONFIG_SHA256), cf.sha256());
+        assertEquals(read + 1, c.hashes().hashed(), "once");
+        assertEquals(before, copied);
+    }
+
+    /**
+     * {@link Resolved.File#contentId()} is {@code sha256:<hex>} of the bytes for every kind of file on disk: an LFS
+     * blob, an LFS copy, a git-kept file linked or copied, and a file outside the Hub cache by its path; for an LFS file
+     * not downloaded yet it is the Hub's SHA-256, and for a git-kept file not downloaded yet it is empty.
+     */
+    @Test void aContentIdIsASha256ForEveryFileOnDisk() throws Exception {
+        byte[] gguf = InProcessDownloadTest.chatGguf(2048);
+        String want = "sha256:" + sha256(gguf);
+        fake.add(REPO, FILE, gguf, true);
+        String repo = "some-org/configs";
+        fake.add(repo, "config.json", CONFIG, false);
+        var m = models(hub(dir.resolve("hf")), true);
+        Resolved lfs = m.resolve(REPO + ":Q4_K_M", Capability.CHAT, true);
+        Resolved git = m.resolve(repo + ":config.json", Capability.TRANSCRIPTION, true);
+        assertEquals(Optional.of(want), lfs.files().getFirst().contentId(), "LFS, not on disk: the Hub's");
+        assertEquals(Optional.empty(), git.files().getFirst().contentId(), "git-kept, not on disk: none yet");
+
+        m.find(lfs);
+        m.find(git);
+        assertEquals(Optional.of(want), m.resolve(REPO + ":Q4_K_M", Capability.CHAT, false).files().getFirst().contentId(),
+                "LFS blob");
+        assertEquals(Optional.of("sha256:" + CONFIG_SHA256),
+                m.resolve(repo + ":config.json", Capability.TRANSCRIPTION, true).files().getFirst().contentId(), "git blob");
+
+        Path folder = dir.resolve("b").resolve("models--Some-Org--Tiny-GGUF");
+        String commit = FakeHub.commit(REPO);
+        Path lfsCopy = Files.write(Files.createDirectories(folder.resolve("snapshots").resolve(commit)).resolve(FILE), gguf);
+        Files.createDirectories(folder.resolve("blobs"));
+        Files.createDirectories(folder.resolve("refs"));
+        Files.writeString(folder.resolve("refs").resolve("main"), commit);
+        Path gitCopy = copiedGitFile(dir.resolve("b"), repo, FakeHub.commit(repo), CONFIG, CONFIG);
+        var c = models(hub(dir.resolve("b")), true, lfsCopy.toString(), gitCopy.toString());
+        assertEquals(Optional.of(want), c.resolve(REPO + ":Q4_K_M", Capability.CHAT, false).files().getFirst().contentId(),
+                "LFS copy");
+        assertEquals(Optional.of("sha256:" + CONFIG_SHA256),
+                c.resolve(repo + ":config.json", Capability.TRANSCRIPTION, true).files().getFirst().contentId(), "git copy");
+
+        Path local = Files.write(dir.resolve("local.gguf"), gguf);
+        var p = models(hub(dir.resolve("hf")), false, local.toString());
+        Resolved.File byPath = p.resolve(local.toString(), Capability.CHAT, false).files().getFirst();
+        assertEquals(Resolved.By.PATH, byPath.by());
+        assertEquals(Optional.of(want), byPath.contentId(), "a file by its path");
+    }
+
+    /**
+     * Two git-kept files that claim the same git hash but hold different bytes have the same {@link Resolved.File#id()}
+     * (git's hash, which locates a file), but never the same content id: a blob whose bytes aren't what its name says
+     * is refused when its SHA-256 is worked out, a copy whose bytes aren't is known by their SHA-256, and a download
+     * that finds such a blob in the cache is refused rather than given.
+     */
+    @Test void theSameGitHashWithOtherBytesNeverHasTheSameContentId() throws Exception {
+        String repo = "some-org/configs", commit = FakeHub.commit(repo), git = gitSha1(CONFIG);
+        byte[] other = "{\"a\":2}".getBytes(java.nio.charset.StandardCharsets.US_ASCII);   // the same size
+        assertNotEquals(sha256(CONFIG), sha256(other));
+        cached(dir.resolve("good"), repo, commit, "config.json", CONFIG, git);
+        cached(dir.resolve("bad"), repo, commit, "config.json", other, git);   // other bytes under CONFIG's git hash
+        Resolved.File good = models(hub(dir.resolve("good")), true)
+                .resolve(repo + ":config.json", Capability.TRANSCRIPTION, true).files().getFirst();
+        Resolved.File bad = models(hub(dir.resolve("bad")), true)
+                .resolve(repo + ":config.json", Capability.TRANSCRIPTION, true).files().getFirst();
+        assertEquals(good.id(), bad.id(), "the same git hash claimed: git's hash alone can't tell them apart");
+        assertEquals(Optional.of("sha256:" + CONFIG_SHA256), good.contentId());
+        var e = assertThrows(UncheckedIOException.class, bad::contentId, "its bytes aren't its blob's git hash");
+        assertEquals(HubException.Reason.CHECKSUM_MISMATCH, ((HubException) e.getCause()).reason());
+        assertThrows(UncheckedIOException.class, bad::sha256);
+
+        // a copy whose bytes aren't its git hash's: known by their SHA-256, not as the file resolved
+        Path copy = copiedGitFile(dir.resolve("copy"), repo, commit, CONFIG, other);
+        var c = models(hub(dir.resolve("copy")), true, copy.toString());
+        Resolved.File copied = c.resolve(repo + ":config.json", Capability.TRANSCRIPTION, true).files().getFirst();
+        assertEquals(Resolved.By.SHA256, copied.by());
+        assertEquals(Optional.of("sha256:" + sha256(other)), copied.contentId());
+        assertNotEquals(good.id(), copied.id());
+
+        // resolved before its download, then other bytes put under its blob's name: the download is refused
+        fake.add(repo, "config.json", CONFIG, false);
+        var m = models(hub(dir.resolve("hf")), true);
+        Resolved r = m.resolve(repo + ":config.json", Capability.TRANSCRIPTION, true);
+        Path blobs = Files.createDirectories(dir.resolve("hf").resolve("models--some-org--configs").resolve("blobs"));
+        Files.write(blobs.resolve(git), other);
+        var refused = assertThrows(UncheckedIOException.class, () -> m.find(r));
+        assertEquals(HubException.Reason.CHECKSUM_MISMATCH, ((HubException) refused.getCause()).reason());
+    }
+
     /**
      * A file the Hub keeps in LFS, copied into its snapshot where links fail, is the Hub's file: known by its SHA-256,
      * worked out from the copy only when asked, and once.
