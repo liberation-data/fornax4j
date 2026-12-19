@@ -1712,12 +1712,14 @@ unless the plugins file lists it, with its jar's SHA-256: `plugins/plugins.prope
 
 The server has extension points so an organisation can add its own access rules and records: a plugin the plugins
 file names may say who is asking (in place of the API keys), whether they may use a model for a kind of work, which
-models may run, and keep a record of each request, refusals included, never its content. With none named, nothing
+models may run, and keep a record of each request that runs a model, refusals included, never its content. With none named, nothing
 changes. See [Access rules and records](/docs/guides/server-plugins/#access-rules-and-records).
 
 Without a plugin, `--allowed-models FILE` runs only the models the file lists, one to a line (a model's id as
 `GET /v1/models` lists it, or the SHA-256 of its file; `#` for a comment): any other is refused (403) before anything
-loads or downloads, on every route, for a load, an unload, a pin, an unpin, a download or a download's cancel, and for the calls plugins make. The file is held
+loads or downloads, on every route, for a load, an unload, a pin, an unpin, a download or a download's cancel, and for the calls plugins make.
+A model given with `-m` that the file doesn't list stops the server from starting; a saved pin it doesn't list isn't
+pinned again (logged). A reference matches however it is spelled (`Owner/Repo@main:Q4_K_M` is `owner/repo:q4_k_m`). The file is held
 to the keys file's rules on who may write it, and read again within a second of a change; while it can't be read, or
 a read of it hangs for 5 s, every model is refused (503). A model in the Hugging Face cache is known by the SHA-256 its
 blob is named by; any other model file is hashed the first time a SHA-256 on the list is checked against it (a read
