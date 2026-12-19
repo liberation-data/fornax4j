@@ -268,7 +268,8 @@ know is refused (401); one it can't identify, or an action the policy can't deci
 `null`, or took longer than the time limit, is refused (503) with a generic message; an action refused is a 403 with
 the decision's reason. A decision stands for the rest of its request: a stream under way isn't cut off by a rule
 changed meanwhile. A record that fails is logged and the request goes on; with `record-wait`, each request waits for
-its record, and while records can't be written the server refuses requests (503) until one is written again.
+its record, and while records can't be written the server refuses requests and plugins' calls on its models
+(503) until one is written again.
 
 Without a plugin for it, `fornax server --allowed-models FILE` (`FornaxServer.builder().allowedModels(path)`) gives
 the list: one model to a line, its id as `GET /v1/models` lists it or the SHA-256 of its file, `#` for a comment. It

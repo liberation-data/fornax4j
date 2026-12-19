@@ -2732,7 +2732,8 @@ public final class FornaxServer implements AutoCloseable {
         /**
          * Whether each request waits for its record ({@link #recordFrom}) before it ends, within the
          * {@link #accessTimeout}; and while records can't be written (the last one failed or took too long), new
-         * requests are refused (503) until one is written again, their refusals recorded too. Off by default: records
+         * requests, and plugins' calls on the server's models, are refused (503) until one is written again, their
+         * refusals recorded too. Off by default: records
          * are written off the requests' threads, and one that fails is logged. The plugins file may say it instead
          * ({@code record-wait = true}).
          */

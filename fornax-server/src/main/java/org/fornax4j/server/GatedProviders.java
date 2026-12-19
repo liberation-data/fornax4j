@@ -81,7 +81,14 @@ final class GatedProviders {
          * {@code call}, decided as {@code kind} on the model named {@code model} first: in this thread's context, or,
          * with none, in one of its own for the plugin's caller, recorded as the call ends (a future's as it completes).
          */
-        <T> T run(String kind, String model, Supplier<T> call) {
+        <T> T run(String kind, String model, Supplier<T> call) { return run(kind, model, call, true); }
+
+        /**
+         * {@link #run(String, String, Supplier)}; with {@code recordNull} false, a call that answers null isn't recorded
+         * in a context of its own: a provider's null to a load, a pin or a download says the model isn't its, and
+         * {@code Fornax} asks the next, whose answer is the call's one record.
+         */
+        <T> T run(String kind, String model, Supplier<T> call, boolean recordNull) {
             CallContext context = CallContext.current();
             if (context != null) {
                 decide(context, kind, model);
@@ -102,7 +109,7 @@ final class GatedProviders {
             if (result instanceof CompletionStage<?> stage)
                 stage.whenComplete((r, e) -> record(own, started, e == null ? Event.Outcome.COMPLETED
                         : e instanceof java.util.concurrent.CancellationException ? Event.Outcome.CANCELLED : Event.Outcome.FAILED));
-            else record(own, started, Event.Outcome.COMPLETED);
+            else if (result != null || recordNull) record(own, started, Event.Outcome.COMPLETED);
             return result;
         }
 
@@ -142,7 +149,7 @@ final class GatedProviders {
             String kind = action == Action.LOAD ? org.fornax4j.api.plugin.Action.LOAD
                     : action == Action.PIN ? org.fornax4j.api.plugin.Action.PIN : null;
             if (kind == null) return provider.manage(id, action, contextLength);
-            return gate.run(kind, id, () -> provider.manage(id, action, contextLength));
+            return gate.run(kind, id, () -> provider.manage(id, action, contextLength), false);
         }
 
         @Override public List<ContextEstimate> estimate(String id, List<Integer> contextLengths) {
@@ -150,7 +157,7 @@ final class GatedProviders {
         }
 
         @Override public Download download(String id, Consumer<DownloadProgress> progress) {
-            return gate.run(org.fornax4j.api.plugin.Action.DOWNLOAD, id, () -> provider.download(id, progress));
+            return gate.run(org.fornax4j.api.plugin.Action.DOWNLOAD, id, () -> provider.download(id, progress), false);
         }
 
         @Override public Optional<Duration> idleTimeout() { return provider.idleTimeout(); }

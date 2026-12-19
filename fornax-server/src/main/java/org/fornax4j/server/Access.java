@@ -242,7 +242,8 @@ final class Access implements AutoCloseable {
      * list first, then the policy. {@code sha256} gives the model file's SHA-256, or null; asked once, where needed.
      *
      * @throws ApiError a 403 for a refusal, with the policy's reason or the list's; a 503 where a supplier failed, didn't
-     *                  answer in time, or gave null, or the allowed-models file isn't good
+     *                  answer in time, or gave null, or the allowed-models file isn't good, and while a server that
+     *                  waits for its records can't write them ({@link #refusingForRecords})
      */
     void decide(CallContext context, String kind, String id, Supplier<String> sha256) {
         Action probe = new Action(kind, id, null);
@@ -259,6 +260,8 @@ final class Access implements AutoCloseable {
 
     private ApiError decideNow(Caller caller, Action action) {
         if (caller == null) return unidentified();   // every context is identified before it decides
+        // a plugin's calls, which no request's identification refused: held to the records as requests are
+        if (refusingForRecords()) return recordsUnavailable();
         Set<String> allowed = null;
         if (file != null) {
             allowed = file.current();

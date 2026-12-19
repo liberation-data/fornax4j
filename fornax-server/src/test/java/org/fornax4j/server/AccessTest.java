@@ -176,12 +176,34 @@ class AccessTest {
 
     @Test void aLoadAndADownloadAreDecidedBeforeAnythingIsDone() throws Exception {
         var p = new Points("rules");
-        p.policy = (c, a) -> a.kind().equals(Action.LOAD) || a.kind().equals(Action.DOWNLOAD)
+        p.policy = (c, a) -> a.kind().equals(Action.LOAD) || a.kind().equals(Action.DOWNLOAD) || a.kind().equals(Action.PIN)
                 ? Decision.refuse("models are managed by the operator") : Decision.allow();
         start(builder(p).decisionFrom("rules"));
         assertEquals(403, post("/v1/models/qwen3-4b/load", "").statusCode());
         assertEquals(403, post("/v1/models/qwen3-4b/download", "").statusCode());
-        assertEquals(List.of(Action.LOAD, Action.DOWNLOAD), p.asked.stream().map(Action::kind).toList());
+        assertEquals(403, post("/v1/models/qwen3-4b/pin", "").statusCode());
+        assertEquals(List.of(Action.LOAD, Action.DOWNLOAD, Action.PIN), p.asked.stream().map(Action::kind).toList());
+        assertTrue(engines.managed.isEmpty(), "nothing loaded or pinned: " + engines.managed);
+    }
+
+    @Test void aVideoJobIsMadeUnderItsRequestsDecision() throws Exception {
+        var seen = new AtomicReference<CallContext>();
+        var made = new CountDownLatch(1);
+        var making = new StubEngines() {
+            @Override public org.fornax4j.api.Video video(VideoJob job,
+                    java.util.function.Consumer<org.fornax4j.api.VideoProgress> progress, org.fornax4j.internal.Stopper stop) {
+                seen.set(CallContext.current());
+                made.countDown();
+                throw new IllegalStateException("not made");
+            }
+        };
+        var context = new CallContext(new Caller("team-v"));
+        try (var jobs = new VideoJobs(making, null, java.time.InstantSource.system(), 1L << 20, m -> {})) {
+            CallContext.where(context, () -> jobs.submit(new Engines.VideoJob("ltx-2.5-distilled",
+                    org.fornax4j.api.VideoRequest.of("a kiln").withFrames(9).withSeed(1), 1344, 896, 2)));
+            assertTrue(made.await(30, TimeUnit.SECONDS));
+        }
+        assertSame(context, seen.get(), "the maker's thread, which has none of its own, makes it in its request's");
     }
 
     @Test void aPolicyThatThrowsOrAnswersNullIsA503ThatSaysNothingOfIt() throws Exception {
@@ -442,6 +464,61 @@ class AccessTest {
         assertEquals(1, server.fornax().embedder("other").embed(List.of("x")).tokens());
     }
 
+    @Test void aPluginsLoadIsDecidedAndRecordedOnceThoughFornaxAsksEachProvider() throws Exception {
+        var notIts = new LocalProvider() {
+            @Override public Set<Capability> capabilities() { return Set.of(Capability.CHAT); }
+
+            @Override public Model open(String id) { return null; }
+
+            @Override public List<ModelInfo> models() { return List.of(); }
+
+            @Override public void close() {}
+        };
+        var loads = new LocalProvider() {
+            @Override public Set<Capability> capabilities() { return Set.of(Capability.EMBEDDING); }
+
+            @Override public Model open(String id) { return null; }
+
+            @Override public List<ModelInfo> models() { return List.of(); }
+
+            @Override public ModelInfo manage(String id, Action action) {
+                return new ModelInfo(id, Set.of(Capability.EMBEDDING));
+            }
+
+            @Override public void close() {}
+        };
+        engines.providers = List.of(notIts, loads);
+        var p = new Points("rules").recording();
+        p.policy = (c, a) -> a.model().equals("nope") ? Decision.refuse("not this one") : Decision.allow();
+        start(builder(p).decisionFrom("rules").recordFrom("rules"));
+        assertEquals("bge-m3", p.ctx.fornax().load("bge-m3").id());
+        assertThrows(AccessRefusedException.class, () -> p.ctx.fornax().load("nope"));
+        // records are written in order: once the refusal's is in, the load's are all in
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (p.events.stream().noneMatch(e -> e.outcome() == Event.Outcome.REFUSED) && System.nanoTime() < deadline)
+            Thread.sleep(10);
+        assertEquals(List.of(Event.Outcome.COMPLETED, Event.Outcome.REFUSED),
+                p.events.stream().map(Event::outcome).toList(), "the provider that answered null isn't a record");
+    }
+
+    @Test void waitingAPluginsCallsAreRefusedWhileRecordsCantBeWritten() throws Exception {
+        var provider = new Embedding();
+        engines.providers = List.of(provider);
+        var p = new Points("rules");
+        var failing = new java.util.concurrent.atomic.AtomicBoolean(true);
+        p.recorder = e -> { if (failing.get()) throw new IOException("disk full"); };
+        start(builder(p).recordFrom("rules").recordWait(true));
+        var fornax = p.ctx.fornax();
+        fornax.embedder("bge-m3").embed(List.of("x"));   // runs; its record fails
+        var refused = assertThrows(AccessRefusedException.class, () -> fornax.embedder("bge-m3").embed(List.of("x")));
+        assertEquals(503, refused.status());
+        assertEquals(1, provider.embedded.get(), "the refused call never ran");
+        failing.set(false);
+        assertThrows(AccessRefusedException.class, () -> fornax.embedder("bge-m3").embed(List.of("x")));   // its refusal recorded
+        fornax.embedder("bge-m3").embed(List.of("x"));
+        assertEquals(2, provider.embedded.get());
+    }
+
     @Test void aPluginsCallsForARequestAreDecidedOnceAsItsCallers() throws Exception {
         var provider = new Embedding();
         engines.providers = List.of(provider);
@@ -525,6 +602,29 @@ class AccessTest {
         assertEquals(403, chat().statusCode());
     }
 
+    @Test void anAllowedModelsFileThatTurnsBadRefusesEveryModelUntilItIsGoodAgain() throws Exception {
+        Path f = allowedFile("qwen3-4b");
+        start(FornaxServer.builder().port(0).engines(engines).log(logged::add).nanos(now::get).allowedModels(f));
+        assertEquals(200, chat().statusCode());
+        Files.writeString(f, "qwen3-4b\nbad\u0007line\n");
+        now.addAndGet(KeysFile.INTERVAL_NANOS);
+        var r = chat();
+        assertEquals(503, r.statusCode());
+        assertFalse(r.body().contains("bad"), r.body());
+        now.addAndGet(KeysFile.INTERVAL_NANOS);
+        assertEquals(503, chat().statusCode());
+        assertEquals(1, logged.stream().filter(l -> l.equals("the allowed-models file " + f + " is malformed: line 2 has a "
+                + "control character in it; every request for a model is refused (503) until it is fixed")).count(),
+                "once a change: " + logged);
+        Files.delete(f);
+        now.addAndGet(KeysFile.INTERVAL_NANOS);
+        assertEquals(503, chat().statusCode());
+        Files.writeString(f, "qwen3-4b\n");
+        now.addAndGet(KeysFile.INTERVAL_NANOS);
+        assertEquals(200, chat().statusCode());
+        assertEquals(2, engines.requests.size(), "only the requests the file allowed ran");
+    }
+
     @Test void aModelIsAllowedByItsFilesSha256() throws Exception {
         String sha = "ab".repeat(32);
         var hashing = new StubEngines() {
@@ -571,13 +671,22 @@ class AccessTest {
     @Test void anAllowedModelsListFromAPluginIsCheckedBeforeThePolicy() throws Exception {
         var p = new Points("rules").allowing();
         var list = new AtomicReference<Set<String>>(Set.of("qwen3-4b"));
-        p.list = list::get;
+        var throwing = new java.util.concurrent.atomic.AtomicBoolean();
+        p.list = () -> {
+            if (throwing.get()) throw new IOException("catalogue offline");
+            return list.get();
+        };
         start(builder(p).allowedModelsFrom("rules").decisionFrom("rules"));
         assertEquals(200, chat().statusCode());
         assertEquals(403, post("/v1/embeddings", "{\"input\": \"hello\"}").statusCode());
         assertEquals(1, p.asked.size(), "the policy isn't asked about a model the list refuses");
         list.set(null);
         assertEquals(503, chat().statusCode());
+        throwing.set(true);
+        var r = chat();
+        assertEquals(503, r.statusCode());
+        assertFalse(r.body().contains("catalogue offline"), r.body());
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("plugin rules failed listing the allowed models: ")), logged.toString());
     }
 
     @Test void theAllowedModelsFileParsesShaLinesIdsAndComments() {
