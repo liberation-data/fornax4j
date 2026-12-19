@@ -163,7 +163,8 @@ public interface JsonChat {
      * @param onContent   the content as it is generated, or null; a piece it throws for (a client that has gone) fails
      *                    the call with that exception
      * @param stop        attached to this request while it runs: a stop ends it with the text so far, and stops only it,
-     *                    never another request on the same model's other slots
+     *                    never another request on the same model's other slots; a stop asked for while it still waits (a
+     *                    slot, the model, the GPU's turn) gives it up unrun, with a {@code CancellationException}
      * @param loads       told when this call loads the model, and when it is ready ({@link LoadListener#NONE} for a
      *                    caller who doesn't stream): what a server's stream says in its load comments
      * @throws IllegalStateException the engine's failure as it is, its code in the message; "this Fornax is closed" if
