@@ -318,6 +318,16 @@ public final class ApiKeys {
         }
     }
 
+    /** SHA-256 of all {@code in} gives, read a MiB at a time: a model's file, for the allowed-models list ({@link ModelDigests}). */
+    static byte[] digest(InputStream in) throws IOException {
+        MessageDigest sha;
+        try { sha = MessageDigest.getInstance("SHA-256"); }
+        catch (NoSuchAlgorithmException e) { throw new IllegalStateException("every JDK has SHA-256", e); }
+        byte[] buffer = new byte[1 << 20];
+        for (int n; (n = in.read(buffer)) > 0; ) sha.update(buffer, 0, n);
+        return sha.digest();
+    }
+
     // ---- where it may be written ----
 
     /** Test seams: run after {@link #checked} and before the lock, and before each directory {@code add} makes. */

@@ -1192,6 +1192,18 @@ final class ProviderEngines implements Engines {
         } catch (RuntimeException e) { return false; }   // a name that names nothing isn't pinned
     }
 
+    /**
+     * The model's files as they are on disk ({@link LocalModels#onDiskWithFiles}), for the use its name has, and the
+     * first one's SHA-256 ({@link ModelDigests}): read from the Hugging Face cache's blob name where it has one, else
+     * hashed once and kept while the file is unchanged.
+     */
+    @Override public String digest(String id) {
+        try {
+            var files = models.onDiskWithFiles(id, models.use(id)).map(LocalModels.Found::files).orElse(Map.of());
+            return files.isEmpty() ? null : ModelDigests.sha256(files.values().iterator().next());
+        } catch (RuntimeException e) { return null; }   // a name that names nothing, or a disk that fails: not known
+    }
+
     @Override public String canonical(String model) {
         try { return models.canonical(model, models.use(model)); }
         catch (RuntimeException e) { return model; }   // a name that names nothing is its own id

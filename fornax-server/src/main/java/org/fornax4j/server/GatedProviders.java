@@ -1,0 +1,202 @@
+package org.fornax4j.server;
+
+import org.fornax4j.api.Chat;
+import org.fornax4j.api.ContextEstimate;
+import org.fornax4j.api.Decider;
+import org.fornax4j.api.Detector;
+import org.fornax4j.api.Download;
+import org.fornax4j.api.DownloadProgress;
+import org.fornax4j.api.Embedder;
+import org.fornax4j.api.ImageEditor;
+import org.fornax4j.api.ImageMaker;
+import org.fornax4j.api.Model;
+import org.fornax4j.api.ModelInfo;
+import org.fornax4j.api.Reranker;
+import org.fornax4j.api.SongMaker;
+import org.fornax4j.api.Speaker;
+import org.fornax4j.api.StemSeparator;
+import org.fornax4j.api.Transcriber;
+import org.fornax4j.api.VideoMaker;
+import org.fornax4j.api.Capability;
+import org.fornax4j.api.plugin.AccessRefusedException;
+import org.fornax4j.api.plugin.Action;
+import org.fornax4j.api.plugin.Caller;
+import org.fornax4j.api.plugin.Event;
+import org.fornax4j.api.spi.LocalProvider;
+
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.InstantSource;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CompletionStage;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+/**
+ * The server's providers as a plugin's {@code Fornax} runs on them ({@code PluginContext.fornax()}), with the server's
+ * access rules in front ({@link Access}): a plugin's calls go round the server's routes, and so round
+ * {@link AccessEngines}, so they are decided here, by the same rules. Each call on a model it opened (a chat, a
+ * transcription, ...) is decided as the call is made, before the provider loads or downloads anything, as are a load,
+ * a pin and a download; listing and the rest pass through. A call is decided for the caller of the context it runs in:
+ * one a plugin set for a request on its own listener ({@code PluginContext.onBehalfOf}), decided once for all its
+ * calls and recorded once as it ends ({@link HostedPlugin}); else the plugin's own ({@link Access#plugin}), each call
+ * decided and recorded on its own. A refusal is an {@link AccessRefusedException}.
+ */
+final class GatedProviders {
+    private GatedProviders() {}
+
+    /**
+     * The kind of work each capability interface's calls are, and the use its model is found for: so a call through
+     * {@link Chat} is a {@link Action#CHAT} on the model as a chat model.
+     */
+    private static final Map<Class<?>, String> KINDS = new LinkedHashMap<>();
+
+    static {
+        KINDS.put(Chat.class, Action.CHAT);
+        KINDS.put(Embedder.class, Action.EMBED);
+        KINDS.put(Reranker.class, Action.RERANK);
+        KINDS.put(Decider.class, Action.DECIDE);
+        KINDS.put(Transcriber.class, Action.TRANSCRIBE);
+        KINDS.put(ImageMaker.class, Action.IMAGES);
+        KINDS.put(ImageEditor.class, Action.EDIT);
+        KINDS.put(Speaker.class, Action.SPEAK);
+        KINDS.put(SongMaker.class, Action.SONG);
+        KINDS.put(StemSeparator.class, Action.STEMS);
+        KINDS.put(VideoMaker.class, Action.VIDEO);
+        KINDS.put(Detector.class, Action.DETECT);
+    }
+
+    /** What decides and records a plugin's calls: the rules, the engines that name its models, and its own caller. */
+    record Gate(Access access, Engines engines, Caller own, InstantSource clock) {
+        /**
+         * {@code call}, decided as {@code kind} on the model named {@code model} first: in this thread's context, or,
+         * with none, in one of its own for the plugin's caller, recorded as the call ends (a future's as it completes).
+         */
+        <T> T run(String kind, String model, Supplier<T> call) {
+            CallContext context = CallContext.current();
+            if (context != null) {
+                decide(context, kind, model);
+                return call.get();
+            }
+            CallContext own = new CallContext(this.own);
+            Instant started = clock.instant();
+            T result;
+            try {
+                result = CallContext.where(own, () -> {
+                    decide(own, kind, model);
+                    return call.get();
+                });
+            } catch (RuntimeException | Error e) {
+                record(own, started, own.refused() ? Event.Outcome.REFUSED : Event.Outcome.FAILED);
+                throw e;
+            }
+            if (result instanceof CompletionStage<?> stage)
+                stage.whenComplete((r, e) -> record(own, started, e == null ? Event.Outcome.COMPLETED
+                        : e instanceof java.util.concurrent.CancellationException ? Event.Outcome.CANCELLED : Event.Outcome.FAILED));
+            else record(own, started, Event.Outcome.COMPLETED);
+            return result;
+        }
+
+        private void decide(CallContext context, String kind, String model) {
+            String id = engines.canonical(model);
+            try { access.decide(context, kind, id, () -> engines.digest(id)); }
+            catch (ApiError e) { throw new AccessRefusedException(e.status, e.getMessage()); }
+        }
+
+        void record(CallContext context, Instant started, Event.Outcome outcome) {
+            access.record(new Event(context.caller(), context.first(), outcome, 0, started, clock.instant(), null));
+        }
+    }
+
+    /** {@code providers}, each with {@code gate} in front. */
+    static List<LocalProvider> over(List<LocalProvider> providers, Gate gate) {
+        List<LocalProvider> out = new ArrayList<>();
+        for (LocalProvider p : providers) out.add(new Gated(p, gate));
+        return List.copyOf(out);
+    }
+
+    /** A provider with the gate in front of what runs, loads or downloads a model. */
+    private record Gated(LocalProvider provider, Gate gate) implements LocalProvider {
+        @Override public Set<Capability> capabilities() { return provider.capabilities(); }
+
+        /** The model, its calls decided as they are made ({@link #decided}); nothing runs here, so nothing is decided. */
+        @Override public Model open(String id) {
+            Model m = provider.open(id);
+            return m == null ? null : decided(m, gate);
+        }
+
+        @Override public List<ModelInfo> models() { return provider.models(); }
+
+        @Override public ModelInfo manage(String id, Action action) { return manage(id, action, 0); }
+
+        @Override public ModelInfo manage(String id, Action action, int contextLength) {
+            String kind = action == Action.LOAD ? org.fornax4j.api.plugin.Action.LOAD
+                    : action == Action.PIN ? org.fornax4j.api.plugin.Action.PIN : null;
+            if (kind == null) return provider.manage(id, action, contextLength);
+            return gate.run(kind, id, () -> provider.manage(id, action, contextLength));
+        }
+
+        @Override public List<ContextEstimate> estimate(String id, List<Integer> contextLengths) {
+            return provider.estimate(id, contextLengths);
+        }
+
+        @Override public Download download(String id, Consumer<DownloadProgress> progress) {
+            return gate.run(org.fornax4j.api.plugin.Action.DOWNLOAD, id, () -> provider.download(id, progress));
+        }
+
+        @Override public Optional<Duration> idleTimeout() { return provider.idleTimeout(); }
+
+        @Override public void close() { provider.close(); }
+    }
+
+    /**
+     * {@code model} as every capability interface it is ({@link #KINDS}) and {@link Model}, each call through one of
+     * those interfaces decided first as its kind; {@link Model#as} gives the same, so a handle taken as another
+     * interface is held to the rules too. The plugin sees fornax-api's interfaces alone, never the provider's classes.
+     */
+    static Model decided(Model model, Gate gate) {
+        List<Class<?>> faces = new ArrayList<>();
+        faces.add(Model.class);
+        for (Class<?> c : KINDS.keySet()) if (c.isInstance(model)) faces.add(c);
+        return (Model) Proxy.newProxyInstance(Model.class.getClassLoader(), faces.toArray(Class<?>[]::new),
+                new Handler(model, gate));
+    }
+
+    private record Handler(Model model, Gate gate) implements InvocationHandler {
+        @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+            Class<?> declared = method.getDeclaringClass();
+            if (declared == Object.class) {
+                return switch (method.getName()) {
+                    case "equals" -> proxy == args[0];
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    default -> "decided " + model;
+                };
+            }
+            if (declared == Model.class && method.getName().equals("as")) {
+                Object as = model.as((Class<?>) args[0]);
+                return as == model ? proxy : as instanceof Model m ? decided(m, gate) : as;
+            }
+            String kind = KINDS.get(declared);
+            if (kind == null) return invoke(method, args);   // id(), capabilities(), is(): nothing runs
+            return gate.run(kind, model.id(), () -> {
+                try { return invoke(method, args); }
+                catch (RuntimeException | Error e) { throw e; }
+                catch (Throwable t) { throw new java.lang.reflect.UndeclaredThrowableException(t); }
+            });
+        }
+
+        private Object invoke(Method method, Object[] args) throws Throwable {
+            try { return method.invoke(model, args); }
+            catch (InvocationTargetException e) { throw e.getCause(); }
+        }
+    }
+}

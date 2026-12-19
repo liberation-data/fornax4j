@@ -389,6 +389,13 @@ interface Engines extends AutoCloseable {
     String canonical(String model);
 
     /**
+     * The SHA-256 of the model's file, in lower-case hex, where it is on disk, for the server's access rules
+     * ({@link Access}): a model of one file, that file's; a catalogue set of several, the first its entry lists. Null
+     * for a model not (or not wholly) on disk, and for a name that names nothing here. Nothing is downloaded or loaded.
+     */
+    default String digest(String id) { return null; }
+
+    /**
      * The model a request for use (chat, embeddings, reranking, images, image edits, speech, transcription, stem
      * separation or video) that names none gets, or null.
      */

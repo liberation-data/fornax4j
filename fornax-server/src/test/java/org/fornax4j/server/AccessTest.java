@@ -1,0 +1,580 @@
+package org.fornax4j.server;
+
+import org.fornax4j.api.Capability;
+import org.fornax4j.api.Embedder;
+import org.fornax4j.api.Embeddings;
+import org.fornax4j.api.Model;
+import org.fornax4j.api.ModelInfo;
+import org.fornax4j.api.Priority;
+import org.fornax4j.api.plugin.AccessPolicy;
+import org.fornax4j.api.plugin.AccessRefusedException;
+import org.fornax4j.api.plugin.Action;
+import org.fornax4j.api.plugin.Admission;
+import org.fornax4j.api.plugin.AllowedModels;
+import org.fornax4j.api.plugin.Caller;
+import org.fornax4j.api.plugin.Decision;
+import org.fornax4j.api.plugin.Event;
+import org.fornax4j.api.plugin.Identifier;
+import org.fornax4j.api.plugin.PluginContext;
+import org.fornax4j.api.plugin.RequestHead;
+import org.fornax4j.api.plugin.ServerPlugin;
+import org.fornax4j.api.plugin.UsageRecorder;
+import org.fornax4j.api.spi.LocalProvider;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+/**
+ * The server's extension points for an organisation's own access rules and records ({@link Access}), end to end over
+ * HTTP on stub engines: a plugin given to the builder supplies each point the settings name, and the tests make it
+ * refuse, throw, hang, change its mind, or fail to record. With none named, {@link KeysServerTest} and the rest prove
+ * the server unchanged.
+ */
+class AccessTest {
+    static final String CHAT = GuardTest.CHAT;
+    @TempDir Path dir;
+    final StubEngines engines = new StubEngines();
+    final List<String> logged = new CopyOnWriteArrayList<>();
+    final HttpClient http = HttpClient.newHttpClient();
+    /** The keys file's and the allowed-models file's clock, moved on instead of sleeping. */
+    final java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong(1_000_000_000_000L);
+    FornaxServer server;
+
+    /** A plugin that supplies what the test sets, and records what it is asked. */
+    static class Points implements ServerPlugin {
+        final String name;
+        volatile Identifier identifier;
+        volatile AccessPolicy policy;
+        volatile UsageRecorder recorder;
+        volatile AllowedModels list;
+        volatile PluginContext ctx;
+        final List<Action> asked = new CopyOnWriteArrayList<>();
+        final List<Caller> askedFor = new CopyOnWriteArrayList<>();
+        final List<Event> events = new CopyOnWriteArrayList<>();
+
+        Points(String name) { this.name = name; }
+
+        @Override public String name() { return name; }
+
+        @Override public void start(PluginContext ctx) { this.ctx = ctx; }
+
+        @Override public void stop() {}
+
+        @Override public Optional<Identifier> identifier() { return Optional.ofNullable(identifier); }
+
+        @Override public Optional<AccessPolicy> accessPolicy() {
+            return policy == null ? Optional.empty() : Optional.of((caller, action) -> {
+                askedFor.add(caller);
+                asked.add(action);
+                return policy.decide(caller, action);
+            });
+        }
+
+        @Override public Optional<UsageRecorder> usageRecorder() {
+            return recorder == null ? Optional.empty() : Optional.of(e -> {
+                recorder.record(e);
+                events.add(e);
+            });
+        }
+
+        @Override public Optional<AllowedModels> allowedModels() { return Optional.ofNullable(list); }
+
+        /** Allows all, recording each decision. */
+        Points allowing() { policy = (c, a) -> Decision.allow(); return this; }
+
+        Points recording() { recorder = e -> {}; return this; }
+    }
+
+    FornaxServer.Builder builder(Points p) {
+        return FornaxServer.builder().port(0).engines(engines).log(logged::add).nanos(now::get).plugin(p, null, Map.of());
+    }
+
+    FornaxServer start(FornaxServer.Builder b) throws Exception { return server = b.build().start(); }
+
+    @AfterEach void stop() { if (server != null) server.close(); }
+
+    HttpResponse<String> post(String path, String body, String... headers) throws Exception {
+        var b = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path))
+                .POST(HttpRequest.BodyPublishers.ofString(body));
+        for (int i = 0; i < headers.length; i += 2) b.header(headers[i], headers[i + 1]);
+        return http.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    HttpResponse<String> chat(String... headers) throws Exception { return post("/v1/chat/completions", CHAT, headers); }
+
+    /** The events recorded, once there are {@code n}: a request's record is written as it ends. */
+    static List<Event> events(Points p, int n) throws InterruptedException {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (p.events.size() < n && System.nanoTime() < deadline) Thread.sleep(10);
+        return List.copyOf(p.events);
+    }
+
+    // ---- with nothing named ----
+
+    @Test void withNothingNamedNoPluginIsAskedAndTheEnginesAreTheServersOwn() throws Exception {
+        var p = new Points("rules").allowing().recording();
+        p.identifier = head -> { throw new AssertionError("not named: never asked"); };
+        start(builder(p));
+        assertEquals(200, chat().statusCode());
+        assertTrue(p.asked.isEmpty());
+        assertTrue(p.events.isEmpty());
+        assertSame(engines, server.engines());
+        assertTrue(logged.stream().anyMatch(l -> l.matches("POST /v1/chat/completions 200 \\d+\\.\\d\\ds")), logged.toString());
+    }
+
+    // ---- decision ----
+
+    @Test void aRefusalIsA403WithItsReasonAndNothingRuns() throws Exception {
+        var p = new Points("rules");
+        p.policy = (c, a) -> Decision.refuse("this model is for the research team");
+        start(builder(p).decisionFrom("rules"));
+        var r = chat();
+        assertEquals(403, r.statusCode());
+        assertTrue(r.body().contains("this model is for the research team"), r.body());
+        assertTrue(r.body().contains("\"forbidden\""), r.body());
+        assertTrue(engines.requests.isEmpty(), "nothing ran");
+        // the default model the request got, by the id the engines list it by; the caller its key's, here none
+        assertEquals(List.of(new Action(Action.CHAT, "qwen3-4b", null)), p.asked);
+        assertEquals(Access.OPEN, p.askedFor.getFirst().name());
+    }
+
+    @Test void theDefaultModelIsDecidedForARequestThatNamesNone() throws Exception {
+        var p = new Points("rules");
+        p.policy = (c, a) -> a.model().equals("qwen3-embedding-0.6b") ? Decision.refuse("no embeddings here") : Decision.allow();
+        start(builder(p).decisionFrom("rules"));
+        assertEquals(403, post("/v1/embeddings", "{\"input\": \"hello\"}").statusCode());
+        assertEquals(200, post("/v1/embeddings", "{\"input\": \"hello\", \"model\": \"bge-m3\"}").statusCode());
+        assertEquals(List.of(Action.EMBED, Action.EMBED), p.asked.stream().map(Action::kind).toList());
+    }
+
+    @Test void aLoadAndADownloadAreDecidedBeforeAnythingIsDone() throws Exception {
+        var p = new Points("rules");
+        p.policy = (c, a) -> a.kind().equals(Action.LOAD) || a.kind().equals(Action.DOWNLOAD)
+                ? Decision.refuse("models are managed by the operator") : Decision.allow();
+        start(builder(p).decisionFrom("rules"));
+        assertEquals(403, post("/v1/models/qwen3-4b/load", "").statusCode());
+        assertEquals(403, post("/v1/models/qwen3-4b/download", "").statusCode());
+        assertEquals(List.of(Action.LOAD, Action.DOWNLOAD), p.asked.stream().map(Action::kind).toList());
+    }
+
+    @Test void aPolicyThatThrowsOrAnswersNullIsA503ThatSaysNothingOfIt() throws Exception {
+        var p = new Points("rules");
+        p.policy = (c, a) -> { throw new IllegalStateException("secret detail"); };
+        start(builder(p).decisionFrom("rules"));
+        var r = chat();
+        assertEquals(503, r.statusCode());
+        assertFalse(r.body().contains("secret detail"), r.body());
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("plugin rules failed deciding: ")), logged.toString());
+        p.policy = (c, a) -> null;
+        assertEquals(503, chat().statusCode());
+        assertTrue(engines.requests.isEmpty());
+    }
+
+    @Test void aPolicyThatHangsIsA503AtItsTimeLimit() throws Exception {
+        var p = new Points("rules");
+        var interrupted = new CountDownLatch(1);
+        p.policy = (c, a) -> {
+            try { Thread.sleep(60_000); }
+            catch (InterruptedException e) { interrupted.countDown(); throw e; }
+            return Decision.allow();
+        };
+        start(builder(p).decisionFrom("rules").accessTimeout(Duration.ofMillis(200)));
+        long t0 = System.nanoTime();
+        assertEquals(503, chat().statusCode());
+        assertTrue(System.nanoTime() - t0 < 10_000_000_000L);
+        assertTrue(interrupted.await(5, TimeUnit.SECONDS), "the call past its time is interrupted");
+        assertTrue(engines.requests.isEmpty());
+    }
+
+    @Test void aPolicyThatChangesItsMindMidStreamLetsTheStreamEnd() throws Exception {
+        var p = new Points("rules");
+        var allow = new java.util.concurrent.atomic.AtomicBoolean(true);
+        p.policy = (c, a) -> allow.get() ? Decision.allow() : Decision.refuse("no longer");
+        engines.pieces = List.of("a", "b", "c", "d");
+        engines.pieceDelayMillis = 100;
+        start(builder(p).decisionFrom("rules"));
+        var stream = http.sendAsync(HttpRequest.newBuilder(URI.create(server.url() + "/chat/completions"))
+                .POST(HttpRequest.BodyPublishers.ofString("{\"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}"))
+                .build(), HttpResponse.BodyHandlers.ofInputStream());
+        var response = stream.get(10, TimeUnit.SECONDS);
+        assertEquals(200, response.statusCode());
+        try (InputStream in = response.body()) {
+            in.read(new byte[1]);   // under way
+            allow.set(false);
+            String rest = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            assertTrue(rest.contains("[DONE]"), rest);
+            for (String piece : engines.pieces) assertTrue(rest.contains("\"" + piece + "\""), rest);
+        }
+        assertEquals(1, p.asked.size(), "decided once for the request: " + p.asked);
+        assertEquals(403, chat().statusCode());   // the next request, under the rule as it is now
+    }
+
+    // ---- caller ----
+
+    @Test void anIdentifiedCallerIsDecidedRecordedAndLogged() throws Exception {
+        var p = new Points("rules").allowing().recording();
+        p.identifier = head -> "Bearer team-a".equals(head.header("Authorization"))
+                ? new Caller("team-a", Priority.BACKGROUND, Map.of("team", "a")) : null;
+        start(builder(p).callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+        assertEquals(200, chat("Authorization", "Bearer team-a").statusCode());
+        assertEquals(401, chat("Authorization", "Bearer nobody").statusCode());
+        assertEquals("team-a", p.askedFor.getFirst().name());
+        assertEquals(Map.of("team", "a"), p.askedFor.getFirst().attributes());
+        var events = events(p, 2);
+        assertEquals(Event.Outcome.COMPLETED, events.get(0).outcome());
+        assertEquals("team-a", events.get(0).caller().name());
+        assertEquals(new Action(Action.CHAT, "qwen3-4b", null), events.get(0).action());
+        assertEquals(200, events.get(0).status());
+        assertEquals(Event.Outcome.REFUSED, events.get(1).outcome());
+        assertNull(events.get(1).caller());
+        assertNull(events.get(1).action());
+        assertEquals(401, events.get(1).status());
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("POST /v1/chat/completions 200 ") && l.endsWith(" caller=team-a")),
+                logged.toString());
+    }
+
+    @Test void theIdentifiersCallerReplacesTheKeysOnTheRoutes() throws Exception {
+        var p = new Points("rules");
+        p.identifier = head -> new Caller("anyone");
+        start(builder(p).callerFrom("rules").apiKey("sk-1"));
+        assertEquals(200, chat().statusCode());   // no key: the identifier decides who may call
+        assertEquals(200, chat("Authorization", "Bearer wrong").statusCode());
+    }
+
+    @Test void aCallerThatThrowsIsA503AndOneThatAnswersNullA401() throws Exception {
+        var p = new Points("rules");
+        p.identifier = head -> { throw new IOException("directory offline"); };
+        start(builder(p).callerFrom("rules"));
+        var r = chat();
+        assertEquals(503, r.statusCode());
+        assertFalse(r.body().contains("directory offline"), r.body());
+        p.identifier = head -> null;
+        r = chat();
+        assertEquals(401, r.statusCode());
+        assertTrue(r.body().contains("\"unauthorized\""), r.body());
+        assertTrue(engines.requests.isEmpty());
+    }
+
+    @Test void aCallersOwnClassLowersItsRequests() throws Exception {
+        var p = new Points("rules").recording();
+        var seen = new AtomicReference<Optional<Priority>>();
+        p.identifier = head -> new Caller("batch-jobs", Priority.BACKGROUND, Map.of());
+        var watching = new StubEngines() {
+            @Override public String chat(String model, String requestJson, boolean images, boolean tools,
+                                         java.util.function.Consumer<String> onContent, org.fornax4j.internal.Stopper stop,
+                                         org.fornax4j.internal.LoadListener loads) {
+                seen.set(Priority.requested());
+                return super.chat(model, requestJson, images, tools, onContent, stop, loads);
+            }
+        };
+        server = FornaxServer.builder().port(0).engines(watching).log(logged::add).nanos(now::get).plugin(p, null, Map.of())
+                .callerFrom("rules").recordFrom("rules").build().start();
+        assertEquals(200, chat().statusCode());
+        assertEquals(Optional.of(Priority.BACKGROUND), seen.get());
+    }
+
+    // ---- record ----
+
+    @Test void aRecordThatFailsIsLoggedAndTheRequestGoesOn() throws Exception {
+        var p = new Points("rules");
+        var tries = new AtomicInteger();
+        p.recorder = e -> { tries.incrementAndGet(); throw new IOException("disk full"); };
+        start(builder(p).recordFrom("rules"));
+        assertEquals(200, chat().statusCode());
+        assertEquals(200, chat().statusCode());
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (tries.get() < 2 && System.nanoTime() < deadline) Thread.sleep(10);
+        assertEquals(2, tries.get());
+        assertEquals(1, logged.stream().filter(l -> l.startsWith("plugin rules failed recording a request: ")).count(),
+                "once a run of failures: " + logged);
+    }
+
+    @Test void waitingARecordThatFailsRefusesRequestsUntilOneIsWritten() throws Exception {
+        var p = new Points("rules");
+        var failing = new java.util.concurrent.atomic.AtomicBoolean(true);
+        p.recorder = e -> { if (failing.get()) throw new IOException("disk full"); };
+        start(builder(p).recordFrom("rules").recordWait(true));
+        assertEquals(200, chat().statusCode());   // answered before its record failed
+        assertEquals(503, chat().statusCode());   // the record can't be written: refused
+        failing.set(false);
+        assertEquals(503, chat().statusCode());   // refused, and its refusal recorded: records work again
+        assertEquals(200, chat().statusCode());
+        assertTrue(logged.stream().anyMatch(l -> l.contains("requests are refused (503) until a record is written")),
+                logged.toString());
+        var events = p.events;
+        assertEquals(List.of(Event.Outcome.REFUSED, Event.Outcome.COMPLETED),
+                events.stream().map(Event::outcome).toList());
+    }
+
+    @Test void waitingARequestWaitsForItsRecord() throws Exception {
+        var p = new Points("rules");
+        var release = new CountDownLatch(1);
+        p.recorder = e -> release.await(10, TimeUnit.SECONDS);
+        start(builder(p).recordFrom("rules").recordWait(true));
+        var answer = http.sendAsync(HttpRequest.newBuilder(URI.create(server.url() + "/chat/completions"))
+                .POST(HttpRequest.BodyPublishers.ofString(CHAT)).build(), HttpResponse.BodyHandlers.ofString());
+        Thread.sleep(300);
+        assertTrue(logged.stream().noneMatch(l -> l.startsWith("POST /v1/chat/completions ")), "not ended: " + logged);
+        release.countDown();
+        assertEquals(200, answer.get(10, TimeUnit.SECONDS).statusCode());
+        assertEquals(1, p.events.size());
+    }
+
+    // ---- naming the suppliers ----
+
+    @Test void aNamedSupplierMissingOrNotSuppliedStopsTheStart() {
+        var p = new Points("rules");
+        var missing = assertThrows(IllegalArgumentException.class, () -> builder(p).decisionFrom("other").build());
+        assertTrue(missing.getMessage().contains("name plugin other for its decision, and none of its plugins is named other"),
+                missing.getMessage());
+        var none = assertThrows(IllegalArgumentException.class, () -> builder(new Points("rules")).recordFrom("rules").build());
+        assertTrue(none.getMessage().contains("name plugin rules for its record, which it doesn't supply (its usageRecorder() is empty)"),
+                none.getMessage());
+        var throwing = new Points("rules") {
+            @Override public Optional<Identifier> identifier() { throw new IllegalStateException("not\nready"); }
+        };
+        var thrown = assertThrows(IllegalArgumentException.class, () -> builder(throwing).callerFrom("rules").build());
+        assertTrue(thrown.getMessage().startsWith("plugin rules failed giving the server's caller (identifier()): "),
+                thrown.getMessage());
+        assertFalse(thrown.getMessage().contains("\n"), thrown.getMessage());
+    }
+
+    @Test void thePluginsFileNamesSuppliersAndAJarNamedThatIsntThereStopsTheStart() throws Exception {
+        Path file = PluginJars.file(dir, List.of("decision = gone", "access-timeout-ms = 250", "record-wait = true"));
+        var contents = PluginsFile.contents(file);
+        assertEquals("gone", contents.access().names().decision());
+        assertEquals(Duration.ofMillis(250), contents.access().timeout());
+        assertEquals(Boolean.TRUE, contents.access().recordWait());
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> FornaxServer.builder().port(0).engines(engines).log(logged::add).plugins(file).build());
+        assertTrue(e.getMessage().contains("name plugin gone for its decision"), e.getMessage());
+        // the builder and the file naming different plugins for one point
+        var p = new Points("rules").allowing();
+        Path named = PluginJars.file(dir, List.of("decision = rules"));
+        var both = assertThrows(IllegalArgumentException.class, () -> builder(p).plugins(named).decisionFrom("other").build());
+        assertTrue(both.getMessage().contains("name two plugins for decision: other and rules"), both.getMessage());
+        for (var bad : List.of("decision = Rules", "access-timeout-ms = 0", "record-wait = yes")) {
+            Path f = PluginJars.file(dir, List.of(bad));
+            assertThrows(IllegalArgumentException.class, () -> PluginsFile.contents(f), bad);
+        }
+    }
+
+    // ---- plugins ----
+
+    /** A provider whose one model embeds, standing for the server's: what a plugin's Fornax runs on. */
+    static final class Embedding implements LocalProvider {
+        final AtomicInteger embedded = new AtomicInteger();
+
+        @Override public Set<Capability> capabilities() { return Set.of(Capability.EMBEDDING); }
+
+        @Override public Model open(String id) {
+            return new Embedder() {
+                @Override public Embeddings embed(List<String> texts) {
+                    embedded.incrementAndGet();
+                    return new Embeddings(new float[][]{{1f}}, 1);
+                }
+
+                @Override public String id() { return id; }
+
+                @Override public Set<Capability> capabilities() { return Set.of(Capability.EMBEDDING); }
+            };
+        }
+
+        @Override public List<ModelInfo> models() { return List.of(new ModelInfo("bge-m3", Set.of(Capability.EMBEDDING))); }
+
+        @Override public void close() {}
+    }
+
+    @Test void aPluginsOwnCallsAreDecidedAndRecordedAsItsOwn() throws Exception {
+        var provider = new Embedding();
+        engines.providers = List.of(provider);
+        var p = new Points("rules").recording();
+        p.policy = (c, a) -> a.model().equals("bge-m3") ? Decision.allow() : Decision.refuse("not for plugins");
+        start(builder(p).decisionFrom("rules").recordFrom("rules"));
+        var fornax = p.ctx.fornax();
+        assertEquals(1, fornax.embedder("bge-m3").embed(List.of("x")).tokens());
+        var refused = assertThrows(AccessRefusedException.class, () -> fornax.embedder("other").embed(List.of("x")));
+        assertEquals(403, refused.status());
+        assertEquals("not for plugins", refused.getMessage());
+        assertEquals(1, provider.embedded.get(), "the refused call never ran");
+        assertEquals(List.of("(plugin rules)", "(plugin rules)"), p.askedFor.stream().map(Caller::name).toList());
+        var events = events(p, 2);
+        assertEquals(List.of(Event.Outcome.COMPLETED, Event.Outcome.REFUSED), events.stream().map(Event::outcome).toList());
+        assertEquals(0, events.getFirst().status());
+        // a model's handle taken as another interface is held to the rules too
+        Model m = fornax.open("other");
+        assertThrows(AccessRefusedException.class, () -> m.as(Embedder.class).embed(List.of("x")));
+        // the server's own handle for an embedding app isn't: it is the app's
+        assertEquals(1, server.fornax().embedder("other").embed(List.of("x")).tokens());
+    }
+
+    @Test void aPluginsCallsForARequestAreDecidedOnceAsItsCallers() throws Exception {
+        var provider = new Embedding();
+        engines.providers = List.of(provider);
+        var p = new Points("rules").allowing().recording();
+        start(builder(p).decisionFrom("rules").recordFrom("rules"));
+        var team = new Caller("team-a", Priority.BATCH, Map.of());
+        int made = p.ctx.onBehalfOf(team, () -> {
+            var e = p.ctx.fornax().embedder("bge-m3");
+            e.embed(List.of("x"));
+            e.embed(List.of("y"));
+            return provider.embedded.get();
+        });
+        assertEquals(2, made);
+        assertEquals(List.of(team), p.askedFor, "decided once, as team-a's");
+        var events = events(p, 1);
+        assertEquals(1, events.size());
+        assertEquals(team, events.getFirst().caller());
+    }
+
+    @Test void aPluginListenersRequestIsIdentifiedAsTheServersRoutesAre() throws Exception {
+        int port = freePort();
+        var p = new Points("rules");
+        p.identifier = head -> head.path().equals("/listen") && "t".equals(head.header("x-team")) ? new Caller("team-t") : null;
+        server = FornaxServer.builder().port(0).engines(engines).log(logged::add).nanos(now::get)
+                .plugin(p, new InetSocketAddress(InetAddress.getLoopbackAddress(), port), Map.of())
+                .callerFrom("rules").build().start();
+        var guard = p.ctx.guard();
+        String host = "127.0.0.1:" + port;
+        Admission in = guard.admit(new RequestHead("POST", "/listen", Map.of("Host", List.of(host), "X-Team", List.of("t")),
+                null, null));
+        assertTrue(in.admitted(), String.valueOf(in.refusal()));
+        assertEquals("team-t", in.caller().name());
+        Admission out = guard.admit(new RequestHead("POST", "/listen", Map.of("Host", List.of(host)), null, null));
+        assertEquals(401, out.refusal().status());
+        // the older method is held to it too: from its headers alone, which name no team here
+        assertEquals(401, guard.admit("POST", host, null, "Bearer anything").refusal().status());
+        // the Host first, as on the server's routes
+        assertEquals(403, guard.admit(new RequestHead("POST", "/listen", Map.of("Host", List.of("evil.example"),
+                "X-Team", List.of("t")), null, null)).refusal().status());
+    }
+
+    @Test void aPluginListenersRequestCarriesItsKeysCallerByDefault() throws Exception {
+        int port = freePort();
+        Path keys = dir.resolve("keys");
+        String laptop = ApiKeys.add(keys, "laptop");
+        var p = new Points("rules");
+        server = FornaxServer.builder().port(0).engines(engines).log(logged::add).nanos(now::get).keysFile(keys)
+                .plugin(p, new InetSocketAddress(InetAddress.getLoopbackAddress(), port), Map.of()).build().start();
+        Admission in = p.ctx.guard().admit(new RequestHead("GET", "/", Map.of("Host", List.of("127.0.0.1:" + port),
+                "Authorization", List.of("Bearer " + laptop)), null, null));
+        assertEquals("laptop", in.caller().name());
+        // the older method as it was: no caller
+        assertNull(p.ctx.guard().admit("GET", "127.0.0.1:" + port, null, "Bearer " + laptop).caller());
+    }
+
+    static int freePort() throws IOException {
+        try (var s = new java.net.ServerSocket(0, 1, InetAddress.getLoopbackAddress())) { return s.getLocalPort(); }
+    }
+
+    // ---- allowed models ----
+
+    Path allowedFile(String... lines) throws IOException {
+        Path f = dir.resolve("allowed-" + System.nanoTime());
+        Files.writeString(f, String.join("\n", lines) + "\n");
+        if (ApiKeys.posix()) Files.setPosixFilePermissions(f, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+        return f;
+    }
+
+    @Test void theAllowedModelsFileAllowsItsModelsAndRefusesTheRest() throws Exception {
+        Path f = allowedFile("# chat only", "qwen3-4b");
+        start(FornaxServer.builder().port(0).engines(engines).log(logged::add).nanos(now::get).allowedModels(f));
+        assertTrue(logged.contains("allowed models: 1"), logged.toString());
+        assertEquals(200, chat().statusCode());
+        var refused = post("/v1/embeddings", "{\"input\": \"hello\"}");
+        assertEquals(403, refused.statusCode());
+        assertTrue(refused.body().contains("this model isn't one this server runs for its callers"), refused.body());
+        // a change is seen at the next look
+        Files.writeString(f, "qwen3-embedding-0.6b\n");
+        now.addAndGet(KeysFile.INTERVAL_NANOS);
+        assertEquals(200, post("/v1/embeddings", "{\"input\": \"hello\"}").statusCode());
+        assertEquals(403, chat().statusCode());
+    }
+
+    @Test void aModelIsAllowedByItsFilesSha256() throws Exception {
+        String sha = "ab".repeat(32);
+        var hashing = new StubEngines() {
+            @Override public String digest(String id) { return id.equals("qwen3-4b") ? sha : null; }
+        };
+        Path f = allowedFile(sha.toUpperCase());
+        server = FornaxServer.builder().port(0).engines(hashing).log(logged::add).nanos(now::get).allowedModels(f).build().start();
+        assertEquals(200, chat().statusCode());
+        assertEquals(403, post("/v1/embeddings", "{\"input\": \"hello\"}").statusCode());
+    }
+
+    @Test void aModelFilesSha256IsItsBlobsNameOrItsHashKeptWhileItIsUnchanged() throws Exception {
+        String sha = "cd".repeat(32);
+        Path blob = Files.writeString(Files.createDirectories(dir.resolve("hub/blobs")).resolve(sha), "x");
+        Path link = Files.createSymbolicLink(Files.createDirectories(dir.resolve("hub/snapshots/r")).resolve("m.gguf"), blob);
+        assertEquals(sha, ModelDigests.sha256(link), "the Hub's name for it, unread");
+        Path plain = Files.writeString(dir.resolve("plain.gguf"), "abc");
+        assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", ModelDigests.sha256(plain));
+        Files.writeString(plain, "abd");
+        Files.setLastModifiedTime(plain, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() + 60_000));
+        assertEquals("a52d159f262b2c6ddb724a61840befc36eb30c88877a4030b65cbe86298449c9", ModelDigests.sha256(plain), "hashed again");
+        assertNull(ModelDigests.sha256(dir.resolve("gone")));
+        assertNull(ModelDigests.sha256(dir), "a folder has none");
+    }
+
+    @Test void anAllowedModelsFileOthersMayWriteStopsTheStart() throws Exception {
+        assumeTrue(ApiKeys.posix(), "POSIX permissions");
+        Path f = allowedFile("qwen3-4b");
+        Files.setPosixFilePermissions(f, java.nio.file.attribute.PosixFilePermissions.fromString("rw-rw-rw-"));
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> FornaxServer.builder().port(0).engines(engines).log(logged::add).allowedModels(f).build());
+        assertTrue(e.getMessage().startsWith("the allowed-models file " + f + " can be written by"), e.getMessage());
+        assertTrue(e.getMessage().contains("who could allow a model of their own"), e.getMessage());
+    }
+
+    @Test void anAllowedModelsListFromAPluginAndAFileTogetherStopTheStart() throws Exception {
+        var p = new Points("rules");
+        p.list = () -> Set.of("qwen3-4b");
+        Path f = allowedFile("qwen3-4b");
+        var e = assertThrows(IllegalArgumentException.class, () -> builder(p).allowedModelsFrom("rules").allowedModels(f).build());
+        assertTrue(e.getMessage().contains("give it one or the other"), e.getMessage());
+    }
+
+    @Test void anAllowedModelsListFromAPluginIsCheckedBeforeThePolicy() throws Exception {
+        var p = new Points("rules").allowing();
+        var list = new AtomicReference<Set<String>>(Set.of("qwen3-4b"));
+        p.list = list::get;
+        start(builder(p).allowedModelsFrom("rules").decisionFrom("rules"));
+        assertEquals(200, chat().statusCode());
+        assertEquals(403, post("/v1/embeddings", "{\"input\": \"hello\"}").statusCode());
+        assertEquals(1, p.asked.size(), "the policy isn't asked about a model the list refuses");
+        list.set(null);
+        assertEquals(503, chat().statusCode());
+    }
+
+    @Test void theAllowedModelsFileParsesShaLinesIdsAndComments() {
+        assertEquals(Set.of("qwen3-4b", "org/name:Q4_K_M", "ab".repeat(32)),
+                AllowedModelsFile.parse("# a comment\n\nqwen3-4b\n  org/name:Q4_K_M  \r\n" + "AB".repeat(32) + "\n"));
+        var e = assertThrows(IllegalArgumentException.class, () -> AllowedModelsFile.parse("ok\nbad\u0007line\n"));
+        assertEquals("line 2 has a control character in it", e.getMessage());
+    }
+}

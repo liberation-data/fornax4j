@@ -192,6 +192,11 @@ final class VideoJobs implements AutoCloseable {
          * request's thread, for the maker's thread, which has none, to make the clip at.
          */
         final Priority priority = Priority.requested().orElse(null);
+        /**
+         * Who its request was for and what was decided of it ({@link CallContext}), null for none: taken here with its
+         * priority, so that its clip is made under the decision its request took, not decided again.
+         */
+        final CallContext context = CallContext.current();
         /** Told by {@link #retire}: stops the clip between its steps. */
         final Stopper stop = new Stopper();
         Status status = Status.QUEUED;
@@ -440,8 +445,8 @@ final class VideoJobs implements AutoCloseable {
         Video clip = null;
         Path file = null;
         try {
-            clip = job.priority == null ? engines.video(plan, p -> progress(job, p), job.stop)
-                    : Priority.where(job.priority, () -> engines.video(plan, p -> progress(job, p), job.stop));
+            clip = CallContext.where(job.context, () -> job.priority == null ? engines.video(plan, p -> progress(job, p), job.stop)
+                    : Priority.where(job.priority, () -> engines.video(plan, p -> progress(job, p), job.stop)));
             synchronized (folder) {
                 file = dir().resolve(job.id + ".mp4");
                 Files.write(file, clip.mp4());
