@@ -1,0 +1,151 @@
+package org.fornax4j;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+
+/**
+ * The SHA-256 of files on disk, worked out only when asked ({@link Resolved.File#sha256()}): a model's file is gigabytes,
+ * so nothing is hashed until something wants the hash. One hash per file at a time: a second asker of a file being
+ * hashed waits for that hash rather than reading the file again. What is worked out is kept for the
+ * {@link #DEFAULT_MAX} files asked of most recently, each with what changes when the file does (its file key, which is
+ * its inode where there is one, its size, its modification and change times), so a file rewritten in place, even with
+ * its old size and modification time put back, is hashed again.
+ */
+final class FileHashes {
+    /** How many files' hashes are kept: far more than the models one process serves. */
+    static final int DEFAULT_MAX = 1024;
+
+    /** What changes when a file does. */
+    private record Stamp(Object fileKey, long size, long modified, long changed) {}
+
+    private record Done(Stamp stamp, String sha256) {}
+
+    private final int max;
+    private final Map<Path, Done> done;
+    private final ConcurrentHashMap<Path, CompletableFuture<String>> running = new ConcurrentHashMap<>();
+    private final AtomicInteger hashed = new AtomicInteger();
+    /** Told of each file as it starts to be hashed: for tests, which slow it down to make askers overlap. */
+    private final Consumer<Path> starting;
+
+    FileHashes() { this(DEFAULT_MAX, p -> {}); }
+
+    FileHashes(int max, Consumer<Path> starting) {
+        if (max < 1) throw new IllegalArgumentException("max " + max);
+        this.max = max;
+        this.starting = starting;
+        this.done = new LinkedHashMap<>(16, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<Path, Done> eldest) { return size() > FileHashes.this.max; }
+        };
+    }
+
+    /** How many times a file has been read to hash it: for tests that nothing is hashed twice, or at all. */
+    int hashed() { return hashed.get(); }
+
+    /**
+     * The SHA-256 of the file, as lower-case hex: the one kept for it if the file hasn't changed since, else read now.
+     *
+     * @throws UncheckedIOException when the file can't be read
+     */
+    String sha256(Path file) {
+        Path real;
+        try { real = file.toRealPath(); }
+        catch (IOException e) { throw new UncheckedIOException(file + ": " + e.getMessage(), e); }
+        while (true) {
+            Optional<String> kept = kept(real, stamp(real));
+            if (kept.isPresent()) return kept.get();
+            CompletableFuture<String> mine = new CompletableFuture<>();
+            CompletableFuture<String> other = running.putIfAbsent(real, mine);
+            if (other != null) {   // another asker is hashing it: wait, then take what it kept (or hash, if it changed)
+                try { other.join(); }
+                catch (CompletionException | java.util.concurrent.CancellationException e) { /* asked again below */ }
+                continue;
+            }
+            try {
+                Stamp before = stamp(real);
+                kept = kept(real, before);   // finished between the look above and this one's turn
+                if (kept.isPresent()) {
+                    mine.complete(kept.get());
+                    return kept.get();
+                }
+                hashed.incrementAndGet();
+                starting.accept(real);
+                String sha = digest(real);
+                Stamp after = stamp(real);
+                if (before.equals(after))   // changed while read: not kept, so the next asker reads it again
+                    synchronized (done) { done.put(real, new Done(after, sha)); }
+                mine.complete(sha);
+                return sha;
+            } catch (RuntimeException e) {
+                mine.completeExceptionally(e);
+                throw e;
+            } finally {
+                running.remove(real, mine);
+            }
+        }
+    }
+
+    private Optional<String> kept(Path real, Stamp now) {
+        synchronized (done) {
+            Done d = done.get(real);
+            return d != null && d.stamp().equals(now) ? Optional.of(d.sha256()) : Optional.empty();
+        }
+    }
+
+    private static Stamp stamp(Path real) {
+        try {
+            BasicFileAttributes a = Files.readAttributes(real, BasicFileAttributes.class);
+            long changed = -1;
+            try {   // the change time moves on any write, and on putting a modification time back
+                if (Files.getAttribute(real, "unix:ctime") instanceof FileTime t) changed = t.to(TimeUnit.NANOSECONDS);
+            } catch (UnsupportedOperationException | IllegalArgumentException e) { /* no unix view: the rest decides */ }
+            return new Stamp(a.fileKey(), a.size(), a.lastModifiedTime().to(TimeUnit.NANOSECONDS), changed);
+        } catch (IOException e) { throw new UncheckedIOException(real + ": " + e.getMessage(), e); }
+    }
+
+    private static String digest(Path real) {
+        MessageDigest md;
+        try { md = MessageDigest.getInstance("SHA-256"); }
+        catch (NoSuchAlgorithmException e) { throw new IllegalStateException(e); }
+        try (InputStream in = Files.newInputStream(real)) {
+            byte[] buf = new byte[1 << 20];
+            for (int n; (n = in.read(buf)) > 0; ) md.update(buf, 0, n);
+        } catch (IOException e) { throw new UncheckedIOException(real + ": " + e.getMessage(), e); }
+        return HexFormat.of().formatHex(md.digest());
+    }
+
+    /**
+     * The name of the blob a file is, when its real path is a blob in the Hugging Face cache at {@code cacheRoot}
+     * ({@code <root>/models--<owner>--<name>/blobs/<name>}): a blob there is named for its contents, by the download
+     * that checked them, so its name is its hash. Empty for a file anywhere else, however its folders are named: its
+     * name says nothing, and it is hashed.
+     */
+    static Optional<String> blobName(Path file, Path cacheRoot) {
+        try {
+            Path real = file.toRealPath(), root = cacheRoot.toRealPath();
+            Path blobs = real.getParent(), repo = blobs == null ? null : blobs.getParent();
+            if (repo == null || !root.equals(repo.getParent()) || !"blobs".equals(String.valueOf(blobs.getFileName()))
+                    || !String.valueOf(repo.getFileName()).startsWith("models--"))
+                return Optional.empty();
+            return Optional.of(real.getFileName().toString());
+        } catch (IOException e) {
+            return Optional.empty();
+        }
+    }
+}

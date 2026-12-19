@@ -1,0 +1,76 @@
+package org.fornax4j;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+/** The SHA-256s of files on disk, worked out when asked: once per file at a time, kept for a bounded number, re-read on change. */
+class FileHashesTest {
+    @TempDir Path dir;
+
+    static String sha256(byte[] b) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(b));
+    }
+
+    /** Several askers of one file at once: one reads it, the others wait for its hash. */
+    @Test void askersAtOnceShareOneHash() throws Exception {
+        byte[] content = new byte[1 << 16];
+        content[7] = 1;
+        Path file = Files.write(dir.resolve("model.gguf"), content);
+        var hashes = new FileHashes(8, p -> {
+            try { Thread.sleep(300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        });
+        CountDownLatch go = new CountDownLatch(1);
+        List<Future<String>> asked = new ArrayList<>();
+        try (ExecutorService pool = Executors.newFixedThreadPool(8)) {
+            for (int i = 0; i < 8; i++) asked.add(pool.submit(() -> { go.await(); return hashes.sha256(file); }));
+            go.countDown();
+            for (Future<String> f : asked) assertEquals(sha256(content), f.get());
+        }
+        assertEquals(1, hashes.hashed(), "one read for every asker");
+        hashes.sha256(dir.resolve(".").resolve("model.gguf"));
+        assertEquals(1, hashes.hashed(), "kept, by its real path");
+    }
+
+    /** Only the files asked of most recently are kept: one dropped is read again when asked. */
+    @Test void onlyTheMostRecentAreKept() throws Exception {
+        var hashes = new FileHashes(2, p -> {});
+        Path a = Files.writeString(dir.resolve("a"), "a"), b = Files.writeString(dir.resolve("b"), "b"),
+                c = Files.writeString(dir.resolve("c"), "c");
+        hashes.sha256(a);
+        hashes.sha256(b);
+        hashes.sha256(c);
+        assertEquals(3, hashes.hashed());
+        hashes.sha256(c);
+        hashes.sha256(b);
+        assertEquals(3, hashes.hashed(), "b and c kept");
+        assertEquals(sha256("a".getBytes()), hashes.sha256(a));
+        assertEquals(4, hashes.hashed(), "a dropped, so read again");
+    }
+
+    /** A file rewritten in place, with its size and modification time as before, is read again. */
+    @Test void aFileRewrittenInPlaceIsReadAgain() throws Exception {
+        var hashes = new FileHashes(8, p -> {});
+        Path f = Files.writeString(dir.resolve("f"), "first");
+        FileTime modified = Files.getLastModifiedTime(f);
+        assertEquals(sha256("first".getBytes()), hashes.sha256(f));
+        Thread.sleep(20);
+        Files.writeString(f, "other");
+        Files.setLastModifiedTime(f, modified);
+        assertEquals(sha256("other".getBytes()), hashes.sha256(f));
+        assertEquals(2, hashes.hashed());
+    }
+}
