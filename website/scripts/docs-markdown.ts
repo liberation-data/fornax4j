@@ -22,8 +22,8 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMPONENTS } from '../src/lib/docs-components.ts';
 import {
-    FlattenError, SITE, UNRELEASED, docsZip, flatten, fullTextOf, indexOf, isVersion, nextPagesOf, parseFrontMatter,
-    sidebarOf, unzip, urlPathOf, zipPathOf, type Page,
+    FlattenError, SIDEBAR, SITE, UNRELEASED, docsZip, flatten, fullTextOf, indexOf, isVersion, nextPagesOf,
+    parseFrontMatter, sidebarOf, unzip, urlPathOf, zipPathOf, type Page,
 } from '../src/lib/docs-markdown.ts';
 import { docsRelease, isCi, siteDocs } from '../src/lib/docs-release.ts';
 import { DOWNLOADS, RECORD, checkSite, latestOf, type DocsRecord } from '../src/lib/downloads.ts';
@@ -67,7 +67,8 @@ const loadPages = (): Page[] => {
 };
 
 const config = readFileSync(join(website, 'astro.config.mjs'), 'utf8');
-const sidebar = sidebarOf(config);
+const sidebarText = readFileSync(join(website, SIDEBAR), 'utf8');
+const sidebar = sidebarOf(sidebarText);
 const summary = /description:\s*'([^']+)'/.exec(config)?.[1];
 if (!summary) {
     throw new Error('astro.config.mjs has no description');
@@ -129,7 +130,7 @@ if (command === 'release') {
         console.error((e as Error).message);
         process.exit(1);
     }
-    const next = { urls: nextPagesOf(config), latest: docs.unreleased ? undefined : docs.version };
+    const next = { urls: nextPagesOf(sidebarText), latest: docs.unreleased ? undefined : docs.version };
     if (!docs.unreleased) {
         // A page badged Next that the latest release already has: the badge is likely stale (llms*.txt say it isn't in it).
         const manifest = unzip(docs.zip).find((e) => e.name === 'index.json')!;
@@ -138,7 +139,7 @@ if (command === 'release') {
         if (stale.length) {
             console.warn(`The sidebar badges ${stale.length} page${stale.length > 1 ? 's' : ''} Next that Fornax4j ${docs.version}'s docs `
                 + `already hold, and llms.txt and llms-full.txt mark them as not in it: ${stale.join(', ')}. If the release has them, `
-                + 'take the badge off in astro.config.mjs.');
+                + `take the badge off in ${SIDEBAR}.`);
         }
     }
     mkdirSync(out, { recursive: true });
