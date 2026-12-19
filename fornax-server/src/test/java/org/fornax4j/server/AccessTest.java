@@ -1275,6 +1275,65 @@ class AccessTest {
         assertEquals(List.of(file.toRealPath().toString()), engines.models, "the file decided, not the link");
     }
 
+    @Test void anImageRequestsTextEncoderRunsByTheRealPathItWasDecidedBy() throws Exception {
+        Path file = Files.writeString(Files.createDirectories(dir.resolve("m")).resolve("enc.gguf"), "x");
+        Path link = Files.createSymbolicLink(dir.resolve("enc-link.gguf"), file);
+        String real = file.toRealPath().toString();
+        var given = new CopyOnWriteArrayList<String>();
+        engines.providers = List.of(new LocalProvider() {
+            @Override public Set<Capability> capabilities() { return Set.of(Capability.IMAGE); }
+
+            @Override public Model open(String id) {
+                return new org.fornax4j.api.ImageMaker() {
+                    @Override public List<org.fornax4j.api.Image> generate(org.fornax4j.api.ImageRequest request) {
+                        given.add(request.textEncoder());
+                        return List.of();
+                    }
+
+                    @Override public java.util.concurrent.CompletableFuture<List<org.fornax4j.api.Image>> generateAsync(
+                            org.fornax4j.api.ImageRequest request, java.util.function.Consumer<org.fornax4j.api.Progress> progress) {
+                        return java.util.concurrent.CompletableFuture.completedFuture(generate(request));
+                    }
+
+                    @Override public String id() { return id; }
+
+                    @Override public Set<Capability> capabilities() { return Set.of(Capability.IMAGE); }
+                };
+            }
+
+            @Override public ModelInfo manage(String id, Action action, int contextLength) {
+                given.add(id);
+                return new ModelInfo(id, Set.of(Capability.IMAGE));
+            }
+
+            @Override public List<ModelInfo> models() { return List.of(); }
+
+            @Override public void close() {}
+        });
+        var p = new Points("rules").allowing();
+        start(builder(p).decisionFrom("rules"));
+        // the route's
+        String body = "{\"model\": \"flux2-klein\", \"prompt\": \"p\", \"size\": \"64x64\", \"text_encoder\": \"" + link + "\"}";
+        assertEquals(200, post("/v1/images/generations", body).statusCode());
+        assertTrue(engines.requests.getLast().contains("textEncoder=" + real + ","), engines.requests.getLast());
+        // a plugin's, and a plugin's load of a path
+        var request = org.fornax4j.api.ImageRequest.of("p").withSize(64, 64).withTextEncoder(link.toString());
+        p.ctx.fornax().open("flux2-klein").as(org.fornax4j.api.ImageMaker.class).generate(request);
+        p.ctx.fornax().load(link.toString());
+        assertEquals(List.of(real, real), given, "the files decided, not the link");
+    }
+
+    @Test void theSettingsMayBeMadeBeforeAnythingElseOfTheRules() throws Exception {
+        // a server whose time limit is given makes its settings first: in a fresh class loader, as in a fresh JVM
+        var urls = new java.util.ArrayList<java.net.URL>();
+        for (String p : System.getProperty("java.class.path").split(java.io.File.pathSeparator))
+            urls.add(Path.of(p).toUri().toURL());
+        try (var fresh = new java.net.URLClassLoader(urls.toArray(java.net.URL[]::new), ClassLoader.getPlatformClassLoader())) {
+            Class.forName(Access.Settings.class.getName(), true, fresh);
+            Class.forName(Access.class.getName(), true, fresh);
+        }
+    }
+
     @Test void aModelFileRewrittenInPlaceIsHashedAgainThoughItsSizeAndTimeAreSetBack() throws Exception {
         Path f = Files.writeString(dir.resolve("a.gguf"), "aaaa");
         try { assumeTrue(Files.getAttribute(f, "unix:ctime") != null); }

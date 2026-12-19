@@ -76,6 +76,16 @@ final class AccessEngines implements Engines {
         return model == null ? null : access.decideHere(kind, engines, model);
     }
 
+    /**
+     * {@code job} with the text encoder it names in its model's own's place, if any, decided as {@code kind} too, as
+     * its file runs: by the name to run it by ({@link #gate}), so a path's is the real path decided.
+     */
+    private ImageJob encoder(String kind, ImageJob job) {
+        String e = gate(kind, job.textEncoder());
+        return e == null || e.equals(job.textEncoder()) ? job : new ImageJob(job.prompt(), job.width(), job.height(),
+                job.steps(), job.cfg(), job.seed(), job.n(), e, job.upsample());
+    }
+
     // ---- decided ----
 
     @Override public String chat(String model, String requestJson, boolean images, boolean tools, Consumer<String> onContent,
@@ -106,20 +116,17 @@ final class AccessEngines implements Engines {
 
     @Override public List<Image> images(String model, ImageJob job, Consumer<Progress> progress, Stopper stop) {
         String m = gate(Action.IMAGES, model);
-        gate(Action.IMAGES, job.textEncoder());   // a text encoder it names in the model's own's place runs too
-        return engines.images(m, job, progress, stop);
+        return engines.images(m, encoder(Action.IMAGES, job), progress, stop);
     }
 
     @Override public List<Image> edit(String model, EditJob job, Consumer<Progress> progress, Stopper stop) {
         String m = gate(Action.EDIT, model);
-        gate(Action.EDIT, job.image().textEncoder());
-        return engines.edit(m, job, progress, stop);
+        return engines.edit(m, new EditJob(encoder(Action.EDIT, job.image()), job.images(), job.mask()), progress, stop);
     }
 
     @Override public void checkEdit(String model, EditJob job) {
         String m = gate(Action.EDIT, model);
-        gate(Action.EDIT, job.image().textEncoder());
-        engines.checkEdit(m, job);
+        engines.checkEdit(m, new EditJob(encoder(Action.EDIT, job.image()), job.images(), job.mask()));
     }
 
     @Override public Speech speak(String model, String text, String voice, float speed) {

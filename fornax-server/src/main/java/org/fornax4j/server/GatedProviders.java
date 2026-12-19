@@ -103,19 +103,21 @@ final class GatedProviders {
          * {@code Fornax} asks the next, whose answer is the call's one record.
          */
         <T> T run(String kind, String model, Supplier<T> call, boolean recordNull) {
+            return run(kind, model, decided -> call.get(), recordNull);
+        }
+
+        /**
+         * {@link #run(String, String, Supplier, boolean)}, {@code call} given the name to run the model by, as
+         * {@link Access#decide} gives it: a path's real path, as decided.
+         */
+        <T> T run(String kind, String model, java.util.function.Function<String, T> call, boolean recordNull) {
             CallContext context = CallContext.current();
-            if (context != null) {
-                decide(context, kind, model);
-                return call.get();
-            }
+            if (context != null) return call.apply(decide(context, kind, model));
             CallContext own = new CallContext(this.own, clock.instant(), true);
             Instant started = own.started();
             T result;
             try {
-                result = CallContext.where(own, () -> {
-                    decide(own, kind, model);
-                    return call.get();
-                });
+                result = CallContext.where(own, () -> call.apply(decide(own, kind, model)));
             } catch (RuntimeException | Error e) {
                 record(own, started, own.refused() ? Event.Outcome.REFUSED : Event.Outcome.FAILED);
                 throw e;
@@ -127,8 +129,9 @@ final class GatedProviders {
             return result;
         }
 
-        private void decide(CallContext context, String kind, String model) {
-            try { access.decide(context, kind, engines, model, via); }
+        /** Decides {@code kind} on {@code model} in {@code context}: gives the name to run it by. */
+        private String decide(CallContext context, String kind, String model) {
+            try { return access.decide(context, kind, engines, model, via); }
             catch (ApiError e) { throw new AccessRefusedException(e.status, e.getMessage()); }
         }
 
@@ -169,7 +172,7 @@ final class GatedProviders {
         @Override public ModelInfo manage(String id, Action action) { return manage(id, action, 0); }
 
         @Override public ModelInfo manage(String id, Action action, int contextLength) {
-            return gate.run(kind(action), id, () -> provider.manage(id, action, contextLength), false);
+            return gate.run(kind(action), id, decided -> provider.manage(decided, action, contextLength), false);
         }
 
         @Override public List<ContextEstimate> estimate(String id, List<Integer> contextLengths) {
@@ -222,8 +225,10 @@ final class GatedProviders {
             if (kind == null) return invoke(method, args);   // id(), capabilities(), is(): nothing runs
             String encoder = textEncoder(args);
             return gate.run(kind, model.id(), () -> {
-                if (encoder != null) gate.decide(CallContext.current(), kind, encoder);
-                try { return invoke(method, args); }
+                // run by the name decided: a path's real path
+                Object[] given = encoder == null ? args
+                        : withTextEncoder(args, gate.decide(CallContext.current(), kind, encoder));
+                try { return invoke(method, given); }
                 catch (RuntimeException | Error e) { throw e; }
                 catch (Throwable t) { throw new java.lang.reflect.UndeclaredThrowableException(t); }
             });
@@ -240,6 +245,16 @@ final class GatedProviders {
                     if (a instanceof ImageEditRequest r && r.textEncoder() != null) return r.textEncoder();
                 }
             return null;
+        }
+
+        /** {@code args} with the image request among them naming {@code encoder} as its text encoder. */
+        private static Object[] withTextEncoder(Object[] args, String encoder) {
+            Object[] out = args.clone();
+            for (int i = 0; i < out.length; i++) {
+                if (out[i] instanceof ImageRequest r && r.textEncoder() != null) out[i] = r.withTextEncoder(encoder);
+                else if (out[i] instanceof ImageEditRequest r && r.textEncoder() != null) out[i] = r.withTextEncoder(encoder);
+            }
+            return out;
         }
 
         private Object invoke(Method method, Object[] args) throws Throwable {

@@ -140,8 +140,13 @@ final class Access implements AutoCloseable {
         }
     }
 
-    /** No extension points: the server as it was. */
-    static final Access NONE = new Access(null, null, null, null, null, Settings.NONE, s -> {});
+    /**
+     * No extension points: the server as it was. Its settings made here, not {@link Settings#NONE}, which reads
+     * {@link #DEFAULT_TIMEOUT}: where the settings are made first, that read starts this class, whose {@code NONE} would
+     * otherwise find {@link Settings#NONE} not yet made.
+     */
+    static final Access NONE = new Access(null, null, null, null, null,
+            new Settings(Names.NONE, null, DEFAULT_TIMEOUT, false), s -> {});
 
     private final Supplied<Identifier> identifier;
     private final Supplied<AccessPolicy> policy;
