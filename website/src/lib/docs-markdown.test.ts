@@ -460,6 +460,12 @@ test('the freeze\'s check: the docs name the release, no Next badge, no Next not
         'd.json:1 still says "Next: 0.4.5"',
     ]);
     assert.match(freezeProblemsOf([doc('a.md', 'none')], [], sidebar, '0.4.6').join(), /name no Fornax4j version/);
+    // The inline forms docs use too, any case and spacing; 0.4.10 is later than 0.4.6, and onNext isn't a note.
+    assert.deepEqual(freezeProblemsOf([pages[0], doc('e.md', 'Kept (next release, 0.4.6).\n:::tip[next:  0.4.6 ]\nonNext(0.4.5)\n(Next release, 0.4.10:')],
+        [], sidebar, '0.4.6'), [
+        'e.md:1 still says "next release, 0.4.6"',
+        'e.md:2 still says "next:  0.4.6"',
+    ]);
 });
 
 // The real docs: every page flattens, and nothing of MDX is left outside code.

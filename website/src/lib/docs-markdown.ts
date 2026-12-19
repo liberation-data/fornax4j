@@ -776,7 +776,7 @@ const compareVersions = (a: string, b: string): number => {
 /**
  * What keeps the docs from being release <version>'s at its freeze (RELEASING.md step 1), each naming where: the pages'
  * org.fornax4j coordinates name another version (or none, or several: releasedVersionOf); the sidebar (astro.config.mjs)
- * still badges a page Next; or a page or data file still says "Next: <version>" (a `:::note[Next: 0.4.6]` aside) for
+ * still badges a page Next; or a page or data file still says "Next: <version>" (a `:::note[Next: 0.4.6]` aside, or "(next release, 0.4.6)" in a line, any case) for
  * this release or an earlier one. Notes for a later release may stay. The release workflow runs it before the tag, on
  * the dry run too (`docs-markdown.ts version --release <version>`); main between releases names the last one, so
  * nothing else does.
@@ -810,7 +810,7 @@ export const freezeProblemsOf = (
     }
     for (const { file, text } of [...pages, ...data]) {
         text.split('\n').forEach((line, i) => {
-            for (const m of line.matchAll(/\bNext:\s*v?([0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.-]*)/g)) {
+            for (const m of line.matchAll(/\bnext(?:\s+release)?\s*[:,]?\s*v?([0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.-]*)/gi)) {
                 if (compareVersions(m[1], version) <= 0) {
                     problems.push(`${file}:${i + 1} still says "${m[0]}"`);
                 }
