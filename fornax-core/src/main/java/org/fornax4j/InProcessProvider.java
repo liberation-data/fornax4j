@@ -384,13 +384,14 @@ public abstract class InProcessProvider implements LocalProvider {
         PullListener told = p -> progress.accept(new DownloadProgress(setId, p.setBytesDone(), p.setBytesTotal()));
         d.listen(told);
         var result = new CompletableFuture<ModelInfo>();
+        var asker = org.fornax4j.internal.CallScope.key();   // listed for its caller, on the download's thread
         d.result().whenComplete((files, e) -> {
             d.unlisten(told);
             if (e == null) {
                 // its use again, now its file is on disk: a reference's name only guessed it, its header says
                 try {
                     Capability now = models.use(setId);
-                    result.complete(runtime.info(setId, now, traits(setId, now)));
+                    result.complete(org.fornax4j.internal.CallScope.call(asker, () -> runtime.info(setId, now, traits(setId, now))));
                 } catch (RuntimeException x) { result.completeExceptionally(x); }
                 return;
             }
@@ -708,7 +709,8 @@ public abstract class InProcessProvider implements LocalProvider {
         CompletableFuture<R> out = new CompletableFuture<>();
         Priority priority = Priority.forCall(GpuClasses.priority(use));   // here: the pool's thread has no class asked for
         try {
-            runtime.executor().execute(() -> {
+            // with who it is for bound, as on the calling thread: a gate decides on it for its caller (CallScope)
+            runtime.executor().execute(org.fornax4j.internal.CallScope.wrap(() -> {
                 if (out.isDone()) return;   // cancelled before it started
                 CallTiming[] timing = {null};
                 LoadListener timed = LoadListener.also(loads, t -> timing[0] = t);
@@ -717,7 +719,7 @@ public abstract class InProcessProvider implements LocalProvider {
                     out.complete(stamp.apply(r, timing[0]));
                 }
                 catch (Throwable t) { out.completeExceptionally(t); }
-            });
+            }));
         } catch (RejectedExecutionException e) { throw closed(e); }   // the Fornax closed since checkOpen
         return out;
     }
@@ -876,6 +878,7 @@ public abstract class InProcessProvider implements LocalProvider {
         Capability use = Capability.TRANSCRIPTION;
         // its decodes are live, or the class asked for here if lower: they run on the stream's thread, which has none
         Priority decoding = Priority.forCall(Priority.LIVE);
+        var asker = org.fornax4j.internal.CallScope.key();   // and who they are for, as for the class
         ModelPool.Hold[] taken = new ModelPool.Hold[1];   // given back if the call fails once it is taken: closed meanwhile
         ModelPool.Hold held;
         try {
@@ -898,9 +901,10 @@ public abstract class InProcessProvider implements LocalProvider {
                 }
                 try {
                     // live: each decode of a live transcription runs before batch work (GpuGate), unless lowered
-                    return InProcessProvider.this.<M, WindowDecoder.Decoded>call(id, use, UnaryOperator.identity(),
-                            LoadListener.NONE, m -> stopping(m, cancel, x -> decoder.apply(x).decode(pcm16k, prompt, language)),
-                            decoding, cancel::isDone);
+                    return org.fornax4j.internal.CallScope.call(asker, () -> InProcessProvider.this.<M, WindowDecoder.Decoded>call(
+                            id, use, UnaryOperator.identity(), LoadListener.NONE,
+                            m -> stopping(m, cancel, x -> decoder.apply(x).decode(pcm16k, prompt, language)),
+                            decoding, cancel::isDone));
                 } finally {
                     synchronized (this) { current = null; }
                 }

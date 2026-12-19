@@ -778,8 +778,7 @@ public final class LocalRuntime implements AutoCloseable {
      */
     public ModelFacts facts(String id, Capability use) {
         if (!CONTEXT_USES.contains(use)) return ModelFacts.NONE;
-        Optional<Path> gguf = models.gguf(id, use);
-        return gguf.isPresent() && informs(id, use) ? facts(gguf.get(), use) : ModelFacts.NONE;
+        return models.gguf(id, use).map(p -> facts(p, use)).orElse(ModelFacts.NONE);   // INFO decided first (LocalModels#gguf)
     }
 
     private ModelFacts facts(Path gguf, Capability use) {
@@ -1307,7 +1306,7 @@ public final class LocalRuntime implements AutoCloseable {
     /**
      * With a gate, INFO decided on the model by this name, on disk: true once let; false where it can't be resolved,
      * and so has nothing to say of it. Before anything is read from its files for a listing or an open: its sizes,
-     * voices, contexts, facts, and its chat template ({@link LocalModels#template}).
+     * voices, contexts, facts, and its GGUF's header, its chat template among it ({@link LocalModels#gguf}).
      */
     private boolean informs(String id, Capability use) {
         Gate g = gate;

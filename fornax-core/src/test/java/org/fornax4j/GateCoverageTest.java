@@ -19,6 +19,7 @@ import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFolders;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.hub.PullListener;
+import org.fornax4j.internal.CallScope;
 import org.fornax4j.internal.WarmListener;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -51,7 +52,8 @@ import static org.junit.jupiter.api.Assertions.*;
  * ({@link LocalRuntime}'s own, {@link InProcessProvider}'s and the SPI's it implements, and the capability interfaces
  * its models implement), is driven twice through a stub engine: once with a {@link Gate} that lets everything through
  * and records what it decided, asserting that each fetch and each lease had a decision of its own, made before it, on
- * the files then used, and no more decisions than {@link Entry#decides} says; and once with a gate that refuses
+ * the files then used, and no more decisions than {@link Entry#decides} says, each with its caller's key bound
+ * ({@link CallScope}) on whatever thread it is made; and once with a gate that refuses
  * everything, asserting that nothing is fetched or leased, and that the refusal is what the caller gets. A method that
  * touches no model is listed with why; a public method neither driven nor listed fails {@link #everyEntryPointIsClassified},
  * so a new one has to be thought about. Against a Hub on localhost ({@link FakeHub}), on the CPU, no engine.
@@ -283,7 +285,7 @@ class GateCoverageTest {
             runtime.models().leasing = f -> { if (recording) leases.add(f); };
             runtime.gate((model, kind) -> {
                 if (!recording) return;
-                decisions.add(new Decision(model, kind, model.onDisk()));
+                decisions.add(new Decision(model, kind, model.onDisk(), CallScope.key()));
                 if (refusing) throw new GateRefusedException(model, kind, "refused by the test");
             });
         }
@@ -294,7 +296,24 @@ class GateCoverageTest {
         }
     }
 
-    record Decision(Resolved model, Gate.Kind kind, boolean onDisk) {}
+    record Decision(Resolved model, Gate.Kind kind, boolean onDisk, CallScope.Key asker) {}
+
+    /** Who each entry point is driven for: bound on the driving thread, and so on any decision it leads to. */
+    static final CallScope.Key ASKER = CallScope.of("test", "asker");
+
+    /** {@code s} run with {@link #ASKER} bound, as a host binds who a call is for. */
+    static Object asking(Step s, Env e) throws Exception {
+        Exception[] failed = {null};
+        Object got = CallScope.call(ASKER, () -> {
+            try { return s.run(e); }
+            catch (Exception x) {
+                failed[0] = x;
+                return null;
+            }
+        });
+        if (failed[0] != null) throw failed[0];
+        return got;
+    }
 
     @Test void eachFetchAndLeaseHasItsOwnDecision() throws Exception {
         List<String> failures = new ArrayList<>();
@@ -303,7 +322,7 @@ class GateCoverageTest {
                 d.getValue().prepare().run(e);
                 int fetched = fake.contentRequests();
                 e.recording = true;
-                try { d.getValue().drive().run(e); }
+                try { asking(d.getValue().drive(), e); }
                 catch (Exception x) { failures.add(d.getKey() + ": failed with a gate that allows it: " + x); continue; }
                 e.recording = false;
                 check(d.getKey(), d.getValue(), e, fake.contentRequests() - fetched, failures);
@@ -316,6 +335,7 @@ class GateCoverageTest {
         List<Gate.Kind> kinds = e.decisions.stream().map(Decision::kind).toList();
         if (kinds.isEmpty()) failures.add(name + ": no decision");
         if (entry.decides() != null && !kinds.equals(entry.decides())) failures.add(name + ": decided " + kinds + ", not " + entry.decides());
+        if (e.decisions.stream().anyMatch(x -> x.asker() != ASKER)) failures.add(name + ": decided without its caller's key");
         List<Decision> leasing = e.decisions.stream().filter(x -> x.model().use().isPresent()
                 && EnumSet.of(Gate.Kind.RUN, Gate.Kind.LOAD, Gate.Kind.PIN).contains(x.kind())).toList();
         if (e.leases.size() > leasing.size()) failures.add(name + ": " + e.leases.size() + " leases, " + leasing.size() + " decisions");

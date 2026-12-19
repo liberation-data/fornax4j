@@ -3180,6 +3180,28 @@ class ProviderEnginesTest {
         }
     }
 
+    /** A download's cancel goes through the runtime: a gate set on it decides on it, and its refusal stops nothing. */
+    @Test void aCancelIsDecidedOnByTheRuntimesGate() throws Exception {
+        try (var fake = new org.fornax4j.hub.FakeHub()) {
+            fake.add("test-org/Big-GGUF", "big-Q4_K_M.gguf", 2_000_000, true);
+            fake.pauseMillis = 20;
+            try (var e = engines(hub(fake), List.of(), 0, 1, PullListener.NONE, s -> {}, false)) {
+                String big = "test-org/Big-GGUF:Q4_K_M";
+                assertTrue(e.download(big).underway());
+                List<org.fornax4j.Gate.Kind> kinds = new java.util.concurrent.CopyOnWriteArrayList<>();
+                e.runtime().gate((model, kind) -> {
+                    kinds.add(kind);
+                    throw new org.fornax4j.GateRefusedException(model, kind, "no");
+                });
+                assertThrows(org.fornax4j.GateRefusedException.class, () -> e.cancelDownload(big));
+                assertEquals(List.of(org.fornax4j.Gate.Kind.CANCEL), kinds);
+                assertTrue(e.runtime().downloads().active(e.runtime().downloadId(big)).isPresent(), "not cancelled");
+                e.runtime().gate(null);
+                assertEquals(Engines.Status.NOT_LOADED, e.cancelDownload(big).state().status());
+            }
+        }
+    }
+
     /**
      * A download listed as downloading, with its bytes, from the route's answer on; joined by a second ask; served once
      * on disk though downloads aren't allowed; a failure listed with its code until the model's next download, which

@@ -1427,6 +1427,30 @@ class InProcessProviderTest {
         }
     }
 
+    /**
+     * A live transcription's reads, run on the stream's own thread, are decided on by a {@link Gate} with the key of
+     * the caller that opened the stream bound ({@link org.fornax4j.internal.CallScope}), as its listen() was.
+     */
+    @Test
+    void aLiveTranscriptionsReadsAreDecidedForItsCaller() throws Exception {
+        String id = whisperFile().toString();
+        try (var p = new Hears(shared, hub())) {
+            var asker = org.fornax4j.internal.CallScope.of("test", "listener");
+            List<Object> keys = new CopyOnWriteArrayList<>();
+            shared.get(LocalRuntime.class, () -> null).gate((model, kind) ->
+                    keys.add(java.util.Objects.requireNonNullElse(org.fornax4j.internal.CallScope.key(), "none")));
+            var vad = new ListeningTest.FakeVad();
+            var s = org.fornax4j.internal.CallScope.call(asker,
+                    () -> ((Hears.Handle) p.open(id)).listen(ListenOptions.of(16000), e -> {}, vad));
+            try (s) {
+                s.feed(oneTurn());
+                s.finish().get(20, TimeUnit.SECONDS);
+            }
+            assertTrue(keys.size() >= 2, "listen() and its read decided: " + keys);
+            assertTrue(keys.stream().allMatch(k -> k == asker), keys.toString());
+        }
+    }
+
     /** Closing the provider (its Fornax) closes its streams, stopping a read under way, and gives back what they hold. */
     @Test
     void closingTheProviderClosesItsStreams() throws Exception {

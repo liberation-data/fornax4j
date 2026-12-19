@@ -44,8 +44,8 @@ public interface Gate {
         /**
          * What its files say of it is read for a listing or an open, without loading it: its sizes, voices, contexts
          * and facts ({@link LocalRuntime#sizes}, {@link LocalRuntime#voices}, {@link LocalRuntime#contexts},
-         * {@link LocalRuntime#facts}), and a chat model's template, for its traits. Naming a model reads only what
-         * resolving it needs (a path's header, for what it is for), as for any decision.
+         * {@link LocalRuntime#facts}), and a chat model's template, for its traits or a call's tools. Naming a model
+         * reads only what resolving it needs (a path's header, for what it is for), as for any decision.
          */
         INFO
     }
@@ -53,7 +53,9 @@ public interface Gate {
     /**
      * Lets {@code kind} be done with {@code model} by returning, or refuses it by throwing: a
      * {@link GateRefusedException}, or any other exception, which the runtime throws as one with it as its cause. Called
-     * on the thread that asked, so a host can read who asked from that thread. It may ask the model's files for their
+     * on the thread that asked, so a host can read who asked from that thread; for work the runtime runs on a thread
+     * of its own (an async call, a live transcription's reads, a download's listing once done), with the asking
+     * thread's {@link org.fornax4j.internal.CallScope} key bound there. It may ask the model's files for their
      * SHA-256 ({@link Resolved.File#sha256()}). A file the Hub keeps in git that isn't downloaded yet has none
      * ({@link Resolved.File#contentId()} empty): it is decided on by its repo, commit and path, and decided on again,
      * with its SHA-256, once downloaded and before it is opened. Each file that loads (a split GGUF's later files, and a

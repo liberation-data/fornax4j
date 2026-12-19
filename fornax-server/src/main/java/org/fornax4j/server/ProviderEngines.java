@@ -1096,7 +1096,9 @@ final class ProviderEngines implements Engines {
             throw ApiError.badRequest(model + " is a path: only a catalogue alias or an org/name:TAG reference is downloaded", "model");
         requireRoute(model);
         String id = runtime.downloadId(model);
-        var stopped = runtime.downloads().cancel(id, true);
+        java.util.Optional<Downloads.Download> stopped;
+        try { stopped = runtime.cancel(id, true); }   // through the runtime: its gate, if set, decides on it
+        catch (java.io.IOException e) { throw ApiError.download(e); }
         if (stopped.isPresent()) {
             try { stopped.get().result().handle((files, e) -> null).get(30, java.util.concurrent.TimeUnit.SECONDS); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); }

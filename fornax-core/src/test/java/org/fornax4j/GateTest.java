@@ -222,6 +222,21 @@ class GateTest {
         assertEquals(List.of(), events, "nothing read");
     }
 
+    /**
+     * A model's GGUF is given for its header to be read (a chat's tools checked against its template, before its call
+     * is decided on) only once INFO is decided on it.
+     */
+    @Test void aGgufIsGivenForItsHeaderOnlyOnceDecidedOn() throws Exception {
+        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
+        List<Gate.Kind> kinds = new CopyOnWriteArrayList<>();
+        runtime.gate((model, kind) -> kinds.add(kind));
+        assertTrue(runtime.models().gguf(local.toString(), Capability.CHAT).isPresent());
+        assertEquals(List.of(Gate.Kind.INFO), kinds);
+
+        runtime.gate((model, kind) -> { throw new GateRefusedException(model, kind, "no"); });
+        assertThrows(GateRefusedException.class, () -> runtime.models().gguf(local.toString(), Capability.CHAT));
+    }
+
     /** What is kept of decisions is bounded: decisions no lease took are let go, those of models in the pool kept. */
     @Test void decisionsKeptAreBounded() throws Exception {
         runtime.gate((model, kind) -> {});

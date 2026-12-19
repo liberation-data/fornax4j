@@ -170,8 +170,9 @@ public final class LocalModels {
      */
     volatile Consumer<Found> admit = f -> {};
     /**
-     * Whether a model's chat template may be read now ({@link #template}): its runtime's {@link Gate} deciding INFO on
-     * it first, refusing by throwing ({@link LocalRuntime#gate}); always, without one.
+     * Whether a model's GGUF may be given for its header to be read now ({@link #gguf}: its chat template, for its
+     * traits or a call's tools): its runtime's {@link Gate} deciding INFO on it first, refusing by throwing
+     * ({@link LocalRuntime#gate}); always, without one.
      */
     volatile java.util.function.BiPredicate<String, Capability> mayRead = (id, use) -> true;
     /** Told of each model as it is leased or pinned, once {@link #admit} lets it: for tests. */
@@ -1289,7 +1290,7 @@ public final class LocalModels {
         Set<Path> out = new java.util.HashSet<>();
         for (Here h : listed) {
             if (ModelCatalog.byName(h.id()).isPresent()) continue;
-            try { gguf(h.id(), h.use()).map(CachedGgufs::real).ifPresent(out::add); }
+            try { onDiskGguf(h.id(), h.use()).map(CachedGgufs::real).ifPresent(out::add); }
             catch (RuntimeException e) { /* nothing to compare: its name is its own */ }
         }
         return out;
@@ -1395,15 +1396,21 @@ public final class LocalModels {
      */
     public Optional<Set<Capability>> template(String id, Capability use, Function<Path, Set<Capability>> read) {
         if (use != Capability.CHAT || read == null) return Optional.of(Set.of());
-        Optional<Path> gguf = gguf(id, use);
-        return gguf.isPresent() && !mayRead.test(id, use) ? Optional.of(Set.of()) : gguf.map(read);
+        return gguf(id, use).map(read);
     }
 
     /**
      * The model's GGUF, if it is on disk: a path, a model found for a request, a model known by name, or a cached
-     * catalogue or Hub file. Nothing is fetched.
+     * catalogue or Hub file. Nothing is fetched. Given for its header to be read: with a {@link Gate}, only once it
+     * decides INFO on the model ({@link #mayRead}), and empty for a model it can't resolve.
      */
     public Optional<Path> gguf(String id, Capability use) {
+        Optional<Path> gguf = onDiskGguf(id, use);
+        return gguf.isPresent() && !mayRead.test(id, use) ? Optional.empty() : gguf;
+    }
+
+    /** {@link #gguf}, read from nothing: where the file is, for a listing to compare. */
+    private Optional<Path> onDiskGguf(String id, Capability use) {
         if (ModelReferences.isPath(id)) return onDisk(id);
         String name = canonical(id, use);
         Found f = found(use, name).orElse(null);
