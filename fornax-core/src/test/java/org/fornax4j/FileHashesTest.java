@@ -187,7 +187,7 @@ class FileHashesTest {
         var hashes = new FileHashes();
         int before = FileHashes.deadlinesPending();
         for (int i = 0; i < 5; i++) {
-            Files.writeString(file, "contents " + i);
+            Files.writeString(file, "contents".repeat(i + 1));   // another size each time: read again on coarse clocks too
             hashes.sha256(file);
         }
         assertEquals(5, hashes.hashed());
