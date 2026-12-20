@@ -1066,6 +1066,24 @@ class AccessTest {
         assertTrue(began > 0 && gaveUp > 0, "both sides of the race were run: " + began + " began, " + gaveUp + " given up");
     }
 
+    /** A call made as the server closes is given up on, never begun, and gives its place back. */
+    @Test void aCallAsTheServerClosesIsGivenUpOn() throws Exception {
+        withRules();
+        Access access = server.access();
+        var inFlight = new java.util.concurrent.Semaphore(Access.MAX_IN_FLIGHT);
+        var s = new Access.Supplied<>("closing", new Object(), getClass().getClassLoader(), inFlight);
+        access.close();
+        var h = new Access.HandOver();
+        var entered = new java.util.concurrent.atomic.AtomicBoolean();
+        var x = assertThrows(IllegalStateException.class,
+                () -> access.call(s, h, () -> { entered.set(true); return null; }, Duration.ofSeconds(5)));
+        assertTrue(x.getMessage().contains("closing"), x.getMessage());
+        assertFalse(h.began(), "not handed over");
+        assertFalse(h.begin(), "given up on: final");
+        assertFalse(entered.get());
+        assertEquals(Access.MAX_IN_FLIGHT, inFlight.availablePermits(), "its place given back");
+    }
+
     /** An action not handed to the policy, as {@value Access#MAX_IN_FLIGHT} calls to it are still running, is unmarked. */
     @Test void anActionThePolicyWasntCalledForIsUnmarked() throws Exception {
         withRules();
