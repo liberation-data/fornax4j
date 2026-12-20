@@ -78,7 +78,7 @@ class ClientCloseTest {
     }
 
     /**
-     * The shape Worlds saw (0.4.4: noticed only after the whole read): a streamed chat with usage, closed 0.8 s into
+     * The shape a client saw (0.4.4: noticed only after the whole read): a streamed chat with usage, closed 0.8 s into
      * the read, before the reply's headers; the next request, sent as it closes, starts its read at once.
      */
     @Test void aStreamedClientThatClosesDuringTheReadStopsItBeforeAnythingIsSent() throws Exception {
