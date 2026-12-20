@@ -84,6 +84,20 @@ class LiveDuringRenderWaitsTest {
     }
 
     @Test
+    void aZeroStepFails() {
+        assertThrows(AssertionError.class,
+                () -> LiveDuringRenderIT.assertWaitsWithinStep("video", List.of(0.5), ALONE_P50_MS, 0));
+    }
+
+    @Test
+    void noAloneMedianFails() {
+        // the alone run's median is NaN when it heard no Partials: every wait would be NaN, and NaN passes no bound
+        var e = assertThrows(AssertionError.class,
+                () -> LiveDuringRenderIT.assertWaitsWithinStep("video", List.of(0.5), Double.NaN, STEP));
+        assertTrue(e.getMessage().contains("no alone median"), e.getMessage());
+    }
+
+    @Test
     void theLoadAverageReadsOrSaysUnknown() {
         String load = LiveDuringRenderIT.loadAverage();
         assertTrue(load.equals("unknown") || load.matches("[0-9.]+ [0-9.]+ [0-9.]+"), load);
