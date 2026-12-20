@@ -36,6 +36,9 @@ public class IdentificationRefusedException extends RuntimeException {
         this.challenge = challenge;
     }
 
+    /** Its reason, as checked when it was made. Final, as {@link #status}, as it is what the caller is told. */
+    @Override public final String getMessage() { return super.getMessage(); }
+
     /** Its status: 401 or 403. Final, as {@link #challenge}, so that what was checked as it was made is what is sent. */
     public final int status() { return status; }
 

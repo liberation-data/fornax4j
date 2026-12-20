@@ -525,6 +525,20 @@ class AccessTest {
         assertEquals(404, sendAs("GET", "/v1/models/" + OTHER, null, "alice").statusCode());
     }
 
+    /**
+     * A policy that fails on a model of a listing fails the listing closed (503), as it fails any request: a model is
+     * left out only when it is refused, and a policy that is down isn't answered as a list of none.
+     */
+    @Test void aListingWhosePolicyFailsFailsClosed() throws Exception {
+        withRules();
+        decide = (c, a) -> { if (a.model().equals(OTHER)) throw new IllegalStateException("down"); return Decision.allow(); };
+        assertEquals(503, sendAs("GET", "/v1/models", null, "alice").statusCode());
+        assertEquals(503, sendAs("GET", "/v1/models/" + OTHER, null, "alice").statusCode());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.FAILED, e.outcome());
+    }
+
     /** A model's load through the model routes is decided on as a load, and refused as one. */
     @Test void aLoadIsDecidedOn() throws Exception {
         withRules();
@@ -730,9 +744,12 @@ class AccessTest {
         }
     }
 
-    /** An identifier's refusal says its status and challenge as it was made: neither can be changed by a subclass. */
+    /**
+     * An identifier's refusal says its status, reason and challenge as it was made: none can be changed by a subclass,
+     * as each reaches the response.
+     */
     @Test void aRefusalsStatusAndChallengeAreFixed() throws Exception {
-        for (String m : List.of("status", "challenge"))
+        for (String m : List.of("status", "challenge", "getMessage"))
             assertTrue(java.lang.reflect.Modifier.isFinal(IdentificationRefusedException.class.getMethod(m).getModifiers()), m);
     }
 

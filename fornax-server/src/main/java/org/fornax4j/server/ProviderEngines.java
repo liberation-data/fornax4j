@@ -1073,14 +1073,18 @@ final class ProviderEngines implements Engines {
     /**
      * The model listed into {@code out}, and given; or, where the runtime's gate refuses to have its files read for
      * the caller (INFO), left out of the listing and null: a caller's listing has only the models it may know of, and
-     * one refused doesn't fail the rest. Asked for by id ({@code GET /v1/models/{id}}), it is a 404, as one not here.
+     * one refused doesn't fail the rest. Asked for by id ({@code GET /v1/models/{id}}), it is a 404, as one not here. A
+     * gate that fails to decide (a 503) fails the listing, as it fails any request.
      */
     private Listed listedUnlessRefused(Map<String, Listed> out, String id, Capability use, Map<String, ModelPool.Entry> pooled) {
         try {
             Listed l = listed(id, use, pooled);
             out.put(id, l);
             return l;
-        } catch (GateRefusedException e) { return null; }
+        } catch (GateRefusedException e) {
+            if (e.getCause() instanceof ApiError a && a.status != 403) throw a;   // not decided: no refusal to leave out
+            return null;
+        }
     }
 
     /** A model's state with its download's: downloading, unless loaded or loading; or saying why its last one failed. */
