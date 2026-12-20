@@ -626,6 +626,67 @@ class AccessTest {
                 lines.toString());
     }
 
+    /** {@code n} saved pins, m1 to mn, written to a new data folder, for a {@link SavedPins} of their own. */
+    private Path savedPinsNamedM(int n) throws Exception {
+        Path data = Files.createDirectories(dir.resolve("data"));
+        var saved = new java.util.LinkedHashSet<String>();
+        for (int i = 1; i <= n; i++) saved.add("m" + i);
+        SavedPins.write(data.resolve(SavedPins.FILE), saved, Map.of());
+        return data;
+    }
+
+    /** A refusal from the rules, as the runtime's gate throws it. */
+    private static org.fornax4j.GateRefusedException refusedByTheRules() {
+        return new org.fornax4j.GateRefusedException(null, null,
+                new ApiError(403, "permission_error", "no pins today", null, "forbidden"));
+    }
+
+    /** Exactly {@link SavedPins#NAMED} refused are all named, with none counted as more. */
+    @Test void aLineOfAsManyRefusedSavedPinsAsItNamesNamesThemAll() throws Exception {
+        Path data = savedPinsNamedM(SavedPins.NAMED);
+        new SavedPins(data, logged::add).restore(new StubEngines() {
+            @Override public Listed manage(String model, org.fornax4j.api.spi.LocalProvider.Action action, int size) {
+                throw refusedByTheRules();
+            }
+        });
+        List<String> lines = notPinnedAgain();
+        assertEquals(1, lines.size(), lines.toString());
+        assertTrue(lines.getFirst().contains("refuse m1, m2,") && lines.getFirst().contains(", m" + SavedPins.NAMED + " (")
+                && !lines.getFirst().contains("more"), lines.getFirst());
+    }
+
+    /** The refusals found before the server closed during the start are still logged. */
+    @Test void savedPinsRefusedBeforeTheServerClosesAreStillLogged() throws Exception {
+        Path data = savedPinsNamedM(3);
+        var pins = new SavedPins(data, logged::add);
+        pins.restore(new StubEngines() {
+            @Override public Listed manage(String model, org.fornax4j.api.spi.LocalProvider.Action action, int size) {
+                if (model.equals("m2")) pins.close();
+                throw refusedByTheRules();
+            }
+        });
+        assertEquals(List.of(true), notPinnedAgain().stream()
+                .map(l -> l.startsWith("not pinning 1 saved model again") && l.contains("refuse m1 (")).toList(),
+                logged.toString());
+    }
+
+    /**
+     * Only a gate's refusal with a 403 for its cause is the server's refusal: not one with a 503 (a policy that failed),
+     * no cause or another cause, nor a 403 that is no gate's or is wrapped, nor null.
+     */
+    @Test void onlyAGatesRefusalWithA403IsTheServersRefusal() {
+        var forbidden = new ApiError(403, "permission_error", "no", null, "forbidden");
+        assertEquals(forbidden, Access.refusal(new org.fornax4j.GateRefusedException(null, null, forbidden)));
+        for (Throwable e : new Throwable[] {
+                new org.fornax4j.GateRefusedException(null, null, new ApiError(503, "server_error", "down", null, null)),
+                new org.fornax4j.GateRefusedException(null, null, "no"),
+                new org.fornax4j.GateRefusedException(null, null, new IllegalStateException("no")),
+                forbidden,
+                new RuntimeException(new org.fornax4j.GateRefusedException(null, null, forbidden)),
+                null})
+            assertNull(Access.refusal(e), String.valueOf(e));
+    }
+
     /** A saved pin refused and one that fails otherwise (a name that names nothing here) are a line each. */
     @Test void aRefusedSavedPinAndOneThatFailsOtherwiseAreALineEach() throws Exception {
         withRulesRefusingSavedPins(CHAT, "no-such-model");
