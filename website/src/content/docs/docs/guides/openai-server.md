@@ -347,6 +347,11 @@ as llama-server's slots do: the read from when it starts on the prompt (with `--
 a slot and room in a step) to its first token, the generation from that token to the last, whether or not the reply
 is streamed, its thinking and tool calls included. jitllm times nothing, and its replies have no `timings`. (Next
 release, 0.4.7: until then there are no `timings`.)
+A kept prompt belongs to the caller whose chat left it: each caller a
+[plugin identifies](/docs/guides/server-plugins/#rules-and-records) is a caller of its own, and without one each
+[API key](#api-keys) is. A chat for another caller that starts the same way reads its whole prompt, with `cached_tokens`
+0. A server with neither, or with one key, has one caller, whose prompts are kept as before. (Next release, 0.4.7: until
+then a kept prompt is reused for any caller's chat that starts the same way.)
 `logprobs: true` gives each token of the reply's content with its log-probability, in `choices[].logprobs.content`
 as OpenAI's, and `top_logprobs` (0 to 20; above 0 only with `logprobs: true`, as OpenAI's) its likeliest alternatives too:
 `{"token", "logprob", "bytes", "top_logprobs": [{"token", "logprob", "bytes"}, ...]}`, likeliest first. Streamed, each
@@ -1868,7 +1873,8 @@ a key the server refuses (a 401 or 403) as a `ServerRefusedException`, naming th
   add` would otherwise make a root-owned file the service can't read.
 - **Names are labels, not permissions.** Every key may do everything. A name says in the log who called, and is what
   `revoke` takes. Callers share the server's models, GPU and jobs, so callers who mustn't affect or observe each other
-  need a server each.
+  need a server each. What a chat keeps of its prompt is reused for its own key's chats alone
+  ([the `usage`](#chat-completions), next release, 0.4.7).
 - **Revoking** takes effect without a restart: the server looks at the file again at most once a second (comparing
   a hash of its content, so two saves in one second at the same size are still seen), and refuses the key from
   then on. A request already under way when its key is revoked runs to its end: a long streaming chat can outlive

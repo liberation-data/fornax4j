@@ -1,6 +1,7 @@
 package org.fornax4j;
 
 import org.fornax4j.gpu.GpuGate;
+import org.fornax4j.internal.CallScope;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -54,6 +55,12 @@ import java.util.function.Function;
  * {@link CancellationException}). {@link #close()} is idempotent and safe while a call is in flight: it cancels that
  * call, fails queued async calls with a {@link CancellationException}, waits for the native call to return, and only
  * then frees the instance. An engine that can't stop mid-call makes close wait for it to finish.
+ *
+ * <h2>Who a call is for</h2>
+ * A call runs with what {@link CallScope} binds for its caller (its key, and its host's context) bound, on whichever
+ * thread runs it: the calling thread's for
+ * {@link #run}, the submitting thread's for {@link #submit}, and for a {@link #publisher}, what was bound where the
+ * publisher was made. So an engine reads who a call is for where it runs (a kept prompt is its caller's).
  */
 public final class ModelThread implements AutoCloseable {
     /** Items a streaming subscriber may fall behind before the generation stops. */
@@ -201,7 +208,8 @@ public final class ModelThread implements AutoCloseable {
     /** A cold publisher: each subscription runs the call once, as {@link #submit(BiFunction, Flow.Subscriber)} does. */
     public <T> Flow.Publisher<T> publisher(BiFunction<Call, Consumer<T>, ?> body) {
         Objects.requireNonNull(body);
-        return subscriber -> submit(body, subscriber);
+        CallScope.Bound caller = CallScope.bound();   // who it is for, wherever it is subscribed to
+        return subscriber -> CallScope.run(caller, () -> submit(body, subscriber));
     }
 
     /**
@@ -358,6 +366,11 @@ public final class ModelThread implements AutoCloseable {
         final Call call;
         final Function<Call, T> body;
         final CompletableFuture<T> future;
+        /**
+         * Who it is for: what was bound where it was submitted (its key, and its host's context), bound again on this
+         * model's thread as it runs, as {@link CallScope#wrap} carries it.
+         */
+        final CallScope.Bound caller = CallScope.bound();
 
         Job(Call call, Function<Call, T> body, CompletableFuture<T> future) {
             this.call = call; this.body = body; this.future = future;
@@ -369,7 +382,7 @@ public final class ModelThread implements AutoCloseable {
             engine.acquireUninterruptibly();
             inside.set(true);
             try {
-                result = runLocked(call, body, true);
+                result = CallScope.call(caller, () -> runLocked(call, body, true));
             } catch (Throwable t) {
                 complete(() -> future.completeExceptionally(t));
                 return;

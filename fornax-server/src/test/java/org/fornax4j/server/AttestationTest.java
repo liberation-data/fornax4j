@@ -210,7 +210,7 @@ class AttestationTest {
         Headers ok = challenge(CHALLENGE);
         ok.add("Host", "127.0.0.1:8080");
         ok.add("Authorization", "Bearer " + KEY);
-        assertEquals(new Guard.Verdict(null, "k0", ANSWER), g.check(ok, 8080, false));
+        assertEquals(new Guard.Verdict(null, "k0", ANSWER, Guard.caller(KEY)), g.check(ok, 8080, false));
         assertEquals(new Guard.Verdict(null, null, ANSWER), g.check(ok, 8080, true), "a preflight is answered");
         var wrongHost = g.check(ok, 9090, false);
         assertEquals(403, wrongHost.refusal().status);

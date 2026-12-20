@@ -9,6 +9,7 @@ import org.fornax4j.HfCache;
 import org.fornax4j.Isolation;
 import org.fornax4j.ModelFailedException;
 import org.fornax4j.ModelThread;
+import org.fornax4j.internal.CallScope;
 import org.fornax4j.internal.LoadProgress;
 import org.fornax4j.NativeLibrary;
 import org.fornax4j.Scored;
@@ -100,7 +101,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
                 ADDRESS, ADDRESS, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
         static final MethodHandle CHAT_JSON = LIB.function("fornax_llama_chat_json", FunctionDescriptor.of(JAVA_INT,
-                ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS));
+                ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG));
         static final MethodHandle CREATE_MM = LIB.function("fornax_llama_create_mm",
                 FunctionDescriptor.of(ADDRESS, ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT));
         static final MethodHandle SUPPORTS_VISION = LIB.function("fornax_llama_supports_vision",
@@ -110,7 +111,8 @@ public final class LlamaModel implements FailableModel, GpuWork {
         static final MethodHandle AUDIO_SAMPLE_RATE = LIB.function("fornax_llama_audio_sample_rate",
                 FunctionDescriptor.of(JAVA_INT, ADDRESS));
         static final MethodHandle CHAT_JSON_MEDIA = LIB.function("fornax_llama_chat_json_media", FunctionDescriptor.of(JAVA_INT,
-                ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
+                ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS,
+                JAVA_LONG));
         static final MethodHandle MEDIA_MARKER = LIB.function("fornax_llama_media_marker", FunctionDescriptor.of(ADDRESS));
         static final MethodHandle DECIDE_JSON = LIB.function("fornax_llama_decide_json", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, ADDRESS, ADDRESS, ADDRESS, JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
@@ -128,7 +130,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
         static final MethodHandle CREATE_BATCHED = LIB.function("fornax_llama_create_batched",
                 FunctionDescriptor.of(ADDRESS, ADDRESS, JAVA_INT, JAVA_INT, JAVA_INT, JAVA_INT));
         static final MethodHandle BATCH_ADD_JSON = LIB.function("fornax_llama_batch_add_json",
-                FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS));
+                FunctionDescriptor.of(JAVA_INT, ADDRESS, ADDRESS, ADDRESS, JAVA_LONG));
         static final MethodHandle BATCH_ADD_RAW = LIB.function("fornax_llama_batch_add_raw", FunctionDescriptor.of(JAVA_INT,
                 ADDRESS, ADDRESS, JAVA_INT, JAVA_FLOAT, JAVA_FLOAT, JAVA_FLOAT, JAVA_INT, ADDRESS));
         static final MethodHandle BATCH_CANCEL = LIB.function("fornax_llama_batch_cancel", FunctionDescriptor.ofVoid(ADDRESS, JAVA_INT));
@@ -1380,8 +1382,10 @@ public final class LlamaModel implements FailableModel, GpuWork {
      * (fornax_llama.h lists them).
      * {@code cached_tokens} of the prompt's were kept from the model's (or slot's) last chat, whose prompt began the same
      * way, rather than read again: whole 512-token ubatches, so that the reply is the same to the last bit as a whole
-     * read's. A prompt with media, a recurrent or hybrid model's, and a sliding-window model's loaded without its full
-     * window cache ({@link #LlamaModel(String, String, int, int, int, boolean)}) are read whole (0).
+     * read's. A kept start is its caller's: only a chat for the same caller keeps it (on Fornax4j Server, each caller a
+     * plugin identifies, or else each API key, is a caller; calls from an application's own code are one caller), and
+     * another caller's reads its prompt whole. A prompt with media, a recurrent or hybrid model's, and a sliding-window
+     * model's loaded without its full window cache ({@link #LlamaModel(String, String, int, int, int, boolean)}) are read whole (0).
      *
      * <p>A model whose template has no tool-call format, which llama.cpp would drop the tools on, calls them through
      * Fornax4j's generic format ({@link GenericTools}): the answer is then streamed whole at the end, one tool is called
@@ -1395,6 +1399,18 @@ public final class LlamaModel implements FailableModel, GpuWork {
     }
 
     String chatJsonOn(Call call, String requestJson, List<Image> images, List<Audio> audio, Consumer<String> onContent) {
+        return chatJsonOn(call, CallScope.token(), requestJson, images, audio, onContent);
+    }
+
+    /**
+     * {@link #chatJsonOn(Call, String, List, List, Consumer)} for {@code caller}: the {@link CallScope} token of who the
+     * chat is for ({@link CallScope#NONE} for no one), read where the call runs (a {@link ModelThread} binds its
+     * caller's key there) or, in a worker, sent by the parent with the call. A kept prompt start is its caller's: the
+     * engine keeps one only for a chat with the same caller as the chat that left it, in the model's one sequence or
+     * in a slot, and no other caller's chat is given that slot for it (#1130).
+     */
+    String chatJsonOn(Call call, long caller, String requestJson, List<Image> images, List<Audio> audio,
+                      Consumer<String> onContent) {
         requireMode(Mode.CHAT, "chat");
         // tools on a template with no tool-call format, which llama.cpp would drop: Fornax4j's generic format instead.
         // An isolated model's worker does this (LlamaService calls chatJsonOn there): reading the template loads the
@@ -1402,8 +1418,8 @@ public final class LlamaModel implements FailableModel, GpuWork {
         String generic = remote != null ? null
                 : GenericTools.forModel(gguf.toString(), gguf, ChatTemplates.HERE, requestJson);
         if (generic != null) {
-            if (!GenericTools.callsTools(requestJson)) return chatJsonOn(call, generic, images, audio, onContent);
-            String reply = chatJsonOn(call, generic, images, audio, null);
+            if (!GenericTools.callsTools(requestJson)) return chatJsonOn(call, caller, generic, images, audio, onContent);
+            String reply = chatJsonOn(call, caller, generic, images, audio, null);
             return GenericTools.reply(reply, onContent, call.stopRequested());
         }
         // before the engine: a schema past what its grammar takes would cost minutes there, or crash it (Schemas)
@@ -1415,18 +1431,18 @@ public final class LlamaModel implements FailableModel, GpuWork {
             audio = audio.stream().map(a -> Audio.ofMono(pcm(a), audioRate)).toList();
         }
         if (remote != null) {
-            byte[] args = LlamaService.chatJsonArgs(requestJson, images, audio, onContent != null);
+            byte[] args = LlamaService.chatJsonArgs(caller, requestJson, images, audio, onContent != null);
             return LlamaService.decodeString(remote(call, "chatJson", args, onContent));
         }
         if (batcher != null) {
             if (!images.isEmpty()) throw noBatchedImages();
-            return batcher.run(call, () -> addJson(requestJson), onContent);
+            return batcher.run(call, () -> addJson(requestJson, caller), onContent);
         }
-        if (!images.isEmpty() || !audio.isEmpty()) return chatJsonMedia(call, requestJson, images, audio, onContent);
+        if (!images.isEmpty() || !audio.isEmpty()) return chatJsonMedia(call, caller, requestJson, images, audio, onContent);
         try (Arena a = Arena.ofConfined()) {
             MemorySegment out = a.allocate(ADDRESS);
             MemorySegment cb = callback(a, call, onContent);
-            int rc = (int) N.CHAT_JSON.invokeExact(handle, NativeLibrary.cString(a, requestJson), cb, MemorySegment.NULL, out);
+            int rc = (int) N.CHAT_JSON.invokeExact(handle, NativeLibrary.cString(a, requestJson), cb, MemorySegment.NULL, out, caller);
             return json(out, rc, call);
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         finally { SINK.remove(); }
@@ -1463,7 +1479,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
     }
 
     /** audio: mono at {@link #audioRate} already (chatJsonOn). */
-    private String chatJsonMedia(Call call, String requestJson, List<Image> images, List<Audio> audio,
+    private String chatJsonMedia(Call call, long caller, String requestJson, List<Image> images, List<Audio> audio,
                                  Consumer<String> onContent) {
         if (!images.isEmpty()) requireVision();
         try (Arena a = Arena.ofConfined()) {
@@ -1472,7 +1488,7 @@ public final class LlamaModel implements FailableModel, GpuWork {
             MemorySegment out = a.allocate(ADDRESS);
             MemorySegment cb = callback(a, call, onContent);
             int rc = (int) N.CHAT_JSON_MEDIA.invokeExact(handle, NativeLibrary.cString(a, requestJson), img.rgb, img.widths, img.heights,
-                    img.n, snd.pcm, snd.samples, snd.n, cb, MemorySegment.NULL, out);
+                    img.n, snd.pcm, snd.samples, snd.n, cb, MemorySegment.NULL, out, caller);
             return json(out, rc, call);
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
         finally { SINK.remove(); }
@@ -1819,10 +1835,11 @@ public final class LlamaModel implements FailableModel, GpuWork {
         return new IllegalStateException("audio isn't batched yet: load a model without slots for audio");
     }
 
-    private int addJson(String requestJson) {
+    /** caller: who it is for ({@link #chatJsonOn(Call, long, String, List, List, Consumer)}), read before the loop's thread runs this. */
+    private int addJson(String requestJson, long caller) {
         try (Arena a = Arena.ofConfined()) {
             MemorySegment seq = a.allocate(JAVA_INT);
-            return added((int) N.BATCH_ADD_JSON.invokeExact(handle, NativeLibrary.cString(a, requestJson), seq), seq);
+            return added((int) N.BATCH_ADD_JSON.invokeExact(handle, NativeLibrary.cString(a, requestJson), seq, caller), seq);
         } catch (RuntimeException | Error e) { throw e; } catch (Throwable t) { throw new RuntimeException(t); }
     }
 

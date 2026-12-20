@@ -3,6 +3,7 @@ package org.fornax4j.llama;
 import org.junit.jupiter.api.Test;
 import org.fornax4j.Scored;
 import org.fornax4j.Wire;
+import org.fornax4j.internal.CallScope;
 import org.fornax4j.llama.LlamaModel.EmbedOptions;
 import org.fornax4j.llama.LlamaModel.Image;
 import org.fornax4j.llama.LlamaModel.Options;
@@ -20,12 +21,15 @@ class LlamaServiceTest {
 
     @Test
     void chatJsonCompleteAndDecideArgumentsRoundTrip() {
-        var in = new Wire.In(LlamaService.chatJsonArgs("{\"messages\": []}", List.of(RED), List.of(), false));
-        assertEquals("{\"messages\": []}", in.string());
-        assertImages(List.of(RED), LlamaService.images(in));
-        assertFalse(in.bool());
+        var c = LlamaService.ChatJsonCall.read(new Wire.In(
+                LlamaService.chatJsonArgs(42L, "{\"messages\": []}", List.of(RED), List.of(), false)));
+        assertEquals(42L, c.caller());
+        assertEquals("{\"messages\": []}", c.request());
+        assertImages(List.of(RED), c.images());
+        assertEquals(List.of(), c.audio());
+        assertFalse(c.stream());
 
-        in = new Wire.In(LlamaService.completeArgs("<__media__> what?", List.of(), ODD, true));
+        var in = new Wire.In(LlamaService.completeArgs("<__media__> what?", List.of(), ODD, true));
         assertEquals("<__media__> what?", in.string());
         assertEquals(List.of(), LlamaService.images(in));
         assertEquals(ODD, LlamaService.options(in));
@@ -34,6 +38,26 @@ class LlamaServiceTest {
         in = new Wire.In(LlamaService.decideArgs("{\"labels\": [\"a\", \"b\"]}", List.of(RED)));
         assertEquals("{\"labels\": [\"a\", \"b\"]}", in.string());
         assertImages(List.of(RED), LlamaService.images(in));
+    }
+
+    /**
+     * Who a chat is for crosses to the worker as its caller's token (#1130): the same key's the same number each time,
+     * another key's another, and none bound is NONE; the worker reads back exactly what was sent, and compares nothing
+     * else of it.
+     */
+    @Test
+    void aChatsCallerCrossesToTheWorkerAsItsToken() {
+        var ada = CallScope.of("test", "ada-1130");
+        var bob = CallScope.of("test", "bob-1130");
+        long a1 = CallScope.call(ada, CallScope::token), a2 = CallScope.call(ada, CallScope::token);
+        long b1 = CallScope.call(bob, CallScope::token);
+        assertEquals(a1, a2, "the same caller, the same token");
+        assertNotEquals(a1, b1, "another caller, another token");
+        assertNotEquals(CallScope.NONE, a1);
+        assertEquals(CallScope.NONE, CallScope.token(), "none bound");
+        for (long caller : new long[]{a1, b1, CallScope.NONE, Long.MIN_VALUE, -1L})
+            assertEquals(caller, LlamaService.ChatJsonCall.read(new Wire.In(
+                    LlamaService.chatJsonArgs(caller, "{}", List.of(), List.of(), true))).caller());
     }
 
     @Test

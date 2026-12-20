@@ -1,7 +1,9 @@
 package org.fornax4j.internal;
 
+import java.security.SecureRandom;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
@@ -12,7 +14,8 @@ import java.util.function.Supplier;
  * in-process, or a host that binds none, which works as it did before there were keys.
  *
  * <p>A key is the same object for the same principal for the life of the process ({@link #of}), and says nothing of
- * who it is: compare keys with {@code ==} or {@link Object#equals}, nothing else. Work handed to another thread takes
+ * who it is: compare keys with {@code ==} or {@link Object#equals}, nothing else. Where a key can't go (native code, a
+ * worker process), its {@link Key#token} stands for it, compared the same way. Work handed to another thread takes
  * the key with it only if it is wrapped ({@link #wrap}); deferred work binds the key it was made with when it runs.
  * The host may bind a context of its own with the key ({@link #call(Bound, Supplier)}), which goes wherever the key
  * goes and which only the host reads ({@link #context()}): the request a call is for, say.
@@ -23,7 +26,20 @@ import java.util.function.Supplier;
 public final class CallScope {
     /** A principal, opaque. */
     public static final class Key {
-        private Key() {}
+        private final long token;
+
+        private Key() {
+            long t;
+            do { t = RANDOM.nextLong(); } while (t == NONE || !TOKENS.add(t));
+            this.token = t;
+        }
+
+        /**
+         * A number for this key, for where the key itself can't go (to native code, to a worker process, which compare
+         * it for equality only): random, made with the key, so it says nothing of the principal or of when it was
+         * first seen; never {@link #NONE}, and no other key's.
+         */
+        public long token() { return token; }
 
         @Override public String toString() { return "CallScope.Key@" + Integer.toHexString(System.identityHashCode(this)); }
     }
@@ -31,6 +47,12 @@ public final class CallScope {
     /** What is bound on a thread: a principal's key, and its host's context for the call, opaque here (null for none). */
     public record Bound(Key key, Object context) {}
 
+    /** {@link #token()}'s for no key bound. */
+    public static final long NONE = 0;
+
+    private static final SecureRandom RANDOM = new SecureRandom();
+    /** Every key's token: so no two keys have one. */
+    private static final Set<Long> TOKENS = ConcurrentHashMap.newKeySet();
     /** Each principal's key, made once: so a key is stable for the life of the process. */
     private static final ConcurrentHashMap<List<String>, Key> KEYS = new ConcurrentHashMap<>();
     private static final ThreadLocal<Bound> CURRENT = new ThreadLocal<>();
@@ -47,6 +69,12 @@ public final class CallScope {
     public static Key key() {
         Bound b = CURRENT.get();
         return b == null ? null : b.key();
+    }
+
+    /** The {@link Key#token} of the key bound on this thread; {@link #NONE} for none. */
+    public static long token() {
+        Key k = key();
+        return k == null ? NONE : k.token;
     }
 
     /** The host's context bound on this thread with its key; null for none. */

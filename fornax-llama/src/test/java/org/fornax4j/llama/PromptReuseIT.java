@@ -300,6 +300,32 @@ class PromptReuseIT {
         }
     }
 
+    /**
+     * A kept start belongs to its caller (#1130): the same prompt for another caller is read whole, cached_tokens 0,
+     * and its reply is a whole read's; for the same caller again it is kept. On the model's one sequence, and in slots,
+     * where the other caller's chat is not given the slot whose start it shares.
+     */
+    @Test
+    void aKeptStartIsItsCallersAlone() {
+        String path = path(REPO, FILE);
+        var ada = org.fornax4j.internal.CallScope.of("test", "ada-prompt-reuse");
+        var bob = org.fornax4j.internal.CallScope.of("test", "bob-prompt-reuse");
+        String r = request(messages(facts(130, -1), "Where does the blue lynx number 7 live?"));
+        for (int slots : new int[]{1, 2}) {
+            Supplier<LlamaModel> load = () -> new LlamaModel(path, -1, CONTEXT, slots);
+            try (LlamaModel model = load.get()) {
+                Reply a = org.fornax4j.internal.CallScope.call(ada, () -> chat(model, r));
+                assertEquals(0, a.cached());
+                Reply b = sameAsCold(load, r, org.fornax4j.internal.CallScope.call(bob, () -> chat(model, r)));
+                assertEquals(0, b.cached(), slots + " slots: another caller's start is none of this one's");
+                assertEquals(kept(a.prompt(), a.prompt()), sameAsCold(load, r,
+                        org.fornax4j.internal.CallScope.call(slots == 1 ? bob : ada, () -> chat(model, r))).cached(),
+                        slots + " slots: the same caller's kept");
+                assertEquals(0, chat(model, r).cached(), slots + " slots: no caller is a caller of its own");
+            }
+        }
+    }
+
     /** A chat with an image is read whole, and the text chat after it keeps nothing of it. Qwen3-VL 4B. */
     @Test
     void aPromptWithMediaIsReadWhole() {

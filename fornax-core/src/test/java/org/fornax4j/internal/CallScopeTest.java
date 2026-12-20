@@ -2,6 +2,8 @@ package org.fornax4j.internal;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.HashSet;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -25,6 +27,24 @@ class CallScopeTest {
             assertSame(ada, CallScope.key(), "the outer one again");
         });
         assertNull(CallScope.key());
+    }
+
+    /**
+     * A key's token stands for it where the key can't go (native code, a worker): the same key's is the same, no two
+     * keys' are, none is NONE, and it is what token() gives where the key is bound.
+     */
+    @Test void aKeysTokenIsItsAloneAndStable() {
+        var ada = CallScope.of("IDENTIFIED", "ada");
+        assertEquals(ada.token(), CallScope.of("IDENTIFIED", "ada").token());
+        assertEquals(CallScope.NONE, CallScope.token(), "nothing bound");
+        assertEquals(ada.token(), CallScope.call(ada, CallScope::token));
+        Set<Long> tokens = new HashSet<>();
+        for (int i = 0; i < 1000; i++) {
+            long t = CallScope.of("test-token", "k" + i).token();
+            assertNotEquals(CallScope.NONE, t);
+            assertTrue(tokens.add(t), "each key's own");
+        }
+        assertFalse(tokens.contains(ada.token()));
     }
 
     @Test void anotherThreadHasItOnlyWhenWrapped() throws Exception {

@@ -51,6 +51,17 @@ class StubEngines implements Engines {
     volatile java.time.Duration queuedFor = java.time.Duration.ZERO;
     /** The usage's prompt_tokens_details.cached_tokens, as llama's chats count them, or null for none (other engines). */
     volatile Integer cachedTokens;
+    /**
+     * When set, a chat keeps its prompt for the next, as llama's do, for its caller alone (#1130): cached_tokens is the
+     * prompt's 7 when the chat before was the same caller's ({@link org.fornax4j.internal.CallScope#key}, bound where
+     * the server calls the engine) with the same messages, else 0.
+     */
+    volatile boolean keepsByCaller;
+    private boolean kept;                                   // guarded by this: whether a chat has left its prompt
+    private org.fornax4j.internal.CallScope.Key keptFor;    // guarded by this: its caller
+    private Object keptMessages;                            // guarded by this: its messages
+    /** Each chat's caller, as the engine saw it bound ("none" for none). */
+    final List<Object> callers = new CopyOnWriteArrayList<>();
     volatile long pieceDelayMillis;
     /** Thrown by chat after this many pieces have been sent (a model failing mid-reply), or null for none. */
     volatile RuntimeException failure;
@@ -142,6 +153,18 @@ class StubEngines implements Engines {
         checkChat(model, images, tools);
         requests.add(requestJson);
         models.add(model);
+        var caller = org.fornax4j.internal.CallScope.key();
+        callers.add(caller == null ? "none" : caller);
+        Integer cached = cachedTokens;
+        if (keepsByCaller) {
+            Object messages = org.fornax4j.Json.get(org.fornax4j.Json.parse(requestJson), "messages");
+            synchronized (this) {
+                cached = kept && keptFor == caller && messages.equals(keptMessages) ? 7 : 0;
+                kept = true;
+                keptFor = caller;
+                keptMessages = messages;
+            }
+        }
         java.time.Duration load = coldLoad;
         coldLoad = null;
         if (load != null) {
@@ -197,7 +220,7 @@ class StubEngines implements Engines {
                 + (reasoning.isEmpty() ? "" : ", \"reasoning_content\": " + org.fornax4j.Json.quote(String.join("", reasoning)))
                 + (toolCalls == null ? "" : ", \"tool_calls\": " + toolCalls) + "}, \"finish_reason\": \"" + finish
                 + "\", \"usage\": {\"prompt_tokens\": 7, \"completion_tokens\": " + pieces.size()
-                + (cachedTokens == null ? "" : ", \"prompt_tokens_details\": {\"cached_tokens\": " + cachedTokens + "}") + "}"
+                + (cached == null ? "" : ", \"prompt_tokens_details\": {\"cached_tokens\": " + cached + "}") + "}"
                 + (timings == null ? "" : ", \"timings\": " + timings)
                 + (logprobs ? ", \"logprobs\": [" + String.join(", ", tokens) + "]" : "") + "}";
     }

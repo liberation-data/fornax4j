@@ -173,6 +173,7 @@ struct fornax_llama_slot {
     size_t fed = 0;                                 // prompt tokens decoded so far, those kept from the last request's too
     size_t alone = 0;                               // of them, those decoded as a whole read does: see keep_prompt
     int cached = 0;                                 // prompt tokens kept from the slot's last request (#1043)
+    uint64_t caller = 0;                            // whose request it is (fornax_llama_batch_add_json's caller)
     llama_token next = LLAMA_TOKEN_NULL;            // sampled, to decode in the next step
     int pos = 0, generated = 0, max_tokens = -1, i_batch = -1, n_adding = 0;
     std::string raw, sent_content, text;            // text: a raw prompt's output
@@ -205,6 +206,8 @@ struct fornax_llama {
     // For each sequence (one, or a batched handle's slots): the start of its last chat prompt that its memory holds as a
     // whole read of a prompt beginning with it would leave it (keep_prompt), for the next chat to keep (#1043).
     std::vector<std::vector<llama_token>> kept = std::vector<std::vector<llama_token>>(1);
+    // For each sequence, the caller whose chat left its kept start (#1130): a start is kept only for the same caller.
+    std::vector<uint64_t> kept_for = std::vector<uint64_t>(1);
     // A chat context's sliding-window cache is as large as the context (swa_full, full_window_cache), as it is unless the
     // load said otherwise: a sliding-window model keeps a prompt's start only then (keeps_prompts).
     bool swa_full = false;
@@ -354,9 +357,10 @@ void full_window_cache(fornax_llama * h, llama_context_params & cp, int swa_full
 }
 
 // How many of prompt's first tokens sequence seq keeps from its last chat: the start the two share, in whole ubatches,
-// short of the prompt's last token (decoded, it gives the logits).
-int kept_tokens(const fornax_llama * h, int seq, const std::vector<llama_token> & prompt) {
-    if (!keeps_prompts(h) || prompt.empty()) return 0;
+// short of the prompt's last token (decoded, it gives the logits). A kept start belongs to the caller whose chat left
+// it (#1130): another caller's chat keeps none of it, however much the two share.
+int kept_tokens(const fornax_llama * h, int seq, const std::vector<llama_token> & prompt, uint64_t caller) {
+    if (!keeps_prompts(h) || prompt.empty() || h->kept_for[seq] != caller) return 0;
     const auto & k = h->kept[seq];
     size_t n = 0;
     while (n < k.size() && n + 1 < prompt.size() && k[n] == prompt[n]) n++;
@@ -364,11 +368,13 @@ int kept_tokens(const fornax_llama * h, int seq, const std::vector<llama_token> 
     return (int) (n / u * u);
 }
 
-// Sequence seq's memory with prompt's first `cached` tokens kept (kept_tokens) and the rest taken off, or emptied for
-// none; returns the tokens kept. Until keep_prompt, it keeps no more than those.
-int keep_start(fornax_llama * h, int seq, const std::vector<llama_token> & prompt, int cached) {
+// Sequence seq's memory with prompt's first `cached` tokens kept (kept_tokens, for this caller) and the rest taken off,
+// or emptied for none; returns the tokens kept. Until keep_prompt, it keeps no more than those, and what it keeps from
+// then on is this caller's.
+int keep_start(fornax_llama * h, int seq, const std::vector<llama_token> & prompt, int cached, uint64_t caller) {
     llama_memory_t mem = llama_get_memory(h->ctx);
     h->kept[seq].clear();
+    h->kept_for[seq] = caller;
     if (cached > 0 && llama_memory_seq_rm(mem, seq, cached, -1)) {
         h->kept[seq].assign(prompt.begin(), prompt.begin() + cached);
         return cached;
@@ -1040,7 +1046,7 @@ std::string chat_response(common_chat_session & session, std::string finish, int
 // fornax_llama_chat_json, with the images and audio that {"type": "image" | "audio", "index": i} parts refer to.
 int chat_json_impl(fornax_llama * h, const char * request_json, const std::vector<mtmd_bitmap *> & images,
                    const std::vector<mtmd_bitmap *> & audio, fornax_llama_token_cb cb, void * user,
-                   char ** out_response_json) {
+                   char ** out_response_json, uint64_t caller) {
     *out_response_json = nullptr;
     if (int rc = require_generative(h); rc != 0) return rc;
     chat_sampler_ptr smpl;
@@ -1088,7 +1094,7 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
         if (with_media) {
             if (int rc = eval_chunks(h, chunks.get(), &pos, &cells); rc != 0) return rc;
         } else {
-            cached = keep_start(h, 0, prompt, kept_tokens(h, 0, prompt));
+            cached = keep_start(h, 0, prompt, kept_tokens(h, 0, prompt, caller), caller);
             cur.assign(prompt.begin() + cached, prompt.end());
             pos = cells = cached;
             read = n_prompt - cached;
@@ -1680,14 +1686,14 @@ void fail_slot(fornax_llama * h, int seq, int rc, fornax_llama_done_cb done, voi
 }
 
 // A free slot for a new request, or minus the error code (with the error set): for a chat (its slot given), the one that
-// keeps the most of its prompt from its last chat; else, and between equals, the one that keeps least, so that another
-// prompt's start stays for its next chat (#1043).
+// keeps the most of its prompt from its caller's last chat there (another caller's start counts as none, #1130); else,
+// and between equals, the one that keeps least, so that another prompt's start stays for its next chat (#1043).
 int free_slot(fornax_llama * h, const fornax_llama_slot * chat = nullptr) {
     if (h->slots.empty()) return -fail("this model wasn't loaded with slots (fornax_llama_create_batched)", 16);
     int best = -1, best_kept = 0;
     for (size_t i = 0; i < h->slots.size(); i++) {
         if (h->slots[i].busy) continue;
-        const int k = chat && chat->session ? kept_tokens(h, (int) i, chat->prompt) : 0;
+        const int k = chat && chat->session ? kept_tokens(h, (int) i, chat->prompt, chat->caller) : 0;
         if (best < 0 || k > best_kept || (k == best_kept && h->kept[i].size() < h->kept[best].size())) {
             best = (int) i;
             best_kept = k;
@@ -1707,7 +1713,7 @@ int start_slot(fornax_llama * h, int seq, fornax_llama_slot && s) {
         return fail("empty prompt", 1);
     }
     s.busy = true;
-    s.cached = keep_start(h, seq, s.prompt, s.session ? kept_tokens(h, seq, s.prompt) : 0);
+    s.cached = keep_start(h, seq, s.prompt, s.session ? kept_tokens(h, seq, s.prompt, s.caller) : 0, s.caller);
     s.fed = s.alone = (size_t) s.cached;
     s.pos = s.cached;
     h->slots[seq] = std::move(s);
@@ -1797,8 +1803,8 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
 }
 
 int fornax_llama_chat_json(fornax_llama * h, const char * request_json, fornax_llama_token_cb cb, void * user,
-                         char ** out_response_json) {
-    return chat_json_impl(h, request_json, {}, {}, cb, user, out_response_json);
+                         char ** out_response_json, uint64_t caller) {
+    return chat_json_impl(h, request_json, {}, {}, cb, user, out_response_json, caller);
 }
 
 fornax_llama * fornax_llama_create_mm(const char * model_path, const char * mmproj_path, int n_gpu_layers, int n_ctx,
@@ -1876,7 +1882,7 @@ int fornax_llama_complete_images(fornax_llama * h, const char * prompt, const un
 
 int fornax_llama_chat_json_images(fornax_llama * h, const char * request_json, const unsigned char ** rgb,
                                 const uint32_t * widths, const uint32_t * heights, int n_images,
-                                fornax_llama_token_cb cb, void * user, char ** out_response_json) {
+                                fornax_llama_token_cb cb, void * user, char ** out_response_json, uint64_t caller) {
     *out_response_json = nullptr;  // before the model's breaker can refuse the call
     // Outside the breaker, as fornax_llama_complete's: refusing a slots or pooled model must not trip it.
     if (int rc = require_generative(h); rc != 0) return rc;
@@ -1884,14 +1890,14 @@ int fornax_llama_chat_json_images(fornax_llama * h, const char * request_json, c
     std::vector<mtmd::bitmap_ptr> bmps;
     try { bmps = rgb_bitmaps(rgb, widths, heights, n_images); }
     catch (const std::exception & e) { return fail(e.what(), 11); }
-    return chat_json_impl(h, request_json, raw(bmps), {}, cb, user, out_response_json);
+    return chat_json_impl(h, request_json, raw(bmps), {}, cb, user, out_response_json, caller);
     });
 }
 
 int fornax_llama_chat_json_media(fornax_llama * h, const char * request_json, const unsigned char ** rgb,
                                const uint32_t * widths, const uint32_t * heights, int n_images, const float ** pcm,
                                const uint32_t * n_samples, int n_audio, fornax_llama_token_cb cb, void * user,
-                               char ** out_response_json) {
+                               char ** out_response_json, uint64_t caller) {
     *out_response_json = nullptr;  // before the model's breaker can refuse the call
     // Outside the breaker, as fornax_llama_complete's: refusing a slots or pooled model must not trip it.
     if (int rc = require_generative(h); rc != 0) return rc;
@@ -1901,7 +1907,7 @@ int fornax_llama_chat_json_media(fornax_llama * h, const char * request_json, co
         imgs = rgb_bitmaps(rgb, widths, heights, n_images);
         sounds = pcm_bitmaps(h, pcm, n_samples, n_audio);
     } catch (const std::exception & e) { return fail(e.what(), 11); }
-    return chat_json_impl(h, request_json, raw(imgs), raw(sounds), cb, user, out_response_json);
+    return chat_json_impl(h, request_json, raw(imgs), raw(sounds), cb, user, out_response_json, caller);
     });
 }
 
@@ -2033,6 +2039,7 @@ fornax_llama * fornax_llama_create_batched(const char * model_path, int n_gpu_la
     }
     h->slots.resize(n_slots);
     h->kept.resize(n_slots);
+    h->kept_for.resize(n_slots);
     return h;
 }
 
@@ -2040,11 +2047,12 @@ int fornax_llama_n_slots(fornax_llama * h) { return (int) h->slots.size(); }
 
 int fornax_llama_n_ctx_slot(fornax_llama * h) { return h->slots.empty() ? (int) llama_n_ctx(h->ctx) : (int) llama_n_ctx_seq(h->ctx); }
 
-int fornax_llama_batch_add_json(fornax_llama * h, const char * request_json, int * out_seq) {
+int fornax_llama_batch_add_json(fornax_llama * h, const char * request_json, int * out_seq, uint64_t caller) {
     *out_seq = -1;  // before the model's breaker can refuse the call
     return on_handle_no_compute(h, "chat", [&]() -> int {
     if (int seq = free_slot(h); seq < 0) return -seq;
     fornax_llama_slot s;
+    s.caller = caller;
     try {
         common_json req = common_json::parse(request_json);
         s.session = std::make_unique<common_chat_session>(h->tmpls.get(), h->vocab, chat_inputs(req));
