@@ -361,6 +361,34 @@ no caller to decide for. Its listing (`fornax().models()`) leaves out each model
 every caller. What is trusted, as the server itself is: code in the server's JVM that uses fornax-core directly, and anyone
 who can write the model cache, the model files or the server's files as the server's own OS user.
 
+## Required plugins
+
+The plugins file can go missing, or lose a plugin's lines, and a server started then runs without that plugin. To
+stop that, name the plugins the server must have when you start it, apart from the file:
+
+```sh
+fornax server --require-plugin rules:caller,decision,record --require-plugin models-list
+```
+
+Each `--require-plugin NAME[:POINT,...]` (the builder's `requirePlugin(name, points)`, with `FornaxServer.Point`)
+names a plugin that must be loaded and must start, and, for each `POINT` (`caller`, `decision` or `record`), be the
+plugin the plugins file names for it. A name given again adds its points. A plugin not loaded, or not the one named for
+a point, stops the server before any plugin starts or any model loads, the error saying which plugin and what is
+missing:
+
+```text
+plugin rules is required for decision, but the plugins file names no decision
+plugin rules is required for decision, but the plugins file names plugin other for decision
+plugin rules is required, but the plugins file names no plugin rules
+plugin rules is required, but the server has no plugins file
+```
+
+A required plugin whose `start` throws stops the start, as any plugin's does.
+
+A required plugin is matched by its name, not by its jar or its code, so whoever can edit the plugins file can still
+put another jar under that name. Keep the plugins file, and the jars it names, writable only by those you'd let choose
+the server's plugins, as for any plugin.
+
 ## Testing a plugin
 
 A plugin's integration test can run a real server, and the plugin's own code unchanged, without native libraries or

@@ -1410,6 +1410,9 @@ fornax server [-m MODEL]... [options]
                        sharing its models (default: plugins/plugins.properties in --data-dir, if it
                        is there); the file and its folders must be root's or the server's user's,
                        written by no one else; see the server guide's Plugins
+  --require-plugin NAME[:POINT,...]
+                       refuse to start unless the plugin NAME is loaded, starts, and is the one the
+                       plugins file names for each POINT (caller, decision or record); repeat for more
   --allowed-models F   run only the models the file F lists: one to a line, each a model's id as
                        GET /v1/models lists it, or the SHA-256 of its main file (# for a comment);
                        others are refused (403) before anything loads; read once, at start; the file

@@ -311,10 +311,12 @@ public final class FornaxServer implements AutoCloseable {
         // a plugin refused (its jar not the one pinned, a name taken twice): before the port is taken and the pool made
         List<Plugins.Spec> wanted = new ArrayList<>();
         Access.Settings accessSettings = b.access;
+        Access.Settings fromFile = null;   // the plugins file's points, said apart from the builder's in checkRequired
         if (b.pluginsFile != null) {
             var contents = PluginsFile.contents(b.pluginsFile);
             contents.entries().forEach(e -> wanted.add(Plugins.Spec.of(e)));
-            accessSettings = accessSettings.with(contents.access());
+            fromFile = contents.access();
+            accessSettings = accessSettings.with(fromFile);
         }
         wanted.addAll(b.given);
         this.plugins = Plugins.load(wanted, keys != null, log);
@@ -324,6 +326,9 @@ public final class FornaxServer implements AutoCloseable {
         Engines made = null;   // the engines made here, closed if the build fails after them (a test's own are its own)
         Access madeAccess = null;
         try {
+            // a required plugin not loaded, or not the one named for a point it is required for: before any plugin is
+            // asked for a point or starts, and before the pool is made
+            checkRequired(b.required, plugins.loaded(), accessSettings, fromFile);
             // a supplier named that no plugin supplies, or an allowed-models file refused: before the pool is made
             this.access = madeAccess = Access.of(accessSettings, plugins.loaded(), b.clock, log);
             this.maxBody = Math.min(b.maxBodyBytes, Integer.MAX_VALUE - 8);   // an array's most
@@ -383,6 +388,34 @@ public final class FornaxServer implements AutoCloseable {
     }
 
     public static Builder builder() { return new Builder(); }
+
+    /**
+     * Checks that each plugin {@code required} names is loaded, and named for each point it is required for
+     * ({@link Builder#requirePlugin}).
+     *
+     * @param named    the points named, by the plugins file and the builder together
+     * @param fromFile the points the plugins file names; null for a server without one, whose points are the builder's
+     * @throws IllegalArgumentException naming the first plugin that isn't, and what is missing
+     */
+    static void checkRequired(Map<String, Set<Point>> required, List<Plugins.Loaded> loaded, Access.Settings named,
+                              Access.Settings fromFile) {
+        for (var e : required.entrySet()) {
+            String name = e.getKey();
+            if (loaded.stream().noneMatch(l -> l.name().equals(name)))
+                throw new IllegalArgumentException("plugin " + name + " is required, but " + (fromFile != null
+                        ? "the plugins file names no plugin " + name : "the server has no plugins file"));
+            for (Point p : e.getValue()) {
+                String point = p.name().toLowerCase(Locale.ROOT);
+                String at = p.of(named);
+                if (name.equals(at)) continue;
+                // said as where it was named: the builder's own (decisionFrom) when the file names none for it
+                String by = fromFile != null && (at == null || p.of(fromFile) != null) ? "the plugins file names "
+                        : at == null ? "the server's settings name " : "the builder's " + point + "From names ";
+                throw new IllegalArgumentException("plugin " + name + " is required for " + point + ", but " + by
+                        + (at == null ? "no " + point : "plugin " + at + (by.startsWith("the builder") ? "" : " for " + point)));
+            }
+        }
+    }
 
     /**
      * What a request's key is checked against: the API key's SHA-256 as {@value ApiKeys#DEFAULT_NAME} (the key itself
@@ -2505,6 +2538,28 @@ public final class FornaxServer implements AutoCloseable {
         JITLLM
     }
 
+    /**
+     * A point a plugin supplies the server at, as the plugins file's line of the same name in lower case names its
+     * plugin: {@code caller}, {@code decision} or {@code record} ({@link Builder#requirePlugin}).
+     */
+    public enum Point {
+        /** Who each request is for ({@code ServerPlugin.identifier()}, {@link Builder#callerFrom}). */
+        CALLER,
+        /** Who may do what with which model ({@code ServerPlugin.accessPolicy()}, {@link Builder#decisionFrom}). */
+        DECISION,
+        /** What each request did ({@code ServerPlugin.usageRecorder()}, {@link Builder#recordFrom}). */
+        RECORD;
+
+        /** The plugin {@code s} names for this point; null for none. */
+        String of(Access.Settings s) {
+            return switch (this) {
+                case CALLER -> s.caller();
+                case DECISION -> s.decision();
+                case RECORD -> s.record();
+            };
+        }
+    }
+
     /** How the server is set up. Every setting has a default: {@code FornaxServer.builder().build().start()} serves on 127.0.0.1:54154. */
     public static final class Builder {
         private String host = "127.0.0.1";
@@ -2547,6 +2602,8 @@ public final class FornaxServer implements AutoCloseable {
         private Access.Settings access = Access.Settings.NONE;
         /** The plugins given to {@link #plugin}, in order. */
         private final List<Plugins.Spec> given = new ArrayList<>();
+        /** The plugins given to {@link #requirePlugin}, each with the points it is required for. */
+        private final Map<String, Set<Point>> required = new LinkedHashMap<>();
         private Duration pluginStopTimeout = Plugins.STOP_TIMEOUT;
         /** The routes given to {@link #route}, by path. */
         private final Map<String, AppRoute> appRoutes = new LinkedHashMap<>();
@@ -2696,6 +2753,34 @@ public final class FornaxServer implements AutoCloseable {
          */
         public Builder allowedModels(java.nio.file.Path file) {
             access = new Access.Settings(access.caller(), access.decision(), access.record(), file);
+            return this;
+        }
+
+        /**
+         * A plugin the server must have ({@code fornax server --require-plugin NAME[:POINT,...]}): given apart from the
+         * {@link #plugins} file, so that a file gone missing, or one that has lost a plugin's lines, stops the server
+         * rather than leaving it to run without that plugin. {@link #build} fails, naming the plugin and what is
+         * missing, unless a plugin of that name is loaded (from the plugins file, or given to {@link #plugin}) and
+         * named for each of {@code points} (the plugins file's {@code caller}, {@code decision} and {@code record}
+         * lines, or {@link #callerFrom} and the rest); this is checked before any plugin starts or is asked for a point. A plugin's start
+         * that throws fails {@link FornaxServer#start}, as every plugin's does, so a server that starts has started
+         * each one. A name given again adds its points to those given before.
+         *
+         * @param name   the plugin's name
+         * @param points the points it must be named for; empty for none, the plugin then only loaded and started
+         * @throws NullPointerException     for a null name, points or point
+         * @throws IllegalArgumentException for a name that isn't 1 to 64 lower-case letters, digits and hyphens,
+         *                                  starting with a letter or a digit
+         */
+        public Builder requirePlugin(String name, Set<Point> points) {
+            Objects.requireNonNull(name, "name");
+            Objects.requireNonNull(points, "points");
+            if (!PluginsFile.NAME.matcher(name).matches())
+                throw new IllegalArgumentException("a required plugin is named " + HostedPlugin.Log.oneLine(name)
+                        + ": a plugin's name is from 1 to 64 lower-case letters, digits and hyphens, starting with a "
+                        + "letter or a digit");
+            for (Point p : points) Objects.requireNonNull(p, "point");
+            required.computeIfAbsent(name, n -> java.util.EnumSet.noneOf(Point.class)).addAll(points);
             return this;
         }
 
