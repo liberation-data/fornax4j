@@ -1453,4 +1453,55 @@ class AccessTest {
         assertEquals(e.actions().size(), e.asked().stream().filter(b -> b).count(), "each asked: " + e.asked());
         assertNull(records.poll(500, TimeUnit.MILLISECONDS), "recorded once");
     }
+
+    /**
+     * Ending a call waits for a decide on it still in hand-over, through an interrupt (kept for after), until the
+     * hand-over is final; then no decide enters it, and ending it again is at once.
+     */
+    @Test void endingACallWaitsForADecideInHandOver() throws Exception {
+        Access.Call c = new Access.Call(Caller.of("alice"), "r", java.time.Instant.now());
+        Access.Decided d = c.enter(new Action("run", "chat", CHAT, null, c.id));
+        assertNotNull(d, "entered");
+        boolean[] stillInterrupted = {false};
+        Thread ending = Thread.ofPlatform().start(() -> {
+            c.end();
+            stillInterrupted[0] = Thread.currentThread().isInterrupted();
+        });
+        ending.join(200);
+        assertTrue(ending.isAlive(), "waits for the decide in hand-over");
+        ending.interrupt();
+        ending.join(200);
+        assertTrue(ending.isAlive(), "waits through an interrupt");
+        assertTrue(d.handOver.begin(), "handed over");
+        ending.join(10_000);
+        assertFalse(ending.isAlive(), "ended once the hand-over was final");
+        assertTrue(stillInterrupted[0], "its interrupt kept");
+        assertFalse(d.handOver.giveUp(), "final: settled once");
+        assertNull(c.enter(new Action("run", "chat", OTHER, null, c.id)), "none enters once ended");
+        assertEquals(1, c.actions.size());
+        assertTrue(c.actions.getFirst().handOver.began());
+        c.end();   // at once
+    }
+
+    /** The server's own work ({@link Access#runAs}) ends its call as it returns: work it left running decides no more. */
+    @Test void workLeftRunningByRunAsDecidesNoMore() throws Exception {
+        withRules();
+        Access access = server.access();
+        int before = asked.size();
+        Access.Call[] bound = {null};
+        access.runAs(Access.SERVER, null, () -> {
+            bound[0] = Access.current();
+            access.check(resolved(CHAT), org.fornax4j.Gate.Kind.RUN);
+        });
+        ApiError e = decideOn(access, bound[0], resolved(OTHER));
+        assertNotNull(e, "refused");
+        assertEquals(503, e.status);
+        assertEquals("the request has ended", e.getMessage());
+        assertEquals(before + 1, asked.size(), "the policy asked only of the decision made as it ran");
+        Event r;
+        do { r = records.poll(10, TimeUnit.SECONDS); } while (r != null && !r.request().equals(bound[0].id));
+        assertNotNull(r, "recorded");
+        assertEquals(List.of(CHAT), r.actions().stream().map(Action::model).toList());
+        assertEquals(List.of(true), r.asked());
+    }
 }

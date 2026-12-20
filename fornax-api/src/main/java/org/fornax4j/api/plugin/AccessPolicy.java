@@ -15,8 +15,8 @@ import java.time.Duration;
  * throws after that is ignored: the request fails with a 503, even where its late answer is an allow. A plugin that
  * keeps its own record of what it allowed should take each request's outcome from the {@link Event} its
  * {@link UsageRecorder} is given, not from its {@code decide} having returned: {@link Event#asked} marks the actions
- * it was asked, and it isn't asked of a request once that request's event is made (a 503 then). A policy should
- * respond to the
+ * it was asked, and it isn't asked of a request once that request has ended, its event made (a 503 then). A policy
+ * should respond to the
  * interrupt, as blocking calls that throw {@link InterruptedException} do, or by checking {@link Thread#interrupted()}
  * : a call still running holds one of its 64 places until it ends. A policy that waits on something of its own (a
  * service it asks, a lock) should bound that wait below the limit, so that it answers, allow or refuse, in time.
