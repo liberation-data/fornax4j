@@ -1139,7 +1139,8 @@ model (one that failed, loaded anew with it) saves that size too. A pin that is 
 Pins are absolute, so the file says what you pinned, not only what is pinned now. A saved pin that can't be honoured
 at start (the model isn't on disk, say on a disk not mounted yet or while it is downloaded again; its name names
 nothing here; it doesn't fit the pin cap or the budget; or its load fails) is logged with the reason and kept, and the
-server starts without it. The next start that can pins it again. Meanwhile `GET /v1/models` lists it, if its model is
+server starts without it. Those `--allowed-models` or a plugin's rules refuse are kept too, and logged together in one
+line that counts them and names the first ten, without their reasons. The next start that can pins it again. Meanwhile `GET /v1/models` lists it, if its model is
 on disk, with `"pinned": true` and state `not_loaded`, and so does every model route's answer, errors included, and
 a request's `model_not_loaded` 409 with `--load explicit`. A load
 of it is a pin, so the pin is honoured as soon as it can be: `POST /load`, a request's load with `--load on-request`
