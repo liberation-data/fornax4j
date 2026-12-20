@@ -372,8 +372,9 @@ fornax server --require-plugin rules:caller,decision,record --require-plugin mod
 
 Each `--require-plugin NAME[:POINT,...]` (the builder's `requirePlugin(name, points)`, with `FornaxServer.Point`)
 names a plugin that must be loaded and must start, and, for each `POINT` (`caller`, `decision` or `record`), be the
-plugin the plugins file names for it. A name given again adds its points. The server refuses to start otherwise, saying
-which plugin and what is missing, before any plugin starts or any model loads:
+plugin the plugins file names for it. A name given again adds its points. A plugin not loaded, or not the one named for
+a point, stops the server before any plugin starts or any model loads, the error saying which plugin and what is
+missing:
 
 ```text
 plugin rules is required for decision, but the plugins file names no decision

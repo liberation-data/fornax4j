@@ -30,6 +30,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
@@ -972,12 +973,14 @@ class AccessTest {
         assertEquals("plugin rules is required for record, but the server's settings name no record", e.getMessage());
     }
 
-    /** A required plugin's name is a plugin's name: anything else is refused as it is given. */
+    /** A required plugin's name is a plugin's name, and its points none null: anything else is refused as it is given. */
     @Test void aRequiredPluginsNameIsAPluginsName() {
         for (String bad : List.of("", "Rules", "-rules", "a b"))
             assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().requirePlugin(bad, Set.of()), bad);
         assertThrows(NullPointerException.class, () -> FornaxServer.builder().requirePlugin(null, Set.of()));
         assertThrows(NullPointerException.class, () -> FornaxServer.builder().requirePlugin("rules", null));
+        assertThrows(NullPointerException.class, () -> FornaxServer.builder().requirePlugin("rules",
+                Collections.singleton(null)));
     }
 
     /** A required plugin whose start throws stops the start, as any plugin's does. */
@@ -986,6 +989,14 @@ class AccessTest {
         var e = assertThrows(IllegalStateException.class, () -> start(b -> rules(b).decisionFrom("rules")
                 .requirePlugin("rules", Set.of(FornaxServer.Point.DECISION))));
         assertTrue(e.getMessage().startsWith("plugin rules failed to start"), e.getMessage());
+    }
+
+    /** A plugin required for no point, loaded and started, meets the requirement: the server starts. */
+    @Test void aRequirementOfNoPointIsMetByThePluginLoaded() throws Exception {
+        var started = new java.util.concurrent.atomic.AtomicBoolean();
+        onStart = ctx -> started.set(true);
+        start(b -> rules(b).requirePlugin("rules", Set.of()));
+        assertTrue(started.get(), "started");
     }
 
     /** With every required plugin loaded and named for its points, the server starts and runs as without the requirement. */
