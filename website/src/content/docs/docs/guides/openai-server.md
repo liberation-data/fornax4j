@@ -185,7 +185,10 @@ not at its start), `parked_ms` in all, `longest_park_ms`, `max_park_steps`, the 
 run, and `starved_steps`, the steps a starved batch call ran
 ([batch work's bound](/docs/guides/model-pool/#sharing-the-gpu)), and `last_job`, the last batch or background
 call's yields, once it is done: `{"what": "IMAGE:flux2-klein", "yield_points": 16, "yields": 5, "waited_ms":
-3200.0, "longest_park_ms": 1100.0, "max_park_steps": 0, "starved_steps": 0}` (`null` before the first).
+3200.0, "longest_park_ms": 1100.0, "max_park_steps": 0, "starved_steps": 0, "parks": 6, "parked_ms": 2900.0}` (`null`
+before the first). `waited_ms` is all of its wait for the GPU; `parks` and `parked_ms` are its parks, at its start and
+between its steps, and the time in them, without its wait for another batch call to finish. (Next release, 0.4.7:
+until then `last_job` has no `parks` or `parked_ms`.)
 `plugins` lists the [plugins](/docs/guides/server-plugins/) it runs, each `{"name", "version", "url"}` (`url` where
 its own listener serves, `null` for none; `version` `null` where it doesn't say), `[]` for none.
 `devices` names the devices models run on, as `fornax info` does, each as
@@ -252,6 +255,36 @@ than once, or as a list, it is the lowest of its values, so a proxy can add `bac
 value, on any route, is a `400` whose `param` is `X-Fornax-Priority`. A server from before the header ignores it. fornax-api's
 `RemoteServer` sends it for calls made inside `Priority.where(...)`.
 
+Each request's line in the server's log says the class its work ran at, and how long it waited at the GPU's gate:
+`POST /v1/images/generations 200 412.30s batch parked 318.0s/12 starved 4`. After the status and the time comes the
+class its engine calls ran at (their kind's, lowered by the header; the lowest of them, where one request's calls
+differ), or, for a request that runs no model, the class it asked for, if any. Then `parked 318.0s/12`: the time its
+calls spent parked at the [GPU gate](/docs/guides/model-pool/#sharing-the-gpu), in all, and over how many parks, at
+their start or between two of their steps; then `starved 4`, the steps they ran starved
+([batch work's bound](/docs/guides/model-pool/#sharing-the-gpu)). A request that never parked has no `parked`, and
+one that ran no starved step no `starved`, so the line of a request that never waited is as short as before. Only
+batch and background work parks, and a call's wait for another batch call to finish isn't a park. A streamed reply's
+line comes when its stream ends, with all of it; a request whose engine calls fan out (tool rounds, say) adds them up.
+With `fornax.isolation=process` the gate runs in the server's own process, so its line says the same. A video job,
+made after its request has had its reply, isn't in that request's line. (Next release, 0.4.7: until then the line
+ends with the time, or with `key=NAME`.)
+
+A chat request has a second line of its own when it ends, for telling why a turn was slow, without its content, its
+caller or its key: `chat qwen3-4b interactive finished arrived 2026-12-21T09:14:03.120Z queued 0.00s prompt 25830
+kept 25000 read 4.21s first 4.35s generated 312 total 9.80s parked 3.0s/2 starved 1`. In order: the model, the class
+its call ran at, and how it ended: `finished`; `gone while queued`, `reading`, `generating` or `sending` for a client
+that went away (before its model and turn of the GPU were given it, before its first output, after it, or as its reply
+went out); `refused 400` (with the status) for a request refused; or `failed 500` (with the status) for a failure, a
+streamed reply's after its start too, though its status went out as 200. Then when it arrived (UTC), and, each where
+it is known: `queued`, its wait for its model (another request using it, or room for it) and its turn of the GPU;
+`load`, its model's load, if it had one; `prompt`, the prompt's tokens; `kept`, those kept from the model's last chat
+(`cached_tokens`); `read`, the prompt's read, the engine's `prompt_ms`; `first`, from its arrival to its first token
+(its end less the engine's `predicted_ms`); `generated`, the reply's tokens; `total`, from its arrival to its end; and
+its parks and starved steps, as the request line has them. `read` and `first` are the engine's own figures, as
+`timings` are (below), and left out where it gives none (jitllm). `first` less `queued`, `load` and `read` is the time
+before the engine started on the prompt: its template's rendering and, with `--parallel` above 1, its wait for a slot.
+(Next release, 0.4.7: until then there is no chat line.)
+
 ### Chat completions
 
 Chat runs [`LlamaModel.chatJson`](/docs/guides/language-models/) underneath: the model's own chat template and
@@ -305,6 +338,15 @@ prompt's tokens were kept from the model's (or its slot's) last chat rather than
 ([A prompt that starts as the last one did](/docs/guides/language-models/#a-prompt-that-starts-as-the-last-one-did)).
 They are counted in `prompt_tokens` too. jitllm counts none, and its replies have no `prompt_tokens_details`. (Next
 release, 0.4.7: until then the server's replies have no `prompt_tokens_details`.)
+A reply also has llama-server's `timings` (the streamed one's last chunk: the usage chunk, with `include_usage`, else
+the one with the finish reason): `cache_n`, the prompt's tokens kept, `prompt_n`, those read, `prompt_ms`, from the
+start of the model's work to its first output, `prompt_per_token_ms` and `prompt_per_second`; then `predicted_n`, the
+reply's tokens, `predicted_ms`, from its first output to its end, `predicted_per_token_ms` and
+`predicted_per_second`, counted over the tokens after the first, as llama-server counts them. The engine times them
+as llama-server's slots do: the read from when it starts on the prompt (with `--parallel` above 1, once the request has
+a slot and room in a step) to its first token, the generation from that token to the last, whether or not the reply
+is streamed, its thinking and tool calls included. jitllm times nothing, and its replies have no `timings`. (Next
+release, 0.4.7: until then there are no `timings`.)
 `logprobs: true` gives each token of the reply's content with its log-probability, in `choices[].logprobs.content`
 as OpenAI's, and `top_logprobs` (0 to 20; above 0 only with `logprobs: true`, as OpenAI's) its likeliest alternatives too:
 `{"token", "logprob", "bytes", "top_logprobs": [{"token", "logprob", "bytes"}, ...]}`, likeliest first. Streamed, each
@@ -1836,9 +1878,9 @@ a key the server refuses (a 401 or 403) as a `ServerRefusedException`, naming th
   choice, while `add`'s is 256 random bits; and each client's own key can be revoked without changing the others'.
 
 What the log says: an authorised request's line ends with `key=NAME` (`POST /v1/chat/completions 200 1.20s
-key=laptop`); a refused one logs `refused: invalid API key from 192.0.2.7`, the address alone; the keys in use are
-logged at start and when the file changes (`API keys: 2 (laptop, ci)`). The `Authorization` header, the key, any
-part of it and its hash are never logged. Without keys, the log is as it was. In code, the server's own key, its
+interactive key=laptop`, its class [as above](#background-work-x-fornax-priority)); a refused one logs `refused:
+invalid API key from 192.0.2.7`, the address alone; the keys in use are logged at start and when the file changes
+(`API keys: 2 (laptop, ci)`). The `Authorization` header, the key, any part of it and its hash are never logged. Without keys, the log is as it was. In code, the server's own key, its
 client's (fornax-api's `FornaxConfig`) and the Hub download's token are held as an `org.fornax4j.api.Secret`, whose
 `toString()` is only its kind and a marker (`fxk_…[hidden]`, `hf_…[hidden]`, or `[hidden]` alone), so a config or a
 record printed into your own log shows no key either; `reveal()` gives the value where it is used.

@@ -468,12 +468,24 @@ public final class GpuGate {
      * @param longestPark  its longest single park
      * @param maxParkSteps the steps it ran because it had been parked for maxPark: none for a background call
      * @param starvedSteps the steps it ran because it was starved (see the class doc): none for a background call
+     * @param parks        its parks, at its start and at its yield points: {@code yields}, and one more if it parked
+     *                     at its start
+     * @param parked       the time it spent in them: {@code waited} but for its wait for the batch turn
      */
     public record Job(String what, long yieldPoints, long yields, Duration waited, Duration longestPark,
-                      long maxParkSteps, long starvedSteps) {
+                      long maxParkSteps, long starvedSteps, long parks, Duration parked) {
         /** A job as 0.4.5 made one, without {@code starvedSteps} (#1045), 0: kept for code that constructs one. */
         public Job(String what, long yieldPoints, long yields, Duration waited, Duration longestPark, long maxParkSteps) {
             this(what, yieldPoints, yields, waited, longestPark, maxParkSteps, 0);
+        }
+
+        /**
+         * A job as 0.4.6 made one, without {@code parks} and {@code parked} (#1086), 0: kept for code that constructs
+         * one.
+         */
+        public Job(String what, long yieldPoints, long yields, Duration waited, Duration longestPark, long maxParkSteps,
+                   long starvedSteps) {
+            this(what, yieldPoints, yields, waited, longestPark, maxParkSteps, starvedSteps, 0, Duration.ZERO);
         }
 
         /**
@@ -739,7 +751,7 @@ public final class GpuGate {
         // the classes that held its park, in the order they came: live or interactive work running, or in the linger
         // after its turn closed, and batch work for a background call handed over
         private final List<WorkClass> parkedFor = new ArrayList<>(3);
-        private long yieldPoints, ownYields, waited, ownLongestNanos, ownMaxParkSteps, ownStarvedSteps;
+        private long yieldPoints, ownYields, waited, ownParkedNanos, ownLongestNanos, ownMaxParkSteps, ownStarvedSteps;
         // its parks that ended within the last starvation window, oldest first, each {from, to} (nanoTime): a batch
         // call's only, for the starvation bound
         private final ArrayDeque<long[]> recentParks = new ArrayDeque<>();
@@ -791,7 +803,7 @@ public final class GpuGate {
         /** {@link #job}, of a turn that isn't nested. Caller holds the gate. */
         private Job jobNow() {
             return new Job(what, yieldPoints, ownYields, Duration.ofNanos(waited), Duration.ofNanos(ownLongestNanos),
-                    ownMaxParkSteps, ownStarvedSteps);
+                    ownMaxParkSteps, ownStarvedSteps, park, Duration.ofNanos(ownParkedNanos));
         }
 
         /**
@@ -970,6 +982,7 @@ public final class GpuGate {
             longestParkNanos = Math.max(longestParkNanos, took);
             ownLongestNanos = Math.max(ownLongestNanos, took);
             waited += took;
+            ownParkedNanos += took;
             if (priority == WorkClass.BATCH && starveWindowNanos > 0) recentParks.addLast(new long[] {since, now});
             if (grant == Grant.MAX_PARK) {
                 maxParkSteps++;

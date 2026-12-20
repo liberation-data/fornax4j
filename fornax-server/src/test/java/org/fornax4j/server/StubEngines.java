@@ -33,6 +33,22 @@ class StubEngines implements Engines {
     volatile List<String> reasoning = List.of();
     volatile boolean streamsReasoning = true;
     volatile String finish = "stop";
+    /**
+     * A chat's work starts, after its waits and its load, as an in-process provider's call tells its request's tally
+     * ({@link org.fornax4j.internal.CallTally#started}).
+     */
+    private void started(java.time.Duration load) {
+        var tally = org.fornax4j.internal.CallTally.current();
+        if (tally != null) tally.started(queuedFor, load);
+    }
+
+    /** The reply's timings, as llama's engine measures them (fornax_llama.cpp), or null for none (jitllm). */
+    volatile String timings = "{\"cache_n\": 0, \"prompt_n\": 7, \"prompt_ms\": 4210.0, \"prompt_per_token_ms\": 601.4, "
+            + "\"prompt_per_second\": 1.66, \"predicted_n\": 3, \"predicted_ms\": 1.5, \"predicted_per_token_ms\": 0.75, "
+            + "\"predicted_per_second\": 1333.3}";
+
+    /** How long a chat waited for its model and its GPU turn, as it tells its request's tally. */
+    volatile java.time.Duration queuedFor = java.time.Duration.ZERO;
     /** The usage's prompt_tokens_details.cached_tokens, as llama's chats count them, or null for none (other engines). */
     volatile Integer cachedTokens;
     volatile long pieceDelayMillis;
@@ -79,13 +95,34 @@ class StubEngines implements Engines {
 
     @Override public String chat(String model, String requestJson, boolean images, boolean tools, Consumer<String> onContent,
             Stopper stop, LoadListener loads) {
-        if (readSlices > 0) {
-            this.model.lock();
-            try { read(stop); }
-            finally { this.model.unlock(); }
-            if (stop.requested()) return "{\"message\": {\"role\": \"assistant\", \"content\": \"\"}, \"finish_reason\": \"stop\"}";
-        }
-        return reply(model, requestJson, images, tools, onContent, stop, loads);
+        try {
+            if (coldLoad == null) started(java.time.Duration.ZERO);   // a cold load starts its work once loaded
+            if (readSlices > 0) {
+                this.model.lock();
+                try { read(stop); }
+                finally { this.model.unlock(); }
+                if (stop.requested()) return "{\"message\": {\"role\": \"assistant\", \"content\": \"\"}, \"finish_reason\": \"stop\"}";
+            }
+            return reply(model, requestJson, images, tools, onContent, stop, loads);
+        } finally { gated(Capability.CHAT); }   // at the end, as a turn's figures are added once it closes
+    }
+
+    /**
+     * Each chat's and image call's turn of the GPU's gate, its parks and starved steps, or null for one that took none;
+     * {@link #gated} adds the next one to the request's tally, or none once they run out.
+     */
+    final java.util.concurrent.ConcurrentLinkedQueue<org.fornax4j.gpu.GpuGate.Job> gpuJobs =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    /**
+     * Adds an engine call for {@code use} to the tally of the request it runs for, as an in-process provider's call does
+     * once its turn closes: at its use's class, lowered to the one its request asked for, with the next of
+     * {@link #gpuJobs}.
+     */
+    private void gated(Capability use) {
+        var tally = org.fornax4j.internal.CallTally.current();
+        if (tally != null)
+            tally.add(org.fornax4j.api.Priority.forCall(org.fornax4j.GpuClasses.priority(use)), gpuJobs.poll());
     }
 
     private void read(Stopper stop) {
@@ -117,6 +154,8 @@ class StubEngines implements Engines {
                 generated.incrementAndGet();
             } finally { loadEnded.countDown(); }
         }
+        if (load != null) started(load);
+        var tally = org.fornax4j.internal.CallTally.current();
         boolean[] cancelled = {false};
         stop.attach(() -> { cancelled[0] = true; stopped.countDown(); });
         StringBuilder sent = new StringBuilder();
@@ -135,6 +174,7 @@ class StubEngines implements Engines {
                 if (pieceDelayMillis > 0) Thread.sleep(pieceDelayMillis);
                 if (failure != null && done++ == failAfter) throw failure;
                 if (cancelled[0]) break;
+                if (tally != null && sent.isEmpty()) tally.firstOutput();   // its first piece, as markingFirstOutput tells it
                 sent.append(p);
                 if (logprobs) tokens.add(token(p, -0.25 * (tokens.size() + 1)));
                 if (onContent != null && logprobs) onContent.accept(JsonChat.LOGPROBS_MARK + "[" + tokens.getLast() + "]");
@@ -158,6 +198,7 @@ class StubEngines implements Engines {
                 + (toolCalls == null ? "" : ", \"tool_calls\": " + toolCalls) + "}, \"finish_reason\": \"" + finish
                 + "\", \"usage\": {\"prompt_tokens\": 7, \"completion_tokens\": " + pieces.size()
                 + (cachedTokens == null ? "" : ", \"prompt_tokens_details\": {\"cached_tokens\": " + cachedTokens + "}") + "}"
+                + (timings == null ? "" : ", \"timings\": " + timings)
                 + (logprobs ? ", \"logprobs\": [" + String.join(", ", tokens) + "]" : "") + "}";
     }
 
@@ -190,6 +231,7 @@ class StubEngines implements Engines {
     @Override public Embeddings embed(String model, List<String> texts) {
         models.add(model);
         embedClasses.add(org.fornax4j.api.Priority.forCall(org.fornax4j.GpuClasses.priority(Capability.EMBEDDING)));
+        gated(Capability.EMBEDDING);
         embedThreads.add(Thread.currentThread());
         float[][] out = new float[texts.size()][];
         int tokens = 0;
@@ -260,10 +302,12 @@ class StubEngines implements Engines {
      * thrown after it.
      */
     @Override public List<Image> images(String model, ImageJob job, Consumer<org.fornax4j.api.Progress> progress, Stopper stop) {
-        models.add(model);
-        requests.add(job.toString());
-        tell(job, progress, stop);
-        return black(job);
+        try {
+            models.add(model);
+            requests.add(job.toString());
+            tell(job, progress, stop);
+            return black(job);
+        } finally { gated(Capability.IMAGE); }
     }
 
     /** Awaited, when set, after the first progress an image call tells, until a stop: which ends the call cancelled. */

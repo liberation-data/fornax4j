@@ -127,6 +127,42 @@ struct chat_logprobs {
 };
 }  // namespace
 
+// When a request's work went, as llama-server's server_slot times it (ggml_time_us, microseconds; 0 for not yet): its
+// prompt's read began (t_start_process_prompt), its first token was sampled, which ends the read
+// (t_prompt_processing), and its last token that is the reply's was (t_token_generation, from the first to it).
+struct request_times {
+    int64_t start = 0, first = 0, last = 0;
+    void started() { if (start == 0) start = ggml_time_us(); }
+    // a token sampled: the first ends the prompt's read; one that is the reply's (not its end) is its last so far
+    void sampled(bool reply) {
+        const int64_t now = ggml_time_us();
+        if (first == 0) first = now;
+        if (reply) last = now;
+    }
+};
+
+// llama-server's "timings" (server_slot_stats::to_json), for a request whose prompt had `cache_n` tokens kept and
+// `prompt_n` read, and that generated `predicted_n`: prompt_ms from its read's start to its first token (or to now, a
+// read stopped before it), predicted_ms from its first token to its last; the rates over the tokens after the first,
+// which comes from the prompt's last logits, as llama-server counts its generation's steps.
+static common_json chat_timings(const request_times & t, int cache_n, int prompt_n, int predicted_n) {
+    const int64_t start = t.start, first = t.first ? t.first : (start ? ggml_time_us() : 0);
+    const double prompt_ms = start && first > start ? (first - start) / 1e3 : 0.0;
+    const double predicted_ms = t.first && t.last > t.first ? (t.last - t.first) / 1e3 : 0.0;
+    const int steps = predicted_n > 0 ? predicted_n - 1 : 0;
+    return common_json{
+        {"cache_n", (int64_t) cache_n},
+        {"prompt_n", (int64_t) prompt_n},
+        {"prompt_ms", prompt_ms},
+        {"prompt_per_token_ms", prompt_n > 0 ? prompt_ms / prompt_n : 0.0},
+        {"prompt_per_second", prompt_ms > 0 ? 1e3 / prompt_ms * prompt_n : 0.0},
+        {"predicted_n", (int64_t) predicted_n},
+        {"predicted_ms", predicted_ms},
+        {"predicted_per_token_ms", steps > 0 ? predicted_ms / steps : 0.0},
+        {"predicted_per_second", predicted_ms > 0 ? 1e3 / predicted_ms * steps : 0.0},
+    };
+}
+
 // One sequence of a batched handle (fornax_llama_create_batched): a request from its prompt to its last token.
 struct fornax_llama_slot {
     bool busy = false, cancelled = false;
@@ -146,6 +182,7 @@ struct fornax_llama_slot {
     bool stream_tool_calls = false;
     chat_logprobs logprobs;                         // with "logprobs": each content token's
     whole_characters whole;                         // a raw prompt's output, in whole characters
+    request_times times;                            // when its prompt's read began, its first token and its last
 };
 
 struct fornax_llama {
@@ -974,11 +1011,13 @@ bool chat_feed(const llama_vocab * vocab, common_chat_session & session, llama_t
 }
 
 // The response JSON: the parsed message (content, reasoning, tool calls), why it ended, and the token counts: of the
-// prompt's, `cached` were kept from the request before (#1043).
+// prompt's, `cached` were kept from the request before (#1043); and with them llama-server's "timings" (#1086): `read`
+// of the prompt's tokens were read after those kept (fewer than the rest for a read stopped part-way), or all of them
+// for a prompt with media, which keeps none.
 // With lp (a request with logprobs), "logprobs": the content's tokens, as logprobs.content lists them; the content the
 // parser gives only at the end places the tokens still pending, and what it hasn't placed then never was content.
-std::string chat_response(common_chat_session & session, std::string finish, int n_prompt, int cached, int generated,
-                          chat_logprobs * lp) {
+std::string chat_response(common_chat_session & session, std::string finish, int n_prompt, int cached, int read,
+                          int generated, chat_logprobs * lp, const request_times & times) {
     common_chat_msg msg = session.finish();
     if (lp) place_logprobs(*lp, msg.content);
     msg.role = "assistant";
@@ -993,6 +1032,7 @@ std::string chat_response(common_chat_session & session, std::string finish, int
     usage["completion_tokens"] = (int64_t) generated;
     usage["prompt_tokens_details"] = common_json{{"cached_tokens", (int64_t) cached}};  // as OpenAI counts them
     res["usage"] = usage;
+    res["timings"] = chat_timings(times, cached, read, generated);
     if (lp) res["logprobs"] = logprobs_json(lp->placed.begin(), lp->placed.end());
     return res.dump();
 }
@@ -1042,12 +1082,16 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
         int pos = 0, generated = 0, cells = 0;  // cells: of the context used (more than pos after an M-RoPE image)
         std::vector<llama_token> cur;  // the prompt's tokens to decode: none when it went in with its media
         int cached = 0;                // its first tokens, kept from the chat before
+        int read = n_prompt;           // of the rest, those read: fewer for a read stopped part-way
+        request_times times;
+        times.started();               // its prompt's read begins: its media's, or what isn't kept of its tokens
         if (with_media) {
             if (int rc = eval_chunks(h, chunks.get(), &pos, &cells); rc != 0) return rc;
         } else {
             cached = keep_start(h, 0, prompt, kept_tokens(h, 0, prompt));
             cur.assign(prompt.begin() + cached, prompt.end());
             pos = cells = cached;
+            read = n_prompt - cached;
         }
         bool prompt_in = with_media;
         while (true) {
@@ -1058,7 +1102,10 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
                 int r = decode(h, cur.data(), (int) cur.size(), pos, cb, user, &done);
                 if (r == DECODE_STOPPED) {
                     // stopped while it read the prompt: the ubatches read are a whole read's, for the next to keep
-                    if (!prompt_in) keep_prompt(h, 0, prompt, (size_t) (cached + done));
+                    if (!prompt_in) {
+                        keep_prompt(h, 0, prompt, (size_t) (cached + done));
+                        read = done;
+                    }
                     break;
                 }
                 if (r != 0) return fail("llama_process failed: " + std::to_string(r), 3);
@@ -1070,7 +1117,9 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
             synchronize(h);
             llama_token tok = common_sampler_sample(smpl.get(), h->ctx, -1);
             common_sampler_accept(smpl.get(), tok, true);
-            if (llama_vocab_is_eog(h->vocab, tok)) break;
+            const bool eog = llama_vocab_is_eog(h->vocab, tok);
+            times.sampled(!eog);
+            if (eog) break;
             generated++;
             // an empty piece (no new content: reasoning, a tool call) still lets the caller stop
             token_logprob t = lp ? token_logprobs(h, -1, tok, lp->top) : token_logprob();
@@ -1079,7 +1128,7 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
             cur.assign(1, tok);
         }
 
-        *out_response_json = dup(chat_response(session, finish, n_prompt, cached, generated, lp));
+        *out_response_json = dup(chat_response(session, finish, n_prompt, cached, read, generated, lp, times));
         return 0;
     });
 }
@@ -1598,20 +1647,22 @@ void release_slot(fornax_llama * h, int seq, bool keep = false) {
     s = fornax_llama_slot();
 }
 
-// Ends a slot's request with its response (a chat response, or for a raw prompt {"text", "finish_reason", "usage"}).
+// Ends a slot's request with its response (a chat response, or for a raw prompt {"text", "finish_reason", "usage",
+// "timings"}): its prompt's tokens read are those fed, fewer than its prompt's rest for one ended part-way through.
 void finish_slot(fornax_llama * h, int seq, const std::string & finish, fornax_llama_done_cb done, void * user) {
     fornax_llama_slot & s = h->slots[seq];
     std::string res;
     int rc = 0;
     try {
         if (s.session) {
-            res = chat_response(*s.session, finish, (int) s.prompt.size(), s.cached, s.generated,
-                                s.logprobs.top >= 0 ? &s.logprobs : nullptr);
+            res = chat_response(*s.session, finish, (int) s.prompt.size(), s.cached, (int) s.fed - s.cached,
+                                s.generated, s.logprobs.top >= 0 ? &s.logprobs : nullptr, s.times);
         } else {
             common_json r = common_json::object();
             r["text"] = s.text;
             r["finish_reason"] = finish;
             r["usage"] = {{"prompt_tokens", (int64_t) s.prompt.size()}, {"completion_tokens", (int64_t) s.generated}};
+            r["timings"] = chat_timings(s.times, s.cached, (int) s.fed - s.cached, s.generated);
             res = r.dump();
         }
     } catch (const std::exception & e) {
@@ -2082,6 +2133,7 @@ int batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fornax_llama_do
     for (int i = 0; i < n_slots && n < n_batch; i++) {
         fornax_llama_slot & s = h->slots[i];
         if (!s.busy || s.fed >= s.prompt.size()) continue;
+        s.times.started();  // its prompt's read begins as its first chunk goes in: before, it waited for room
         int take = std::min((int) (s.prompt.size() - s.fed), n_batch - n);
         int idx = -1;
         for (int k = 0; k < take; k++) {
@@ -2146,7 +2198,9 @@ int batch_step(fornax_llama * h, fornax_llama_piece_cb on_piece, fornax_llama_do
             } else {
                 tok = llama_sampler_sample(s.raw_smpl.get(), h->ctx, idx);
             }
-            if (llama_vocab_is_eog(h->vocab, tok)) { finish_slot(h, i, "stop", on_done, user); continue; }
+            const bool eog = llama_vocab_is_eog(h->vocab, tok);
+            s.times.sampled(!eog);
+            if (eog) { finish_slot(h, i, "stop", on_done, user); continue; }
             s.generated++;
             auto emit = [&](const std::string & p) { return on_piece ? on_piece(i, p.data(), p.size(), user) : 0; };
             bool stop;

@@ -43,6 +43,7 @@ import org.fornax4j.http.ClientWatch;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.PullListener;
+import org.fornax4j.internal.CallTally;
 import org.fornax4j.internal.Songs;
 import org.fornax4j.internal.JsonChat;
 import org.fornax4j.internal.LoadListener;
@@ -782,6 +783,8 @@ public final class FornaxServer implements AutoCloseable {
         String key = null;
         Base64Json.Cut cut = null;
         Access.Call call = null, refusedCall = null;   // with access rules: who it is for, and what it decided
+        Priority asked = null;
+        CallTally tally = new CallTally();   // its engine calls' class and GPU parks, for its line
         try {
             var h = ex.getRequestHeaders();
             boolean preflight = method.equals("OPTIONS") && h.containsKey("Origin") && h.containsKey("Access-Control-Request-Method");
@@ -815,7 +818,7 @@ public final class FornaxServer implements AutoCloseable {
                 status[0] = error(ex, new ApiError(405, "invalid_request_error", method + " isn't allowed on " + path, null, "method_not_allowed"));
                 return;
             }
-            Priority asked = requestedPriority(h);
+            Priority classAsked = asked = requestedPriority(h);
             // who it is for: after the Host and Origin, before the body is read; bound where its work runs, for the gate
             if (access.active()) {
                 try { call = access.call(access.identifies() ? access.identify(head(ex)) : Caller.of(key != null ? key : Access.OPEN)); }
@@ -825,16 +828,16 @@ public final class FornaxServer implements AutoCloseable {
                 }
             }
             IOException[] failed = {null};
-            CallScope.call(call == null ? null : call.bound(), () -> {
+            CallScope.call(call == null ? null : call.bound(), () -> CallTally.call(tally, () -> {
                 try {
-                    if (asked == null) r.handle(ex);
-                    else Priority.where(asked, () -> {
+                    if (classAsked == null) r.handle(ex);
+                    else Priority.where(classAsked, () -> {
                         r.handle(ex);
                         return null;
                     });
                 } catch (IOException e) { failed[0] = e; }
                 return null;
-            });
+            }));
             if (failed[0] != null) throw failed[0];
             status[0] = ex.getResponseCode();
         } catch (Base64Json.Cut e) {
@@ -866,7 +869,7 @@ public final class FornaxServer implements AutoCloseable {
                     ? Event.Outcome.REFUSED : Event.Outcome.FAILED, status[0]);
             if (cut == null) ex.close();   // its close would end a cut reply's chunks as if it were whole
             log.accept(String.format(Locale.ROOT, "%s %s %d %.2fs", method, path, status[0], (System.nanoTime() - t0) / 1e9)
-                    + (key != null ? " key=" + key : ""));
+                    + gpuWords(tally, asked) + (key != null ? " key=" + key : ""));
         }
         if (cut != null) throw cut;   // out of the handler: the JDK's server closes the connection
     }
@@ -874,6 +877,32 @@ public final class FornaxServer implements AutoCloseable {
     /** The request's head, for an identifier: its method, path, headers and client address, and nothing of its body. */
     private static RequestHead head(HttpExchange ex) {
         return new RequestHead(ex.getRequestMethod(), ex.getRequestURI().getPath(), ex.getRequestHeaders(), ex.getRemoteAddress());
+    }
+
+    /**
+     * A request line's GPU part, each with a space before it: the class its engine calls ran at (the lowest, if they
+     * differ: their kind's, lowered to the one asked for), or with none the class asked for, if any; then
+     * {@code parked 318.0s/12}, the time its calls spent parked at the GPU gate and over how many parks, if they ever
+     * parked; then {@code starved 4}, the steps they ran starved, if any. Empty for a request that asked for no class
+     * and made no engine call. A part left out is a zero: the line of a call that never waited stays as short as it was.
+     */
+    static String gpuWords(CallTally tally, Priority asked) {
+        Priority ran = tally.priority() != null ? tally.priority() : asked;
+        StringBuilder b = new StringBuilder();
+        if (ran != null) b.append(' ').append(ran.wire());
+        return b.append(parkWords(tally)).toString();
+    }
+
+    /**
+     * {@code parked 318.0s/12} and {@code starved 4} of {@link #gpuWords}, each with a space before it and left out
+     * where it is zero: a chat's own line ({@link ChatLog}) ends with them too.
+     */
+    static String parkWords(CallTally tally) {
+        StringBuilder b = new StringBuilder();
+        if (tally.parks() > 0)
+            b.append(String.format(Locale.ROOT, " parked %.1fs/%d", tally.parked().toNanos() / 1e9, tally.parks()));
+        if (tally.starvedSteps() > 0) b.append(" starved ").append(tally.starvedSteps());
+        return b.toString();
     }
 
     /**
@@ -932,11 +961,25 @@ public final class FornaxServer implements AutoCloseable {
 
     // ---- /v1/chat/completions ----
 
+    /**
+     * A chat completion, logged in a line of its own as it ends ({@link ChatLog}): its model, class, how it ended and
+     * where its time went, never its content, caller or key.
+     */
     private void chat(HttpExchange ex) throws IOException {
+        ChatLog line = new ChatLog();
+        try { chat(ex, line); }
+        catch (Throwable e) {
+            line.failed(e);
+            throw e;
+        } finally { log.accept(line.line(CallTally.current())); }
+    }
+
+    private void chat(HttpExchange ex, ChatLog line) throws IOException {
         ChatRequest req = ChatRequest.of(Json.object(body(ex)), engines.defaultModel(Capability.CHAT));
+        line.model(req.model());
         String id = "chatcmpl-" + HexFormat.of().formatHex(randomBytes(12));
         long created = System.currentTimeMillis() / 1000;
-        if (req.stream()) { stream(ex, req, id, created); return; }
+        if (req.stream()) { stream(ex, req, id, created, line); return; }
 
         Stopper stopper = new Stopper();
         Stops stops = new Stops(req.stops(), piece -> {});
@@ -953,6 +996,7 @@ public final class FornaxServer implements AutoCloseable {
             if (watch.gone()) throw new CancellationException("the client has gone");
         } finally { generating.remove(stopper); }
         Map<String, Object> r = Json.map(org.fornax4j.Json.parse(res));
+        line.replied(r);
         Map<String, Object> message = Json.map(r.get("message"));
         uniqueToolCallIds(message);
         Object finish = r.get("finish_reason");
@@ -962,9 +1006,12 @@ public final class FornaxServer implements AutoCloseable {
         }
         Object logprobs = req.logprobs()
                 ? Logprobs.of(ContentTokens.within(r.get("logprobs"), message.get("content"))) : null;
-        json(ex, 200, Json.obj("id", id, "object", "chat.completion", "created", created, "model", req.model(),
+        Map<String, Object> reply = Json.obj("id", id, "object", "chat.completion", "created", created, "model", req.model(),
                 "choices", List.of(Json.obj("index", 0, "message", message, "logprobs", logprobs, "finish_reason", finish)),
-                "usage", usage(r.get("usage"))));
+                "usage", usage(r.get("usage")));
+        Map<String, Object> timings = line.timings();
+        if (timings != null) reply.put("timings", timings);   // as llama-server's
+        json(ex, 200, reply);
     }
 
     /**
@@ -983,7 +1030,7 @@ public final class FornaxServer implements AutoCloseable {
      * status goes out with the first comment, so a load that starts and then fails is an error event, as one after the
      * first keep-alive was already; a model the server won't load is still refused with a status.
      */
-    private void stream(HttpExchange ex, ChatRequest req, String id, long created) {
+    private void stream(HttpExchange ex, ChatRequest req, String id, long created, ChatLog line) {
         engines.checkChat(req.model(), req.images(), req.tools());   // a name it won't serve is still an error status, not a stream
         Stopper stopper = new Stopper();
         generating.add(stopper);
@@ -1022,22 +1069,31 @@ public final class FornaxServer implements AutoCloseable {
             stops.finish();
             if (stopper.requested() && !stops.stopped()) throw new CancellationException("the client has gone");
             Map<String, Object> r = Json.map(org.fornax4j.Json.parse(res));
+            line.replied(r);
             Map<String, Object> message = Json.map(r.get("message"));
             uniqueToolCallIds(message);
             if (!reasoned[0] && message.get("reasoning_content") instanceof String s && !s.isEmpty())
                 delta.accept(Json.obj("reasoning_content", s));
             calls.rest(Json.list(message.get("tool_calls")));
             if (!roleSent[0]) delta.accept(Json.obj("content", ""));
-            sse.data(chunk(id, created, req.model(), Json.obj(), null, stops.stopped() ? "stop" : r.get("finish_reason")));
-            if (req.includeUsage())
-                sse.data(Json.obj("id", id, "object", "chat.completion.chunk", "created", created, "model", req.model(),
-                        "choices", List.of(), "usage", usage(r.get("usage"))));
+            // llama-server's timings on the last chunk: the usage's, if it is asked for, else the finish reason's
+            Map<String, Object> timings = line.timings();
+            Map<String, Object> last = chunk(id, created, req.model(), Json.obj(), null, stops.stopped() ? "stop" : r.get("finish_reason"));
+            if (req.includeUsage()) {
+                sse.data(last);
+                last = Json.obj("id", id, "object", "chat.completion.chunk", "created", created, "model", req.model(),
+                        "choices", List.of(), "usage", usage(r.get("usage")));
+            }
+            if (timings != null) last.put("timings", timings);
+            sse.data(last);
             release(ex);   // held while it was generated (req holds the body still); free before the client has its end
             sse.done();
         } catch (ApiError | CancellationException e) {
+            line.failed(e);
             if (!sse.abandon()) streamError(sse, e);
             else throw e;
         } catch (RuntimeException e) {
+            line.failed(e);
             if (!sse.abandon()) streamError(sse, e);
             else throw e;
         } finally {
@@ -1539,7 +1595,8 @@ public final class FornaxServer implements AutoCloseable {
         if (j == null) return null;
         return Json.obj("what", j.what(), "yield_points", j.yieldPoints(), "yields", j.yields(),
                 "waited_ms", millis(j.waited()), "longest_park_ms", millis(j.longestPark()),
-                "max_park_steps", j.maxParkSteps(), "starved_steps", j.starvedSteps());
+                "max_park_steps", j.maxParkSteps(), "starved_steps", j.starvedSteps(), "parks", j.parks(),
+                "parked_ms", millis(j.parked()));
     }
 
     private static double millis(Duration d) { return d.toNanos() / 1e6; }

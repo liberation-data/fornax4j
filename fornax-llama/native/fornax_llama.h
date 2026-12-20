@@ -61,7 +61,14 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
 // number from 0 to 20 or is above 0 without "logprobs": true, fails the call with 7; 0 without it asks for nothing.
 // *out_response_json: {"message": {"role", "content", "reasoning_content", "tool_calls": [...]},
 //                      "finish_reason": "stop|length|tool_calls", "usage": {"prompt_tokens", "completion_tokens",
-//                      "prompt_tokens_details": {"cached_tokens"}}, "logprobs": [...] (with "logprobs": true)}
+//                      "prompt_tokens_details": {"cached_tokens"}}, "timings": {...}, "logprobs": [...] (with
+//                      "logprobs": true)}
+// "timings" are llama-server's, measured here as its slots measure them (#1086): "cache_n" (the tokens kept),
+// "prompt_n" (those read: fewer than the rest for a read stopped part-way), "prompt_ms" (from the start of the
+// prompt's read to the first token sampled), its "prompt_per_token_ms" and "prompt_per_second", "predicted_n"
+// (completion_tokens), "predicted_ms" (from the first token to the reply's last), and its "predicted_per_token_ms" and
+// "predicted_per_second" over the tokens after the first. A batched handle's responses have them too, the read timed
+// from the step its prompt's first chunk went into.
 // A text-only prompt that begins as the handle's last chat prompt did keeps that start in the memory: cached_tokens
 // of its tokens, in whole ubatches (n_ubatch, 512), are not decoded again, and the reply is the same to the last bit as
 // a whole read's on a fresh memory (#1043). A prompt with media, any other call, and a model whose memory can't take
@@ -203,7 +210,7 @@ int fornax_llama_rerank(fornax_llama * h, const char * query, const char ** docs
 // that request.
 typedef int (*fornax_llama_piece_cb)(int seq, const char * piece, size_t n, void * user);
 // Called once a request ends: rc 0 with its response JSON (as fornax_llama_chat_json's, or for a raw prompt
-// {"text", "finish_reason", "usage"}), or the error code and message. The slot is free again by then.
+// {"text", "finish_reason", "usage", "timings"}), or the error code and message. The slot is free again by then.
 typedef void (*fornax_llama_done_cb)(int seq, int rc, const char * response, void * user);
 
 // n_slots: 1 to llama_max_parallel_sequences(). n_ctx_slot: each slot's context (> 0). swa_full: as fornax_llama_create's.

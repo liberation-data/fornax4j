@@ -229,12 +229,17 @@ The reply has this shape:
 ```json
 {"message": {"role": "assistant", "content": "..."},
  "finish_reason": "stop",
- "usage": {"prompt_tokens": 0, "completion_tokens": 0, "prompt_tokens_details": {"cached_tokens": 0}}}
+ "usage": {"prompt_tokens": 0, "completion_tokens": 0, "prompt_tokens_details": {"cached_tokens": 0}},
+ "timings": {"cache_n": 0, "prompt_n": 0, "prompt_ms": 0.0, "prompt_per_token_ms": 0.0, "prompt_per_second": 0.0,
+             "predicted_n": 0, "predicted_ms": 0.0, "predicted_per_token_ms": 0.0, "predicted_per_second": 0.0}}
 ```
 
 `message` can also hold `reasoning_content` (a thinking model's reasoning, kept out of `content`) and `tool_calls`.
 `finish_reason` is `stop`, `length` (the token limit or the context ran out) or `tool_calls`. `cached_tokens` counts
-the prompt's tokens kept from the request before ([below](#a-prompt-that-starts-as-the-last-one-did)).
+the prompt's tokens kept from the request before ([below](#a-prompt-that-starts-as-the-last-one-did)). `timings`
+are llama-server's, measured by the engine as llama-server's slots measure them: `cache_n`, `prompt_n`, `prompt_ms`,
+`predicted_n`, `predicted_ms` and their rates (the [server](/docs/guides/openai-server/#chat-completions) passes them
+on). (Next release, 0.4.7: until then the reply has no `timings`.)
 
 The request keys it reads:
 

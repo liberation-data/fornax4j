@@ -809,6 +809,39 @@ class AccessTest {
         assertEquals(200, chatAs(CHAT, "alice").statusCode(), "another caller's request runs");
     }
 
+    /**
+     * With rules, a request's line and a chat's own line (#1086) never name its caller: a chat refused by the policy, in
+     * its route, says {@code refused 403}; one refused before its route, by its identifier or for no caller, has no chat
+     * line, only its request line.
+     */
+    @Test void theLogsLinesNeverNameTheCaller() throws Exception {
+        withRules();
+        decide = (c, a) -> c.name().equals("bob") ? Decision.refuse("bob runs no models") : Decision.allow();
+        identifier = head -> {
+            String who = head.header("x-caller");
+            if ("eve".equals(who)) throw new IdentificationRefusedException(401, "sign in first", null);
+            return who == null ? null : Caller.of(who);
+        };
+        assertEquals(200, chatAs(CHAT, "alice").statusCode());
+        assertEquals(403, chatAs(CHAT, "bob").statusCode());
+        assertEquals(401, chatAs(CHAT, "eve").statusCode());
+        assertEquals(401, chatAs(CHAT, null).statusCode());
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        List<String> requests;
+        // a request's line is logged once its reply is out
+        while ((requests = logged.stream().filter(l -> l.startsWith("POST /v1/chat/completions ")).toList()).size() < 4
+                && System.nanoTime() < deadline) Thread.sleep(5);
+        assertEquals(4, requests.size(), logged.toString());
+        assertEquals(List.of(200, 403, 401, 401), requests.stream().map(l -> Integer.parseInt(l.split(" ")[2])).toList());
+        List<String> chats = logged.stream().filter(l -> l.startsWith("chat ")).toList();
+        assertEquals(2, chats.size(), chats.toString());
+        assertTrue(chats.get(0).startsWith("chat " + CHAT + " interactive finished "), chats.get(0));
+        assertTrue(chats.get(1).startsWith("chat " + CHAT + " interactive refused 403 "), chats.get(1));
+        for (String l : java.util.stream.Stream.concat(requests.stream(), chats.stream()).toList())
+            for (String who : List.of("alice", "bob", "eve", "key="))
+                assertFalse(l.contains(who), l);
+    }
+
     /** A policy that throws is a 503, with a generic message; one past its time limit is too. */
     @Test void aPolicyThatFailsFailsClosed() throws Exception {
         withRules();
