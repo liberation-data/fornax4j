@@ -303,7 +303,8 @@ The reply's `usage` (and the streamed one's last chunk, with `include_usage`) ha
 and `total_tokens`, as OpenAI's, and `prompt_tokens_details.cached_tokens` for a llama chat model: how many of the
 prompt's tokens were kept from the model's (or its slot's) last chat rather than read again
 ([A prompt that starts as the last one did](/docs/guides/language-models/#a-prompt-that-starts-as-the-last-one-did)).
-They are counted in `prompt_tokens` too. jitllm counts none, and its replies have no `prompt_tokens_details`.
+They are counted in `prompt_tokens` too. jitllm counts none, and its replies have no `prompt_tokens_details`. (Next
+release, 0.4.7: until then the server's replies have no `prompt_tokens_details`.)
 `logprobs: true` gives each token of the reply's content with its log-probability, in `choices[].logprobs.content`
 as OpenAI's, and `top_logprobs` (0 to 20; above 0 only with `logprobs: true`, as OpenAI's) its likeliest alternatives too:
 `{"token", "logprob", "bytes", "top_logprobs": [{"token", "logprob", "bytes"}, ...]}`, likeliest first. Streamed, each
