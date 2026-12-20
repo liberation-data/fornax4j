@@ -24,11 +24,11 @@ reply = client.chat.completions.create(model="qwen3-4b", messages=[{"role": "use
 print(reply.choices[0].message.content)
 ```
 
-:::tip[A client that may give up: stream, and close]
-A request the client gives up on keeps the model busy unless the server can tell the client has gone. Send
-`stream: true` and close the connection when you give up: the server then stops the work within a few seconds, and a
-chat still waiting is dropped, its prompt never read. A request that isn't streamed runs to the end. See
-[Callers that may give up](#callers-that-may-give-up-stream-and-close).
+:::tip[A client that may give up: close the connection]
+A request the client gives up on keeps the model busy unless the server can tell the client has gone. Close the
+connection when you give up: the server notices within about a tenth of a second, streamed or not, and stops the work
+(a long prompt within about half a second), and a chat still waiting is dropped, its prompt never read. See
+[Callers that may give up](#callers-that-may-give-up-close-the-connection).
 :::
 
 It is the module `fornax-server`, on the JDK's `com.sun.net.httpserver` with no framework (its one other dependency is
@@ -207,19 +207,32 @@ server from before each field leaves it out. Errors are OpenAI's: the HTTP statu
 (`openai.NotFoundError` for a model that isn't there, for one). A prompt longer than the context (`--ctx`) is a 400
 with OpenAI's code, `context_length_exceeded`.
 
-### Callers that may give up: stream, and close
+### Callers that may give up: close the connection
 
-A client with its own time limit (an agent step that gives up after a few minutes, a user who cancels) should send
-`stream: true` and close the connection when it gives up. A streamed chat, image, edit or transcription sends a
-keep-alive comment whenever it has been silent for 3 seconds (while it waits for a slot, a load or its turn of the
-GPU), so the server notices within a few seconds that its client has gone (streamed speech sends none). A chat still
-waiting is dropped, its prompt never read: one waiting for its turn of the GPU leaves the queue at once, one waiting for
-a slot or a busy model gives its turn back as soon as it comes, and one waiting for its model's load starts no
-generation (the load finishes); one generating stops at the next token. Either way the model is free for the next
-request. A request that isn't streamed can't be noticed this way, as the server has nothing to write until its answer
-is ready, so it runs to the end even if its client has gone. The OpenAI clients stream with
-`stream=True` (Python) or `stream: true` (JavaScript), and close the stream when the loop over it is left early or
-the stream is closed.
+A client with its own time limit (an agent step that gives up after a few minutes, a user who cancels) should close the
+connection when it gives up. While a chat waits for its turn or reads its prompt, nothing is written to the client, so
+the server watches the connection's input side instead: a client that closes the connection (or whose connection is
+reset) is noticed within about a tenth of a second, streamed or not, before a byte of the reply has gone out or after.
+The OpenAI clients close the connection when a call times out or is cancelled, and when the loop over a stream is left
+early or the stream is closed. What happens then:
+
+- A chat still waiting is dropped, its prompt never read: one waiting for its turn of the GPU leaves the queue at once,
+  one waiting for a slot or a busy model gives its turn back as soon as it comes, and one waiting for its model's load
+  starts no generation (the load finishes).
+- A chat reading its prompt stops at the end of the 512-token piece (ubatch) it is reading: within about half a second
+  of the close for a long prompt, less on a fast GPU, longer on one shared with an image job. What it read is kept, so
+  the same prompt sent again (a retry) reads only the rest. A model with slots (`--parallel` above 1) reads its
+  prompts in steps of up to 2,048 tokens, and stops between them.
+- A chat generating stops at the next token.
+
+Either way the request is logged as 499 and the model is free for the next request. A client that reads slowly, or just
+waits for an answer that isn't streamed, is never taken for one that has gone: only the end of its sending (TCP's FIN)
+or a reset counts, which a client that is still there doesn't send. A client that ends its sending with a half close
+(shutting down its writing side) and still waits for the reply reads as gone, as it does to nginx and llama.cpp's
+server; HTTP/1.1 clients don't do that. This watch runs on Linux and macOS; elsewhere a streamed request is noticed when
+a write to it fails, within 3 to 6 seconds through its keep-alive comments (the first write after a close can still
+succeed), and one that isn't streamed runs to the end. Streamed images, edits and transcriptions are watched the same
+way, and stopped as they notice it (streamed speech isn't watched).
 
 Background work that can wait (an index's embeddings, a batch of summaries) should also say so with
 `X-Fornax-Priority: background`, below, so it never holds up anyone's chat, speech or images.
@@ -630,8 +643,9 @@ the `response_format` asked for would: `json`'s `text` alone, or `verbose_json`'
 A request refused before anything is sent is refused with its status, as one that isn't streamed is; a failure after,
 with an error event. The status goes out with the first comment, so a file that waited its turn behind another
 transcription long enough for a keep-alive, and then turns out not to be a WAV, is refused in an error event. A client
-that hangs up stops the transcription once the server next writes to it (a progress comment, or a keep-alive every
-few seconds): Whisper at its next computation step, Qwen3-ASR and LFM3-Audio in the piece under way.
+that hangs up stops the transcription once the server notices, within about a tenth of a second on Linux and macOS
+([Callers that may give up](#callers-that-may-give-up-close-the-connection)), elsewhere once it next writes to it (a
+progress comment, or a keep-alive every few seconds): Whisper at its next computation step, Qwen3-ASR and LFM3-Audio in the piece under way.
 fornax-api's `transcribeAsync` streams, and gives the progress to its caller
 ([Progress and streaming](/docs/guides/speech-to-text/#progress-and-streaming)).
 
