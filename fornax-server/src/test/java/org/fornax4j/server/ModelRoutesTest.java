@@ -1673,6 +1673,44 @@ class ModelRoutesTest {
         assertEquals(List.of(CHAT), saved());
     }
 
+    /**
+     * {@code pinLoaded} pins a saved model only if it is loaded and not pinned: one not loaded, and one pinned already,
+     * are left, and one saved is the only one asked about (#1122).
+     */
+    @Test void pinLoadedPinsOnlyTheSavedThatAreLoadedAndNotPinned() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"idle\", \"held\", \"wanted\"]}");
+        var stub = new StubEngines() {
+            @Override public boolean loaded(String model) { return !model.equals("idle"); }
+            @Override public boolean pinned(String model) { return model.equals("held"); }
+        };
+        var pins = new SavedPins(data, logged::add);
+        pins.restore(stub);
+        stub.managed.clear();
+        pins.pinLoaded(stub);
+        assertEquals(List.of("PIN wanted"), stub.managed);
+    }
+
+    /** A saved model that is loaded but can't be pinned fails the start, naming the model (#1122). */
+    @Test void pinLoadedFailsForASavedModelThatCantBePinned() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"wanted\"]}");
+        var refuse = new java.util.concurrent.atomic.AtomicBoolean();
+        var stub = new StubEngines() {
+            @Override public boolean loaded(String model) { return true; }
+            @Override public Listed manage(String model, LocalProvider.Action action, int contextLength) {
+                if (refuse.get()) throw new IllegalStateException("over the pin cap");
+                return super.manage(model, action, contextLength);
+            }
+        };
+        var pins = new SavedPins(data, logged::add);
+        pins.restore(stub);
+        refuse.set(true);
+        var e = assertThrows(IllegalStateException.class, () -> pins.pinLoaded(stub));
+        assertTrue(e.getMessage().startsWith("wanted is saved as pinned"), e.getMessage());
+        assertTrue(e.getMessage().contains("over the pin cap"), e.getMessage());
+    }
+
     // ---- context sizes ----
 
     /** The trained window of the test's language models' files ({@link ProviderEnginesTest#header}). */
