@@ -53,10 +53,9 @@ public final class LlamaService implements WorkerService {
                     .integer(model.mode() == Mode.EMBED ? model.embeddingSize() : 0)
                     .bool(model.supportsAudio()).integer(model.audioSampleRate()).toBytes();
             case "chatJson" -> {
-                String request = in.string();
-                List<Image> images = images(in);
-                List<Audio> audio = audio(in);
-                yield utf8(model.chatJsonOn(call, request, images, audio, in.bool() ? pieces(events) : null));
+                ChatJsonCall c = ChatJsonCall.read(in);
+                yield utf8(model.chatJsonOn(call, c.caller(), c.request(), c.images(), c.audio(),
+                        c.stream() ? pieces(events) : null));
             }
             case "decide" -> {
                 String request = in.string();
@@ -98,10 +97,27 @@ public final class LlamaService implements WorkerService {
                 .integer(slots).bool(fullWindowCache).toBytes();
     }
 
-    /** audio goes as mono: the parent has already mixed it down and resampled it to the model's rate. */
-    static byte[] chatJsonArgs(String request, List<Image> images, List<Audio> audio, boolean stream) {
-        Wire.Out out = new Wire.Out().string(request);
+    /**
+     * audio goes as mono: the parent has already mixed it down and resampled it to the model's rate. caller: the
+     * {@link org.fornax4j.internal.CallScope} token of who the chat is for, a random number that stands for its key in
+     * this process, which the worker compares and nothing more: its kept prompt is that caller's (#1130).
+     */
+    static byte[] chatJsonArgs(long caller, String request, List<Image> images, List<Audio> audio, boolean stream) {
+        Wire.Out out = new Wire.Out().longValue(caller).string(request);
         return audio(images(out, images), audio).bool(stream).toBytes();
+    }
+
+    /**
+     * A chat as the worker reads it ({@link #chatJsonArgs}): caller is the parent's token of who it is for, which the
+     * worker hands to the engine as it is, to compare with the caller of the chat that left the kept prompt (#1130).
+     */
+    record ChatJsonCall(long caller, String request, List<Image> images, List<Audio> audio, boolean stream) {
+        static ChatJsonCall read(Wire.In in) {
+            long caller = in.longValue();
+            String request = in.string();
+            List<Image> images = LlamaService.images(in);
+            return new ChatJsonCall(caller, request, images, LlamaService.audio(in), in.bool());
+        }
     }
 
     static byte[] decideArgs(String request, List<Image> images) {

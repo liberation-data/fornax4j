@@ -72,6 +72,31 @@ class GuardTest {
         return null;
     }
 
+    /**
+     * Who an admitted request is for (#1130): its key's caller, the same for the same key and another for another, and
+     * opaque; none for a refused request, or for any request to a server without keys, whose callers are one.
+     */
+    @Test void aRequestIsForItsKeysCaller() {
+        var keyed = new Guard(false, java.util.Set.of(), () -> KeySet.of(ApiKeys.digest("sk-one"), List.of()));
+        var open = new Guard(false, java.util.Set.of(), null);
+        java.util.function.Function<String, com.sun.net.httpserver.Headers> bearer = k -> {
+            var h = new com.sun.net.httpserver.Headers();
+            if (k != null) h.add("Authorization", "Bearer " + k);
+            return h;
+        };
+        var one = keyed.check(bearer.apply("sk-one"), 0, false);
+        assertNull(one.refusal());
+        assertNotNull(one.caller());
+        assertSame(one.caller(), keyed.check(bearer.apply("sk-one"), 0, false).caller(), "the same key, the same caller");
+        assertSame(one.caller(), Guard.caller("sk-one"));
+        assertNotSame(one.caller(), Guard.caller("sk-two"), "another key, another caller");
+        assertFalse(one.caller().toString().contains("sk-one"));
+        assertNull(keyed.check(bearer.apply("sk-wrong"), 0, false).caller(), "refused: no one");
+        assertNull(keyed.check(bearer.apply(null), 0, false).caller());
+        assertNull(open.check(bearer.apply("sk-one"), 0, false).caller(), "no keys: one caller, bound as none");
+        assertNull(open.check(bearer.apply(null), 0, false).caller());
+    }
+
     @Test void itsOwnLoopbackNamesAreServed() throws Exception {
         start(FornaxServer.builder());
         for (String h : List.of(host(), "Host: localhost:" + server.port(), "Host: LOCALHOST:" + server.port(), "Host: [::1]:" + server.port()))

@@ -68,7 +68,7 @@ int main(int argc, char ** argv) {
     if (!strcmp(kind, "llama")) {
         snprintf(name, sizeof name, "fornax_llama_chat_json");
         char * response = nullptr;
-        rc = ((int (*)(void *, const char *, void *, void *, char **)) dlsym(lib, name))(h, request, nullptr, nullptr, &response);
+        rc = ((int (*)(void *, const char *, void *, void *, char **, uint64_t)) dlsym(lib, name))(h, request, nullptr, nullptr, &response, 0);
     } else {
         snprintf(name, sizeof name, "fornax_%s_run", kind);
         fornax_engine_output out{};

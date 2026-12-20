@@ -169,6 +169,12 @@ import java.util.function.Function;
  * {@link Builder#log} keeps it). A refused request's body is read first, up to 64 KB more of it, so that its client
  * gets the error rather than a reset; past that, the error says {@code Connection: close}.
  *
+ * <p>Callers: with a plugin that identifies callers ({@link Builder#callerFrom}), a request runs as the caller it names;
+ * otherwise, with keys, each key is a caller of its own; without, every request is the one caller. What a model keeps
+ * from one call for the next (a chat's kept prompt start) is kept for the same caller alone: a request from another
+ * caller reads its prompt whole ({@code cached_tokens} 0). The app's own routes ({@link Builder#route}) run as their
+ * request's caller too.
+ *
  * <p>Slow clients: the JDK HTTP server never times out a client that sends its request a byte at a time. Its limits
  * are JVM-wide system properties, read when its classes load, so this class leaves them to the application: pass
  * {@code -Dsun.net.httpserver.maxReqTime=120} (seconds to send a request) and {@code -Djdk.httpserver.maxConnections=512}
@@ -828,7 +834,12 @@ public final class FornaxServer implements AutoCloseable {
                 }
             }
             IOException[] failed = {null};
-            CallScope.call(call == null ? null : call.bound(), () -> CallTally.call(tally, () -> {
+            // who its work is for (CallScope): the access rules' caller when there are rules; else, with API keys, its
+            // key's caller (Guard.Verdict.caller); without either, none: every request is one caller. What an engine
+            // keeps for a caller (a chat's kept prompt start, #1130) is kept for that one alone
+            CallScope.Bound bound = call != null ? call.bound()
+                    : verdict.caller() != null ? new CallScope.Bound(verdict.caller(), null) : null;
+            CallScope.call(bound, () -> CallTally.call(tally, () -> {
                 try {
                     if (classAsked == null) r.handle(ex);
                     else Priority.where(classAsked, () -> {

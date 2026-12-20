@@ -2,7 +2,10 @@ package org.fornax4j.server;
 
 import com.sun.net.httpserver.Headers;
 import org.fornax4j.http.Loopback;
+import org.fornax4j.internal.CallScope;
 
+import java.security.SecureRandom;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -42,13 +45,20 @@ final class Guard {
     /** Without keys: what answers a challenge though it admits nothing (the discovery token's); null for nothing. */
     private final KeySet attesting;
 
+    /** Mixed into each caller's key, so that what stands for a key in memory is this process's alone. */
+    private static final byte[] CALLER_SALT = new byte[32];
+    static { new SecureRandom().nextBytes(CALLER_SALT); }
+
     /**
-     * A request's admission: why it is refused (null when it isn't), the name of the key it carried (null for none), and
-     * the answer to its challenge ({@link Attestation#ANSWER}'s value; null for none), which every response to it
-     * carries, a refusal too.
+     * A request's admission: why it is refused (null when it isn't), the name of the key it carried (null for none), the
+     * answer to its challenge ({@link Attestation#ANSWER}'s value; null for none), which every response to it carries,
+     * a refusal too; and who it is for ({@link #caller(String)}), which the server binds for its work
+     * ({@link CallScope}): null for none, on a server without keys, whose callers are one.
      */
-    record Verdict(ApiError refusal, String key, String answer) {
+    record Verdict(ApiError refusal, String key, String answer, CallScope.Key caller) {
         static final Verdict IN = new Verdict(null, null, null);
+
+        Verdict(ApiError refusal, String key, String answer) { this(refusal, key, answer, null); }
 
         /** Whether it was refused for its key (not its Host, Origin or an unreadable keys file): logged with its address. */
         boolean badKey() { return refusal != null && "invalid_api_key".equals(refusal.code); }
@@ -100,7 +110,20 @@ final class Guard {
         if (name == null)
             return new Verdict(new ApiError(401, "invalid_request_error", "a valid API key is required (Authorization: Bearer <key>)",
                     null, "invalid_api_key"), null, answer);
-        return new Verdict(null, name, answer);
+        return new Verdict(null, name, answer, caller(token));
+    }
+
+    /**
+     * The caller a key admitted is, for work kept by caller (a chat's kept prompt start, #1130): the same for the same
+     * key for the life of the process, whatever name it goes by; another for another key, so a name revoked and given
+     * again with a new key is a new caller. Made from the key's SHA-256 mixed with this process's own salt, and opaque.
+     */
+    static CallScope.Key caller(String token) {
+        byte[] d = ApiKeys.digest(token);
+        byte[] salted = new byte[CALLER_SALT.length + d.length];
+        System.arraycopy(CALLER_SALT, 0, salted, 0, CALLER_SALT.length);
+        System.arraycopy(d, 0, salted, CALLER_SALT.length, d.length);
+        return CallScope.of("api-key", HexFormat.of().formatHex(ApiKeys.digest(salted)));
     }
 
     /**

@@ -74,6 +74,9 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
 // a whole read's on a fresh memory (#1043). A prompt with media, any other call, and a model whose memory can't take
 // tokens off its end (recurrent, hybrid) read the next prompt whole. A sliding-window model keeps a start only with a
 // window cache as large as the context (swa_full, fornax_llama_create's), as it is by default.
+// caller: who the chat is for, a number the host gives (0 for none, which is one caller as any other is). A kept start
+// belongs to the caller whose chat left it: a chat for another caller keeps none of it and reads its prompt whole,
+// cached_tokens 0 (#1130). The library only compares callers, so the host may give any stable number for each.
 // cb (optional) receives each new piece of the message's content as it's parsed, and an empty piece for each token that
 // adds no content (reasoning, a tool call), so that returning non-zero can stop those too. With "stream_reasoning": true
 // it also receives each new piece of the reasoning, marked by a leading 0x01 byte. With "stream_tool_calls": true it
@@ -86,7 +89,7 @@ int fornax_llama_complete(fornax_llama * h, const char * prompt, int max_tokens,
 // read as one of these marks, has a 0x04 byte put before it; other content pieces are unmarked, and with none of them
 // on, the pieces are the content alone (#687). Free the response with fornax_llama_free.
 int fornax_llama_chat_json(fornax_llama * h, const char * request_json, fornax_llama_token_cb cb, void * user,
-                         char ** out_response_json);
+                         char ** out_response_json, uint64_t caller);
 
 // --- Images (vision language models, through llama.cpp's mtmd) ---
 //
@@ -113,10 +116,11 @@ int fornax_llama_complete_images(fornax_llama * h, const char * prompt, const un
 
 // fornax_llama_chat_json with images. In a message's content array, {"type": "image", "index": i} stands for the i-th
 // RGB buffer given here, and an OpenAI {"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}} part
-// is decoded too (PNG, JPEG, BMP, GIF). "json_schema" constrains the reply to a JSON schema, as in fornax_llama_chat_json.
+// is decoded too (PNG, JPEG, BMP, GIF). "json_schema" constrains the reply to a JSON schema, and caller is its caller,
+// as in fornax_llama_chat_json.
 int fornax_llama_chat_json_images(fornax_llama * h, const char * request_json, const unsigned char ** rgb,
                                 const uint32_t * widths, const uint32_t * heights, int n_images,
-                                fornax_llama_token_cb cb, void * user, char ** out_response_json);
+                                fornax_llama_token_cb cb, void * user, char ** out_response_json, uint64_t caller);
 
 // --- Decide: each label's probability as a chat prompt's answer, scored in one pass rather than sampled (#769) ---
 //
@@ -158,7 +162,7 @@ int fornax_llama_audio_sample_rate(fornax_llama * h);
 int fornax_llama_chat_json_media(fornax_llama * h, const char * request_json, const unsigned char ** rgb,
                                const uint32_t * widths, const uint32_t * heights, int n_images, const float ** pcm,
                                const uint32_t * n_samples, int n_audio, fornax_llama_token_cb cb, void * user,
-                               char ** out_response_json);
+                               char ** out_response_json, uint64_t caller);
 
 // --- Embeddings and reranking (pooled output, as llama-embedding and llama-server's /embedding and /rerank) ---
 //
@@ -204,7 +208,9 @@ int fornax_llama_rerank(fornax_llama * h, const char * query, const char ** docs
 // own grammar, stops and seed). A handle is used from one thread at a time; the serial generation calls refuse it.
 // A chat goes to the free slot whose last chat prompt shares the most of its start, and keeps it there, as
 // fornax_llama_chat_json does: the same to the last bit as a whole read when its prompt is decoded alone in each step
-// (with other requests in a step, a batch's sums differ from a serial call's anyway). A raw prompt is read whole.
+// (with other requests in a step, a batch's sums differ from a serial call's anyway). A raw prompt is read whole. A
+// slot's kept start is its caller's, as fornax_llama_chat_json's: a chat counts another caller's start as none, both to
+// choose its slot and to keep (#1130).
 
 // Called with each request's new text (seq: its slot): its n bytes, which may hold a NUL byte. Return non-zero to stop
 // that request.
@@ -221,7 +227,8 @@ int fornax_llama_n_ctx_slot(fornax_llama * h);    // a slot's context (the whole
 
 // Adds a request to a free slot (*out_seq). It starts with the next step. Fails (15) when every slot is busy, and as
 // the serial call would for a bad request or a prompt longer than a slot's context; the other slots are unaffected.
-int fornax_llama_batch_add_json(fornax_llama * h, const char * request_json, int * out_seq);  // as fornax_llama_chat_json; no images
+int fornax_llama_batch_add_json(fornax_llama * h, const char * request_json, int * out_seq,
+                                uint64_t caller);  // as fornax_llama_chat_json; no images
 int fornax_llama_batch_add_raw(fornax_llama * h, const char * prompt, int max_tokens, float temperature, float top_p,
                                float min_p, uint32_t seed, int * out_seq);               // as fornax_llama_complete
 // Ends a request at the next step, with what it has generated.

@@ -296,6 +296,14 @@ logprobs can differ a little, and sampling could pick another token. Qwen3 4B, w
 it is fixed, turning off the full window cache (below) avoids it, as every prompt is then read whole
 ([#1138](https://github.com/liberation-data/fornax4j/issues/1138)).
 
+A kept start belongs to the caller whose chat left it, and only that caller's next chat keeps it. On
+[Fornax4j Server](/docs/guides/openai-server/#api-keys) each caller a
+[plugin identifies](/docs/guides/server-plugins/#rules-and-records) is one, and without one each API key; a server
+with neither, or with one key, has one caller, as a model used from your own code does. Another caller's chat that begins the same way reads its whole prompt, with `cached_tokens` 0, and with
+[slots](#many-requests-at-once-slots) it isn't given the slot that holds the other caller's start. So it is in an
+[isolated](/docs/guides/isolation/) model's worker process too. (Next release, 0.4.7: until then a kept start is
+reused for whichever chat begins the same way.)
+
 A model with sliding-window layers (gpt-oss, Gemma 2 to 4) keeps a start too. Its window layers' cache is as large as
 the context, as the other layers' is, so that it holds every position in order rather than reusing the cells of those
 its window has passed; those layers still attend to their window only. That takes more memory than a window-sized
@@ -450,7 +458,7 @@ try (var llm = new LlamaModel("unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M", -1, 
   order.
 - A chat goes to the free slot whose last chat prompt shares the most of its start, and
   [keeps that start](#a-prompt-that-starts-as-the-last-one-did) there; a new conversation takes the slot that keeps
-  least, so the others' stay. The reply is the same to the last bit as a whole read when the request had its steps to
+  least, so the others' stay. Only a slot whose start the same caller left counts (next release, 0.4.7). The reply is the same to the last bit as a whole read when the request had its steps to
   itself; read alongside others, its sums differ anyway, as above.
 - A callback (`Consumer`) runs on the model's batch thread, so one that blocks holds up every slot. The async and
   streaming methods hand pieces to a buffer instead.

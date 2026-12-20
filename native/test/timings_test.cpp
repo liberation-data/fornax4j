@@ -7,6 +7,7 @@
 //   timings_test <libfornax_llama.so> <model.gguf>
 #include <dlfcn.h>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -59,8 +60,8 @@ int main(int argc, char ** argv) {
     if (!lib) { printf("dlopen: %s\n", dlerror()); return 2; }
     auto create = (void * (*)(const char *, int, int, int)) dlsym(lib, "fornax_llama_create");
     auto batched = (void * (*)(const char *, int, int, int, int)) dlsym(lib, "fornax_llama_create_batched");
-    auto chat = (int (*)(void *, const char *, void *, void *, char **)) dlsym(lib, "fornax_llama_chat_json");
-    auto add = (int (*)(void *, const char *, int *)) dlsym(lib, "fornax_llama_batch_add_json");
+    auto chat = (int (*)(void *, const char *, void *, void *, char **, uint64_t)) dlsym(lib, "fornax_llama_chat_json");
+    auto add = (int (*)(void *, const char *, int *, uint64_t)) dlsym(lib, "fornax_llama_batch_add_json");
     auto add_raw = (int (*)(void *, const char *, int, float, float, float, unsigned, int *))
             dlsym(lib, "fornax_llama_batch_add_raw");
     auto cancel = (void (*)(void *, int)) dlsym(lib, "fornax_llama_batch_cancel");
@@ -81,7 +82,7 @@ int main(int argc, char ** argv) {
     double kept[2] = {0, 0};
     for (int i = 0; i < 2; i++) {
         char * out = nullptr;
-        int rc = chat(h, request, nullptr, nullptr, &out);
+        int rc = chat(h, request, nullptr, nullptr, &out, 0);
         if (rc != 0 || !out) { printf("chat: %d %s\n", rc, err()); return 2; }
         kept[i] = timings(out, std::string("serial, chat ") + std::to_string(i + 1));
         release(out);
@@ -94,7 +95,7 @@ int main(int argc, char ** argv) {
         using token_cb = int (*)(const char *, size_t, void *);
         token_cb stop = [](const char *, size_t, void *) { return 1; };
         char * out = nullptr;
-        int rc = chat(h, other.c_str(), (void *) stop, nullptr, &out);
+        int rc = chat(h, other.c_str(), (void *) stop, nullptr, &out, 0);
         if (rc != 0 || !out) { printf("chat: %d %s\n", rc, err()); return 2; }
         const std::string r = out;
         release(out);
@@ -116,7 +117,7 @@ int main(int argc, char ** argv) {
     for (int round : {1, 1, 2}) {
         int seq;
         for (int i = 0; i < round; i++)
-            if (add(h, request, &seq) != 0) { printf("batch_add_json: %s\n", err()); return 2; }
+            if (add(h, request, &seq, 0) != 0) { printf("batch_add_json: %s\n", err()); return 2; }
         for (int n = 0; n < 200 && step(h, nullptr, on_done, &done) > 0; n++) {}
     }
     check(done.failed == 0 && done.responses.size() == 4, "slots: four chats, two of them at once", "");
@@ -128,7 +129,7 @@ int main(int argc, char ** argv) {
     // cancelled before its first step: nothing read, nothing timed
     done.responses.clear();
     int seq;
-    if (add(h, request, &seq) != 0) { printf("batch_add_json: %s\n", err()); return 2; }
+    if (add(h, request, &seq, 0) != 0) { printf("batch_add_json: %s\n", err()); return 2; }
     cancel(h, seq);
     for (int n = 0; n < 200 && step(h, nullptr, on_done, &done) > 0; n++) {}
     {
