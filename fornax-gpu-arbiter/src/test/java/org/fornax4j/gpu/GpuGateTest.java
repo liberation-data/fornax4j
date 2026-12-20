@@ -143,6 +143,57 @@ class GpuGateTest {
         assertEquals("batch", s.state());
     }
 
+    /** A live turn held for {@code ms} on a thread of its own, entered by the time this returns. */
+    void liveFor(GpuGate g, long ms) throws Exception {
+        var entered = new CompletableFuture<Void>();
+        runOnItsOwn(() -> {
+            try (var live = g.enter(WorkClass.LIVE, "a decode")) {
+                entered.complete(null);
+                Thread.sleep(ms);
+            } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        });
+        entered.get(5, TimeUnit.SECONDS);
+    }
+
+    /**
+     * A call's job counts its own parks, at its start and at its steps, and the time in them, apart from its wait for
+     * the batch turn, which {@code waited} has as well: what a server's request line says of it (#1086). A call that
+     * never parked has none.
+     */
+    @Test
+    void aJobCountsItsParksAndTheirTimeApartFromItsWaitForTheBatchTurn() throws Exception {
+        GpuGate g = gate(Duration.ZERO);
+        try (var alone = g.enter(WorkClass.BATCH, "alone")) {
+            step(alone);
+            step(alone);
+            assertEquals(0, alone.job().parks());
+            assertEquals(Duration.ZERO, alone.job().parked());
+        }
+
+        var first = g.enter(WorkClass.BATCH, "first");
+        var second = supplyOnItsOwn(() -> g.enter(WorkClass.BATCH, "second"));
+        awaitQueued(g, 1);
+        Thread.sleep(200);                 // waits for the batch turn: no park
+        liveFor(g, 100);
+        first.close();                     // it takes the turn, and parks at its start for the live call
+        var batch = closed(second.get(5, TimeUnit.SECONDS));
+        liveFor(g, 100);
+        step(batch);                       // and at its step
+        step(batch);                       // no park
+        liveFor(g, 100);
+        step(batch);                       // and at this one
+
+        var job = batch.job();
+        assertEquals(3, job.parks(), job.toString());
+        assertEquals(2, job.yields(), "two of them at its steps");
+        long floor = (100 + LINGER.toMillis()) / 2;   // a live call's time left, then the linger: loosely
+        assertTrue(job.parked().toMillis() >= 3 * floor, job.toString());
+        assertTrue(job.waited().minus(job.parked()).toMillis() >= 150, "its wait for the batch turn isn't a park: " + job);
+        batch.close();
+        assertEquals(job.parks(), batch.job().parks(), "kept once closed");
+        assertEquals(job.parked(), batch.job().parked());
+    }
+
     /** Interactive work parks batch work as live work does. */
     @Test
     void batchParksForInteractiveWorkToo() throws Exception {
@@ -288,6 +339,10 @@ class GpuGateTest {
             assertEquals(0, job.maxParkSteps(), "the starvation bound, not maxPark: " + job);
             assertEquals(job.starvedSteps(), g.stats().starvedSteps());
             assertTrue(job.longestPark().toNanos() <= window / 2 + busy.toNanos() + wake, job.toString());
+            // its parks, at its start and its steps: each starved step ended one (#1086)
+            assertTrue(job.parks() - job.yields() <= 1 && job.parks() >= job.yields(), "at its steps, and its start: " + job);
+            assertTrue(job.parks() >= job.starvedSteps(), job.toString());
+            assertEquals(job.waited(), job.parked(), "alone in the batch queue, all of its wait was parked: " + job);
         } finally {
             stop.set(true);
             load.get(5, TimeUnit.SECONDS);

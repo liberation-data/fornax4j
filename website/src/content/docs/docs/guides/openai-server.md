@@ -252,6 +252,20 @@ than once, or as a list, it is the lowest of its values, so a proxy can add `bac
 value, on any route, is a `400` whose `param` is `X-Fornax-Priority`. A server from before the header ignores it. fornax-api's
 `RemoteServer` sends it for calls made inside `Priority.where(...)`.
 
+Each request's line in the server's log says the class its work ran at, and how long it waited at the GPU's gate:
+`POST /v1/images/generations 200 412.30s batch parked 318.0s/12 starved 4`. After the status and the time comes the
+class its engine calls ran at (their kind's, lowered by the header; the lowest of them, where one request's calls
+differ), or, for a request that runs no model, the class it asked for, if any. Then `parked 318.0s/12`: the time its
+calls spent parked at the [GPU gate](/docs/guides/model-pool/#sharing-the-gpu), in all, and over how many parks, at
+their start or between two of their steps; then `starved 4`, the steps they ran starved
+([batch work's bound](/docs/guides/model-pool/#sharing-the-gpu)). A request that never parked has no `parked`, and
+one that ran no starved step no `starved`, so the line of a request that never waited is as short as before. Only
+batch and background work parks, and a call's wait for another batch call to finish isn't a park. A streamed reply's
+line comes when its stream ends, with all of it; a request whose engine calls fan out (tool rounds, say) adds them up.
+With `fornax.isolation=process` the gate runs in the server's own process, so its line says the same. A video job,
+made after its request has had its reply, isn't in that request's line. (Next release, 0.4.7: until then the line
+ends with the time, or with `key=NAME`.)
+
 ### Chat completions
 
 Chat runs [`LlamaModel.chatJson`](/docs/guides/language-models/) underneath: the model's own chat template and
@@ -1833,9 +1847,9 @@ a key the server refuses (a 401 or 403) as a `ServerRefusedException`, naming th
   choice, while `add`'s is 256 random bits; and each client's own key can be revoked without changing the others'.
 
 What the log says: an authorised request's line ends with `key=NAME` (`POST /v1/chat/completions 200 1.20s
-key=laptop`); a refused one logs `refused: invalid API key from 192.0.2.7`, the address alone; the keys in use are
-logged at start and when the file changes (`API keys: 2 (laptop, ci)`). The `Authorization` header, the key, any
-part of it and its hash are never logged. Without keys, the log is as it was. In code, the server's own key, its
+interactive key=laptop`, its class [as above](#background-work-x-fornax-priority)); a refused one logs `refused:
+invalid API key from 192.0.2.7`, the address alone; the keys in use are logged at start and when the file changes
+(`API keys: 2 (laptop, ci)`). The `Authorization` header, the key, any part of it and its hash are never logged. Without keys, the log is as it was. In code, the server's own key, its
 client's (fornax-api's `FornaxConfig`) and the Hub download's token are held as an `org.fornax4j.api.Secret`, whose
 `toString()` is only its kind and a marker (`fxk_…[hidden]`, `hf_…[hidden]`, or `[hidden]` alone), so a config or a
 record printed into your own log shows no key either; `reveal()` gives the value where it is used.

@@ -66,7 +66,7 @@ class KeysServerTest {
         assertEquals(200, chat("Bearer " + phone).statusCode());
         assertEquals(401, chat("Bearer " + laptop + "x").statusCode());
         var lines = chatLines(3);
-        assertTrue(lines.get(0).matches("POST /v1/chat/completions 200 \\d+\\.\\d\\ds key=laptop"), lines.get(0));
+        assertTrue(lines.get(0).matches("POST /v1/chat/completions 200 \\d+\\.\\d\\ds interactive key=laptop"), lines.get(0));
         assertTrue(lines.get(1).endsWith(" key=phone"), lines.get(1));
         assertTrue(lines.get(2).startsWith("POST /v1/chat/completions 401 ") && !lines.get(2).contains("key="), lines.get(2));
         assertTrue(logged.contains("refused: invalid API key from 127.0.0.1"), logged.toString());
@@ -85,7 +85,7 @@ class KeysServerTest {
     @Test void noKeysLogsAsBeforeAndTheApiKeyIsDefault() throws Exception {
         start(FornaxServer.builder());
         assertEquals(200, chat(null).statusCode());
-        assertTrue(chatLines(1).getFirst().matches("POST /v1/chat/completions 200 \\d+\\.\\d\\ds"), chatLines(1).toString());
+        assertTrue(chatLines(1).getFirst().matches("POST /v1/chat/completions 200 \\d+\\.\\d\\ds interactive"), chatLines(1).toString());
         server.close();
         logged.clear();
         start(FornaxServer.builder().apiKey("sk-chosen"));

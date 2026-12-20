@@ -20,6 +20,7 @@ import org.fornax4j.hub.ModelRef;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.hub.PullListener;
 import org.fornax4j.hub.ModelReferences;
+import org.fornax4j.internal.CallTally;
 import org.fornax4j.internal.LoadListener;
 import org.fornax4j.internal.Stopper;
 
@@ -642,14 +643,16 @@ public abstract class InProcessProvider implements LocalProvider {
                 R r;
                 Duration gpuWaited;
                 GpuWork bound = model instanceof GpuWork w ? w : null;
+                GpuGate.Turn outerTurn = WORKING.get();   // a call made inside another's work: its turn again after
+                GpuGate.Turn[] entered = {null};
                 // a model on the CPU takes no turn (null: none to close): it doesn't contend for the GPU
                 try (GpuGate.Turn turn = bound != null && !bound.onGpu() ? null : GpuGate.of(DEVICE).enter(GpuClasses.of(priority),
                         LocalModels.key(use, id), () -> closed || runtime.closed() || cancelled.getAsBoolean())) {
+                    entered[0] = turn;
                     // given up while it waited for the model's turn (the pool's wait goes on), or as it loaded: not
                     // started, so nothing is read for no one, as a serial model's stop reaches only work under way
                     if (cancelled.getAsBoolean()) throw new CancellationException("stopped before it started");
                     if (bound != null && turn != null) bound.bindTurn(turn);
-                    GpuGate.Turn outerTurn = WORKING.get();   // a call made inside another's work: its turn again after
                     WORKING.set(turn);   // for its work's firstOutput (markingFirstOutput); null on the CPU
                     try { r = work.apply(model); }
                     finally {
@@ -658,6 +661,11 @@ public abstract class InProcessProvider implements LocalProvider {
                         if (bound != null && turn != null) bound.bindTurn(null);
                     }
                     gpuWaited = turn == null ? Duration.ZERO : turn.waited();
+                } finally {
+                    // for the request that made it, once its turn is closed, failed or not (CallTally): a call made
+                    // inside another's work shares that one's turn, whose close adds them once
+                    CallTally tally = CallTally.current();
+                    if (tally != null) tally.add(priority, entered[0] == null || outerTurn != null ? null : entered[0].job());
                 }
                 checkOpen();   // stopped by close(): what it gave back is cut short
                 long done = System.nanoTime();
@@ -757,7 +765,8 @@ public abstract class InProcessProvider implements LocalProvider {
         Priority priority = Priority.forCall(GpuClasses.priority(use));   // here: the pool's thread has no class asked for
         try {
             // with who it is for bound, as on the calling thread: a gate decides on it for its caller (CallScope)
-            runtime.executor().execute(org.fornax4j.internal.CallScope.wrap(() -> {
+            // and the request's tally, which its parks are added to (CallTally)
+            runtime.executor().execute(CallTally.wrap(org.fornax4j.internal.CallScope.wrap(() -> {
                 if (out.isDone()) return;   // cancelled before it started
                 CallTiming[] timing = {null};
                 LoadListener timed = LoadListener.also(loads, t -> timing[0] = t);
@@ -766,7 +775,7 @@ public abstract class InProcessProvider implements LocalProvider {
                     out.complete(stamp.apply(r, timing[0]));
                 }
                 catch (Throwable t) { out.completeExceptionally(t); }
-            }));
+            })));
         } catch (RejectedExecutionException e) { throw closed(e); }   // the Fornax closed since checkOpen
         return out;
     }

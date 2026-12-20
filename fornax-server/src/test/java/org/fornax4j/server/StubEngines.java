@@ -79,13 +79,33 @@ class StubEngines implements Engines {
 
     @Override public String chat(String model, String requestJson, boolean images, boolean tools, Consumer<String> onContent,
             Stopper stop, LoadListener loads) {
-        if (readSlices > 0) {
-            this.model.lock();
-            try { read(stop); }
-            finally { this.model.unlock(); }
-            if (stop.requested()) return "{\"message\": {\"role\": \"assistant\", \"content\": \"\"}, \"finish_reason\": \"stop\"}";
-        }
-        return reply(model, requestJson, images, tools, onContent, stop, loads);
+        try {
+            if (readSlices > 0) {
+                this.model.lock();
+                try { read(stop); }
+                finally { this.model.unlock(); }
+                if (stop.requested()) return "{\"message\": {\"role\": \"assistant\", \"content\": \"\"}, \"finish_reason\": \"stop\"}";
+            }
+            return reply(model, requestJson, images, tools, onContent, stop, loads);
+        } finally { gated(Capability.CHAT); }   // at the end, as a turn's figures are added once it closes
+    }
+
+    /**
+     * Each chat's and image call's turn of the GPU's gate, its parks and starved steps, or null for one that took none;
+     * {@link #gated} adds the next one to the request's tally, or none once they run out.
+     */
+    final java.util.concurrent.ConcurrentLinkedQueue<org.fornax4j.gpu.GpuGate.Job> gpuJobs =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+
+    /**
+     * Adds an engine call for {@code use} to the tally of the request it runs for, as an in-process provider's call does
+     * once its turn closes: at its use's class, lowered to the one its request asked for, with the next of
+     * {@link #gpuJobs}.
+     */
+    private void gated(Capability use) {
+        var tally = org.fornax4j.internal.CallTally.current();
+        if (tally != null)
+            tally.add(org.fornax4j.api.Priority.forCall(org.fornax4j.GpuClasses.priority(use)), gpuJobs.poll());
     }
 
     private void read(Stopper stop) {
@@ -190,6 +210,7 @@ class StubEngines implements Engines {
     @Override public Embeddings embed(String model, List<String> texts) {
         models.add(model);
         embedClasses.add(org.fornax4j.api.Priority.forCall(org.fornax4j.GpuClasses.priority(Capability.EMBEDDING)));
+        gated(Capability.EMBEDDING);
         embedThreads.add(Thread.currentThread());
         float[][] out = new float[texts.size()][];
         int tokens = 0;
@@ -260,10 +281,12 @@ class StubEngines implements Engines {
      * thrown after it.
      */
     @Override public List<Image> images(String model, ImageJob job, Consumer<org.fornax4j.api.Progress> progress, Stopper stop) {
-        models.add(model);
-        requests.add(job.toString());
-        tell(job, progress, stop);
-        return black(job);
+        try {
+            models.add(model);
+            requests.add(job.toString());
+            tell(job, progress, stop);
+            return black(job);
+        } finally { gated(Capability.IMAGE); }
     }
 
     /** Awaited, when set, after the first progress an image call tells, until a stop: which ends the call cancelled. */

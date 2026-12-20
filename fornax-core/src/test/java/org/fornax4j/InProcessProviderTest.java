@@ -1748,6 +1748,64 @@ class InProcessProviderTest {
     }
 
     /**
+     * A turn of the gate held for {@code ms} on a thread of its own (so a call on this one doesn't share it), entered by
+     * the time this returns.
+     */
+    static void heldFor(WorkClass c, long ms) throws Exception {
+        var entered = new CompletableFuture<Void>();
+        org.fornax4j.gpu.GpuGateTesting.runOnItsOwn(() -> {
+            try (var t = GpuGate.of("0").enter(c, "a chat elsewhere")) {
+                entered.complete(null);
+                Thread.sleep(ms);
+            } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        });
+        entered.get(5, TimeUnit.SECONDS);
+    }
+
+    /**
+     * Each call adds its turn's parks to the tally of the request it runs for (CallTally), once its turn closes: a
+     * background call parked at its start and at a step for interactive work elsewhere counts both parks and their
+     * time; a call made inside its work shares its turn, and so adds its class but not the parks again; a call that
+     * never parks adds its class alone; and an async call adds to the tally bound where it was made (#1086).
+     */
+    @Test
+    void aCallsParksAddUpInItsRequestsTally() throws Exception {
+        String path = chatGguf("model.gguf").toString(), inner = chatGguf("inner.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            var tally = new org.fornax4j.internal.CallTally();
+            heldFor(WorkClass.INTERACTIVE, 100);   // parks the call at its start
+            org.fornax4j.internal.CallTally.call(tally, () -> Priority.where(Priority.BACKGROUND,
+                    () -> p.call(path, Capability.CHAT, (Engine m) -> {
+                        try { heldFor(WorkClass.INTERACTIVE, 100); }
+                        catch (Exception e) { throw new AssertionError(e); }
+                        m.turn.yieldPoint(() -> false);   // parks at its step
+                        p.call(inner, Capability.CHAT, (Engine n) -> n);   // shares its turn
+                        return m;
+                    })));
+            assertEquals(2, tally.calls());
+            assertEquals(Priority.BACKGROUND, tally.priority());
+            assertEquals(2, tally.parks(), "at its start and at its step, counted once: " + tally);
+            // each park lasts until the linger after the chat elsewhere closed, 100 ms in
+            assertTrue(tally.parked().toMillis() >= 2 * 100, tally.toString());
+            assertEquals(0, tally.starvedSteps());
+
+            var plain = new org.fornax4j.internal.CallTally();
+            org.fornax4j.internal.CallTally.call(plain, () -> p.call(path, Capability.CHAT, (Engine m) -> m));
+            assertEquals(Priority.INTERACTIVE, plain.priority());
+            assertEquals(0, plain.parks(), "interactive work never parks");
+            assertEquals(Duration.ZERO, plain.parked());
+
+            var async = new org.fornax4j.internal.CallTally();
+            CompletableFuture<Engine> f = org.fornax4j.internal.CallTally.call(async, () -> Priority.where(
+                    Priority.BATCH, () -> p.callAsync(path, Capability.CHAT, (Engine e, CompletableFuture<Engine> out) -> e)));
+            f.get(20, TimeUnit.SECONDS);
+            assertEquals(1, async.calls(), "added on the pool's thread, to the tally bound where it was made");
+            assertEquals(Priority.BATCH, async.priority());
+            assertEquals(1, plain.calls(), "nothing added to another request's");
+        }
+    }
+
+    /**
      * A live transcription started where a lower class is asked for reads at it, though its reads run later, on the
      * stream's own thread (#975).
      */

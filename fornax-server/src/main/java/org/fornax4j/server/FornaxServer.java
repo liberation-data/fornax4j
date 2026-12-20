@@ -43,6 +43,7 @@ import org.fornax4j.http.ClientWatch;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.PullListener;
+import org.fornax4j.internal.CallTally;
 import org.fornax4j.internal.Songs;
 import org.fornax4j.internal.JsonChat;
 import org.fornax4j.internal.LoadListener;
@@ -746,6 +747,8 @@ public final class FornaxServer implements AutoCloseable {
         String key = null;
         Base64Json.Cut cut = null;
         Access.Call call = null, refusedCall = null;   // with access rules: who it is for, and what it decided
+        Priority asked = null;
+        CallTally tally = new CallTally();   // its engine calls' class and GPU parks, for its line
         try {
             var h = ex.getRequestHeaders();
             boolean preflight = method.equals("OPTIONS") && h.containsKey("Origin") && h.containsKey("Access-Control-Request-Method");
@@ -779,7 +782,7 @@ public final class FornaxServer implements AutoCloseable {
                 status[0] = error(ex, new ApiError(405, "invalid_request_error", method + " isn't allowed on " + path, null, "method_not_allowed"));
                 return;
             }
-            Priority asked = requestedPriority(h);
+            Priority classAsked = asked = requestedPriority(h);
             // who it is for: after the Host and Origin, before the body is read; bound where its work runs, for the gate
             if (access.active()) {
                 try { call = access.call(access.identifies() ? access.identify(head(ex)) : Caller.of(key != null ? key : Access.OPEN)); }
@@ -789,16 +792,16 @@ public final class FornaxServer implements AutoCloseable {
                 }
             }
             IOException[] failed = {null};
-            CallScope.call(call == null ? null : call.bound(), () -> {
+            CallScope.call(call == null ? null : call.bound(), () -> CallTally.call(tally, () -> {
                 try {
-                    if (asked == null) r.handle(ex);
-                    else Priority.where(asked, () -> {
+                    if (classAsked == null) r.handle(ex);
+                    else Priority.where(classAsked, () -> {
                         r.handle(ex);
                         return null;
                     });
                 } catch (IOException e) { failed[0] = e; }
                 return null;
-            });
+            }));
             if (failed[0] != null) throw failed[0];
             status[0] = ex.getResponseCode();
         } catch (Base64Json.Cut e) {
@@ -830,7 +833,7 @@ public final class FornaxServer implements AutoCloseable {
                     ? Event.Outcome.REFUSED : Event.Outcome.FAILED, status[0]);
             if (cut == null) ex.close();   // its close would end a cut reply's chunks as if it were whole
             log.accept(String.format(Locale.ROOT, "%s %s %d %.2fs", method, path, status[0], (System.nanoTime() - t0) / 1e9)
-                    + (key != null ? " key=" + key : ""));
+                    + gpuWords(tally, asked) + (key != null ? " key=" + key : ""));
         }
         if (cut != null) throw cut;   // out of the handler: the JDK's server closes the connection
     }
@@ -838,6 +841,23 @@ public final class FornaxServer implements AutoCloseable {
     /** The request's head, for an identifier: its method, path, headers and client address, and nothing of its body. */
     private static RequestHead head(HttpExchange ex) {
         return new RequestHead(ex.getRequestMethod(), ex.getRequestURI().getPath(), ex.getRequestHeaders(), ex.getRemoteAddress());
+    }
+
+    /**
+     * A request line's GPU part, each with a space before it: the class its engine calls ran at (the lowest, if they
+     * differ: their kind's, lowered to the one asked for), or with none the class asked for, if any; then
+     * {@code parked 318.0s/12}, the time its calls spent parked at the GPU gate and over how many parks, if they ever
+     * parked; then {@code starved 4}, the steps they ran starved, if any. Empty for a request that asked for no class
+     * and made no engine call. A part left out is a zero: the line of a call that never waited stays as short as it was.
+     */
+    static String gpuWords(CallTally tally, Priority asked) {
+        Priority ran = tally.priority() != null ? tally.priority() : asked;
+        StringBuilder b = new StringBuilder();
+        if (ran != null) b.append(' ').append(ran.wire());
+        if (tally.parks() > 0)
+            b.append(String.format(Locale.ROOT, " parked %.1fs/%d", tally.parked().toNanos() / 1e9, tally.parks()));
+        if (tally.starvedSteps() > 0) b.append(" starved ").append(tally.starvedSteps());
+        return b.toString();
     }
 
     /**
