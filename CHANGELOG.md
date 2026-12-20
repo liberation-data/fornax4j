@@ -1,5 +1,163 @@
 # Changelog
 
+## 0.4.6 (2026-12-20)
+
+A chat whose prompt starts as the last one did now reads only the rest, so a conversation's next turn or a tool call's
+second round answers sooner, with the same reply to the last bit. A chat stopped while it reads its prompt stops within
+one ubatch, and the server notices a client that has gone before it writes anything. The GPU gate bounds how long
+interactive work can starve a batch job, without slowing a chat that is still reading its prompt, and on Vulkan a live
+speech decode no longer waits out an image step. Whoever embeds a `LocalRuntime` can set a `Gate` that decides on every
+use of a model, and resolve a model's name once to its files, each known by its content hash.
+
+### Behaviour changes
+
+- A chat whose prompt starts as the model's (or its slot's) last chat prompt did keeps that start in the KV cache and
+  reads only the rest; the reply is the same to the last bit, and `chatJson`'s reply gains
+  `usage.prompt_tokens_details.cached_tokens`. A model with slots now gives a chat the slot whose last prompt shares the
+  most. A sliding-window model (gpt-oss, Gemma 2 to 4) does so with the full window cache it was already loaded with;
+  `--no-full-window-cache` (`fullWindowCache(false)`) gives it the window's size, for less memory, and reads every
+  prompt whole. See Chat below ([#1043](https://github.com/liberation-data/fornax4j/issues/1043)).
+- The GPU gate bounds how long a batch call can be starved: one parked more than half of the last 60 s runs its next
+  step as soon as no live call is running (`-Dfornax.gpu.starveWindowMs`, 0 for never), though not while an interactive
+  call is still before its first output, for at most 60 s. Under steady interactive work a batch job now gets about half
+  the GPU's time, so a live call more often shares the GPU with a batch step. A record pattern on `GpuGate.Stats` and on
+  `GpuGate.Job` names new components; their old constructors are kept. See GPU scheduling below
+  ([#1045](https://github.com/liberation-data/fornax4j/issues/1045),
+  [#1097](https://github.com/liberation-data/fornax4j/issues/1097)).
+- On Vulkan, stable-diffusion.cpp's engine keeps at most four GPU submissions in flight (`GGML_VK_MAX_INFLIGHT` sets
+  another bound, 0 for none), where it queued a whole step's
+  ([#1091](https://github.com/liberation-data/fornax4j/issues/1091)).
+- Fornax4j Server stops a request whose client closes its connection while it waits or reads its prompt, streamed or
+  not, and logs it as 499; a streamed chat whose client has gone while it waits for its turn is never run
+  ([#1098](https://github.com/liberation-data/fornax4j/issues/1098),
+  [#1054](https://github.com/liberation-data/fornax4j/issues/1054)).
+- The engines' natives jars are published anew, at 0.4.6, as their native sources changed (patches to llama.cpp and
+  stable-diffusion.cpp). A build that imports the BOM needs no change.
+
+### Chat
+
+- A chat whose prompt starts as the model's (or its slot's) last chat prompt did keeps that start in the KV cache and
+  reads only the rest, so a conversation's next turn or a tool call's second round answers sooner. The reply is the same
+  to the last bit as a whole read's: only whole 512-token ubatches are kept, which the rest meets as a whole read does.
+  `usage.prompt_tokens_details.cached_tokens` in `chatJson`'s reply counts them. Prompts with media, and recurrent or
+  hybrid models, are read whole as before; a model with slots gives a chat the slot whose last prompt shares the most. A
+  sliding-window model (gpt-oss, Gemma 2 to 4) keeps a start too, with the window cache as large as its context that it
+  was already loaded with, and the model pool's budget already counted
+  ([#1043](https://github.com/liberation-data/fornax4j/issues/1043)).
+- A sliding-window model's full window cache can be turned off, for less memory and every prompt read whole: `new
+  LlamaModel(gguf, mmproj, gpuLayers, context, slots, false)`, `fornax server --no-full-window-cache`
+  (`FornaxServer.Builder.fullWindowCache(false)`) or `fornax chat --no-full-window-cache`. The KV cache's estimate
+  (`LlamaModel.kvCacheBytes`, and the budget) counts the window cache at the size it is loaded with, and the memory line
+  says what the full one adds ([#1043](https://github.com/liberation-data/fornax4j/issues/1043)).
+- A chat stopped while it reads its prompt stops within one 512-token ubatch rather than at the end of a 2,048-token
+  batch, and the ubatches it read are kept for the next request, which reads only the rest when it sends the same prompt
+  again. The server notices a client that closes its connection while it waits, streamed or not, within about a tenth of
+  a second, before anything is written to it (the closed socket's end is seen on its input side): the work stops, the
+  request is logged as 499, and the model is free for the next. Until now a client that closed during a long prompt read
+  was noticed only after the whole read (streamed) or not at all (not streamed). The engine waits for each ubatch before
+  the next, so that a stop takes effect at once: on Vulkan a whole cold read of a ~31,000-token prompt takes up to 4%
+  longer (gpt-oss-20b 25.4 s to 26.4 s, Qwen3 4B 41.1 s to 42.2 s; no difference measured on Metal), for a stop in about
+  half a second instead of several (gpt-oss-20b beside a picture: 2.8–7.4 s before, 0.5–0.6 s now)
+  ([#1098](https://github.com/liberation-data/fornax4j/issues/1098)).
+
+### GPU scheduling
+
+- The GPU gate bounds how long a batch call can be starved: one parked more than half of the last 60 s
+  (`-Dfornax.gpu.starveWindowMs`, 0 for never) runs its next step as soon as no live call is running, rather than after
+  the linger, an interactive call, or a full maxPark. Live work still goes first at each step, and a live call that
+  comes during the step starts at once beside it, so the gate makes no live call wait; the GPU may still make it wait
+  for the step's work already queued on the device (on Vulkan an image or video step now queues at most four
+  submissions, below: a base.en decode waits 0.5 s at most, a large-v3-turbo decode 2 to 3.5 s; song and stem steps
+  still queue all their work at once), and starved steps make that more likely. Under steady interactive work, or live
+  work whose calls are shorter than its steps, a batch job now gets about half the GPU's time and finishes in at most
+  about twice its time alone plus a minute. Before, long chat completions sent with no priority, so run as interactive
+  work, held a 20-step FLUX.2 klein image to a step a minute: 26 minutes. Starved steps are logged, counted as
+  `starvedSteps` in the gate's stats and job (`starved_steps` in `/health`), and named in the job's summary line
+  ([#1045](https://github.com/liberation-data/fornax4j/issues/1045)).
+- The GPU gate no longer grants a starved batch step while an interactive call is still before its first output, a chat
+  reading its prompt: a starved FLUX.2 klein step granted during a 25,830-token prompt's read took 18–19 s rather than
+  about 8, and added 7–8 s to the chat's time to first token. The step waits at most 60 s past when it would have run
+  (`GpuGate.FIRST_OUTPUT_CEILING`, a constant), then one goes on regardless, so chats coming back to back can't starve a
+  picture; after a chat's first token the bound is as before. Chats on llama.cpp and jitllm say their first output to
+  the gate (`GpuGate.Turn.firstOutput()`), streamed or not: their first token; for a model that thinks, its answer's
+  first token, after the reasoning, unless the reasoning is streamed (a streamed request to the server, or fornax-api's
+  `chatAsync` with deltas, on llama.cpp). An interactive call that never says it (an embedding, a whole file's
+  transcription) holds a starved step for up to the 60 s. The gate's stats count the interactive calls before their
+  first output, `interactiveReading` (`interactive_reading` in `/health`), and a starved step's log line says how long
+  it was held. A record pattern on `GpuGate.Stats` names the new component, and one on `GpuGate.Job` `starvedSteps`;
+  their 0.4.5 constructors are kept ([#1097](https://github.com/liberation-data/fornax4j/issues/1097)).
+- A live speech decode that lands while an image or video step runs on Vulkan no longer waits for the rest of the step:
+  stable-diffusion.cpp's engine keeps at most four GPU submissions in flight (patch 0034), where it queued the whole
+  step's ahead of the decode. On a Strix Halo GPU base.en's worst wait beside a step fell from 1–4.6 s to 0.5 s or less,
+  with no step slower at 512² or 1024² (`GGML_VK_MAX_INFLIGHT` sets another bound, 0 for none)
+  ([#1091](https://github.com/liberation-data/fornax4j/issues/1091)).
+
+### Embedding the runtime
+
+- `Gate`, set on a `LocalRuntime` by whoever embeds it (`runtime.gate(gate)`), decides whether a model may be used for
+  what is asked of it (`Gate.Kind`: run, load, pin, unpin, unload, download, cancel, estimate, info) on the model
+  resolved, after its name is resolved and before anything is downloaded or leased: from every call, load, pin, unload,
+  unpin, warm, saved pin, companion, download, cancel, estimate and listing through the runtime. A refusal is a
+  `GateRefusedException`, which no listing or call turns into another answer. Every file that loads (a split GGUF's
+  later files, a text encoder put in place of a model's own, decided on as a file run beside it before it is read and
+  keyed in the pool by its contents) is pinned to its SHA-256 and checked at each lease, and files run beside a model as
+  they are given to its engine (an image set's prompt upsampler decided on before it is read, and checked just before it
+  loads; a text encoder decided on before its header is read); a git-kept file downloaded for a call is decided on again
+  by its SHA-256 before it is opened; a download fetches the commit and files decided on; a chat template, and a
+  listing's sizes, voices, contexts and facts, are read only once INFO is decided, from the files decided on; a gate
+  removed or replaced takes its decisions with it, and a call being decided on meanwhile is decided on again by the gate
+  set (a gate removed, it goes on as without one); work run on the runtime's own threads is decided on with its caller's
+  `CallScope` key bound. With a gate, models are keyed in the pool by their contents, so two names for the same files
+  share one loaded model (listed, unloaded and unpinned alike by either) and new content loads anew. The gate covers
+  callers through the runtime's API: code in the same JVM using fornax-core's internals, and anyone who can write the
+  model cache as the same OS user, are trusted. Without a gate nothing changes
+  ([#1070](https://github.com/liberation-data/fornax4j/issues/1070)).
+- `LocalModels.resolve(name, use, fetch)` resolves a model's name once to a `Resolved`: its files, each known by what it
+  holds. A file of the Hub is known by its content hash (`sha256:<hex>` for a file the Hub keeps in LFS,
+  `git-sha1:<hex>` for a small file it keeps in git), before or after it is downloaded, linked or copied into its
+  snapshot; a file on disk outside the Hub cache by its real path (`file:<path>`). The repo, commit and path a file came
+  from are kept beside it. So every spelling of a model resolves to an equal value: with or without `@main`, in either
+  case, by quant tag or by the file the tag picks, cached or not, by a path to its file in the Hub cache, or at another
+  commit with the same bytes. A Hub file found in a model folder outside the Hub cache is known by its path, so it is
+  not equal to the same model not on disk; `File.sha256()` is the same in both. A file outside the Hub cache is hashed
+  only when its SHA-256 is asked for, one hash per file at a time, kept while the file is unchanged, and given only for
+  a regular file whose bytes held still while read, within a deadline. A blob's name is taken as its hash only inside
+  the Hub cache, and unread there: a blob another tool wrote into the cache is taken by its name too, so whoever can
+  write the cache as the server's OS user is trusted for it. A split GGUF named by a path, or through a link, is the
+  files that load: the later files beside the file it is loaded from. Git's hash locates a git-kept file and checks its
+  download; SHA-256 is what pins contents: `File.contentId()` is `sha256:<hex>` for every file on disk (a git-kept one's
+  worked out from its bytes when asked, once, in the read that checks its git hash) and is what a rule, list or record
+  that pins exact contents matches, as a SHA-1 match doesn't pin a file's exact contents. A git-kept file not downloaded
+  yet has no SHA-256: decide on its repo, commit and path, then again on its `contentId()` once it is on disk, before it
+  is opened. `LocalModels.find(resolved)` (and `LocalRuntime.forCall(resolved)`) gives the files resolved, downloading
+  those not on disk at the commit resolved and refusing any whose hash isn't the one resolved. Finding a model by name
+  is unchanged, and hashes nothing ([#1071](https://github.com/liberation-data/fornax4j/issues/1071)).
+
+### Install and the skills plugin
+
+- On an Intel Mac, `install.sh` and the missing-natives error say that Fornax4j needs a Mac with Apple silicon, no
+  longer pointing to a build of the natives; the error also says that on an Apple-silicon Mac it needs an arm64 JDK, not
+  an x86_64 one under Rosetta ([#123](https://github.com/liberation-data/fornax4j/issues/123)).
+- The skills plugin (0.2.21) runs Fornax4j 0.4.5 through JBang when there's no `fornax` 0.3.14 or newer on your `PATH`
+  ([#1077](https://github.com/liberation-data/fornax4j/pull/1077)).
+
+### Fixes
+
+- A gpt-oss tool call that names its tool without the `functions.` namespace (`<|channel|>commentary to=web_search
+  <|constrain|>json<|message|>{...}`, as gpt-oss-20b sometimes writes it) is the tool call, for a tool the request
+  offers, where the chat failed with "unparsed peg-native output" and answered 400. A bare name the request didn't
+  offer, and `to=assistant`, are no call, as before. A `comment` channel, which gpt-oss-120b sometimes writes for
+  `commentary`, is read as `commentary`. llama.cpp's fix, carried as native patch 0034 until upstream merges it
+  ([#1046](https://github.com/liberation-data/fornax4j/issues/1046)).
+- A streamed chat whose client has gone while it waits is dropped, its prompt never read: one waiting for its turn of
+  the GPU leaves the queue at once, and one waiting for a slot (`--parallel`) or for its model in use gives its turn
+  back as soon as it comes, rather than read its whole prompt and stop only at its first piece
+  ([#1054](https://github.com/liberation-data/fornax4j/issues/1054)).
+- The GPU gate's park lines name every class that held a park, in the order they came ("for interactive and live work"),
+  where one live call during a minute's park for a chat made the whole park read "for live work"; and a park that starts
+  in the linger after a live call is for live work, not interactive
+  ([#1045](https://github.com/liberation-data/fornax4j/issues/1045)).
+
 ## 0.4.5 (2026-12-19)
 
 Fornax4j Server now writes a discovery file, so Java clients on the same machine find a running server and its
