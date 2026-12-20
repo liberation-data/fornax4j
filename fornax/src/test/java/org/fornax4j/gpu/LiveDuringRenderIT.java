@@ -44,6 +44,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  *   <li>every Partial's wait for the GPU is at most the render's longest step, measured in the same run, and 1.5 s
  *       ({@link #assertWaitsWithinStep}): a decode that comes mid-step waits for that step at most, as the render
  *       parks at its next step boundary while live work runs (#1075);</li>
+ *   <li>the Partials' median wait is at most a quarter of that step: with at most four of a Vulkan render's
+ *       submissions in flight (stable-diffusion.cpp patch 0034, #1091), a decode waits for those, not the rest of the
+ *       step, so a median that waits out half a step means decodes queue behind the step again;</li>
  *   <li>every Final (after its endpoint) comes within the render's longest step and 1.5 s, for the same reason;</li>
  *   <li>every render completes, and the gate counts yields.</li>
  * </ul>
@@ -51,9 +54,10 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * are the longest run between two of its yield points, not parked, from its turn's figures. Prints each pass's numbers
  * ({@code [949]} lines: p50, p95, max of the Partials, each Final, the renders and their steps), so a run is also the
  * measurement #914's ListenDuringDrawIT made by hand. It prints the Partials' median beside against alone's, and the
- * machine's load average, too, but bounds neither: CPU load slows the GPU on a machine whose CPU and GPU share a power
- * limit, so a busy machine's steps are longer and the Partials wait longer with them (#1075). Bounding each wait by the
- * same run's step holds on a busy machine and a quiet one alike, as a slower GPU lengthens both.
+ * machine's load average, too, but bounds neither the ratio nor the load: CPU load slows the GPU on a machine whose CPU
+ * and GPU share a power limit, so a busy machine's steps are longer and the Partials wait longer with them (#1075).
+ * Bounding the waits by the same run's step holds on a busy machine and a quiet one alike, as a slower GPU lengthens
+ * both.
  *
  * <p>The gate makes no live call wait (a live turn enters at once), so it has no figure for a Partial's wait: that
  * wait is on the device, for the render's work queued there. It is read from the Partial's latency: how much later than
@@ -67,6 +71,8 @@ class LiveDuringRenderIT {
     static final double PIECE = 0.02, PAUSE = 1.5;
     /** A Partial's wait's and a Final's slack past the render's longest step, in seconds. */
     static final double SLACK = 1.5;
+    /** The Partials' median wait's share of the render's longest step at most. */
+    static final double MEDIAN_WAIT_SHARE = 0.25;
     static final String[] SAID = {
             "The kiln was hot by morning, and the potters came in early.",
             "Each bowl went in on a shelf of its own.",
@@ -219,9 +225,13 @@ class LiveDuringRenderIT {
 
     /**
      * Fails unless every Partial's wait ({@link #waits}) is at most the render's longest step, from the same run, and
-     * {@link #SLACK}: parking at step boundaries makes a decode that comes mid-step wait for that step at most. A
-     * longer step from a slower GPU (a busy CPU sharing its power limit) lengthens the bound with the wait, so it holds
-     * under load; a render that never parks makes a Partial wait out step after step, past it.
+     * {@link #SLACK}, and their median at most {@link #MEDIAN_WAIT_SHARE} of that step. Parking at step boundaries
+     * makes a decode that comes mid-step wait for that step at most; a render that never parks makes a Partial wait out
+     * step after step, past it. With at most four of the render's submissions in flight, most decodes wait far less
+     * than the step: passing nights' median waits were under 0.1 s beside 6 s steps, and 0.52 s beside a 7.3 s step
+     * on a busy one, while decodes queued behind the rest of each step wait half a step at the median. A longer step
+     * from a slower GPU (a busy CPU sharing its power limit) lengthens both bounds with the waits, so they hold under
+     * load.
      *
      * @param partials  the Partials' latencies beside the render, in seconds
      * @param aloneP50  the alone run's median, in milliseconds
@@ -238,6 +248,10 @@ class LiveDuringRenderIT {
                             + " over the longest step %.2f s + %.1f s: the render didn't park at its step boundary",
                     name, i + 1, waits.size(), w, partials.get(i), aloneP50, step, SLACK));
         }
+        double median = pct(sorted(waits), 50) / 1000;
+        assertTrue(median <= MEDIAN_WAIT_SHARE * step, String.format(Locale.ROOT,
+                "%s: the Partials' median wait %.2f s, over %.2f of the longest step %.2f s: decodes queue behind the"
+                        + " render's step", name, median, MEDIAN_WAIT_SHARE, step));
     }
 
     /** The machine's 1, 5 and 15 minute load averages, from /proc/loadavg; "unknown" where there is none (macOS). */

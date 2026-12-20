@@ -8,7 +8,8 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * {@link LiveDuringRenderIT}'s bound on the Partials beside a render (#1075), on made-up figures, no GPU: each Partial's
- * wait for the GPU (its latency past the alone run's median) is at most the render's longest step and the slack.
+ * wait for the GPU (its latency past the alone run's median) is at most the render's longest step and the slack, and
+ * their median at most a quarter of that step.
  */
 class LiveDuringRenderWaitsTest {
     static final double ALONE_P50_MS = 467, STEP = 7.30;
@@ -52,6 +53,28 @@ class LiveDuringRenderWaitsTest {
         var partials = List.of(STEP + LiveDuringRenderIT.SLACK + 0.467 + 0.01);
         assertThrows(AssertionError.class,
                 () -> LiveDuringRenderIT.assertWaitsWithinStep("song", partials, ALONE_P50_MS, STEP));
+    }
+
+    @Test
+    void aMedianWaitOfHalfAStepFails() {
+        // 3 to 4 s waits beside 6.2 s steps, each within a step and the slack: decodes queued behind the rest of a step
+        var partials = List.of(0.5, 3.5, 3.9, 4.2, 4.4, 0.6, 3.8);
+        var e = assertThrows(AssertionError.class,
+                () -> LiveDuringRenderIT.assertWaitsWithinStep("video", partials, ALONE_P50_MS, 6.2));
+        assertTrue(e.getMessage().contains("median wait"), e.getMessage());
+    }
+
+    @Test
+    void theBusyNightsMedianPasses() {
+        // 12-20's figures: median 989 ms beside against 467 ms alone (a 0.52 s wait), longest 1879 ms, a 7.30 s step
+        var partials = List.of(0.5, 0.7, 0.9, 0.95, 0.98, 0.989, 1.0, 1.1, 1.3, 1.5, 1.7, 1.879);
+        assertDoesNotThrow(() -> LiveDuringRenderIT.assertWaitsWithinStep("video", partials, ALONE_P50_MS, STEP));
+    }
+
+    @Test
+    void noPartialsFails() {
+        assertThrows(AssertionError.class,
+                () -> LiveDuringRenderIT.assertWaitsWithinStep("video", List.of(), ALONE_P50_MS, STEP));
     }
 
     @Test
