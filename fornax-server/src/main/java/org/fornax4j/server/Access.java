@@ -334,7 +334,8 @@ final class Access implements AutoCloseable {
         }
         try { runAs(SERVER, c.id, decision); }
         catch (org.fornax4j.GateRefusedException e) {
-            if (!(e.getCause() instanceof ApiError a) || a.status != 403) throw e;
+            ApiError a = refusal(e);
+            if (a == null) throw e;
             if (pinsNotApplied.add(model))
                 log.accept("the saved pin of " + model + " wasn't applied for request " + c.id + ", which loads it "
                         + "without pinning it: " + HostedPlugin.Log.oneLine(a.getMessage()));
@@ -342,6 +343,15 @@ final class Access implements AutoCloseable {
         }
         pinsNotApplied.remove(model);
         return true;
+    }
+
+    /**
+     * The server's refusal that {@code e} is, a 403 its rules gave the runtime's gate ({@link #check}); else null, as for
+     * a policy that failed (a 503) or any other failure.
+     */
+    static ApiError refusal(Throwable e) {
+        return e instanceof org.fornax4j.GateRefusedException g && g.getCause() instanceof ApiError a && a.status == 403
+                ? a : null;
     }
 
     // ---- caller ----

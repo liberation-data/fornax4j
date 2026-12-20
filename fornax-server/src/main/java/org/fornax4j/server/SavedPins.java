@@ -38,9 +38,9 @@ import java.util.function.Consumer;
  * budget) and before it listens, each saved model is pinned again through {@link Engines#manage}, as {@code POST
  * /v1/models/{id}/pin} pins it, in either way of loading. One that can't be (not on disk now, as on a disk not mounted or
  * during a download again; a name that names nothing here; over the pin cap or the memory budget; a load that throws) is
- * logged with the reason and kept: it is pinned at the next start that can, and until then {@code GET /v1/models} lists
- * it, if it is on disk, as pinned and not loaded, as the model routes' answers do. A load of such a model is a pin
- * (a model route's {@link #pinsOnLoad}, the start's {@link #pinLoaded}, and a request's, through the runtime's
+ * logged with the reason and kept (those the server's rules refuse, {@link Access#refusal}, in one line, by name): it
+ * is pinned at the next start that can, and until then {@code GET /v1/models} lists it, if it is on disk, as pinned
+ * and not loaded, as the model routes' answers do. A load of such a model is a pin (a model route's {@link #pinsOnLoad}, the start's {@link #pinLoaded}, and a request's, through the runtime's
  * {@link org.fornax4j.LocalRuntime#savedPins}, which {@link #saved} answers), so the pin is honoured as soon as it can be; one that then fails (the pin
  * cap, the memory budget) fails the load, and the pin stays saved. A request's pin is decided as the server's own work
  * ({@link Access#savedPin}): one the rules refuse is logged and not applied, the request loads its model without it, and
@@ -53,6 +53,12 @@ final class SavedPins {
     static final String FILE = "pins.json";
     /** The most of the file read: far more than any set of pins takes, so a huge one is refused, not read whole. */
     static final int MAX_BYTES = DataFiles.MAX_BYTES;
+
+    /** The most saved pins the rules refuse that {@link #restore}'s line names; the rest it counts. */
+    static final int NAMED = 10;
+    /** How a pin not pinned again at start is kept, as {@link #restore} logs it. */
+    private static final String KEPT =
+            " (kept in the saved pins: pinned at the next start that can, or let go by an unpin or unload)";
 
     private final Path file;
     private final Consumer<String> log;
@@ -85,6 +91,7 @@ final class SavedPins {
             return;
         }
         boolean changed = false;
+        List<String> refused = new ArrayList<>();   // the server's rules refuse them: one line for all, not one each
         for (String name : saved.ids()) {
             String id;
             int context = saved.contexts().getOrDefault(name, 0);
@@ -101,12 +108,21 @@ final class SavedPins {
             } catch (RuntimeException | Error e) {   // as a route's: an Error (a native library that won't link) too
                 if (closed) return;   // nothing saved: the file keeps every pin, for the next start
                 id = engines.canonical(name);
-                ApiError told = e instanceof ApiError a ? a : ApiError.server(e);
-                log.accept("not pinning " + name + " again, as saved in " + file + ": " + told.getMessage()
-                        + " (kept in the saved pins: pinned at the next start that can, or let go by an unpin or unload)");
+                if (Access.refusal(e) != null) refused.add(name);
+                else {
+                    ApiError told = e instanceof ApiError a ? a : ApiError.server(e);
+                    log.accept("not pinning " + name + " again, as saved in " + file + ": " + told.getMessage() + KEPT);
+                }
             }
             changed |= !ids.add(id) || !id.equals(name);   // a model saved twice, or by another name: saved again
             if (context > 0) contexts.put(id, context);
+        }
+        if (!refused.isEmpty()) {
+            int n = refused.size();
+            String names = String.join(", ", refused.subList(0, Math.min(n, NAMED)))
+                    + (n > NAMED ? ", and " + (n - NAMED) + " more" : "");
+            log.accept("not pinning " + n + " saved model" + (n == 1 ? "" : "s") + " again, as saved in " + file
+                    + ": the server's rules refuse " + names + KEPT);
         }
         if (changed) save();
     }

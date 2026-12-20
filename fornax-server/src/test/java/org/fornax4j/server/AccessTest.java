@@ -434,7 +434,8 @@ class AccessTest {
         var runtime = ((ProviderEngines) server.engines()).runtime();
         var e = assertThrows(IllegalStateException.class, () -> runtime.gate((model, kind) -> {}));
         assertTrue(e.getMessage().contains("set already"), "the server's gate, not none: " + e.getMessage());
-        assertTrue(logged.stream().anyMatch(l -> l.startsWith("not pinning " + OTHER + " again")), logged.toString());
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("not pinning 1 saved model again") && l.contains("refuse " + OTHER)),
+                logged.toString());
         assertEquals(1, refused.size(), "the plugin's load of a model not listed");
         server.close();
         server = null;
@@ -572,6 +573,84 @@ class AccessTest {
         assertNotNull(records.poll(10, TimeUnit.SECONDS), "the start's record");
         asked.clear();
         askedFor.clear();
+    }
+
+    /** {@link #withRules()} with {@code saved} saved as pinned, in that order, and every pin refused. */
+    private void withRulesRefusingSavedPins(String... saved) throws Exception {
+        Path data = Files.createDirectories(dir.resolve("data"));
+        SavedPins.write(data.resolve(SavedPins.FILE), new java.util.LinkedHashSet<>(List.of(saved)), Map.of());
+        decide = (c, a) -> a.kind().equals("pin") ? Decision.refuse("no pins today") : Decision.allow();
+        start(b -> b.dataDir(data).plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+    }
+
+    /** The lines logged at start about saved pins not pinned again. */
+    private List<String> notPinnedAgain() {
+        return logged.stream().filter(l -> l.startsWith("not pinning ")).toList();
+    }
+
+    /** Saved pins the rules refuse at start are logged in one line, with their count and names, not a line each. */
+    @Test void savedPinsTheRulesRefuseAreLoggedInOneLine() throws Exception {
+        withRulesRefusingSavedPins(CHAT, OTHER, VIDEO);
+        List<String> lines = notPinnedAgain();
+        assertEquals(1, lines.size(), logged.toString());
+        String line = lines.getFirst();
+        assertTrue(line.startsWith("not pinning 3 saved models again"), line);
+        assertTrue(line.contains("refuse " + CHAT + ", " + OTHER + ", " + VIDEO + " ("), line);
+    }
+
+    /**
+     * Past {@link SavedPins#NAMED} refused, the line names that many and counts the rest; a 503 from the rules (one that
+     * failed to decide) is no refusal, and has a line of its own.
+     */
+    @Test void aLineOfManyRefusedSavedPinsNamesTheFirstAndCountsTheRest() throws Exception {
+        Path data = Files.createDirectories(dir.resolve("data"));
+        var saved = new java.util.LinkedHashSet<String>();
+        for (int i = 1; i <= SavedPins.NAMED + 2; i++) saved.add("m" + i);
+        saved.add("down");
+        SavedPins.write(data.resolve(SavedPins.FILE), saved, Map.of());
+        var stub = new StubEngines() {
+            @Override public Listed manage(String model, org.fornax4j.api.spi.LocalProvider.Action action, int size) {
+                throw new org.fornax4j.GateRefusedException(null, null, model.equals("down")
+                        ? new ApiError(503, "server_error", "the rules are down", null, null)
+                        : new ApiError(403, "permission_error", "no pins today", null, "forbidden"));
+            }
+        };
+        new SavedPins(data, logged::add).restore(stub);
+        List<String> lines = notPinnedAgain();
+        assertEquals(2, lines.size(), lines.toString());
+        String names = String.join(", ", saved.stream().limit(SavedPins.NAMED).toList());
+        assertTrue(lines.stream().anyMatch(l -> l.startsWith("not pinning " + (SavedPins.NAMED + 2) + " saved models again")
+                && l.contains("refuse " + names + ", and 2 more (") && !l.contains("m" + (SavedPins.NAMED + 1))), lines.toString());
+        assertTrue(lines.stream().anyMatch(l -> l.startsWith("not pinning down again") && l.contains("the rules are down")),
+                lines.toString());
+    }
+
+    /** A saved pin refused and one that fails otherwise (a name that names nothing here) are a line each. */
+    @Test void aRefusedSavedPinAndOneThatFailsOtherwiseAreALineEach() throws Exception {
+        withRulesRefusingSavedPins(CHAT, "no-such-model");
+        List<String> lines = notPinnedAgain();
+        assertEquals(2, lines.size(), logged.toString());
+        assertTrue(lines.stream().anyMatch(l -> l.startsWith("not pinning 1 saved model again") && l.contains(CHAT)),
+                lines.toString());
+        assertTrue(lines.stream().anyMatch(l -> l.startsWith("not pinning no-such-model again")), lines.toString());
+    }
+
+    /**
+     * Saved pins the rules refuse at start are kept, and their line says so: listed as pinned, though not pinned in the
+     * pool.
+     */
+    @Test void savedPinsTheRulesRefuseStaySaved() throws Exception {
+        withRulesRefusingSavedPins(CHAT, OTHER);
+        assertEquals(List.of(true), notPinnedAgain().stream()
+                .map(l -> l.startsWith("not pinning 2 saved models again") && l.contains("kept in the saved pins")).toList(),
+                logged.toString());
+        for (String id : List.of(CHAT, OTHER)) {
+            assertFalse(engines.pinned(id), id);
+            var r = sendAs("GET", "/v1/models/" + id, null, "alice");
+            assertEquals(200, r.statusCode(), r.body());
+            assertTrue(r.body().replace(" ", "").contains("\"pinned\":true"), id + ": " + r.body());
+        }
     }
 
     /**
