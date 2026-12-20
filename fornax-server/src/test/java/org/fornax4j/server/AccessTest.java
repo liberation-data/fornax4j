@@ -34,6 +34,7 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -889,6 +890,83 @@ class AccessTest {
         server = null;
         var e = assertThrows(IllegalArgumentException.class, () -> start(b -> b.plugins(file).decisionFrom("other")));
         assertTrue(e.getMessage().contains("rules") && e.getMessage().contains("other"), e.getMessage());
+    }
+
+    /** The rules' plugin, given to the server, as {@link #withRules} gives it, named for no point. */
+    private FornaxServer.Builder rules(FornaxServer.Builder b) {
+        return b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of());
+    }
+
+    /** A required plugin the plugins file doesn't list stops the build, before any model the server starts with loads. */
+    @Test void aRequiredPluginThatIsAbsentStopsTheStart() throws Exception {
+        Path file = PluginJars.file(dir, List.of("# no plugins"));
+        var e = assertThrows(IllegalArgumentException.class, () -> start(List.of(OTHER), b -> b.plugins(file)
+                .requirePlugin("rules", Set.of(FornaxServer.Point.DECISION))));
+        assertEquals("plugin rules is required, but the plugins file names no plugin rules", e.getMessage());
+        assertTrue(fake == null || fake.loaded.isEmpty(), "nothing loaded");
+    }
+
+    /** With no plugins file at all, a requirement still stops the build: losing the file doesn't lose it. */
+    @Test void aRequirementWithNoPluginsFileStopsTheStart() {
+        var e = assertThrows(IllegalArgumentException.class, () -> start(b -> b.requirePlugin("rules", Set.of())));
+        assertEquals("plugin rules is required, but the server has no plugins file", e.getMessage());
+    }
+
+    /**
+     * A required plugin loaded but not named for a point it is required for, or named for another point, or one with
+     * another plugin named for it, stops the build before the plugin starts or is asked for its points.
+     */
+    @Test void aRequiredPluginNotNamedForItsPointStopsTheStart() {
+        var started = new java.util.concurrent.atomic.AtomicBoolean();
+        onStart = ctx -> started.set(true);
+        var e = assertThrows(IllegalArgumentException.class, () -> start(b -> rules(b)
+                .requirePlugin("rules", Set.of(FornaxServer.Point.DECISION))));
+        assertEquals("plugin rules is required for decision, but the plugins file names no decision", e.getMessage());
+        e = assertThrows(IllegalArgumentException.class, () -> start(b -> rules(b).recordFrom("rules")
+                .requirePlugin("rules", Set.of(FornaxServer.Point.DECISION))));
+        assertEquals("plugin rules is required for decision, but the plugins file names no decision", e.getMessage(),
+                "named for another point than it is required for");
+        e = assertThrows(IllegalArgumentException.class, () -> start(b -> rules(b).decisionFrom("other")
+                .requirePlugin("rules", Set.of(FornaxServer.Point.DECISION))));
+        assertEquals("plugin rules is required for decision, but the plugins file names plugin other for decision",
+                e.getMessage());
+        assertFalse(started.get(), "not started");
+        assertEquals(List.of(), asked, "not asked");
+    }
+
+    /** A name given twice is required for the points of both: the second's points add to the first's. */
+    @Test void aRequirementGivenTwiceMergesItsPoints() {
+        var e = assertThrows(IllegalArgumentException.class, () -> start(b -> rules(b).callerFrom("rules")
+                .requirePlugin("rules", Set.of(FornaxServer.Point.CALLER))
+                .requirePlugin("rules", Set.of(FornaxServer.Point.RECORD))));
+        assertEquals("plugin rules is required for record, but the plugins file names no record", e.getMessage());
+    }
+
+    /** A required plugin's name is a plugin's name: anything else is refused as it is given. */
+    @Test void aRequiredPluginsNameIsAPluginsName() {
+        for (String bad : List.of("", "Rules", "-rules", "a b"))
+            assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().requirePlugin(bad, Set.of()), bad);
+        assertThrows(NullPointerException.class, () -> FornaxServer.builder().requirePlugin(null, Set.of()));
+        assertThrows(NullPointerException.class, () -> FornaxServer.builder().requirePlugin("rules", null));
+    }
+
+    /** A required plugin whose start throws stops the start, as any plugin's does. */
+    @Test void aRequiredPluginWhoseStartFailsStopsTheStart() {
+        onStart = ctx -> { throw new IllegalStateException("no settings"); };
+        var e = assertThrows(IllegalStateException.class, () -> start(b -> rules(b).decisionFrom("rules")
+                .requirePlugin("rules", Set.of(FornaxServer.Point.DECISION))));
+        assertTrue(e.getMessage().startsWith("plugin rules failed to start"), e.getMessage());
+    }
+
+    /** With every required plugin loaded and named for its points, the server starts and runs as without the requirement. */
+    @Test void aRequirementMetStartsTheServerAsBefore() throws Exception {
+        Path file = PluginJars.file(dir, List.of("caller = rules", "decision = rules", "record = rules"));
+        start(b -> rules(b.plugins(file))
+                .requirePlugin("rules", Set.of(FornaxServer.Point.CALLER, FornaxServer.Point.DECISION, FornaxServer.Point.RECORD)));
+        decide = (c, a) -> Decision.refuse("not today");
+        var r = chatAs(CHAT, "alice");
+        assertEquals(403, r.statusCode(), r.body());
+        assertNotNull(records.poll(10, TimeUnit.SECONDS), "recorded");
     }
 
     /** With an identifier, a request's Host and Origin are still checked first: one from a page not allowed is refused. */
