@@ -15,6 +15,7 @@ import org.fornax4j.hub.ModelFolders;
 import org.fornax4j.hub.ModelSet;
 import org.fornax4j.hub.ModelSet.Kind;
 import org.fornax4j.llama.LlamaModel.Options;
+import org.fornax4j.server.FornaxServer;
 import org.fornax4j.yue2.Yue2Model;
 import org.fornax4j.yue2.Yue2Provider;
 
@@ -27,6 +28,7 @@ import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -693,6 +695,24 @@ class CommandsTest {
         assertEquals(LocalRuntime.Loading.EXPLICIT, Server.loading(args(Set.of("load"), "--load", " Explicit ")));
         for (String bad : List.of("on_request", "ondemand", ""))
             assertThrows(Args.UsageException.class, () -> Server.loading(args(Set.of("load"), "--load", bad)), bad);
+    }
+
+    /** {@code --require-plugin NAME[:POINT,...]}: repeatable, a name given again with both's points, checked as given. */
+    @Test
+    void requirePluginTakesANameAndItsPoints() {
+        var opt = Set.of("require-plugin");
+        assertEquals(Map.of(), Server.requirePlugins(args(opt), FornaxServer.builder()), "none by default");
+        assertEquals(Map.of("rules", EnumSet.of(FornaxServer.Point.CALLER, FornaxServer.Point.DECISION,
+                        FornaxServer.Point.RECORD), "models-list", EnumSet.noneOf(FornaxServer.Point.class)),
+                Server.requirePlugins(args(opt, "--require-plugin", "rules:decision", "--require-plugin", "models-list",
+                        "--require-plugin", "rules: Caller ,record"), FornaxServer.builder()));
+        for (String bad : List.of("", ":decision", " :caller", "rules:", "rules:decision,", "rules:policy",
+                "rules:caller;record", "Rules", "rules plugin:caller"))
+            assertThrows(Args.UsageException.class, () -> Server.requirePlugins(args(opt, "--require-plugin", bad),
+                    FornaxServer.builder()), bad);
+        var e = assertThrows(Args.UsageException.class, () -> Server.requirePlugins(args(opt, "--require-plugin",
+                "rules:policy"), FornaxServer.builder()));
+        assertEquals("--require-plugin rules:policy: a point is caller, decision or record, not 'policy'", e.getMessage());
     }
 
     /** {@code --data-dir} wins over {@code FORNAX_DATA_DIR}; the platform's place is ServerDiscoveryTest's. */

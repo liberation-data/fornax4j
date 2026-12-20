@@ -19,6 +19,8 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -29,7 +31,7 @@ import java.util.Set;
  * ({@link org.fornax4j.CoreDumps#offForThisServer}).
  */
 final class Server {
-    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file", "shutdown-seconds", "plugins", "voice-plugin", "allowed-models");
+    static final Set<String> OPTIONS = Set.of("model", "port", "host", "api-key", "keys", "cors", "budget-gb", "pin-cap-gb", "load", "data-dir", "ctx", "idle-minutes", "parallel", "engine", "progress-file", "shutdown-seconds", "plugins", "voice-plugin", "allowed-models", "require-plugin");
     static final Set<String> FLAGS = Set.of("allow-downloads", "no-download-route", "exit-on-stdin-eof", "warm-up", "no-discovery",
             Fit.NO_FULL_WINDOW_CACHE);
     static final Map<String, String> SHORT = Map.of("m", "model");
@@ -83,6 +85,9 @@ final class Server {
                                    sharing its models (default: plugins/plugins.properties in --data-dir, if it
                                    is there); the file and its folders must be root's or the server's user's,
                                    written by no one else; see the server guide's Plugins
+              --require-plugin NAME[:POINT,...]
+                                   refuse to start unless the plugin NAME is loaded, starts, and is the one the
+                                   plugins file names for each POINT (caller, decision or record); repeat for more
               --allowed-models F   run only the models the file F lists: one to a line, each a model's id as
                                    GET /v1/models lists it, or the SHA-256 of its main file (# for a comment);
                                    others are refused (403) before anything loads; read once, at start; the file
@@ -201,6 +206,36 @@ final class Server {
         return Files.notExists(file, LinkOption.NOFOLLOW_LINKS) ? null : file;
     }
 
+    /**
+     * {@code --require-plugin NAME[:POINT,...]}, each given, required of {@code b}
+     * ({@link FornaxServer.Builder#requirePlugin}): returns the plugins the server must have, each with the points it
+     * must be named for, a name given again with the points of both.
+     *
+     * @throws UsageException for an empty name, a name that isn't a plugin's, or a point that isn't one
+     */
+    static Map<String, Set<FornaxServer.Point>> requirePlugins(Args a, FornaxServer.Builder b) {
+        Map<String, Set<FornaxServer.Point>> required = new LinkedHashMap<>();
+        for (String given : a.all("require-plugin")) {
+            int colon = given.indexOf(':');
+            String name = (colon < 0 ? given : given.substring(0, colon)).strip();
+            if (name.isEmpty()) throw new UsageException("--require-plugin needs a plugin's name: NAME[:POINT,...]");
+            Set<FornaxServer.Point> points = EnumSet.noneOf(FornaxServer.Point.class);
+            if (colon >= 0)
+                for (String word : given.substring(colon + 1).split(",", -1)) {
+                    String w = word.strip().toLowerCase(Locale.ROOT);
+                    try { points.add(FornaxServer.Point.valueOf(w.toUpperCase(Locale.ROOT))); }
+                    catch (IllegalArgumentException e) {
+                        throw new UsageException("--require-plugin " + given + ": a point is caller, decision or record, "
+                                + "not '" + w + "'");
+                    }
+                }
+            try { b.requirePlugin(name, points); }
+            catch (IllegalArgumentException e) { throw new UsageException("--require-plugin " + given + ": " + e.getMessage()); }
+            required.computeIfAbsent(name, n -> EnumSet.noneOf(FornaxServer.Point.class)).addAll(points);
+        }
+        return required;
+    }
+
     /** {@code --load}: {@code on-request} (the default) or {@code explicit}. */
     static LocalRuntime.Loading loading(Args a) {
         String l = a.option("load", "on-request").strip().toLowerCase(Locale.ROOT);
@@ -267,6 +302,7 @@ final class Server {
                 .downloadRoute(!a.has("no-download-route")).discovery(!a.has("no-discovery"))
                 .pullListener(new PullLine(err, terminal)).log(s -> err.println("[fornax] " + Fmt.name(s)));
         for (String origin : a.all("cors")) b.corsOrigin(origin);
+        requirePlugins(a, b);
         for (String spec : a.all("model")) {
             var set = Models.known(spec);   // a fine-tune not yet pulled: its base, of its kind
             if (set.isPresent() && !ModelCatalog.hasServerEndpoint(set.get().kind()))
