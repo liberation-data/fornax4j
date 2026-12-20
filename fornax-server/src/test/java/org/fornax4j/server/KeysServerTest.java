@@ -190,14 +190,14 @@ class KeysServerTest {
 
     /** A chat's cached_tokens with this authorization, streamed (from its include_usage chunk) or not. */
     long cached(String authorization, boolean stream) throws Exception {
-        return cached("Authorization", authorization, stream);
+        return cached(stream, "Authorization", authorization);
     }
 
-    /** A chat's cached_tokens with this header (none for a null value), streamed or not. */
-    long cached(String header, String value, boolean stream) throws Exception {
+    /** A chat's cached_tokens with these headers, name then value (none for a null value), streamed or not. */
+    long cached(boolean stream, String... headers) throws Exception {
         String body = stream ? "{\"stream\": true, \"stream_options\": {\"include_usage\": true}, " + CHAT.substring(1) : CHAT;
         var b = HttpRequest.newBuilder(URI.create(server.url() + "/chat/completions")).POST(HttpRequest.BodyPublishers.ofString(body));
-        if (value != null) b.header(header, value);
+        for (int i = 0; i < headers.length; i += 2) if (headers[i + 1] != null) b.header(headers[i], headers[i + 1]);
         var r = http.send(b.build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(200, r.statusCode(), r.body());
         Object reply = stream ? FornaxServerTest.events(r.body()).getLast() : org.fornax4j.Json.parse(r.body());
@@ -264,7 +264,7 @@ class KeysServerTest {
 
     /** cached_tokens of a chat for the caller {@code who} names, streamed or not. */
     long cachedFor(String who, boolean stream) throws Exception {
-        return cached("X-Caller", who, stream);
+        return cached(stream, "X-Caller", who);
     }
 
     /**
@@ -287,6 +287,28 @@ class KeysServerTest {
         assertSame(seen.get(0), seen.get(1));
         assertNotSame(seen.get(0), seen.get(2));
         assertSame(org.fornax4j.internal.CallScope.of("caller", "ada"), seen.get(0), "the access rules' caller, as bound");
+    }
+
+    /**
+     * With API keys as well as a plugin that identifies callers, the caller is still the one the plugin names, not the
+     * key's: two named callers sending the same prompt with one key don't share a kept start, and one caller's is kept.
+     */
+    @Test void withKeysAndAnIdentifierAKeptPromptIsForTheNamedCaller() throws Exception {
+        Path f = dir.resolve("keys");
+        String shared = "Bearer " + ApiKeys.add(f, "laptop");
+        start(FornaxServer.builder().keysFile(f).plugin(new Callers(),
+                new java.net.InetSocketAddress(java.net.InetAddress.getLoopbackAddress(), 0), java.util.Map.of()).callerFrom("callers"));
+        engines.keepsByCaller = true;
+        for (boolean stream : new boolean[]{false, true}) {
+            String ada = stream ? "ada-streaming" : "ada", bob = stream ? "bob-streaming" : "bob";
+            assertEquals(0, cached(stream, "Authorization", shared, "X-Caller", ada));
+            assertEquals(7, cached(stream, "Authorization", shared, "X-Caller", ada), "one named caller twice: kept");
+            assertEquals(0, cached(stream, "Authorization", shared, "X-Caller", bob), "another named caller, the same key: read whole");
+            assertEquals(7, cached(stream, "Authorization", shared, "X-Caller", bob));
+        }
+        var seen = engines.callers;
+        assertSame(org.fornax4j.internal.CallScope.of("caller", "ada"), seen.get(0), "the named caller, not the key's");
+        assertNotSame(seen.get(0), seen.get(2));
     }
 
     /** A key revoked, and its name given again with a new key, is a new caller: its first chat reads its prompt whole. */

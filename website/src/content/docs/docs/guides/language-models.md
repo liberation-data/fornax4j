@@ -302,7 +302,8 @@ A kept start belongs to the caller whose chat left it, and only that caller's ne
 with neither, or with one key, has one caller, as a model used from your own code does. Another caller's chat that
 begins the same way reads its whole prompt, with `cached_tokens` 0, and with [slots](#many-requests-at-once-slots) it
 isn't given the slot that holds the other caller's start. So it is in an [isolated](/docs/guides/isolation/) model's
-worker process too. (Next release, 0.4.7: until then a kept start is reused for whichever chat begins the same way.)
+worker process too. An embedded `LocalRuntime` or `LlamaModel` that binds no caller has all its chats as one caller,
+as before. (Next release, 0.4.7: until then a kept start is reused for whichever chat begins the same way.)
 
 A model with sliding-window layers (gpt-oss, Gemma 2 to 4) keeps a start too. Its window layers' cache is as large as
 the context, as the other layers' is, so that it holds every position in order rather than reusing the cells of those
