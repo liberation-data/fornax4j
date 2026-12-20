@@ -324,7 +324,8 @@ class InstallScriptTest {
         assertTrue(arm.output().contains("no natives for Linux aarch64"), arm.output());
         Run intel = install(Map.of("PATH", path, "FAKE_OS", "Darwin", "FAKE_ARCH", "x86_64", "FAKE_ROSETTA", "0"));
         assertEquals(1, intel.code(), intel.output());
-        assertTrue(intel.output().contains("no natives for Intel Macs"), intel.output());
+        assertTrue(intel.output().contains("no natives for Intel Macs: on a Mac it needs Apple silicon"), intel.output());
+        assertFalse(intel.output().contains("#building") || intel.output().contains("Intel Macs yet"), intel.output());
         assertFalse(Files.exists(link()) || Files.isSymbolicLink(link()));
 
         Run rosetta = install(Map.of("PATH", path, "FAKE_OS", "Darwin", "FAKE_ARCH", "x86_64", "FAKE_ROSETTA", "1"));

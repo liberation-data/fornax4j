@@ -65,7 +65,7 @@ detect_platform() {
             if [ "$(sysctl -n sysctl.proc_translated 2> /dev/null || true)" = 1 ]; then
                 echo macos-aarch64-metal
             else
-                die "Fornax has no natives for Intel Macs yet ($REPO/issues/123). See $REPO#building to build them."
+                die "Fornax has no natives for Intel Macs: on a Mac it needs Apple silicon."
             fi
             ;;
         *) die "Fornax has no natives for $os $arch; it ships them for Linux x86_64 (Vulkan) and Apple-silicon Macs (Metal). See $REPO#building." ;;

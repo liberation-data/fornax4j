@@ -274,6 +274,15 @@ after a 3,000-token prompt comes in 0.3 s instead of 1.8 s, and gpt-oss-20b's af
 instead of 19 s (`./gradlew :fornax-llama:promptReuseBench --args=<gguf>`,
 [#1043](https://github.com/liberation-data/fornax4j/issues/1043)).
 
+With one slot (the default), the model keeps only its last chat's prompt start. A side call with a start of its own
+(a classifier, a title, a summary) puts that start in its place, so the conversation's next turn reads its whole prompt
+again: with gpt-oss-20b and a 16K-token prompt, its first token comes in 0.3 to 0.6 s when the start is kept and in
+about 11 s when it is read again. Build a side call as the conversation's own messages with its instruction added at
+the end: it then shares the conversation's start and keeps it, and the next turn's first token comes in 0.7 to 1.1 s. A
+second [slot](#many-requests-at-once-slots) doesn't help when the two calls run at the same time
+([#1067](https://github.com/liberation-data/fornax4j/issues/1067)); it does when the side call finishes before the next
+turn starts, at the cost of a second slot's KV cache (about 3.2 GB more for gpt-oss-20b at a 64K context).
+
 The reply is the same, to the last bit of every logprob, as the same prompt read whole on a freshly loaded model. The
 prompt is read in pieces of 512 tokens (llama.cpp's ubatches) from its start, and a piece of another length would run
 other GPU kernels, whose sums differ in their last bits, so only whole pieces are kept: up to the last one that both
