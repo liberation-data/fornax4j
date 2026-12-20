@@ -1038,6 +1038,34 @@ class AccessTest {
         assertTrue(asked.isEmpty(), asked.toString());
     }
 
+    /**
+     * A hand-over is decided once: raced against its time limit, many times over, it has begun once the call returns or
+     * throws if and only if the supplier is then called, so a record never names as unasked what a policy decided.
+     */
+    @Test void aHandOverHasBegunIfAndOnlyIfItsSupplierIsCalled() throws Exception {
+        withRules();
+        Access access = server.access();
+        var inFlight = new java.util.concurrent.Semaphore(Access.MAX_IN_FLIGHT);
+        var s = new Access.Supplied<>("race", new Object(), getClass().getClassLoader(), inFlight);
+        int n = 5_000, gaveUp = 0, began = 0;
+        boolean[] atReturn = new boolean[n];
+        var entered = new java.util.concurrent.atomic.AtomicIntegerArray(n);
+        for (int i = 0; i < n; i++) {
+            int k = i;
+            var h = new Access.HandOver();
+            try { access.call(s, h, () -> { entered.set(k, 1); return null; }, Duration.ofNanos(i % 50 * 1_000)); }
+            catch (java.util.concurrent.TimeoutException e) { /* past it: the race */ }
+            atReturn[i] = h.began();
+            if (atReturn[i]) began++; else gaveUp++;
+        }
+        long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        while (inFlight.availablePermits() < Access.MAX_IN_FLIGHT && System.nanoTime() < deadline) Thread.sleep(5);
+        assertEquals(Access.MAX_IN_FLIGHT, inFlight.availablePermits(), "every call begun has ended");
+        Thread.sleep(50);   // a call given up on that was to run would have by now
+        for (int i = 0; i < n; i++) assertEquals(atReturn[i], entered.get(i) == 1, "call " + i);
+        assertTrue(began > 0 && gaveUp > 0, "both sides of the race were run: " + began + " began, " + gaveUp + " given up");
+    }
+
     /** An action not handed to the policy, as {@value Access#MAX_IN_FLIGHT} calls to it are still running, is unmarked. */
     @Test void anActionThePolicyWasntCalledForIsUnmarked() throws Exception {
         withRules();

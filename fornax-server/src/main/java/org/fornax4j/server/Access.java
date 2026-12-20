@@ -42,6 +42,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -101,7 +102,7 @@ final class Access implements AutoCloseable {
     }
 
     /** A plugin's supplier: its plugin's name and class loader, and the calls to it running now. */
-    private record Supplied<T>(String plugin, T supplier, ClassLoader loader, Semaphore inFlight) {}
+    record Supplied<T>(String plugin, T supplier, ClassLoader loader, Semaphore inFlight) {}
 
     /** No extension points: the server as it was. */
     static final Access NONE = new Access(null, null, null, null, InstantSource.system(), s -> {});
@@ -291,12 +292,30 @@ final class Access implements AutoCloseable {
         CallScope.Bound bound() { return new CallScope.Bound(CallScope.of("caller", caller.name()), this); }
     }
 
-    /** An action a call decided on, and whether it was handed to the policy: set as the policy's call begins. */
+    /** An action a call decided on, and its hand-over to the policy: {@link Event#asked} if it {@link HandOver#began}. */
     static final class Decided {
         final Action action;
-        volatile boolean asked;
+        final HandOver handOver = new HandOver();
 
         Decided(Action action) { this.action = action; }
+    }
+
+    /**
+     * A call's hand-over to a supplier's thread, decided once: either that thread begins it, and the supplier is
+     * called, or its caller gives up on it first (past the time limit, or the server closing), and it is never called.
+     */
+    static final class HandOver {
+        private static final int WAITING = 0, BEGUN = 1, GIVEN_UP = 2;
+        private final AtomicInteger state = new AtomicInteger(WAITING);
+
+        /** On the supplier's thread: whether it may call the supplier, which it then must; false once given up on. */
+        boolean begin() { return state.compareAndSet(WAITING, BEGUN); }
+
+        /** On the caller's thread: whether it gave up on the call before it began, so it is never made. */
+        boolean giveUp() { return state.compareAndSet(WAITING, GIVEN_UP); }
+
+        /** Whether the supplier was, or is to be, called. */
+        boolean began() { return state.get() == BEGUN; }
     }
 
     /** What every decision allowed is kept as. */
@@ -450,10 +469,7 @@ final class Access implements AutoCloseable {
         if (policy != null) {
             Decision d;
             try {
-                d = call(policy, () -> {
-                    decided.asked = true;   // handed to it, whatever it then answers, or late
-                    return policy.supplier().decide(c.caller, action);
-                });
+                d = call(policy, decided.handOver, () -> policy.supplier().decide(c.caller, action), TIMEOUT);
             }
             catch (Exception e) {
                 failed(policy, "deciding", e);
@@ -532,7 +548,7 @@ final class Access implements AutoCloseable {
         if (recorder == null) return;
         List<Decided> decided = List.copyOf(c.actions);
         Event event = new Event(c.caller, decided.stream().map(d -> d.action).toList(), outcome, status, c.started,
-                clock.instant(), c.id, decided.stream().map(d -> d.asked).toList());
+                clock.instant(), c.id, decided.stream().map(d -> d.handOver.began()).toList());
         try {
             records.execute(() -> {
                 try { recorderReady.await(); }
@@ -575,29 +591,35 @@ final class Access implements AutoCloseable {
      *
      * @throws TimeoutException past it (the call interrupted), and whatever {@code c} throws
      */
-    private <T> T call(Supplied<?> s, Callable<T> c) throws Exception {
+    private <T> T call(Supplied<?> s, Callable<T> c) throws Exception { return call(s, new HandOver(), c, TIMEOUT); }
+
+    /**
+     * {@link #call(Supplied, Callable)} through {@code handOver}, within {@code timeLimit}: once this returns or throws,
+     * {@code handOver} is final, {@link HandOver#began began} if and only if {@code c} runs.
+     */
+    <T> T call(Supplied<?> s, HandOver handOver, Callable<T> c, Duration timeLimit) throws Exception {
         if (!s.inFlight().tryAcquire())
             throw new IllegalStateException(MAX_IN_FLIGHT + " calls to it are still running, past their time limit");
         // taken by the call as it begins, which then releases its place as it ends, however late; or by its caller,
         // past the time limit, for a call that never began: so a call still running past its limit keeps its place
-        AtomicBoolean taken = new AtomicBoolean();
         Future<T> f;
         try {
             f = calls.submit(() -> {
-                if (!taken.compareAndSet(false, true)) return null;   // timed out before it began: not run
+                if (!handOver.begin()) return null;   // given up on before it began: not run
                 try {
                     Thread.currentThread().setContextClassLoader(s.loader());
                     return c.call();
                 } finally { s.inFlight().release(); }
             });
         } catch (RejectedExecutionException e) {
+            handOver.giveUp();
             s.inFlight().release();
             throw new IllegalStateException("the server is closing", e);
         }
-        try { return f.get(TIMEOUT.toNanos(), TimeUnit.NANOSECONDS); }
+        try { return f.get(timeLimit.toNanos(), TimeUnit.NANOSECONDS); }
         catch (TimeoutException | InterruptedException e) {
             f.cancel(true);
-            if (taken.compareAndSet(false, true)) s.inFlight().release();   // it never began, and now never will
+            if (handOver.giveUp()) s.inFlight().release();   // it never began, and now never will
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             throw e;
         } catch (ExecutionException e) {

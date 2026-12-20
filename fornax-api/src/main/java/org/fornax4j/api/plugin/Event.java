@@ -62,7 +62,8 @@ public record Event(Caller caller, List<Action> actions, Outcome outcome, int st
      * allowed or refused, and for one whose call to it threw, returned null or ran past its time limit (the policy
      * may have kept its decision on it, so its outcome is this event's); false for one the allowed-models file
      * refused, one the policy wasn't called for because 64 calls to it were still
-     * running or the server was closing, and every action where the server has no policy.
+     * running, its call timed out before it began or the server was closing, and every action where the server has no
+     * policy.
      *
      * @throws IndexOutOfBoundsException for an {@code i} not in {@link #actions}
      */

@@ -322,7 +322,7 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   `CANCELLED` for a client that went), its status and times, and its id. Each action is marked by whether it was handed
   to the policy (`asked(i)`): true for one it allowed or refused, and for one whose call to it threw, answered null or
   was late, as the policy may have kept its decision on it; false for one the allowed-models file refused, one the
-  policy wasn't called for (64 calls to it still running), and every action with no policy. Records are written one at a time on a thread of the
+  policy wasn't called for (64 calls to it still running, a call timed out before it began, the server closing), and every action with no policy. Records are written one at a time on a thread of the
   server's own; past 10,000 waiting, a record is dropped and counted, and the count given to `dropped(count)` before the
   next record: the outcomes of those requests are missing from what the recorder sees, so one that relies on them can
   note the gap.
