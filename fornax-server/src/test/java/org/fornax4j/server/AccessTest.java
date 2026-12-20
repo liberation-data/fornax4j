@@ -582,6 +582,37 @@ class AccessTest {
         assertTrue(e.getMessage().contains("nobody"), e.getMessage());
     }
 
+    /**
+     * The plugins file's {@code caller}, {@code decision} and {@code record} lines name the plugin for each point, as the
+     * builder does; a point the two name different plugins for stops the build.
+     */
+    @Test void thePluginsFileNamesThePluginForEachPoint() throws Exception {
+        Path file = PluginJars.file(dir, List.of("caller = rules", "decision = rules", "record = rules"));
+        start(b -> b.plugins(file).plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of()));
+        decide = (c, a) -> Decision.refuse("not today");
+        assertEquals(401, chatAs(CHAT, null).statusCode(), "the identifier's, in place of the keys");
+        var r = chatAs(CHAT, "alice");
+        assertEquals(403, r.statusCode(), r.body());
+        assertTrue(r.body().contains("not today"), r.body());
+        assertNotNull(records.poll(10, TimeUnit.SECONDS), "recorded");
+        server.close();
+        server = null;
+        var e = assertThrows(IllegalArgumentException.class, () -> start(b -> b.plugins(file).decisionFrom("other")));
+        assertTrue(e.getMessage().contains("rules") && e.getMessage().contains("other"), e.getMessage());
+    }
+
+    /** With an identifier, a request's Host and Origin are still checked first: one from a page not allowed is refused. */
+    @Test void anIdentifiersServerStillRefusesAnOriginNotAllowed() throws Exception {
+        withRules();
+        var identified = new AtomicLong();
+        identifier = head -> { identified.incrementAndGet(); return Caller.of("alice"); };
+        var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/models"))
+                .header("Origin", "https://elsewhere.example").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(403, r.statusCode(), r.body());
+        assertEquals(0, identified.get(), "refused before it is asked");
+        assertEquals(200, sendAs("GET", "/v1/models", null, "alice").statusCode());
+    }
+
     /** Work bound to no call, the app's own outside a request, is refused under the gate, and logged once. */
     @Test void workBoundToNoCallIsRefused() throws Exception {
         withRules();
