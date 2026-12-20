@@ -286,8 +286,9 @@ public final class FornaxServer implements AutoCloseable {
         this.discovery = discovery;
         this.clock = b.clock;
         this.pluginAudio = new PluginAudio(log);
-        // a test's own ProviderEngines (TestEngines): its runtime's, not the builder's, as /health says it
-        this.loading = b.engines instanceof ProviderEngines provided ? provided.runtime().settings().loading() : b.loading;
+        // a test's own ProviderEngines (TestEngines): its runtime's settings, not the builder's, as /health says them
+        LocalRuntime.Settings own = b.engines instanceof ProviderEngines provided ? provided.runtime().settings() : null;
+        this.loading = own != null ? own.loading() : b.loading;
         this.downloadRoute = b.downloadRoute;
         this.pins = b.dataDir == null ? null : new SavedPins(b.dataDir, log);
         // a bad keys file: before the port is taken
@@ -334,8 +335,7 @@ public final class FornaxServer implements AutoCloseable {
             this.bufferingKb = (int) Math.min(Integer.MAX_VALUE, kb(b.maxBufferedBytes));
             this.buffering = new java.util.concurrent.Semaphore(bufferingKb);
             // said at start, as /health says it: a budget not set is worked out from this machine
-            this.budget = b.engines instanceof ProviderEngines provided ? Budget.set(provided.runtime().settings().budgetBytes())
-                    : b.budget();
+            this.budget = own != null ? Budget.set(own.budgetBytes()) : b.budget();
             log.accept((budget.source() == Budget.Source.DEFAULT ? "warning: " : "") + budget.describe());
             // stand-ins: no engine at all, so nothing native loads; the routes serve no model, the plugins the stand-ins
             this.engines = b.engines != null ? b.engines : (made = b.standInProvider != null ? new NoEngines(List.of(b.standInProvider))
@@ -349,7 +349,7 @@ public final class FornaxServer implements AutoCloseable {
                 provided.gate(access::check);
             }
             // the pool's own, which a test's engines set apart from the builder's
-            this.idleTimeout = engines instanceof ProviderEngines provided ? provided.runtime().settings().idleTimeout() : b.idleTimeout;
+            this.idleTimeout = own != null ? own.idleTimeout() : b.idleTimeout;
             // a test's own ProviderEngines too, with the models its settings start with, as the server's own are
             this.warm = engines instanceof ProviderEngines provided
                     ? () -> provided.warm(b.preloading == null ? WarmListener.NONE : b.preloading::loading) : () -> {};
