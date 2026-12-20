@@ -37,8 +37,8 @@ import java.util.function.BooleanSupplier;
  *             as no live call is running: not the linger after one, nor interactive work, holds it. Live work goes
  *             first at each step boundary, as a live call running there holds the step until it is done; and a live
  *             call that comes while the step runs starts at once, as every live call does, and shares the device with
- *             that one step rather than wait for the gate (on some GPUs it still waits for the device until the step
- *             ends: see "The starvation bound" below). With its parks shorter, it is no longer starved once they are
+ *             that one step rather than wait for the gate (on some GPUs it still waits for the step's work queued on the
+ *             device: see "The starvation bound" below). With its parks shorter, it is no longer starved once they are
  *             back under half the window, and parks as any batch call does until they are over it again: so under
  *             steady live or interactive work it gets about half the device's time, in turns, rather than a step per
  *             maxPark. In any window its parks take at most half of it, plus, for each step it runs starved, the live
@@ -118,11 +118,16 @@ import java.util.function.BooleanSupplier;
  *       batch call runs per device, and how much that slows it is the device's, depending on the GPU and its driver.
  *       On Vulkan on a Strix Halo GPU, beside a FLUX.2 klein step of about 18 s, a whisper decode landing mid-step
  *       waited for the device until the step ended: about 5 s for the first base.en decode, about 18 s for three
- *       large-v3-turbo ones, the rest of the step. That is the slowdown a decode arriving mid-step has always had,
- *       but the starvation bound makes it more likely: a starved call runs more steps while live work is about, and,
- *       not held by the linger, can start one in the gap between one live decode and the next. It costs no memory
- *       the call didn't hold: a parked call keeps its memory (above), so its model is on the device beside live work's
- *       either way; the step only adds what its engine allocates per step, which the memory-pressure part of #975 (its section 3.5) is to account for.</li>
+ *       large-v3-turbo ones, the rest of the step, all of whose GPU submissions were queued ahead of it. Since #1091
+ *       stable-diffusion.cpp's engine (images, edits, video) keeps at most four submissions in flight on Vulkan, so
+ *       a decode landing mid-step waits for those four, not the rest of the step: base.en's worst wait beside a step
+ *       went from 1–4.6 s to 0.5 s or less, at 512² and 1024², the steps taking no longer; a large-v3-turbo decode
+ *       still waited 2–3.5 s (#1100). ACE-Step, YuE2 and stems still queue a step's submissions all at once. That is
+ *       the slowdown a decode arriving mid-step has always had, but the starvation bound makes it more likely: a
+ *       starved call runs more steps while live work is about, and, not held by the linger, can start one in the gap
+ *       between one live decode and the next. It costs no memory the call didn't hold: a parked call keeps its memory
+ *       (above), so its model is on the device beside live work's either way; the step only adds what its engine
+ *       allocates per step, which the memory-pressure part of #975 (its section 3.5) is to account for.</li>
  *   <li><b>Interactive work too:</b> a park for interactive work is a park like any other for the measure, and an
  *       interactive call running doesn't hold a starved step, as it never held a maxPark one: a whole file's
  *       transcription or a long chat would otherwise starve batch work, as #1045's chats did. Background work keeps
