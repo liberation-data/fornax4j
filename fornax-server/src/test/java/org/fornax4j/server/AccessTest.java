@@ -74,12 +74,14 @@ class AccessTest {
     private final List<Event> recordedAfterStop = new CopyOnWriteArrayList<>();
     /** Held by the recorder until it counts down; null for none. */
     private volatile CountDownLatch recording;
+    /** What the rules' plugin does as it starts; nothing by default. */
+    private volatile java.util.function.Consumer<PluginContext> onStart = ctx -> {};
 
     /** A plugin that supplies every extension point. */
     final class Rules implements ServerPlugin {
         @Override public String name() { return "rules"; }
 
-        @Override public void start(PluginContext context) {}
+        @Override public void start(PluginContext context) { onStart.accept(context); }
 
         @Override public void stop() { stopped = true; }
 
@@ -448,6 +450,32 @@ class AccessTest {
         server = null;
         engines.close();   // a test's own: the server leaves them open
         assertEquals(List.of(), fake.loaded);
+    }
+
+    /**
+     * The server's own work at start (the models it starts with) is decided on and recorded as {@code (server)}, and a
+     * plugin's start as {@code (plugin NAME)}: each a call of its own, not a request's.
+     */
+    @Test void theServersStartAndAPluginsStartAreCallsOfTheirOwn() throws Exception {
+        onStart = ctx -> ctx.fornax().load(CHAT);
+        start(List.of(OTHER), b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+        Map<String, String> by = new java.util.HashMap<>();
+        for (int i = 0; i < asked.size(); i++) by.putIfAbsent(asked.get(i).model(), askedFor.get(i).name());
+        assertEquals("(server)", by.get(OTHER), asked + " " + askedFor);
+        assertEquals("(plugin rules)", by.get(CHAT), asked + " " + askedFor);
+        Map<String, Event> recorded = new java.util.HashMap<>();
+        for (int i = 0; i < 2; i++) {
+            Event e = records.poll(10, TimeUnit.SECONDS);
+            assertNotNull(e, "recorded: " + recorded);
+            recorded.put(e.caller().name(), e);
+        }
+        for (Event e : recorded.values()) {
+            assertEquals(Event.Outcome.COMPLETED, e.outcome());
+            assertEquals(0, e.status(), "no HTTP status for the server's own work");
+        }
+        assertTrue(recorded.get("(server)").actions().stream().anyMatch(a -> a.model().equals(OTHER)), recorded.toString());
+        assertTrue(recorded.get("(plugin rules)").actions().stream().anyMatch(a -> a.model().equals(CHAT)), recorded.toString());
     }
 
     /**
