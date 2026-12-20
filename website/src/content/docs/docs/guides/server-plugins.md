@@ -289,7 +289,8 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
 - **Who.** An `Identifier` is given the request's head (method, path, headers, client address), after its `Host` and
   `Origin` are checked and before its body is read, and returns a `Caller`: null is a 401, an
   `IdentificationRefusedException` its own 401 or 403 (with a `WWW-Authenticate` challenge, if any). Without one, a
-  request's caller is named after its API key, or `(open)` on a server with no keys.
+  request's caller is named after its API key, or `(open)` on a server with no keys. A name in brackets is the
+  server's own (`(open)`, `(server)`, `(plugin NAME)`): an identifier that gives one fails the request with a 503.
 - **Whether.** An `AccessPolicy` decides each `Action`: what is asked (`run`, with the capability it runs, `load`,
   `pin`, `unpin`, `unload`, `download`, `cancel`, `estimate` or `info`), the model's id as `GET /v1/models` lists it,
   the SHA-256 of its main file where it is on disk, and the request's id. It is asked by the server's runtime once a
@@ -297,15 +298,18 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   on each model. Files the runtime runs beside a model (a live transcription's VAD, an image set's prompt
   upsampler) are decided on as models of their own, with no capability. A refusal is a 403 with its reason. A listing leaves out a model whose `info` is refused, and asked for
   by id it is a 404, as a model not here is.
-- **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or was refused: its caller,
-  its actions, how it ended, its status and times, and its id. Records are written one at a time on a thread of the
+- **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or was refused: its caller
+  (none for a request refused before it was known), its actions, how it ended (`COMPLETED` for a request answered in
+  full, a listing that left out a refused model among them; `REFUSED`; `FAILED`, a supplier's 503 among them;
+  `CANCELLED` for a client that went), its status and times, and its id. Records are written one at a time on a thread of the
   server's own; past 10,000 waiting, a record is dropped and counted, and the count given to `dropped(count)` before the
   next record.
 - **Which models at all.** `fornax server --allowed-models FILE` (the builder's `allowedModels`) runs only the models
   the file lists, whatever a policy says: see the server guide's
   [Allowed models](/docs/guides/openai-server/#allowed-models).
 
-Each is asked within 5 seconds, and the server fails closed: a supplier that throws, answers null or is late fails
+Each is asked within 5 seconds, on a thread of its own, at most 64 calls to each running at once (those past their
+time limit included), and the server fails closed: a supplier that throws, answers null or is late fails
 the request with a 503 and a generic message, and a plugin named that the server hasn't, or that supplies nothing,
 stops it from starting. Without any of them, the server sets no rules and works as it always has.
 

@@ -12,12 +12,25 @@ import java.util.Objects;
  * @param actions what it asked of models, each as decided, in order
  * @param outcome how it ended
  * @param status  its HTTP status; 0 for the server's own work
- * @param request its id: one per request, unique for the server's life
+ * @param started when it began
+ * @param ended   when it ended
+ * @param request its id: one per request, unique for the server's life; a video's clip, made after its request ended
+ *                and recorded on its own, has its request's
  */
 public record Event(Caller caller, List<Action> actions, Outcome outcome, int status, Instant started, Instant ended,
                     String request) {
 
-    public enum Outcome { COMPLETED, REFUSED, FAILED, CANCELLED }
+    /** How a request ended. */
+    public enum Outcome {
+        /** It was answered in full (a 1xx to 3xx), even if a listing in it left out a model refused. */
+        COMPLETED,
+        /** A model it asked for, or the request itself, was refused (a 401, a 403, or a 404 for a model it may not know of). */
+        REFUSED,
+        /** It failed: an error, or a supplier that failed or was late (a 503). */
+        FAILED,
+        /** Its client went before it was answered. */
+        CANCELLED
+    }
 
     public Event {
         Objects.requireNonNull(outcome, "outcome");

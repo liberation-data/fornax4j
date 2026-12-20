@@ -10,6 +10,7 @@ package org.fornax4j.api.plugin;
 @FunctionalInterface
 public interface UsageRecorder {
 
+    /** Takes {@code event}, the record of one request or of the server's own work, once it has ended. */
     void record(Event event) throws Exception;
 
     /** That {@code count} records were dropped since the last told, before the next record is given. */

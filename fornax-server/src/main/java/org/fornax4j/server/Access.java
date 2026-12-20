@@ -281,7 +281,8 @@ final class Access implements AutoCloseable {
             CallScope.run(c.bound(), work);
             outcome = Event.Outcome.COMPLETED;
         } finally {
-            if (!c.actions.isEmpty()) record(c, c.refused ? Event.Outcome.REFUSED : outcome, 0);
+            if (!c.actions.isEmpty())
+                record(c, outcome == Event.Outcome.FAILED && c.refused ? Event.Outcome.REFUSED : outcome, 0);
         }
     }
 
@@ -306,6 +307,11 @@ final class Access implements AutoCloseable {
         }
         if (c == null) throw new ApiError(401, "invalid_request_error", "the request's caller isn't one this server knows",
                 null, "unauthorized");
+        if (c.name().startsWith("(")) {   // the server's own names for its work and the plugins' ((server), ...)
+            failed(identifier, "identifying a caller", new IllegalArgumentException("it named a caller " + c.name()
+                    + ": a name in brackets is the server's own"));
+            throw unavailable("the server couldn't identify the request's caller just now");
+        }
         return c;
     }
 
@@ -341,9 +347,12 @@ final class Access implements AutoCloseable {
                     + ": refused (503)");
             throw unavailable("the server couldn't decide on the request just now");
         }
-        RuntimeException outcome = c.decided.computeIfAbsent(List.of(kind, model), k -> decide(c, model, kind));
+        // a file with no SHA-256 until it is downloaded (one the Hub keeps in git) is decided on again once it is on
+        // disk, as the runtime asks (Gate#check): equal before and after, so told apart here, without reading a file
+        boolean noSha256 = model.files().stream().anyMatch(f -> f.by() == Resolved.By.GIT_SHA1 && f.onDisk().isEmpty());
+        RuntimeException outcome = c.decided.computeIfAbsent(List.of(kind, model, noSha256), k -> decide(c, model, kind));
         if (outcome != ALLOWED) {
-            c.refused = true;
+            if (outcome instanceof ApiError e && e.status == 403) c.refused = true;   // a failure (503) is no refusal
             throw outcome;
         }
     }
@@ -467,23 +476,26 @@ final class Access implements AutoCloseable {
     private <T> T call(Supplied<?> s, Callable<T> c) throws Exception {
         if (!s.inFlight().tryAcquire())
             throw new IllegalStateException(MAX_IN_FLIGHT + " calls to it are still running, past their time limit");
-        AtomicBoolean released = new AtomicBoolean();
-        Runnable release = () -> { if (released.compareAndSet(false, true)) s.inFlight().release(); };
+        // taken by the call as it begins, which then releases its place as it ends, however late; or by its caller,
+        // past the time limit, for a call that never began: so a call still running past its limit keeps its place
+        AtomicBoolean taken = new AtomicBoolean();
         Future<T> f;
         try {
             f = calls.submit(() -> {
+                if (!taken.compareAndSet(false, true)) return null;   // timed out before it began: not run
                 try {
                     Thread.currentThread().setContextClassLoader(s.loader());
                     return c.call();
-                } finally { release.run(); }
+                } finally { s.inFlight().release(); }
             });
         } catch (RejectedExecutionException e) {
-            release.run();
+            s.inFlight().release();
             throw new IllegalStateException("the server is closing", e);
         }
         try { return f.get(TIMEOUT.toNanos(), TimeUnit.NANOSECONDS); }
         catch (TimeoutException | InterruptedException e) {
-            if (f.cancel(true) && !released.get()) release.run();   // one cancelled before it began never runs
+            f.cancel(true);
+            if (taken.compareAndSet(false, true)) s.inFlight().release();   // it never began, and now never will
             if (e instanceof InterruptedException) Thread.currentThread().interrupt();
             throw e;
         } catch (ExecutionException e) {

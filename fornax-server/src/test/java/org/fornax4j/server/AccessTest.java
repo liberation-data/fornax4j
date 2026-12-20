@@ -123,7 +123,13 @@ class AccessTest {
     private FornaxServer start(List<String> models, UnaryOperator<FornaxServer.Builder> b) throws Exception {
         FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
                 .offline(true).build();
-        engines = new ProviderEngines(ProviderEnginesTest.settings(hub, models, 0, 1, PullListener.NONE, s -> {}, false),
+        return start(hub, false, models, b);
+    }
+
+    /** {@link #start(List, UnaryOperator)} over {@code hub}, downloading from it if {@code downloads}. */
+    private FornaxServer start(FornaxHub hub, boolean downloads, List<String> models, UnaryOperator<FornaxServer.Builder> b)
+            throws Exception {
+        engines = new ProviderEngines(ProviderEnginesTest.settings(hub, models, 0, 1, PullListener.NONE, s -> {}, downloads),
                 FornaxServer.LanguageEngine.LLAMA_CPP, List.of((config, shared) -> fake = new ProviderEnginesTest.Fake(shared)),
                 MemoryReader.linux(dir.resolve("machine")));
         engines.ffmpeg(() -> "ffmpeg");
@@ -586,5 +592,143 @@ class AccessTest {
         Event e = records.poll(10, TimeUnit.SECONDS);
         assertNotNull(e, "recorded");
         assertEquals(Event.Outcome.REFUSED, e.outcome());
+    }
+
+    /**
+     * A request refused before its caller is known is recorded with no caller; one whose identifier fails is recorded
+     * as failed, not refused.
+     */
+    @Test void aRequestRefusedBeforeItsCallerIsKnownIsRecordedWithNone() throws Exception {
+        withRules();
+        assertEquals(401, chatAs(CHAT, null).statusCode());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertNull(e.caller(), "no caller: it was refused before it was known");
+        assertEquals(Event.Outcome.REFUSED, e.outcome());
+        assertEquals(401, e.status());
+        identifier = head -> { throw new IllegalStateException("down"); };
+        assertEquals(503, chatAs(CHAT, "alice").statusCode());
+        e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertNull(e.caller());
+        assertEquals(Event.Outcome.FAILED, e.outcome(), "its identifier failed: nothing was refused");
+        assertEquals(503, e.status());
+    }
+
+    /** A policy that fails is recorded as a failure (503), not a refusal. */
+    @Test void aPolicyThatFailsIsRecordedAsFailed() throws Exception {
+        withRules();
+        decide = (c, a) -> { throw new IllegalStateException("down"); };
+        assertEquals(503, chatAs(CHAT, "alice").statusCode());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.FAILED, e.outcome());
+        assertEquals(503, e.status());
+    }
+
+    /** A listing that leaves out a model its caller may not know of answers in full: it is recorded as completed. */
+    @Test void aListingLeavingOutAModelIsRecordedCompleted() throws Exception {
+        withRules();
+        decide = (c, a) -> a.model().equals(OTHER) ? Decision.refuse("not yours") : Decision.allow();
+        assertEquals(200, sendAs("GET", "/v1/models", null, "alice").statusCode());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.COMPLETED, e.outcome());
+        assertEquals(200, e.status());
+    }
+
+    /**
+     * The names the server gives its own work and the plugins' are its own: an identifier that gives one fails closed
+     * (503), rather than the request passing as the server's, which sees every video job.
+     */
+    @Test void anIdentifierCantNameACallerAsTheServersOwn() throws Exception {
+        withRules();
+        var r = sendAs("POST", "/v1/videos", "{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}", "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        String id = (String) ((Map<?, ?>) org.fornax4j.Json.parse(r.body())).get("id");
+        for (String name : List.of("(server)", "(open)", "(plugin rules)")) {
+            var s = sendAs("GET", "/v1/videos/" + id, null, name);
+            assertEquals(503, s.statusCode(), name + ": " + s.body());
+        }
+        assertTrue(logged.stream().anyMatch(l -> l.contains("plugin rules failed identifying a caller")), logged.toString());
+    }
+
+    /**
+     * The calls to a supplier still running past their time limit count toward its limit, so that one that never ends
+     * can't make threads without end; once they end, it is called again.
+     */
+    @Test void callsPastTheirTimeLimitCountUntilTheyEnd() throws Exception {
+        withRules();
+        var hold = new java.util.concurrent.atomic.AtomicBoolean(true);
+        identifier = head -> {
+            while (hold.get()) {   // deaf to its interrupt
+                Thread.interrupted();
+                java.util.concurrent.locks.LockSupport.parkNanos(10_000_000);
+            }
+            return Caller.of("alice");
+        };
+        var head = new org.fornax4j.api.plugin.RequestHead("GET", "/v1/models", Map.of(), null);
+        Access access = server.access();
+        List<Thread> late = new java.util.ArrayList<>();
+        for (int i = 0; i < Access.MAX_IN_FLIGHT; i++)
+            late.add(Thread.ofVirtual().start(() -> assertThrows(ApiError.class, () -> access.identify(head))));
+        for (Thread t : late) t.join();
+        identifier = head2 -> Caller.of("bob");
+        long t0 = System.nanoTime();
+        var e = assertThrows(ApiError.class, () -> access.identify(head), "the late calls still count");
+        assertEquals(503, e.status);
+        assertTrue(System.nanoTime() - t0 < Access.TIMEOUT.toNanos() / 2, "at once, not after a time limit");
+        hold.set(false);
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        Caller c = null;
+        while (c == null && System.nanoTime() < deadline) {
+            try { c = access.identify(head); }
+            catch (ApiError x) { Thread.sleep(20); }
+        }
+        assertNotNull(c, "called again once the late calls end");
+    }
+
+    /**
+     * The records dropped past the queue are counted exactly, each once: the first is taken by the recorder's thread at
+     * once, the queue holds the next {@value Access#RECORD_QUEUE}, and the rest are dropped.
+     */
+    @Test void theDroppedCountIsExact() throws Exception {
+        withRules();
+        recording = new CountDownLatch(1);
+        Access access = server.access();
+        Access.Call c = access.call(Caller.of("alice"));
+        c.actions.add(new Action("run", "chat", CHAT, null, c.id));
+        for (int i = 0; i < 1 + Access.RECORD_QUEUE + 7; i++) access.record(c, Event.Outcome.COMPLETED, 200);
+        recording.countDown();
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (records.size() < Access.RECORD_QUEUE && System.nanoTime() < deadline) Thread.sleep(20);
+        assertEquals(7, droppedTold.get(), "each record dropped, counted once");
+    }
+
+    /**
+     * A model whose main file the Hub keeps in git has no SHA-256 until it is downloaded: it is decided on again with it
+     * once on disk, before it is opened, in the same request.
+     */
+    @Test void aModelDecidedOnBeforeItsDownloadIsDecidedOnAgainWithItsSha256() throws Exception {
+        try (var hubServer = new org.fornax4j.hub.FakeHub()) {
+            hubServer.add("test-org/Tiny-GGUF", "tiny-Q4_K_M.gguf", ProviderEnginesTest.header(1024), false);
+            FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).endpoint(hubServer.endpoint())
+                    .token(hubServer.token).modelFolders(ModelFolders.none()).offline(false).reserveBytes(0)
+                    .retryDelay(Duration.ofMillis(10)).build();
+            start(hub, true, List.of(), b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0),
+                    Map.of()).callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+            var r = chatAs("test-org/Tiny-GGUF:Q4_K_M", "alice");
+            assertEquals(200, r.statusCode(), r.body());
+            List<Action> runs = asked.stream().filter(a -> a.kind().equals("run")).toList();
+            assertEquals(2, runs.size(), runs.toString());
+            assertNull(runs.getFirst().sha256(), "not on disk yet: git's hash alone");
+            assertNotNull(runs.get(1).sha256(), "on disk: its SHA-256");
+        }
+    }
+
+    /** An identifier's refusal says its status and challenge as it was made: neither can be changed by a subclass. */
+    @Test void aRefusalsStatusAndChallengeAreFixed() throws Exception {
+        for (String m : List.of("status", "challenge"))
+            assertTrue(java.lang.reflect.Modifier.isFinal(IdentificationRefusedException.class.getMethod(m).getModifiers()), m);
     }
 }

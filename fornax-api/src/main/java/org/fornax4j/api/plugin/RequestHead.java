@@ -10,6 +10,11 @@ import java.util.TreeMap;
 /**
  * What an {@link Identifier} is given of a request: its method, path, headers (by lower-case name) and client
  * address, once its {@code Host} and {@code Origin} are checked and before its body is read.
+ *
+ * @param method  its method, as sent ({@code GET}, {@code POST}, ...)
+ * @param path    its path, decoded, without its query
+ * @param headers its headers, each name in lower case with its values in the order sent
+ * @param client  the address it came from
  */
 public record RequestHead(String method, String path, Map<String, List<String>> headers, InetSocketAddress client) {
 

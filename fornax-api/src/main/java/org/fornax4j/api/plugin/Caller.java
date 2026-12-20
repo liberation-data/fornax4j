@@ -7,12 +7,13 @@ import java.util.Objects;
  * Who a request to the server is for, as its {@link Identifier} says, or as the server names it by default: the name
  * its API key has in the keys file, {@code (open)} on a server without keys, {@code (server)} for the server's own
  * work (its saved pins restored, the models it starts with), and {@code (plugin NAME)} for a plugin's calls made outside
- * a request. What an {@link AccessPolicy} decides for, and what a {@link UsageRecorder}'s records are of.
+ * a request: a name in brackets is the server's own, which an {@link Identifier} doesn't give. What an {@link AccessPolicy} decides for, and what a {@link UsageRecorder}'s records are of.
  *
  * @param name       its name: 1 to {@value #MAX_NAME} characters, none a control character
  * @param attributes what else the identifier says of it (a team, a plan), for the policy and the records; none by default
  */
 public record Caller(String name, Map<String, String> attributes) {
+    /** The longest name a caller has. */
     public static final int MAX_NAME = 200;
 
     public Caller {

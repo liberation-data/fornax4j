@@ -9,13 +9,22 @@ import java.util.Objects;
 public class IdentificationRefusedException extends RuntimeException {
     private static final long serialVersionUID = 1L;
 
+    /** The longest reason a refusal gives. */
     public static final int MAX_REASON = 200;
 
     private final int status;
     private final String challenge;
 
+    /** A refusal with {@code status} (401 or 403) and {@code reason}, and no challenge. */
     public IdentificationRefusedException(int status, String reason) { this(status, reason, null); }
 
+    /**
+     * A refusal with {@code status} (401 or 403), {@code reason}, and the {@code WWW-Authenticate} {@code challenge} a
+     * 401 is sent with (printable ASCII; null for none).
+     *
+     * @throws IllegalArgumentException for another status, a reason that is blank, too long or has a control character
+     *                                  in it, or a challenge that is blank or not printable ASCII
+     */
     public IdentificationRefusedException(int status, String reason, String challenge) {
         super(Objects.requireNonNull(reason, "reason"));
         if (status != 401 && status != 403) throw new IllegalArgumentException("a refusal is a 401 or a 403, not " + status);
@@ -27,7 +36,9 @@ public class IdentificationRefusedException extends RuntimeException {
         this.challenge = challenge;
     }
 
-    public int status() { return status; }
+    /** Its status: 401 or 403. Final, as {@link #challenge}, so that what was checked as it was made is what is sent. */
+    public final int status() { return status; }
 
-    public String challenge() { return challenge; }
+    /** The {@code WWW-Authenticate} challenge to send with a 401, printable ASCII; null for none. */
+    public final String challenge() { return challenge; }
 }

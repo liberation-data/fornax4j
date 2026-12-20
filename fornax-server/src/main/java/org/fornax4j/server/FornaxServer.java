@@ -756,7 +756,7 @@ public final class FornaxServer implements AutoCloseable {
             if (verdict.refusal() != null) {
                 // the caller's address alone: never the header, the token, any of it or its hash
                 if (verdict.badKey()) log.accept("refused: invalid API key from " + remote(ex));
-                if (access.gates()) refusedCall = access.call(Caller.of(verdict.key() != null ? verdict.key() : Access.OPEN));
+                if (access.gates()) refusedCall = access.call(verdict.key() != null ? Caller.of(verdict.key()) : null);
                 status[0] = error(ex, verdict.refusal());
                 return;
             }
@@ -776,7 +776,7 @@ public final class FornaxServer implements AutoCloseable {
             if (access.active()) {
                 try { call = access.call(access.identifies() ? access.identify(head(ex)) : Caller.of(key != null ? key : Access.OPEN)); }
                 catch (ApiError e) {
-                    refusedCall = access.call(Caller.of(Access.OPEN));
+                    refusedCall = access.call(null);   // refused, or failed, before its caller was known
                     throw e;
                 }
             }
@@ -810,11 +810,14 @@ public final class FornaxServer implements AutoCloseable {
             status[0] = error(ex, ApiError.server(e));
         } finally {
             release(ex);
-            // a request that decided on no model and wasn't refused (/health, a model listing of none) isn't a record
+            // a request that decided on no model and wasn't refused (/health, a model listing of none) isn't a record;
+            // one answered in full is completed, though it left out a model refused (a listing)
             if (call != null && (call.refused || !call.actions.isEmpty()))
-                access.record(call, call.refused ? Event.Outcome.REFUSED : status[0] == 499 ? Event.Outcome.CANCELLED
-                        : status[0] > 0 && status[0] < 400 ? Event.Outcome.COMPLETED : Event.Outcome.FAILED, status[0]);
-            else if (refusedCall != null) access.record(refusedCall, Event.Outcome.REFUSED, status[0]);
+                access.record(call, status[0] == 499 ? Event.Outcome.CANCELLED
+                        : status[0] > 0 && status[0] < 400 ? Event.Outcome.COMPLETED
+                        : call.refused ? Event.Outcome.REFUSED : Event.Outcome.FAILED, status[0]);
+            else if (refusedCall != null) access.record(refusedCall, status[0] == 401 || status[0] == 403
+                    ? Event.Outcome.REFUSED : Event.Outcome.FAILED, status[0]);
             if (cut == null) ex.close();   // its close would end a cut reply's chunks as if it were whole
             log.accept(String.format(Locale.ROOT, "%s %s %d %.2fs", method, path, status[0], (System.nanoTime() - t0) / 1e9)
                     + (key != null ? " key=" + key : ""));
