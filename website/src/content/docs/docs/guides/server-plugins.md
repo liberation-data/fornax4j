@@ -320,7 +320,7 @@ starts with, as caller `(server)`), each plugin's `start` (as `(plugin NAME)`), 
 caller whose request asked for it, who alone sees the job; a video is decided on when it is asked for, so one refused
 makes no job. With a policy or a recorder, a call with no request behind it (a plugin's own threads, or an embedding
 app's `FornaxServer.fornax()` outside one of its routes) is refused with a 503, and where it came from logged: there is
-no caller to decide for. With the allowed-models file alone, such a call is held to the file, which is the same for
+no caller to decide for. Its listing (`fornax().models()`) leaves out each model not decided on, as one refused. With the allowed-models file alone, such a call is held to the file, which is the same for
 every caller. What is trusted, as the server itself is: code in the server's JVM that uses fornax-core directly, and anyone
 who can write the model cache, the model files or the server's files as the server's own OS user.
 

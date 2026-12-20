@@ -236,7 +236,7 @@ final class Access implements AutoCloseable {
 
     /**
      * One call to the server, bound on the threads its work runs on ({@link CallScope}): a request's, or the server's
-     * own work's, or a plugin's outside a request. What its decisions are taken for, each kept for the rest of it.
+     * own work's, or a plugin's start. What its decisions are taken for, each kept for the rest of it.
      */
     static final class Call {
         final Caller caller;
