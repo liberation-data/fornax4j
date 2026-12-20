@@ -337,11 +337,11 @@ final class VideoJobs implements AutoCloseable {
     volatile Access access = Access.NONE;
 
     /**
-     * Whether the call bound now may see, fetch or delete {@code j}: with the server's gate, only its own caller's (by
-     * name) and the server's own work; without, every one, as before.
+     * Whether the call bound now may see, fetch or delete {@code j}: with any of the server's extension points
+     * ({@link Access#active}), only its own caller's (by name) and the server's own work; without, every one, as before.
      */
     boolean sees(Job j) {
-        if (!access.gates()) return true;
+        if (!access.active()) return true;
         Access.Call now = Access.current();
         if (now == null) return false;
         return now.caller.equals(Access.SERVER) || j.call != null && j.call.caller.name().equals(now.caller.name());

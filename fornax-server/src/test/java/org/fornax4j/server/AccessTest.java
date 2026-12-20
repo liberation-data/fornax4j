@@ -69,6 +69,9 @@ class AccessTest {
     private volatile Identifier identifier = head -> head.header("x-caller") == null ? null : Caller.of(head.header("x-caller"));
     private final BlockingQueue<Event> records = new LinkedBlockingQueue<>();
     private final AtomicLong droppedTold = new AtomicLong();
+    /** Whether the rules' plugin was stopped, and the records it was given after. */
+    private volatile boolean stopped;
+    private final List<Event> recordedAfterStop = new CopyOnWriteArrayList<>();
     /** Held by the recorder until it counts down; null for none. */
     private volatile CountDownLatch recording;
 
@@ -78,7 +81,7 @@ class AccessTest {
 
         @Override public void start(PluginContext context) {}
 
-        @Override public void stop() {}
+        @Override public void stop() { stopped = true; }
 
         @Override public Optional<Identifier> identifier() { return Optional.of(head -> identifier.identify(head)); }
 
@@ -95,6 +98,7 @@ class AccessTest {
                 @Override public void record(Event event) throws Exception {
                     CountDownLatch hold = recording;
                     if (hold != null) hold.await(10, TimeUnit.SECONDS);
+                    if (stopped) recordedAfterStop.add(event);
                     records.add(event);
                 }
 
@@ -730,5 +734,46 @@ class AccessTest {
     @Test void aRefusalsStatusAndChallengeAreFixed() throws Exception {
         for (String m : List.of("status", "challenge"))
             assertTrue(java.lang.reflect.Modifier.isFinal(IdentificationRefusedException.class.getMethod(m).getModifiers()), m);
+    }
+
+    /** A stream that fails once its 200 has gone out ends in an error event: recorded as failed, not completed. */
+    @Test void aStreamThatFailsMidReplyIsRecordedAsFailed() throws Exception {
+        withRules();
+        fake.failure = new IllegalStateException("the engine failed part-way");
+        var r = sendAs("POST", "/v1/chat/completions", "{\"model\": \"" + CHAT + "\", \"stream\": true, "
+                + "\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}", "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().contains("\"error\""), "an error event: " + r.body());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.FAILED, e.outcome());
+        assertEquals(200, e.status());
+    }
+
+    /** The records still queued as the server stops are given to their plugin before it is stopped. */
+    @Test void recordsAreGivenBeforeTheirPluginStops() throws Exception {
+        withRules();
+        recording = new CountDownLatch(1);
+        assertEquals(200, chatAs(CHAT, "alice").statusCode());
+        assertEquals(200, chatAs(CHAT, "alice").statusCode());
+        Thread closing = Thread.ofVirtual().start(server::close);
+        Thread.sleep(1500);
+        recording.countDown();
+        closing.join();
+        server = null;
+        assertEquals(2, records.size(), "both given");
+        assertEquals(List.of(), recordedAfterStop, "none after its plugin stopped");
+    }
+
+    /** With an identifier alone, no rules or records, a video job is still its caller's alone, by the name it gives. */
+    @Test void aVideoJobIsItsCallersAloneWithAnIdentifierAlone() throws Exception {
+        start(b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules"));
+        var r = sendAs("POST", "/v1/videos", "{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}", "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        String id = (String) ((Map<?, ?>) org.fornax4j.Json.parse(r.body())).get("id");
+        assertEquals(200, sendAs("GET", "/v1/videos/" + id, null, "alice").statusCode());
+        assertEquals(404, sendAs("GET", "/v1/videos/" + id, null, "bob").statusCode());
+        assertFalse(sendAs("GET", "/v1/videos", null, "bob").body().contains(id));
     }
 }

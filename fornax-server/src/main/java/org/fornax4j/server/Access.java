@@ -245,6 +245,8 @@ final class Access implements AutoCloseable {
         final List<Action> actions = new CopyOnWriteArrayList<>();
         private final Map<List<Object>, RuntimeException> decided = new ConcurrentHashMap<>();
         volatile boolean refused;
+        /** Whether its reply failed once its status had gone out (a stream's error event): not answered in full. */
+        volatile boolean failedMidReply;
 
         Call(Caller caller, String id, Instant started) {
             this.caller = caller;
@@ -459,7 +461,11 @@ final class Access implements AutoCloseable {
                 }
             });
         } catch (RejectedExecutionException e) {
-            if (records.isShutdown()) return;   // stopping: logged by close
+            if (records.isShutdown()) {   // stopping: past close, each logged here
+                log.accept("the server is stopping: plugin " + recorder.plugin() + " wasn't given the record of request "
+                        + c.id);
+                return;
+            }
             if (dropped.getAndIncrement() == 0)
                 log.accept("records are coming faster than plugin " + recorder.plugin() + " takes them: "
                         + RECORD_QUEUE + " waiting; those past it are dropped and counted");

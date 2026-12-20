@@ -291,6 +291,7 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   `IdentificationRefusedException` its own 401 or 403 (with a `WWW-Authenticate` challenge, if any). Without one, a
   request's caller is named after its API key, or `(open)` on a server with no keys. A name in brackets is the
   server's own (`(open)`, `(server)`, `(plugin NAME)`): an identifier that gives one fails the request with a 503.
+  With one, a video job is seen only by the caller named for the request that made it.
 - **Whether.** An `AccessPolicy` decides each `Action`: what is asked (`run`, with the capability it runs, `load`,
   `pin`, `unpin`, `unload`, `download`, `cancel`, `estimate` or `info`), the model's id as `GET /v1/models` lists it,
   the SHA-256 of its main file where it is on disk, and the request's id. It is asked by the server's runtime once a
@@ -300,7 +301,8 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   by id it is a 404, as a model not here is.
 - **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or was refused: its caller
   (none for a request refused before it was known), its actions, how it ended (`COMPLETED` for a request answered in
-  full, a listing that left out a refused model among them; `REFUSED`; `FAILED`, a supplier's 503 among them;
+  full, a listing that left out a refused model among them; `REFUSED`; `FAILED`, a supplier's 503 and a stream that
+  ended in an error event among them;
   `CANCELLED` for a client that went), its status and times, and its id. Records are written one at a time on a thread of the
   server's own; past 10,000 waiting, a record is dropped and counted, and the count given to `dropped(count)` before the
   next record.

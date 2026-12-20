@@ -583,6 +583,7 @@ public final class FornaxServer implements AutoCloseable {
             Duration left = timeout.minusNanos(System.nanoTime() - t0);
             if (left.compareTo(pluginTime) < 0) pluginTime = left.isNegative() ? Duration.ZERO : left;
         }
+        access.close();   // the records still queued given to their plugin before it stops; again below, for a throw
         plugins.stop(pluginTime);
         pluginAudio.close();   // once the plugins have stopped: none decodes after it
         Hosting.end(fornax);   // as the plugins' own are: before the models unload
@@ -601,7 +602,7 @@ public final class FornaxServer implements AutoCloseable {
         } finally {   // await() returns whatever the engines' close threw, or a caller waiting on it would wait for ever
             try { plugins.close(); }
             finally {
-                try { access.close(); }   // the records still queued written first
+                try { access.close(); }   // closed above already, but for a throw before it
                 finally {
                     // last, once the models are unloaded: the next server for the data directory starts with their
                     // memory free
@@ -814,7 +815,7 @@ public final class FornaxServer implements AutoCloseable {
             // one answered in full is completed, though it left out a model refused (a listing)
             if (call != null && (call.refused || !call.actions.isEmpty()))
                 access.record(call, status[0] == 499 ? Event.Outcome.CANCELLED
-                        : status[0] > 0 && status[0] < 400 ? Event.Outcome.COMPLETED
+                        : status[0] > 0 && status[0] < 400 && !call.failedMidReply ? Event.Outcome.COMPLETED
                         : call.refused ? Event.Outcome.REFUSED : Event.Outcome.FAILED, status[0]);
             else if (refusedCall != null) access.record(refusedCall, status[0] == 401 || status[0] == 403
                     ? Event.Outcome.REFUSED : Event.Outcome.FAILED, status[0]);
@@ -1004,6 +1005,8 @@ public final class FornaxServer implements AutoCloseable {
     /** A failure after the stream has started: an error event (if the client is still there), as OpenAI sends one. */
     private void streamError(Sse sse, RuntimeException e) {
         if (e instanceof CancellationException) throw e;
+        Access.Call call = Access.current();
+        if (call != null) call.failedMidReply = true;   // its 200 is gone already: recorded as failed, not completed
         ApiError a = e instanceof ApiError x ? x : ApiError.server(e);
         try { sse.data(a.body()); } catch (CancellationException gone) { /* nobody to tell */ }
         log.accept("error mid-stream: " + e);
@@ -2646,7 +2649,8 @@ public final class FornaxServer implements AutoCloseable {
          * ({@code ServerPlugin.identifier()}), in place of the API keys, as the plugins file's {@code caller = NAME}
          * does; null (the default) for the keys. A plugin named that the server hasn't, or that supplies none, stops
          * {@link #build}. Asked once per request, after its {@code Host} and {@code Origin} are checked and before its
-         * body is read: a 401 where it knows no one, a 503 where it fails or doesn't answer in 5 seconds.
+         * body is read: a 401 where it knows no one, a 503 where it fails or doesn't answer in 5 seconds. With it, a
+         * video job is seen only by the caller it names for the request that made it.
          */
         public Builder callerFrom(String name) {
             access = new Access.Settings(name, access.decision(), access.record(), access.allowedModels());
