@@ -484,6 +484,8 @@ project(':fornax-examples') {
     dependencies { snippetsImplementation 'com.fasterxml.jackson.core:jackson-databind:2.20.0' }
     // the OpenAI-server guide starts a FornaxServer
     dependencies { snippetsImplementation project(':fornax-server') }
+    // the server-plugins guide's test starts one on TestEngines, from its test fixtures
+    dependencies { snippetsImplementation testFixtures(project(':fornax-server')) }
     // the detection guide opens Grounding DINO and SAM 2.1
     dependencies { snippetsImplementation project(':fornax-onnx') }
     // the audio-decoding guide decodes with fornax-av
