@@ -18,6 +18,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * A client that closes its connection while its prompt is still being read stops the read within about half a second,
@@ -38,6 +39,12 @@ class ClientCloseTest {
     }
 
     @AfterEach void stop() { server.close(); }
+
+    /** A close noticed before anything is written: ClientWatch, on Linux and macOS only (elsewhere it notices nothing). */
+    private static void assumeWatched() {
+        String os = System.getProperty("os.name", "");
+        assumeTrue(os.equals("Linux") || os.startsWith("Mac"), "ClientWatch runs on Linux and macOS only");
+    }
 
     /** A request sent on a socket of its own, as an HTTP/1.1 client sends it; the socket is the caller's to close. */
     private Socket send(String body) throws IOException {
@@ -75,6 +82,7 @@ class ClientCloseTest {
      * the read, before the reply's headers; the next request, sent as it closes, starts its read at once.
      */
     @Test void aStreamedClientThatClosesDuringTheReadStopsItBeforeAnythingIsSent() throws Exception {
+        assumeWatched();
         long closed;
         try (Socket s = send(CHAT + ", \"stream\": true, \"stream_options\": {\"include_usage\": true}, \"max_tokens\": 2000}")) {
             assertTrue(engines.readStarted.await(5, TimeUnit.SECONDS));
@@ -92,6 +100,7 @@ class ClientCloseTest {
      * keep-alive, whose write would succeed, and the one after it fail.
      */
     @Test void aStreamedClientThatClosesAfterTheHeadersStopsTheReadToo() throws Exception {
+        assumeWatched();
         Sse.keepAliveMillis = 1_000;
         try {
             long closed;
@@ -111,6 +120,7 @@ class ClientCloseTest {
 
     /** A request that isn't streamed has nothing to write until its answer, and is noticed all the same. */
     @Test void aClientThatClosesDuringTheReadOfARequestNotStreamedStopsIt() throws Exception {
+        assumeWatched();
         long closed;
         try (Socket s = send(CHAT + "}")) {
             assertTrue(engines.readStarted.await(5, TimeUnit.SECONDS));
@@ -127,6 +137,7 @@ class ClientCloseTest {
      * within half a second, well before the next keep-alive (3 s) or progress would have been written; and logged 499.
      */
     @Test void aStreamedPictureWhoseClientClosesMidStepIsStoppedBeforeTheNextWrite() throws Exception {
+        assumeWatched();
         engines.progressHeld = new CountDownLatch(1);
         try {
             long closed;
