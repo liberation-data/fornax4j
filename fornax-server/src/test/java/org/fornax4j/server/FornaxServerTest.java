@@ -185,8 +185,8 @@ class FornaxServerTest {
             assertEquals("live", get(r, "gpu", "0", "state"));
             assertTrue(((Number) get(r, "gpu", "0", "live_running")).intValue() >= 1, r.toString());
             assertTrue(((Number) get(r, "gpu", "0", "live_turns")).longValue() >= 1, r.toString());
-            for (String k : List.of("interactive_running", "batch_running", "batch_parked", "batch_waiting",
-                    "interactive_turns", "batch_turns", "parks", "yields", "parked_ms", "longest_park_ms",
+            for (String k : List.of("interactive_running", "interactive_reading", "batch_running", "batch_parked",
+                    "batch_waiting", "interactive_turns", "batch_turns", "parks", "yields", "parked_ms", "longest_park_ms",
                     "max_park_steps", "starved_steps", "last_job"))
                 assertTrue(((Map<?, ?>) get(r, "gpu", "0")).containsKey(k), k + " in " + r);
         }

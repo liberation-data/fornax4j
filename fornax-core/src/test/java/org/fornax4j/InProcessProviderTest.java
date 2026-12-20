@@ -1544,6 +1544,84 @@ class InProcessProviderTest {
     }
 
     /**
+     * A chat's turn reads its prompt until its first piece: the consumer {@code markingFirstOutput} makes in the call's
+     * work says the call's first output at its first piece, once, whether or not its caller takes the pieces; and a
+     * call that fails or is stopped before its first piece ends its reading as its turn closes. A starved batch step
+     * waits for it meanwhile (#1097).
+     */
+    @Test
+    void aChatsFirstPieceEndsItsReading() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        var gate = GpuGate.of("0");
+        try (var p = new Echo(shared, hub())) {
+            int before = gate.stats().interactiveReading();
+            List<String> got = new CopyOnWriteArrayList<>();
+            List<String> states = new CopyOnWriteArrayList<>();
+            List<Integer> reading = new CopyOnWriteArrayList<>();
+            p.call(path, Capability.CHAT, (Engine m) -> {
+                Consumer<String> pieces = InProcessProvider.markingFirstOutput(got::add);
+                states.add(org.fornax4j.gpu.GpuGateTesting.state(m.turn));
+                reading.add(gate.stats().interactiveReading() - before);
+                pieces.accept("Hel");   // its first token: from the model's thread, as a stream's pieces may come
+                var other = new Thread(() -> pieces.accept("lo"));
+                other.start();
+                try { other.join(); } catch (InterruptedException e) { throw new AssertionError(e); }
+                states.add(org.fornax4j.gpu.GpuGateTesting.state(m.turn));
+                reading.add(gate.stats().interactiveReading() - before);
+                return m;
+            });
+            assertEquals(List.of("READING", "RUNNING"), states, "reading until its first piece, streaming after");
+            assertEquals(List.of(1, 0), reading);
+            assertEquals(List.of("Hel", "lo"), got, "every piece goes on");
+
+            // a caller that takes no pieces (a whole reply): its first piece still ends its reading
+            states.clear();
+            p.call(path, Capability.CHAT, (Engine m) -> {
+                Consumer<String> mark = InProcessProvider.markingFirstOutput(null);
+                mark.accept("x");
+                states.add(org.fornax4j.gpu.GpuGateTesting.state(m.turn));
+                return m;
+            });
+            assertEquals(List.of("RUNNING"), states);
+
+            // a call made inside another's work: after it, the outer call's turn is its work's again
+            String inner = chatGguf("inner.gguf").toString();
+            states.clear();
+            p.call(path, Capability.CHAT, (Engine m) -> {
+                p.call(inner, Capability.CHAT, (Engine n) -> n);
+                InProcessProvider.markingFirstOutput(null).accept("x");
+                states.add(org.fornax4j.gpu.GpuGateTesting.state(m.turn));
+                return m;
+            });
+            assertEquals(List.of("RUNNING"), states, "the outer call's first output");
+
+            // failed before its first piece: its turn's close ends its reading
+            assertThrows(RuntimeException.class, () -> p.call(path, Capability.CHAT, (Engine m) -> {
+                InProcessProvider.<String>markingFirstOutput(got::add);
+                reading.add(gate.stats().interactiveReading() - before);
+                throw new IllegalStateException("the engine failed");
+            }));
+            assertEquals(1, reading.getLast(), "reading while it ran");
+            assertEquals(before, gate.stats().interactiveReading(), "a failed call reads no more");
+
+            // stopped before its first piece: the same
+            var stop = new org.fornax4j.internal.Stopper();
+            assertThrows(RuntimeException.class, () -> p.call(path, Capability.CHAT, LoadListener.NONE, stop,
+                    (Engine m) -> {
+                        InProcessProvider.<String>markingFirstOutput(got::add);
+                        stop.stop();
+                        throw new java.util.concurrent.CancellationException("stopped");
+                    }));
+            assertEquals(before, gate.stats().interactiveReading(), "a stopped call reads no more");
+            assertEquals(List.of("Hel", "lo"), got);
+        }
+        // outside a call's work, no turn to tell: the pieces as they are
+        Consumer<String> pieces = s -> {};
+        assertSame(pieces, InProcessProvider.markingFirstOutput(pieces));
+        assertNull(InProcessProvider.markingFirstOutput(null));
+    }
+
+    /**
      * A model on the CPU (a CPU build) takes no turn: it doesn't contend for the GPU, so batch work there mustn't park
      * for it, nor it wait for batch work (#914).
      */
@@ -1557,10 +1635,14 @@ class InProcessProviderTest {
             long before = GpuGate.of("0").stats().interactiveTurns();
             int[] running = {-1};
             CallTiming[] timing = new CallTiming[1];
+            Consumer<String> pieces = piece -> {};
+            Consumer<?>[] marking = {null};
             p.call(path, Capability.CHAT, LoadListener.also(LoadListener.NONE, t -> timing[0] = t), (Engine m) -> {
                 running[0] = GpuGate.of("0").stats().interactiveRunning();
+                marking[0] = InProcessProvider.markingFirstOutput(pieces);
                 return m;
             });
+            assertSame(pieces, marking[0], "no turn to tell of a first output");
             assertEquals(0, running[0], "no turn while it ran");
             assertEquals(before, GpuGate.of("0").stats().interactiveTurns());
             assertEquals(List.of(), e.bindings, "nothing bound");

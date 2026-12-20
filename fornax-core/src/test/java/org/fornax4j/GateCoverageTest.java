@@ -206,6 +206,8 @@ class GateCoverageTest {
         NO_MODEL.put("InProcessProvider.holding(String,Capability,String,long,Supplier)",
                 "holds budget for a call's own memory inside a call already leased");
         NO_MODEL.put("InProcessProvider.hold(String,Capability,String,long)", "as holding");
+        NO_MODEL.put("InProcessProvider.markingFirstOutput(Consumer)",
+                "wraps a call's stream of pieces inside a call already leased, to tell the GPU gate its first output");
 
         // the capability interfaces a model implements
         DRIVEN.put("Chat.chat(List)", driven(NOTHING, CHAT, RUN));

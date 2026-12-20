@@ -88,10 +88,14 @@ class GpuGateTest {
         assertEquals("live", s.state());
         batch.close();
         assertEquals("idle", g.stats().state());
-        assertEquals(new GpuGate.Stats("test", "idle", 0, 0, false, false, 0, false, false, 0, 2, 1, 1, 0, 0, 0,
+        assertEquals(new GpuGate.Stats("test", "idle", 0, 0, 0, false, false, 0, false, false, 0, 2, 1, 1, 0, 0, 0,
                 Duration.ZERO, Duration.ZERO, 0, 0,
                 new GpuGate.Job("an image", 0, 0, Duration.ZERO, Duration.ZERO, 0, 0)),
                 g.stats());
+        // 0.4.5's constructors still compile, the figures added since 0 (#1045, #1097)
+        assertEquals(g.stats(), new GpuGate.Stats("test", "idle", 0, 0, false, false, 0, false, false, 0, 2, 1, 1, 0,
+                0, 0, Duration.ZERO, Duration.ZERO, 0,
+                new GpuGate.Job("an image", 0, 0, Duration.ZERO, Duration.ZERO, 0)));
     }
 
     @Test
@@ -199,13 +203,18 @@ class GpuGateTest {
     /**
      * Steady higher work, as back-to-back chat completions or decodes make it: a call of this class for {@code busy},
      * the next {@code gap} after it, far inside the linger, so batch work never goes on for the linger, until stopped.
+     * An interactive call streams from the start, past its first output ({@link GpuGate.Turn#firstOutput}): a long
+     * completion, most of whose time is its answer's, as #1045's were.
      */
     static CompletableFuture<Void> steady(GpuGate g, WorkClass priority, Duration busy, Duration gap,
                                           AtomicBoolean stop) {
         return runOnItsOwn(() -> {
             try {
                 while (!stop.get()) {
-                    try (var t = g.enter(priority, "steady")) { Thread.sleep(busy); }
+                    try (var t = g.enter(priority, "steady")) {
+                        t.firstOutput();   // nothing for a live call
+                        Thread.sleep(busy);
+                    }
                     Thread.sleep(gap);
                 }
             } catch (InterruptedException e) {
@@ -293,7 +302,8 @@ class GpuGateTest {
     /**
      * Several interactive callers at once, as several long chats sent with no priority are (#1045's case, with
      * gpt-oss-20b chats beside an image): each caller's calls back to back, {@code gap} apart, far inside the linger,
-     * and the callers' starts staggered, so their calls overlap and the device is never free of interactive work.
+     * and the callers' starts staggered, so their calls overlap and the device is never free of interactive work. Each
+     * call streams from its start ({@link GpuGate.Turn#firstOutput}), as a long completion does for most of its time.
      */
     static List<CompletableFuture<Void>> overlapping(GpuGate g, List<Caller> callers, Duration busy, Duration gap,
                                                      Duration stagger, AtomicBoolean stop) {
@@ -308,6 +318,7 @@ class GpuGateTest {
                         long t0 = System.nanoTime();
                         try (var t = g.enter(WorkClass.INTERACTIVE, "a chat")) {
                             c.worstEnter().accumulateAndGet(System.nanoTime() - t0, Math::max);
+                            t.firstOutput();   // a long completion streaming, past its prompt's read
                             Thread.sleep(busy);
                         }
                         c.calls().incrementAndGet();
@@ -497,6 +508,7 @@ class GpuGateTest {
         var batch = closed(g.enter(WorkClass.BATCH, "an image"));
         step(batch);
         var chat = g.enter(WorkClass.INTERACTIVE, "a long chat");
+        chat.firstOutput();   // streaming: it doesn't hold a starved step
         yieldingAt(batch, () -> false).get(5, TimeUnit.SECONDS);   // starved at half the window
         chat.close();
         assertEquals(1, batch.job().starvedSteps(), batch.job().toString());
@@ -525,6 +537,7 @@ class GpuGateTest {
         var index = closed(g.enter(WorkClass.BACKGROUND, "an index"));
         step(index);
         var chat = g.enter(WorkClass.INTERACTIVE, "a long chat");
+        chat.firstOutput();   // streaming, so not what holds it
         var resumed = yieldingAt(index, () -> false);
         awaitParked(g);
         Thread.sleep(800);
@@ -542,6 +555,7 @@ class GpuGateTest {
         var batch = closed(g.enter(WorkClass.BATCH, "an image"));
         step(batch);
         var chat = g.enter(WorkClass.INTERACTIVE, "a long chat");
+        chat.firstOutput();   // streaming, so not what holds it
         var resumed = yieldingAt(batch, () -> false);
         awaitParked(g);
         Thread.sleep(800);
@@ -549,6 +563,218 @@ class GpuGateTest {
         chat.close();
         resumed.get(5, TimeUnit.SECONDS);
         assertEquals(0, batch.job().starvedSteps());
+    }
+
+    // ---- before an interactive call's first output (#1097) ----
+
+    /** A clock a test moves on by hand: the gate's time, in nanoseconds. */
+    static final class FakeClock implements java.util.function.LongSupplier {
+        final AtomicLong nanos = new AtomicLong(System.nanoTime());
+
+        @Override public long getAsLong() { return nanos.get(); }
+
+        /** Moves it on, and wakes the gate's waiters to look at it. */
+        void advance(GpuGate g, Duration d) {
+            nanos.addAndGet(d.toNanos());
+            synchronized (g) { g.notifyAll(); }
+        }
+    }
+
+    /**
+     * A gate on a fake clock, with the default window and {@link GpuGate#FIRST_OUTPUT_CEILING}, its linger and maxPark
+     * zero: higher work running is all that parks a call, and only the starvation bound ends a park while it runs.
+     */
+    static GpuGate onFakeTime(String device, FakeClock clock) {
+        return new GpuGate(device, Duration.ZERO, Duration.ZERO, GpuGate.DEFAULT_STARVE_WINDOW,
+                GpuGate.FIRST_OUTPUT_CEILING, clock);
+    }
+
+    /** Waits until the batch call is held, starved, for an interactive call's first output, failing after 10 s. */
+    static void awaitHeld(GpuGate.Turn batch) throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (!batch.heldForFirstOutput()) {
+            assertTrue(System.nanoTime() < deadline, "never held for a first output: " + batch.job());
+            Thread.sleep(5);
+        }
+    }
+
+    /** Long enough for a parked thread to look at the clock again (it does within 100 ms) and not move. */
+    static final long SETTLE_MS = 300;
+
+    /**
+     * One cold chat beside a picture: starved, the picture's step waits while the chat reads its prompt, and runs as
+     * soon as the chat's first token comes. After that it is as in #1045: the next park, still starved, ends at once
+     * though the chat runs on.
+     */
+    @Test
+    void aStarvedStepWaitsForAColdChatsFirstToken() throws Exception {
+        var clock = new FakeClock();
+        GpuGate g = onFakeTime("counted", clock);
+        var said = logged(() -> {
+            try {
+                var batch = closed(g.enter(WorkClass.BATCH, "IMAGE:klein"));
+                step(batch);
+                var chat = g.enter(WorkClass.INTERACTIVE, "a cold chat");
+                assertEquals(1, g.stats().interactiveReading(), "reading until its first output");
+                var resumed = yieldingAt(batch, () -> false);
+                awaitParked(g);
+                clock.advance(g, Duration.ofSeconds(31));   // starved: parked 31 s of the last 60
+                awaitHeld(batch);
+                clock.advance(g, Duration.ofSeconds(30));   // held 30 s, under the ceiling
+                Thread.sleep(SETTLE_MS);
+                assertFalse(resumed.isDone(), "no starved step while the chat reads its prompt");
+                assertEquals(0, g.stats().starvedSteps());
+
+                chat.firstOutput();   // its first token
+                resumed.get(5, TimeUnit.SECONDS);
+                assertEquals(1, batch.job().starvedSteps(), batch.job().toString());
+                var s = g.stats();
+                assertEquals(1, s.interactiveRunning(), "the chat streams on: " + s);
+                assertEquals(0, s.interactiveReading(), s.toString());
+
+                // after its first token, as #1045's bound: starved still, its next park ends at once
+                yieldingAt(batch, () -> false).get(5, TimeUnit.SECONDS);
+                assertEquals(2, batch.job().starvedSteps(), batch.job().toString());
+                assertFalse(batch.heldForFirstOutput());
+                chat.close();
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
+        });
+        assertTrue(said.stream().anyMatch(l -> l.matches("INFO GPU counted: IMAGE:klein parked 61\\.0 s at step 2 for"
+                + " interactive work; starved, parked 60\\.0 s of the last 60\\.0 s, held 30\\.0 s for interactive work"
+                + " before its first output, it runs its next step")), said.toString());
+    }
+
+    /**
+     * Cold chats that overlap so that one is always reading its prompt (the next comes before the last one's first
+     * token) can't starve a picture: one step runs at {@link GpuGate#FIRST_OUTPUT_CEILING} past the moment it would
+     * have run, and only one; the next waits again, up to the ceiling.
+     */
+    @Test
+    void overlappingColdChatsLetAStepGoAtTheCeiling() throws Exception {
+        var clock = new FakeClock();
+        GpuGate g = onFakeTime("counted", clock);
+        List<GpuGate.Turn> chats = new ArrayList<>();
+        var said = logged(() -> {
+            try {
+                var batch = closed(g.enter(WorkClass.BATCH, "IMAGE:klein"));
+                step(batch);
+                chats.add(g.enter(WorkClass.INTERACTIVE, "chat 0"));
+                var resumed = yieldingAt(batch, () -> false);
+                awaitParked(g);
+                clock.advance(g, Duration.ofSeconds(31));
+                awaitHeld(batch);   // from here, the ceiling: 60 s
+                // hand over hand: the next chat comes while the last one reads, which then streams, and ends later
+                for (int i = 1; i <= 3; i++) {
+                    chats.add(g.enter(WorkClass.INTERACTIVE, "chat " + i));
+                    chats.get(i - 1).firstOutput();
+                    if (i >= 2) chats.get(i - 2).close();
+                    clock.advance(g, Duration.ofSeconds(i < 3 ? 20 : 19));
+                    assertTrue(g.stats().interactiveReading() >= 1, "always one reading: " + g.stats());
+                }
+                Thread.sleep(SETTLE_MS);   // 59 s held
+                assertFalse(resumed.isDone(), "held under the ceiling");
+                assertEquals(0, g.stats().starvedSteps());
+                clock.advance(g, Duration.ofSeconds(1));   // the ceiling
+                resumed.get(5, TimeUnit.SECONDS);
+                assertEquals(1, batch.job().starvedSteps(), batch.job().toString());
+
+                // one step only: the next parks, starved, and is held again, for up to the ceiling again
+                var again = yieldingAt(batch, () -> false);
+                awaitHeld(batch);
+                clock.advance(g, Duration.ofSeconds(59));
+                chats.add(g.enter(WorkClass.INTERACTIVE, "chat 4"));
+                chats.get(3).firstOutput();
+                chats.get(2).close();
+                Thread.sleep(SETTLE_MS);
+                assertFalse(again.isDone(), "the next step waits again");
+                assertEquals(1, g.stats().starvedSteps());
+                clock.advance(g, Duration.ofSeconds(1));
+                again.get(5, TimeUnit.SECONDS);
+                assertEquals(2, batch.job().starvedSteps(), batch.job().toString());
+                assertEquals(0, batch.job().maxParkSteps(), batch.job().toString());
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            } finally {
+                chats.forEach(GpuGate.Turn::close);
+            }
+        });
+        String held = ", held 60.0 s for interactive work before its first output, it runs its next step";
+        assertEquals(2, said.stream().filter(l -> l.contains(held)).count(), said.toString());
+    }
+
+    /**
+     * #1045's case, a long completion streaming beside a picture, is as before: the chat reads its prompt, then
+     * streams, and the picture's park, starved later, ends at once, never held.
+     */
+    @Test
+    void aLongCompletionStreamingHoldsNoStarvedStep() throws Exception {
+        var clock = new FakeClock();
+        GpuGate g = onFakeTime("fake", clock);
+        var batch = closed(g.enter(WorkClass.BATCH, "IMAGE:klein"));
+        step(batch);
+        try (var chat = g.enter(WorkClass.INTERACTIVE, "a long completion")) {
+            var resumed = yieldingAt(batch, () -> false);
+            awaitParked(g);
+            clock.advance(g, Duration.ofSeconds(5));
+            chat.firstOutput();   // its prompt read in 5 s; it streams for minutes
+            clock.advance(g, Duration.ofSeconds(25));
+            Thread.sleep(SETTLE_MS);
+            assertFalse(resumed.isDone(), "parked 30 s: not starved yet");
+            clock.advance(g, Duration.ofSeconds(1));
+            resumed.get(5, TimeUnit.SECONDS);
+            for (int i = 0; i < 5; i++) yieldingAt(batch, () -> false).get(5, TimeUnit.SECONDS);   // each at once
+            assertEquals(6, batch.job().starvedSteps(), batch.job().toString());
+            assertFalse(batch.heldForFirstOutput());
+        }
+    }
+
+    /**
+     * Live work still goes first: held at the ceiling, a starved step still waits for a live call running, and goes
+     * once it is done.
+     */
+    @Test
+    void theCeilingLetsNoStepPastLiveWork() throws Exception {
+        var clock = new FakeClock();
+        GpuGate g = onFakeTime("fake", clock);
+        var batch = closed(g.enter(WorkClass.BATCH, "IMAGE:klein"));
+        step(batch);
+        try (var chat = g.enter(WorkClass.INTERACTIVE, "a cold chat")) {
+            var resumed = yieldingAt(batch, () -> false);
+            awaitParked(g);
+            clock.advance(g, Duration.ofSeconds(31));
+            awaitHeld(batch);
+            var live = g.enter(WorkClass.LIVE, "a voice turn");
+            clock.advance(g, Duration.ofSeconds(61));   // past the ceiling
+            Thread.sleep(SETTLE_MS);
+            assertFalse(resumed.isDone(), "a live call running goes first, past the ceiling too");
+            live.close();
+            resumed.get(5, TimeUnit.SECONDS);
+            assertEquals(1, batch.job().starvedSteps(), batch.job().toString());
+        }
+    }
+
+    /** A background call is never starved, so never held either: an interactive call reading changes nothing. */
+    @Test
+    void aBackgroundCallIsNeverHeldForAFirstOutput() throws Exception {
+        var clock = new FakeClock();
+        GpuGate g = onFakeTime("fake", clock);
+        var index = closed(g.enter(WorkClass.BACKGROUND, "an index"));
+        step(index);
+        var chat = g.enter(WorkClass.INTERACTIVE, "a cold chat");
+        var resumed = yieldingAt(index, () -> false);
+        awaitParked(g);
+        clock.advance(g, Duration.ofSeconds(200));
+        Thread.sleep(SETTLE_MS);
+        assertFalse(resumed.isDone(), "parked while interactive work runs");
+        assertFalse(index.heldForFirstOutput());
+        chat.firstOutput();
+        Thread.sleep(SETTLE_MS);
+        assertFalse(resumed.isDone(), "parked while interactive work runs, streaming or not");
+        chat.close();
+        resumed.get(5, TimeUnit.SECONDS);
+        assertEquals(0, index.job().starvedSteps());
     }
 
     /** One batch call per device: the others wait, in the order they came, for its turn before they start. */
@@ -1162,7 +1388,8 @@ class GpuGateTest {
             try (var batch = g.enter(WorkClass.BATCH, "IMAGE:a test's")) {
                 step(batch);
                 try (var chat = g.enter(WorkClass.INTERACTIVE, "a long chat")) {
-                    step(batch);   // starved at 500 ms: an interactive call doesn't hold its step
+                    chat.firstOutput();
+                    step(batch);   // starved at 500 ms: an interactive call streaming doesn't hold its step
                     step(batch);   // parked again, still in the spell
                 }
             }
