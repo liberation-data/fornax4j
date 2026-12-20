@@ -1196,6 +1196,14 @@ final class ProviderEngines implements Engines {
         } catch (RuntimeException e) { return false; }   // a name that names nothing isn't pinned
     }
 
+    @Override public boolean loaded(String model) {
+        try {
+            Capability use = models.use(model);
+            ModelPool.Entry e = pooled().get(LocalModels.key(use, models.canonical(model, use)));
+            return e != null && (e.loaded() || e.loading());
+        } catch (RuntimeException e) { return false; }   // a name that names nothing isn't loaded
+    }
+
     @Override public String canonical(String model) {
         try { return models.canonical(model, models.use(model)); }
         catch (RuntimeException e) { return model; }   // a name that names nothing is its own id

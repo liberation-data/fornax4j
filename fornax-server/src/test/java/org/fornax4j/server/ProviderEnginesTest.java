@@ -1998,6 +1998,30 @@ class ProviderEnginesTest {
     }
 
     /**
+     * {@code loaded} is the pool's: false for a name that names nothing and for a model not loaded, true while its load is
+     * under way and once it is loaded, and false again once it is unloaded.
+     */
+    @Test void loadedIsTrueWhileLoadingAndOnceLoaded() throws Exception {
+        try (var e = faked(List.of(), s -> {})) {
+            assertFalse(e.loaded("no-such-model"));
+            assertFalse(e.loaded("qwen3-0.6b"), "not loaded yet");
+            var gate = new CountDownLatch(1);
+            fake.loadGate = gate;
+            try {
+                var loading = CompletableFuture.supplyAsync(() -> e.manage("qwen3-0.6b", LocalProvider.Action.LOAD));
+                assertTrue(fake.loadStarted.await(10, TimeUnit.SECONDS));
+                assertTrue(e.loaded("qwen3-0.6b"), "loading");
+                gate.countDown();
+                loading.get(10, TimeUnit.SECONDS);
+            } finally { gate.countDown(); }
+            assertTrue(e.loaded("qwen3-0.6b"), "loaded");
+            assertFalse(e.loaded("no-such-model"));
+            e.manage("qwen3-0.6b", LocalProvider.Action.UNLOAD);
+            assertFalse(e.loaded("qwen3-0.6b"), "unloaded");
+        }
+    }
+
+    /**
      * A model that failed, still in the pool, isn't held to the size it was loaded with: a load with another size
      * loads it again with that one, as the pool would, rather than being refused for the dead model's.
      */
