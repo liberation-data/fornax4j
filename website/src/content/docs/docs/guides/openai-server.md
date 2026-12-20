@@ -1348,8 +1348,7 @@ as large as its context, about 1.6 GB more for gpt-oss-20b at 64K tokens, which 
 call that starts otherwise (a classifier, a title, a summary) makes the chat's next turn read its whole prompt again:
 about 11 s instead of 0.3 to 0.6 s to the first token for gpt-oss-20b at 16K tokens. Send such a call as the chat's
 messages with its instruction added at the end, so it keeps the chat's start
-([more](/docs/guides/language-models/#a-prompt-that-starts-as-the-last-one-did)). (Next release, 0.4.6:
-until then every prompt is read whole, and there is no `--no-full-window-cache`.)
+([more](/docs/guides/language-models/#a-prompt-that-starts-as-the-last-one-did)).
 Vision models still answer one request at a time, since a model with slots takes no images yet. Under
 `FORNAX_ISOLATION=process` ([isolation](/docs/guides/isolation/)) each model runs in a worker process of its own,
 and one with slots batches there. The
@@ -1573,7 +1572,7 @@ fornax-api's `ServerDiscoveryTest`.
   "url": "http://127.0.0.1:54154",
   "port": 54154,
   "pid": 41237,
-  "version": "0.4.5",
+  "version": "0.4.6",
   "token": "kM3v...43 characters, base64url, no padding",
   "started": "2026-12-18T05:12:09Z",
   "pidStarted": "2026-12-18T05:12:07.412Z"
