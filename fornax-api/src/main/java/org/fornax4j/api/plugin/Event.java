@@ -1,6 +1,7 @@
 package org.fornax4j.api.plugin;
 
 import java.time.Instant;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
@@ -9,16 +10,18 @@ import java.util.Objects;
  * only one that decided on a model, or that was refused or failed before its caller was known.
  *
  * @param caller  who it was for; null for a request refused before it was known
- * @param actions what it asked of models, each as decided, in order
+ * @param actions what it asked of models, each as decided, in order: those the policy wasn't asked about too
  * @param outcome how it ended
  * @param status  its HTTP status; 0 for the server's own work
  * @param started when it began
  * @param ended   when it ended
  * @param request its id: one per request, unique for the server's life; a video's clip, made after its request ended
  *                and recorded on its own, has its request's
+ * @param asked   for each of {@code actions}, in the same order, whether it was handed to the server's access policy
+ *                ({@link #asked(int)}); as long as {@code actions}
  */
 public record Event(Caller caller, List<Action> actions, Outcome outcome, int status, Instant started, Instant ended,
-                    String request) {
+                    String request, List<Boolean> asked) {
 
     /** How a request ended. */
     public enum Outcome {
@@ -40,5 +43,28 @@ public record Event(Caller caller, List<Action> actions, Outcome outcome, int st
         Objects.requireNonNull(started, "started");
         Objects.requireNonNull(ended, "ended");
         actions = actions == null ? List.of() : List.copyOf(actions);
+        if (asked == null) asked = Collections.nCopies(actions.size(), false);
+        else {
+            asked = List.copyOf(asked);   // no nulls
+            if (asked.size() != actions.size())
+                throw new IllegalArgumentException(asked.size() + " asked for " + actions.size() + " actions");
+        }
     }
+
+    /** An event none of whose actions was asked of the policy. */
+    public Event(Caller caller, List<Action> actions, Outcome outcome, int status, Instant started, Instant ended,
+                 String request) {
+        this(caller, actions, outcome, status, started, ended, request, null);
+    }
+
+    /**
+     * Whether the {@code i}th of {@link #actions} was handed to the server's access policy to decide: true for one it
+     * allowed or refused, and for one whose call to it threw, returned null or ran past its time limit (the policy
+     * may have kept its decision on it, so its outcome is this event's); false for one the allowed-models file
+     * refused, one the policy wasn't called for because 64 calls to it were still
+     * running or the server was closing, and every action where the server has no policy.
+     *
+     * @throws IndexOutOfBoundsException for an {@code i} not in {@link #actions}
+     */
+    public boolean asked(int i) { return asked.get(i); }
 }

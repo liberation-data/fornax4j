@@ -560,6 +560,7 @@ class AccessTest {
         assertEquals("alice", e.caller().name());
         assertEquals(run.request(), e.request(), "the action carries its request's id");
         assertTrue(e.actions().contains(run));
+        assertTrue(e.asked(e.actions().indexOf(run)), "asked of the policy");
     }
 
     /** {@link #withRules()} with {@link #CHAT} saved as pinned, its pin refused at start, so a request's load pins it. */
@@ -916,7 +917,7 @@ class AccessTest {
         recording = new CountDownLatch(1);
         Access access = server.access();
         Access.Call c = access.call(Caller.of("alice"));
-        c.actions.add(new Action("run", "chat", CHAT, null, c.id));
+        c.add(new Action("run", "chat", CHAT, null, c.id));
         for (int i = 0; i < Access.RECORD_QUEUE + 5; i++) access.record(c, Event.Outcome.COMPLETED, 200);
         recording.countDown();
         long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
@@ -990,6 +991,87 @@ class AccessTest {
         assertNotNull(e, "recorded");
         assertEquals(Event.Outcome.FAILED, e.outcome());
         assertEquals(503, e.status());
+        assertEquals(List.of(true), e.asked(), "handed to the policy, which threw: " + e.actions());
+    }
+
+    /** A policy that answers null fails the request; the action was handed to it, so its record marks it asked. */
+    @Test void aPolicyThatAnswersNullIsRecordedAsAsked() throws Exception {
+        withRules();
+        decide = (c, a) -> null;
+        assertEquals(503, chatAs(CHAT, "alice").statusCode());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.FAILED, e.outcome());
+        assertEquals(List.of(true), e.asked(), e.actions().toString());
+    }
+
+    /**
+     * Each action a record lists is marked by whether the policy was asked about it: those it allowed and those it
+     * refused are; one the allowed-models file refused, which the policy never saw, is listed too, unmarked.
+     */
+    @Test void aRecordMarksTheActionsThePolicyWasAsked() throws Exception {
+        start(b -> b.allowedModels(allowed(CHAT + "\n" + OTHER + "\n"))
+                .plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+        decide = (c, a) -> a.model().equals(OTHER) ? Decision.refuse("not yours") : Decision.allow();
+        assertEquals(200, sendAs("GET", "/v1/models", null, "alice").statusCode());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(e.actions().size(), e.asked().size());
+        Map<String, Boolean> byModel = new java.util.HashMap<>();
+        for (int i = 0; i < e.actions().size(); i++) byModel.put(e.actions().get(i).model(), e.asked(i));
+        assertEquals(true, byModel.get(CHAT), "allowed: " + byModel);
+        assertEquals(true, byModel.get(OTHER), "refused by the policy: " + byModel);
+        assertEquals(false, byModel.get(VIDEO), "refused by the file, never asked: " + byModel);
+        assertTrue(asked.stream().noneMatch(a -> a.model().equals(VIDEO)), asked.toString());
+    }
+
+    /** With a recorder and no policy, every action is recorded, none of them asked. */
+    @Test void withNoPolicyNoActionIsAsked() throws Exception {
+        start(b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").recordFrom("rules"));
+        assertEquals(200, chatAs(CHAT, "alice").statusCode());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertFalse(e.actions().isEmpty());
+        assertTrue(e.asked().stream().noneMatch(b -> b), e.asked().toString());
+        assertTrue(asked.isEmpty(), asked.toString());
+    }
+
+    /** An action not handed to the policy, as {@value Access#MAX_IN_FLIGHT} calls to it are still running, is unmarked. */
+    @Test void anActionThePolicyWasntCalledForIsUnmarked() throws Exception {
+        withRules();
+        var hold = new java.util.concurrent.atomic.AtomicBoolean(true);
+        decide = (c, a) -> {
+            while (hold.get()) {   // deaf to its interrupt
+                Thread.interrupted();
+                java.util.concurrent.locks.LockSupport.parkNanos(10_000_000);
+            }
+            return Decision.allow();
+        };
+        try {
+            List<Thread> late = new java.util.ArrayList<>();
+            for (int i = 0; i < Access.MAX_IN_FLIGHT; i++)
+                late.add(Thread.ofVirtual().start(() -> {
+                    try { chatAs(CHAT, "alice"); } catch (Exception x) { throw new IllegalStateException(x); }
+                }));
+            for (Thread t : late) t.join();
+            List<Event> lateRecords = new java.util.ArrayList<>();
+            for (int i = 0; i < Access.MAX_IN_FLIGHT; i++) {
+                Event e = records.poll(10, TimeUnit.SECONDS);
+                assertNotNull(e, "recorded");
+                lateRecords.add(e);
+            }
+            assertTrue(lateRecords.stream().allMatch(e -> e.asked().equals(List.of(true))), "late, but asked");
+            int before = asked.size();
+            assertEquals(503, chatAs(CHAT, "bob").statusCode());
+            Event e = records.poll(10, TimeUnit.SECONDS);
+            assertNotNull(e, "recorded");
+            assertEquals("bob", e.caller().name());
+            assertEquals(1, e.actions().size(), e.actions().toString());
+            assertEquals(List.of(false), e.asked(), "not handed to it");
+            assertEquals(before, asked.size(), "the policy wasn't called");
+        } finally { hold.set(false); }
     }
 
     /**
@@ -1012,6 +1094,7 @@ class AccessTest {
         assertEquals(Event.Outcome.FAILED, e.outcome());
         assertEquals(503, e.status());
         assertEquals(List.of(), fake.loaded, "the late allow loaded nothing");
+        assertEquals(List.of(true), e.asked(), "handed to it, though late");
     }
 
     /** A listing that leaves out a model its caller may not know of answers in full: it is recorded as completed. */
@@ -1085,7 +1168,7 @@ class AccessTest {
         recording = new CountDownLatch(1);
         Access access = server.access();
         Access.Call c = access.call(Caller.of("alice"));
-        c.actions.add(new Action("run", "chat", CHAT, null, c.id));
+        c.add(new Action("run", "chat", CHAT, null, c.id));
         for (int i = 0; i < 1 + Access.RECORD_QUEUE + 7; i++) access.record(c, Event.Outcome.COMPLETED, 200);
         recording.countDown();
         long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();

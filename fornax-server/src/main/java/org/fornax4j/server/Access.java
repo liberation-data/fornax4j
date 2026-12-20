@@ -267,7 +267,8 @@ final class Access implements AutoCloseable {
         final Caller caller;
         final String id;
         final Instant started;
-        final List<Action> actions = new CopyOnWriteArrayList<>();
+        /** What it decided on, in order, each with whether the policy was asked about it ({@link Event#asked}). */
+        final List<Decided> actions = new CopyOnWriteArrayList<>();
         private final Map<List<Object>, RuntimeException> decided = new ConcurrentHashMap<>();
         volatile boolean refused;
         /** Whether its reply failed once its status had gone out (a stream's error event): not answered in full. */
@@ -279,8 +280,23 @@ final class Access implements AutoCloseable {
             this.started = started;
         }
 
+        /** Adds {@code action} to what it decided on, not yet asked of the policy. */
+        Decided add(Action action) {
+            Decided d = new Decided(action);
+            actions.add(d);
+            return d;
+        }
+
         /** What binds it, with its caller's key ({@link CallScope#of}), on the thread its work runs on. */
         CallScope.Bound bound() { return new CallScope.Bound(CallScope.of("caller", caller.name()), this); }
+    }
+
+    /** An action a call decided on, and whether it was handed to the policy: set as the policy's call begins. */
+    static final class Decided {
+        final Action action;
+        volatile boolean asked;
+
+        Decided(Action action) { this.action = action; }
     }
 
     /** What every decision allowed is kept as. */
@@ -429,11 +445,16 @@ final class Access implements AutoCloseable {
         String sha = policy != null || recorder != null ? mainSha256(model) : null;   // what they are given
         Action action = new Action(kind.name().toLowerCase(Locale.ROOT),
                 model.use().map(u -> u.name().toLowerCase(Locale.ROOT)).orElse(null), model.id(), sha, c.id);
-        c.actions.add(action);
+        Decided decided = c.add(action);
         if (!passesTheList(model)) return notListed();
         if (policy != null) {
             Decision d;
-            try { d = call(policy, () -> policy.supplier().decide(c.caller, action)); }
+            try {
+                d = call(policy, () -> {
+                    decided.asked = true;   // handed to it, whatever it then answers, or late
+                    return policy.supplier().decide(c.caller, action);
+                });
+            }
             catch (Exception e) {
                 failed(policy, "deciding", e);
                 return unavailable("the server couldn't decide on the request just now");
@@ -509,7 +530,9 @@ final class Access implements AutoCloseable {
     /** Records what {@code c} did, as it ended with {@code outcome} and {@code status}: never on this thread. */
     void record(Call c, Event.Outcome outcome, int status) {
         if (recorder == null) return;
-        Event event = new Event(c.caller, c.actions, outcome, status, c.started, clock.instant(), c.id);
+        List<Decided> decided = List.copyOf(c.actions);
+        Event event = new Event(c.caller, decided.stream().map(d -> d.action).toList(), outcome, status, c.started,
+                clock.instant(), c.id, decided.stream().map(d -> d.asked).toList());
         try {
             records.execute(() -> {
                 try { recorderReady.await(); }
