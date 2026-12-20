@@ -166,14 +166,15 @@ public final class LocalModels {
 
     /**
      * Checks each model before it is leased or pinned ({@link #lease}, {@link #pin}), refusing by throwing: its runtime's
-     * check that a {@link Gate} decided on it ({@link LocalRuntime#gate}); nothing without one. Gives the model as it is
+     * check, which counts it as a use of the runtime and, with a {@link Gate}, that the gate decided on it
+     * ({@link LocalRuntime#gate}); nothing with no runtime. Gives the model as it is
      * leased: with a gate, a variant ({@link Found#withFile}) keyed by its file's contents as well as its path.
      */
     volatile java.util.function.UnaryOperator<Found> admit = f -> f;
     /**
      * With a {@link Gate}, a model's GGUF, given for its header to be read ({@link #gguf}: its chat template, for its
      * traits or a call's tools): the file of the files INFO was decided on, refusing by throwing
-     * ({@link LocalRuntime#gate}); null without one.
+     * ({@link LocalRuntime#gate}); without a gate, as {@link #onDiskGguf} finds it; null with no runtime.
      */
     volatile java.util.function.BiFunction<String, Capability, Optional<Path>> readable;
     /** Told of each model as it is leased or pinned, once {@link #admit} lets it: for tests. */

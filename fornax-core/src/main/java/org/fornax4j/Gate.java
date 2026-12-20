@@ -48,8 +48,9 @@ public interface Gate {
          * What its files say of it is read for a listing or an open, without loading it: its sizes, voices, contexts
          * and facts ({@link LocalRuntime#sizes}, {@link LocalRuntime#voices}, {@link LocalRuntime#contexts},
          * {@link LocalRuntime#facts}), and a chat model's template, for its traits or a call's tools: from the files
-         * decided on, each checked as at a lease first. Naming a model reads only what resolving it needs (a path's
-         * header, for what it is for), as for any decision.
+         * decided on, each checked as at a lease first. Naming a model reads only what resolving it needs, before any
+         * decision: what it is for, from the header of the GGUF it names when that is on disk (a path, or a reference
+         * in the cache; {@link LocalModels#use(String)}), read once per name, and again once a download fetches it.
          */
         INFO
     }

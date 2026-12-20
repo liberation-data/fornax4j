@@ -340,14 +340,16 @@ public abstract class InProcessProvider implements LocalProvider {
             if (use == null || !uses.contains(use) || !runs(ModelCatalog.byName(d.id()).orElse(null))
                     || models.noUseOf(d.id()).isPresent()) continue;   // no use to list it for, as above
             ModelInfo m = out.get(d.id());
-            if (d.failed()) {   // once its model is on disk, by whatever route, the failure says nothing of it
-                if (m == null && !models.downloaded(d.id(), use))
-                    out.put(d.id(), new ModelInfo(d.id(), traits(d.id(), use), ModelInfo.State.NOT_LOADED, 0, -1, -1,
-                            false, Downloads.error(d.cause()), -1, -1, LocalModels.kind(d.id(), use)));
-            } else if (m == null || m.state() == ModelInfo.State.NOT_LOADED)
-                out.put(d.id(), new ModelInfo(d.id(), m != null ? m.capabilities() : traits(d.id(), use),
-                        ModelInfo.State.DOWNLOADING, 0, -1, -1, m != null && m.pinned(), null, -1, -1,
-                        LocalModels.kind(d.id(), use), m != null ? m.title() : null));   // its title kept, as a server's is
+            try {
+                if (d.failed()) {   // once its model is on disk, by whatever route, the failure says nothing of it
+                    if (m == null && !models.downloaded(d.id(), use))
+                        out.put(d.id(), new ModelInfo(d.id(), traits(d.id(), use), ModelInfo.State.NOT_LOADED, 0, -1, -1,
+                                false, Downloads.error(d.cause()), -1, -1, LocalModels.kind(d.id(), use)));
+                } else if (m == null || m.state() == ModelInfo.State.NOT_LOADED)
+                    out.put(d.id(), new ModelInfo(d.id(), m != null ? m.capabilities() : traits(d.id(), use),
+                            ModelInfo.State.DOWNLOADING, 0, -1, -1, m != null && m.pinned(), null, -1, -1,
+                            LocalModels.kind(d.id(), use), m != null ? m.title() : null));   // its title kept, as a server's is
+            } catch (GateRefusedException e) { /* the gate refuses INFO: left out, as above */ }
         }
         return List.copyOf(out.values());
     }

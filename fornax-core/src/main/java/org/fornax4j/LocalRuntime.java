@@ -445,6 +445,10 @@ public final class LocalRuntime implements AutoCloseable {
             close();
             throw e;
         }
+        // every lease and pin through its models, the runtime's own or a host's, is a use (admit); reading a header is
+        // none, and reads as LocalModels does with no gate until one is set (readable)
+        models.admit = this::admit;
+        models.readable = this::readable;
     }
 
     /**
@@ -468,9 +472,10 @@ public final class LocalRuntime implements AutoCloseable {
      * With none set (the default) nothing is decided, resolved, hashed or asked of the Hub for it, and the runtime works
      * as it did before there was a gate. Set once, by whoever embeds the runtime, before its first call: it is never
      * replaced or removed (a runtime with another gate, or none, is another runtime), and once anything has been asked
-     * of the runtime with no gate, none is set, so that nothing found, decided or loaded without a gate is ever used
-     * under one. Reading what a model's header says ({@link #facts}, {@link LocalModels#gguf}, a model opened, sizes for
-     * a use no provider here runs) asks nothing of it: a gate set after decides on the model before it is read again.
+     * of the runtime with no gate (a lease or pin through {@link #models()} among what is asked), none is set, so that
+     * nothing found, decided or loaded without a gate is ever used under one. Reading what a model's header says
+     * ({@link #facts}, {@link LocalModels#gguf}, a model opened, sizes for a use no provider here runs) asks nothing of
+     * it: a gate set after decides on the model before it is read again.
      * See {@link Gate} for what it covers.
      *
      * @throws NullPointerException  for no gate
@@ -479,17 +484,8 @@ public final class LocalRuntime implements AutoCloseable {
     public void gate(Gate gate) {
         Objects.requireNonNull(gate, "gate");
         synchronized (decided) {   // one gate() at a time: a second sees the first's gate
-            if (gating.get() != UNSET) throw notSet();
-            // the lease's check and the header's reader first, so that no use under the gate goes without them; with no
-            // gate they do as LocalModels does without them, so a use that sets none meanwhile is as it would be
-            models.admit = this::admit;
-            models.readable = this::readable;
             // one step from unset to set, which no use can come between: a use that saw none set made it none first
-            if (!gating.compareAndSet(UNSET, new Gating(gate))) {
-                models.admit = f -> f;
-                models.readable = null;
-                throw notSet();
-            }
+            if (!gating.compareAndSet(UNSET, new Gating(gate))) throw notSet();
         }
     }
 
@@ -504,6 +500,7 @@ public final class LocalRuntime implements AutoCloseable {
      * from then on ({@link #gate(Gate)}). Nothing changes it after.
      */
     private Gating gating() {
+        if (loadable.get() == UNCHECKED) loadable.compareAndSet(UNCHECKED, NO_CHECK);   // a use: no host's check is set after
         Gating g = gating.get();
         if (g != UNSET) return g;
         gating.compareAndSet(UNSET, NONE);
@@ -644,16 +641,33 @@ public final class LocalRuntime implements AutoCloseable {
     /** {@link #pin(Found)} with this context, if it loads it, and {@code exact} as {@link #load(Found, Context, boolean)}. */
     void pin(Found f, Context context, boolean exact) { leases(f.id(), f.use()).pin(f, context, exact, loadedLog(f)); }
 
-    /** What a host refuses a load, pin or estimate of ({@link #loadable(Consumer)}); none by default. */
-    private volatile Consumer<Found> loadable = f -> {};
+    /** No host's check set yet ({@link #loadable}), and the runtime not used. */
+    private static final Consumer<Found> UNCHECKED = f -> {};
+    /** No host's check, for good: the runtime was used with none set ({@link #gating()}). */
+    private static final Consumer<Found> NO_CHECK = f -> {};
+    /**
+     * What a host refuses a load, pin or estimate of ({@link #loadable(Consumer)}): {@link #UNCHECKED} until it is set or
+     * the runtime is first used, then the check set, or {@link #NO_CHECK}, for good, as the gate is.
+     */
+    private final java.util.concurrent.atomic.AtomicReference<Consumer<Found>> loadable =
+            new java.util.concurrent.atomic.AtomicReference<>(UNCHECKED);
 
     /**
      * Has {@code check} refuse, in its host's words, a model a load, pin or estimate ({@link #manage},
      * {@link #estimate}) finds, by throwing, before the runtime's own check: a server's refusal of one no route of its
-     * runs. Asked once the model is decided on, where there is a gate. Set by whoever embeds the runtime, before its
-     * first call.
+     * runs. Asked once the model is decided on, where there is a gate. Set once, by whoever embeds the runtime, before
+     * its first use, as {@link #gate(Gate)} is: it is never replaced, and once the runtime has been used with none, none
+     * is set.
+     *
+     * @throws NullPointerException  for no check
+     * @throws IllegalStateException for a check set already, or a runtime used already
      */
-    public void loadable(Consumer<Found> check) { this.loadable = Objects.requireNonNull(check, "check"); }
+    public void loadable(Consumer<Found> check) {
+        Objects.requireNonNull(check, "check");
+        if (!loadable.compareAndSet(UNCHECKED, check))
+            throw new IllegalStateException(loadable.get() != NO_CHECK ? "this runtime's load check is set already: it is set once"
+                    : "this runtime has been used already: its load check is set before its first call");
+    }
 
     /**
      * Does {@code action} to the model by this name, as a Fornax4j Server's model routes and fornax-api's
@@ -713,7 +727,7 @@ public final class LocalRuntime implements AutoCloseable {
             };
             switch (action) {
                 case LOAD, PIN -> {
-                    runnable(f, loadable);
+                    runnable(f, loadable.get());
                     Context c = asked(f, contextSize);
                     boolean exact = contextSize > 0;
                     // at once, rather than once the load under way is done: the pool's check below is the one that holds.
@@ -879,7 +893,7 @@ public final class LocalRuntime implements AutoCloseable {
         try {
             f = g.gate() == null ? models.findDownloaded(name, use)
                     : decideAndFind(g, models.resolve(name, use, false), Gate.Kind.ESTIMATE, false);
-            runnable(f, loadable);
+            runnable(f, loadable.get());
         } catch (IllegalArgumentException e) { throw refused(e); }
         Leases leases = leases(f.id(), use);
         if (!leases.takesContextSize(f))
@@ -1473,7 +1487,7 @@ public final class LocalRuntime implements AutoCloseable {
 
     /** {@link LocalModels#gguf} with a gate: the GGUF of the files {@link #informed} decided on, or empty. */
     private Optional<Path> readable(String id, Capability use) {
-        if (gating.get().gate() == null) return models.onDiskGguf(id, use);   // a use set none as the gate was set
+        if (gating.get().gate() == null) return models.onDiskGguf(id, use);   // no gate (yet): no use, as without one
         Found f = informed(id, use);
         if (f == null) return Optional.empty();
         return Optional.ofNullable(f.set() == null ? f.files().values().iterator().next() : f.files().get("gguf"));
@@ -1564,13 +1578,14 @@ public final class LocalRuntime implements AutoCloseable {
     }
 
     /**
-     * The lease's check, with a gate ({@link LocalModels#admit}): the model was found for a decision here, or is a
-     * variant of one ({@link #variant}), and each file that loads is the one decided on ({@link #check}).
+     * The lease's check ({@link LocalModels#admit}), of every lease and pin through {@link #models()}: a use, so that no
+     * gate is set after it ({@link #gating()}). With a gate, the model was found for a decision here, or is a variant of
+     * one ({@link #variant}), and each file that loads is the one decided on ({@link #check}); with none, nothing.
      *
      * @throws GateRefusedException for a model no decision found, or a file that isn't the one decided on
      */
     private Found admit(Found f) {
-        Gate g = gating.get().gate();
+        Gate g = gating().gate();
         if (g == null) return f;
         Decided d;
         synchronized (decided) { d = decided.get(f); }

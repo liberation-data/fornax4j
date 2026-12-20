@@ -140,6 +140,28 @@ class GateTest {
     }
 
     /**
+     * A pin or a lease through the runtime's models ({@link LocalModels#pin}, {@link LocalModels#lease}) is a use: a gate
+     * is not set after it, so that a model loaded with no decision is never leased under one.
+     */
+    @Test void aPinOrLeaseThroughItsModelsIsAUse() throws Exception {
+        String local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString();
+        Found f = runtime.models().find(local, Capability.CHAT, false);
+        runtime.models().pin(f, 0, 1, x -> () -> {});
+        var e = assertThrows(IllegalStateException.class, () -> runtime.gate((model, kind) -> {}));
+        assertTrue(e.getMessage().contains("used with no gate"), e.getMessage());
+        assertEquals(1, runtime.pool().entries().stream().filter(ModelPool.Entry::pinned).count(), "pinned as with none");
+
+        LocalRuntime leased = runtime(runtime.settings().hub(), List.of());
+        try {
+            try (var lease = leased.models().lease(leased.models().find(local, Capability.CHAT, false), 0, 1,
+                    x -> () -> {})) {
+                assertNotNull(lease);
+            }
+            assertThrows(IllegalStateException.class, () -> leased.gate((model, kind) -> {}));
+        } finally { leased.close(); }
+    }
+
+    /**
      * A header read before a gate (a model's facts and GGUF, a model opened, a size where no provider runs the use) is
      * no use: a gate is set after it, and decides on the model before it is read again or leased, a model opened before
      * it included.
@@ -395,6 +417,28 @@ class GateTest {
     }
 
     /**
+     * A model refused INFO with a download under way, by a provider that reads templates: left out of the listing, as
+     * one on disk is, rather than failing it.
+     */
+    @Test void aListingLeavesOutADownloadRefusedInfo() throws Exception {
+        fake.add(REPO, FILE, 1 << 20, true);
+        fake.pauseMillis = 50;
+        provider.close();
+        provider = new GateCoverageTest.Stub(shared) {
+            @Override public boolean readsTemplates() { return true; }
+            @Override public java.util.Set<Capability> templateTraits(Path gguf) { return java.util.Set.of(); }
+        };
+        gate((model, kind) -> {
+            if (kind == Gate.Kind.INFO) throw new GateRefusedException(model, kind, "no");
+        });
+        var d = runtime.download(REF);
+        try {
+            cachedReference();   // its file on disk by another route while the download is under way
+            assertEquals(List.of(), provider.models().stream().map(org.fornax4j.api.ModelInfo::id).toList());
+        } finally { runtime.cancel(d.set().id(), true); }
+    }
+
+    /**
      * A model's GGUF is given for its header to be read (a chat's tools checked against its template, before its call
      * is decided on) only once INFO is decided on it.
      */
@@ -449,8 +493,10 @@ class GateTest {
     @Test void theHostsCheckIsAskedOnceTheGateDecides() throws Exception {
         String local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString();
         List<String> asked = new CopyOnWriteArrayList<>();
+        java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<Found>> check =
+                new java.util.concurrent.atomic.AtomicReference<>(f -> asked.add("check"));
         gate((model, kind) -> asked.add(kind.name()));
-        runtime.loadable(f -> asked.add("check"));
+        runtime.loadable(f -> check.get().accept(f));
         runtime.manage(local, LocalProvider.Action.LOAD);
         runtime.manage(local, LocalProvider.Action.PIN);
         runtime.estimate(local, List.of(512));
@@ -459,10 +505,32 @@ class GateTest {
         assertEquals(List.of("LOAD", "check", "PIN", "check", "ESTIMATE", "check", "UNPIN", "UNLOAD"),
                 asked.stream().filter(k -> !k.equals("INFO")).toList());
 
-        runtime.loadable(f -> { throw new IllegalArgumentException("no route here runs " + f.id()); });
+        check.set(f -> { throw new IllegalArgumentException("no route here runs " + f.id()); });
         var e = assertThrows(IllegalArgumentException.class, () -> runtime.manage(local, LocalProvider.Action.LOAD));
         assertTrue(e.getMessage().contains("no route here runs"), e.getMessage());
         assertEquals(List.of(), runtime.pool().entries().stream().filter(ModelPool.Entry::loaded).toList(), "nothing loaded");
+    }
+
+    /**
+     * The host's check ({@link LocalRuntime#loadable}) is set once, before the runtime's first use, as a gate is: a
+     * second is refused, and so is one set once the runtime has been used, with a gate or with none.
+     */
+    @Test void theHostsCheckIsSetOnceBeforeFirstUse() throws Exception {
+        String local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString();
+        assertThrows(NullPointerException.class, () -> runtime.loadable(null));
+        runtime.loadable(f -> {});
+        var e = assertThrows(IllegalStateException.class, () -> runtime.loadable(f -> {}));
+        assertTrue(e.getMessage().contains("set already"), e.getMessage());
+
+        for (boolean gated : new boolean[] {false, true}) {
+            LocalRuntime used = runtime(runtime.settings().hub(), List.of());
+            try {
+                if (gated) used.gate((model, kind) -> {});
+                used.forCall(local, Capability.CHAT);
+                e = assertThrows(IllegalStateException.class, () -> used.loadable(f -> {}), "gated " + gated);
+                assertTrue(e.getMessage().contains("used already"), e.getMessage());
+            } finally { used.close(); }
+        }
     }
 
     /** Two names sharing one loaded model: each lists it as loaded once used, and unloading either unloads it. */
