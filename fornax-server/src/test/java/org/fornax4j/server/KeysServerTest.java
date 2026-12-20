@@ -190,9 +190,14 @@ class KeysServerTest {
 
     /** A chat's cached_tokens with this authorization, streamed (from its include_usage chunk) or not. */
     long cached(String authorization, boolean stream) throws Exception {
+        return cached("Authorization", authorization, stream);
+    }
+
+    /** A chat's cached_tokens with this header (none for a null value), streamed or not. */
+    long cached(String header, String value, boolean stream) throws Exception {
         String body = stream ? "{\"stream\": true, \"stream_options\": {\"include_usage\": true}, " + CHAT.substring(1) : CHAT;
         var b = HttpRequest.newBuilder(URI.create(server.url() + "/chat/completions")).POST(HttpRequest.BodyPublishers.ofString(body));
-        if (authorization != null) b.header("Authorization", authorization);
+        if (value != null) b.header(header, value);
         var r = http.send(b.build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(200, r.statusCode(), r.body());
         Object reply = stream ? FornaxServerTest.events(r.body()).getLast() : org.fornax4j.Json.parse(r.body());
@@ -259,12 +264,7 @@ class KeysServerTest {
 
     /** cached_tokens of a chat for the caller {@code who} names, streamed or not. */
     long cachedFor(String who, boolean stream) throws Exception {
-        String body = stream ? "{\"stream\": true, \"stream_options\": {\"include_usage\": true}, " + CHAT.substring(1) : CHAT;
-        var r = http.send(HttpRequest.newBuilder(URI.create(server.url() + "/chat/completions"))
-                .header("X-Caller", who).POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
-        assertEquals(200, r.statusCode(), r.body());
-        Object reply = stream ? FornaxServerTest.events(r.body()).getLast() : org.fornax4j.Json.parse(r.body());
-        return (Long) org.fornax4j.Json.get(reply, "usage", "prompt_tokens_details", "cached_tokens");
+        return cached("X-Caller", who, stream);
     }
 
     /**
