@@ -473,6 +473,7 @@ public final class LocalRuntime implements AutoCloseable {
      * a use no provider here runs) asks nothing of it: a gate set after decides on the model before it is read again.
      * See {@link Gate} for what it covers.
      *
+     * @throws NullPointerException  for no gate
      * @throws IllegalStateException for a gate set already, or a runtime used already with none
      */
     public void gate(Gate gate) {
