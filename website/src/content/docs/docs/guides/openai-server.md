@@ -1817,7 +1817,8 @@ a key the server refuses (a 401 or 403) as a `ServerRefusedException`, naming th
   else owns, as the rewrite would become theirs and the server could no longer read it, and `sudo fornax server keys
   add` would otherwise make a root-owned file the service can't read.
 - **Names are labels, not permissions.** Every key may do everything. A name says in the log who called, and is what
-  `revoke` takes.
+  `revoke` takes. Callers share the server's models, GPU and jobs, so callers who mustn't affect or observe each other
+  need a server each.
 - **Revoking** takes effect without a restart: the server looks at the file again at most once a second (comparing
   a hash of its content, so two saves in one second at the same size are still seen), and refuses the key from
   then on. A request already under way when its key is revoked runs to its end: a long streaming chat can outlive
