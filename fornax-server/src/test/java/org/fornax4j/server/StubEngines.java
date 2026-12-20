@@ -62,7 +62,43 @@ class StubEngines implements Engines {
     final CountDownLatch loadEnded = new CountDownLatch(1);
     final java.util.concurrent.atomic.AtomicInteger generated = new java.util.concurrent.atomic.AtomicInteger();
 
+    /**
+     * A prompt read before the reply, when readSlices is set: one chat at a time (the model's), each slice taking
+     * sliceMillis, a stop seen only between slices, as the engine's ubatches are.
+     */
+    volatile int readSlices;
+    volatile long sliceMillis;
+    private final java.util.concurrent.locks.ReentrantLock model = new java.util.concurrent.locks.ReentrantLock(true);
+    /** Each read's start, its end and the slices it read, in the order they began (System.nanoTime). */
+    record Read(long started, long ended, int slices, boolean stopped) {}
+    final List<Read> reads = new CopyOnWriteArrayList<>();
+    /** Counted down as each read starts. */
+    volatile CountDownLatch readStarted = new CountDownLatch(1);
+
     @Override public String chat(String model, String requestJson, boolean images, boolean tools, Consumer<String> onContent,
+            Stopper stop, LoadListener loads) {
+        if (readSlices > 0) {
+            this.model.lock();
+            try { read(stop); }
+            finally { this.model.unlock(); }
+            if (stop.requested()) return "{\"message\": {\"role\": \"assistant\", \"content\": \"\"}, \"finish_reason\": \"stop\"}";
+        }
+        return reply(model, requestJson, images, tools, onContent, stop, loads);
+    }
+
+    private void read(Stopper stop) {
+        long t0 = System.nanoTime();
+        readStarted.countDown();
+        int slices = 0, of = readSlices;
+        try {
+            for (; slices < of && !stop.requested(); slices++) Thread.sleep(sliceMillis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        reads.add(new Read(t0, System.nanoTime(), slices, stop.requested()));
+    }
+
+    private String reply(String model, String requestJson, boolean images, boolean tools, Consumer<String> onContent,
             Stopper stop, LoadListener loads) {
         checkChat(model, images, tools);
         requests.add(requestJson);

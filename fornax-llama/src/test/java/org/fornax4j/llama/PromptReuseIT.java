@@ -186,6 +186,54 @@ class PromptReuseIT {
     }
 
     /**
+     * A chat stopped while it reads its prompt (#1098) stops between ubatches, at the first, a middle one and the last:
+     * the ubatches read before the stop are kept, as a whole read decodes them, and the same request next keeps them
+     * and is the same as a whole read on a model loaded fresh. The prompt is past the batch (2,048 tokens), so that a
+     * stop also falls inside a batch. Then the same from a kept start: a stopped read of the rest keeps the start and
+     * the ubatches of the rest it read.
+     */
+    @Test
+    void aChatStoppedWhileItReadsItsPromptKeepsTheUbatchesItRead() {
+        String path = path(REPO, FILE);
+        Supplier<LlamaModel> load = () -> new LlamaModel(path, -1, CONTEXT);
+        String q = "Where does the green heron number 1 live?";
+        String req = request(messages(facts(185, -1), q));
+        Reply cold = cold(load, req);
+        int ubatches = (cold.prompt() + UBATCH - 1) / UBATCH;
+        assertTrue(cold.prompt() > 2048 + UBATCH, "prompt " + cold.prompt());
+        String other = request(messages("You are terse.", "Name a prime number."));
+        try (LlamaModel model = load.get()) {
+            // the stop asked for at the k-th poll, before ubatch k: k ubatches read
+            for (int at : new int[] {1, ubatches / 2, ubatches - 1}) {
+                chat(model, other);   // nothing of req in the memory
+                stoppedAt(model, req, at);
+                Reply again = chat(model, req);
+                System.out.printf("[reuse] stopped after %d of %d ubatches, then kept %d%n", at, ubatches, again.cached());
+                assertEquals(cold.answer(), again.answer(), "after a stop at ubatch " + at + ", kept " + again.cached()
+                        + ":\n" + again.json() + "\n--- read whole:\n" + cold.json());
+                assertEquals(Math.min(at * UBATCH, kept(cold.prompt(), cold.prompt())), again.cached());
+            }
+            // from a kept start of 1,536 tokens (the prompts part at fact 95): stopped one ubatch into the rest
+            String d = request(messages(facts(185, 95), q));
+            chat(model, req);
+            stoppedAt(model, d, 1);
+            Reply partedAgain = sameAsCold(load, d, chat(model, d));
+            assertEquals(1536 + UBATCH, partedAgain.cached());
+        }
+    }
+
+    /** Runs request, stopping it at the at-th poll: at ubatches of its prompt read, and nothing generated. */
+    static void stoppedAt(LlamaModel model, String request, int at) {
+        int[] polls = {0};
+        LlamaModel.onPoll = () -> { if (++polls[0] == at) model.cancel(); };
+        String json;
+        try { json = model.chatJson(request, null); }
+        finally { LlamaModel.onPoll = null; }
+        assertEquals(at, polls[0], "stopped at its poll, and polled no more: " + json);
+        assertEquals(0, ((Number) Json.get(Json.parse(json), "usage", "completion_tokens")).intValue(), json);
+    }
+
+    /**
      * A chat given up while it waits for the model (its client gone, #1054), through the provider as a server runs it,
      * never reaches the engine: no slot is taken and nothing is removed, so the start the chat before kept stays for
      * the next. Serial, where running it would have replaced that start, and with two slots.

@@ -245,25 +245,39 @@ sampler_ptr simple_sampler(float temperature, float top_p, float min_p, uint32_t
 }
 
 // Decodes `cur` at positions pos.., with logits for its last token, in as many batches as it takes: the batch holds
-// n_batch tokens, and a token that didn't fit would leave no logits to sample, which aborts.
-// Between batches cb gets an empty piece, and may stop the call there: DECODE_STOPPED.
+// n_batch tokens, and a token that didn't fit would leave no logits to sample, which aborts. Each batch goes to
+// llama.cpp a ubatch (n_ubatch tokens) at a time, split where llama.cpp would split it itself (from the batch's start),
+// so each ubatch is the same computation either way, and a stop doesn't wait for the rest of a batch (#1098).
+// Before each ubatch but the first, cb gets an empty piece, and may stop the call there: DECODE_STOPPED, with *done
+// (if given) the tokens decoded before the stop, all of them whole ubatches.
 const int DECODE_STOPPED = 1 << 20;  // no code of llama_process's
-int decode(fornax_llama * h, const llama_token * cur, int n_cur, int pos, fornax_llama_token_cb cb, void * user) {
+int decode(fornax_llama * h, const llama_token * cur, int n_cur, int pos, fornax_llama_token_cb cb, void * user,
+           int * done = nullptr) {
     if (n_cur <= 0) return -1;  // nothing to decode: the logits a caller samples next would be an earlier call's, or none
-    const int n_batch = (int) llama_n_batch(h->ctx);
-    for (int from = 0; from < n_cur; from += n_batch) {
-        // waits for the batches before, so the call that stops is the one a failure of theirs fails (on_handle)
-        if (from > 0 && cb && cb("", 0, user) != 0) { llama_synchronize(h->ctx); return DECODE_STOPPED; }
-        const int n = std::min(n_cur - from, n_batch);
-        llama_batch_ext_clear(h->batch);
-        for (int i = 0; i < n; i++) {
-            int idx = llama_batch_ext_add_token(h->batch, 0, cur[from + i]);
-            if (idx < 0) return idx;
-            llama_pos p = pos + from + i;
-            llama_batch_ext_set_pos(h->batch, idx, &p);
+    const int n_batch = (int) llama_n_batch(h->ctx), n_ubatch = std::min((int) llama_n_ubatch(h->ctx), n_batch);
+    for (int batch = 0; batch < n_cur; batch += n_batch) {
+        const int batch_end = std::min(n_cur, batch + n_batch);
+        for (int from = batch; from < batch_end; from += n_ubatch) {
+            // waits for the ubatches before, so the call that stops is the one a failure of theirs fails (on_handle)
+            if (from > 0 && cb && cb("", 0, user) != 0) {
+                llama_synchronize(h->ctx);
+                if (done) *done = from;
+                return DECODE_STOPPED;
+            }
+            const int n = std::min(batch_end - from, n_ubatch);
+            llama_batch_ext_clear(h->batch);
+            for (int i = 0; i < n; i++) {
+                int idx = llama_batch_ext_add_token(h->batch, 0, cur[from + i]);
+                if (idx < 0) return idx;
+                llama_pos p = pos + from + i;
+                llama_batch_ext_set_pos(h->batch, idx, &p);
+            }
+            if (from + n == n_cur) llama_batch_ext_set_output_logits(h->batch, n - 1, true);
+            if (int r = process(h); r != 0) return r;
+            // waits for the ubatch, so that the stop asked next is seen with no more work queued behind it: llama.cpp
+            // computes a ubatch asynchronously, and the next would otherwise be queued while this one runs
+            if (cb && from + n < n_cur) llama_synchronize(h->ctx);
         }
-        if (from + n == n_cur) llama_batch_ext_set_output_logits(h->batch, n - 1, true);
-        if (int r = process(h); r != 0) return r;
     }
     return 0;
 }
@@ -1040,8 +1054,13 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
             if (max_tokens > 0 && generated >= max_tokens) { finish = "length"; break; }
             if (!cur.empty()) {
                 if (cells + (int) cur.size() > n_ctx) { finish = "length"; break; }
-                int r = decode(h, cur.data(), (int) cur.size(), pos, cb, user);
-                if (r == DECODE_STOPPED) break;
+                int done = 0;
+                int r = decode(h, cur.data(), (int) cur.size(), pos, cb, user, &done);
+                if (r == DECODE_STOPPED) {
+                    // stopped while it read the prompt: the ubatches read are a whole read's, for the next to keep
+                    if (!prompt_in) keep_prompt(h, 0, prompt, (size_t) (cached + done));
+                    break;
+                }
                 if (r != 0) return fail("llama_process failed: " + std::to_string(r), 3);
                 pos += (int) cur.size();
                 cells += (int) cur.size();

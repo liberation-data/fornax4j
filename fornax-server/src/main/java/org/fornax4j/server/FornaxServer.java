@@ -35,6 +35,7 @@ import org.fornax4j.api.internal.SpeechStream;
 import org.fornax4j.api.internal.Wav;
 import org.fornax4j.api.spi.LocalProvider;
 import org.fornax4j.demucs.Stems;
+import org.fornax4j.http.ClientWatch;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.PullListener;
@@ -824,13 +825,15 @@ public final class FornaxServer implements AutoCloseable {
         Stops stops = new Stops(req.stops(), piece -> {});
         String res;
         generating.add(stopper);
-        try {
+        // a client that closes the connection while it waits stops the work, as a streamed one's does (#1098)
+        try (ClientWatch watch = ClientWatch.start(ex, stopper::stop)) {
             res = engines.chat(req.model(), req.engineJson(), req.images(), req.tools(),
                     req.stops().isEmpty() ? null : piece -> {   // the reply has the logprobs whole: their pieces aren't content
                         if (req.logprobs() && JsonChat.mark(piece) != 0) return;   // only logprobs mark pieces here
                         if (stops.accept(req.logprobs() ? JsonChat.unmarked(piece) : piece)) stopper.stop();
                     }, stopper,
                     LoadListener.NONE);
+            if (watch.gone()) throw new CancellationException("the client has gone");
         } finally { generating.remove(stopper); }
         Map<String, Object> r = Json.map(org.fornax4j.Json.parse(res));
         Map<String, Object> message = Json.map(r.get("message"));

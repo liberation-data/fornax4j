@@ -219,6 +219,12 @@ public final class LlamaModel implements FailableModel, GpuWork {
     private static final ThreadLocal<Sink> SINK = new ThreadLocal<>();
 
     /**
+     * For tests: runs at each empty piece, the shim asking whether to stop (between a prompt's ubatches, say), before
+     * the call's stop is read, so that a test can stop a prompt's read at a chosen ubatch. Null in use.
+     */
+    static volatile Runnable onPoll;
+
+    /**
      * The token upcall. Nothing may escape it: an exception thrown into llama.cpp's frames kills the JVM. So a
      * consumer's exception is recorded in the call, generation stops, and the Java method rethrows it on return.
      * An empty piece is the shim polling for a stop while no content is streaming (reasoning, tool calls, and
@@ -228,6 +234,8 @@ public final class LlamaModel implements FailableModel, GpuWork {
         Sink sink = SINK.get();
         if (sink == null) return 0;
         try {
+            Runnable polled = onPoll;
+            if (n == 0 && polled != null) polled.run();
             if (sink.consumer() != null) {
                 String s = NativeLibrary.string(piece, n);
                 if (s != null && !s.isEmpty()) sink.consumer().accept(s);
