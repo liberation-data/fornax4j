@@ -703,6 +703,28 @@ class AccessTest {
         assertEquals(503, e.status());
     }
 
+    /**
+     * A policy past its time limit is interrupted, and its late allow is ignored: the request is a 503, nothing loads,
+     * and it is recorded as failed (503), so a plugin takes what was done from the record, not from its own answer.
+     */
+    @Test void aPolicyPastItsTimeLimitIsInterruptedAndItsLateAnswerIgnored() throws Exception {
+        withRules();
+        var interrupted = new CountDownLatch(1);
+        decide = (c, a) -> {
+            try { new CountDownLatch(1).await(Access.TIMEOUT.toSeconds() * 3, TimeUnit.SECONDS); }
+            catch (InterruptedException e) { interrupted.countDown(); }
+            return Decision.allow();   // late: ignored
+        };
+        var r = chatAs(CHAT, "alice");
+        assertEquals(503, r.statusCode(), r.body());
+        assertTrue(interrupted.await(5, TimeUnit.SECONDS), "the policy's thread was interrupted");
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.FAILED, e.outcome());
+        assertEquals(503, e.status());
+        assertEquals(List.of(), fake.loaded, "the late allow loaded nothing");
+    }
+
     /** A listing that leaves out a model its caller may not know of answers in full: it is recorded as completed. */
     @Test void aListingLeavingOutAModelIsRecordedCompleted() throws Exception {
         withRules();

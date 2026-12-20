@@ -6,6 +6,12 @@ package org.fornax4j.api.plugin;
  * never on a request's: a record that throws or takes longer than the server's time limit is logged, and the request
  * it is of is answered all the same. Records come in faster than it takes them are dropped past a queue of 10,000, and
  * counted ({@link #dropped}).
+ *
+ * <p>Past the server's time limit (5 seconds), the call's thread is interrupted, whatever it does after that is
+ * ignored, and the record isn't given again: the next one is. A late record changes nothing for its request, which
+ * has been answered already. A recorder should respond to the interrupt, as blocking calls that throw
+ * {@link InterruptedException} do, or by checking {@link Thread#interrupted()}: while 64 calls to it are still
+ * running, those past their time limit included, the next record is logged and not given.
  */
 @FunctionalInterface
 public interface UsageRecorder {

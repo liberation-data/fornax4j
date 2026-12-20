@@ -6,6 +6,13 @@ package org.fornax4j.api.plugin;
  * {@link IdentificationRefusedException} answers its status and reason; anything else, or no answer within the
  * server's time limit, a 503 with a generic message. Called on many threads at once, each call on a thread of its
  * own; while 64 of them are still running, those past their time limit included, the next is a 503 without it.
+ *
+ * <p>Past the server's time limit (5 seconds), the call's thread is interrupted, and whatever it returns or throws
+ * after that is ignored: the request fails with a 503, and its {@link Event} has no caller. A plugin that keeps its
+ * own record of whom it identified should take each request's outcome from the {@link Event} its
+ * {@link UsageRecorder} is given, not from its {@code identify} having returned. An identifier should respond to the
+ * interrupt, as blocking calls that throw {@link InterruptedException} do, or by checking
+ * {@link Thread#interrupted()}: a call still running holds one of its 64 places until it ends.
  */
 @FunctionalInterface
 public interface Identifier {

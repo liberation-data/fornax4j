@@ -315,6 +315,14 @@ time limit included), and the server fails closed: a supplier that throws, answe
 the request with a 503 and a generic message, and a plugin named that the server hasn't, or that supplies nothing,
 stops it from starting. Without any of them, the server sets no rules and works as it always has.
 
+Past the 5 seconds, the call's thread is interrupted, and whatever it returns or throws after that is ignored. For an
+`Identifier` or an `AccessPolicy` the request fails with a 503, even where the late answer is an allow, and its
+`Event` is `FAILED` with status 503; for a `UsageRecorder`, that record isn't given again, and the request it is of
+was answered already. So a plugin that keeps its own record of what it allowed should take each request's outcome
+from the `Event` its `UsageRecorder` is given, not from its `decide` or `identify` having returned. Each should respond
+to the interrupt, as blocking calls that throw `InterruptedException` do, or by checking `Thread.interrupted()`: a
+call still running holds one of its 64 places until it ends.
+
 What is held to the rules: every HTTP route's models, the server's own work at start (its saved pins, the models it
 starts with, as caller `(server)`), each plugin's `start` (as `(plugin NAME)`), and a video job's clip, made for the
 caller whose request asked for it, who alone sees the job; a video is decided on when it is asked for, so one refused
