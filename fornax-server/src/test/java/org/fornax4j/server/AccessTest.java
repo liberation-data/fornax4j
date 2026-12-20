@@ -140,6 +140,26 @@ class AccessTest {
         server = null;
     }
 
+    /** A line with a control character in it is refused at start, by its number; a file listing none refuses all. */
+    @Test void aLineWithAControlCharacterIsRefusedAndAnEmptyListRefusesAll() throws Exception {
+        Path file = allowed(CHAT + "\nqwen3\u00014b\n");
+        var e = assertThrows(IllegalArgumentException.class, () -> start(b -> b.allowedModels(file)));
+        assertTrue(e.getMessage().contains("allowed-models file " + file + " is malformed: line 2 has a control character"),
+                e.getMessage());
+        server = null;
+        engines.close();   // a test's own: the server leaves them open
+        start(b -> b.allowedModels(allowed("# none yet\n\n")));
+        assertTrue(logged.contains("allowed models: 0 (none: every model is refused)"), logged.toString());
+        assertEquals(403, chat(CHAT).statusCode());
+    }
+
+    /** The list is decided on through the server's own runtime: with engines of another kind, the build fails. */
+    @Test void aListNeedsTheServersOwnEngines() {
+        var e = assertThrows(IllegalArgumentException.class, () -> FornaxServer.builder().port(0).engines(new StubEngines())
+                .allowedModels(allowed(CHAT + "\n")).log(logged::add).build());
+        assertTrue(e.getMessage().contains("needs the server's own engines"), e.getMessage());
+    }
+
     /**
      * A model loaded by one name is listed as loaded by another for the same files: looked up in the pool by the key
      * the gate shares between them ({@code LocalRuntime#poolKey}).
