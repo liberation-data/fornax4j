@@ -374,6 +374,27 @@ class GateTest {
     }
 
     /**
+     * A listing leaves out a chat model whose INFO the gate refuses, its template unread, and lists the rest, where the
+     * provider reads templates for traits.
+     */
+    @Test void aListingLeavesOutAModelRefusedInfoWhereTemplatesAreRead() throws Exception {
+        cachedReference();
+        String other = "Some-Org/Other-GGUF";
+        byte[] content = InProcessDownloadTest.chatGguf(2048);
+        ResolvedTest.cached(dir.resolve("hf"), other, "d".repeat(40), FILE, content, ResolvedTest.sha256(content));
+        provider.close();
+        provider = new GateCoverageTest.Stub(shared) {
+            @Override public boolean readsTemplates() { return true; }
+            @Override public java.util.Set<Capability> templateTraits(Path gguf) { return java.util.Set.of(); }
+        };
+        gate((model, kind) -> {
+            if (model.files().stream().anyMatch(f -> f.repo().filter(REPO::equalsIgnoreCase).isPresent()))
+                throw new GateRefusedException(model, kind, "no");
+        });
+        assertEquals(List.of(other + ":" + FILE), provider.models().stream().map(org.fornax4j.api.ModelInfo::id).toList());
+    }
+
+    /**
      * A model's GGUF is given for its header to be read (a chat's tools checked against its template, before its call
      * is decided on) only once INFO is decided on it.
      */

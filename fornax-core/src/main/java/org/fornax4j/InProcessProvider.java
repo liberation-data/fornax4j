@@ -315,7 +315,7 @@ public abstract class InProcessProvider implements LocalProvider {
      * ({@link LocalRuntime#sizes}): none for a model being downloaded, as its files aren't all here yet. Also, as a
      * server does, a model being downloaded, and one whose last download failed while it isn't on disk: not loaded,
      * with why ({@link ModelInfo#downloadError}). A model whose {@code INFO} its runtime's {@link Gate} refuses is left
-     * out, as a server's listing leaves it out.
+     * out, its template unread.
      */
     @Override public List<ModelInfo> models() {
         checkOpen();
@@ -325,10 +325,10 @@ public abstract class InProcessProvider implements LocalProvider {
         // read in the other order a model that finishes between the two reads would be in neither
         List<Downloads.Status> downloads = runtime.downloads().statuses();
         Map<String, ModelInfo> out = new LinkedHashMap<>();
-        for (LocalModels.Here h : models.here(uses, templateReader())) {
+        for (LocalModels.Here h : models.here(uses)) {   // traits read below, where a refusal leaves the model out
             if (!runs(ModelCatalog.byName(h.id()).orElse(null))) continue;   // another engine's set, its provider's to list
             try {
-                out.put(h.id(), LocalRuntime.info(h.id(), h.use(), own(h.traits()), pooled.get(runtime.poolKey(LocalModels.key(h.use(), h.id()))),
+                out.put(h.id(), LocalRuntime.info(h.id(), h.use(), traits(h.id(), h.use()), pooled.get(runtime.poolKey(LocalModels.key(h.use(), h.id()))),
                         runtime.sizes(h.id(), h.use()), runtime.contexts(h.id(), h.use()), runtime.facts(h.id(), h.use()).name(),
                         runtime.voices(h.id(), h.use())));
             } catch (GateRefusedException e) { /* the gate refuses INFO: left out, so the rest are listed */ }
