@@ -38,8 +38,9 @@ import java.util.function.Consumer;
  * budget) and before it listens, each saved model is pinned again through {@link Engines#manage}, as {@code POST
  * /v1/models/{id}/pin} pins it, in either way of loading. One that can't be (not on disk now, as on a disk not mounted or
  * during a download again; a name that names nothing here; over the pin cap or the memory budget; a load that throws) is
- * logged with the reason and kept (those the server's rules or its allowed-models file refuse, {@link Access#refusal}, in one line, by count and the first {@link #NAMED} names): it
- * is pinned at the next start that can, and until then {@code GET /v1/models} lists it, if it is on disk, as pinned
+ * logged with the reason and kept (those the server's rules or its allowed-models file refuse, {@link Access#refusal},
+ * together instead, in one line, by count and the first {@link #NAMED} names, without their reasons): it is pinned at
+ * the next start that can, and until then {@code GET /v1/models} lists it, if it is on disk, as pinned
  * and not loaded, as the model routes' answers do. A load of such a model is a pin (a model route's {@link #pinsOnLoad}, the start's {@link #pinLoaded}, and a request's, through the runtime's
  * {@link org.fornax4j.LocalRuntime#savedPins}, which {@link #saved} answers), so the pin is honoured as soon as it can be; one that then fails (the pin
  * cap, the memory budget) fails the load, and the pin stays saved. A request's pin is decided as the server's own work
