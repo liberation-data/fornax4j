@@ -81,8 +81,11 @@ echo "docs-from-release: the docs are $tag's ($commit); what differs from this c
 # shellcheck disable=SC2086 # the paths are split on purpose
 git status --short --untracked-files=all -- $DOCS_PATHS | sed 's/^/  /'
 
-# One line: the version, or why there isn't one.
-named=$( (cd website && node scripts/docs-markdown.ts coordinates) 2>&1 | tr '\n' ' ' | sed 's/ *$//' | cut -c1-300)
+# One line: the version (its stdout alone, so a warning node prints doesn't make it differ), or why there isn't one.
+err=$(mktemp)
+named=$(cd website && node scripts/docs-markdown.ts coordinates 2>"$err") \
+    || named=$(tr '\n' ' ' <"$err" | sed 's/ *$//' | cut -c1-300)
+rm -f "$err"
 if [ "$named" != "$version" ]; then
     echo "::warning::docs-from-release: $tag's docs don't name Fornax4j $version in their coordinates" \
         "($named); a release's freeze names it (RELEASING.md step 1)"

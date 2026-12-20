@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # docs-from-release.sh against a repository made up here: a page main added or removed since the tag, a docs path only
-# main has, the tag's CHANGELOG.md, a shallow clone without the tag, a tag whose docs name another version (a warning
-# only), and, through a fake gh, the newest release with its docs zip (past a newer one without, a draft and a
-# pre-release), none, or gh failing.
+# main has, the tag's CHANGELOG.md, a shallow clone without the tag, a tag whose docs name another version or two (a
+# warning only, saying why, and not for node's own warnings), and, through a fake gh, the newest release with its docs
+# zip (past a newer one without, a draft and a pre-release), none, or gh failing.
 set -euo pipefail
 website=$(cd "$(dirname "$0")/.." && pwd)
 d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
@@ -22,6 +22,7 @@ sidebar tag; config tag; echo tag > "$o/website/src/data/catalog.json"; echo tag
 echo '## 1.0.0' > "$o/CHANGELOG.md"
 commit 'release 1.0.0'; git -C "$o" tag v1.0.0
 commit 'release 1.0.1, its docs not frozen'; git -C "$o" tag v1.0.1
+page kept 1.0.3; commit 'release 1.0.3, half frozen'; git -C "$o" tag v1.0.3
 git -C "$o" rm -q "$docs/removed-on-main.md"; page added-on-main 1.0.0; page kept 1.1.0
 mkdir -p "$o/website/public/benchmarks"; echo main > "$o/website/public/benchmarks/only-on-main.png"
 sidebar main; config main; echo main > "$o/website/src/data/catalog.json"; echo main > "$o/website/public/landing.css"
@@ -30,7 +31,7 @@ commit main
 
 c=$d/clone
 expect() { # <exit status> <text> <docs-from-release.sh's arguments>
-  local want=$1 text=$2 got=0 out; shift 2
+  local want=$1 text=$2 got=0; shift 2
   rm -rf "$c" "$d/env"; git clone -q --depth=1 --no-tags "file://$o" "$c"
   out=$(cd "$c" && PATH=$d/bin:$PATH GITHUB_ENV=$d/env website/scripts/docs-from-release.sh "$@" 2>&1) || got=$?
   [ "$got" = "$want" ] && [[ $out == *"$text"* ]] || { echo "FAILED: $* expected $want and '$text', got $got: $out"; exit 1; }
@@ -38,6 +39,7 @@ expect() { # <exit status> <text> <docs-from-release.sh's arguments>
 check() { [ "$@" ] || { echo "FAILED: [ $* ] in the clone"; exit 1; }; }
 
 expect 0 "the docs are v1.0.0's" v1.0.0
+[[ $out != *::warning::* ]] || { echo "FAILED: a warning for v1.0.0: $out"; exit 1; }
 check -f "$c/$docs/removed-on-main.md"; check ! -e "$c/$docs/added-on-main.md"
 check "$(grep -o 'core:[0-9.]*' "$c/$docs/kept.md")" = core:1.0.0
 check ! -e "$c/website/public/benchmarks"
@@ -50,6 +52,11 @@ check "$(cat "$d/env")" = "$(printf 'FORNAX_DOCS_TAG=v1.0.0\nFORNAX_DOCS_RELEASE
 # docs naming another version: taken all the same, with a warning (release.yml's freeze check is the gate)
 expect 0 "::warning::docs-from-release: v1.0.1's docs don't name Fornax4j 1.0.1" v1.0.1
 check "$(grep -o 'core:[0-9.]*' "$c/$docs/kept.md")" = core:1.0.0; check -s "$d/env"
+# docs naming two versions: the warning says why. And node's own warnings on stderr don't make a match a mismatch.
+expect 0 "in their coordinates (the docs name more than one Fornax4j version: 1.0.3" v1.0.3
+mkdir -p "$d/bin"; printf '#!/bin/sh\necho "(node) ExperimentalWarning: noise" >&2\nexec %s "$@"\n' "$(command -v node)" > "$d/bin/node"
+chmod +x "$d/bin/node"; expect 0 "the docs are v1.0.0's" v1.0.0; rm "$d/bin/node"
+[[ $out != *::warning::* ]] || { echo "FAILED: node's stderr made a warning: $out"; exit 1; }
 expect 1 "main isn't a release tag" main
 
 # The newest published release that has its docs zip, by date, not by its place in GitHub's list.
