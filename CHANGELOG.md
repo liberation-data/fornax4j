@@ -1,5 +1,138 @@
 # Changelog
 
+## 0.4.7 (2026-12-21)
+
+In 0.4.6, a reply from gpt-oss (or another sliding-window model) on Vulkan could differ from the same prompt read whole
+when its prompt's start was kept, and could repeat itself without ending until `max_tokens`. 0.4.7 fixes it: a kept
+prompt gives the same reply as a whole read, to the last bit, on these models too. A kept prompt now belongs to the
+caller whose chat left it, so on Fornax4j Server one caller's chat never reuses another's. The request log says each
+request's class and its time parked at the GPU gate, each chat has a line of its own with the engine's timings, and chat
+replies carry `cached_tokens` and llama-server's `timings`. A server can run only the models a file lists, and take an
+organisation's own rules and records from plugins: who each request is for, what it may do, and a record of it.
+
+### Behaviour changes
+
+- A llama chat's kept prompt start belongs to the caller whose chat left it: on Fornax4j Server each caller a plugin
+  identifies, or without one each API key, so another caller's chat that starts the same way reads its whole prompt. A
+  server with neither, or with one key, and a model used from your own code, keep prompts as before. The native API's
+  `fornax_llama_chat_json`, `_images`, `_media` and `fornax_llama_batch_add_json` take a new last argument, `uint64_t
+  caller`. See Chat below ([#1130](https://github.com/liberation-data/fornax4j/issues/1130)).
+- `LocalRuntime.gate(gate)` sets a gate once, before the runtime's first use, for its life; a second gate, `gate(null)`
+  or a gate set after a use is refused. `LocalRuntime.manage` and `estimate` no longer take a check: set one with
+  `loadable(check)`, once, as a gate is. See Embedding the runtime below
+  ([#1069](https://github.com/liberation-data/fornax4j/issues/1069)).
+- With a plugin's policy or recorder, a server request's decisions end with its record: a later decision on it (work
+  still running for a client that went) is refused with a 503. No request answered in full is refused by this. See
+  Rules and records below ([#1137](https://github.com/liberation-data/fornax4j/issues/1137)).
+- The engines' natives jars are published anew, at 0.4.7, as their native sources changed (llama.cpp's patches and the
+  engine's timings). A build that imports the BOM needs no change.
+
+### Chat
+
+- In 0.4.6, a reply from gpt-oss (or another sliding-window model) on Vulkan could differ from the same prompt read
+  whole when its prompt's start was kept from the chat before, and could repeat itself without ending until
+  `max_tokens`. Its logits were off by up to 0.19 when the last reply had left freed cells that the new prompt didn't
+  fill, as when the same prompt is sent again. The freed cells are now zeroed from an input rather than from an
+  operation that Vulkan's graph reordering could move, and a kept prompt gives the same reply as a whole read to the
+  last bit again ([#1138](https://github.com/liberation-data/fornax4j/issues/1138)).
+- A llama chat's kept prompt start belongs to the caller whose chat left it: only that caller's next chat keeps it. On
+  Fornax4j Server each caller a plugin identifies is a caller of its own, and without one each API key is, so a chat
+  for another caller that starts the same way reads its whole prompt, with `cached_tokens` 0, and with slots it isn't
+  given the slot that holds the other caller's start. A server with neither, or with one key, has one caller, and a
+  model used from your own code keeps its prompts as before. It holds in an isolated model's worker process too
+  ([#1130](https://github.com/liberation-data/fornax4j/issues/1130)).
+- Fornax4j Server's chat replies carry `usage.prompt_tokens_details.cached_tokens`, the prompt's tokens a llama model
+  kept from its last chat, as OpenAI's do: in a reply and in a streamed one's `include_usage` chunk, so a server user
+  can see whether a prompt was reused. Engines that count none (jitllm) leave `prompt_tokens_details` out, as before
+  ([#1117](https://github.com/liberation-data/fornax4j/issues/1117)).
+- Chat replies, and a streamed one's last chunk, carry llama-server's `timings` (`cache_n`, `prompt_n`, `prompt_ms`,
+  `predicted_n`, `predicted_ms` and their rates), which fornax-llama's engine now measures per request, serial and in
+  each slot, as llama-server's slots do, and returns with its usage
+  ([#1086](https://github.com/liberation-data/fornax4j/issues/1086)).
+
+### The request log
+
+- Each request's line in the log says the class its work ran at (`live`, `interactive`, `batch` or `background`: its
+  kind's, lowered by `X-Fornax-Priority`), how long its engine calls were parked at the GPU gate and over how many
+  parks, and the starved steps they ran: `POST /v1/images/generations 200 412.30s batch parked 318.0s/12 starved 4`. A
+  part that would be zero is left out. A streamed reply's line has its totals once the stream ends; a request's engine
+  calls add up. `GpuGate.Job` gains `parks` and `parked`, a call's own parks and the time in them apart from its wait
+  for the batch turn, and `/health`'s `last_job` has them as `parks` and `parked_ms`
+  ([#1086](https://github.com/liberation-data/fornax4j/issues/1086)).
+- Each chat request has a line of its own as it ends, for telling why a turn was slow, with no content, caller or key:
+  its model, class and how it ended (finished; the client gone while queued, reading its prompt, generating or sending;
+  refused; failed, a streamed reply's mid-stream failure too), when it arrived, its wait for its model and GPU turn, its
+  load, the prompt's tokens and those kept, the prompt's read, the time to first output, the tokens generated, the
+  total, and its GPU parks: `chat qwen3-4b interactive finished arrived 2026-12-21T09:14:03.120Z queued 0.00s prompt
+  25830 kept 25000 read 4.21s first 4.35s generated 312 total 9.80s`. Its `read` and `first` are made from the engine's
+  `timings` ([#1086](https://github.com/liberation-data/fornax4j/issues/1086)).
+
+### Rules and records
+
+- `fornax server --allowed-models FILE` (`FornaxServer.builder().allowedModels(path)`) runs only the models the file
+  lists, by id or by the SHA-256 of a model's main file, read once at start and held to the keys file's ownership rule.
+  Any other model is refused (403) through the runtime's `Gate` before anything is downloaded, loaded or read, and left
+  out of `GET /v1/models`; `POST /v1/videos` refuses one when it is asked for, making no job. With the file, a video job
+  is seen only by the caller whose API key made it. Without one, no gate is set and nothing changes
+  ([#1069](https://github.com/liberation-data/fornax4j/issues/1069)).
+- Fornax4j Server takes an organisation's own rules and records from a plugin it names (`caller`, `decision` and
+  `record` in the plugins file, or the builder's `callerFrom`, `decisionFrom` and `recordFrom`): an `Identifier` says
+  who each request is for (its 401 may carry a `WWW-Authenticate` challenge), an `AccessPolicy` decides each `Action`
+  on a model once its name is resolved and before anything is downloaded, loaded or read (a refusal is a 403 with its
+  reason), and a `UsageRecorder` is given an `Event` for each request, off the request's thread, with the request's id
+  and a count of records dropped past a full queue. Each supplier is asked within a time limit
+  (`AccessPolicy.TIME_LIMIT`), on a thread of its own, and fails closed (a 503); with a policy or a recorder, work with
+  no request behind it is refused. The plugins that supply them start before the server's own start work, so the models
+  it starts with are decided on and recorded by plugins that have started. They are decided through the runtime's
+  `Gate`, after the allowed-models file, and the server sets the gate only when one of them is given. A request's load
+  of a model the server keeps pinned, and that isn't pinned, loaded and well now, asks `pin` as `(server)`, with the
+  request's id, and is recorded so; a `pin` refused there is logged and the model loads without it, where a pin over
+  the pin cap or the memory budget still fails the request. Saved pins refused at start are logged in one line, by
+  count and the first ten names, and stay saved. `LocalRuntime.savedPins(saved, contextSize, decided)` lets a host
+  decide that pin as it likes ([#1069](https://github.com/liberation-data/fornax4j/issues/1069)).
+- A server request's decisions end with its record: once the `Event` given to a plugin's `UsageRecorder` is made, any
+  later decision on that request (work still running for a client that went) is refused with a 503, "the request has
+  ended", and the `AccessPolicy` isn't asked. An action still being handed to the policy as the request ends is waited
+  for, at most the policy's time limit, so the `Event` holds every action the request will ever decide on, each marked
+  by whether the policy was asked (`Event.asked(i)`). Streamed replies (a chat's, speech's, a transcription's progress)
+  are recorded as their stream ends, and a video's clip is still decided on and recorded as its own call. The server's
+  own work and a plugin's start end the same way as they return
+  ([#1137](https://github.com/liberation-data/fornax4j/issues/1137)).
+- `fornax server --require-plugin NAME[:POINT,...]` (`FornaxServer.builder().requirePlugin(name, points)`, with
+  `FornaxServer.Point`) names a plugin the server must have, apart from the plugins file: the server doesn't start
+  unless that plugin is loaded, starts, and is the one named for each `caller`, `decision` or `record` point given, and
+  the error names the plugin and what is missing. A missing plugin or point is found before any plugin starts or any
+  model loads ([#1118](https://github.com/liberation-data/fornax4j/issues/1118)).
+- fornax-server publishes test fixtures (Gradle's `testFixtures` of `org.fornax4j:fornax-server`, or the classifier
+  `test-fixtures` in Maven) with `TestEngines.builder(dir, models...)`: a `FornaxServer.Builder` whose `/v1` routes run
+  through the server's own runtime, a plugin's identifier, policy and recorder, and the allowed-models file, over an
+  engine that loads nothing, needs no native library and gives canned replies. Each catalogue model named is written to
+  `dir` as headers alone, laid out as the Hugging Face cache holds a download, so a policy decides on it by its
+  catalogue id and its main file's SHA-256, as on a server with the model. A plugin's integration test can then check
+  its rules and records end to end ([#1121](https://github.com/liberation-data/fornax4j/issues/1121)).
+
+### Embedding the runtime
+
+- `LocalRuntime.gate(gate)` sets a gate once, for the runtime's life, before anything is asked of it: a second gate,
+  `gate(null)`, or a gate set once the runtime has been used with none (a lease or pin through its `models()` among the
+  uses), is refused, so nothing found or loaded without the gate is used under it. `LocalRuntime.manage` and `estimate`
+  no longer take a check: the host sets one with `loadable(check)`, once, before the runtime's first use, as a gate is.
+  A listing leaves out a model whose `INFO` a gate refuses, rather than failing, and so does an in-process provider's
+  (`InProcessProvider`) ([#1069](https://github.com/liberation-data/fornax4j/issues/1069)).
+
+### The skills plugin
+
+- The skills plugin (0.2.22) runs Fornax4j 0.4.6 through JBang when there's no `fornax` 0.3.14 or newer on your `PATH`
+  ([#1082](https://github.com/liberation-data/fornax4j/issues/1082)).
+
+### Fixes
+
+- A server with a data directory no longer reads every cached model at start to pin again the saved pins of the models
+  it starts with: it looks only at the models saved as pinned. Until now each cached model's header, sizes, contexts and
+  voices were read at start, even with no pins saved, and with a gate set each was also decided on, so a machine with
+  many cached models could take a minute or more before its first request was answered
+  ([#1122](https://github.com/liberation-data/fornax4j/issues/1122)).
+
 ## 0.4.6 (2026-12-20)
 
 A chat whose prompt starts as the last one did now reads only the rest, so a conversation's next turn or a tool call's
@@ -16,6 +149,8 @@ the last bit as one that reads the whole prompt, as these notes say it is. It ha
 shorter than what was freed since, for example when the same prompt is sent again. The 64 tokens compared were the same each
 time, but sampling could pick another one. Qwen3 4B, which has no sliding window, was exact. `--no-full-window-cache` avoids
 it on these models, as every prompt is then read whole ([#1138](https://github.com/liberation-data/fornax4j/issues/1138)).
+
+Fixed in 0.4.7: a kept prompt gives the same reply as a whole read on these models too.
 
 ### Behaviour changes
 

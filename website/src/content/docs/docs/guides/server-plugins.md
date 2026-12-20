@@ -425,10 +425,6 @@ with models of the server's own (`model(...)`). Stand-ins are for tests only.
 
 ### Its rules and records on `/v1`
 
-:::note[Next: 0.4.7]
-`TestEngines` and fornax-server's test fixtures are in release 0.4.7. Until then they aren't published. When it is out, use 0.4.7 or later in the snippets below.
-:::
-
 A stand-in serves only the plugin's `ctx.fornax()`, and `build()` refuses stand-ins together with a policy, a recorder
 or an allowed-models file. A plugin that supplies rules or records tests them with `TestEngines`, from fornax-server's
 test fixtures: a real server whose `/v1` routes run through the server's own runtime, its identifier, policy,
@@ -437,8 +433,8 @@ library. In Gradle:
 
 ```kotlin
 dependencies {
-    testImplementation("org.fornax4j:fornax-server:0.4.6")
-    testImplementation(testFixtures("org.fornax4j:fornax-server:0.4.6"))
+    testImplementation("org.fornax4j:fornax-server:0.4.7")
+    testImplementation(testFixtures("org.fornax4j:fornax-server:0.4.7"))
 }
 ```
 
@@ -448,13 +444,13 @@ In Maven, the same artifact with the classifier `test-fixtures`, beside fornax-s
 <dependency>
     <groupId>org.fornax4j</groupId>
     <artifactId>fornax-server</artifactId>
-    <version>0.4.6</version>
+    <version>0.4.7</version>
     <scope>test</scope>
 </dependency>
 <dependency>
     <groupId>org.fornax4j</groupId>
     <artifactId>fornax-server</artifactId>
-    <version>0.4.6</version>
+    <version>0.4.7</version>
     <classifier>test-fixtures</classifier>
     <scope>test</scope>
 </dependency>

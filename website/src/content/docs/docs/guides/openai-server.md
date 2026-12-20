@@ -187,8 +187,7 @@ run, and `starved_steps`, the steps a starved batch call ran
 call's yields, once it is done: `{"what": "IMAGE:flux2-klein", "yield_points": 16, "yields": 5, "waited_ms":
 3200.0, "longest_park_ms": 1100.0, "max_park_steps": 0, "starved_steps": 0, "parks": 6, "parked_ms": 2900.0}` (`null`
 before the first). `waited_ms` is all of its wait for the GPU; `parks` and `parked_ms` are its parks, at its start and
-between its steps, and the time in them, without its wait for another batch call to finish. (Next release, 0.4.7:
-until then `last_job` has no `parks` or `parked_ms`.)
+between its steps, and the time in them, without its wait for another batch call to finish.
 `plugins` lists the [plugins](/docs/guides/server-plugins/) it runs, each `{"name", "version", "url"}` (`url` where
 its own listener serves, `null` for none; `version` `null` where it doesn't say), `[]` for none.
 `devices` names the devices models run on, as `fornax info` does, each as
@@ -266,8 +265,7 @@ one that ran no starved step no `starved`, so the line of a request that never w
 batch and background work parks, and a call's wait for another batch call to finish isn't a park. A streamed reply's
 line comes when its stream ends, with all of it; a request whose engine calls fan out (tool rounds, say) adds them up.
 With `fornax.isolation=process` the gate runs in the server's own process, so its line says the same. A video job,
-made after its request has had its reply, isn't in that request's line. (Next release, 0.4.7: until then the line
-ends with the time, or with `key=NAME`.)
+made after its request has had its reply, isn't in that request's line.
 
 A chat request has a second line of its own when it ends, for telling why a turn was slow, without its content, its
 caller or its key: `chat qwen3-4b interactive finished arrived 2026-12-21T09:14:03.120Z queued 0.00s prompt 25830
@@ -283,7 +281,6 @@ it is known: `queued`, its wait for its model (another request using it, or room
 its parks and starved steps, as the request line has them. `read` and `first` are the engine's own figures, as
 `timings` are (below), and left out where it gives none (jitllm). `first` less `queued`, `load` and `read` is the time
 before the engine started on the prompt: its template's rendering and, with `--parallel` above 1, its wait for a slot.
-(Next release, 0.4.7: until then there is no chat line.)
 
 ### Chat completions
 
@@ -336,8 +333,7 @@ The reply's `usage` (and the streamed one's last chunk, with `include_usage`) ha
 and `total_tokens`, as OpenAI's, and `prompt_tokens_details.cached_tokens` for a llama chat model: how many of the
 prompt's tokens were kept from the model's (or its slot's) last chat rather than read again
 ([A prompt that starts as the last one did](/docs/guides/language-models/#a-prompt-that-starts-as-the-last-one-did)).
-They are counted in `prompt_tokens` too. jitllm counts none, and its replies have no `prompt_tokens_details`. (Next
-release, 0.4.7: until then the server's replies have no `prompt_tokens_details`.)
+They are counted in `prompt_tokens` too. jitllm counts none, and its replies have no `prompt_tokens_details`.
 A reply also has llama-server's `timings` (the streamed one's last chunk: the usage chunk, with `include_usage`, else
 the one with the finish reason): `cache_n`, the prompt's tokens kept, `prompt_n`, those read, `prompt_ms`, from the
 start of the model's work to its first output, `prompt_per_token_ms` and `prompt_per_second`; then `predicted_n`, the
@@ -345,13 +341,11 @@ reply's tokens, `predicted_ms`, from its first output to its end, `predicted_per
 `predicted_per_second`, counted over the tokens after the first, as llama-server counts them. The engine times them
 as llama-server's slots do: the read from when it starts on the prompt (with `--parallel` above 1, once the request has
 a slot and room in a step) to its first token, the generation from that token to the last, whether or not the reply
-is streamed, its thinking and tool calls included. jitllm times nothing, and its replies have no `timings`. (Next
-release, 0.4.7: until then there are no `timings`.)
+is streamed, its thinking and tool calls included. jitllm times nothing, and its replies have no `timings`.
 A kept prompt belongs to the caller whose chat left it: each caller a
 [plugin identifies](/docs/guides/server-plugins/#rules-and-records) is a caller of its own, and without one each
 [API key](#api-keys) is. A chat for another caller that starts the same way reads its whole prompt, with `cached_tokens`
-0. A server with neither, or with one key, has one caller, whose prompts are kept as before. (Next release, 0.4.7: until
-then a kept prompt is reused for any caller's chat that starts the same way.)
+0. A server with neither, or with one key, has one caller, whose prompts are kept as before.
 `logprobs: true` gives each token of the reply's content with its log-probability, in `choices[].logprobs.content`
 as OpenAI's, and `top_logprobs` (0 to 20; above 0 only with `logprobs: true`, as OpenAI's) its likeliest alternatives too:
 `{"token", "logprob", "bytes", "top_logprobs": [{"token", "logprob", "bytes"}, ...]}`, likeliest first. Streamed, each
@@ -1633,7 +1627,7 @@ fornax-api's `ServerDiscoveryTest`.
   "url": "http://127.0.0.1:54154",
   "port": 54154,
   "pid": 41237,
-  "version": "0.4.6",
+  "version": "0.4.7",
   "token": "kM3v...43 characters, base64url, no padding",
   "started": "2026-12-18T05:12:09Z",
   "pidStarted": "2026-12-18T05:12:07.412Z"
@@ -1874,7 +1868,7 @@ a key the server refuses (a 401 or 403) as a `ServerRefusedException`, naming th
 - **Names are labels, not permissions.** Every key may do everything. A name says in the log who called, and is what
   `revoke` takes. Callers share the server's models, GPU and jobs, so callers who mustn't affect or observe each other
   need a server each. What a chat keeps of its prompt is reused for its own key's chats alone
-  ([the `usage`](#chat-completions), next release, 0.4.7).
+  ([the `usage`](#chat-completions)).
 - **Revoking** takes effect without a restart: the server looks at the file again at most once a second (comparing
   a hash of its content, so two saves in one second at the same size are still seen), and refuses the key from
   then on. A request already under way when its key is revoked runs to its end: a long streaming chat can outlive

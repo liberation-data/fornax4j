@@ -239,7 +239,7 @@ The reply has this shape:
 the prompt's tokens kept from the request before ([below](#a-prompt-that-starts-as-the-last-one-did)). `timings`
 are llama-server's, measured by the engine as llama-server's slots measure them: `cache_n`, `prompt_n`, `prompt_ms`,
 `predicted_n`, `predicted_ms` and their rates (the [server](/docs/guides/openai-server/#chat-completions) passes them
-on). (Next release, 0.4.7: until then the reply has no `timings`.)
+on).
 
 The request keys it reads:
 
@@ -303,7 +303,7 @@ with neither, or with one key, has one caller, as a model used from your own cod
 begins the same way reads its whole prompt, with `cached_tokens` 0, and with [slots](#many-requests-at-once-slots) it
 isn't given the slot that holds the other caller's start. So it is in an [isolated](/docs/guides/isolation/) model's
 worker process too. An embedded `LocalRuntime` or `LlamaModel` that binds no caller has all its chats as one caller,
-as before. (Next release, 0.4.7: until then a kept start is reused for whichever chat begins the same way.)
+as before.
 
 A model with sliding-window layers (gpt-oss, Gemma 2 to 4) keeps a start too. Its window layers' cache is as large as
 the context, as the other layers' is, so that it holds every position in order rather than reusing the cells of those
@@ -459,7 +459,7 @@ try (var llm = new LlamaModel("unsloth/Qwen3-4B-Instruct-2507-GGUF:Q4_K_M", -1, 
   order.
 - A chat goes to the free slot whose last chat prompt shares the most of its start, and
   [keeps that start](#a-prompt-that-starts-as-the-last-one-did) there; a new conversation takes the slot that keeps
-  least, so the others' stay. Only a slot whose start the same caller left counts (next release, 0.4.7). The reply
+  least, so the others' stay. Only a slot whose start the same caller left counts. The reply
   is the same to the last bit as a whole read when the request had its steps to itself; read alongside others, its
   sums differ anyway, as above.
 - A callback (`Consumer`) runs on the model's batch thread, so one that blocks holds up every slot. The async and

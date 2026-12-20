@@ -33,7 +33,7 @@ The Java modules, each with sources and javadoc jars:
 | `fornax-gpu-arbiter` | the GPU gate: who computes on a GPU when work of different kinds shares it, live before interactive before batch before background ([Sharing the GPU](/docs/guides/model-pool/#sharing-the-gpu)). Plain Java with nothing of Fornax4j's in its API, JDK only, so any Java program can use it to share a GPU politely; `fornax-core` brings it in |
 | `fornax-api` | ask for a capability (`Fornax.open()`, `Chat`, `Embedder`, `Reranker`, `Transcriber`, `ImageMaker`, `ImageEditor`, `Speaker`, `SongMaker`, `StemSeparator`, `VideoMaker`), JDK only. A preview ([#324](https://github.com/liberation-data/fornax4j/issues/324)): on a Fornax4j Server, or in-process with the engine modules here (`fornax-llama` for chat, embeddings, reranking and Qwen3-ASR's transcription, `fornax-whisper` for Whisper's, `fornax-sd` for images, their edits and video, `fornax-tts` for speech, `fornax-acestep` and `fornax-yue2` for songs, `fornax-demucs` for stems) |
 | `fornax` | every engine at once, for `Fornax.open()` in-process: `fornax-api`, `fornax-core`, `fornax-llama`, `fornax-whisper`, `fornax-tts`, `fornax-sd`, `fornax-acestep`, `fornax-yue2` and `fornax-demucs`, with no code of its own. Not `fornax-jitllm` (TornadoVM) or `fornax-onnx` (ONNX Runtime's natives); add those, and the natives jar, yourself |
-| `fornax-cli` | the [`fornax` command](/docs/guides/cli/), with `Main-Class` set, for `jbang org.fornax4j:fornax-cli:0.4.6`. Its POM takes the natives through `fornax-natives` (below), so Maven and JBang pick the host's jar; a Gradle build adds one itself |
+| `fornax-cli` | the [`fornax` command](/docs/guides/cli/), with `Main-Class` set, for `jbang org.fornax4j:fornax-cli:0.4.7`. Its POM takes the natives through `fornax-natives` (below), so Maven and JBang pick the host's jar; a Gradle build adds one itself |
 | `fornax-bom` | the versions of all of these and the natives below, to import once |
 
 The natives, one jar per platform and GPU backend, each with all seven engines' libraries:
@@ -62,7 +62,7 @@ val fornaxNatives =
     if (System.getProperty("os.name").startsWith("Mac")) "macos-aarch64-metal" else "linux-x86_64-vulkan"
 
 dependencies {
-    implementation(platform("org.fornax4j:fornax-bom:0.4.6"))  // versions for everything below
+    implementation(platform("org.fornax4j:fornax-bom:0.4.7"))  // versions for everything below
     implementation("org.fornax4j:fornax-llama")
     runtimeOnly("org.fornax4j:fornax-natives-$fornaxNatives")
 }
@@ -82,7 +82,7 @@ that builds: Maven activates its profiles by the OS and arch, so your POM needs 
         <dependency>
             <groupId>org.fornax4j</groupId>
             <artifactId>fornax-bom</artifactId>
-            <version>0.4.6</version>
+            <version>0.4.7</version>
             <type>pom</type>
             <scope>import</scope>
         </dependency>
