@@ -171,9 +171,10 @@ A plugin named for the server's `caller`, `decision` or `record` ([Rules and rec
 first, before the server's own start work (its saved pins restored, the models it starts with loaded and warmed up),
 so that work is decided on and recorded by a plugin that has taken its settings: the `decision` plugin first, then the
 `record` one, then the `caller` one, then the server's own work, then the other plugins by name. Such a plugin's
-`start` can use `ctx.fornax()`, its calls decided on as `(plugin NAME)` by the policy, started by then; no model given
-to start with is loaded yet. The records of calls made before the `record` plugin has started are given to it once it
-has.
+`start` can use `ctx.fornax()`, its calls decided on as `(plugin NAME)` by the policy, started by then (but for the
+`decision` plugin's own `start`, whose calls its policy decides on before that start has returned, so a policy not
+ready yet should refuse rather than allow); no model given to start with is loaded yet. The records of calls made
+before the `record` plugin has started are given to it once it has.
 
 As the server stops, it gives the records still waiting to their plugin, then calls each plugin's `stop`, all at once,
 before the models are unloaded, and waits for them 10

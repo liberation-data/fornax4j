@@ -26,9 +26,11 @@ import java.util.Optional;
  * to start with loaded and warmed up), so that work is decided on and recorded by a plugin that has started: the
  * policy's plugin first, then the recorder's, then the identifier's; then the server's own work; then the other
  * plugins, in the order of their names. Such a plugin's {@code start} can use {@link PluginContext#fornax}, its calls
- * decided on as {@code (plugin NAME)} by the policy (started by then), but no model given to start with is loaded yet.
- * The records of calls made before the recorder's plugin has started are given to it once it has. As the server stops,
- * the records still waiting are given before any plugin stops, and then every plugin's {@code stop} is called at once.
+ * decided on as {@code (plugin NAME)} by the policy, but no model given to start with is loaded yet. The policy has
+ * started by then, but for its own plugin's {@code start}, whose calls it is asked to decide on before that start has
+ * returned, so a policy that isn't ready yet should refuse rather than allow. The records of calls made before the
+ * recorder's plugin has started are given to it once it has. As the server stops, the records still waiting are given
+ * before any plugin stops, and then every plugin's {@code stop} is called at once.
  */
 public interface ServerPlugin {
 

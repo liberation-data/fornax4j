@@ -9,10 +9,10 @@ import java.util.Objects;
  * work (its saved pins restored, the models it starts with), and {@code (plugin NAME)} for the calls a plugin's
  * {@code start} makes: a name in brackets is the server's own, which an {@link Identifier} doesn't give. What an {@link AccessPolicy} decides for, and what a {@link UsageRecorder}'s records are of.
  *
- * @param name       its name: 1 to {@value #MAX_NAME} characters, none a control character
  * <p>Its name and attributes are recorded and logged as given, so they hold labels (a team, a plan), never what a
  * caller sent.
  *
+ * @param name       its name: 1 to {@value #MAX_NAME} characters, none a control character
  * @param attributes what else the identifier says of it (a team, a plan), for the policy and the records; none by default
  */
 public record Caller(String name, Map<String, String> attributes) {
