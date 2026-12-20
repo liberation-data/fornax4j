@@ -295,6 +295,39 @@ class AccessTest {
         assertEquals(List.of(), fake.loaded);
     }
 
+    /**
+     * The server's own engines, built from its builder, with saved pins, a plugin and the models it starts with: the
+     * gate is set before any of them first uses the runtime, so each is held to the list, and none is set without it.
+     */
+    @Test void theServersOwnEnginesAreGatedBeforeTheirFirstUse() throws Exception {
+        FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
+                .offline(true).build();
+        Path data = Files.createDirectories(dir.resolve("data"));
+        SavedPins.write(data.resolve(SavedPins.FILE), java.util.Set.of(OTHER), Map.of());
+        List<Throwable> refused = new CopyOnWriteArrayList<>();
+        var plugin = new org.fornax4j.api.plugin.ServerPlugin() {
+            @Override public String name() { return "asks"; }
+            @Override public void start(org.fornax4j.api.plugin.PluginContext ctx) {
+                ctx.fornax().models();
+                try { ctx.fornax().load(OTHER); }
+                catch (RuntimeException e) { refused.add(e); }
+            }
+            @Override public void stop() {}
+        };
+        server = FornaxServer.builder().port(0).hub(hub).dataDir(data).allowedModels(allowed(CHAT + "\n"))
+                .plugin(plugin, null, Map.of()).log(logged::add).build().start();
+        var runtime = ((ProviderEngines) server.engines()).runtime();
+        var e = assertThrows(IllegalStateException.class, () -> runtime.gate((model, kind) -> {}));
+        assertTrue(e.getMessage().contains("set already"), "the server's gate, not none: " + e.getMessage());
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("not pinning " + OTHER + " again")), logged.toString());
+        assertEquals(1, refused.size(), "the plugin's load of a model not listed");
+        server.close();
+        server = null;
+        var started = FornaxServer.builder().port(0).hub(hub).model(OTHER).allowedModels(allowed(CHAT + "\n"))
+                .log(logged::add).build();
+        assertThrows(org.fornax4j.GateRefusedException.class, started::start);
+    }
+
     /** A model the server starts with ({@code -m}) that the list doesn't have stops it starting. */
     @Test void aModelItStartsWithIsHeldToTheList() {
         assertThrows(org.fornax4j.GateRefusedException.class,
