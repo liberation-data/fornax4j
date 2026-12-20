@@ -1,7 +1,9 @@
-# Builds the website (website/) and publishes it to GitHub Pages at fornax4j.org, with the docs as Markdown:
-# /docs.zip and /fornax4j-docs.md, the latest release's own (taken from its GitHub release, checked against its
-# sha256s; the build fails if it can't take them), and /llms-full.txt and /llms.txt, the site's current pages with the
-# next release's marked, offered at /docs/download/. A pull request that touches the site builds it, and a release's
+# Builds the website (website/) and publishes it to GitHub Pages at fornax4j.org: the site from main, and the docs from
+# the newest Fornax4j release that has its docs zip (website/scripts/docs-from-release.sh, which lists what the docs
+# are), which release.yml attaches only once Maven Central serves the release, so the docs describe what is on Central
+# (#857). With them, as Markdown: /docs.zip and /fornax4j-docs.md, that release's own (taken from its GitHub release,
+# checked against its sha256s; the build fails if it can't take them), and /llms-full.txt and /llms.txt, the same pages,
+# offered at /docs/download/. A pull request that touches the site builds its own head, docs included, and a release's
 # docs zip and single file, without publishing it.
 name: Website
 
@@ -16,6 +18,7 @@ on:
     # default branch's copy of this file.
     schedule:
         - cron: '23 3 * * *'
+    # By hand, and by a release: release.yml's docs-assets runs it once it has attached the docs zip.
     workflow_dispatch:
 
 permissions:
@@ -36,6 +39,21 @@ jobs:
                   node-version: 24
                   cache: npm
                   cache-dependency-path: website/package-lock.json
+            # docs-from-release.sh on a made-up repository: a page added or removed on main, the release it picks, a
+            # version mismatch (a warning), gh failing.
+            - name: Test taking the docs from a release
+              run: |
+                  shellcheck -S warning website/scripts/docs-from-release.sh website/scripts/docs-from-release-test.sh
+                  website/scripts/docs-from-release-test.sh
+            # The docs from the newest release that has its docs zip, the rest from main; a pull request builds its own
+            # head. It exports FORNAX_DOCS_TAG, the release the build takes /docs.zip from, and FORNAX_DOCS_RELEASE, which
+            # each docs page names in its fornax4j:docs-release meta tag (src/components/docs/Head.astro). Node 24 runs
+            # its check that the docs name the release (scripts/docs-markdown.ts), which only warns.
+            - name: The docs from the latest release
+              if: github.event_name != 'pull_request'
+              run: website/scripts/docs-from-release.sh
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
             - run: npm ci
               working-directory: website
             - run: npm test

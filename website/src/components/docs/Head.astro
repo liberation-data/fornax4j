@@ -1,7 +1,8 @@
 ---
 /**
  * Starlight's head (astro.config.mjs overrides Head with this), plus the landing page's share card as og:image, so a
- * shared docs page previews with the logo, fornax4j and the tagline, under its own title and description.
+ * shared docs page previews with the logo, fornax4j and the tagline, under its own title and description. When the
+ * Website workflow took the docs from a release (scripts/docs-from-release.sh), it says which in fornax4j:docs-release.
  */
 import Default from '@astrojs/starlight/components/Head.astro';
 import { getImage } from 'astro:assets';
@@ -10,8 +11,10 @@ import shareCard from '../../assets/share-card.jpg';
 // The same encoding the landing page asks for, so both share one file.
 const card = await getImage({ src: shareCard, format: 'jpeg', width: 1200, quality: 85 });
 const cardUrl = new URL(card.src, Astro.site).href;
+const docsRelease = process.env.FORNAX_DOCS_RELEASE;
 ---
 <Default />
 <meta property="og:image" content={cardUrl} />
 <meta property="og:image:width" content="1200" />
 <meta property="og:image:height" content="630" />
+{docsRelease && <meta name="fornax4j:docs-release" content={docsRelease} />}

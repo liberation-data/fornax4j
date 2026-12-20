@@ -6,8 +6,9 @@
  *       <dir>/fornax4j-docs-<version>.md (every page in one file); the commit defaults to git's HEAD
  *   node scripts/docs-markdown.ts site <dir> [--unreleased-ok]
  *       writes the site's downloads into <dir>: docs.zip and fornax4j-docs.md, the latest release's own, from its
- *       GitHub release (src/lib/docs-release.ts), and llms.txt and llms-full.txt, the site's current pages with the
- *       next release's (the sidebar's Next badge) marked; `npm run build` runs it into public/. Without GitHub it
+ *       GitHub release (src/lib/docs-release.ts), and llms.txt and llms-full.txt, the site's current pages (on the
+ *       published site, the latest release's: scripts/docs-from-release.sh) with the next release's (the sidebar's
+ *       Next badge) marked; `npm run build` runs it into public/. Without GitHub it
  *       fails, unless --unreleased-ok (`npm run dev`) and not on CI: then docs.zip and fornax4j-docs.md are built from
  *       the working tree, labelled an unreleased build. It records the release in website/.docs-release.json
  *   node scripts/docs-markdown.ts check <dist>
@@ -18,7 +19,11 @@
  *       top heading (freezeProblemsOf): they name no other release but as history, say "Next" with no released
  *       version, and the sidebar badges no page Next. With --fix it first makes each mention of the previous release
  *       it flags (the second heading) the current one, printing each change (fixVersions). The freeze
- *       (`scripts/changelog.sh release`) runs it with --fix; the release workflow without
+ *       (`scripts/changelog.sh release`) runs it with --fix; the release workflow without --fix
+ *   node scripts/docs-markdown.ts coordinates
+ *       prints the one Fornax4j version the pages' org.fornax4j coordinates name (releasedVersionOf), and fails unless
+ *       they name exactly one: the release workflow fails unless it is the release's, and scripts/docs-from-release.sh
+ *       warns unless a release's docs name its own
  *
  * Each fails, naming every page it can't flatten, rather than leave a page out. Node's standard library only.
  */
@@ -29,8 +34,8 @@ import { fileURLToPath } from 'node:url';
 import { COMPONENTS } from '../src/lib/docs-components.ts';
 import {
     FlattenError, SIDEBAR, SITE, UNRELEASED, docsZip, fixVersions, flatten, freezeProblemsOf, fullTextOf, indexOf,
-    isVersion, knownVersionsOf, nextPagesOf, parseFrontMatter, sidebarOf, unzip, urlPathOf, zipPathOf, type Page,
-    type Source,
+    isVersion, knownVersionsOf, nextPagesOf, parseFrontMatter, releasedVersionOf, sidebarOf, unzip, urlPathOf, zipPathOf,
+    type Page, type Source,
 } from '../src/lib/docs-markdown.ts';
 import { docsRelease, isCi, siteDocs } from '../src/lib/docs-release.ts';
 import { DOWNLOADS, RECORD, checkSite, latestOf, type DocsRecord } from '../src/lib/downloads.ts';
@@ -88,7 +93,7 @@ const option = (name: string): string | undefined => {
     const i = args.indexOf(`--${name}`);
     return i >= 0 ? args[i + 1] : undefined;
 };
-const usage = 'usage: docs-markdown.ts release --version <version> [--commit <sha>] --out <dir> | site <dir> | check <dist> | version [--fix]';
+const usage = 'usage: docs-markdown.ts release --version <version> [--commit <sha>] --out <dir> | site <dir> | check <dist> | version [--fix] | coordinates';
 
 const checkCommit = (commit: string): string => {
     if (!/^[0-9a-f]{40}$/.test(commit)) {
@@ -203,6 +208,14 @@ if (command === 'release') {
         process.exit(1);
     }
     console.log(`The docs are Fornax4j ${current}'s: they name no other release but as history, and nothing is marked Next for a released version`);
+} else if (command === 'coordinates') {
+    const sources = files(docsDir).sort().map((file) => ({ file: relative(website, file), text: readFileSync(file, 'utf8') }));
+    try {
+        console.log(releasedVersionOf(sources));
+    } catch (e) {
+        console.error((e as Error).message);
+        process.exit(1);
+    }
 } else {
     throw new Error(usage);
 }

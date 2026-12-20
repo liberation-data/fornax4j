@@ -13,6 +13,8 @@
 # file, fornax4j-docs-<version>.md, built by the docs job
 # from the tagged tree, with its line in SHA256SUMS and its own .sha256.
 # After a release, verify-central waits for repo1.maven.org to serve it and builds samples/hello-fornax from there.
+# Only then does docs-assets attach the docs, and run the Website workflow, which serves the newest release that has
+# its docs zip: so the site's docs are always a release Maven Central has (#857).
 # The natives jars have versions of their own and are published only when Maven Central hasn't got them: the engines'
 # (fornax-natives-<platform>, #795), ONNX Runtime's (fornax-onnxruntime-<os>-<arch>) and ffmpeg's (fornax-ffmpeg-<os>-<arch>,
 # for fornax-av). See the natives-central, onnxruntime-central and ffmpeg-central jobs.
@@ -101,9 +103,10 @@ jobs:
           [ "$refs" = "org.fornax4j:fornax-cli:$released" ] \
             || { echo "::error::jbang-catalog.json's aliases don't all run org.fornax4j:fornax-cli:$released:" $refs; exit 1; }
       # The freeze (RELEASING.md step 1) wrote this release's CHANGELOG.md heading and made the docs its own. Checked here,
-      # on the dry run too, before anything is built: the top heading is this version, and the docs pages and data name
-      # no other release but as history, with no Next badge or note left for a released version. `npm test` checks the
-      # docs against the top heading on every pull request; this ties the heading to the release.
+      # on the dry run too, before anything is built: the top heading is this version, the docs pages and data name
+      # no other release but as history, with no Next badge or note left for a released version, and their
+      # org.fornax4j coordinates name this version. `npm test` checks the docs against the top heading on every pull
+      # request; this ties the heading to the release.
       - uses: actions/setup-node@v7
         with:
           node-version: 24
@@ -116,6 +119,10 @@ jobs:
           [ "$top" = "$VERSION" ] \
             || { echo "::error::CHANGELOG.md's top release heading is ${top:-missing}, not $VERSION: run scripts/changelog.sh release $VERSION (RELEASING.md step 1)"; exit 1; }
           cd website && node scripts/docs-markdown.ts version
+          # The docs' org.fornax4j coordinates name this version: fornax4j.org serves the tag's docs pages
+          # (website/scripts/docs-from-release.sh, which only warns), so this is the gate.
+          named=$(node scripts/docs-markdown.ts coordinates)
+          [ "$named" = "$VERSION" ] || { echo "::error::the docs name Fornax4j $named in their coordinates, not $VERSION"; exit 1; }
 
   # Whether Maven Central has the engines' natives jars at native/natives.properties' artifact.version, each the jar
   # pinned there: then this release builds none (natives and metal-smoke are skipped) and its BOM and selector POM name
@@ -797,8 +804,7 @@ jobs:
           grep -q 'org.fornax4j:fornax-natives-linux-x86_64-vulkan:jar' "$RUNNER_TEMP/maven-deps.txt" \
             || { echo "::error::Maven took no natives jar from fornax-natives"; cat "$RUNNER_TEMP/maven-deps.txt"; exit 1; }
 
-      # The docs zip and single file, in with the downloads below, so SHA256SUMS covers them and release-assets attaches
-      # them.
+      # The docs zip and single file, in with the downloads below, so SHA256SUMS covers them; docs-assets attaches them.
       - uses: actions/download-artifact@v8
         with:
           name: docs-zip-${{ env.VERSION }}
@@ -806,7 +812,8 @@ jobs:
 
       # The fornax command as a download, for install.sh (website/public/install.sh, served as fornax4j.org/install.sh):
       # per platform, the CLI's distribution with only that platform's natives jar in lib/, and SHA256SUMS over them and
-      # the docs zip and single file, which also get a .sha256 each. release-assets attaches them to the GitHub release.
+      # the docs zip and single file, which also get a .sha256 each. release-assets attaches the downloads and SHA256SUMS
+      # to the GitHub release; docs-assets the docs, once Maven Central serves the release.
       - name: Build the fornax-cli downloads
         run: |
           set -euo pipefail
@@ -905,11 +912,11 @@ jobs:
           if-no-files-found: ignore
           overwrite: true
 
-  # After the upload to Maven Central: the fornax-cli downloads and their SHA256SUMS, which install.sh fetches, and the
-  # docs zip and single file with their .sha256, onto the GitHub release. The only job that writes to the repository, and
-  # it runs no build.
+  # After the upload to Maven Central: the fornax-cli downloads and their SHA256SUMS, which install.sh fetches, onto the
+  # GitHub release. Not the docs: docs-assets attaches them once Central serves the release. One of the two jobs that
+  # write to the repository; neither runs a build.
   release-assets:
-    name: Attach the fornax-cli downloads and the docs to v${{ needs.version.outputs.version }}
+    name: Attach the fornax-cli downloads to v${{ needs.version.outputs.version }}
     needs: [version, publish]
     # publish's result, not the implicit success(), which would skip this when onnxruntime was skipped, two jobs back
     if: ${{ !cancelled() && needs.publish.result == 'success' && needs.version.outputs.dry_run != 'true' }}
@@ -934,8 +941,8 @@ jobs:
           if ! gh release view "v$VERSION" > /dev/null 2>&1; then
             echo "::notice::no GitHub release v$VERSION to attach the fornax-cli downloads to"; exit 0
           fi
-          (cd cli-dist && sha256sum -c SHA256SUMS && sha256sum -c "fornax4j-docs-$VERSION.zip.sha256" "fornax4j-docs-$VERSION.md.sha256")
-          gh release upload "v$VERSION" cli-dist/* --clobber
+          (cd cli-dist && sha256sum -c SHA256SUMS)
+          gh release upload "v$VERSION" cli-dist/fornax-cli-*.zip cli-dist/SHA256SUMS --clobber
 
   # After a release: wait until Maven Central serves every artifact, then build the sample from Central alone, the
   # way a user would (built, not run: runners have no GPU to run it on).
@@ -991,3 +998,51 @@ jobs:
           # fornax-natives' OS profiles, not the sample's POM, bring in this machine's natives jar
           grep -q 'org.fornax4j:fornax-natives-linux-x86_64-vulkan:jar' "$RUNNER_TEMP/maven-deps.txt" \
             || { echo "::error::Maven took no natives jar from fornax-natives"; cat "$RUNNER_TEMP/maven-deps.txt"; exit 1; }
+
+  # Once Maven Central serves the release (verify-central): the docs zip and single file with their .sha256 onto the
+  # GitHub release, then the Website workflow, which takes its docs from the newest release that has its docs zip
+  # (website/scripts/docs-from-release.sh). So a release's docs reach fornax4j.org only once it is on Central. A
+  # verify-central that failed or timed out and is re-run ("Re-run failed jobs") re-runs this job with it, as GitHub
+  # re-runs the jobs that need a failed one; the artifact it attaches is the first attempt's (publish isn't re-run).
+  docs-assets:
+    name: Attach the docs to v${{ needs.version.outputs.version }} and update fornax4j.org
+    needs: [version, verify-central]
+    if: ${{ !cancelled() && needs.verify-central.result == 'success' && needs.version.outputs.dry_run != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      # gh workflow run website.yml: a workflow_dispatch is the one event GITHUB_TOKEN may start a workflow with
+      actions: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: fornax-cli-dist-${{ env.VERSION }}
+          path: cli-dist
+
+      - name: Upload them
+        id: upload
+        run: |
+          set -euo pipefail
+          # A run by hand on a v* tag may have no release to attach to.
+          if ! gh release view "v$VERSION" > /dev/null 2>&1; then
+            echo "::notice::no GitHub release v$VERSION to attach the docs to"; exit 0
+          fi
+          files=()
+          for d in "fornax4j-docs-$VERSION.zip" "fornax4j-docs-$VERSION.md"; do
+            (cd cli-dist && sha256sum -c "$d.sha256")
+            files+=("cli-dist/$d" "cli-dist/$d.sha256")
+          done
+          gh release upload "v$VERSION" "${files[@]}" --clobber
+          echo "attached=true" >> "$GITHUB_OUTPUT"
+
+      # The site takes the docs it now can. If GitHub refuses, the release still stands: the daily build takes them, or
+      # run the Website workflow by hand.
+      - name: Build fornax4j.org with them
+        if: steps.upload.outputs.attached == 'true'
+        continue-on-error: true
+        run: gh workflow run website.yml --ref main

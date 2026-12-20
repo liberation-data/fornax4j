@@ -4,13 +4,17 @@
  * `npm run dev`, away from CI, falls back to the working tree. Run with `npm test`. Each test imports docs-release.ts
  * afresh, since it asks GitHub once per build and keeps the answer.
  */
-import { afterEach, test } from 'node:test';
+import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { docsZip, fullTextOf, type Page } from './docs-markdown.ts';
 import { checksumsOf, isCi, siteDocs, type DocsRelease } from './docs-release.ts';
 
 const realFetch = globalThis.fetch;
+// The Website workflow exports FORNAX_DOCS_TAG before `npm test`; each test here sets its own.
+beforeEach(() => {
+    delete process.env.FORNAX_DOCS_TAG;
+});
 afterEach(() => {
     globalThis.fetch = realFetch;
 });
@@ -35,16 +39,17 @@ const CDN = 'https://release-assets.githubusercontent.com/github-production-rele
 const at = (response: Response, url: string): Response => Object.defineProperty(response, 'url', { value: url });
 
 /**
- * A GitHub whose latest release is `tag` with `files` attached (name to bytes), answering the API and each asset's
+ * A GitHub whose latest release (or the release `over.api` asks for) is `tag` with `files` attached (name to bytes), answering the API and each asset's
  * download, and recording every URL asked for.
  */
-const github = (tag: string, files: Record<string, Buffer>, over: { status?: number; sizes?: Record<string, number>; dl?: string; to?: string } = {}) => {
+const github = (tag: string, files: Record<string, Buffer>, over: { status?: number; sizes?: Record<string, number>; dl?: string; to?: string; api?: string } = {}) => {
     const asked: { url: string; auth: boolean }[] = [];
     const dl = over.dl ?? DL;
+    const api = over.api ?? API;
     globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
         const url = String(input);
         asked.push({ url, auth: !!(init?.headers as Record<string, string> | undefined)?.Authorization });
-        if (url === API) {
+        if (url === api) {
             const assets = Object.entries(files).map(([name, data]) => ({ name, size: over.sizes?.[name] ?? data.length, browser_download_url: dl + name }));
             return new Response(JSON.stringify({ tag_name: tag, html_url: `https://github.com/liberation-data/fornax4j/releases/tag/${tag}`, assets }), { status: over.status ?? 200 });
         }
@@ -88,6 +93,30 @@ test('the latest release\'s zip is taken as it is, checked; a release without th
     assert.equal(docs.markdown.toString(), r.md.toString(), 'the .md made from the zip is the one a release builds');
     assert.ok(!asked.urls().some((u) => u.includes('fornax-cli')), 'only the docs and their checksums are downloaded');
     assert.equal(asked.urls().filter((u) => u === API).length, 1);
+});
+
+test('FORNAX_DOCS_TAG names the release, the one docs-from-release.sh took the pages from, not GitHub\'s latest', async () => {
+    process.env.FORNAX_DOCS_TAG = 'v0.4.3';
+    const r = released('0.4.3', true);
+    const tagApi = 'https://api.github.com/repos/liberation-data/fornax4j/releases/tags/v0.4.3';
+    const asked = github('v0.4.3', r.files, { api: tagApi });
+    const docs = await (await load()).docsRelease();
+    assert.equal(docs.version, '0.4.3');
+    assert.deepEqual(docs.zip, r.zip);
+    assert.ok(asked.urls().includes(tagApi));
+    assert.ok(!asked.urls().includes(API), 'never asks for the latest');
+});
+
+test('a FORNAX_DOCS_TAG that is no release tag, or whose release answers as another, is refused', async () => {
+    for (const tag of ['latest', '0.4.3', 'v0.4.3/../../x']) {
+        process.env.FORNAX_DOCS_TAG = tag;
+        const asked = github('v0.4.3', released('0.4.3', true).files);
+        await assert.rejects((await load()).docsRelease(), /FORNAX_DOCS_TAG is .*, not a release tag/);
+        assert.deepEqual(asked.urls(), [], `nothing asked for ${tag}`);
+    }
+    process.env.FORNAX_DOCS_TAG = 'v0.4.3';
+    github('v0.4.2', released('0.4.2', true).files, { api: 'https://api.github.com/repos/liberation-data/fornax4j/releases/tags/v0.4.3' });
+    await assert.rejects((await load()).docsRelease(), /release v0\.4\.3 has no version tag or page of its own/);
 });
 
 test('a release with its own .md serves that file, checked too, and GitHub is asked once per build', async () => {
