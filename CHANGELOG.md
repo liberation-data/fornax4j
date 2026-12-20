@@ -9,6 +9,14 @@ interactive work can starve a batch job, without slowing a chat that is still re
 speech decode no longer waits out an image step. Whoever embeds a `LocalRuntime` can set a `Gate` that decides on every
 use of a model, and resolve a model's name once to its files, each known by its content hash.
 
+### Known issue
+
+On Vulkan, with a sliding-window model (measured on gpt-oss-20b), a chat that reuses a kept prompt isn't always the same to
+the last bit as one that reads the whole prompt, as these notes say it is. It happens when the new part of the prompt is
+shorter than what was freed since, for example when the same prompt is sent again. The 64 tokens compared were the same each
+time, but sampling could pick another one. Qwen3 4B, which has no sliding window, was exact. `--no-full-window-cache` avoids
+it on these models, as every prompt is then read whole ([#1138](https://github.com/liberation-data/fornax4j/issues/1138)).
+
 ### Behaviour changes
 
 - A chat whose prompt starts as the model's (or its slot's) last chat prompt did keeps that start in the KV cache and

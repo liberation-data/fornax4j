@@ -285,6 +285,12 @@ other GPU kernels, whose sums differ in their last bits, so only whole pieces ar
 prompts fill alike, and never the prompt's last piece. A prompt shorter than 512 tokens is always read whole, and so is
 the piece where two prompts part. `usage.prompt_tokens_details.cached_tokens` says how many tokens were kept.
 
+On Vulkan, a model with sliding-window layers (measured on gpt-oss-20b) isn't always the same to the last bit yet: when the
+new part of the prompt is shorter than what was freed since the last chat, as when the same prompt is sent again, the
+logprobs can differ a little, and sampling could pick another token. Qwen3 4B, which has none, was exact. Until
+it is fixed, turning off the full window cache (below) avoids it, as every prompt is then read whole
+([#1138](https://github.com/liberation-data/fornax4j/issues/1138)).
+
 A model with sliding-window layers (gpt-oss, Gemma 2 to 4) keeps a start too. Its window layers' cache is as large as
 the context, as the other layers' is, so that it holds every position in order rather than reusing the cells of those
 its window has passed; those layers still attend to their window only. That takes more memory than a window-sized
