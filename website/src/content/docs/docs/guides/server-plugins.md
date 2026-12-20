@@ -344,8 +344,8 @@ asks, a store it writes to) should bound that wait below the limit, so it answer
 What is held to the rules: every HTTP route's models, the server's own work at start (its saved pins, the models it
 starts with, as caller `(server)`), each plugin's `start` (as `(plugin NAME)`), and a video job's clip, made for the
 caller whose request asked for it, who alone sees the job; a video is decided on when it is asked for, so one refused
-makes no job. A request that loads a model the server keeps pinned, and that isn't pinned now, pins it, and that `pin`
-is the server's setting, not the caller's: it is decided and recorded as `(server)`, in an `Event` of its own with the
+makes no job. A request that loads a model the server keeps pinned, and that isn't pinned, loaded and well now, pins
+it, and that `pin` is the server's setting, not the caller's: it is decided and recorded as `(server)`, in an `Event` of its own with the
 request's id (its `Action` carries the id too), while the request's own `run` is decided as its caller's. A `pin` refused there is
 logged and not applied: the request goes on with the model loaded without that pin (one still pinned from before it failed keeps its pin), and the next request that loads it decides
 the pin again. A pin that fails otherwise (over the pin cap or the memory budget, or a policy that fails: a 503)
