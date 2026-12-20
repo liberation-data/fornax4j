@@ -524,7 +524,7 @@ public abstract class InProcessProvider implements LocalProvider {
      * with a {@link NotLoadedException}, and nothing is downloaded or loaded for it. A model its host keeps pinned
      * ({@link LocalRuntime#pinsOnCall}) is pinned first, and a pin that fails (the pin cap, the strict budget) fails the
      * call; one its host doesn't apply (a pin the gate refused, where the host has it so) is left out, and the model
-     * loads unpinned. A call {@link #close}
+     * loads without it. A call {@link #close}
      * cuts off fails with "this Fornax is closed", whatever the engine gave back; a model that failed fails it with
      * fornax-api's {@link org.fornax4j.api.ModelFailedException}, with the engine's as its cause.
      *

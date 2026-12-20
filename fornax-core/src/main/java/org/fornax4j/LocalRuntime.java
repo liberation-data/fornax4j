@@ -1219,15 +1219,17 @@ public final class LocalRuntime implements AutoCloseable {
      * so the host may decide it as its own work. {@code decided} is given the model's id ({@link Found#id}) and the
      * decision ({@link Gate.Kind#PIN} on the model, by the gate) on the call's thread, to run as it likes (with its own {@link org.fornax4j.internal.CallScope}
      * bound, say), and answers whether the model is pinned: true once the decision has let it through, false for a pin
-     * not applied (one the gate refused), when the call loads the model unpinned. What it throws fails the call. The
+     * not applied (one the gate refused), when the call loads the model without pinning it. What it throws fails the call. The
      * call's own use of the model is decided as the caller's, as ever. By default the decision is the call's own, and
      * a refusal fails the call.
      */
     public void savedPins(java.util.function.Predicate<String> saved,
             java.util.function.ToIntFunction<String> contextSize,
             java.util.function.BiPredicate<String, Runnable> decided) {
-        savedPins(saved, contextSize);
+        Objects.requireNonNull(saved, "saved");
+        Objects.requireNonNull(contextSize, "contextSize");
         this.savedPinDecided = Objects.requireNonNull(decided, "decided");
+        savedPins(saved, contextSize);
     }
 
     /**

@@ -322,7 +322,8 @@ final class Access implements AutoCloseable {
      * setting being carried out, not its caller's choice, so {@code decision} runs as {@link #SERVER}'s own work, with
      * the request's id ({@link #runAs}), and is decided and recorded as the server's. Whether the model is pinned: false
      * for a pin the rules refuse, logged (once until one of the model is applied again) and not applied, so the
-     * request's model loads unpinned rather than failing for it. A failure to decide (a 503) fails the request, as
+     * request loads its model without pinning it rather than failing for it (one still pinned from before it failed keeps
+     * that pin). A failure to decide (a 503) fails the request, as
      * ever; with no call bound, the decision is the unbound one ({@link #check}).
      */
     boolean savedPin(String model, Runnable decision) {
@@ -336,7 +337,7 @@ final class Access implements AutoCloseable {
             if (!(e.getCause() instanceof ApiError a) || a.status != 403) throw e;
             if (pinsNotApplied.add(model))
                 log.accept("the saved pin of " + model + " wasn't applied for request " + c.id + ", which loads it "
-                        + "unpinned: " + HostedPlugin.Log.oneLine(a.getMessage()));
+                        + "without pinning it: " + HostedPlugin.Log.oneLine(a.getMessage()));
             return false;
         }
         pinsNotApplied.remove(model);

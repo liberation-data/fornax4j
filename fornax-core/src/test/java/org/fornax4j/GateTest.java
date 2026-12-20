@@ -284,6 +284,53 @@ class GateTest {
         assertEquals(2, kinds.stream().filter(k -> k == Gate.Kind.RUN).count(), kinds.toString());
     }
 
+    /**
+     * A pin its host doesn't apply leaves a model pinned already as it is: one whose pinned load has failed is loaded
+     * again, still pinned, by a call whose pin isn't applied.
+     */
+    @Test void aPinNotAppliedLeavesAFailedPinnedModelPinned() throws Exception {
+        String local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString();
+        List<java.util.concurrent.atomic.AtomicBoolean> models = new CopyOnWriteArrayList<>();
+        GateCoverageTest.Stub failing = new GateCoverageTest.Stub(shared) {
+            @Override protected AutoCloseable load(Found found) {
+                loaded.add(found);
+                var failed = new java.util.concurrent.atomic.AtomicBoolean();
+                models.add(failed);
+                return new FailableModel() {
+                    @Override public boolean failed() { return failed.get(); }
+                    @Override public void close() {}
+                };
+            }
+        };
+        try {
+            gate((model, kind) -> {});
+            java.util.concurrent.atomic.AtomicBoolean applied = new java.util.concurrent.atomic.AtomicBoolean(true);
+            List<String> asked = new CopyOnWriteArrayList<>();
+            runtime.savedPins(id -> true, id -> 0, (id, decision) -> {
+                asked.add(id);
+                decision.run();
+                return applied.get();
+            });
+            ((Chat) failing.open(local)).chat(List.of(Message.user("hi")));
+            assertEquals(1, runtime.pool().entries().stream().filter(ModelPool.Entry::pinned).count(), "pinned by the call");
+            models.getLast().set(true);
+            applied.set(false);
+            ((Chat) failing.open(local)).chat(List.of(Message.user("hi")));
+            assertEquals(2, asked.size(), "decided again for the failed model: " + asked);
+            assertEquals(2, failing.loaded.size(), "loaded again: " + failing.loaded);
+            assertEquals(1, runtime.pool().entries().stream().filter(e -> e.pinned() && e.loaded()).count(),
+                    "still pinned: " + runtime.pool().entries());
+        } finally { failing.close(); }
+    }
+
+    /** A host's saved pins with any part missing are refused whole: nothing of them is set. */
+    @Test void savedPinsWithAPartMissingSetsNothing() throws Exception {
+        String local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString();
+        assertThrows(NullPointerException.class, () -> runtime.savedPins(id -> true, id -> 0, null));
+        chat(local);
+        assertEquals(0, runtime.pool().entries().stream().filter(ModelPool.Entry::pinned).count(), "nothing saved as pinned");
+    }
+
     /** A reference, and a path to its file in the Hub cache: one model, decided on alike, and loaded once. */
     @Test void twoNamesForTheSameFileShareOneLoadedModel() throws Exception {
         Path link = cachedReference();
