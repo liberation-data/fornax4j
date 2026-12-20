@@ -818,6 +818,8 @@ public final class FornaxServer implements AutoCloseable {
             status[0] = error(ex, ApiError.server(e));
         } finally {
             release(ex);
+            // ended first, recorded or not: work it left running (a client that went) decides no more on it
+            if (call != null) call.end();
             // a request that decided on no model and wasn't refused (/health, a model listing of none) isn't a record;
             // one answered in full is completed, though it left out a model refused (a listing)
             if (call != null && (call.refused || !call.actions.isEmpty()))

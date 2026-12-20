@@ -63,8 +63,9 @@ public record Event(Caller caller, List<Action> actions, Outcome outcome, int st
      * may have kept its decision on it, so its outcome is this event's); false for one the allowed-models file
      * refused, one the policy wasn't called for because 64 calls to it were still
      * running, its call timed out before it began or the server was closing, and every action where the server has no
-     * policy. Marked as the request ended: an action whose call to the policy was still being handed over then (its
-     * work still running for a client that went) is false, though the policy may be asked of it after.
+     * policy. Its event holds every action its request will ever decide on: an action still being handed to the policy
+     * as the request ends is waited for, and is marked as it then was; and once the event is made, the request's
+     * later decisions (work still running for a client that went) are refused with a 503, and the policy isn't asked.
      *
      * @throws IndexOutOfBoundsException for an {@code i} not in {@link #actions}
      */

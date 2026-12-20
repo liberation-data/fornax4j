@@ -1314,4 +1314,143 @@ class AccessTest {
         assertEquals(404, sendAs("GET", "/v1/videos/" + id, null, "bob").statusCode());
         assertFalse(sendAs("GET", "/v1/videos", null, "bob").body().contains(id));
     }
+
+    /** {@code model} as the runtime resolves it for a chat, for a decision on it made here ({@link Access#check}). */
+    private org.fornax4j.Resolved resolved(String model) {
+        return engines.runtime().models().resolve(model, org.fornax4j.api.Capability.CHAT, false);
+    }
+
+    /** {@link Access#check} of a run on {@code model} for {@code c}, bound here: null if allowed, else what it threw. */
+    private ApiError decideOn(Access access, Access.Call c, org.fornax4j.Resolved model) {
+        return org.fornax4j.internal.CallScope.call(c.bound(), () -> {
+            try {
+                access.check(model, org.fornax4j.Gate.Kind.RUN);
+                return null;
+            } catch (ApiError e) { return e; }
+        });
+    }
+
+    /**
+     * Once a call's record is made, a decision on it (work left running for a client that went) is a 503, "the request
+     * has ended", and the policy isn't asked: it would keep a decision no record names.
+     */
+    @Test void aDecisionAfterItsCallsRecordIsRefusedUnasked() throws Exception {
+        withRules();
+        Access access = server.access();
+        Access.Call c = access.call(Caller.of("alice"));
+        access.record(c, Event.Outcome.CANCELLED, 499);
+        ApiError e = decideOn(access, c, resolved(CHAT));
+        assertNotNull(e, "refused");
+        assertEquals(503, e.status);
+        assertEquals("the request has ended", e.getMessage());
+        assertTrue(asked.isEmpty(), "the policy wasn't asked: " + asked);
+        assertTrue(c.actions.isEmpty(), "nothing added after its record: " + c.actions.size());
+        Event r = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(r, "recorded");
+        assertEquals(List.of(), r.actions());
+    }
+
+    /**
+     * A decision raced against its call's record, many times over on fresh calls: each is either in the record, marked
+     * asked if and only if the policy was asked of it, or refused with a 503 and the policy not asked. Never asked and
+     * missing from the record.
+     */
+    @Test void aDecisionRacedAgainstItsRecordIsInItOrNeverAsked() throws Exception {
+        withRules();
+        Access access = server.access();
+        org.fornax4j.Resolved model = resolved(CHAT);
+        int n = 3_000, inRecord = 0, refused = 0;
+        Map<String, ApiError> outcomes = new java.util.HashMap<>();
+        List<Access.Call> calls = new java.util.ArrayList<>();
+        var random = new java.util.Random(1137);
+        for (int i = 0; i < n; i++) {
+            Access.Call c = access.call(Caller.of("alice"));
+            calls.add(c);
+            var go = new CountDownLatch(1);
+            int spinDecide = random.nextInt(2_000), spinRecord = random.nextInt(2_000);
+            ApiError[] out = {null};
+            Thread decider = Thread.ofPlatform().start(() -> {
+                try { go.await(); } catch (InterruptedException x) { return; }
+                for (int s = 0; s < spinDecide; s++) Thread.onSpinWait();
+                out[0] = decideOn(access, c, model);
+            });
+            go.countDown();
+            for (int s = 0; s < spinRecord; s++) Thread.onSpinWait();
+            access.record(c, Event.Outcome.COMPLETED, 200);
+            decider.join();
+            outcomes.put(c.id, out[0]);
+        }
+        Map<String, Event> byRequest = new java.util.HashMap<>();
+        for (int i = 0; i < n; i++) {
+            Event e = records.poll(10, TimeUnit.SECONDS);
+            assertNotNull(e, "recorded: " + i);
+            assertNull(byRequest.put(e.request(), e), "recorded once: " + e.request());
+        }
+        java.util.Set<String> entered = new java.util.HashSet<>();
+        for (Action a : asked) entered.add(a.request());
+        for (Access.Call c : calls) {
+            Event e = byRequest.get(c.id);
+            assertNotNull(e, "its record");
+            ApiError out = outcomes.get(c.id);
+            if (e.actions().isEmpty()) {
+                refused++;
+                assertNotNull(out, "missing from its record, so refused");
+                assertEquals(503, out.status);
+                assertEquals("the request has ended", out.getMessage());
+                assertFalse(entered.contains(c.id), "refused, never asked: " + c.id);
+            } else {
+                inRecord++;
+                assertEquals(1, e.actions().size(), e.actions().toString());
+                assertEquals(entered.contains(c.id), e.asked(0), "marked as the policy was asked: " + c.id);
+                assertTrue(e.asked(0), "allowed by it, so asked: " + c.id);
+                assertNull(out, "allowed: " + out);
+            }
+        }
+        assertTrue(inRecord > 0 && refused > 0, "both sides of the race were run: " + inRecord + " in the record, "
+                + refused + " refused");
+    }
+
+    /**
+     * A streamed chat whose work decides on another model once its first bytes have reached the client is not refused:
+     * its call ends only as the stream does, so it is recorded once, then, with that action asked.
+     */
+    @Test void aStreamDecidingMidWayIsRecordedOnceAtItsEnd() throws Exception {
+        withRules();
+        Access access = server.access();
+        org.fornax4j.Resolved other = resolved(OTHER);
+        var firstBytes = new CountDownLatch(1);
+        ApiError[] midWay = {null};
+        boolean[] decided = {false};
+        fake.midChat = () -> {
+            try { assertTrue(firstBytes.await(10, TimeUnit.SECONDS), "the client had the stream's first bytes"); }
+            catch (InterruptedException x) { throw new IllegalStateException(x); }
+            try { access.check(other, org.fornax4j.Gate.Kind.RUN); }
+            catch (ApiError e) { midWay[0] = e; }
+            decided[0] = true;
+        };
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/chat/completions"))
+                .header("Content-Type", "application/json").header("X-Caller", "alice")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"model\": \"" + CHAT + "\", \"stream\": true, "
+                        + "\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}")).build();
+        var r = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        assertEquals(200, r.statusCode());
+        StringBuilder body = new StringBuilder();
+        try (var lines = new java.io.BufferedReader(new java.io.InputStreamReader(r.body(),
+                java.nio.charset.StandardCharsets.UTF_8))) {
+            for (String line; (line = lines.readLine()) != null; ) {
+                body.append(line).append('\n');
+                if (line.contains("Hi.")) firstBytes.countDown();
+            }
+        }
+        assertTrue(decided[0], "decided mid-way");
+        assertNull(midWay[0], "not refused mid-stream");
+        assertTrue(body.toString().contains("[DONE]") && !body.toString().contains("\"error\""), body.toString());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.COMPLETED, e.outcome());
+        List<String> models = e.actions().stream().map(Action::model).toList();
+        assertTrue(models.contains(CHAT) && models.contains(OTHER), models.toString());
+        assertEquals(e.actions().size(), e.asked().stream().filter(b -> b).count(), "each asked: " + e.asked());
+        assertNull(records.poll(500, TimeUnit.MILLISECONDS), "recorded once");
+    }
 }

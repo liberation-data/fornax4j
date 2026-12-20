@@ -281,11 +281,65 @@ final class Access implements AutoCloseable {
             this.started = started;
         }
 
-        /** Adds {@code action} to what it decided on, not yet asked of the policy. */
+        /**
+         * The decides on it between entering ({@link #enter}) and their hand-over to the policy being final
+         * ({@link #settled}); or {@link #ENDED}, once it has ended ({@link #end}), from when none enters. One number,
+         * changed by compare-and-set, so a decide can't enter between its end and the snapshot its record is made of.
+         */
+        private final AtomicInteger open = new AtomicInteger();
+        private static final int ENDED = Integer.MIN_VALUE;
+        /** What {@link #end} waits on for the decides open to settle. */
+        private final Object settling = new Object();
+
+        /** Adds {@code action} to what it decided on, not yet asked of the policy, outside any decide (a test's). */
         Decided add(Action action) {
-            Decided d = new Decided(action);
+            Decided d = new Decided(action, () -> {});
             actions.add(d);
             return d;
+        }
+
+        /**
+         * A decide on {@code action}, entered: the action added to what it decided on, not yet asked of the policy,
+         * and counted as open until its hand-over is final ({@link #settled}, which its {@link HandOver} calls). Null
+         * once it has ended ({@link #end}): the decide then neither adds its action nor asks the policy.
+         */
+        Decided enter(Action action) {
+            for (int n; (n = open.get()) != ENDED; ) {
+                if (!open.compareAndSet(n, n + 1)) continue;
+                Decided d = new Decided(action, this::settled);
+                actions.add(d);
+                return d;
+            }
+            return null;
+        }
+
+        /** A decide that entered ({@link #enter}) has its hand-over final. */
+        private void settled() {
+            if (open.decrementAndGet() == 0) synchronized (settling) { settling.notifyAll(); }
+        }
+
+        /**
+         * Ends it, as its request or its work ends, before its record is made: no decide enters after
+         * ({@link #enter}). The decides open now are waited for until each has added its action and its hand-over is
+         * final, which its time limit bounds ({@link Access#TIMEOUT}): so what {@link #actions} holds after is all it will
+         * ever hold, each marked as it was asked. Once ended, at once.
+         */
+        void end() {
+            boolean interrupted = false;
+            try {
+                for (int n; (n = open.get()) != ENDED; ) {
+                    if (n == 0) {
+                        if (open.compareAndSet(0, ENDED)) return;
+                        continue;
+                    }
+                    synchronized (settling) {
+                        if (open.get() > 0) {
+                            try { settling.wait(); }
+                            catch (InterruptedException e) { interrupted = true; }   // bounded: waited for all the same
+                        }
+                    }
+                }
+            } finally { if (interrupted) Thread.currentThread().interrupt(); }
         }
 
         /** What binds it, with its caller's key ({@link CallScope#of}), on the thread its work runs on. */
@@ -295,9 +349,13 @@ final class Access implements AutoCloseable {
     /** An action a call decided on, and its hand-over to the policy: {@link Event#asked} if it {@link HandOver#began}. */
     static final class Decided {
         final Action action;
-        final HandOver handOver = new HandOver();
+        final HandOver handOver;
 
-        Decided(Action action) { this.action = action; }
+        /** @param settled called once, as its hand-over is final */
+        Decided(Action action, Runnable settled) {
+            this.action = action;
+            this.handOver = new HandOver(settled);
+        }
     }
 
     /**
@@ -307,12 +365,27 @@ final class Access implements AutoCloseable {
     static final class HandOver {
         private static final int WAITING = 0, BEGUN = 1, GIVEN_UP = 2;
         private final AtomicInteger state = new AtomicInteger(WAITING);
+        private final Runnable settled;
+
+        HandOver() { this(() -> {}); }
+
+        /** @param settled called once, by whichever of {@link #begin} and {@link #giveUp} makes it final */
+        HandOver(Runnable settled) { this.settled = settled; }
 
         /** On the supplier's thread: whether it may call the supplier, which it then must; false once given up on. */
-        boolean begin() { return state.compareAndSet(WAITING, BEGUN); }
+        boolean begin() { return settle(BEGUN); }
 
-        /** On the caller's thread: whether it gave up on the call before it began, so it is never made. */
-        boolean giveUp() { return state.compareAndSet(WAITING, GIVEN_UP); }
+        /**
+         * On the caller's thread: whether it gave up on the call before it began, so it is never made; also how a
+         * decide that never hands its action over (refused by the allowed-models file, no policy) makes it final.
+         */
+        boolean giveUp() { return settle(GIVEN_UP); }
+
+        private boolean settle(int to) {
+            if (!state.compareAndSet(WAITING, to)) return false;
+            settled.run();
+            return true;
+        }
 
         /** Whether the supplier was, or is to be, called. */
         boolean began() { return state.get() == BEGUN; }
@@ -343,6 +416,7 @@ final class Access implements AutoCloseable {
             CallScope.run(c.bound(), work);
             outcome = Event.Outcome.COMPLETED;
         } finally {
+            c.end();   // work it left running decides no more on it: one after its record would be in none
             if (!c.actions.isEmpty())
                 record(c, outcome == Event.Outcome.FAILED && c.refused ? Event.Outcome.REFUSED : outcome, 0);
         }
@@ -464,23 +538,28 @@ final class Access implements AutoCloseable {
         String sha = policy != null || recorder != null ? mainSha256(model) : null;   // what they are given
         Action action = new Action(kind.name().toLowerCase(Locale.ROOT),
                 model.use().map(u -> u.name().toLowerCase(Locale.ROOT)).orElse(null), model.id(), sha, c.id);
-        Decided decided = c.add(action);
-        if (!passesTheList(model)) return notListed();
-        if (policy != null) {
-            Decision d;
-            try {
-                d = call(policy, decided.handOver, () -> policy.supplier().decide(c.caller, action), TIMEOUT);
+        boolean listed = passesTheList(model);
+        // its record made already, as its request or its work ended (Call#end): nothing it decided now would be in it
+        Decided decided = c.enter(action);
+        if (decided == null) return unavailable("the request has ended");
+        try {
+            if (!listed) return notListed();
+            if (policy != null) {
+                Decision d;
+                try {
+                    d = call(policy, decided.handOver, () -> policy.supplier().decide(c.caller, action), TIMEOUT);
+                }
+                catch (Exception e) {
+                    failed(policy, "deciding", e);
+                    return unavailable("the server couldn't decide on the request just now");
+                }
+                if (d == null) {
+                    failed(policy, "deciding", null);
+                    return unavailable("the server couldn't decide on the request just now");
+                }
+                if (!d.allowed()) return new ApiError(403, "permission_error", d.reason(), null, "forbidden");
             }
-            catch (Exception e) {
-                failed(policy, "deciding", e);
-                return unavailable("the server couldn't decide on the request just now");
-            }
-            if (d == null) {
-                failed(policy, "deciding", null);
-                return unavailable("the server couldn't decide on the request just now");
-            }
-            if (!d.allowed()) return new ApiError(403, "permission_error", d.reason(), null, "forbidden");
-        }
+        } finally { decided.handOver.giveUp(); }   // never handed over (no policy, refused first): final, not asked
         passed(model);
         return ALLOWED;
     }
@@ -543,8 +622,12 @@ final class Access implements AutoCloseable {
 
     // ---- record ----
 
-    /** Records what {@code c} did, as it ended with {@code outcome} and {@code status}: never on this thread. */
+    /**
+     * Records what {@code c} did, as it ended with {@code outcome} and {@code status}: never on this thread. It ends
+     * {@code c} first ({@link Call#end}), so the record holds every action it will ever decide on.
+     */
     void record(Call c, Event.Outcome outcome, int status) {
+        c.end();
         if (recorder == null) return;
         List<Decided> decided = List.copyOf(c.actions);
         Event event = new Event(c.caller, decided.stream().map(d -> d.action).toList(), outcome, status, c.started,

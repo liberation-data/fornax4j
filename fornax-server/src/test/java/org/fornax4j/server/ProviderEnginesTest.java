@@ -1730,12 +1730,16 @@ class ProviderEnginesTest {
 
         @Override protected int slots(Found f) { return f.use() == Capability.CHAT ? chatSlots : 1; }
 
+        /** Run by a chat once its content is given, on the chat's thread, before it ends: nothing unless a test says. */
+        volatile Runnable midChat = () -> {};
+
         /** As llama.cpp's: given up while it waits for its model or the GPU once {@code stop} is asked to stop. */
         @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop,
                 LoadListener loads) {
             return call(model, Capability.CHAT, loads, stop, (Engine e) -> stop.during(() -> e.stopped = true, () -> {
                 chats.incrementAndGet();
                 if (onContent != null) onContent.accept("Hi.");
+                midChat.run();
                 return run(e, REPLY);
             }));
         }
