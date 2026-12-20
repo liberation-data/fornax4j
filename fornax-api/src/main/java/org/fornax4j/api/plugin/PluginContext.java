@@ -27,7 +27,10 @@ public interface PluginContext {
 
     /**
      * A logger named for the plugin, whose lines at INFO and above go to the server's log, prefixed with its name, each
-     * on one line: line breaks and other control characters in them are written escaped.
+     * on one line: line breaks and other control characters in them are written escaped. Safe from any thread, the
+     * plugin's own included, at once: it keeps no state, and the server's log takes lines from many threads. It works
+     * from {@link ServerPlugin#start} on, and after {@link ServerPlugin#stop} too, its lines still going to the
+     * server's log, as a thread the plugin left running may still log.
      */
     System.Logger log();
 

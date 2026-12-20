@@ -2946,7 +2946,11 @@ public final class FornaxServer implements AutoCloseable {
          */
         public Builder warmUp(boolean warmUp) { this.warmUp = warmUp; return this; }
 
-        /** A line per request, and models loading (default: {@code System.Logger} {@code org.fornax4j.server}, INFO). */
+        /**
+         * A line per request, and models loading (default: {@code System.Logger} {@code org.fornax4j.server}, INFO):
+         * called from many threads at once, the plugins' own among them, and after {@link FornaxServer#close()} by a
+         * plugin's thread still running.
+         */
         public Builder log(Consumer<String> log) { this.log = Objects.requireNonNull(log); return this; }
 
         /**

@@ -108,7 +108,7 @@ started (`null`, the default, for a plugin with none).
 |---|---|
 | `ctx.fornax()` | the server's models, in-process: a `Fornax` over the server's own engines and model pool, the same objects `Fornax.open()` gives (`transcriber(id)`, `speaker(id)`, `chat(id)`, `models()` and the rest). A model the server has loaded is used as it is, and what a plugin's calls load and hold counts against the server's budget, as a request's does. The server owns it: `close()` does nothing, and it is closed once the plugin has stopped. On a server given stand-ins, it serves those instead ([Testing a plugin](#testing-a-plugin)) |
 | `ctx.config()` | the plugin's own settings from the plugins file (or given with it to the builder), read-only |
-| `ctx.log()` | a `System.Logger` named for the plugin (`org.fornax4j.plugin.NAME`): INFO and above go to the server's log as `plugin NAME: ...`, on one line: line breaks and other control characters are written escaped (`\n`) |
+| `ctx.log()` | a `System.Logger` named for the plugin (`org.fornax4j.plugin.NAME`): INFO and above go to the server's log as `plugin NAME: ...`, on one line: line breaks and other control characters are written escaped (`\n`). Safe from any thread, the plugin's own included, from `start` on; after `stop` its lines still go to the server's log |
 | `ctx.auth()` | the server's API keys: `accepts(key)` checks one, hashed and compared in constant time, against the keys as they are now (a key added or revoked in the keys file is seen within a second); `required()` says whether the server takes keys at all |
 | `ctx.listenAddress()` | where its own listener is to bind: the plugins file's `listen` (or the address given with it to the builder), else `127.0.0.1:0` (loopback, any free port) |
 | `ctx.guard()` | the server's own request checks, for its listener (below) |
@@ -300,13 +300,19 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   `IdentificationRefusedException` its own 401 or 403 (with a `WWW-Authenticate` challenge, if any). Without one, a
   request's caller is named after its API key, or `(open)` on a server with no keys. A name in brackets is the
   server's own (`(open)`, `(server)`, `(plugin NAME)`): an identifier that gives one fails the request with a 503.
+  A caller's name and attributes are recorded and logged as given, so they hold labels (a team, a plan), never what a
+  caller sent.
   With one, a video job is seen only by the caller named for the request that made it.
-- **Whether.** An `AccessPolicy` decides each `Action`: what is asked (`run`, with the capability it runs, `load`,
-  `pin`, `unpin`, `unload`, `download`, `cancel`, `estimate` or `info`), the model's id as `GET /v1/models` lists it,
-  the SHA-256 of its main file where it is on disk, and the request's id. It is asked by the server's runtime once a
+- **Whether.** An `AccessPolicy` decides each `Action`: what is asked (`run`, `load`, `pin`, `unpin`, `unload`,
+  `download`, `cancel`, `estimate` or `info`), what the model is used as (`chat`, `embedding`, `rerank`, `image`,
+  `video`, `speech`, `transcription`, `song`, `detection` or `stems`), the model's id as `GET /v1/models` lists it, the
+  SHA-256 of its main file (the Hub's for a file it keeps in LFS, before its download too; none for a file it keeps in
+  git until that is downloaded, when it is decided on again), and the request's id. Every kind reaches the policy, for
+  requests and for the server's own callers alike (a listing asks `info`, a start with models `load`), so a policy
+  answers each; a later release can add a kind or a use, so a policy should refuse one it doesn't know. It is asked by the server's runtime once a
   model's name is resolved to its files and before any is downloaded, loaded or read, once per request for each action
   on each model. Files the runtime runs beside a model (a live transcription's VAD, an image set's prompt
-  upsampler) are decided on as models of their own, with no capability. A refusal is a 403 with its reason. A listing leaves out a model whose `info` is refused, and asked for
+  upsampler) are decided on as models of their own, with no use, each a `run`. A refusal is a 403 with its reason. A listing leaves out a model whose `info` is refused, and asked for
   by id it is a 404, as a model not here is.
 - **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or was refused: its caller
   (none for a request refused before it was known), its actions, how it ended (`COMPLETED` for a request answered in

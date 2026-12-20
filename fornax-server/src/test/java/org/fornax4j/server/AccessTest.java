@@ -884,6 +884,28 @@ class AccessTest {
     }
 
     /**
+     * A model whose main file the Hub keeps in LFS is decided on, before its download, with the SHA-256 the Hub gives,
+     * which the download is checked against: once, as it is the SHA-256 that is then on disk.
+     */
+    @Test void aModelInLfsIsDecidedOnBeforeItsDownloadWithTheHubsSha256() throws Exception {
+        try (var hubServer = new org.fornax4j.hub.FakeHub()) {
+            byte[] content = ProviderEnginesTest.header(1024);
+            hubServer.add("test-org/Tiny-GGUF", "tiny-Q4_K_M.gguf", content, true);
+            FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).endpoint(hubServer.endpoint())
+                    .token(hubServer.token).modelFolders(ModelFolders.none()).offline(false).reserveBytes(0)
+                    .retryDelay(Duration.ofMillis(10)).build();
+            start(hub, true, List.of(), b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0),
+                    Map.of()).decisionFrom("rules"));
+            var r = chatAs("test-org/Tiny-GGUF:Q4_K_M", "alice");
+            assertEquals(200, r.statusCode(), r.body());
+            List<Action> runs = asked.stream().filter(a -> a.kind().equals("run")).toList();
+            assertEquals(1, runs.size(), runs.toString());
+            String expected = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(content));
+            assertEquals(expected, runs.getFirst().sha256(), "the Hub's SHA-256, before the download");
+        }
+    }
+
+    /**
      * An identifier's refusal says its status, reason and challenge as it was made: none can be changed by a subclass,
      * as each reaches the response.
      */
