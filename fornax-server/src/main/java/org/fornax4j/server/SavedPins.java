@@ -41,8 +41,10 @@ import java.util.function.Consumer;
  * logged with the reason and kept: it is pinned at the next start that can, and until then {@code GET /v1/models} lists
  * it, if it is on disk, as pinned and not loaded, as the model routes' answers do. A load of such a model is a pin
  * (a model route's {@link #pinsOnLoad}, the start's {@link #pinLoaded}, and a request's, through the runtime's
- * {@link org.fornax4j.LocalRuntime#savedPins}, which {@link #saved} answers), so the pin is honoured as soon as it can be; one that then fails fails the
- * load, and the pin stays saved. A file that can't be read or isn't a pins file is logged too, and the
+ * {@link org.fornax4j.LocalRuntime#savedPins}, which {@link #saved} answers), so the pin is honoured as soon as it can be; one that then fails (the pin
+ * cap, the memory budget) fails the load, and the pin stays saved. A request's pin is decided as the server's own work
+ * ({@link Access#savedPin}): one the rules refuse is logged and not applied, the request's model loads unpinned, and
+ * the next request that loads it decides it again. A file that can't be read or isn't a pins file is logged too, and the
  * server starts with nothing pinned; it is left as it is until the next save replaces it. A server closed meanwhile
  * ({@link #close}) stops there and saves nothing.
  */

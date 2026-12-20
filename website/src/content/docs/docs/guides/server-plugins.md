@@ -344,7 +344,12 @@ asks, a store it writes to) should bound that wait below the limit, so it answer
 What is held to the rules: every HTTP route's models, the server's own work at start (its saved pins, the models it
 starts with, as caller `(server)`), each plugin's `start` (as `(plugin NAME)`), and a video job's clip, made for the
 caller whose request asked for it, who alone sees the job; a video is decided on when it is asked for, so one refused
-makes no job. With a policy or a recorder, a call with no request behind it (a plugin's own threads, or an embedding
+makes no job. A request that loads a model the server keeps pinned pins it, and that `pin` is the server's setting,
+not the caller's: it is decided and recorded as `(server)`, in an `Event` of its own with the request's id (its
+`Action` carries the id too), while the request's own `run` is decided as its caller's. A `pin` refused there is
+logged and not applied: the request goes on with the model loaded unpinned, and the next request that loads it decides
+the pin again. A pin that fails otherwise (over the pin cap or the memory budget, or a policy that fails: a 503)
+fails the request. With a policy or a recorder, a call with no request behind it (a plugin's own threads, or an embedding
 app's `FornaxServer.fornax()` outside one of its routes) is refused with a 503, and where it came from logged: there is
 no caller to decide for. Its listing (`fornax().models()`) leaves out each model not decided on, as one refused. With the allowed-models file alone, such a call is held to the file, which is the same for
 every caller. What is trusted, as the server itself is: code in the server's JVM that uses fornax-core directly, and anyone

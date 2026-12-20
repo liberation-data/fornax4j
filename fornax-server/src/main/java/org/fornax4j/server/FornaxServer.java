@@ -352,9 +352,10 @@ public final class FornaxServer implements AutoCloseable {
                     ? () -> provided.warm(b.preloading == null ? WarmListener.NONE : b.preloading::loading) : () -> {};
             this.warmUp = b.warmUp;
             // a request's load of a model saved as pinned is a pin, wherever the request comes in (InProcessProvider.call)
-            // and with the context it was pinned with, if any: the size the pin is honoured with
+            // and with the context it was pinned with, if any: the size the pin is honoured with; decided as the
+            // server's own work, as the pin is its setting, not the caller's (Access#savedPin)
             if (pins != null && engines instanceof ProviderEngines provided)
-                provided.runtime().savedPins(pins::saved, pins::context);
+                provided.runtime().savedPins(pins::saved, pins::context, access::savedPin);
             this.requested = b.dataDir != null && engines instanceof ProviderEngines provided
                     ? new SavedRequested(b.dataDir, provided.runtime(), provided::startedWith, log) : null;
             this.videos = new VideoJobs(engines, b.dataDir, b.clock, b.videoStorageBytes, log);

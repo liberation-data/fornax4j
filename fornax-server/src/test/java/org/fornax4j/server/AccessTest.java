@@ -561,6 +561,71 @@ class AccessTest {
         assertTrue(e.actions().contains(run));
     }
 
+    /** {@link #withRules()} with {@link #CHAT} saved as pinned, its pin refused at start, so a request's load pins it. */
+    private void withRulesAndASavedPin() throws Exception {
+        Path data = Files.createDirectories(dir.resolve("data"));
+        SavedPins.write(data.resolve(SavedPins.FILE), java.util.Set.of(CHAT), Map.of());
+        decide = (c, a) -> a.kind().equals("pin") ? Decision.refuse("no pins today") : Decision.allow();
+        start(b -> b.dataDir(data).plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+        assertFalse(engines.pinned(CHAT), "refused at start: " + logged);
+        assertNotNull(records.poll(10, TimeUnit.SECONDS), "the start's record");
+        asked.clear();
+        askedFor.clear();
+    }
+
+    /**
+     * A request's load of a model the server keeps pinned pins it as the server's own work: the pin decided and
+     * recorded as {@code (server)}, with the request's id, though only the server may pin; the request's own use of the
+     * model decided as its caller's.
+     */
+    @Test void aRequestsSavedPinIsDecidedAndRecordedAsTheServers() throws Exception {
+        withRulesAndASavedPin();
+        decide = (c, a) -> !a.kind().equals("pin") || c.equals(Access.SERVER) ? Decision.allow()
+                : Decision.refuse("only the server pins");
+        var r = chatAs(CHAT, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(engines.pinned(CHAT), "pinned by the request's load");
+        int pin = asked.stream().map(Action::kind).toList().indexOf("pin");
+        assertTrue(pin >= 0, asked.toString());
+        assertEquals(Access.SERVER, askedFor.get(pin));
+        Action run = asked.stream().filter(a -> a.kind().equals("run")).findFirst().orElseThrow();
+        assertEquals("alice", askedFor.get(asked.indexOf(run)).name());
+        assertEquals(run.request(), asked.get(pin).request(), "the pin carries the request's id");
+        Map<String, Event> by = new java.util.HashMap<>();
+        for (int i = 0; i < 2; i++) {
+            Event e = records.poll(10, TimeUnit.SECONDS);
+            assertNotNull(e, "recorded: " + by);
+            by.put(e.caller().name(), e);
+        }
+        Event server = by.get("(server)"), alice = by.get("alice");
+        assertNotNull(server, by.toString());
+        assertEquals(run.request(), server.request());
+        assertEquals(List.of(asked.get(pin)), server.actions());
+        assertEquals(Event.Outcome.COMPLETED, server.outcome());
+        assertTrue(alice.actions().stream().noneMatch(a -> a.kind().equals("pin")), alice.actions().toString());
+    }
+
+    /**
+     * A saved pin the rules refuse is logged and not applied: the request's model loads unpinned, and the request
+     * succeeds; the next such request decides the pin again.
+     */
+    @Test void aRefusedSavedPinLoadsTheModelUnpinned() throws Exception {
+        withRulesAndASavedPin();
+        logged.clear();
+        var r = chatAs(CHAT, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(1, fake.loaded.size(), fake.loaded.toString());
+        assertTrue(fake.loaded.getFirst().contains(CHAT), fake.loaded.toString());
+        assertFalse(engines.pinned(CHAT), "loaded unpinned");
+        Action pin = asked.stream().filter(a -> a.kind().equals("pin")).findFirst().orElseThrow();
+        List<String> lines = logged.stream().filter(l -> l.startsWith("the saved pin of " + CHAT + " wasn't applied")).toList();
+        assertEquals(1, lines.size(), logged.toString());
+        assertTrue(lines.getFirst().contains(pin.request()) && lines.getFirst().contains("no pins today"), lines.toString());
+        assertEquals(200, chatAs(CHAT, "alice").statusCode());
+        assertEquals(2, asked.stream().filter(a -> a.kind().equals("pin")).count(), "decided again: " + asked);
+    }
+
     /** A refusal is a 403 with the policy's reason; nothing loads; it is recorded as refused. */
     @Test void aRefusalIsAForbiddenWithItsReasonAndNothingLoads() throws Exception {
         withRules();
