@@ -382,6 +382,14 @@ interface Engines extends AutoCloseable {
     boolean pinned(String model);
 
     /**
+     * Whether the pool holds the model loaded or loading now; false for a name that names nothing. A lookup in the pool
+     * by the model's id and use, as {@link #pinned} is: nothing is listed or decided. For the start's
+     * {@link SavedPins#pinLoaded}, which pins the saved models that are loaded without going over every model
+     * {@link #models} lists.
+     */
+    boolean loaded(String model);
+
+    /**
      * The id the model's name stands for, as {@link #models} and {@link #manage} give it: a catalogue alias as its id;
      * the name as it is for one that names nothing here. Nothing is downloaded. For the pins saved ({@link SavedPins}),
      * which match a route's name to a model that may not be here.

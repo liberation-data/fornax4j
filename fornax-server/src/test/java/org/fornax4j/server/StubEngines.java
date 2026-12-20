@@ -570,6 +570,8 @@ class StubEngines implements Engines {
 
     @Override public boolean pinned(String model) { return false; }
 
+    @Override public boolean loaded(String model) { return false; }
+
     @Override public String canonical(String model) { return model; }
 
     @Override public String defaultModel(Capability use) {

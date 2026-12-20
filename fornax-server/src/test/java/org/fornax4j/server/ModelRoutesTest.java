@@ -1615,6 +1615,102 @@ class ModelRoutesTest {
         assertEquals(List.of(CHAT), saved());
     }
 
+    /**
+     * A start with a data directory and no saved pins reads no model's files: re-pinning the saved models that
+     * are loaded goes over the saved pins, not over every model on disk (#1122).
+     */
+    @Test void aStartWithNoSavedPinsReadsNoModel() throws Exception {
+        var read = new CopyOnWriteArrayList<String>();
+        made = f -> f.voices = found -> { read.add(found.id()); return List.of(); };
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(List.of(), read, "no model's files read at start");
+    }
+
+    /** A start with a data directory and no saved pins doesn't ask its engines for their listing (#1122). */
+    @Test void aStartWithNoSavedPinsAsksForNoListing() throws Exception {
+        var listings = new java.util.concurrent.atomic.AtomicInteger();
+        var stub = new StubEngines() {
+            @Override public List<Listed> models() { listings.incrementAndGet(); return super.models(); }
+        };
+        var other = FornaxServer.builder().port(0).engines(stub).dataDir(data).log(logged::add).build().start();
+        try { assertEquals(0, listings.get(), "nothing listed at start"); }
+        finally { other.close(); }
+    }
+
+    /**
+     * A saved pin of a model the server starts with ({@code -m}) is pinned once it is loaded, and of the models on disk
+     * only that one is read for it (#1122).
+     */
+    @Test void aSavedPinOfAModelItStartsWithIsPinnedReadingNoOther() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"" + CHAT + "\"]}");
+        var asked = new java.util.concurrent.atomic.AtomicInteger();
+        var read = new CopyOnWriteArrayList<String>();
+        made = f -> {
+            f.extra = found -> asked.getAndIncrement() == 0 ? 600 * MB : 300 * MB;   // refused at restore, as over the cap
+            f.voices = found -> { read.add(found.id()); return List.of(); };
+        };
+        logged.clear();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(CHAT), false);
+        assertEquals(true, engines.pinned(CHAT), "pinned in the pool");
+        assertEquals(List.of(CHAT), read.stream().distinct().toList(), "no other model read");
+        assertEquals(List.of(CHAT), saved());
+    }
+
+    /**
+     * A model the server starts with by another name than the id its pin is saved by (a catalogue alias, here in
+     * capitals) is still found loaded by that id, and pinned once loaded (#1122).
+     */
+    @Test void aSavedPinOfAModelItStartsWithByAnotherNameIsPinned() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"" + CHAT + "\"]}");
+        var asked = new java.util.concurrent.atomic.AtomicInteger();
+        made = f -> f.extra = found -> asked.getAndIncrement() == 0 ? 600 * MB : 300 * MB;   // refused at restore
+        logged.clear();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(CHAT.toUpperCase(java.util.Locale.ROOT)), false);
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("not pinning " + CHAT + " again")), logged.toString());
+        assertEquals(true, engines.pinned(CHAT), "pinned in the pool");
+        assertEquals(List.of(CHAT), saved());
+    }
+
+    /**
+     * {@code pinLoaded} pins a saved model only if it is loaded and not pinned: one not loaded, and one pinned already,
+     * are left, and one saved is the only one asked about (#1122).
+     */
+    @Test void pinLoadedPinsOnlyTheSavedThatAreLoadedAndNotPinned() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"idle\", \"held\", \"wanted\"]}");
+        var stub = new StubEngines() {
+            @Override public boolean loaded(String model) { return !model.equals("idle"); }
+            @Override public boolean pinned(String model) { return model.equals("held"); }
+        };
+        var pins = new SavedPins(data, logged::add);
+        pins.restore(stub);
+        stub.managed.clear();
+        pins.pinLoaded(stub);
+        assertEquals(List.of("PIN wanted"), stub.managed);
+    }
+
+    /** A saved model that is loaded but can't be pinned fails the start, naming the model (#1122). */
+    @Test void pinLoadedFailsForASavedModelThatCantBePinned() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"wanted\"]}");
+        var refuse = new java.util.concurrent.atomic.AtomicBoolean();
+        var stub = new StubEngines() {
+            @Override public boolean loaded(String model) { return true; }
+            @Override public Listed manage(String model, LocalProvider.Action action, int contextLength) {
+                if (refuse.get()) throw new IllegalStateException("over the pin cap");
+                return super.manage(model, action, contextLength);
+            }
+        };
+        var pins = new SavedPins(data, logged::add);
+        pins.restore(stub);
+        refuse.set(true);
+        var e = assertThrows(IllegalStateException.class, () -> pins.pinLoaded(stub));
+        assertTrue(e.getMessage().startsWith("wanted is saved as pinned"), e.getMessage());
+        assertTrue(e.getMessage().contains("over the pin cap"), e.getMessage());
+    }
+
     // ---- context sizes ----
 
     /** The trained window of the test's language models' files ({@link ProviderEnginesTest#header}). */
