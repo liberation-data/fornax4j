@@ -267,6 +267,23 @@ class GateTest {
         assertEquals(1, runtime.pool().entries().stream().filter(ModelPool.Entry::pinned).count(), "pinned by the call");
     }
 
+    /**
+     * A call's pin of a model its host keeps pinned is decided where it pins it: not again once the model is pinned,
+     * loaded and well, which a pin would leave as it is; the call's own use is decided each time.
+     */
+    @Test void aCallDecidesNoPinOfAModelPinnedAlready() throws Exception {
+        String local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString();
+        List<Gate.Kind> kinds = new CopyOnWriteArrayList<>();
+        gate((model, kind) -> kinds.add(kind));
+        runtime.savedPins(id -> true);
+        chat(local);
+        assertEquals(1, runtime.pool().entries().stream().filter(ModelPool.Entry::pinned).count(), "pinned by the call");
+        assertEquals(1, kinds.stream().filter(k -> k == Gate.Kind.PIN).count(), kinds.toString());
+        chat(local);
+        assertEquals(1, kinds.stream().filter(k -> k == Gate.Kind.PIN).count(), "not decided again: " + kinds);
+        assertEquals(2, kinds.stream().filter(k -> k == Gate.Kind.RUN).count(), kinds.toString());
+    }
+
     /** A reference, and a path to its file in the Hub cache: one model, decided on alike, and loaded once. */
     @Test void twoNamesForTheSameFileShareOneLoadedModel() throws Exception {
         Path link = cachedReference();

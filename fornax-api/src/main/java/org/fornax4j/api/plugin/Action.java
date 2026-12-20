@@ -9,8 +9,8 @@ import java.util.Objects;
  * <p>Every kind reaches {@code decide}, for requests and for the server's own callers ({@code (server)},
  * {@code (plugin NAME)}) alike: a listing asks {@code info} for each model it lists, a start with models asks
  * {@code load}, and so on, so a policy answers each kind, not only {@code run}. A request's load of a model the server
- * keeps pinned asks {@code pin} as {@code (server)}, with the request's id: the pin is the server's setting, and one
- * refused leaves the request's model loaded unpinned. Each value of {@code kind} and
+ * keeps pinned, and that isn't pinned now, asks {@code pin} as {@code (server)}, with the request's id: the pin is the
+ * server's setting, and one refused leaves the request's model loaded unpinned. Each value of {@code kind} and
  * {@code use} below is one this server gives; a later release can add one, so a policy should refuse a value it
  * doesn't know rather than allow it:
  *

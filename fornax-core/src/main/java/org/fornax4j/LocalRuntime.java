@@ -1233,12 +1233,15 @@ public final class LocalRuntime implements AutoCloseable {
     /**
      * Whether a call pins the model {@link #forCall} gave it before it leases it ({@link #savedPins}): the one place
      * a call's load becomes a pin, so that every call, whatever it is for, loads such a model alike. Decided on each
-     * such call, as its host has it decided ({@link #savedPins(java.util.function.Predicate,
+     * such call that would pin it, as its host has it decided ({@link #savedPins(java.util.function.Predicate,
      * java.util.function.ToIntFunction, java.util.function.BiPredicate)}): false for a pin not applied, which the call's
-     * load is then not, and which the next such call decides again.
+     * load is then not, and which the next such call decides again; and false, with nothing decided, for a model
+     * pinned, loaded and well already, which a pin would leave as it is.
      */
     public boolean pinsOnCall(Found f) {
         if (settings.loading() != Loading.ON_REQUEST || !savedPinned.test(f.id())) return false;
+        ModelPool.Entry e = entry(f.key());
+        if (e != null && e.pinned() && e.loaded() && !pool.failed(poolKey(f.key()))) return false;
         return savedPinDecided.test(f.id(), () -> decideFor(f, Gate.Kind.PIN));
     }
 

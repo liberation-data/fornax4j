@@ -577,7 +577,7 @@ class AccessTest {
     /**
      * A request's load of a model the server keeps pinned pins it as the server's own work: the pin decided and
      * recorded as {@code (server)}, with the request's id, though only the server may pin; the request's own use of the
-     * model decided as its caller's.
+     * model decided as its caller's. Once it is pinned, a request's load decides no pin.
      */
     @Test void aRequestsSavedPinIsDecidedAndRecordedAsTheServers() throws Exception {
         withRulesAndASavedPin();
@@ -604,6 +604,13 @@ class AccessTest {
         assertEquals(List.of(asked.get(pin)), server.actions());
         assertEquals(Event.Outcome.COMPLETED, server.outcome());
         assertTrue(alice.actions().stream().noneMatch(a -> a.kind().equals("pin")), alice.actions().toString());
+        // pinned now: the next request's load leaves the pin as it is, so it decides and records none
+        assertEquals(200, chatAs(CHAT, "alice").statusCode());
+        Event next = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(next, "the request's record");
+        assertEquals("alice", next.caller().name());
+        assertNull(records.poll(200, TimeUnit.MILLISECONDS), "no (server) record for a pin left as it is");
+        assertEquals(1, asked.stream().filter(a -> a.kind().equals("pin")).count(), asked.toString());
     }
 
     /**
