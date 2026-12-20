@@ -1,8 +1,9 @@
 // A chat's response has llama-server's "timings" (#1086), measured in the engine, serial and in a batched handle's slots:
 // every field, its counts the usage's (prompt_n the prompt's tokens less those kept, cache_n those kept, predicted_n the
 // reply's), its prompt's read timed, and its generation timed once it has more than one token. A second chat with the
-// same prompt keeps its start, and reads less. Through the built library, on the CPU, on a made-up model that chats
-// (log_gguf.py).
+// same prompt keeps its start, and reads less. A read stopped part-way counts only the tokens it read, a request
+// cancelled before its first step none, and a raw prompt in a slot has them too. Through the built library, on the
+// CPU, on a made-up model that chats (log_gguf.py).
 //   timings_test <libfornax_llama.so> <model.gguf>
 #include <dlfcn.h>
 #include <cmath>
@@ -60,13 +61,16 @@ int main(int argc, char ** argv) {
     auto batched = (void * (*)(const char *, int, int, int, int)) dlsym(lib, "fornax_llama_create_batched");
     auto chat = (int (*)(void *, const char *, void *, void *, char **)) dlsym(lib, "fornax_llama_chat_json");
     auto add = (int (*)(void *, const char *, int *)) dlsym(lib, "fornax_llama_batch_add_json");
+    auto add_raw = (int (*)(void *, const char *, int, float, float, float, unsigned, int *))
+            dlsym(lib, "fornax_llama_batch_add_raw");
+    auto cancel = (void (*)(void *, int)) dlsym(lib, "fornax_llama_batch_cancel");
     using piece_cb = int (*)(int, const char *, size_t, void *);
     using done_cb = void (*)(int, int, const char *, void *);
     auto step = (int (*)(void *, piece_cb, done_cb, void *)) dlsym(lib, "fornax_llama_batch_step");
     auto destroy = (void (*)(void *)) dlsym(lib, "fornax_llama_destroy");
     auto release = (void (*)(void *)) dlsym(lib, "fornax_llama_free");
     auto err = (const char * (*)()) dlsym(lib, "fornax_llama_last_error");
-    if (!create || !batched || !chat || !add || !step || !destroy || !release || !err) { printf("a symbol is missing\n"); return 2; }
+    if (!create || !batched || !chat || !add || !add_raw || !cancel || !step || !destroy || !release || !err) { printf("a symbol is missing\n"); return 2; }
     // a prompt of more than a ubatch (512 tokens), so that a second chat keeps its first whole ubatch (#1043)
     const std::string req = "{\"messages\": [{\"role\": \"user\", \"content\": \"" + std::string(1100, 'a')
             + "\"}], \"max_tokens\": 4, \"seed\": 7}";
@@ -83,6 +87,22 @@ int main(int argc, char ** argv) {
         release(out);
     }
     check(kept[0] == 0 && kept[1] > 0, "serial: the second chat keeps the first's prompt start", "");
+    {
+        // stopped at its first chance, after its first ubatch: of another prompt, so none of it is kept
+        const std::string other = "{\"messages\": [{\"role\": \"user\", \"content\": \"" + std::string(1100, 'b')
+                + "\"}], \"max_tokens\": 4}";
+        using token_cb = int (*)(const char *, size_t, void *);
+        token_cb stop = [](const char *, size_t, void *) { return 1; };
+        char * out = nullptr;
+        int rc = chat(h, other.c_str(), (void *) stop, nullptr, &out);
+        if (rc != 0 || !out) { printf("chat: %d %s\n", rc, err()); return 2; }
+        const std::string r = out;
+        release(out);
+        const size_t t = r.find("\"timings\":");
+        check(t != std::string::npos && number(r, "cache_n", t) == 0 && number(r, "prompt_n", t) == 512
+                      && number(r, "prompt_tokens") > 512 && number(r, "prompt_ms", t) > 0,
+              "serial: a read stopped part-way counts the tokens it read", r);
+    }
     destroy(h);
 
     h = batched(argv[2], 0, 2048, 2, 1);
@@ -104,6 +124,33 @@ int main(int argc, char ** argv) {
     for (size_t i = 0; i < done.responses.size() && i < 4; i++)
         slot_kept[i] = timings(done.responses[i], "slots, chat " + std::to_string(i + 1));
     check(slot_kept[0] == 0 && slot_kept[1] > 0, "slots: the second chat keeps the first's prompt start", "");
+
+    // cancelled before its first step: nothing read, nothing timed
+    done.responses.clear();
+    int seq;
+    if (add(h, request, &seq) != 0) { printf("batch_add_json: %s\n", err()); return 2; }
+    cancel(h, seq);
+    for (int n = 0; n < 200 && step(h, nullptr, on_done, &done) > 0; n++) {}
+    {
+        const std::string r = done.responses.empty() ? "" : done.responses[0];
+        const size_t t = r.find("\"timings\":");
+        check(done.responses.size() == 1 && t != std::string::npos && number(r, "prompt_n", t) == 0
+                      && number(r, "prompt_ms", t) == 0 && number(r, "predicted_n", t) == 0,
+              "slots: a request cancelled before its first step read nothing", r);
+    }
+
+    // a raw prompt: its usage's counts, none kept
+    done.responses.clear();
+    if (add_raw(h, std::string(600, 'c').c_str(), 4, 0.0f, 1.0f, 0.0f, 7, &seq) != 0) { printf("batch_add_raw: %s\n", err()); return 2; }
+    for (int n = 0; n < 200 && step(h, nullptr, on_done, &done) > 0; n++) {}
+    {
+        const std::string r = done.responses.empty() ? "" : done.responses[0];
+        const size_t t = r.find("\"timings\":");
+        check(done.responses.size() == 1 && t != std::string::npos && number(r, "cache_n", t) == 0
+                      && number(r, "prompt_n", t) == number(r, "prompt_tokens")
+                      && number(r, "predicted_n", t) == number(r, "completion_tokens") && number(r, "prompt_ms", t) > 0,
+              "slots: a raw prompt's timings", r);
+    }
     destroy(h);
     printf("%s\n", bad ? "FAILED" : "all ok");
     return bad;

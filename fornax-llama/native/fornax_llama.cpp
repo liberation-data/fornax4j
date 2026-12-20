@@ -1012,11 +1012,12 @@ bool chat_feed(const llama_vocab * vocab, common_chat_session & session, llama_t
 
 // The response JSON: the parsed message (content, reasoning, tool calls), why it ended, and the token counts: of the
 // prompt's, `cached` were kept from the request before (#1043); and with them llama-server's "timings" (#1086): `read`
-// of the prompt's tokens were read, the rest kept, or all of them for a prompt with media, which keeps none.
+// of the prompt's tokens were read after those kept (fewer than the rest for a read stopped part-way), or all of them
+// for a prompt with media, which keeps none.
 // With lp (a request with logprobs), "logprobs": the content's tokens, as logprobs.content lists them; the content the
 // parser gives only at the end places the tokens still pending, and what it hasn't placed then never was content.
-std::string chat_response(common_chat_session & session, std::string finish, int n_prompt, int cached, int generated,
-                          chat_logprobs * lp, const request_times & times) {
+std::string chat_response(common_chat_session & session, std::string finish, int n_prompt, int cached, int read,
+                          int generated, chat_logprobs * lp, const request_times & times) {
     common_chat_msg msg = session.finish();
     if (lp) place_logprobs(*lp, msg.content);
     msg.role = "assistant";
@@ -1031,7 +1032,7 @@ std::string chat_response(common_chat_session & session, std::string finish, int
     usage["completion_tokens"] = (int64_t) generated;
     usage["prompt_tokens_details"] = common_json{{"cached_tokens", (int64_t) cached}};  // as OpenAI counts them
     res["usage"] = usage;
-    res["timings"] = chat_timings(times, cached, n_prompt - cached, generated);
+    res["timings"] = chat_timings(times, cached, read, generated);
     if (lp) res["logprobs"] = logprobs_json(lp->placed.begin(), lp->placed.end());
     return res.dump();
 }
@@ -1081,6 +1082,7 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
         int pos = 0, generated = 0, cells = 0;  // cells: of the context used (more than pos after an M-RoPE image)
         std::vector<llama_token> cur;  // the prompt's tokens to decode: none when it went in with its media
         int cached = 0;                // its first tokens, kept from the chat before
+        int read = n_prompt;           // of the rest, those read: fewer for a read stopped part-way
         request_times times;
         times.started();               // its prompt's read begins: its media's, or what isn't kept of its tokens
         if (with_media) {
@@ -1089,6 +1091,7 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
             cached = keep_start(h, 0, prompt, kept_tokens(h, 0, prompt));
             cur.assign(prompt.begin() + cached, prompt.end());
             pos = cells = cached;
+            read = n_prompt - cached;
         }
         bool prompt_in = with_media;
         while (true) {
@@ -1099,7 +1102,10 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
                 int r = decode(h, cur.data(), (int) cur.size(), pos, cb, user, &done);
                 if (r == DECODE_STOPPED) {
                     // stopped while it read the prompt: the ubatches read are a whole read's, for the next to keep
-                    if (!prompt_in) keep_prompt(h, 0, prompt, (size_t) (cached + done));
+                    if (!prompt_in) {
+                        keep_prompt(h, 0, prompt, (size_t) (cached + done));
+                        read = done;
+                    }
                     break;
                 }
                 if (r != 0) return fail("llama_process failed: " + std::to_string(r), 3);
@@ -1122,7 +1128,7 @@ int chat_json_impl(fornax_llama * h, const char * request_json, const std::vecto
             cur.assign(1, tok);
         }
 
-        *out_response_json = dup(chat_response(session, finish, n_prompt, cached, generated, lp, times));
+        *out_response_json = dup(chat_response(session, finish, n_prompt, cached, read, generated, lp, times));
         return 0;
     });
 }
@@ -1641,21 +1647,22 @@ void release_slot(fornax_llama * h, int seq, bool keep = false) {
     s = fornax_llama_slot();
 }
 
-// Ends a slot's request with its response (a chat response, or for a raw prompt {"text", "finish_reason", "usage"}).
+// Ends a slot's request with its response (a chat response, or for a raw prompt {"text", "finish_reason", "usage",
+// "timings"}): its prompt's tokens read are those fed, fewer than its prompt's rest for one ended part-way through.
 void finish_slot(fornax_llama * h, int seq, const std::string & finish, fornax_llama_done_cb done, void * user) {
     fornax_llama_slot & s = h->slots[seq];
     std::string res;
     int rc = 0;
     try {
         if (s.session) {
-            res = chat_response(*s.session, finish, (int) s.prompt.size(), s.cached, s.generated,
-                                s.logprobs.top >= 0 ? &s.logprobs : nullptr, s.times);
+            res = chat_response(*s.session, finish, (int) s.prompt.size(), s.cached, (int) s.fed - s.cached,
+                                s.generated, s.logprobs.top >= 0 ? &s.logprobs : nullptr, s.times);
         } else {
             common_json r = common_json::object();
             r["text"] = s.text;
             r["finish_reason"] = finish;
             r["usage"] = {{"prompt_tokens", (int64_t) s.prompt.size()}, {"completion_tokens", (int64_t) s.generated}};
-            r["timings"] = chat_timings(s.times, s.cached, (int) s.prompt.size() - s.cached, s.generated);
+            r["timings"] = chat_timings(s.times, s.cached, (int) s.fed - s.cached, s.generated);
             res = r.dump();
         }
     } catch (const std::exception & e) {
