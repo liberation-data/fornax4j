@@ -1617,7 +1617,7 @@ console's code page). It's normalised so every language gets the same folder in 
 4. replace each code point outside `[a-z0-9-]` with one `-`;
 5. if nothing is left, use `localhost`.
 
-`Jaspers-Mac-mini.local` is `jaspers-mac-mini`, `Café-Box.lan` is `caf--box`, and `\u3000ws` (an ideographic space,
+`Studio-Mac-mini.local` is `studio-mac-mini`, `Café-Box.lan` is `caf--box`, and `\u3000ws` (an ideographic space,
 not stripped) is `-ws`. In Java, `ServerDiscovery.hostName()` and `normalizeHost(name)` do this; the test vectors are in
 fornax-api's `ServerDiscoveryTest`.
 
