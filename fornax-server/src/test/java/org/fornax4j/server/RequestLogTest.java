@@ -152,7 +152,8 @@ class RequestLogTest {
 
     /**
      * A finished chat's line has every part, in order, and never its content, its caller or its key; the request's
-     * own line keeps its key. The reply has llama-server's timings, from the same figures (#1086).
+     * own line keeps its key. Its read is the engine's, as are the reply's timings, carried on as the engine gave them;
+     * its time to first token its end less the engine's generation (#1086).
      */
     @Test void aFinishedChatLogsWhereItsTimeWent() throws Exception {
         server.close();
@@ -167,19 +168,15 @@ class RequestLogTest {
         assertEquals(200, r.statusCode(), r.body());
         String line = chatLine();
         assertTrue(line.matches("chat qwen3-4b interactive finished " + ARRIVED + " queued 1\\.50s prompt 7 kept 5 read "
-                + TIME + " first " + TIME + " generated 3 total " + TIME), line);
+                + "4\\.21s first " + TIME + " generated 3 total " + TIME), line);
         for (String never : List.of("secret", "Hel", "key", "default", "the-key")) assertFalse(line.contains(never), line);
         assertTrue(lineAfterTime("POST", "/v1/chat/completions", 200).endsWith(" interactive key=default"));
 
-        Object t = get(org.fornax4j.Json.parse(r.body()), "timings");
-        assertEquals(5L, get(t, "cache_n"));
-        assertEquals(2L, get(t, "prompt_n"), "those read: the prompt's 7 less the 5 kept");
-        assertEquals(3L, get(t, "predicted_n"));
-        assertTrue(((Number) get(t, "prompt_ms")).doubleValue() >= 15, t.toString());   // a piece's delay before the first
-        assertTrue(((Number) get(t, "predicted_ms")).doubleValue() >= 30, t.toString());  // and two more after it
-        assertEquals(List.of("cache_n", "prompt_n", "prompt_ms", "prompt_per_token_ms", "prompt_per_second", "predicted_n",
-                "predicted_ms", "predicted_per_token_ms", "predicted_per_second"),
-                List.copyOf(((java.util.Map<?, ?>) t).keySet()), "llama-server's names, in its order");
+        // the pieces took 60 ms, the engine says its generation took 1.5: its first token came about 58 ms in, or later
+        var first = java.util.regex.Pattern.compile(" first (\\d+\\.\\d\\d)s").matcher(line);
+        assertTrue(first.find() && Double.parseDouble(first.group(1)) >= 0.05, line);
+        assertEquals(org.fornax4j.Json.parse(engines.timings), get(org.fornax4j.Json.parse(r.body()), "timings"),
+                "the engine's, as it gave them");
     }
 
     static Object get(Object doc, Object... path) { return org.fornax4j.Json.get(doc, path); }
@@ -206,7 +203,7 @@ class RequestLogTest {
         for (Object e : events.subList(0, events.size() - 1)) assertNull(get(e, "timings"), e.toString());
         String line = chatLine();
         assertTrue(line.matches("chat qwen3-4b background finished " + ARRIVED + " queued 0\\.00s load 0\\.10s prompt 7 "
-                + "read " + TIME + " first " + TIME + " generated 3 total " + TIME), line);
+                + "read 4\\.21s first " + TIME + " generated 3 total " + TIME), line);
 
         logged.clear();
         var plain = send("POST", "/v1/chat/completions", "{\"stream\": true, \"messages\": [{\"role\": \"user\", "
@@ -214,6 +211,20 @@ class RequestLogTest {
         var last = events(plain.body()).getLast();
         assertEquals("stop", get(last, "choices", 0, "finish_reason"));
         assertEquals(3L, get(last, "timings", "predicted_n"), "on the finish reason's chunk, with no usage asked for");
+    }
+
+    /** An engine that times nothing (jitllm): no timings in the reply, and no read or first in the line, not guessed. */
+    @Test void anEngineWithNoTimingsHasNone() throws Exception {
+        engines.timings = null;
+        var r = send("POST", "/v1/chat/completions", CHAT, null);
+        assertEquals(200, r.statusCode());
+        assertNull(get(org.fornax4j.Json.parse(r.body()), "timings"));
+        assertTrue(chatLine().matches("chat qwen3-4b interactive finished " + ARRIVED + " queued 0\\.00s prompt 7 generated 3 "
+                + "total " + TIME), chatLine());
+        logged.clear();
+        var s = send("POST", "/v1/chat/completions", "{\"stream\": true, \"messages\": [{\"role\": \"user\", "
+                + "\"content\": \"Hi\"}]}", null);
+        for (Object e : events(s.body())) assertNull(get(e, "timings"), e.toString());
     }
 
     /** A refusal and a failure, a streamed one's mid-stream too, though its status went out as 200. */
@@ -230,8 +241,8 @@ class RequestLogTest {
         engines.failure = new IllegalStateException("the engine failed");
         engines.failAfter = 1;
         assertEquals(500, send("POST", "/v1/chat/completions", CHAT, null).statusCode());
-        assertTrue(chatLine().matches("chat qwen3-4b interactive failed 500 " + ARRIVED + " queued 0\\.00s read " + TIME
-                + " first " + TIME + " total " + TIME), chatLine());
+        assertTrue(chatLine().matches("chat qwen3-4b interactive failed 500 " + ARRIVED + " queued 0\\.00s total " + TIME),
+                chatLine());
 
         logged.clear();
         var r = send("POST", "/v1/chat/completions", "{\"stream\": true, \"messages\": [{\"role\": \"user\", "
@@ -277,7 +288,7 @@ class RequestLogTest {
                     text.append(new String(b, 0, n, java.nio.charset.StandardCharsets.UTF_8));
             });
             assertTrue(chatLine().matches("chat qwen3-4b interactive gone while generating " + ARRIVED
-                    + " queued 0\\.00s read " + TIME + " first " + TIME + " total " + TIME), chatLine());
+                    + " queued 0\\.00s total " + TIME), chatLine());
         } finally {
             Sse.keepAliveMillis = 3_000;
         }

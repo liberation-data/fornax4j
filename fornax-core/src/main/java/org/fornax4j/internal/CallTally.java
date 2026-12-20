@@ -19,7 +19,9 @@ import java.util.Objects;
  *
  * <p>It keeps when the request's first engine call started its work ({@link #started}: its model leased and its turn of
  * the gate given, after its waits for them and its load, which it adds up) and when the first of them gave its first
- * output ({@link #firstOutput}: a chat's first piece): what a server's chat line and its {@code timings} are made from.
+ * output ({@link #firstOutput}: a chat's first piece): what a server's chat line tells a client that went away by,
+ * whether its call was waiting, reading its prompt or generating. The engine's own times of a prompt's read and a
+ * reply's generation come with its reply, not here (fornax-llama's {@code timings}).
  *
  * <p>Internal plumbing for Fornax4j's own modules, public only because they are other modules; not an API for
  * applications, and it may change in any release.

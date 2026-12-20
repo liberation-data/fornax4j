@@ -278,10 +278,12 @@ went out); `refused 400` (with the status) for a request refused; or `failed 500
 streamed reply's after its start too, though its status went out as 200. Then when it arrived (UTC), and, each where
 it is known: `queued`, its wait for its model (another request using it, or room for it) and its turn of the GPU;
 `load`, its model's load, if it had one; `prompt`, the prompt's tokens; `kept`, those kept from the model's last chat
-(`cached_tokens`); `read`, from its work's start to its first output; `first`, from its arrival to its first output;
-`generated`, the reply's tokens; `total`, from its arrival to its end; and its parks and starved steps, as the request
-line has them. `read` and `first` are timed as `timings` are, below. (Next release, 0.4.7: until then there is no chat
-line.)
+(`cached_tokens`); `read`, the prompt's read, the engine's `prompt_ms`; `first`, from its arrival to its first token
+(its end less the engine's `predicted_ms`); `generated`, the reply's tokens; `total`, from its arrival to its end; and
+its parks and starved steps, as the request line has them. `read` and `first` are the engine's own figures, as
+`timings` are (below), and left out where it gives none (jitllm). `first` less `queued`, `load` and `read` is the time
+before the engine started on the prompt: its template's rendering and, with `--parallel` above 1, its wait for a slot.
+(Next release, 0.4.7: until then there is no chat line.)
 
 ### Chat completions
 
@@ -340,11 +342,11 @@ A reply also has llama-server's `timings` (the streamed one's last chunk: the us
 the one with the finish reason): `cache_n`, the prompt's tokens kept, `prompt_n`, those read, `prompt_ms`, from the
 start of the model's work to its first output, `prompt_per_token_ms` and `prompt_per_second`; then `predicted_n`, the
 reply's tokens, `predicted_ms`, from its first output to its end, `predicted_per_token_ms` and
-`predicted_per_second`, counted over the tokens after the first, as llama-server counts them. They are timed by the
-server around the engine, so `prompt_ms` includes the first token's own step, and with `--parallel` above 1 a wait
-for a slot. A reply that isn't streamed hands on only its content as it comes, so for a thinking model or a reply that
-is only tool calls, its first output is later than the end of its prompt's read. (Next release, 0.4.7: until then
-there are no `timings`.)
+`predicted_per_second`, counted over the tokens after the first, as llama-server counts them. The engine times them
+as llama-server's slots do: the read from when it starts on the prompt (with `--parallel` above 1, once the request has
+a slot and room in a step) to its first token, the generation from that token to the last, whether or not the reply
+is streamed, its thinking and tool calls included. jitllm times nothing, and its replies have no `timings`. (Next
+release, 0.4.7: until then there are no `timings`.)
 `logprobs: true` gives each token of the reply's content with its log-probability, in `choices[].logprobs.content`
 as OpenAI's, and `top_logprobs` (0 to 20; above 0 only with `logprobs: true`, as OpenAI's) its likeliest alternatives too:
 `{"token", "logprob", "bytes", "top_logprobs": [{"token", "logprob", "bytes"}, ...]}`, likeliest first. Streamed, each

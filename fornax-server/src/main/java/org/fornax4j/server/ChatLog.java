@@ -15,34 +15,45 @@ import java.util.concurrent.CancellationException;
  * One chat request's line in the server's log, said when it ends, for telling why a turn was slow (#1086):
  * {@code chat qwen3-4b interactive finished arrived 2026-12-21T09:14:03.120Z queued 0.00s prompt 25830 kept 25000
  * read 4.21s first 4.35s generated 312 total 9.80s parked 3.0s/2 starved 1}. Never the request's content, its
- * caller or its key. Its figures, and the reply's {@code timings} ({@link #timings}), come from the request's
- * {@link CallTally}, which the engine call tells when its work starts and when it gives its first output, and from the
- * engine's usage.
+ * caller or its key.
+ *
+ * <p>What the engine measures comes from the engine: its usage's token counts, and its {@code timings}, llama-server's
+ * (fornax-llama's engine times a request's prompt read and its generation as llama-server's slots do), which the reply
+ * carries on as they are. What only the server knows is the server's: when the request arrived, its wait for its
+ * model and its turn of the GPU, and its model's load, from the request's {@link CallTally}, which also tells, for a
+ * client that went away, where its call was then.
  *
  * <p>The parts, in order: the model; the class its call ran at; how it ended ({@code finished}; {@code gone while
  * queued}, {@code reading}, {@code generating} or {@code sending}, for a client that left; {@code refused 400}, with
  * the status, for a request the server or the model refused; {@code failed 500}, with the status, for a failure, a
- * streamed reply's mid-stream one too); when it arrived
- * (UTC); then, each only where known: {@code queued}, its wait for its model and its turn of the GPU, and {@code load},
- * its model's load, if it loaded one; {@code prompt}, its prompt's tokens, {@code kept}, those kept from the model's
- * last chat ({@code usage.prompt_tokens_details.cached_tokens}); {@code read}, from its work's start to its first
- * output; {@code first}, from its arrival to its first output; {@code generated}, its reply's tokens; {@code total},
- * from its arrival to its end; and its parks at the GPU's gate and starved steps, as the request line has them.
+ * streamed reply's mid-stream one too); when it arrived (UTC); then, each only where known: {@code queued}, its wait
+ * for its model and its turn of the GPU, and {@code load}, its model's load, if it loaded one; {@code prompt}, its
+ * prompt's tokens, {@code kept}, those kept from the model's last chat
+ * ({@code usage.prompt_tokens_details.cached_tokens}); {@code read}, the engine's {@code prompt_ms}; {@code first},
+ * from its arrival to its first token (its end less the engine's {@code predicted_ms}); {@code generated}, its reply's
+ * tokens; {@code total}, from its arrival to its end; and its parks at the GPU's gate and starved steps, as the request
+ * line has them. {@code first} less {@code queued}, {@code load} and {@code read} is the time before the engine began
+ * to read the prompt: the template's rendering, and on a model with slots its wait for one.
  */
 final class ChatLog {
     private final Instant arrived = Instant.now();
     private final long arrivedAt = System.nanoTime();
     private String model;
     private Object usage;          // the engine's, once it replied
+    private Map<String, Object> timings;   // the engine's, if it gave them
     private long repliedAt = -1;   // when the engine's call returned (System.nanoTime)
     private Throwable failure;     // the first that ended it, if any
 
     /** The model the request named, once read; the log has it with spaces and control characters cut. */
     void model(String model) { this.model = model; }
 
-    /** The engine's call has returned now, with its usage ({@code prompt_tokens} and so on). */
-    void replied(Object usage) {
-        this.usage = usage;
+    /**
+     * The engine's call has returned now, with its reply: its usage ({@code prompt_tokens} and so on) and, from an
+     * engine that times its requests, its {@code timings}.
+     */
+    void replied(Map<String, Object> reply) {
+        usage = reply.get("usage");
+        timings = Json.map(reply.get("timings"));
         repliedAt = System.nanoTime();
     }
 
@@ -52,27 +63,11 @@ final class ChatLog {
     }
 
     /**
-     * llama-server's {@code timings} for the reply, from the tally and the engine's usage: {@code cache_n} (the
-     * prompt's tokens kept), {@code prompt_n} (those read), {@code prompt_ms} (from the work's start to the first
-     * output), {@code prompt_per_token_ms}, {@code prompt_per_second}, {@code predicted_n} (the reply's tokens),
-     * {@code predicted_ms} (from the first output to the end), {@code predicted_per_token_ms} and
-     * {@code predicted_per_second} (over the tokens after the first, which comes with the prompt's read). Null where
-     * they aren't known: no engine call started, none gave an output, or it hasn't replied.
+     * The reply's {@code timings}, llama-server's: the engine's, as it measured them (fornax_llama.cpp:
+     * {@code cache_n}, {@code prompt_n}, {@code prompt_ms}, {@code predicted_n}, {@code predicted_ms} and their rates).
+     * Null for an engine that gives none (jitllm), or before it replied.
      */
-    Map<String, Object> timings(CallTally tally) {
-        if (tally == null || usage == null || tally.startedAt() < 0 || tally.firstOutputAt() < 0) return null;
-        long prompt = count("prompt_tokens"), cached = Math.max(0, count("prompt_tokens_details", "cached_tokens"));
-        long read = Math.max(0, prompt - cached), generated = Math.max(0, count("completion_tokens"));
-        double promptMs = Math.max(0, tally.firstOutputAt() - tally.startedAt()) / 1e6;
-        double predictedMs = Math.max(0, repliedAt - tally.firstOutputAt()) / 1e6;
-        long steps = Math.max(0, generated - 1);
-        return Json.obj("cache_n", cached, "prompt_n", read, "prompt_ms", promptMs,
-                "prompt_per_token_ms", read > 0 ? promptMs / read : 0.0,
-                "prompt_per_second", promptMs > 0 ? read * 1e3 / promptMs : 0.0,
-                "predicted_n", generated, "predicted_ms", predictedMs,
-                "predicted_per_token_ms", steps > 0 ? predictedMs / steps : 0.0,
-                "predicted_per_second", predictedMs > 0 ? steps * 1e3 / predictedMs : 0.0);
-    }
+    Map<String, Object> timings() { return timings; }
 
     /** The line, now: its end. */
     String line(CallTally tally) {
@@ -81,7 +76,8 @@ final class ChatLog {
                 : Priority.forCall(GpuClasses.priority(Capability.CHAT));
         StringBuilder b = new StringBuilder("chat ").append(name(model)).append(' ').append(ran.wire()).append(' ')
                 .append(ending(failure, tally)).append(" arrived ").append(arrived.truncatedTo(ChronoUnit.MILLIS));
-        boolean started = tally != null && tally.startedAt() >= 0, output = tally != null && tally.firstOutputAt() >= 0;
+        boolean started = tally != null && tally.startedAt() >= 0;
+        double readMs = millis("prompt_ms"), predictedMs = millis("predicted_ms");
         if (started) {
             b.append(" queued ").append(seconds(tally.queued().toNanos()));
             if (!tally.loaded().isZero()) b.append(" load ").append(seconds(tally.loaded().toNanos()));
@@ -91,8 +87,8 @@ final class ChatLog {
             long kept = count("prompt_tokens_details", "cached_tokens");
             if (kept >= 0) b.append(" kept ").append(kept);
         }
-        if (started && output) b.append(" read ").append(seconds(tally.firstOutputAt() - tally.startedAt()));
-        if (output) b.append(" first ").append(seconds(tally.firstOutputAt() - arrivedAt));
+        if (readMs >= 0) b.append(" read ").append(seconds((long) (readMs * 1e6)));
+        if (predictedMs >= 0) b.append(" first ").append(seconds(repliedAt - arrivedAt - (long) (predictedMs * 1e6)));
         if (usage != null) b.append(" generated ").append(Math.max(0, count("completion_tokens")));
         b.append(" total ").append(seconds(now - arrivedAt));
         if (tally != null) {
@@ -128,6 +124,11 @@ final class ChatLog {
         model.codePoints().limit(200).forEach(c -> b.appendCodePoint(Character.isWhitespace(c)
                 || Character.isISOControl(c) || Character.getType(c) == Character.FORMAT ? '_' : c));
         return b.toString();
+    }
+
+    /** One of the engine's timings, in milliseconds, -1 where it gave none. */
+    private double millis(String name) {
+        return timings != null && timings.get(name) instanceof Number n ? n.doubleValue() : -1;
     }
 
     /** A count from the engine's usage, -1 where it has none. */

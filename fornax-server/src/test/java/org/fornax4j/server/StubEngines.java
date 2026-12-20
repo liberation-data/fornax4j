@@ -42,6 +42,11 @@ class StubEngines implements Engines {
         if (tally != null) tally.started(queuedFor, load);
     }
 
+    /** The reply's timings, as llama's engine measures them (fornax_llama.cpp), or null for none (jitllm). */
+    volatile String timings = "{\"cache_n\": 0, \"prompt_n\": 7, \"prompt_ms\": 4210.0, \"prompt_per_token_ms\": 601.4, "
+            + "\"prompt_per_second\": 1.66, \"predicted_n\": 3, \"predicted_ms\": 1.5, \"predicted_per_token_ms\": 0.75, "
+            + "\"predicted_per_second\": 1333.3}";
+
     /** How long a chat waited for its model and its GPU turn, as it tells its request's tally. */
     volatile java.time.Duration queuedFor = java.time.Duration.ZERO;
     /** The usage's prompt_tokens_details.cached_tokens, as llama's chats count them, or null for none (other engines). */
@@ -193,6 +198,7 @@ class StubEngines implements Engines {
                 + (toolCalls == null ? "" : ", \"tool_calls\": " + toolCalls) + "}, \"finish_reason\": \"" + finish
                 + "\", \"usage\": {\"prompt_tokens\": 7, \"completion_tokens\": " + pieces.size()
                 + (cachedTokens == null ? "" : ", \"prompt_tokens_details\": {\"cached_tokens\": " + cachedTokens + "}") + "}"
+                + (timings == null ? "" : ", \"timings\": " + timings)
                 + (logprobs ? ", \"logprobs\": [" + String.join(", ", tokens) + "]" : "") + "}";
     }
 

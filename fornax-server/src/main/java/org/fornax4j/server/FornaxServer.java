@@ -951,7 +951,7 @@ public final class FornaxServer implements AutoCloseable {
             if (watch.gone()) throw new CancellationException("the client has gone");
         } finally { generating.remove(stopper); }
         Map<String, Object> r = Json.map(org.fornax4j.Json.parse(res));
-        line.replied(r.get("usage"));
+        line.replied(r);
         Map<String, Object> message = Json.map(r.get("message"));
         uniqueToolCallIds(message);
         Object finish = r.get("finish_reason");
@@ -964,7 +964,7 @@ public final class FornaxServer implements AutoCloseable {
         Map<String, Object> reply = Json.obj("id", id, "object", "chat.completion", "created", created, "model", req.model(),
                 "choices", List.of(Json.obj("index", 0, "message", message, "logprobs", logprobs, "finish_reason", finish)),
                 "usage", usage(r.get("usage")));
-        Map<String, Object> timings = line.timings(CallTally.current());
+        Map<String, Object> timings = line.timings();
         if (timings != null) reply.put("timings", timings);   // as llama-server's
         json(ex, 200, reply);
     }
@@ -1024,7 +1024,7 @@ public final class FornaxServer implements AutoCloseable {
             stops.finish();
             if (stopper.requested() && !stops.stopped()) throw new CancellationException("the client has gone");
             Map<String, Object> r = Json.map(org.fornax4j.Json.parse(res));
-            line.replied(r.get("usage"));
+            line.replied(r);
             Map<String, Object> message = Json.map(r.get("message"));
             uniqueToolCallIds(message);
             if (!reasoned[0] && message.get("reasoning_content") instanceof String s && !s.isEmpty())
@@ -1032,7 +1032,7 @@ public final class FornaxServer implements AutoCloseable {
             calls.rest(Json.list(message.get("tool_calls")));
             if (!roleSent[0]) delta.accept(Json.obj("content", ""));
             // llama-server's timings on the last chunk: the usage's, if it is asked for, else the finish reason's
-            Map<String, Object> timings = line.timings(CallTally.current());
+            Map<String, Object> timings = line.timings();
             Map<String, Object> last = chunk(id, created, req.model(), Json.obj(), null, stops.stopped() ? "stop" : r.get("finish_reason"));
             if (req.includeUsage()) {
                 sse.data(last);
