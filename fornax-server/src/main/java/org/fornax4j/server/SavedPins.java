@@ -188,22 +188,26 @@ final class SavedPins {
     }
 
     /**
-     * After the models the server starts with loaded: pins each that is saved as pinned but isn't pinned (its pin
-     * couldn't be honoured at {@link #restore}, as one over the pin cap), as their load is a pin.
+     * After the models the server starts with loaded: pins each that is saved as pinned, is loaded or loading
+     * ({@link Engines#loaded}) and isn't pinned (its pin couldn't be honoured at {@link #restore}, as one over the pin
+     * cap), as their load is a pin, in the order saved. It goes over the saved pins, not the models {@link
+     * Engines#models} lists, so a start with none saved reads no model's files.
      *
      * @throws IllegalStateException for one that can't be pinned, which fails the start, as a model it starts with that
      *                               won't load does
      */
     void pinLoaded(Engines engines) {
-        for (var m : engines.models()) {
+        List<String> saved;
+        synchronized (this) { saved = List.copyOf(ids); }
+        for (String id : saved) {
             if (closed) return;
-            if (m.state().status() == Engines.Status.NOT_LOADED || m.pinned() || !saved(m.id())) continue;
+            if (engines.pinned(id) || !engines.loaded(id)) continue;
             try {
-                Engines.Listed pinned = engines.manage(m.id(), LocalProvider.Action.PIN);
+                Engines.Listed pinned = engines.manage(id, LocalProvider.Action.PIN);
                 changed(engines, pinned.id(), LocalProvider.Action.PIN, 0, pinned.contextLength());
             }
             catch (RuntimeException e) {
-                throw new IllegalStateException(m.id() + " is saved as pinned, so it loads only as a pin, and it can't be "
+                throw new IllegalStateException(id + " is saved as pinned, so it loads only as a pin, and it can't be "
                         + "pinned: " + e.getMessage(), e);
             }
         }

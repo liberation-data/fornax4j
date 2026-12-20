@@ -1615,6 +1615,48 @@ class ModelRoutesTest {
         assertEquals(List.of(CHAT), saved());
     }
 
+    /**
+     * A start with a data directory and no saved pins reads no model's files: re-pinning the saved models that
+     * are loaded goes over the saved pins, not over every model on disk (#1122).
+     */
+    @Test void aStartWithNoSavedPinsReadsNoModel() throws Exception {
+        var read = new CopyOnWriteArrayList<String>();
+        made = f -> f.voices = found -> { read.add(found.id()); return List.of(); };
+        restart(LocalRuntime.Loading.ON_REQUEST);
+        assertEquals(List.of(), read, "no model's files read at start");
+    }
+
+    /** A start with a data directory and no saved pins doesn't ask its engines for their listing (#1122). */
+    @Test void aStartWithNoSavedPinsAsksForNoListing() throws Exception {
+        var listings = new java.util.concurrent.atomic.AtomicInteger();
+        var stub = new StubEngines() {
+            @Override public List<Listed> models() { listings.incrementAndGet(); return super.models(); }
+        };
+        var other = FornaxServer.builder().port(0).engines(stub).dataDir(data).log(logged::add).build().start();
+        try { assertEquals(0, listings.get(), "nothing listed at start"); }
+        finally { other.close(); }
+    }
+
+    /**
+     * A saved pin of a model the server starts with ({@code -m}) is pinned once it is loaded, and of the models on disk
+     * only that one is read for it (#1122).
+     */
+    @Test void aSavedPinOfAModelItStartsWithIsPinnedReadingNoOther() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"" + CHAT + "\"]}");
+        var asked = new java.util.concurrent.atomic.AtomicInteger();
+        var read = new CopyOnWriteArrayList<String>();
+        made = f -> {
+            f.extra = found -> asked.getAndIncrement() == 0 ? 600 * MB : 300 * MB;   // refused at restore, as over the cap
+            f.voices = found -> { read.add(found.id()); return List.of(); };
+        };
+        logged.clear();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(CHAT), false);
+        assertEquals(true, engines.pinned(CHAT), "pinned in the pool");
+        assertEquals(List.of(CHAT), read.stream().distinct().toList(), "no other model read");
+        assertEquals(List.of(CHAT), saved());
+    }
+
     // ---- context sizes ----
 
     /** The trained window of the test's language models' files ({@link ProviderEnginesTest#header}). */
