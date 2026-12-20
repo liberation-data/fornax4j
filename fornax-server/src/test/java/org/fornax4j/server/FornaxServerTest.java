@@ -645,6 +645,10 @@ class FornaxServerTest {
         assertEquals(List.of(), get(usage, "choices"));
         assertEquals(Map.of("cached_tokens", 5L), get(usage, "usage", "prompt_tokens_details"));
         assertEquals(10L, get(usage, "usage", "total_tokens"));
+
+        engines.cachedTokens = 0;   // nothing kept is still a count, and goes out as one
+        assertEquals(Map.of("cached_tokens", 0L),
+                get(json(post("/v1/chat/completions", "{" + hi + "}")), "usage", "prompt_tokens_details"));
     }
 
     /** An engine that counts no cached tokens (all but llama's) gives replies without prompt_tokens_details, as before. */
