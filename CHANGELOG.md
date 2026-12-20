@@ -7,8 +7,7 @@ second round answers sooner, with the same reply to the last bit. A chat stopped
 one ubatch, and the server notices a client that has gone before it writes anything. The GPU gate bounds how long
 interactive work can starve a batch job, without slowing a chat that is still reading its prompt, and on Vulkan a live
 speech decode no longer waits out an image step. Whoever embeds a `LocalRuntime` can set a `Gate` that decides on every
-use of a model, and resolve a model's name once to its files, each known by its content hash. Fornax4j Studio 0.4.6
-ships on this release.
+use of a model, and resolve a model's name once to its files, each known by its content hash.
 
 ### Behaviour changes
 
@@ -21,8 +20,8 @@ ships on this release.
 - The GPU gate bounds how long a batch call can be starved: one parked more than half of the last 60 s runs its next
   step as soon as no live call is running (`-Dfornax.gpu.starveWindowMs`, 0 for never), though not while an interactive
   call is still before its first output, for at most 60 s. Under steady interactive work a batch job now gets about half
-  the GPU's time, so a live call is likelier to wait on the GPU for the rest of a step. A record pattern on
-  `GpuGate.Stats` and on `GpuGate.Job` names new components; their old constructors are kept. See GPU scheduling below
+  the GPU's time, so a live call more often shares the GPU with a batch step. A record pattern on `GpuGate.Stats` and on
+  `GpuGate.Job` names new components; their old constructors are kept. See GPU scheduling below
   ([#1045](https://github.com/liberation-data/fornax4j/issues/1045),
   [#1097](https://github.com/liberation-data/fornax4j/issues/1097)).
 - On Vulkan, stable-diffusion.cpp's engine keeps at most four GPU submissions in flight (`GGML_VK_MAX_INFLIGHT` sets
@@ -67,12 +66,14 @@ ships on this release.
   (`-Dfornax.gpu.starveWindowMs`, 0 for never) runs its next step as soon as no live call is running, rather than after
   the linger, an interactive call, or a full maxPark. Live work still goes first at each step, and a live call that
   comes during the step starts at once beside it, so the gate makes no live call wait; the GPU may still make it wait
-  for the rest of the step (up to about 18 s beside a FLUX.2 klein step on Vulkan), and starved steps make that more
-  likely. Under steady interactive work, or live work whose calls are shorter than its steps, a batch job now gets about
-  half the GPU's time and finishes in at most about twice its time alone plus a minute. Before, long chat completions
-  sent with no priority, so run as interactive work, held a 20-step FLUX.2 klein image to a step a minute: 26 minutes.
-  Starved steps are logged, counted as `starvedSteps` in the gate's stats and job (`starved_steps` in `/health`), and
-  named in the job's summary line ([#1045](https://github.com/liberation-data/fornax4j/issues/1045)).
+  for the step's work already queued on the device (on Vulkan an image or video step now queues at most four
+  submissions, below: a base.en decode waits 0.5 s at most, a large-v3-turbo decode 2 to 3.5 s; song and stem steps
+  still queue all their work at once), and starved steps make that more likely. Under steady interactive work, or live
+  work whose calls are shorter than its steps, a batch job now gets about half the GPU's time and finishes in at most
+  about twice its time alone plus a minute. Before, long chat completions sent with no priority, so run as interactive
+  work, held a 20-step FLUX.2 klein image to a step a minute: 26 minutes. Starved steps are logged, counted as
+  `starvedSteps` in the gate's stats and job (`starved_steps` in `/health`), and named in the job's summary line
+  ([#1045](https://github.com/liberation-data/fornax4j/issues/1045)).
 - The GPU gate no longer grants a starved batch step while an interactive call is still before its first output, a chat
   reading its prompt: a starved FLUX.2 klein step granted during a 25,830-token prompt's read took 18–19 s rather than
   about 8, and added 7–8 s to the chat's time to first token. The step waits at most 60 s past when it would have run
