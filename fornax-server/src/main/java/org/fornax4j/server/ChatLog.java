@@ -75,7 +75,7 @@ final class ChatLog {
         Priority ran = tally != null && tally.priority() != null ? tally.priority()
                 : Priority.forCall(GpuClasses.priority(Capability.CHAT));
         StringBuilder b = new StringBuilder("chat ").append(name(model)).append(' ').append(ran.wire()).append(' ')
-                .append(ending(failure, tally)).append(" arrived ").append(arrived.truncatedTo(ChronoUnit.MILLIS));
+                .append(ending(failure, tally, repliedAt >= 0)).append(" arrived ").append(arrived.truncatedTo(ChronoUnit.MILLIS));
         boolean started = tally != null && tally.startedAt() >= 0;
         double readMs = millis("prompt_ms"), predictedMs = millis("predicted_ms");
         if (started) {
@@ -102,12 +102,13 @@ final class ChatLog {
     /**
      * How it ended: finished; a client gone, and where its call was then (queued, before its work started; reading,
      * before its first output; generating; or sending, its reply made, as it went out); refused, a status under 500;
-     * or failed, one of 500 or more.
+     * or failed, one of 500 or more. {@code replied}: the engine had replied, so a client gone then (a stream's last
+     * chunks) was gone while its reply went out.
      */
-    static String ending(Throwable failure, CallTally tally) {
+    static String ending(Throwable failure, CallTally tally, boolean replied) {
         if (failure == null) return "finished";
         if (failure instanceof CancellationException)
-            return "gone while " + (tally == null || tally.startedAt() < 0 ? "queued"
+            return "gone while " + (replied ? "sending" : tally == null || tally.startedAt() < 0 ? "queued"
                     : tally.firstOutputAt() < 0 ? "reading" : "generating");
         // the reply made, but the client gone as it went out: a write that failed
         if (failure instanceof java.io.IOException
@@ -121,7 +122,8 @@ final class ChatLog {
     static String name(String model) {
         if (model == null || model.isEmpty()) return "-";
         StringBuilder b = new StringBuilder();
-        model.codePoints().limit(200).forEach(c -> b.appendCodePoint(Character.isWhitespace(c)
+        // a no-break space too, which isWhitespace leaves
+        model.codePoints().limit(200).forEach(c -> b.appendCodePoint(Character.isWhitespace(c) || Character.isSpaceChar(c)
                 || Character.isISOControl(c) || Character.getType(c) == Character.FORMAT ? '_' : c));
         return b.toString();
     }

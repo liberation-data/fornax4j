@@ -27,12 +27,6 @@ import java.util.Objects;
  * applications, and it may change in any release.
  */
 public final class CallTally {
-    /** Work that may throw what its caller throws: a server's route, which throws {@code IOException}. */
-    @FunctionalInterface
-    public interface Work<T, X extends Throwable> {
-        T get() throws X;
-    }
-
     private static final ThreadLocal<CallTally> CURRENT = new ThreadLocal<>();
 
     private Priority priority;   // the rest guarded by this
@@ -43,12 +37,16 @@ public final class CallTally {
     /** The tally bound on this thread; null for none. */
     public static CallTally current() { return CURRENT.get(); }
 
-    /** {@code work} with {@code tally} bound on this thread (null for none), and what was bound before bound again after. */
-    public static <T, X extends Throwable> T call(CallTally tally, Work<T, X> work) throws X {
+    /**
+     * {@code work} with {@code tally} bound on this thread (null for none), and what was bound before bound again after.
+     * A checked exception passes through as it is, as through {@link Priority#where}: a server's route throws
+     * {@code IOException}.
+     */
+    public static <T, X extends Throwable> T call(CallTally tally, Priority.Op<T, X> work) throws X {
         Objects.requireNonNull(work, "work");
         CallTally before = CURRENT.get();
         CURRENT.set(tally);
-        try { return work.get(); }
+        try { return work.call(); }
         finally {
             if (before == null) CURRENT.remove();
             else CURRENT.set(before);

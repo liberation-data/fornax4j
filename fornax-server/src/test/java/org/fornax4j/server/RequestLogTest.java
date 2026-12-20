@@ -255,6 +255,7 @@ class RequestLogTest {
     @Test void theModelsNameIsKeptToOneWord() {
         assertEquals("-", ChatLog.name(null));
         assertEquals("a_b_c", ChatLog.name("a b\nc"));
+        assertEquals("a_b_c", ChatLog.name("a\u00a0b\u202fc"), "no-break spaces too");
         assertEquals(200, ChatLog.name("x".repeat(500)).length());
     }
 
@@ -315,15 +316,16 @@ class RequestLogTest {
     @Test void whereACallWasComesFromItsTally() {
         var gone = new java.util.concurrent.CancellationException("the client has gone");
         var t = new CallTally();
-        assertEquals("gone while queued", ChatLog.ending(gone, t));
+        assertEquals("gone while queued", ChatLog.ending(gone, t, false));
         t.started(Duration.ofSeconds(2), Duration.ZERO);
-        assertEquals("gone while reading", ChatLog.ending(gone, t));
+        assertEquals("gone while reading", ChatLog.ending(gone, t, false));
         t.firstOutput();
-        assertEquals("gone while generating", ChatLog.ending(gone, t));
-        assertEquals("gone while sending", ChatLog.ending(new java.io.IOException("broken pipe"), t));
-        assertEquals("finished", ChatLog.ending(null, t));
-        assertEquals("refused 409", ChatLog.ending(new ApiError(409, "invalid_request_error", "no room", null, null), t));
-        assertEquals("failed 500", ChatLog.ending(new IllegalStateException("x"), t));
+        assertEquals("gone while generating", ChatLog.ending(gone, t, false));
+        assertEquals("gone while sending", ChatLog.ending(gone, t, true), "a stream's last chunks, its reply made");
+        assertEquals("gone while sending", ChatLog.ending(new java.io.IOException("broken pipe"), t, true));
+        assertEquals("finished", ChatLog.ending(null, t, true));
+        assertEquals("refused 409", ChatLog.ending(new ApiError(409, "invalid_request_error", "no room", null, null), t, false));
+        assertEquals("failed 500", ChatLog.ending(new IllegalStateException("x"), t, false));
         assertEquals(Duration.ofSeconds(2), t.queued());
     }
 }
