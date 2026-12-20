@@ -37,4 +37,21 @@ class CallScopeTest {
         assertNull(plain.get());
         assertSame(ada, wrapped.get());
     }
+
+    /** A host's context goes where its key goes, and a key bound alone binds none. */
+    @Test void aContextGoesWithItsKey() {
+        var ada = CallScope.of("IDENTIFIED", "ada");
+        Object request = new Object();
+        AtomicReference<Object> wrapped = new AtomicReference<>();
+        CallScope.run(new CallScope.Bound(ada, request), () -> {
+            assertSame(request, CallScope.context());
+            assertSame(ada, CallScope.key());
+            CompletableFuture.runAsync(CallScope.wrap(() -> wrapped.set(CallScope.context()))).join();
+            CallScope.run(ada, () -> assertNull(CallScope.context(), "a key alone"));
+            assertSame(request, CallScope.context(), "the outer one again");
+        });
+        assertSame(request, wrapped.get());
+        assertNull(CallScope.context());
+        assertNull(CallScope.bound());
+    }
 }

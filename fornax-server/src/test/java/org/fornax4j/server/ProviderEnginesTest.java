@@ -2022,6 +2022,27 @@ class ProviderEnginesTest {
     }
 
     /**
+     * With a gate, a reference and a path to its file in the Hub cache share one pooled model, keyed by the name that
+     * leased it first ({@link LocalRuntime#poolKey}): {@code loaded}, {@code pinned} and the listing find it by either
+     * name.
+     */
+    @Test void underAGateTwoNamesForOneFileAreLoadedAndPinnedAlike() throws Exception {
+        String ref = "someone/Chat-GGUF:c-Q8_0.gguf";
+        String path = cachedGguf("someone/Chat-GGUF", "c-Q8_0.gguf", "general.architecture", "qwen3",
+                "tokenizer.ggml.model", "gpt2").toString();
+        try (var e = faked(List.of(), s -> {}, true)) {
+            e.runtime().gate((model, kind) -> {});
+            e.manage(ref, LocalProvider.Action.PIN, 0);
+            assertTrue(e.manage(path, LocalProvider.Action.LOAD, 0).pinned(), "listed as the pinned model it shares");
+            assertEquals(1, e.runtime().pool().entries().size(), "one pooled model: " + e.runtime().pool().entries());
+            for (String name : List.of(ref, path)) {
+                assertTrue(e.loaded(name), "loaded, by " + name);
+                assertTrue(e.pinned(name), "pinned, by " + name);
+            }
+        }
+    }
+
+    /**
      * A model that failed, still in the pool, isn't held to the size it was loaded with: a load with another size
      * loads it again with that one, as the pool would, rather than being refused for the dead model's.
      */

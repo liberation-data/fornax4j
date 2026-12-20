@@ -1,5 +1,6 @@
 package org.fornax4j.server;
 
+import org.fornax4j.GateRefusedException;
 import org.fornax4j.NoRoomException;
 import org.fornax4j.NotLoadedException;
 import org.fornax4j.api.ContextLengthException;
@@ -242,6 +243,11 @@ final class ApiError extends RuntimeException {
      * not; nor are a load's refusals of a context size ({@link #contextLength}, {@link #contextMismatch}).
      */
     static ApiError server(Throwable e) {
+        // the runtime's gate refused it: the server's own refusal where it gave one (Access#check), else one of the
+        // runtime's (a file changed since it was decided on), whose detail names the server's paths, for the log alone
+        for (Throwable t = e; t != null; t = t.getCause())
+            if (t instanceof GateRefusedException g) return g.getCause() instanceof ApiError a ? a
+                    : new ApiError(503, "server_error", "the model changed while it was decided on: try again", null, null);
         // a model that can't be used any more: the request may be sent again, and then the model is loaded anew, or it
         // says why not. The caller is told the short fixed message the in-process side gives (ModelFailedException.of),
         // never the engine's, which may name a pool key (a path), a worker's pid or the backend: the log has that.

@@ -41,6 +41,9 @@ final class OwnedFile {
     static final Kind PLUGINS =
             new Kind("the plugins file", "name a plugin", "the plugins folder in the server's data folder");
 
+    /** The allowed-models file ({@link Access#allowedModels}), which says what models run. */
+    static final Kind ALLOWED_MODELS = new Kind("the allowed-models file", "allow a model", "~/.config/fornax");
+
     /**
      * The plugins file's {@code dir}, where its jars are. Whoever could write it couldn't run a jar of their own, as
      * each is pinned by its SHA-256, but could put one in place of a pinned jar, which stops the server starting.

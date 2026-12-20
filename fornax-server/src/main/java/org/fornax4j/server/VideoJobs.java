@@ -66,7 +66,8 @@ import java.util.stream.Stream;
  *       shouldn't take it.</li>
  *   <li>A job leaves the map in one place, {@link #retire}, whether deleted, expired or closed: it is stopped there and
  *       its file deleted, so a job's bytes, file and slot go together.</li>
- *   <li>Every key sees every job, as every key may do everything on this server.</li>
+ *   <li>Every key sees every job, as every key may do everything on this server; with an allowed-models file, a
+ *       caller sees only its own ({@link #sees}).</li>
  * </ul>
  */
 final class VideoJobs implements AutoCloseable {
@@ -192,6 +193,11 @@ final class VideoJobs implements AutoCloseable {
          * request's thread, for the maker's thread, which has none, to make the clip at.
          */
         final Priority priority = Priority.requested().orElse(null);
+        /**
+         * The call its request was ({@link Access.Call}), null for none: taken here with its priority, so that only its
+         * caller sees the job ({@link #sees}).
+         */
+        final Access.Call call = Access.current();
         /** Told by {@link #retire}: stops the clip between its steps. */
         final Stopper stop = new Stopper();
         Status status = Status.QUEUED;
@@ -327,7 +333,20 @@ final class VideoJobs implements AutoCloseable {
                 .mapToLong(j -> (Duration.between(now, j.expires).toMillis() + 999) / 1000).min().orElse(1);
     }
 
-    /** The job, unless it was deleted or has expired: a 404. */
+    /** Which models the server runs; with a list, a job is seen only by its caller ({@link #sees}). None by default. */
+    volatile Access access = Access.NONE;
+
+    /**
+     * Whether the call bound now may see, fetch or delete {@code j}: with an allowed-models file ({@link Access#gates}),
+     * only its own caller's, by name; without, every one, as before.
+     */
+    boolean sees(Job j) {
+        if (!access.gates()) return true;
+        Access.Call now = Access.current();
+        return now != null && j.call != null && j.call.caller().equals(now.caller());
+    }
+
+    /** The job, unless it was deleted, has expired, or isn't the caller's to see ({@link #sees}): a 404. */
     Job get(String id) {
         sweep();
         synchronized (this) { return find(id); }
@@ -336,7 +355,7 @@ final class VideoJobs implements AutoCloseable {
     /** The job by this id, with this held: a 404 without one. */
     private Job find(String id) {
         Job j = jobs.get(id);
-        if (j == null) throw notFound(id);
+        if (j == null || !sees(j)) throw notFound(id);   // another caller's: as one not here, so none learns of another's
         return j;
     }
 
@@ -345,11 +364,11 @@ final class VideoJobs implements AutoCloseable {
                 + "after it was done (GET /v1/videos lists them)", null, "video_not_found");
     }
 
-    /** Every job, newest first. */
+    /** Every job the caller may see ({@link #sees}), newest first. */
     List<Job> list() {
         sweep();
         synchronized (this) {
-            List<Job> out = new ArrayList<>(jobs.values());
+            List<Job> out = new ArrayList<>(jobs.values().stream().filter(this::sees).toList());
             out.sort(Comparator.comparingLong((Job j) -> j.order).reversed());
             return out;
         }
