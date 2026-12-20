@@ -119,6 +119,10 @@ final class Access implements AutoCloseable {
     private final AtomicBoolean recordsFailing = new AtomicBoolean();
     /** Where work bound to no call came from, each logged once. */
     private final Set<String> unbound = ConcurrentHashMap.newKeySet();
+    /** Opened once the recorder's plugin has started ({@link #started}), or as this closes: records wait for it. */
+    private final java.util.concurrent.CountDownLatch recorderReady = new java.util.concurrent.CountDownLatch(1);
+    /** Whether the recorder's plugin has started: else a record waiting as this closes isn't given. */
+    private volatile boolean recorderStarted;
 
     private Access(Supplied<Identifier> identifier, Supplied<AccessPolicy> policy, Supplied<UsageRecorder> recorder,
                    Set<String> allowed, InstantSource clock, Consumer<String> log) {
@@ -221,6 +225,27 @@ final class Access implements AutoCloseable {
 
     private static boolean sha256(String s) {
         return s.length() == 64 && s.chars().allMatch(c -> c < 0x80 && Character.digit(c, 16) >= 0);
+    }
+
+    /**
+     * The plugins that supply a point, each once, in the order they start, before the server's own work and the other
+     * plugins: the policy's first, as what the others' starts ask of models is decided by it, then the recorder's, then
+     * the identifier's.
+     */
+    List<String> suppliers() {
+        return java.util.stream.Stream.of(policy, recorder, identifier).filter(java.util.Objects::nonNull)
+                .map(Supplied::plugin).distinct().toList();
+    }
+
+    /**
+     * That plugin {@code name} has started: the recorder's is given its records from then on, those of the calls made
+     * before (another supplier's start's) included.
+     */
+    void started(String name) {
+        if (recorder != null && recorder.plugin().equals(name)) {
+            recorderStarted = true;
+            recorderReady.countDown();
+        }
     }
 
     /** Whether any point is set: else the server is as it was, and binds no call. */
@@ -446,6 +471,13 @@ final class Access implements AutoCloseable {
         Event event = new Event(c.caller, c.actions, outcome, status, c.started, clock.instant(), c.id);
         try {
             records.execute(() -> {
+                try { recorderReady.await(); }
+                catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                if (!recorderStarted) {   // closed before its plugin started
+                    log.accept("the server is stopping: plugin " + recorder.plugin() + " wasn't given the record of "
+                            + "request " + c.id + ", as it hadn't started");
+                    return;
+                }
                 long n = dropped.getAndSet(0);
                 if (n > 0) {
                     try { call(recorder, () -> { recorder.supplier().dropped(n); return null; }); }
@@ -520,6 +552,7 @@ final class Access implements AutoCloseable {
     /** Stops calling the suppliers; the records still queued written first, within the time limit. */
     @Override public void close() {
         if (records != null) {
+            recorderReady.countDown();   // a recorder's plugin that never started: what waits is logged, not given
             records.shutdown();
             try { records.awaitTermination(TIMEOUT.toNanos(), TimeUnit.NANOSECONDS); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); }

@@ -16,9 +16,19 @@ import java.util.Optional;
  * ({@code FornaxServer.Builder.plugin}): no jar or pin, as that code is already in its JVM, and the same life
  * otherwise.
  *
- * <p>The server calls {@link #start} once, after its models given to start with have loaded and before it answers
- * requests, and {@link #stop} once as it stops, before its models are unloaded. A plugin whose {@code start} throws
- * stops the server from starting, its message naming the plugin.
+ * <p>The server calls {@link #start} once, after its models given to start with have loaded (but for a plugin that
+ * supplies an extension point, below) and before it answers requests, and {@link #stop} once as it stops, before its
+ * models are unloaded. A plugin whose {@code start} throws stops the server from starting, its message naming the
+ * plugin.
+ *
+ * <p>A plugin the server's settings name for an {@link #identifier}, an {@link #accessPolicy} or a
+ * {@link #usageRecorder} starts first, before the server's own start work (its saved pins restored, its models given
+ * to start with loaded and warmed up), so that work is decided on and recorded by a plugin that has started: the
+ * policy's plugin first, then the recorder's, then the identifier's; then the server's own work; then the other
+ * plugins, in the order of their names. Such a plugin's {@code start} can use {@link PluginContext#fornax}, its calls
+ * decided on as {@code (plugin NAME)} by the policy (started by then), but no model given to start with is loaded yet.
+ * The records of calls made before the recorder's plugin has started are given to it once it has. As the server stops,
+ * the records still waiting are given before any plugin stops, and then every plugin's {@code stop} is called at once.
  */
 public interface ServerPlugin {
 
@@ -40,8 +50,9 @@ public interface ServerPlugin {
 
     /**
      * Starts it: a listener of its own, say, bound to {@link PluginContext#listenAddress}. Called once, on the server's
-     * thread, which waits for it; long work belongs on threads of its own. Throwing stops the server from starting.
-     * A server closed while it runs waits for it within the time it gives {@link #stop}, and past that interrupts it.
+     * thread, which waits for it, in the order the class's Javadoc gives; long work belongs on threads of its own.
+     * Throwing stops the server from starting. A server closed while it runs waits for it within the time it gives
+     * {@link #stop}, and past that interrupts it.
      *
      * @param context what it is given of the server: its models ({@link PluginContext#fornax}), its own settings, a
      *                log, and the server's keys and request checks, for its own listener

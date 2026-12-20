@@ -479,6 +479,64 @@ class AccessTest {
     }
 
     /**
+     * A plugin that supplies a point starts before the server's own work, so a policy that takes its settings in its
+     * start is ready when the models the server starts with ({@code -m}) are decided on.
+     */
+    @Test void aSuppliersPluginStartsBeforeTheServersOwnWork() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        var ready = new java.util.concurrent.atomic.AtomicBoolean();
+        onStart = ctx -> {
+            seen.add("start");
+            ready.set(true);
+        };
+        decide = (c, a) -> {
+            seen.add(c.name() + " " + a.kind());
+            return ready.get() ? Decision.allow() : Decision.refuse("not started");
+        };
+        start(List.of(OTHER), b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .decisionFrom("rules"));
+        int started = seen.indexOf("start"), load = seen.indexOf("(server) load");
+        assertTrue(started >= 0 && load > started, seen.toString());
+        assertTrue(fake.loaded.stream().anyMatch(f -> f.contains(OTHER)), fake.loaded.toString());
+    }
+
+    /**
+     * With the policy and the recorder in plugins of their own, the policy's starts first, and the record of what its
+     * start asked for is given to the recorder only once the recorder's own start has run.
+     */
+    @Test void aRecordIsGivenOnlyOnceItsRecordersPluginHasStarted() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        var recorderStarted = new java.util.concurrent.atomic.AtomicBoolean();
+        onStart = ctx -> {
+            seen.add("policy start");
+            ctx.fornax().load(CHAT);
+        };
+        ServerPlugin recorder = new ServerPlugin() {
+            @Override public String name() { return "a-records"; }   // first by name: started second all the same
+
+            @Override public void start(PluginContext context) throws Exception {
+                seen.add("recorder start");
+                Thread.sleep(200);   // a record given now would be seen before the start ends
+                recorderStarted.set(true);
+            }
+
+            @Override public void stop() {}
+
+            @Override public Optional<UsageRecorder> usageRecorder() {
+                return Optional.of(event -> {
+                    seen.add("record " + event.caller().name() + (recorderStarted.get() ? "" : " before its start"));
+                    records.add(event);
+                });
+            }
+        };
+        var loopback = new InetSocketAddress(InetAddress.getLoopbackAddress(), 0);
+        start(List.of(OTHER), b -> b.plugin(new Rules(), loopback, Map.of()).plugin(recorder, loopback, Map.of())
+                .decisionFrom("rules").recordFrom("a-records"));
+        for (int i = 0; i < 2; i++) assertNotNull(records.poll(10, TimeUnit.SECONDS), seen.toString());
+        assertEquals(List.of("policy start", "recorder start", "record (plugin rules)", "record (server)"), seen);
+    }
+
+    /**
      * A request's model is decided on once, for its caller, with the request's id, before it loads, though the route
      * finds it and then calls it; and the request is recorded once, with the same id, off its thread.
      */

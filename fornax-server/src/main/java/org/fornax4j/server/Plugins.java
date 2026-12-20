@@ -48,7 +48,8 @@ import java.util.stream.Stream;
 /**
  * The server's plugins ({@link ServerPlugin}): loaded from the jars its plugins file names ({@link PluginsFile}), each
  * checked against its pinned SHA-256, or given to its builder by the app that embeds it
- * ({@link FornaxServer.Builder#plugin}); started after the models it starts with and stopped before they are unloaded.
+ * ({@link FornaxServer.Builder#plugin}); started after the models it starts with (but those that supply the server's
+ * extension points, started before) and stopped before they are unloaded.
  * Both are a {@link Spec}, which only the step that obtains the instance tells apart ({@link Source}): the rest is one
  * path.
  *
@@ -239,6 +240,8 @@ final class Plugins implements AutoCloseable {
     }
 
     private final List<Loaded> loaded;
+    /** The order they start in ({@link #start(Host, List, Runnable)}), stopping's in reverse; by name before. */
+    private volatile List<Loaded> order;
     /** The jars' copies, in a folder of the server's own; null for none. */
     private final Path copies;
     private final Consumer<String> log;
@@ -248,6 +251,7 @@ final class Plugins implements AutoCloseable {
 
     private Plugins(List<Loaded> loaded, Path copies, Consumer<String> log) {
         this.loaded = List.copyOf(loaded);
+        this.order = this.loaded;
         this.copies = copies;
         this.log = log;
     }
@@ -437,15 +441,20 @@ final class Plugins implements AutoCloseable {
      */
     volatile java.util.function.BiConsumer<String, Runnable> around = (name, work) -> work.run();
 
+    /** {@link #start(Host, List, Runnable)} with none first and nothing between: each in the order of their names. */
+    void start(Host host) { start(host, List.of(), () -> {}); }
+
     /**
-     * Starts each plugin in turn, with what it is given of the server; once, as a second call returns doing nothing.
+     * Starts each plugin in turn, with what it is given of the server: those {@code first} names, in its order (the
+     * plugins that supply the server's extension points), then runs {@code between} (the server's own start work), then
+     * the rest in the order of their names. Once, as a second call returns doing nothing.
      *
      * @throws IllegalStateException naming the plugin, for one whose start throws, or once {@link #stop} has begun
      *                               (none starts after it; one starting as it begins is waited for and stopped
      *                               there): those started before it are left for {@link #stop}, which the server's
-     *                               close calls
+     *                               close calls; and whatever {@code between} throws, the rest not started
      */
-    void start(Host host) {
+    void start(Host host, List<String> first, Runnable between) {
         synchronized (lock) {
             switch (state) {
                 case NEW -> state = State.STARTING;
@@ -456,8 +465,16 @@ final class Plugins implements AutoCloseable {
                 }
             }
         }
+        List<Loaded> ordered = new ArrayList<>();
+        for (String name : first)
+            loaded.stream().filter(l -> l.name().equals(name)).findFirst().ifPresent(ordered::add);
+        int before = ordered.size();
+        for (Loaded l : loaded) if (!ordered.contains(l)) ordered.add(l);
+        order = List.copyOf(ordered);
         try {
-            for (Loaded l : loaded) around.accept(l.name(), () -> start(l, host));
+            for (Loaded l : ordered.subList(0, before)) around.accept(l.name(), () -> start(l, host));
+            between.run();
+            for (Loaded l : ordered.subList(before, ordered.size())) around.accept(l.name(), () -> start(l, host));
         } finally {
             synchronized (lock) { if (state == State.STARTING) state = State.RUNNING; }
         }
@@ -515,7 +532,7 @@ final class Plugins implements AutoCloseable {
         synchronized (lock) {
             if (state == State.CLOSING || state == State.CLOSED) return List.of();
             state = State.CLOSING;
-            for (Loaded l : loaded.reversed()) {
+            for (Loaded l : order.reversed()) {
                 if (l.phase == Phase.STARTED) l.move(Phase.STARTED, Phase.STOPPING);
                 else if (l.phase == Phase.STARTING) starting.add(l);
                 else continue;

@@ -426,7 +426,9 @@ public final class FornaxServer implements AutoCloseable {
      * pinned whose pin couldn't be honoured and still can't be once it is loaded (over the pin cap): its load is a pin.
      * With {@link Builder#warmUp}, it then runs a small request on each of those models ({@link ProviderEngines#warmUp}),
      * one that fails failing the start. Then it starts its plugins ({@link Builder#plugins}, {@link Builder#plugin}), in
-     * the order of their names. Returns this.
+     * the order of their names; but those that supply an identifier, a decision or a record start before all of this,
+     * the decision's first, then the record's, then the identifier's, so that the server's own work is decided on and
+     * recorded by plugins that have started. Returns this.
      *
      * @throws RuntimeException as the engines throw, when a model won't download or load (the server is closed then)
      * @throws IllegalStateException naming the plugin, for one whose {@code start} throws (the server is closed then,
@@ -437,19 +439,23 @@ public final class FornaxServer implements AutoCloseable {
             videos.start();   // the clips of earlier servers no longer running: their jobs went with them
             // what the voice routes look for: listing the devices loads the engine library, so not on a request's time
             if (voice && gpu == null) gpu = java.util.concurrent.CompletableFuture.supplyAsync(() -> anyGpu(engines.devices()));
+            // each plugin's start runs as its own caller, (plugin NAME); one that fails stops the start. Those that
+            // supply an extension point first, ready for the server's own work, which they decide on and record; the
+            // rest once the models it starts with are loaded, before requests come
+            plugins.around = (name, work) -> {
+                access.runAs(Caller.of("(plugin " + name + ")"), null, work);
+                access.started(name);
+            };
             // its own work, decided on and recorded as the server's where it has a gate: one refused stops the start
-            access.runAs(Access.SERVER, null, () -> {
+            var host = new Plugins.Host(engines.providers(), origins, keys, log, pluginAudio::decoder);
+            plugins.start(host, access.suppliers(), () -> access.runAs(Access.SERVER, null, () -> {
                 if (requested != null) requested.restore();   // first: a saved pin of one needs it served
                 if (pins != null) pins.restore(engines);
                 warm.run();
                 if (pins != null) pins.pinLoaded(engines);   // a model it starts with that is saved as pinned loads as a pin
                 if (warmUp && engines instanceof ProviderEngines provided)
                     provided.warmUp(pins == null ? List.of() : pins.pinned(engines), log);
-            });
-            // once the models it starts with are loaded, before requests come; one that fails stops the start. Each
-            // plugin's start runs as its own caller, (plugin NAME)
-            plugins.around = (name, work) -> access.runAs(Caller.of("(plugin " + name + ")"), null, work);
-            plugins.start(new Plugins.Host(engines.providers(), origins, keys, log, pluginAudio::decoder));
+            }));
         }
         catch (ApiError e) { close(); throw new IllegalStateException(e.getMessage(), e); }
         catch (RuntimeException | Error e) { close(); throw e; }
