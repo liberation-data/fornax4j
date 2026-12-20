@@ -3,7 +3,7 @@
 # infinite V: cells freed while holding it are read, masked, by the next decode, and without flash attention the CPU
 # makes NaN of them unless they were zeroed. After seq_rm, a copy to another stream and a state restore, with flash
 # attention off and on, unified and per-sequence caches; and a graph that zeroed cells isn't reused for one that zeroes
-# none. Unpatched, the runs without flash attention fail. A second or two.
+# none, but is for one that zeroes as many. Unpatched, the runs without flash attention fail. A second or two.
 # After native/build.sh cpu llama; needs numpy:  native/test/zeroed_cells.sh
 set -u
 ulimit -c 1

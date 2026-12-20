@@ -376,6 +376,95 @@ class PromptReuseIT {
     }
 
     /**
+     * The same prompt sent again after a long reply, on a sliding-window model (#1138): the reply's cells beyond the
+     * prompt are freed and the rest (the prompt's last part ubatch) fills few of them, so they are zeroed as the graphs
+     * that read them come: the rest's, for those inside its n_kv (256 cells a step), and then a token's, for each
+     * further 256 the reply reaches. A token's graph that zeroed cells once ran its nodes in another order on Vulkan,
+     * which rounded the logits otherwise (0.19 apart on gpt-oss-20b). The reply's tokens and logprobs are the same as
+     * a whole read's to the last bit, every one of its tokens.
+     */
+    @Test
+    void theSamePromptAgainAfterALongReplyGivesTheSameReply() {
+        int ran = 0;
+        for (String[] m : List.of(new String[] {GenericToolsIT.REPO, GenericToolsIT.FILE},
+                new String[] {"ggml-org/gemma-4-E4B-it-GGUF", "gemma-4-E4B-it-Q8_0.gguf"},
+                new String[] {"ggml-org/gpt-oss-20b-GGUF", "gpt-oss-20b-MXFP4.gguf"})) {
+            String path = cached(m[0], m[1]);
+            if (path == null) continue;
+            Supplier<LlamaModel> load = () -> new LlamaModel(path, -1, CONTEXT);
+            String req = org.fornax4j.api.internal.Json.write(Map.of("messages", List.of(Map.of("role", "user",
+                    "content", facts(90, -1) + "List every fact above, one line each: its colour, animal, number and"
+                            + " city.")), "temperature", 0, "max_tokens", 640, "logprobs", true, "top_logprobs", 3,
+                    "enable_thinking", false));
+            try (LlamaModel model = load.get()) {
+                Reply first = chat(model, req);
+                int replied = ((Number) Json.get(first.answer(), "usage", "completion_tokens")).intValue();
+                Reply again = chat(model, req);
+                assertEquals(kept(again.prompt(), again.prompt()), again.cached(), m[1]);
+                // the freed cells reach past the rest's n_kv, so that a token's graph zeroes some
+                int rest = again.prompt() - again.cached(), freed = again.prompt() + replied - again.cached();
+                int restKv = (again.prompt() + 255) / 256 * 256;
+                assertTrue(again.prompt() + replied > restKv + 1, m[1] + ": a reply of " + replied + " tokens after "
+                        + again.prompt() + " ends inside the rest's n_kv (" + restKv + "), freed " + freed + ", rest " + rest);
+                sameAsCold(load, req, again);   // the reply's tokens and length, every token's logprobs, the rest
+            }
+            ran++;
+        }
+        assumeTrue(ran > 0, "no sliding-window model downloaded");
+    }
+
+    /** gpt-oss-20b's request for {@code facts} facts and {@code filler} words more, at temperature 0, of at most n tokens. */
+    static String gptOssRequest(int facts, int filler, int n) {
+        String content = facts(facts, -1) + " x".repeat(filler) + "\nList every fact above, one line each: its colour,"
+                + " animal, number and city.";
+        return org.fornax4j.api.internal.Json.write(Map.of("messages", List.of(Map.of("role", "user", "content", content)),
+                "temperature", 0, "max_tokens", n, "logprobs", true, "top_logprobs", 3, "enable_thinking", false));
+    }
+
+    /**
+     * A kept prompt whose rest is its last token, after the last reply left 2, 16 or 63 cells beyond it (#1138), on
+     * gpt-oss-20b: the rest's graph, of one token, writes one of them and zeroes the others. On Vulkan that graph once ran
+     * its nodes in another order, so that an ADD and the RMS_NORM of it didn't fuse, and its logits were 0.19 from a whole
+     * read's; a reply could then go another way, or repeat itself to max_tokens. Each reply's tokens and logprobs are
+     * the same as a whole read's to the last bit. The prompt is made one token past a ubatch's end, so that all of it
+     * but its last token is kept.
+     */
+    @Test
+    void aKeptPromptAfterFreedCellsGivesTheSameReplyOnGptOss() {
+        String path = cached("ggml-org/gpt-oss-20b-GGUF", "gpt-oss-20b-MXFP4.gguf");
+        assumeTrue(path != null, "gpt-oss-20b not downloaded");
+        Supplier<LlamaModel> load = () -> new LlamaModel(path, -1, CONTEXT);
+        try (LlamaModel model = load.get()) {
+            // filler words until the prompt is one token past a ubatch's end
+            int filler = 0, prompt = chat(model, gptOssRequest(80, 0, 1)).prompt();
+            for (int i = 0; i < 12 && prompt % UBATCH != 1; i++) {   // " x" is a token: one step, as a rule
+                filler += Math.floorMod(1 - prompt, UBATCH);
+                prompt = chat(model, gptOssRequest(80, filler, 1)).prompt();
+            }
+            assertEquals(1, prompt % UBATCH, "no prompt one token past a ubatch's end: " + prompt + " with " + filler);
+            String other = request(messages("You are terse.", "Name a prime number."));
+            for (int freed : new int[] {2, 16, 63}) {
+                assertEquals(0, chat(model, other).cached(), "another prompt clears the memory");
+                // a whole read, then a reply of `freed` tokens: its cells beyond the prompt hold all but its last
+                Reply first = chat(model, gptOssRequest(80, filler, freed));
+                assertEquals(0, first.cached());
+                assertEquals(freed, ((Number) Json.get(first.answer(), "usage", "completion_tokens")).intValue(),
+                        "the first reply ended early");
+                // the same prompt again: all kept but its last token, which goes in the first freed cell
+                String req = gptOssRequest(80, filler, 48);
+                Reply again = chat(model, req);
+                assertEquals(prompt - 1, again.cached(), "kept, after " + freed + " freed cells");
+                sameAsCold(load, req, again);   // the reply's tokens, every token's logprobs, the rest of the response
+            }
+            // and the same prompt sent once more after that reply: the rest is the last token again
+            String req = gptOssRequest(80, filler, 48);
+            Reply once = chat(model, req);
+            assertEquals(prompt - 1, once.cached());
+            sameAsCold(load, req, once);
+        }
+    }
+
+    /**
      * Without a full window cache (the load option), a sliding-window model reads every prompt whole, keeping nothing
      * (with slots too): the same prompt again gives the same reply as a whole read on a model loaded fresh the same way. Its cold reply
      * next to the full cache's is printed, for the record: the window cache's size changes the shape of the window
