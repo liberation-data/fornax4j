@@ -232,7 +232,8 @@ or a reset counts, which a client that is still there doesn't send. A client tha
 server; HTTP/1.1 clients don't do that. This watch runs on Linux and macOS; elsewhere a streamed request is noticed when
 a write to it fails, within 3 to 6 seconds through its keep-alive comments (the first write after a close can still
 succeed), and one that isn't streamed runs to the end. Streamed images, edits and transcriptions are watched the same
-way, and stopped as they notice it (streamed speech isn't watched).
+way, and stopped as they notice it; streamed speech as events (`"sse"`) is watched once its first piece has gone out,
+and raw streamed audio (`"audio"`) is noticed when a write to it fails.
 
 Background work that can wait (an index's embeddings, a batch of summaries) should also say so with
 `X-Fornax-Priority: background`, below, so it never holds up anyone's chat, speech or images.
