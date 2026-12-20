@@ -633,6 +633,25 @@ class AccessTest {
         assertEquals(2, asked.stream().filter(a -> a.kind().equals("pin")).count(), "decided again: " + asked);
     }
 
+    /**
+     * A policy that fails on a request's saved pin fails the request (503), as any policy failure does: the model isn't
+     * loaded unpinned for it, nor pinned, and nothing is logged as a pin not applied.
+     */
+    @Test void aPolicyThatFailsOnASavedPinFailsTheRequest() throws Exception {
+        withRulesAndASavedPin();
+        logged.clear();
+        decide = (c, a) -> {
+            if (a.kind().equals("pin")) throw new IllegalStateException("down");
+            return Decision.allow();
+        };
+        var r = chatAs(CHAT, "alice");
+        assertEquals(503, r.statusCode(), r.body());
+        assertEquals(List.of(), fake.loaded);
+        assertFalse(engines.pinned(CHAT));
+        assertTrue(asked.stream().anyMatch(a -> a.kind().equals("pin")), "the pin was asked: " + asked);
+        assertTrue(logged.stream().noneMatch(l -> l.startsWith("the saved pin of ")), logged.toString());
+    }
+
     /** A refusal is a 403 with the policy's reason; nothing loads; it is recorded as refused. */
     @Test void aRefusalIsAForbiddenWithItsReasonAndNothingLoads() throws Exception {
         withRules();
