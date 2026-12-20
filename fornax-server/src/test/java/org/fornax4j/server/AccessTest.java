@@ -914,24 +914,54 @@ class AccessTest {
 
     /**
      * A required plugin loaded but not named for a point it is required for, or named for another point, or one with
-     * another plugin named for it, stops the build before the plugin starts or is asked for its points.
+     * another plugin named for it, stops the build before the plugin starts or is asked for its points; the error says
+     * where the point was named, the builder's own apart from the plugins file's.
      */
-    @Test void aRequiredPluginNotNamedForItsPointStopsTheStart() {
+    @Test void aRequiredPluginNotNamedForItsPointStopsTheStart() throws Exception {
         var started = new java.util.concurrent.atomic.AtomicBoolean();
         onStart = ctx -> started.set(true);
         var e = assertThrows(IllegalArgumentException.class, () -> start(b -> rules(b)
                 .requirePlugin("rules", Set.of(FornaxServer.Point.DECISION))));
-        assertEquals("plugin rules is required for decision, but the plugins file names no decision", e.getMessage());
+        assertEquals("plugin rules is required for decision, but the server's settings name no decision", e.getMessage(),
+                "no plugins file: the builder's settings");
         e = assertThrows(IllegalArgumentException.class, () -> start(b -> rules(b).recordFrom("rules")
                 .requirePlugin("rules", Set.of(FornaxServer.Point.DECISION))));
-        assertEquals("plugin rules is required for decision, but the plugins file names no decision", e.getMessage(),
+        assertEquals("plugin rules is required for decision, but the server's settings name no decision", e.getMessage(),
                 "named for another point than it is required for");
         e = assertThrows(IllegalArgumentException.class, () -> start(b -> rules(b).decisionFrom("other")
                 .requirePlugin("rules", Set.of(FornaxServer.Point.DECISION))));
+        assertEquals("plugin rules is required for decision, but the builder's decisionFrom names plugin other",
+                e.getMessage());
+        Path none = PluginJars.file(dir, List.of("record = rules"));
+        e = assertThrows(IllegalArgumentException.class, () -> start(b -> rules(b.plugins(none))
+                .requirePlugin("rules", Set.of(FornaxServer.Point.DECISION))));
+        assertEquals("plugin rules is required for decision, but the plugins file names no decision", e.getMessage());
+        Path other = PluginJars.file(dir, List.of("decision = other"));
+        e = assertThrows(IllegalArgumentException.class, () -> start(b -> rules(b.plugins(other))
+                .requirePlugin("rules", Set.of(FornaxServer.Point.DECISION))));
         assertEquals("plugin rules is required for decision, but the plugins file names plugin other for decision",
                 e.getMessage());
+        PluginJars.file(dir, List.of("record = rules"));   // the one file, written again
+        e = assertThrows(IllegalArgumentException.class, () -> start(b -> rules(b.plugins(none)).decisionFrom("other")
+                .requirePlugin("rules", Set.of(FornaxServer.Point.DECISION))));
+        assertEquals("plugin rules is required for decision, but the builder's decisionFrom names plugin other",
+                e.getMessage(), "a plugins file naming no decision: the builder's");
         assertFalse(started.get(), "not started");
         assertEquals(List.of(), asked, "not asked");
+    }
+
+    /** A required plugin named for its point that then supplies nothing there doesn't meet the requirement. */
+    @Test void aRequiredPluginThatSuppliesNothingAtItsPointStopsTheStart() {
+        ServerPlugin empty = new ServerPlugin() {
+            @Override public String name() { return "rules"; }
+            @Override public void start(PluginContext context) {}
+            @Override public void stop() {}
+            @Override public Optional<AccessPolicy> accessPolicy() { return Optional.empty(); }
+        };
+        var e = assertThrows(IllegalArgumentException.class, () -> start(b -> b.plugin(empty,
+                new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of()).decisionFrom("rules")
+                .requirePlugin("rules", Set.of(FornaxServer.Point.DECISION))));
+        assertEquals("the server's settings name plugin rules for its decision, which it doesn't supply", e.getMessage());
     }
 
     /** A name given twice is required for the points of both: the second's points add to the first's. */
@@ -939,7 +969,7 @@ class AccessTest {
         var e = assertThrows(IllegalArgumentException.class, () -> start(b -> rules(b).callerFrom("rules")
                 .requirePlugin("rules", Set.of(FornaxServer.Point.CALLER))
                 .requirePlugin("rules", Set.of(FornaxServer.Point.RECORD))));
-        assertEquals("plugin rules is required for record, but the plugins file names no record", e.getMessage());
+        assertEquals("plugin rules is required for record, but the server's settings name no record", e.getMessage());
     }
 
     /** A required plugin's name is a plugin's name: anything else is refused as it is given. */

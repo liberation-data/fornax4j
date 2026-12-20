@@ -311,10 +311,12 @@ public final class FornaxServer implements AutoCloseable {
         // a plugin refused (its jar not the one pinned, a name taken twice): before the port is taken and the pool made
         List<Plugins.Spec> wanted = new ArrayList<>();
         Access.Settings accessSettings = b.access;
+        Access.Settings fromFile = null;   // the plugins file's points, said apart from the builder's in checkRequired
         if (b.pluginsFile != null) {
             var contents = PluginsFile.contents(b.pluginsFile);
             contents.entries().forEach(e -> wanted.add(Plugins.Spec.of(e)));
-            accessSettings = accessSettings.with(contents.access());
+            fromFile = contents.access();
+            accessSettings = accessSettings.with(fromFile);
         }
         wanted.addAll(b.given);
         this.plugins = Plugins.load(wanted, keys != null, log);
@@ -326,7 +328,7 @@ public final class FornaxServer implements AutoCloseable {
         try {
             // a required plugin not loaded, or not the one named for a point it is required for: before any plugin is
             // asked for a point or starts, and before the pool is made
-            checkRequired(b.required, plugins.loaded(), accessSettings, b.pluginsFile != null);
+            checkRequired(b.required, plugins.loaded(), accessSettings, fromFile);
             // a supplier named that no plugin supplies, or an allowed-models file refused: before the pool is made
             this.access = madeAccess = Access.of(accessSettings, plugins.loaded(), b.clock, log);
             this.maxBody = Math.min(b.maxBodyBytes, Integer.MAX_VALUE - 8);   // an array's most
@@ -391,25 +393,26 @@ public final class FornaxServer implements AutoCloseable {
      * Checks that each plugin {@code required} names is loaded, and named for each point it is required for
      * ({@link Builder#requirePlugin}).
      *
+     * @param named    the points named, by the plugins file and the builder together
+     * @param fromFile the points the plugins file names; null for a server without one, whose points are the builder's
      * @throws IllegalArgumentException naming the first plugin that isn't, and what is missing
      */
     static void checkRequired(Map<String, Set<Point>> required, List<Plugins.Loaded> loaded, Access.Settings named,
-                              boolean file) {
+                              Access.Settings fromFile) {
         for (var e : required.entrySet()) {
             String name = e.getKey();
             if (loaded.stream().noneMatch(l -> l.name().equals(name)))
-                throw new IllegalArgumentException("plugin " + name + " is required, but " + (file
+                throw new IllegalArgumentException("plugin " + name + " is required, but " + (fromFile != null
                         ? "the plugins file names no plugin " + name : "the server has no plugins file"));
             for (Point p : e.getValue()) {
                 String point = p.name().toLowerCase(Locale.ROOT);
-                String at = switch (p) {
-                    case CALLER -> named.caller();
-                    case DECISION -> named.decision();
-                    case RECORD -> named.record();
-                };
-                if (!name.equals(at))
-                    throw new IllegalArgumentException("plugin " + name + " is required for " + point + ", but the plugins "
-                            + "file names " + (at == null ? "no " + point : "plugin " + at + " for " + point));
+                String at = p.of(named);
+                if (name.equals(at)) continue;
+                // said as where it was named: the builder's own (decisionFrom) when the file names none for it
+                String by = fromFile != null && (at == null || p.of(fromFile) != null) ? "the plugins file names "
+                        : at == null ? "the server's settings name " : "the builder's " + point + "From names ";
+                throw new IllegalArgumentException("plugin " + name + " is required for " + point + ", but " + by
+                        + (at == null ? "no " + point : "plugin " + at + (by.startsWith("the builder") ? "" : " for " + point)));
             }
         }
     }
@@ -2545,7 +2548,16 @@ public final class FornaxServer implements AutoCloseable {
         /** Who may do what with which model ({@code ServerPlugin.accessPolicy()}, {@link Builder#decisionFrom}). */
         DECISION,
         /** What each request did ({@code ServerPlugin.usageRecorder()}, {@link Builder#recordFrom}). */
-        RECORD
+        RECORD;
+
+        /** The plugin {@code s} names for this point; null for none. */
+        String of(Access.Settings s) {
+            return switch (this) {
+                case CALLER -> s.caller();
+                case DECISION -> s.decision();
+                case RECORD -> s.record();
+            };
+        }
     }
 
     /** How the server is set up. Every setting has a default: {@code FornaxServer.builder().build().start()} serves on 127.0.0.1:54154. */
