@@ -1,0 +1,73 @@
+package org.fornax4j.api.plugin;
+
+import java.time.Instant;
+import java.util.Collections;
+import java.util.List;
+import java.util.Objects;
+
+/**
+ * A record of one request to the server, or of the server's own work, given to a {@link UsageRecorder} once it ends:
+ * only one that decided on a model, or that was refused or failed before its caller was known.
+ *
+ * @param caller  who it was for; null for a request refused before it was known
+ * @param actions what it asked of models, each as decided, in order: those the policy wasn't asked about too
+ * @param outcome how it ended
+ * @param status  its HTTP status; 0 for the server's own work
+ * @param started when it began
+ * @param ended   when it ended
+ * @param request its id: one per request, unique for the server's life; a video's clip, made after its request ended
+ *                and recorded on its own, has its request's
+ * @param asked   for each of {@code actions}, in the same order, whether it was handed to the server's access policy
+ *                ({@link #asked(int)}); as long as {@code actions}
+ */
+public record Event(Caller caller, List<Action> actions, Outcome outcome, int status, Instant started, Instant ended,
+                    String request, List<Boolean> asked) {
+
+    /** How a request ended. */
+    public enum Outcome {
+        /** It was answered in full (a 1xx to 3xx), even if a listing in it left out a model refused. */
+        COMPLETED,
+        /** A model it asked for, or the request itself, was refused (a 401, a 403, or a 404 for a model it may not know of). */
+        REFUSED,
+        /**
+         * It failed: an error, a supplier that failed or was late (a 503), or a stream that ended in an error event once
+         * its status (a 200) had gone out.
+         */
+        FAILED,
+        /** Its client went before it was answered. */
+        CANCELLED
+    }
+
+    public Event {
+        Objects.requireNonNull(outcome, "outcome");
+        Objects.requireNonNull(started, "started");
+        Objects.requireNonNull(ended, "ended");
+        actions = actions == null ? List.of() : List.copyOf(actions);
+        if (asked == null) asked = Collections.nCopies(actions.size(), false);
+        else {
+            asked = List.copyOf(asked);   // no nulls
+            if (asked.size() != actions.size())
+                throw new IllegalArgumentException(asked.size() + " asked for " + actions.size() + " actions");
+        }
+    }
+
+    /** An event none of whose actions was asked of the policy. */
+    public Event(Caller caller, List<Action> actions, Outcome outcome, int status, Instant started, Instant ended,
+                 String request) {
+        this(caller, actions, outcome, status, started, ended, request, null);
+    }
+
+    /**
+     * Whether the {@code i}th of {@link #actions} was handed to the server's access policy to decide: true for one it
+     * allowed or refused, and for one whose call to it threw, returned null or ran past its time limit (the policy
+     * may have kept its decision on it, so its outcome is this event's); false for one the allowed-models file
+     * refused, one the policy wasn't called for because 64 calls to it were still
+     * running, its call timed out before it began or the server was closing, and every action where the server has no
+     * policy. Its event holds every action its request will ever decide on: an action still being handed to the policy
+     * as the request ends is waited for, and is marked as it then was; and once the event is made, the request's
+     * later decisions (work still running for a client that went) are refused with a 503, and the policy isn't asked.
+     *
+     * @throws IndexOutOfBoundsException for an {@code i} not in {@link #actions}
+     */
+    public boolean asked(int i) { return asked.get(i); }
+}

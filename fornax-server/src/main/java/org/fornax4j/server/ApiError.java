@@ -33,6 +33,8 @@ final class ApiError extends RuntimeException {
     final transient Map<String, Object> extra;
     /** For a 429 ({@link #busy}), the seconds its {@code Retry-After} says to wait; else null. */
     final Long retryAfter;
+    /** For a 401 an {@code Identifier} refused with, its {@code WWW-Authenticate} challenge; else null. */
+    String challenge;
 
     /** The longest message an error carries: one that quotes what was sent (a model's name, a bad number) is cut short. */
     static final int MAX_MESSAGE = 1000;

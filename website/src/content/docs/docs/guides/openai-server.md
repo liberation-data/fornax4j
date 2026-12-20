@@ -1139,7 +1139,8 @@ model (one that failed, loaded anew with it) saves that size too. A pin that is 
 Pins are absolute, so the file says what you pinned, not only what is pinned now. A saved pin that can't be honoured
 at start (the model isn't on disk, say on a disk not mounted yet or while it is downloaded again; its name names
 nothing here; it doesn't fit the pin cap or the budget; or its load fails) is logged with the reason and kept, and the
-server starts without it. The next start that can pins it again. Meanwhile `GET /v1/models` lists it, if its model is
+server starts without it. Those `--allowed-models` or a plugin's rules refuse are kept too, and logged together in one
+line that counts them and names the first ten, without their reasons. The next start that can pins it again. Meanwhile `GET /v1/models` lists it, if its model is
 on disk, with `"pinned": true` and state `not_loaded`, and so does every model route's answer, errors included, and
 a request's `model_not_loaded` 409 with `--load explicit`. A load
 of it is a pin, so the pin is honoured as soon as it can be: `POST /load`, a request's load with `--load on-request`
@@ -1892,15 +1893,17 @@ ltx-2.5-distilled
   makes no job.
 - **A video job is seen only by the caller that asked for it**: `GET /v1/videos`, `GET /v1/videos/{id}`, its
   `/content` and `DELETE` find only the jobs made with the same API key, by its name in the keys file (with
-  `--api-key`, the one key); another's is a 404. A server with no keys can't tell its callers apart, so they all see
-  every job.
+  `--api-key`, the one key; with a plugin that says who each request is for, by the name it gives); another's is a 404.
+  A server with no keys can't tell its callers apart, so they all see every job.
 - **The file is read once, at start**: a change to it takes a restart. It is held to the keys file's rule: root's or
   the server's user's, and neither it nor a directory above it writable by anyone else, or the server doesn't start.
 
-The list is checked through the runtime's model gate, which is set only when the server has an allowed-models file:
-without one, nothing is decided and the server works as it always has. The list covers what is asked of the server,
-over HTTP or through its plugins; code in the server's own JVM that uses fornax-core directly, and anyone who can
-write the model cache or the model files as the server's own OS user, are trusted as the server itself is.
+The list is checked through the runtime's model gate, before a plugin's own rules
+([Server plugins](/docs/guides/server-plugins/#rules-and-records)). The gate is set only when the server has an
+allowed-models file or such rules: without them, nothing is decided and the server works as it always has. The list
+covers what is asked of the server, over HTTP or through its plugins; code in the server's own JVM that uses
+fornax-core directly, and anyone who can write the model cache or the model files as the server's own OS user, are
+trusted as the server itself is.
 
 ## Checking it's your server
 

@@ -108,7 +108,7 @@ started (`null`, the default, for a plugin with none).
 |---|---|
 | `ctx.fornax()` | the server's models, in-process: a `Fornax` over the server's own engines and model pool, the same objects `Fornax.open()` gives (`transcriber(id)`, `speaker(id)`, `chat(id)`, `models()` and the rest). A model the server has loaded is used as it is, and what a plugin's calls load and hold counts against the server's budget, as a request's does. The server owns it: `close()` does nothing, and it is closed once the plugin has stopped. On a server given stand-ins, it serves those instead ([Testing a plugin](#testing-a-plugin)) |
 | `ctx.config()` | the plugin's own settings from the plugins file (or given with it to the builder), read-only |
-| `ctx.log()` | a `System.Logger` named for the plugin (`org.fornax4j.plugin.NAME`): INFO and above go to the server's log as `plugin NAME: ...`, on one line: line breaks and other control characters are written escaped (`\n`) |
+| `ctx.log()` | a `System.Logger` named for the plugin (`org.fornax4j.plugin.NAME`): INFO and above go to the server's log as `plugin NAME: ...`, on one line: line breaks and other control characters are written escaped (`\n`). Safe from any thread, the plugin's own included, from `start` on; after `stop` its lines still go to the server's log |
 | `ctx.auth()` | the server's API keys: `accepts(key)` checks one, hashed and compared in constant time, against the keys as they are now (a key added or revoked in the keys file is seen within a second); `required()` says whether the server takes keys at all |
 | `ctx.listenAddress()` | where its own listener is to bind: the plugins file's `listen` (or the address given with it to the builder), else `127.0.0.1:0` (loopback, any free port) |
 | `ctx.guard()` | the server's own request checks, for its listener (below) |
@@ -167,7 +167,17 @@ The server calls `start` once its models given to start with (`-m`) have loaded,
 order of the plugins' names. A plugin whose `start` throws stops the server from starting, naming the plugin: those
 started before it are stopped again. Long-running work belongs on the plugin's own threads.
 
-As the server stops, it calls each plugin's `stop`, all at once, before the models are unloaded, and waits for them 10
+A plugin named for the server's `caller`, `decision` or `record` ([Rules and records](#rules-and-records)) starts
+first, before the server's own start work (its saved pins restored, the models it starts with loaded and warmed up),
+so that work is decided on and recorded by a plugin that has taken its settings: the `decision` plugin first, then the
+`record` one, then the `caller` one, then the server's own work, then the other plugins by name. Such a plugin's
+`start` can use `ctx.fornax()`, its calls decided on as `(plugin NAME)` by the policy, started by then (but for the
+`decision` plugin's own `start`, whose calls its policy decides on before that start has returned, so a policy not
+ready yet should refuse rather than allow); no model given to start with is loaded yet. The records of calls made
+before the `record` plugin has started are given to it once it has.
+
+As the server stops, it gives the records still waiting to their plugin, then calls each plugin's `stop`, all at once,
+before the models are unloaded, and waits for them 10
 seconds at most (less when `--shutdown-seconds` gives less): a plugin still stopping then is interrupted, named in the
 log, and left. A plugin still in `start` as the server stops is waited for in the same time, and stopped if its
 `start` returns; past that its `start` is interrupted. Its `Fornax` is closed after, so nothing it left running can
@@ -274,6 +284,82 @@ The server keeps no keys for these: it asks the plugin's own key routes (`GET /v
 key of the server's (`ctx.auth()`). A key made so is in neither `--api-key` nor the keys file, so it opens nothing on
 `/v1`. All of a request's calls to the plugin end within 4 seconds; one that doesn't answer in time is a 502 to a POST
 or DELETE, and `GET /api/voice` says so in `reason`.
+
+## Rules and records
+
+A plugin can supply the server's rules on who may use which model, and where a record of each request goes. The
+plugins file names the plugin for each, by its name (or the builder's `callerFrom`, `decisionFrom` and `recordFrom`):
+
+```properties
+caller = rules     # ServerPlugin.identifier(): who a request is for, in place of the API keys
+decision = rules   # ServerPlugin.accessPolicy(): whether they may do what they ask of a model
+record = rules     # ServerPlugin.usageRecorder(): what was done, off the request's thread
+```
+
+- **Who.** An `Identifier` is given the request's head (method, path, headers, client address), after its `Host` and
+  `Origin` are checked and before its body is read, and returns a `Caller`: null is a 401, an
+  `IdentificationRefusedException` its own 401 or 403 (with a `WWW-Authenticate` challenge, if any). Without one, a
+  request's caller is named after its API key, or `(open)` on a server with no keys. A name in brackets is the
+  server's own (`(open)`, `(server)`, `(plugin NAME)`): an identifier that gives one fails the request with a 503.
+  A caller's name and attributes are recorded and logged as given, so they hold labels (a team, a plan), never what a
+  caller sent.
+  With one, a video job is seen only by the caller named for the request that made it.
+- **Whether.** An `AccessPolicy` decides each `Action`: what is asked (`run`, `load`, `pin`, `unpin`, `unload`,
+  `download`, `cancel`, `estimate` or `info`), what the model is used as (`chat`, `embedding`, `rerank`, `image`,
+  `video`, `speech`, `transcription`, `song`, `detection` or `stems`), the model's id as `GET /v1/models` lists it, the
+  SHA-256 of its main file (the Hub's for a file it keeps in LFS, before its download too; none for a file it keeps in
+  git until that is downloaded, when it is decided on again), and the request's id. Every kind reaches the policy, for
+  requests and for the server's own callers alike (a listing asks `info`, a start with models `load`), so a policy
+  answers each; a later release can add a kind or a use, so a policy should refuse one it doesn't know. It is asked by the server's runtime once a
+  model's name is resolved to its files and before any is downloaded, loaded or read, once per request for each action
+  on each model. Files the runtime runs beside a model (a live transcription's VAD, an image set's prompt
+  upsampler) are decided on as models of their own, with no use, each a `run`. A refusal is a 403 with its reason. A listing leaves out a model whose `info` is refused, and asked for
+  by id it is a 404, as a model not here is.
+- **What.** A `UsageRecorder` is given an `Event` for each request that decided on a model or was refused: its caller
+  (none for a request refused before it was known), its actions, how it ended (`COMPLETED` for a request answered in
+  full, a listing that left out a refused model among them; `REFUSED`; `FAILED`, a supplier's 503 and a stream that
+  ended in an error event among them;
+  `CANCELLED` for a client that went), its status and times, and its id. Each action is marked by whether it was handed
+  to the policy (`asked(i)`): true for one it allowed or refused, and for one whose call to it threw, answered null or
+  was late, as the policy may have kept its decision on it; false for one the allowed-models file refused, one the
+  policy wasn't called for (64 calls to it still running, a call timed out before it began, the server closing), and every action with no policy. A request's
+  record holds every action it will ever decide on: one still being handed to the policy as the request ends is
+  waited for and marked as it then was, and once the record is made, the request's later decisions (work still
+  running for a client that went) are refused with a 503 ("the request has ended"), the policy not asked. Records are written one at a time on a thread of the
+  server's own; past 10,000 waiting, a record is dropped and counted, and the count given to `dropped(count)` before the
+  next record: the outcomes of those requests are missing from what the recorder sees, so one that relies on them can
+  note the gap.
+- **Which models at all.** `fornax server --allowed-models FILE` (the builder's `allowedModels`) runs only the models
+  the file lists, whatever a policy says: see the server guide's
+  [Allowed models](/docs/guides/openai-server/#allowed-models).
+
+Each is asked within 5 seconds (`AccessPolicy.TIME_LIMIT`), on a thread of its own, at most 64 calls to each running at once (those past their
+time limit included), and the server fails closed: an identifier or a policy that throws, answers null or is late
+fails the request with a 503 and a generic message (a recorder's record is lost, as below), and a plugin named that the server hasn't, or that supplies nothing,
+stops it from starting. Without any of them, the server sets no rules and works as it always has.
+
+Past the 5 seconds, the call's thread is interrupted, and whatever it returns or throws after that is ignored. For an
+`Identifier` or an `AccessPolicy` the request fails with a 503, even where the late answer is an allow, and its
+`Event` is `FAILED` with status 503; for a `UsageRecorder`, that record isn't given again, and the request it is of
+was answered already. So a plugin that keeps its own record of what it allowed should take each request's outcome
+from the `Event` its `UsageRecorder` is given, not from its `decide` or `identify` having returned. Each should respond
+to the interrupt, as blocking calls that throw `InterruptedException` do, or by checking `Thread.interrupted()`: a
+call still running holds one of its 64 places until it ends. A hook that waits on something of its own (a service it
+asks, a store it writes to) should bound that wait below the limit, so it answers in time.
+
+What is held to the rules: every HTTP route's models, the server's own work at start (its saved pins, the models it
+starts with, as caller `(server)`), each plugin's `start` (as `(plugin NAME)`), and a video job's clip, made for the
+caller whose request asked for it, who alone sees the job; a video is decided on when it is asked for, so one refused
+makes no job. A request that loads a model the server keeps pinned, and that isn't pinned, loaded and well now, pins
+it, and that `pin` is the server's setting, not the caller's: it is decided and recorded as `(server)`, in an `Event` of its own with the
+request's id (its `Action` carries the id too), while the request's own `run` is decided as its caller's. A `pin` refused there is
+logged and not applied: the request goes on with the model loaded without that pin (one still pinned from before it failed keeps its pin), and the next request that loads it decides
+the pin again. A pin that fails otherwise (over the pin cap or the memory budget, or a policy that fails: a 503)
+fails the request. With a policy or a recorder, a call with no request behind it (a plugin's own threads, or an embedding
+app's `FornaxServer.fornax()` outside one of its routes) is refused with a 503, and where it came from logged: there is
+no caller to decide for. Its listing (`fornax().models()`) leaves out each model not decided on, as one refused. With the allowed-models file alone, such a call is held to the file, which is the same for
+every caller. What is trusted, as the server itself is: code in the server's JVM that uses fornax-core directly, and anyone
+who can write the model cache, the model files or the server's files as the server's own OS user.
 
 ## Testing a plugin
 

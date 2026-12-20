@@ -1,6 +1,7 @@
 package org.fornax4j.api.plugin;
 
 import java.net.URI;
+import java.util.Optional;
 
 /**
  * Code a Fornax4j Server runs inside its own process, sharing its loaded models and its memory budget, rather than a
@@ -15,9 +16,21 @@ import java.net.URI;
  * ({@code FornaxServer.Builder.plugin}): no jar or pin, as that code is already in its JVM, and the same life
  * otherwise.
  *
- * <p>The server calls {@link #start} once, after its models given to start with have loaded and before it answers
- * requests, and {@link #stop} once as it stops, before its models are unloaded. A plugin whose {@code start} throws
- * stops the server from starting, its message naming the plugin.
+ * <p>The server calls {@link #start} once, after its models given to start with have loaded (but for a plugin that
+ * supplies an extension point, below) and before it answers requests, and {@link #stop} once as it stops, before its
+ * models are unloaded. A plugin whose {@code start} throws stops the server from starting, its message naming the
+ * plugin.
+ *
+ * <p>A plugin the server's settings name for an {@link #identifier}, an {@link #accessPolicy} or a
+ * {@link #usageRecorder} starts first, before the server's own start work (its saved pins restored, its models given
+ * to start with loaded and warmed up), so that work is decided on and recorded by a plugin that has started: the
+ * policy's plugin first, then the recorder's, then the identifier's; then the server's own work; then the other
+ * plugins, in the order of their names. Such a plugin's {@code start} can use {@link PluginContext#fornax}, its calls
+ * decided on as {@code (plugin NAME)} by the policy, but no model given to start with is loaded yet. The policy has
+ * started by then, but for its own plugin's {@code start}, whose calls it is asked to decide on before that start has
+ * returned, so a policy that isn't ready yet should refuse rather than allow. The records of calls made before the
+ * recorder's plugin has started are given to it once it has. As the server stops, the records still waiting are given
+ * before any plugin stops, and then every plugin's {@code stop} is called at once.
  */
 public interface ServerPlugin {
 
@@ -39,8 +52,9 @@ public interface ServerPlugin {
 
     /**
      * Starts it: a listener of its own, say, bound to {@link PluginContext#listenAddress}. Called once, on the server's
-     * thread, which waits for it; long work belongs on threads of its own. Throwing stops the server from starting.
-     * A server closed while it runs waits for it within the time it gives {@link #stop}, and past that interrupts it.
+     * thread, which waits for it, in the order the class's Javadoc gives; long work belongs on threads of its own.
+     * Throwing stops the server from starting. A server closed while it runs waits for it within the time it gives
+     * {@link #stop}, and past that interrupts it.
      *
      * @param context what it is given of the server: its models ({@link PluginContext#fornax}), its own settings, a
      *                log, and the server's keys and request checks, for its own listener
@@ -61,4 +75,17 @@ public interface ServerPlugin {
      * goes on.
      */
     void stop() throws Exception;
+
+    /**
+     * Who requests are for ({@link Identifier}), in place of the server's API keys, where the server's settings name
+     * this plugin for it ({@code caller = NAME} in the plugins file). Asked once, before {@link #start}, within
+     * {@link AccessPolicy#TIME_LIMIT}.
+     */
+    default Optional<Identifier> identifier() { return Optional.empty(); }
+
+    /** The rules on who may do what with which model ({@link AccessPolicy}), as {@link #identifier} ({@code decision = NAME}). */
+    default Optional<AccessPolicy> accessPolicy() { return Optional.empty(); }
+
+    /** Where the server's records go ({@link UsageRecorder}), as {@link #identifier} ({@code record = NAME}). */
+    default Optional<UsageRecorder> usageRecorder() { return Optional.empty(); }
 }

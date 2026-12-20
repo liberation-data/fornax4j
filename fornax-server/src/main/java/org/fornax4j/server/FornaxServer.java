@@ -4,6 +4,9 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import org.fornax4j.Audio;
 import org.fornax4j.Budget;
+import org.fornax4j.api.plugin.Caller;
+import org.fornax4j.api.plugin.Event;
+import org.fornax4j.api.plugin.RequestHead;
 import org.fornax4j.gpu.GpuGate;
 import org.fornax4j.internal.CallScope;
 import org.fornax4j.LocalModels;
@@ -205,8 +208,8 @@ public final class FornaxServer implements AutoCloseable {
     private final ExecutorService executor;
     private final Engines engines;
     /**
-     * Which models it runs ({@link Builder#allowedModels}), which sets its runtime's gate where there is a list
-     * ({@link Access#gates}); {@link Access#NONE} for none.
+     * Its extension points for an organisation's own rules and records ({@link Builder#callerFrom} and the rest), which
+     * set its runtime's gate where they decide or record ({@link Access#gates}); {@link Access#NONE} for none.
      */
     private final Access access;
     /** Whether a request loads the model it names, or only the model routes load one: what {@code /health} says. */
@@ -307,16 +310,22 @@ public final class FornaxServer implements AutoCloseable {
         this.appRoutes = Map.copyOf(routes);
         // a plugin refused (its jar not the one pinned, a name taken twice): before the port is taken and the pool made
         List<Plugins.Spec> wanted = new ArrayList<>();
-        if (b.pluginsFile != null) PluginsFile.read(b.pluginsFile).forEach(e -> wanted.add(Plugins.Spec.of(e)));
+        Access.Settings accessSettings = b.access;
+        if (b.pluginsFile != null) {
+            var contents = PluginsFile.contents(b.pluginsFile);
+            contents.entries().forEach(e -> wanted.add(Plugins.Spec.of(e)));
+            accessSettings = accessSettings.with(contents.access());
+        }
         wanted.addAll(b.given);
         this.plugins = Plugins.load(wanted, keys != null, log);
         // the voice routes' "isn't running" sends the caller here: a name none of the plugins has is said
         if (voice && plugins.loaded().stream().noneMatch(l -> l.name().equals(b.voicePlugin)))
             log.accept("warning: the voice plugin " + b.voicePlugin + " is none of this server's plugins: voice isn't available");
         Engines made = null;   // the engines made here, closed if the build fails after them (a test's own are its own)
+        Access madeAccess = null;
         try {
-            // an allowed-models file refused: before the pool is made
-            this.access = Access.of(b.allowedModels, log);
+            // a supplier named that no plugin supplies, or an allowed-models file refused: before the pool is made
+            this.access = madeAccess = Access.of(accessSettings, plugins.loaded(), b.clock, log);
             this.maxBody = Math.min(b.maxBodyBytes, Integer.MAX_VALUE - 8);   // an array's most
             if (b.maxBufferedBytes < b.maxBodyBytes)
                 throw new IllegalArgumentException("maxBufferedBytes (" + b.maxBufferedBytes + ") must be at least maxBodyBytes ("
@@ -332,7 +341,8 @@ public final class FornaxServer implements AutoCloseable {
             // the gate, before the runtime's first model loads (LocalRuntime#gate): what decides on every model it runs
             if (access.gates()) {
                 if (!(engines instanceof ProviderEngines provided))
-                    throw new IllegalArgumentException("an allowed-models file needs the server's own engines");
+                    throw new IllegalArgumentException("an allowed-models file, or a plugin's rules or records, needs the "
+                            + "server's own engines");
                 provided.gate(access::check);
             }
             // the pool's own, which a test's engines set apart from the builder's
@@ -342,9 +352,10 @@ public final class FornaxServer implements AutoCloseable {
                     ? () -> provided.warm(b.preloading == null ? WarmListener.NONE : b.preloading::loading) : () -> {};
             this.warmUp = b.warmUp;
             // a request's load of a model saved as pinned is a pin, wherever the request comes in (InProcessProvider.call)
-            // and with the context it was pinned with, if any: the size the pin is honoured with
+            // and with the context it was pinned with, if any: the size the pin is honoured with; decided as the
+            // server's own work, as the pin is its setting, not the caller's (Access#savedPin)
             if (pins != null && engines instanceof ProviderEngines provided)
-                provided.runtime().savedPins(pins::saved, pins::context);
+                provided.runtime().savedPins(pins::saved, pins::context, access::savedPin);
             this.requested = b.dataDir != null && engines instanceof ProviderEngines provided
                     ? new SavedRequested(b.dataDir, provided.runtime(), provided::startedWith, log) : null;
             this.videos = new VideoJobs(engines, b.dataDir, b.clock, b.videoStorageBytes, log);
@@ -363,7 +374,10 @@ public final class FornaxServer implements AutoCloseable {
             // and the model pool's reaper thread: a port in use fails here, and a caller that tries another port
             // (Fornax4j Studio's server in its backend, #734) would leave one behind for each port it tried
             try { if (made != null) made.close(); }
-            finally { plugins.close(); }
+            finally {
+                try { if (madeAccess != null) madeAccess.close(); }
+                finally { plugins.close(); }
+            }
             throw e;
         }
     }
@@ -385,6 +399,9 @@ public final class FornaxServer implements AutoCloseable {
 
     /** What it runs requests on: for tests, to see the runtime a server made from its Builder. */
     Engines engines() { return engines; }
+
+    /** Its extension points: for tests. */
+    Access access() { return access; }
 
     /** Its plugins: for tests. */
     Plugins plugins() { return plugins; }
@@ -410,7 +427,9 @@ public final class FornaxServer implements AutoCloseable {
      * pinned whose pin couldn't be honoured and still can't be once it is loaded (over the pin cap): its load is a pin.
      * With {@link Builder#warmUp}, it then runs a small request on each of those models ({@link ProviderEngines#warmUp}),
      * one that fails failing the start. Then it starts its plugins ({@link Builder#plugins}, {@link Builder#plugin}), in
-     * the order of their names. Returns this.
+     * the order of their names; but those that supply an identifier, a decision or a record start before all of this,
+     * the decision's first, then the record's, then the identifier's, so that the server's own work is decided on and
+     * recorded by plugins that have started. Returns this.
      *
      * @throws RuntimeException as the engines throw, when a model won't download or load (the server is closed then)
      * @throws IllegalStateException naming the plugin, for one whose {@code start} throws (the server is closed then,
@@ -421,14 +440,23 @@ public final class FornaxServer implements AutoCloseable {
             videos.start();   // the clips of earlier servers no longer running: their jobs went with them
             // what the voice routes look for: listing the devices loads the engine library, so not on a request's time
             if (voice && gpu == null) gpu = java.util.concurrent.CompletableFuture.supplyAsync(() -> anyGpu(engines.devices()));
-            if (requested != null) requested.restore();   // first: a saved pin of one needs it served
-            if (pins != null) pins.restore(engines);
-            warm.run();
-            if (pins != null) pins.pinLoaded(engines);   // a model it starts with that is saved as pinned loads as a pin
-            if (warmUp && engines instanceof ProviderEngines provided)
-                provided.warmUp(pins == null ? List.of() : pins.pinned(engines), log);
-            // once the models it starts with are loaded, before requests come; one that fails stops the start
-            plugins.start(new Plugins.Host(engines.providers(), origins, keys, log, pluginAudio::decoder));
+            // each plugin's start runs as its own caller, (plugin NAME); one that fails stops the start. Those that
+            // supply an extension point first, ready for the server's own work, which they decide on and record; the
+            // rest once the models it starts with are loaded, before requests come
+            plugins.around = (name, work) -> {
+                access.runAs(Caller.of("(plugin " + name + ")"), null, work);
+                access.started(name);
+            };
+            // its own work, decided on and recorded as the server's where it has a gate: one refused stops the start
+            var host = new Plugins.Host(engines.providers(), origins, keys, log, pluginAudio::decoder);
+            plugins.start(host, access.suppliers(), () -> access.runAs(Access.SERVER, null, () -> {
+                if (requested != null) requested.restore();   // first: a saved pin of one needs it served
+                if (pins != null) pins.restore(engines);
+                warm.run();
+                if (pins != null) pins.pinLoaded(engines);   // a model it starts with that is saved as pinned loads as a pin
+                if (warmUp && engines instanceof ProviderEngines provided)
+                    provided.warmUp(pins == null ? List.of() : pins.pinned(engines), log);
+            }));
         }
         catch (ApiError e) { close(); throw new IllegalStateException(e.getMessage(), e); }
         catch (RuntimeException | Error e) { close(); throw e; }
@@ -562,6 +590,7 @@ public final class FornaxServer implements AutoCloseable {
             Duration left = timeout.minusNanos(System.nanoTime() - t0);
             if (left.compareTo(pluginTime) < 0) pluginTime = left.isNegative() ? Duration.ZERO : left;
         }
+        access.close();   // the records still queued given to their plugin before it stops; again below, for a throw
         plugins.stop(pluginTime);
         pluginAudio.close();   // once the plugins have stopped: none decodes after it
         Hosting.end(fornax);   // as the plugins' own are: before the models unload
@@ -580,8 +609,12 @@ public final class FornaxServer implements AutoCloseable {
         } finally {   // await() returns whatever the engines' close threw, or a caller waiting on it would wait for ever
             try { plugins.close(); }
             finally {
-                // last, once the models are unloaded: the next server for the data directory starts with their memory free
-                if (discovery != null) discovery.release();
+                try { access.close(); }   // closed above already, but for a throw before it
+                finally {
+                    // last, once the models are unloaded: the next server for the data directory starts with their
+                    // memory free
+                    if (discovery != null) discovery.release();
+                }
             }
             synchronized (stopped) { running = false; stopped.notifyAll(); }
         }
@@ -712,12 +745,14 @@ public final class FornaxServer implements AutoCloseable {
         int[] status = {0};
         String key = null;
         Base64Json.Cut cut = null;
+        Access.Call call = null, refusedCall = null;   // with access rules: who it is for, and what it decided
         try {
             var h = ex.getRequestHeaders();
             boolean preflight = method.equals("OPTIONS") && h.containsKey("Origin") && h.containsKey("Access-Control-Request-Method");
             // CORS headers first, so a page from an allowed origin can read why it was refused (a missing API key)
             guard.cors(h, ex.getResponseHeaders(), preflight);
-            Guard.Verdict verdict = guard.check(h, port(), preflight);
+            // with a plugin that identifies callers, it does in place of the keys, below; the Host and Origin first
+            Guard.Verdict verdict = access.identifies() ? guard.checkUnkeyed(h, port()) : guard.check(h, port(), preflight);
             // the answer to a challenge goes on every response to the request, so it is set before anything can send
             // one: a refusal, a preflight, an error, a stream. Every reply goes out through sendResponseHeaders (send,
             // the 204 below, EventStream), which writes the headers set by then, and nothing removes one. An answered
@@ -729,6 +764,7 @@ public final class FornaxServer implements AutoCloseable {
             if (verdict.refusal() != null) {
                 // the caller's address alone: never the header, the token, any of it or its hash
                 if (verdict.badKey()) log.accept("refused: invalid API key from " + remote(ex));
+                if (access.gates()) refusedCall = access.call(verdict.key() != null ? Caller.of(verdict.key()) : null);
                 status[0] = error(ex, verdict.refusal());
                 return;
             }
@@ -744,8 +780,14 @@ public final class FornaxServer implements AutoCloseable {
                 return;
             }
             Priority asked = requestedPriority(h);
-            // with an allowed-models file, its caller's call, bound where its work runs: whose a video job is
-            Access.Call call = access.gates() ? Access.call(key != null ? key : Access.OPEN) : null;
+            // who it is for: after the Host and Origin, before the body is read; bound where its work runs, for the gate
+            if (access.active()) {
+                try { call = access.call(access.identifies() ? access.identify(head(ex)) : Caller.of(key != null ? key : Access.OPEN)); }
+                catch (ApiError e) {
+                    refusedCall = access.call(null);   // refused, or failed, before its caller was known
+                    throw e;
+                }
+            }
             IOException[] failed = {null};
             CallScope.call(call == null ? null : call.bound(), () -> {
                 try {
@@ -776,11 +818,26 @@ public final class FornaxServer implements AutoCloseable {
             status[0] = error(ex, ApiError.server(e));
         } finally {
             release(ex);
+            // ended first, recorded or not: work it left running (a client that went) decides no more on it
+            if (call != null) call.end();
+            // a request that decided on no model and wasn't refused (/health, a model listing of none) isn't a record;
+            // one answered in full is completed, though it left out a model refused (a listing)
+            if (call != null && (call.refused || !call.actions.isEmpty()))
+                access.record(call, status[0] == 499 ? Event.Outcome.CANCELLED
+                        : status[0] > 0 && status[0] < 400 && !call.failedMidReply ? Event.Outcome.COMPLETED
+                        : call.refused ? Event.Outcome.REFUSED : Event.Outcome.FAILED, status[0]);
+            else if (refusedCall != null) access.record(refusedCall, status[0] == 401 || status[0] == 403
+                    ? Event.Outcome.REFUSED : Event.Outcome.FAILED, status[0]);
             if (cut == null) ex.close();   // its close would end a cut reply's chunks as if it were whole
             log.accept(String.format(Locale.ROOT, "%s %s %d %.2fs", method, path, status[0], (System.nanoTime() - t0) / 1e9)
                     + (key != null ? " key=" + key : ""));
         }
         if (cut != null) throw cut;   // out of the handler: the JDK's server closes the connection
+    }
+
+    /** The request's head, for an identifier: its method, path, headers and client address, and nothing of its body. */
+    private static RequestHead head(HttpExchange ex) {
+        return new RequestHead(ex.getRequestMethod(), ex.getRequestURI().getPath(), ex.getRequestHeaders(), ex.getRemoteAddress());
     }
 
     /**
@@ -957,6 +1014,8 @@ public final class FornaxServer implements AutoCloseable {
     /** A failure after the stream has started: an error event (if the client is still there), as OpenAI sends one. */
     private void streamError(Sse sse, RuntimeException e) {
         if (e instanceof CancellationException) throw e;
+        Access.Call call = Access.current();
+        if (call != null) call.failedMidReply = true;   // its 200 is gone already: recorded as failed, not completed
         ApiError a = e instanceof ApiError x ? x : ApiError.server(e);
         try { sse.data(a.body()); } catch (CancellationException gone) { /* nobody to tell */ }
         log.accept("error mid-stream: " + e);
@@ -2404,6 +2463,7 @@ public final class FornaxServer implements AutoCloseable {
                     ex.getResponseHeaders().set("x-should-retry", "false");
                 else if (e.status == 503) ex.getResponseHeaders().set("Retry-After", "1");
                 if (e.retryAfter != null) ex.getResponseHeaders().set("Retry-After", String.valueOf(e.retryAfter));
+                if (e.challenge != null) ex.getResponseHeaders().set("WWW-Authenticate", e.challenge);
                 json(ex, e.status, e.body());
             }
         } catch (IOException ignored) { /* the client has gone */ }
@@ -2483,8 +2543,8 @@ public final class FornaxServer implements AutoCloseable {
         private java.time.InstantSource clock = java.time.InstantSource.system();
         private long videoStorageBytes = VideoJobs.MAX_STORED_BYTES;
         private java.nio.file.Path pluginsFile;
-        /** The allowed-models file ({@link #allowedModels}); null for none. */
-        private java.nio.file.Path allowedModels;
+        /** The plugins named for the extension points, and the allowed-models file ({@link #callerFrom} and the rest). */
+        private Access.Settings access = Access.Settings.NONE;
         /** The plugins given to {@link #plugin}, in order. */
         private final List<Plugins.Spec> given = new ArrayList<>();
         private Duration pluginStopTimeout = Plugins.STOP_TIMEOUT;
@@ -2594,15 +2654,50 @@ public final class FornaxServer implements AutoCloseable {
         public Builder plugins(java.nio.file.Path file) { this.pluginsFile = file; return this; }
 
         /**
-         * Runs only the models the file lists ({@code fornax server --allowed-models FILE}): one to a line, each a
-         * model's id as {@code GET /v1/models} lists it, or the SHA-256 of its main file ({@code #} for a comment); any
-         * other is refused (403) before anything is downloaded, loaded or read, and left out of the listing. Read once,
-         * by {@link #build}, which fails for a file that can't be read, is malformed, or that someone other than root or
-         * the server's user could write, as for the {@link #keysFile}. With one, a video job is seen only by the caller
-         * whose request made it: by the name of its API key, or by any caller of a server with no keys. Null (the
-         * default) for none.
+         * Has the plugin {@code name} ({@link #plugins}, {@link #plugin}) say who each request is for
+         * ({@code ServerPlugin.identifier()}), in place of the API keys, as the plugins file's {@code caller = NAME}
+         * does; null (the default) for the keys. A plugin named that the server hasn't, or that supplies none, stops
+         * {@link #build}. Asked once per request, after its {@code Host} and {@code Origin} are checked and before its
+         * body is read: a 401 where it knows no one, a 503 where it fails or doesn't answer in 5 seconds. With it, a
+         * video job is seen only by the caller it names for the request that made it.
          */
-        public Builder allowedModels(java.nio.file.Path file) { this.allowedModels = file; return this; }
+        public Builder callerFrom(String name) {
+            access = new Access.Settings(name, access.decision(), access.record(), access.allowedModels());
+            return this;
+        }
+
+        /**
+         * Has the plugin {@code name} decide who may do what with which model ({@code ServerPlugin.accessPolicy()}),
+         * as the plugins file's {@code decision = NAME} does; null (the default) for none. Decided once the model's name
+         * is resolved and before anything is downloaded, loaded or read: a refusal is a 403 with its reason, a policy
+         * that fails or doesn't answer in 5 seconds a 503.
+         */
+        public Builder decisionFrom(String name) {
+            access = new Access.Settings(access.caller(), name, access.record(), access.allowedModels());
+            return this;
+        }
+
+        /**
+         * Has the plugin {@code name} record each request that decided on a model ({@code ServerPlugin.usageRecorder()}),
+         * off the request's thread, as the plugins file's {@code record = NAME} does; null (the default) for none.
+         */
+        public Builder recordFrom(String name) {
+            access = new Access.Settings(access.caller(), access.decision(), name, access.allowedModels());
+            return this;
+        }
+
+        /**
+         * Runs only the models the file lists ({@code fornax server --allowed-models FILE}): one to a line, each a
+         * model's id as {@code GET /v1/models} lists it, or the SHA-256 of its main file ({@code #} for a comment);
+         * any other is refused (403) before anything is downloaded, loaded or read, whatever a policy says, and left out
+         * of the listing. Read once, by {@link #build}, which fails for a file that can't be read, is malformed, or that
+         * someone other than root or the server's user could write, as for the {@link #keysFile}. Null (the default)
+         * for none.
+         */
+        public Builder allowedModels(java.nio.file.Path file) {
+            access = new Access.Settings(access.caller(), access.decision(), access.record(), file);
+            return this;
+        }
 
         /**
          * A plugin from the embedding app's own code, run as a plugin from the {@link #plugins} file is, without a
@@ -2854,7 +2949,11 @@ public final class FornaxServer implements AutoCloseable {
          */
         public Builder warmUp(boolean warmUp) { this.warmUp = warmUp; return this; }
 
-        /** A line per request, and models loading (default: {@code System.Logger} {@code org.fornax4j.server}, INFO). */
+        /**
+         * A line per request, and models loading (default: {@code System.Logger} {@code org.fornax4j.server}, INFO):
+         * called from many threads at once, the plugins' own among them, and after {@link FornaxServer#close()} by a
+         * plugin's thread still running.
+         */
         public Builder log(Consumer<String> log) { this.log = Objects.requireNonNull(log); return this; }
 
         /**

@@ -269,6 +269,11 @@ public final class LocalRuntime implements AutoCloseable {
     private volatile java.util.function.Predicate<String> savedPinned = id -> false;
     /** The context each model its host keeps pinned was pinned with ({@link #savedPins}), by id; 0 for none. */
     private volatile java.util.function.ToIntFunction<String> savedContext = id -> 0;
+    /** How a call's pin of such a model is decided ({@link #savedPins}): by default as the call's own, and so pinned. */
+    private volatile java.util.function.BiPredicate<String, Runnable> savedPinDecided = (id, decision) -> {
+        decision.run();
+        return true;
+    };
     /**
      * What decides on each model before it is used ({@link #gate(Gate)}): {@link #UNSET} until it is set or the runtime
      * is first asked anything, then the gate set, or {@link #NONE}, for good. Read through {@link #gating()}.
@@ -1191,7 +1196,9 @@ public final class LocalRuntime implements AutoCloseable {
      * The models its host keeps pinned, by id ({@link Found#id}), even when not pinned now: Fornax4j Server's saved
      * pins, one kept from a start that couldn't honour it. A call that leases one, where calls load models
      * ({@link Loading#ON_REQUEST}), pins it first ({@link #pinsOnCall}), downloaded first if need be: its load is a pin,
-     * held to the pin cap and the strict budget, and a pin that fails fails the call. None unless set (in-process).
+     * held to the pin cap and the strict budget, and a pin that fails those fails the call. With a gate, the pin is
+     * decided as the call's own unless its host decides it otherwise ({@link #savedPins(java.util.function.Predicate,
+     * java.util.function.ToIntFunction, java.util.function.BiPredicate)}). None unless set (in-process).
      */
     public void savedPins(java.util.function.Predicate<String> saved) { savedPins(saved, id -> 0); }
 
@@ -1207,13 +1214,37 @@ public final class LocalRuntime implements AutoCloseable {
     }
 
     /**
+     * {@link #savedPins(java.util.function.Predicate, java.util.function.ToIntFunction)}, with how a call's pin of such
+     * a model is decided ({@link #pinsOnCall}): the pin is its host's setting being carried out, not the caller's choice,
+     * so the host may decide it as its own work. {@code decided} is given the model's id ({@link Found#id}) and the
+     * decision ({@link Gate.Kind#PIN} on the model, by the gate) on the call's thread, to run as it likes (with its own {@link org.fornax4j.internal.CallScope}
+     * bound, say), and answers whether the model is pinned: true once the decision has let it through, false for a pin
+     * not applied (one the gate refused), when the call loads the model without pinning it. What it throws fails the call. The
+     * call's own use of the model is decided as the caller's, as ever. By default the decision is the call's own, and
+     * a refusal fails the call.
+     */
+    public void savedPins(java.util.function.Predicate<String> saved,
+            java.util.function.ToIntFunction<String> contextSize,
+            java.util.function.BiPredicate<String, Runnable> decided) {
+        Objects.requireNonNull(saved, "saved");
+        Objects.requireNonNull(contextSize, "contextSize");
+        this.savedPinDecided = Objects.requireNonNull(decided, "decided");
+        savedPins(saved, contextSize);
+    }
+
+    /**
      * Whether a call pins the model {@link #forCall} gave it before it leases it ({@link #savedPins}): the one place
-     * a call's load becomes a pin, so that every call, whatever it is for, loads such a model alike.
+     * a call's load becomes a pin, so that every call, whatever it is for, loads such a model alike. Decided on each
+     * such call that would pin it, as its host has it decided ({@link #savedPins(java.util.function.Predicate,
+     * java.util.function.ToIntFunction, java.util.function.BiPredicate)}): false for a pin not applied, which the call's
+     * load is then not, and which the next such call decides again; and false, with nothing decided, for a model
+     * pinned, loaded and well already, which a pin would leave as it is.
      */
     public boolean pinsOnCall(Found f) {
         if (settings.loading() != Loading.ON_REQUEST || !savedPinned.test(f.id())) return false;
-        decideFor(f, Gate.Kind.PIN);
-        return true;
+        ModelPool.Entry e = entry(f.key());
+        if (e != null && e.pinned() && e.loaded() && !pool.failed(poolKey(f.key()))) return false;
+        return savedPinDecided.test(f.id(), () -> decideFor(f, Gate.Kind.PIN));
     }
 
     /**

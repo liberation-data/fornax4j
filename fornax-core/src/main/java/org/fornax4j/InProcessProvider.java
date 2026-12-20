@@ -522,7 +522,9 @@ public abstract class InProcessProvider implements LocalProvider {
      * the pool (loaded first if it isn't), on the calling thread; or, where the runtime loads models only when told to
      * ({@link LocalRuntime.Loading#EXPLICIT}), only a model on disk and loaded already: one that isn't loaded is refused
      * with a {@link NotLoadedException}, and nothing is downloaded or loaded for it. A model its host keeps pinned
-     * ({@link LocalRuntime#pinsOnCall}) is pinned first, and a pin that fails fails the call. A call {@link #close}
+     * ({@link LocalRuntime#pinsOnCall}) is pinned first, and a pin that fails (the pin cap, the strict budget) fails the
+     * call; one its host doesn't apply (a pin the gate refused, where the host has it so) is left out, and the model
+     * loads without it. A call {@link #close}
      * cuts off fails with "this Fornax is closed", whatever the engine gave back; a model that failed fails it with
      * fornax-api's {@link org.fornax4j.api.ModelFailedException}, with the engine's as its cause.
      *

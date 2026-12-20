@@ -159,6 +159,7 @@ class GateCoverageTest {
         NO_MODEL.put("LocalRuntime.callAdmission()", "how a call leases: a setting");
         NO_MODEL.put("LocalRuntime.savedPins(Predicate)", "sets which ids a call pins; the call decides (pinsOnCall)");
         NO_MODEL.put("LocalRuntime.savedPins(Predicate,ToIntFunction)", "as savedPins(Predicate)");
+        NO_MODEL.put("LocalRuntime.savedPins(Predicate,ToIntFunction,BiPredicate)", "as savedPins(Predicate)");
         NO_MODEL.put("LocalRuntime.onRequested(Consumer)", "sets a listener");
         NO_MODEL.put("LocalRuntime.requested(String)", "marks a model on disk as served; fetches and leases nothing");
         NO_MODEL.put("LocalRuntime.downloadId(String)", "a name's id, worked out without the Hub");

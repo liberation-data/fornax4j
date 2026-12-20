@@ -1,6 +1,16 @@
 package org.fornax4j.server;
 
 import org.fornax4j.MemoryReader;
+import org.fornax4j.api.plugin.AccessPolicy;
+import org.fornax4j.api.plugin.Action;
+import org.fornax4j.api.plugin.Caller;
+import org.fornax4j.api.plugin.Decision;
+import org.fornax4j.api.plugin.Event;
+import org.fornax4j.api.plugin.IdentificationRefusedException;
+import org.fornax4j.api.plugin.Identifier;
+import org.fornax4j.api.plugin.PluginContext;
+import org.fornax4j.api.plugin.ServerPlugin;
+import org.fornax4j.api.plugin.UsageRecorder;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFolders;
@@ -10,6 +20,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -17,17 +29,27 @@ import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiFunction;
 import java.util.function.UnaryOperator;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The allowed-models file over HTTP, on a stand-in engine ({@link ProviderEnginesTest.Fake}): decided on through the
- * runtime's gate, which the server sets only when it has one; and a video job kept to its caller.
+ * The server's extension points over HTTP, on a stand-in engine ({@link ProviderEnginesTest.Fake}): who a request is for
+ * ({@link Identifier}), whether they may ({@link AccessPolicy}), what was done ({@link UsageRecorder}) and the
+ * allowed-models file, all through the runtime's gate, which the server sets only when it decides or records; and a
+ * video job kept to its caller.
  */
 class AccessTest {
     static final String CHAT = "qwen3-0.6b", OTHER = "qwen3-4b", VIDEO = "ltx-2.5-distilled", VAD = "silero-vad";
@@ -38,6 +60,54 @@ class AccessTest {
     private FornaxServer server;
     private final HttpClient http = HttpClient.newHttpClient();
     private final List<String> logged = new CopyOnWriteArrayList<>();
+
+    /** What the plugin was asked to decide, and what it answers: allowed unless {@link #decide} says. */
+    private final List<Action> asked = new CopyOnWriteArrayList<>();
+    private final List<Caller> askedFor = new CopyOnWriteArrayList<>();
+    private volatile BiFunction<Caller, Action, Decision> decide = (c, a) -> Decision.allow();
+    /** Who a request is for, by its {@code X-Caller} header; null for no one. */
+    private volatile Identifier identifier = head -> head.header("x-caller") == null ? null : Caller.of(head.header("x-caller"));
+    private final BlockingQueue<Event> records = new LinkedBlockingQueue<>();
+    private final AtomicLong droppedTold = new AtomicLong();
+    /** Whether the rules' plugin was stopped, and the records it was given after. */
+    private volatile boolean stopped;
+    private final List<Event> recordedAfterStop = new CopyOnWriteArrayList<>();
+    /** Held by the recorder until it counts down; null for none. */
+    private volatile CountDownLatch recording;
+    /** What the rules' plugin does as it starts; nothing by default. */
+    private volatile java.util.function.Consumer<PluginContext> onStart = ctx -> {};
+
+    /** A plugin that supplies every extension point. */
+    final class Rules implements ServerPlugin {
+        @Override public String name() { return "rules"; }
+
+        @Override public void start(PluginContext context) { onStart.accept(context); }
+
+        @Override public void stop() { stopped = true; }
+
+        @Override public Optional<Identifier> identifier() { return Optional.of(head -> identifier.identify(head)); }
+
+        @Override public Optional<AccessPolicy> accessPolicy() {
+            return Optional.of((caller, action) -> {
+                asked.add(action);
+                askedFor.add(caller);
+                return decide.apply(caller, action);
+            });
+        }
+
+        @Override public Optional<UsageRecorder> usageRecorder() {
+            return Optional.of(new UsageRecorder() {
+                @Override public void record(Event event) throws Exception {
+                    CountDownLatch hold = recording;
+                    if (hold != null) hold.await(10, TimeUnit.SECONDS);
+                    if (stopped) recordedAfterStop.add(event);
+                    records.add(event);
+                }
+
+                @Override public void dropped(long count) { droppedTold.addAndGet(count); }
+            });
+        }
+    }
 
     @BeforeEach void models() throws Exception {
         Path meminfo = Files.createDirectories(dir.resolve("machine/proc")).resolve("meminfo");
@@ -59,7 +129,13 @@ class AccessTest {
     private FornaxServer start(List<String> models, UnaryOperator<FornaxServer.Builder> b) throws Exception {
         FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
                 .offline(true).build();
-        engines = new ProviderEngines(ProviderEnginesTest.settings(hub, models, 0, 1, PullListener.NONE, s -> {}, false),
+        return start(hub, false, models, b);
+    }
+
+    /** {@link #start(List, UnaryOperator)} over {@code hub}, downloading from it if {@code downloads}. */
+    private FornaxServer start(FornaxHub hub, boolean downloads, List<String> models, UnaryOperator<FornaxServer.Builder> b)
+            throws Exception {
+        engines = new ProviderEngines(ProviderEnginesTest.settings(hub, models, 0, 1, PullListener.NONE, s -> {}, downloads),
                 FornaxServer.LanguageEngine.LLAMA_CPP, List.of((config, shared) -> fake = new ProviderEnginesTest.Fake(shared)),
                 MemoryReader.linux(dir.resolve("machine")));
         engines.ffmpeg(() -> "ffmpeg");
@@ -91,6 +167,25 @@ class AccessTest {
 
     private HttpResponse<String> video(String key) throws Exception {
         return send("POST", "/v1/videos", "{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}", key);
+    }
+
+    private FornaxServer withRules() throws Exception {
+        return start(b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+    }
+
+    /** {@code method} on {@code path}, for the caller its {@code X-Caller} header names to the rules' identifier. */
+    private HttpResponse<String> sendAs(String method, String path, String json, String caller) throws Exception {
+        var r = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path))
+                .method(method, json == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(json));
+        if (json != null) r.header("Content-Type", "application/json");
+        if (caller != null) r.header("X-Caller", caller);
+        return http.send(r.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> chatAs(String model, String caller) throws Exception {
+        return sendAs("POST", "/v1/chat/completions", "{\"model\": \"" + model + "\", \"messages\": [{\"role\": "
+                + "\"user\", \"content\": \"Hi\"}]}", caller);
     }
 
     /** Without the file, no gate is set: the host may set its own, as before, and nothing is decided. */
@@ -339,7 +434,8 @@ class AccessTest {
         var runtime = ((ProviderEngines) server.engines()).runtime();
         var e = assertThrows(IllegalStateException.class, () -> runtime.gate((model, kind) -> {}));
         assertTrue(e.getMessage().contains("set already"), "the server's gate, not none: " + e.getMessage());
-        assertTrue(logged.stream().anyMatch(l -> l.startsWith("not pinning " + OTHER + " again")), logged.toString());
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("not pinning 1 saved model again") && l.contains("refuse " + OTHER)),
+                logged.toString());
         assertEquals(1, refused.size(), "the plugin's load of a model not listed");
         server.close();
         server = null;
@@ -355,5 +451,1057 @@ class AccessTest {
         server = null;
         engines.close();   // a test's own: the server leaves them open
         assertEquals(List.of(), fake.loaded);
+    }
+
+    /**
+     * The server's own work at start (the models it starts with) is decided on and recorded as {@code (server)}, and a
+     * plugin's start as {@code (plugin NAME)}: each a call of its own, not a request's.
+     */
+    @Test void theServersStartAndAPluginsStartAreCallsOfTheirOwn() throws Exception {
+        onStart = ctx -> ctx.fornax().load(CHAT);
+        start(List.of(OTHER), b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+        Map<String, String> by = new java.util.HashMap<>();
+        for (int i = 0; i < asked.size(); i++) by.putIfAbsent(asked.get(i).model(), askedFor.get(i).name());
+        assertEquals("(server)", by.get(OTHER), asked + " " + askedFor);
+        assertEquals("(plugin rules)", by.get(CHAT), asked + " " + askedFor);
+        Map<String, Event> recorded = new java.util.HashMap<>();
+        for (int i = 0; i < 2; i++) {
+            Event e = records.poll(10, TimeUnit.SECONDS);
+            assertNotNull(e, "recorded: " + recorded);
+            recorded.put(e.caller().name(), e);
+        }
+        for (Event e : recorded.values()) {
+            assertEquals(Event.Outcome.COMPLETED, e.outcome());
+            assertEquals(0, e.status(), "no HTTP status for the server's own work");
+        }
+        assertTrue(recorded.get("(server)").actions().stream().anyMatch(a -> a.model().equals(OTHER)), recorded.toString());
+        assertTrue(recorded.get("(plugin rules)").actions().stream().anyMatch(a -> a.model().equals(CHAT)), recorded.toString());
+    }
+
+    /**
+     * A plugin that supplies a point starts before the server's own work, so a policy that takes its settings in its
+     * start is ready when the models the server starts with ({@code -m}) are decided on.
+     */
+    @Test void aSuppliersPluginStartsBeforeTheServersOwnWork() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        var ready = new java.util.concurrent.atomic.AtomicBoolean();
+        onStart = ctx -> {
+            seen.add("start");
+            ready.set(true);
+        };
+        decide = (c, a) -> {
+            seen.add(c.name() + " " + a.kind());
+            return ready.get() ? Decision.allow() : Decision.refuse("not started");
+        };
+        start(List.of(OTHER), b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .decisionFrom("rules"));
+        int started = seen.indexOf("start"), load = seen.indexOf("(server) load");
+        assertTrue(started >= 0 && load > started, seen.toString());
+        assertTrue(fake.loaded.stream().anyMatch(f -> f.contains(OTHER)), fake.loaded.toString());
+    }
+
+    /**
+     * With the policy and the recorder in plugins of their own, the policy's starts first, and the record of what its
+     * start asked for is given to the recorder only once the recorder's own start has run.
+     */
+    @Test void aRecordIsGivenOnlyOnceItsRecordersPluginHasStarted() throws Exception {
+        List<String> seen = new CopyOnWriteArrayList<>();
+        var recorderStarted = new java.util.concurrent.atomic.AtomicBoolean();
+        onStart = ctx -> {
+            seen.add("policy start");
+            ctx.fornax().load(CHAT);
+        };
+        ServerPlugin recorder = new ServerPlugin() {
+            @Override public String name() { return "a-records"; }   // first by name: started second all the same
+
+            @Override public void start(PluginContext context) throws Exception {
+                seen.add("recorder start");
+                Thread.sleep(200);   // a record given now would be seen before the start ends
+                recorderStarted.set(true);
+            }
+
+            @Override public void stop() {}
+
+            @Override public Optional<UsageRecorder> usageRecorder() {
+                return Optional.of(event -> {
+                    seen.add("record " + event.caller().name() + (recorderStarted.get() ? "" : " before its start"));
+                    records.add(event);
+                });
+            }
+        };
+        var loopback = new InetSocketAddress(InetAddress.getLoopbackAddress(), 0);
+        start(List.of(OTHER), b -> b.plugin(new Rules(), loopback, Map.of()).plugin(recorder, loopback, Map.of())
+                .decisionFrom("rules").recordFrom("a-records"));
+        for (int i = 0; i < 2; i++) assertNotNull(records.poll(10, TimeUnit.SECONDS), seen.toString());
+        assertEquals(List.of("policy start", "recorder start", "record (plugin rules)", "record (server)"), seen);
+    }
+
+    /**
+     * A request's model is decided on once, for its caller, with the request's id, before it loads, though the route
+     * finds it and then calls it; and the request is recorded once, with the same id, off its thread.
+     */
+    @Test void aRequestIsDecidedOnOnceAndRecorded() throws Exception {
+        withRules();
+        assertThrows(IllegalStateException.class, () -> engines.runtime().gate((model, kind) -> {}), "the server's, set once");
+        var r = chatAs(CHAT, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        List<Action> runs = asked.stream().filter(a -> a.kind().equals("run")).toList();
+        assertEquals(1, runs.size(), asked.toString());
+        Action run = runs.getFirst();
+        assertEquals("chat", run.use());
+        assertEquals(CHAT, run.model());
+        assertNotNull(run.sha256(), "a file on disk is known by its SHA-256");
+        assertEquals("alice", askedFor.getFirst().name());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.COMPLETED, e.outcome());
+        assertEquals(200, e.status());
+        assertEquals("alice", e.caller().name());
+        assertEquals(run.request(), e.request(), "the action carries its request's id");
+        assertTrue(e.actions().contains(run));
+        assertTrue(e.asked(e.actions().indexOf(run)), "asked of the policy");
+    }
+
+    /** {@link #withRules()} with {@link #CHAT} saved as pinned, its pin refused at start, so a request's load pins it. */
+    private void withRulesAndASavedPin() throws Exception {
+        Path data = Files.createDirectories(dir.resolve("data"));
+        SavedPins.write(data.resolve(SavedPins.FILE), java.util.Set.of(CHAT), Map.of());
+        decide = (c, a) -> a.kind().equals("pin") ? Decision.refuse("no pins today") : Decision.allow();
+        start(b -> b.dataDir(data).plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+        assertFalse(engines.pinned(CHAT), "refused at start: " + logged);
+        assertNotNull(records.poll(10, TimeUnit.SECONDS), "the start's record");
+        asked.clear();
+        askedFor.clear();
+    }
+
+    /** {@link #withRules()} with {@code saved} saved as pinned, in that order, and every pin refused. */
+    private void withRulesRefusingSavedPins(String... saved) throws Exception {
+        Path data = Files.createDirectories(dir.resolve("data"));
+        SavedPins.write(data.resolve(SavedPins.FILE), new java.util.LinkedHashSet<>(List.of(saved)), Map.of());
+        decide = (c, a) -> a.kind().equals("pin") ? Decision.refuse("no pins today") : Decision.allow();
+        start(b -> b.dataDir(data).plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+    }
+
+    /** The lines logged at start about saved pins not pinned again. */
+    private List<String> notPinnedAgain() {
+        return logged.stream().filter(l -> l.startsWith("not pinning ")).toList();
+    }
+
+    /** Saved pins the rules refuse at start are logged in one line, with their count and names, not a line each. */
+    @Test void savedPinsTheRulesRefuseAreLoggedInOneLine() throws Exception {
+        withRulesRefusingSavedPins(CHAT, OTHER, VIDEO);
+        List<String> lines = notPinnedAgain();
+        assertEquals(1, lines.size(), logged.toString());
+        String line = lines.getFirst();
+        assertTrue(line.startsWith("not pinning 3 saved models again"), line);
+        assertTrue(line.contains("refuse " + CHAT + ", " + OTHER + ", " + VIDEO + " ("), line);
+    }
+
+    /**
+     * Past {@link SavedPins#NAMED} refused, the line names that many and counts the rest; a 503 from the rules (one that
+     * failed to decide) is no refusal, and has a line of its own.
+     */
+    @Test void aLineOfManyRefusedSavedPinsNamesTheFirstAndCountsTheRest() throws Exception {
+        Path data = Files.createDirectories(dir.resolve("data"));
+        var saved = new java.util.LinkedHashSet<String>();
+        for (int i = 1; i <= SavedPins.NAMED + 2; i++) saved.add("m" + i);
+        saved.add("down");
+        SavedPins.write(data.resolve(SavedPins.FILE), saved, Map.of());
+        var stub = new StubEngines() {
+            @Override public Listed manage(String model, org.fornax4j.api.spi.LocalProvider.Action action, int size) {
+                throw new org.fornax4j.GateRefusedException(null, null, model.equals("down")
+                        ? new ApiError(503, "server_error", "the rules are down", null, null)
+                        : new ApiError(403, "permission_error", "no pins today", null, "forbidden"));
+            }
+        };
+        new SavedPins(data, logged::add).restore(stub);
+        List<String> lines = notPinnedAgain();
+        assertEquals(2, lines.size(), lines.toString());
+        String names = String.join(", ", saved.stream().limit(SavedPins.NAMED).toList());
+        assertTrue(lines.stream().anyMatch(l -> l.startsWith("not pinning " + (SavedPins.NAMED + 2) + " saved models again")
+                && l.contains("refuse " + names + ", and 2 more (") && !l.contains("m" + (SavedPins.NAMED + 1))), lines.toString());
+        assertTrue(lines.stream().anyMatch(l -> l.startsWith("not pinning down again") && l.contains("the rules are down")),
+                lines.toString());
+    }
+
+    /** {@code n} saved pins, m1 to mn, written to a new data folder, for a {@link SavedPins} of their own. */
+    private Path savedPinsNamedM(int n) throws Exception {
+        Path data = Files.createDirectories(dir.resolve("data"));
+        var saved = new java.util.LinkedHashSet<String>();
+        for (int i = 1; i <= n; i++) saved.add("m" + i);
+        SavedPins.write(data.resolve(SavedPins.FILE), saved, Map.of());
+        return data;
+    }
+
+    /** A refusal from the rules, as the runtime's gate throws it. */
+    private static org.fornax4j.GateRefusedException refusedByTheRules() {
+        return new org.fornax4j.GateRefusedException(null, null,
+                new ApiError(403, "permission_error", "no pins today", null, "forbidden"));
+    }
+
+    /** Exactly {@link SavedPins#NAMED} refused are all named, with none counted as more. */
+    @Test void aLineOfAsManyRefusedSavedPinsAsItNamesNamesThemAll() throws Exception {
+        Path data = savedPinsNamedM(SavedPins.NAMED);
+        new SavedPins(data, logged::add).restore(new StubEngines() {
+            @Override public Listed manage(String model, org.fornax4j.api.spi.LocalProvider.Action action, int size) {
+                throw refusedByTheRules();
+            }
+        });
+        List<String> lines = notPinnedAgain();
+        assertEquals(1, lines.size(), lines.toString());
+        assertTrue(lines.getFirst().contains("refuse m1, m2,") && lines.getFirst().contains(", m" + SavedPins.NAMED + " (")
+                && !lines.getFirst().contains("more"), lines.getFirst());
+    }
+
+    /** The refusals found before the server closed during the start are still logged. */
+    @Test void savedPinsRefusedBeforeTheServerClosesAreStillLogged() throws Exception {
+        Path data = savedPinsNamedM(3);
+        var pins = new SavedPins(data, logged::add);
+        pins.restore(new StubEngines() {
+            @Override public Listed manage(String model, org.fornax4j.api.spi.LocalProvider.Action action, int size) {
+                if (model.equals("m2")) pins.close();
+                throw refusedByTheRules();
+            }
+        });
+        assertEquals(List.of(true), notPinnedAgain().stream()
+                .map(l -> l.startsWith("not pinning 1 saved model again") && l.contains("refuse m1 (")).toList(),
+                logged.toString());
+    }
+
+    /**
+     * Only a gate's refusal with a 403 for its cause is the server's refusal: not one with a 503 (a policy that failed),
+     * no cause or another cause, nor a 403 that is no gate's or is wrapped, nor null.
+     */
+    @Test void onlyAGatesRefusalWithA403IsTheServersRefusal() {
+        var forbidden = new ApiError(403, "permission_error", "no", null, "forbidden");
+        assertEquals(forbidden, Access.refusal(new org.fornax4j.GateRefusedException(null, null, forbidden)));
+        for (Throwable e : new Throwable[] {
+                new org.fornax4j.GateRefusedException(null, null, new ApiError(503, "server_error", "down", null, null)),
+                new org.fornax4j.GateRefusedException(null, null, "no"),
+                new org.fornax4j.GateRefusedException(null, null, new IllegalStateException("no")),
+                forbidden,
+                new RuntimeException(new org.fornax4j.GateRefusedException(null, null, forbidden)),
+                null})
+            assertNull(Access.refusal(e), String.valueOf(e));
+    }
+
+    /** A saved pin refused and one that fails otherwise (a name that names nothing here) are a line each. */
+    @Test void aRefusedSavedPinAndOneThatFailsOtherwiseAreALineEach() throws Exception {
+        withRulesRefusingSavedPins(CHAT, "no-such-model");
+        List<String> lines = notPinnedAgain();
+        assertEquals(2, lines.size(), logged.toString());
+        assertTrue(lines.stream().anyMatch(l -> l.startsWith("not pinning 1 saved model again") && l.contains(CHAT)),
+                lines.toString());
+        assertTrue(lines.stream().anyMatch(l -> l.startsWith("not pinning no-such-model again")), lines.toString());
+    }
+
+    /**
+     * Saved pins the rules refuse at start are kept, and their line says so: listed as pinned, though not pinned in the
+     * pool.
+     */
+    @Test void savedPinsTheRulesRefuseStaySaved() throws Exception {
+        withRulesRefusingSavedPins(CHAT, OTHER);
+        assertEquals(List.of(true), notPinnedAgain().stream()
+                .map(l -> l.startsWith("not pinning 2 saved models again") && l.contains("kept in the saved pins")).toList(),
+                logged.toString());
+        for (String id : List.of(CHAT, OTHER)) {
+            assertFalse(engines.pinned(id), id);
+            var r = sendAs("GET", "/v1/models/" + id, null, "alice");
+            assertEquals(200, r.statusCode(), r.body());
+            assertTrue(r.body().replace(" ", "").contains("\"pinned\":true"), id + ": " + r.body());
+        }
+    }
+
+    /**
+     * A request's load of a model the server keeps pinned pins it as the server's own work: the pin decided and
+     * recorded as {@code (server)}, with the request's id, though only the server may pin; the request's own use of the
+     * model decided as its caller's. Once it is pinned, a request's load decides no pin.
+     */
+    @Test void aRequestsSavedPinIsDecidedAndRecordedAsTheServers() throws Exception {
+        withRulesAndASavedPin();
+        decide = (c, a) -> !a.kind().equals("pin") || c.equals(Access.SERVER) ? Decision.allow()
+                : Decision.refuse("only the server pins");
+        var r = chatAs(CHAT, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(engines.pinned(CHAT), "pinned by the request's load");
+        int pin = asked.stream().map(Action::kind).toList().indexOf("pin");
+        assertTrue(pin >= 0, asked.toString());
+        assertEquals(Access.SERVER, askedFor.get(pin));
+        Action run = asked.stream().filter(a -> a.kind().equals("run")).findFirst().orElseThrow();
+        assertEquals("alice", askedFor.get(asked.indexOf(run)).name());
+        assertEquals(run.request(), asked.get(pin).request(), "the pin carries the request's id");
+        Map<String, Event> by = new java.util.HashMap<>();
+        for (int i = 0; i < 2; i++) {
+            Event e = records.poll(10, TimeUnit.SECONDS);
+            assertNotNull(e, "recorded: " + by);
+            by.put(e.caller().name(), e);
+        }
+        Event server = by.get("(server)"), alice = by.get("alice");
+        assertNotNull(server, by.toString());
+        assertEquals(run.request(), server.request());
+        assertEquals(List.of(asked.get(pin)), server.actions());
+        assertEquals(Event.Outcome.COMPLETED, server.outcome());
+        assertTrue(alice.actions().stream().noneMatch(a -> a.kind().equals("pin")), alice.actions().toString());
+        // pinned now: the next request's load leaves the pin as it is, so it decides and records none
+        assertEquals(200, chatAs(CHAT, "alice").statusCode());
+        Event next = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(next, "the request's record");
+        assertEquals("alice", next.caller().name());
+        assertNull(records.poll(200, TimeUnit.MILLISECONDS), "no (server) record for a pin left as it is");
+        assertEquals(1, asked.stream().filter(a -> a.kind().equals("pin")).count(), asked.toString());
+    }
+
+    /**
+     * A saved pin the rules refuse is logged and not applied: the request's model loads unpinned, and the request
+     * succeeds; the next such request decides the pin again.
+     */
+    @Test void aRefusedSavedPinLoadsTheModelUnpinned() throws Exception {
+        withRulesAndASavedPin();
+        logged.clear();
+        var r = chatAs(CHAT, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(1, fake.loaded.size(), fake.loaded.toString());
+        assertTrue(fake.loaded.getFirst().contains(CHAT), fake.loaded.toString());
+        assertFalse(engines.pinned(CHAT), "loaded unpinned");
+        Action pin = asked.stream().filter(a -> a.kind().equals("pin")).findFirst().orElseThrow();
+        List<String> lines = logged.stream().filter(l -> l.startsWith("the saved pin of " + CHAT + " wasn't applied")).toList();
+        assertEquals(1, lines.size(), logged.toString());
+        assertTrue(lines.getFirst().contains(pin.request()) && lines.getFirst().contains("no pins today"), lines.toString());
+        assertEquals(200, chatAs(CHAT, "alice").statusCode());
+        assertEquals(2, asked.stream().filter(a -> a.kind().equals("pin")).count(), "decided again: " + asked);
+    }
+
+    /**
+     * A policy that fails on a request's saved pin fails the request (503), as any policy failure does: the model isn't
+     * loaded unpinned for it, nor pinned, and nothing is logged as a pin not applied.
+     */
+    @Test void aPolicyThatFailsOnASavedPinFailsTheRequest() throws Exception {
+        withRulesAndASavedPin();
+        logged.clear();
+        decide = (c, a) -> {
+            if (a.kind().equals("pin")) throw new IllegalStateException("down");
+            return Decision.allow();
+        };
+        var r = chatAs(CHAT, "alice");
+        assertEquals(503, r.statusCode(), r.body());
+        assertEquals(List.of(), fake.loaded);
+        assertFalse(engines.pinned(CHAT));
+        assertTrue(asked.stream().anyMatch(a -> a.kind().equals("pin")), "the pin was asked: " + asked);
+        assertTrue(logged.stream().noneMatch(l -> l.startsWith("the saved pin of ")), logged.toString());
+    }
+
+    /** A refusal is a 403 with the policy's reason; nothing loads; it is recorded as refused. */
+    @Test void aRefusalIsAForbiddenWithItsReasonAndNothingLoads() throws Exception {
+        withRules();
+        decide = (c, a) -> c.name().equals("bob") ? Decision.refuse("bob runs no models") : Decision.allow();
+        var r = chatAs(CHAT, "bob");
+        assertEquals(403, r.statusCode(), r.body());
+        assertTrue(r.body().contains("bob runs no models"), r.body());
+        assertEquals(List.of(), fake.loaded);
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertEquals(Event.Outcome.REFUSED, e.outcome());
+        assertEquals(403, e.status());
+        assertEquals(200, chatAs(CHAT, "alice").statusCode(), "another caller's request runs");
+    }
+
+    /** A policy that throws is a 503, with a generic message; one past its time limit is too. */
+    @Test void aPolicyThatFailsFailsClosed() throws Exception {
+        withRules();
+        decide = (c, a) -> { throw new IllegalStateException("the rules' store is down at /secret/place"); };
+        var r = chatAs(CHAT, "alice");
+        assertEquals(503, r.statusCode(), r.body());
+        assertFalse(r.body().contains("secret"), r.body());
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    /** No caller is a 401; an identifier's refusal is its own status, reason and challenge. */
+    @Test void anIdentifierSaysWhoAndMayRefuse() throws Exception {
+        withRules();
+        assertEquals(401, chatAs(CHAT, null).statusCode());
+        identifier = head -> { throw new IdentificationRefusedException(401, "sign in first", "Bearer realm=\"fornax\""); };
+        var r = chatAs(CHAT, "alice");
+        assertEquals(401, r.statusCode());
+        assertTrue(r.body().contains("sign in first"), r.body());
+        assertEquals("Bearer realm=\"fornax\"", r.headers().firstValue("WWW-Authenticate").orElseThrow());
+        assertEquals(List.of(), asked, "nothing decided for a request refused before it was known");
+    }
+
+    /**
+     * A listing leaves out a model its caller may not know of, rather than failing; asked by id, it is a 404, as a model
+     * not here is.
+     */
+    @Test void aListingLeavesOutWhatTheCallerMayNotKnowOf() throws Exception {
+        withRules();
+        decide = (c, a) -> a.model().equals(OTHER) ? Decision.refuse("not yours") : Decision.allow();
+        var r = sendAs("GET", "/v1/models", null, "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().contains(CHAT), r.body());
+        assertFalse(r.body().contains("\"" + OTHER + "\""), r.body());
+        assertEquals(404, sendAs("GET", "/v1/models/" + OTHER, null, "alice").statusCode());
+    }
+
+    /**
+     * A policy that fails on a model of a listing fails the listing closed (503), as it fails any request: a model is
+     * left out only when it is refused, and a policy that is down isn't answered as a list of none.
+     */
+    @Test void aListingWhosePolicyFailsFailsClosed() throws Exception {
+        withRules();
+        decide = (c, a) -> { if (a.model().equals(OTHER)) throw new IllegalStateException("down"); return Decision.allow(); };
+        assertEquals(503, sendAs("GET", "/v1/models", null, "alice").statusCode());
+        assertEquals(503, sendAs("GET", "/v1/models/" + OTHER, null, "alice").statusCode());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.FAILED, e.outcome());
+    }
+
+    /** A model's load through the model routes is decided on as a load, and refused as one. */
+    @Test void aLoadIsDecidedOn() throws Exception {
+        withRules();
+        decide = (c, a) -> a.kind().equals("load") ? Decision.refuse("no loads") : Decision.allow();
+        var r = sendAs("POST", "/v1/models/" + CHAT + "/load", null, "alice");
+        assertEquals(403, r.statusCode(), r.body());
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    /** A supplier named that no plugin of the server has stops the start: a missing jar never means no rules. */
+    @Test void aSupplierNamedThatNoPluginHasStopsTheStart() {
+        var e = assertThrows(IllegalArgumentException.class, () -> start(b -> b.decisionFrom("nobody")));
+        assertTrue(e.getMessage().contains("nobody"), e.getMessage());
+    }
+
+    /**
+     * The plugins file's {@code caller}, {@code decision} and {@code record} lines name the plugin for each point, as the
+     * builder does; a point the two name different plugins for stops the build.
+     */
+    @Test void thePluginsFileNamesThePluginForEachPoint() throws Exception {
+        Path file = PluginJars.file(dir, List.of("caller = rules", "decision = rules", "record = rules"));
+        start(b -> b.plugins(file).plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of()));
+        decide = (c, a) -> Decision.refuse("not today");
+        assertEquals(401, chatAs(CHAT, null).statusCode(), "the identifier's, in place of the keys");
+        var r = chatAs(CHAT, "alice");
+        assertEquals(403, r.statusCode(), r.body());
+        assertTrue(r.body().contains("not today"), r.body());
+        assertNotNull(records.poll(10, TimeUnit.SECONDS), "recorded");
+        server.close();
+        server = null;
+        var e = assertThrows(IllegalArgumentException.class, () -> start(b -> b.plugins(file).decisionFrom("other")));
+        assertTrue(e.getMessage().contains("rules") && e.getMessage().contains("other"), e.getMessage());
+    }
+
+    /** With an identifier, a request's Host and Origin are still checked first: one from a page not allowed is refused. */
+    @Test void anIdentifiersServerStillRefusesAnOriginNotAllowed() throws Exception {
+        withRules();
+        var identified = new AtomicLong();
+        identifier = head -> { identified.incrementAndGet(); return Caller.of("alice"); };
+        var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/models"))
+                .header("Origin", "https://elsewhere.example").GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(403, r.statusCode(), r.body());
+        assertEquals(0, identified.get(), "refused before it is asked");
+        assertEquals(200, sendAs("GET", "/v1/models", null, "alice").statusCode());
+    }
+
+    /** Work bound to no call, the app's own outside a request, is refused under the gate, and logged once. */
+    @Test void workBoundToNoCallIsRefused() throws Exception {
+        withRules();
+        var e = assertThrows(RuntimeException.class, () -> server.fornax().load(CHAT));
+        assertEquals(List.of(), fake.loaded);
+        assertEquals(1, logged.stream().filter(l -> l.contains("no request or server call bound")).count(), e + " " + logged);
+    }
+
+    /** Records past the queue are dropped and counted, and the count is given to the recorder before its next record. */
+    @Test void recordsPastTheQueueAreCounted() throws Exception {
+        withRules();
+        recording = new CountDownLatch(1);
+        Access access = server.access();
+        Access.Call c = access.call(Caller.of("alice"));
+        c.add(new Action("run", "chat", CHAT, null, c.id));
+        for (int i = 0; i < Access.RECORD_QUEUE + 5; i++) access.record(c, Event.Outcome.COMPLETED, 200);
+        recording.countDown();
+        long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        while (droppedTold.get() == 0 && System.nanoTime() < deadline) {
+            access.record(c, Event.Outcome.COMPLETED, 200);
+            Thread.sleep(5);
+        }
+        assertTrue(droppedTold.get() >= 4, "dropped " + droppedTold.get());
+    }
+
+    /**
+     * With an identifier, a video job is its caller's by the identifier's name: another's is a 404 and not listed; its clip, made after its request ended, is decided
+     * on for its caller and recorded under its request's id.
+     */
+    @Test void aVideoJobIsItsCallersAloneByTheIdentifier() throws Exception {
+        withRules();
+        var r = sendAs("POST", "/v1/videos", "{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}", "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        String id = (String) ((Map<?, ?>) org.fornax4j.Json.parse(r.body())).get("id");
+        assertEquals(200, sendAs("GET", "/v1/videos/" + id, null, "alice").statusCode());
+        assertEquals(404, sendAs("GET", "/v1/videos/" + id, null, "bob").statusCode());
+        assertFalse(sendAs("GET", "/v1/videos", null, "bob").body().contains(id));
+        assertEquals(404, sendAs("DELETE", "/v1/videos/" + id, null, "bob").statusCode());
+        long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        while (asked.stream().noneMatch(a -> a.kind().equals("run") && a.model().equals(VIDEO)) && System.nanoTime() < deadline)
+            Thread.sleep(20);
+        Action run = asked.stream().filter(a -> a.kind().equals("run") && a.model().equals(VIDEO)).findFirst().orElseThrow();
+        assertEquals("alice", askedFor.get(asked.indexOf(run)).name());
+    }
+
+    /** A video the policy refuses is refused when it is asked for, with its reason: no job is made, and it is recorded. */
+    @Test void aVideoThePolicyRefusesMakesNoJob() throws Exception {
+        withRules();
+        decide = (c, a) -> a.model().equals(VIDEO) ? Decision.refuse("no clips today") : Decision.allow();
+        var r = sendAs("POST", "/v1/videos", "{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}", "alice");
+        assertEquals(403, r.statusCode(), r.body());
+        assertTrue(r.body().contains("no clips today"), r.body());
+        assertFalse(sendAs("GET", "/v1/videos", null, "alice").body().contains("\"video_"));
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.REFUSED, e.outcome());
+    }
+
+    /**
+     * A request refused before its caller is known is recorded with no caller; one whose identifier fails is recorded
+     * as failed, not refused.
+     */
+    @Test void aRequestRefusedBeforeItsCallerIsKnownIsRecordedWithNone() throws Exception {
+        withRules();
+        assertEquals(401, chatAs(CHAT, null).statusCode());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertNull(e.caller(), "no caller: it was refused before it was known");
+        assertEquals(Event.Outcome.REFUSED, e.outcome());
+        assertEquals(401, e.status());
+        identifier = head -> { throw new IllegalStateException("down"); };
+        assertEquals(503, chatAs(CHAT, "alice").statusCode());
+        e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertNull(e.caller());
+        assertEquals(Event.Outcome.FAILED, e.outcome(), "its identifier failed: nothing was refused");
+        assertEquals(503, e.status());
+    }
+
+    /** A policy that fails is recorded as a failure (503), not a refusal. */
+    @Test void aPolicyThatFailsIsRecordedAsFailed() throws Exception {
+        withRules();
+        decide = (c, a) -> { throw new IllegalStateException("down"); };
+        assertEquals(503, chatAs(CHAT, "alice").statusCode());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.FAILED, e.outcome());
+        assertEquals(503, e.status());
+        assertEquals(List.of(true), e.asked(), "handed to the policy, which threw: " + e.actions());
+    }
+
+    /** A policy that answers null fails the request; the action was handed to it, so its record marks it asked. */
+    @Test void aPolicyThatAnswersNullIsRecordedAsAsked() throws Exception {
+        withRules();
+        decide = (c, a) -> null;
+        assertEquals(503, chatAs(CHAT, "alice").statusCode());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.FAILED, e.outcome());
+        assertEquals(List.of(true), e.asked(), e.actions().toString());
+    }
+
+    /**
+     * Each action a record lists is marked by whether the policy was asked about it: those it allowed and those it
+     * refused are; one the allowed-models file refused, which the policy never saw, is listed too, unmarked.
+     */
+    @Test void aRecordMarksTheActionsThePolicyWasAsked() throws Exception {
+        start(b -> b.allowedModels(allowed(CHAT + "\n" + OTHER + "\n"))
+                .plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+        decide = (c, a) -> a.model().equals(OTHER) ? Decision.refuse("not yours") : Decision.allow();
+        assertEquals(200, sendAs("GET", "/v1/models", null, "alice").statusCode());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(e.actions().size(), e.asked().size());
+        Map<String, Boolean> byModel = new java.util.HashMap<>();
+        for (int i = 0; i < e.actions().size(); i++) byModel.put(e.actions().get(i).model(), e.asked(i));
+        assertEquals(true, byModel.get(CHAT), "allowed: " + byModel);
+        assertEquals(true, byModel.get(OTHER), "refused by the policy: " + byModel);
+        assertEquals(false, byModel.get(VIDEO), "refused by the file, never asked: " + byModel);
+        assertTrue(asked.stream().noneMatch(a -> a.model().equals(VIDEO)), asked.toString());
+    }
+
+    /** With a recorder and no policy, every action is recorded, none of them asked. */
+    @Test void withNoPolicyNoActionIsAsked() throws Exception {
+        start(b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules").recordFrom("rules"));
+        assertEquals(200, chatAs(CHAT, "alice").statusCode());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertFalse(e.actions().isEmpty());
+        assertTrue(e.asked().stream().noneMatch(b -> b), e.asked().toString());
+        assertTrue(asked.isEmpty(), asked.toString());
+    }
+
+    /**
+     * A hand-over is decided once: raced against its time limit, many times over, it has begun once the call returns or
+     * throws if and only if the supplier is then called, so a record never names as unasked what a policy decided.
+     */
+    @Test void aHandOverHasBegunIfAndOnlyIfItsSupplierIsCalled() throws Exception {
+        withRules();
+        Access access = server.access();
+        var inFlight = new java.util.concurrent.Semaphore(Access.MAX_IN_FLIGHT);
+        var s = new Access.Supplied<>("race", new Object(), getClass().getClassLoader(), inFlight);
+        int n = 5_000, gaveUp = 0, began = 0;
+        boolean[] atReturn = new boolean[n];
+        var entered = new java.util.concurrent.atomic.AtomicIntegerArray(n);
+        for (int i = 0; i < n; i++) {
+            int k = i;
+            var h = new Access.HandOver();
+            try { access.call(s, h, () -> { entered.set(k, 1); return null; }, Duration.ofNanos(i % 50 * 1_000)); }
+            catch (java.util.concurrent.TimeoutException e) { /* past it: the race */ }
+            atReturn[i] = h.began();
+            if (atReturn[i]) began++; else gaveUp++;
+        }
+        long deadline = System.nanoTime() + Duration.ofSeconds(20).toNanos();
+        while (inFlight.availablePermits() < Access.MAX_IN_FLIGHT && System.nanoTime() < deadline) Thread.sleep(5);
+        assertEquals(Access.MAX_IN_FLIGHT, inFlight.availablePermits(), "every call begun has ended");
+        Thread.sleep(50);   // a call given up on that was to run would have by now
+        for (int i = 0; i < n; i++) assertEquals(atReturn[i], entered.get(i) == 1, "call " + i);
+        assertTrue(began > 0 && gaveUp > 0, "both sides of the race were run: " + began + " began, " + gaveUp + " given up");
+    }
+
+    /** A call made as the server closes is given up on, never begun, and gives its place back. */
+    @Test void aCallAsTheServerClosesIsGivenUpOn() throws Exception {
+        withRules();
+        Access access = server.access();
+        var inFlight = new java.util.concurrent.Semaphore(Access.MAX_IN_FLIGHT);
+        var s = new Access.Supplied<>("closing", new Object(), getClass().getClassLoader(), inFlight);
+        access.close();
+        var h = new Access.HandOver();
+        var entered = new java.util.concurrent.atomic.AtomicBoolean();
+        var x = assertThrows(IllegalStateException.class,
+                () -> access.call(s, h, () -> { entered.set(true); return null; }, Duration.ofSeconds(5)));
+        assertTrue(x.getMessage().contains("closing"), x.getMessage());
+        assertFalse(h.began(), "not handed over");
+        assertFalse(h.begin(), "given up on: final");
+        assertFalse(entered.get());
+        assertEquals(Access.MAX_IN_FLIGHT, inFlight.availablePermits(), "its place given back");
+    }
+
+    /** An action not handed to the policy, as {@value Access#MAX_IN_FLIGHT} calls to it are still running, is unmarked. */
+    @Test void anActionThePolicyWasntCalledForIsUnmarked() throws Exception {
+        withRules();
+        var hold = new java.util.concurrent.atomic.AtomicBoolean(true);
+        decide = (c, a) -> {
+            while (hold.get()) {   // deaf to its interrupt
+                Thread.interrupted();
+                java.util.concurrent.locks.LockSupport.parkNanos(10_000_000);
+            }
+            return Decision.allow();
+        };
+        try {
+            List<Thread> late = new java.util.ArrayList<>();
+            for (int i = 0; i < Access.MAX_IN_FLIGHT; i++)
+                late.add(Thread.ofVirtual().start(() -> {
+                    try { chatAs(CHAT, "alice"); } catch (Exception x) { throw new IllegalStateException(x); }
+                }));
+            for (Thread t : late) t.join();
+            List<Event> lateRecords = new java.util.ArrayList<>();
+            for (int i = 0; i < Access.MAX_IN_FLIGHT; i++) {
+                Event e = records.poll(10, TimeUnit.SECONDS);
+                assertNotNull(e, "recorded");
+                lateRecords.add(e);
+            }
+            assertTrue(lateRecords.stream().allMatch(e -> e.asked().equals(List.of(true))), "late, but asked");
+            int before = asked.size();
+            assertEquals(503, chatAs(CHAT, "bob").statusCode());
+            Event e = records.poll(10, TimeUnit.SECONDS);
+            assertNotNull(e, "recorded");
+            assertEquals("bob", e.caller().name());
+            assertEquals(1, e.actions().size(), e.actions().toString());
+            assertEquals(List.of(false), e.asked(), "not handed to it");
+            assertEquals(before, asked.size(), "the policy wasn't called");
+        } finally { hold.set(false); }
+    }
+
+    /**
+     * A policy past its time limit is interrupted, and its late allow is ignored: the request is a 503, nothing loads,
+     * and it is recorded as failed (503), so a plugin takes what was done from the record, not from its own answer.
+     */
+    @Test void aPolicyPastItsTimeLimitIsInterruptedAndItsLateAnswerIgnored() throws Exception {
+        withRules();
+        var interrupted = new CountDownLatch(1);
+        decide = (c, a) -> {
+            try { new CountDownLatch(1).await(Access.TIMEOUT.toSeconds() * 3, TimeUnit.SECONDS); }
+            catch (InterruptedException e) { interrupted.countDown(); }
+            return Decision.allow();   // late: ignored
+        };
+        var r = chatAs(CHAT, "alice");
+        assertEquals(503, r.statusCode(), r.body());
+        assertTrue(interrupted.await(5, TimeUnit.SECONDS), "the policy's thread was interrupted");
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.FAILED, e.outcome());
+        assertEquals(503, e.status());
+        assertEquals(List.of(), fake.loaded, "the late allow loaded nothing");
+        assertEquals(List.of(true), e.asked(), "handed to it, though late");
+    }
+
+    /** A listing that leaves out a model its caller may not know of answers in full: it is recorded as completed. */
+    @Test void aListingLeavingOutAModelIsRecordedCompleted() throws Exception {
+        withRules();
+        decide = (c, a) -> a.model().equals(OTHER) ? Decision.refuse("not yours") : Decision.allow();
+        assertEquals(200, sendAs("GET", "/v1/models", null, "alice").statusCode());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.COMPLETED, e.outcome());
+        assertEquals(200, e.status());
+    }
+
+    /**
+     * The names the server gives its own work and the plugins' are its own: an identifier that gives one fails closed
+     * (503), rather than the request passing as the server's, which sees every video job.
+     */
+    @Test void anIdentifierCantNameACallerAsTheServersOwn() throws Exception {
+        withRules();
+        var r = sendAs("POST", "/v1/videos", "{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}", "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        String id = (String) ((Map<?, ?>) org.fornax4j.Json.parse(r.body())).get("id");
+        for (String name : List.of("(server)", "(open)", "(plugin rules)")) {
+            var s = sendAs("GET", "/v1/videos/" + id, null, name);
+            assertEquals(503, s.statusCode(), name + ": " + s.body());
+        }
+        assertTrue(logged.stream().anyMatch(l -> l.contains("plugin rules failed identifying a caller")), logged.toString());
+    }
+
+    /**
+     * The calls to a supplier still running past their time limit count toward its limit, so that one that never ends
+     * can't make threads without end; once they end, it is called again.
+     */
+    @Test void callsPastTheirTimeLimitCountUntilTheyEnd() throws Exception {
+        withRules();
+        var hold = new java.util.concurrent.atomic.AtomicBoolean(true);
+        identifier = head -> {
+            while (hold.get()) {   // deaf to its interrupt
+                Thread.interrupted();
+                java.util.concurrent.locks.LockSupport.parkNanos(10_000_000);
+            }
+            return Caller.of("alice");
+        };
+        var head = new org.fornax4j.api.plugin.RequestHead("GET", "/v1/models", Map.of(), null);
+        Access access = server.access();
+        List<Thread> late = new java.util.ArrayList<>();
+        for (int i = 0; i < Access.MAX_IN_FLIGHT; i++)
+            late.add(Thread.ofVirtual().start(() -> assertThrows(ApiError.class, () -> access.identify(head))));
+        for (Thread t : late) t.join();
+        identifier = head2 -> Caller.of("bob");
+        long t0 = System.nanoTime();
+        var e = assertThrows(ApiError.class, () -> access.identify(head), "the late calls still count");
+        assertEquals(503, e.status);
+        assertTrue(System.nanoTime() - t0 < Access.TIMEOUT.toNanos() / 2, "at once, not after a time limit");
+        hold.set(false);
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        Caller c = null;
+        while (c == null && System.nanoTime() < deadline) {
+            try { c = access.identify(head); }
+            catch (ApiError x) { Thread.sleep(20); }
+        }
+        assertNotNull(c, "called again once the late calls end");
+    }
+
+    /**
+     * The records dropped past the queue are counted exactly, each once: the first is taken by the recorder's thread at
+     * once, the queue holds the next {@value Access#RECORD_QUEUE}, and the rest are dropped.
+     */
+    @Test void theDroppedCountIsExact() throws Exception {
+        withRules();
+        recording = new CountDownLatch(1);
+        Access access = server.access();
+        Access.Call c = access.call(Caller.of("alice"));
+        c.add(new Action("run", "chat", CHAT, null, c.id));
+        for (int i = 0; i < 1 + Access.RECORD_QUEUE + 7; i++) access.record(c, Event.Outcome.COMPLETED, 200);
+        recording.countDown();
+        long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (records.size() < Access.RECORD_QUEUE && System.nanoTime() < deadline) Thread.sleep(20);
+        assertEquals(7, droppedTold.get(), "each record dropped, counted once");
+    }
+
+    /**
+     * A model whose main file the Hub keeps in git has no SHA-256 until it is downloaded: it is decided on again with it
+     * once on disk, before it is opened, in the same request.
+     */
+    @Test void aModelDecidedOnBeforeItsDownloadIsDecidedOnAgainWithItsSha256() throws Exception {
+        try (var hubServer = new org.fornax4j.hub.FakeHub()) {
+            hubServer.add("test-org/Tiny-GGUF", "tiny-Q4_K_M.gguf", ProviderEnginesTest.header(1024), false);
+            FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).endpoint(hubServer.endpoint())
+                    .token(hubServer.token).modelFolders(ModelFolders.none()).offline(false).reserveBytes(0)
+                    .retryDelay(Duration.ofMillis(10)).build();
+            start(hub, true, List.of(), b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0),
+                    Map.of()).callerFrom("rules").decisionFrom("rules").recordFrom("rules"));
+            var r = chatAs("test-org/Tiny-GGUF:Q4_K_M", "alice");
+            assertEquals(200, r.statusCode(), r.body());
+            List<Action> runs = asked.stream().filter(a -> a.kind().equals("run")).toList();
+            assertEquals(2, runs.size(), runs.toString());
+            assertNull(runs.getFirst().sha256(), "not on disk yet: git's hash alone");
+            assertNotNull(runs.get(1).sha256(), "on disk: its SHA-256");
+        }
+    }
+
+    /**
+     * A model whose main file the Hub keeps in LFS is decided on, before its download, with the SHA-256 the Hub gives,
+     * which the download is checked against: once, as it is the SHA-256 that is then on disk.
+     */
+    @Test void aModelInLfsIsDecidedOnBeforeItsDownloadWithTheHubsSha256() throws Exception {
+        try (var hubServer = new org.fornax4j.hub.FakeHub()) {
+            byte[] content = ProviderEnginesTest.header(1024);
+            hubServer.add("test-org/Tiny-GGUF", "tiny-Q4_K_M.gguf", content, true);
+            FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).endpoint(hubServer.endpoint())
+                    .token(hubServer.token).modelFolders(ModelFolders.none()).offline(false).reserveBytes(0)
+                    .retryDelay(Duration.ofMillis(10)).build();
+            start(hub, true, List.of(), b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0),
+                    Map.of()).decisionFrom("rules"));
+            var r = chatAs("test-org/Tiny-GGUF:Q4_K_M", "alice");
+            assertEquals(200, r.statusCode(), r.body());
+            List<Action> runs = asked.stream().filter(a -> a.kind().equals("run")).toList();
+            assertEquals(1, runs.size(), runs.toString());
+            String expected = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(content));
+            assertEquals(expected, runs.getFirst().sha256(), "the Hub's SHA-256, before the download");
+        }
+    }
+
+    /**
+     * An identifier's refusal says its status, reason and challenge as it was made: none can be changed by a subclass,
+     * as each reaches the response.
+     */
+    @Test void aRefusalsStatusAndChallengeAreFixed() throws Exception {
+        for (String m : List.of("status", "challenge", "getMessage"))
+            assertTrue(java.lang.reflect.Modifier.isFinal(IdentificationRefusedException.class.getMethod(m).getModifiers()), m);
+    }
+
+    /** A stream that fails once its 200 has gone out ends in an error event: recorded as failed, not completed. */
+    @Test void aStreamThatFailsMidReplyIsRecordedAsFailed() throws Exception {
+        withRules();
+        fake.failure = new IllegalStateException("the engine failed part-way");
+        var r = sendAs("POST", "/v1/chat/completions", "{\"model\": \"" + CHAT + "\", \"stream\": true, "
+                + "\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}", "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.body().contains("\"error\""), "an error event: " + r.body());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.FAILED, e.outcome());
+        assertEquals(200, e.status());
+    }
+
+    /** The records still queued as the server stops are given to their plugin before it is stopped. */
+    @Test void recordsAreGivenBeforeTheirPluginStops() throws Exception {
+        withRules();
+        recording = new CountDownLatch(1);
+        assertEquals(200, chatAs(CHAT, "alice").statusCode());
+        assertEquals(200, chatAs(CHAT, "alice").statusCode());
+        Thread closing = Thread.ofVirtual().start(server::close);
+        Thread.sleep(1500);
+        recording.countDown();
+        closing.join();
+        server = null;
+        assertEquals(2, records.size(), "both given");
+        assertEquals(List.of(), recordedAfterStop, "none after its plugin stopped");
+    }
+
+    /** With an identifier alone, no rules or records, a video job is still its caller's alone, by the name it gives. */
+    @Test void aVideoJobIsItsCallersAloneWithAnIdentifierAlone() throws Exception {
+        start(b -> b.plugin(new Rules(), new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), Map.of())
+                .callerFrom("rules"));
+        var r = sendAs("POST", "/v1/videos", "{\"model\": \"" + VIDEO + "\", \"prompt\": \"a kiln\", \"frames\": 9}", "alice");
+        assertEquals(200, r.statusCode(), r.body());
+        String id = (String) ((Map<?, ?>) org.fornax4j.Json.parse(r.body())).get("id");
+        assertEquals(200, sendAs("GET", "/v1/videos/" + id, null, "alice").statusCode());
+        assertEquals(404, sendAs("GET", "/v1/videos/" + id, null, "bob").statusCode());
+        assertFalse(sendAs("GET", "/v1/videos", null, "bob").body().contains(id));
+    }
+
+    /** {@code model} as the runtime resolves it for a chat, for a decision on it made here ({@link Access#check}). */
+    private org.fornax4j.Resolved resolved(String model) {
+        return engines.runtime().models().resolve(model, org.fornax4j.api.Capability.CHAT, false);
+    }
+
+    /** {@link Access#check} of a run on {@code model} for {@code c}, bound here: null if allowed, else what it threw. */
+    private ApiError decideOn(Access access, Access.Call c, org.fornax4j.Resolved model) {
+        return org.fornax4j.internal.CallScope.call(c.bound(), () -> {
+            try {
+                access.check(model, org.fornax4j.Gate.Kind.RUN);
+                return null;
+            } catch (ApiError e) { return e; }
+        });
+    }
+
+    /**
+     * Once a call's record is made, a decision on it (work left running for a client that went) is a 503, "the request
+     * has ended", and the policy isn't asked: it would keep a decision no record names.
+     */
+    @Test void aDecisionAfterItsCallsRecordIsRefusedUnasked() throws Exception {
+        withRules();
+        Access access = server.access();
+        Access.Call c = access.call(Caller.of("alice"));
+        access.record(c, Event.Outcome.CANCELLED, 499);
+        ApiError e = decideOn(access, c, resolved(CHAT));
+        assertNotNull(e, "refused");
+        assertEquals(503, e.status);
+        assertEquals("the request has ended", e.getMessage());
+        assertTrue(asked.isEmpty(), "the policy wasn't asked: " + asked);
+        assertTrue(c.actions.isEmpty(), "nothing added after its record: " + c.actions.size());
+        Event r = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(r, "recorded");
+        assertEquals(List.of(), r.actions());
+    }
+
+    /**
+     * A decision raced against its call's record, many times over on fresh calls: each is either in the record, marked
+     * asked if and only if the policy was asked of it, or refused with a 503 and the policy not asked. Never asked and
+     * missing from the record.
+     */
+    @Test void aDecisionRacedAgainstItsRecordIsInItOrNeverAsked() throws Exception {
+        withRules();
+        Access access = server.access();
+        org.fornax4j.Resolved model = resolved(CHAT);
+        int n = 3_000, inRecord = 0, refused = 0;
+        Map<String, ApiError> outcomes = new java.util.HashMap<>();
+        List<Access.Call> calls = new java.util.ArrayList<>();
+        var random = new java.util.Random(1137);
+        for (int i = 0; i < n; i++) {
+            Access.Call c = access.call(Caller.of("alice"));
+            calls.add(c);
+            var go = new CountDownLatch(1);
+            int spinDecide = random.nextInt(2_000), spinRecord = random.nextInt(2_000);
+            ApiError[] out = {null};
+            Thread decider = Thread.ofPlatform().start(() -> {
+                try { go.await(); } catch (InterruptedException x) { return; }
+                for (int s = 0; s < spinDecide; s++) Thread.onSpinWait();
+                out[0] = decideOn(access, c, model);
+            });
+            go.countDown();
+            for (int s = 0; s < spinRecord; s++) Thread.onSpinWait();
+            access.record(c, Event.Outcome.COMPLETED, 200);
+            decider.join();
+            outcomes.put(c.id, out[0]);
+        }
+        Map<String, Event> byRequest = new java.util.HashMap<>();
+        for (int i = 0; i < n; i++) {
+            Event e = records.poll(10, TimeUnit.SECONDS);
+            assertNotNull(e, "recorded: " + i);
+            assertNull(byRequest.put(e.request(), e), "recorded once: " + e.request());
+        }
+        java.util.Set<String> entered = new java.util.HashSet<>();
+        for (Action a : asked) entered.add(a.request());
+        for (Access.Call c : calls) {
+            Event e = byRequest.get(c.id);
+            assertNotNull(e, "its record");
+            ApiError out = outcomes.get(c.id);
+            if (e.actions().isEmpty()) {
+                refused++;
+                assertNotNull(out, "missing from its record, so refused");
+                assertEquals(503, out.status);
+                assertEquals("the request has ended", out.getMessage());
+                assertFalse(entered.contains(c.id), "refused, never asked: " + c.id);
+            } else {
+                inRecord++;
+                assertEquals(1, e.actions().size(), e.actions().toString());
+                assertEquals(entered.contains(c.id), e.asked(0), "marked as the policy was asked: " + c.id);
+                assertTrue(e.asked(0), "allowed by it, so asked: " + c.id);
+                assertNull(out, "allowed: " + out);
+            }
+        }
+        assertTrue(inRecord > 0 && refused > 0, "both sides of the race were run: " + inRecord + " in the record, "
+                + refused + " refused");
+    }
+
+    /**
+     * A streamed chat whose work decides on another model once its first bytes have reached the client is not refused:
+     * its call ends only as the stream does, so it is recorded once, then, with that action asked.
+     */
+    @Test void aStreamDecidingMidWayIsRecordedOnceAtItsEnd() throws Exception {
+        withRules();
+        Access access = server.access();
+        org.fornax4j.Resolved other = resolved(OTHER);
+        var firstBytes = new CountDownLatch(1);
+        ApiError[] midWay = {null};
+        boolean[] decided = {false};
+        fake.midChat = () -> {
+            try { assertTrue(firstBytes.await(10, TimeUnit.SECONDS), "the client had the stream's first bytes"); }
+            catch (InterruptedException x) { throw new IllegalStateException(x); }
+            try { access.check(other, org.fornax4j.Gate.Kind.RUN); }
+            catch (ApiError e) { midWay[0] = e; }
+            decided[0] = true;
+        };
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/chat/completions"))
+                .header("Content-Type", "application/json").header("X-Caller", "alice")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"model\": \"" + CHAT + "\", \"stream\": true, "
+                        + "\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}")).build();
+        var r = http.send(request, HttpResponse.BodyHandlers.ofInputStream());
+        assertEquals(200, r.statusCode());
+        StringBuilder body = new StringBuilder();
+        try (var lines = new java.io.BufferedReader(new java.io.InputStreamReader(r.body(),
+                java.nio.charset.StandardCharsets.UTF_8))) {
+            for (String line; (line = lines.readLine()) != null; ) {
+                body.append(line).append('\n');
+                if (line.contains("Hi.")) firstBytes.countDown();
+            }
+        }
+        assertTrue(decided[0], "decided mid-way");
+        assertNull(midWay[0], "not refused mid-stream");
+        assertTrue(body.toString().contains("[DONE]") && !body.toString().contains("\"error\""), body.toString());
+        Event e = records.poll(10, TimeUnit.SECONDS);
+        assertNotNull(e, "recorded");
+        assertEquals(Event.Outcome.COMPLETED, e.outcome());
+        List<String> models = e.actions().stream().map(Action::model).toList();
+        assertTrue(models.contains(CHAT) && models.contains(OTHER), models.toString());
+        assertEquals(e.actions().size(), e.asked().stream().filter(b -> b).count(), "each asked: " + e.asked());
+        assertNull(records.poll(500, TimeUnit.MILLISECONDS), "recorded once");
+    }
+
+    /**
+     * Ending a call waits for a decide on it still in hand-over, through an interrupt (kept for after), until the
+     * hand-over is final; then no decide enters it, and ending it again is at once.
+     */
+    @Test void endingACallWaitsForADecideInHandOver() throws Exception {
+        Access.Call c = new Access.Call(Caller.of("alice"), "r", java.time.Instant.now());
+        Access.Decided d = c.enter(new Action("run", "chat", CHAT, null, c.id));
+        assertNotNull(d, "entered");
+        boolean[] stillInterrupted = {false};
+        Thread ending = Thread.ofPlatform().start(() -> {
+            c.end();
+            stillInterrupted[0] = Thread.currentThread().isInterrupted();
+        });
+        ending.join(200);
+        assertTrue(ending.isAlive(), "waits for the decide in hand-over");
+        ending.interrupt();
+        ending.join(200);
+        assertTrue(ending.isAlive(), "waits through an interrupt");
+        assertTrue(d.handOver.begin(), "handed over");
+        ending.join(10_000);
+        assertFalse(ending.isAlive(), "ended once the hand-over was final");
+        assertTrue(stillInterrupted[0], "its interrupt kept");
+        assertFalse(d.handOver.giveUp(), "final: settled once");
+        assertNull(c.enter(new Action("run", "chat", OTHER, null, c.id)), "none enters once ended");
+        assertEquals(1, c.actions.size());
+        assertTrue(c.actions.getFirst().handOver.began());
+        c.end();   // at once
+    }
+
+    /** The server's own work ({@link Access#runAs}) ends its call as it returns: work it left running decides no more. */
+    @Test void workLeftRunningByRunAsDecidesNoMore() throws Exception {
+        withRules();
+        Access access = server.access();
+        int before = asked.size();
+        Access.Call[] bound = {null};
+        access.runAs(Access.SERVER, null, () -> {
+            bound[0] = Access.current();
+            access.check(resolved(CHAT), org.fornax4j.Gate.Kind.RUN);
+        });
+        ApiError e = decideOn(access, bound[0], resolved(OTHER));
+        assertNotNull(e, "refused");
+        assertEquals(503, e.status);
+        assertEquals("the request has ended", e.getMessage());
+        assertEquals(before + 1, asked.size(), "the policy asked only of the decision made as it ran");
+        Event r;
+        do { r = records.poll(10, TimeUnit.SECONDS); } while (r != null && !r.request().equals(bound[0].id));
+        assertNotNull(r, "recorded");
+        assertEquals(List.of(CHAT), r.actions().stream().map(Action::model).toList());
+        assertEquals(List.of(true), r.asked());
     }
 }

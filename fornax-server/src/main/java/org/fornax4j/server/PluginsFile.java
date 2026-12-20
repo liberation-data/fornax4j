@@ -32,6 +32,10 @@ import java.util.regex.Pattern;
  * plugin.echo.listen = 127.0.0.1:8095
  * # any other plugin.echo.KEY is the plugin's own setting (PluginContext.config())
  * plugin.echo.greeting = hello
+ * # the plugin that supplies each of the server's extension points (ServerPlugin.identifier() and the rest), if any
+ * caller = echo
+ * decision = echo
+ * record = echo
  * </pre>
  *
  * Nothing else is taken: an unknown line is refused, rather than a misspelt setting ignored, and so is a line given
@@ -64,20 +68,32 @@ final class PluginsFile {
         @Override public byte[] sha256() { return sha256.clone(); }
     }
 
+    /** The lines naming the plugin that supplies each of the server's extension points ({@link Access}). */
+    static final List<String> POINTS = List.of("caller", "decision", "record");
+
+    /** All the file says: its plugins, and the plugins it names for the server's extension points. */
+    record Contents(List<Entry> entries, Access.Settings access) {}
+
     private PluginsFile() {}
 
     /** The plugins {@code file} lists, by name, for a server running as this process's user. */
     static List<Entry> read(Path file) { return read(file, ApiKeys.processUid()); }
 
+    /** The plugins {@code file} lists, by name. */
+    static List<Entry> read(Path file, int uid) { return contents(file, uid).entries(); }
+
+    /** All {@code file} says, for a server running as this process's user. */
+    static Contents contents(Path file) { return contents(file, ApiKeys.processUid()); }
+
     /**
-     * The plugins {@code file} lists, by name.
+     * The plugins {@code file} lists, by name, and the plugin it names for each of the server's extension points.
      *
      * @param uid the user the server runs as ({@link ApiKeys#processUid}), who may own the file and its path besides
      *            root; a test's may be another
      * @throws IllegalArgumentException for a file that can't be read, isn't safe ({@link OwnedFile#unsafe}), or has a
      *                                  line that isn't right, or a {@code dir} that isn't safe, saying which
      */
-    static List<Entry> read(Path file, int uid) {
+    static Contents contents(Path file, int uid) {
         List<String> twice = new ArrayList<>();
         Properties p = new Properties() {   // a line given twice: the first would be dropped unsaid
             @Override public synchronized Object put(Object key, Object value) {
@@ -101,8 +117,15 @@ final class PluginsFile {
         Map<String, Map<String, String>> plugins = new TreeMap<>();
         Path dir = folder;
         boolean dirSet = false;
+        Map<String, String> points = new TreeMap<>();
         for (String key : p.stringPropertyNames()) {
             String value = p.getProperty(key).strip();
+            if (POINTS.contains(key)) {
+                if (!NAME.matcher(value).matches())
+                    throw bad(file, key, "names a plugin by its name: lower-case letters, digits and hyphens");
+                points.put(key, value);
+                continue;
+            }
             if (key.equals("dir")) {
                 if (value.isEmpty()) throw bad(file, key, "needs a folder");
                 dir = folder.resolve(value);
@@ -111,7 +134,8 @@ final class PluginsFile {
             }
             int dot = key.indexOf('.', "plugin.".length());
             if (!key.startsWith("plugin.") || dot < 0 || dot == key.length() - 1)
-                throw bad(file, key, "isn't a setting here: dir, or plugin.NAME.jar, .sha256, .listen or the plugin's own");
+                throw bad(file, key, "isn't a setting here: dir, caller, decision, record, or plugin.NAME.jar, .sha256, "
+                        + ".listen or the plugin's own");
             String name = key.substring("plugin.".length(), dot);
             if (!NAME.matcher(name).matches())
                 throw bad(file, key, "names a plugin " + name + ": a name is lower-case letters, digits and hyphens");
@@ -131,7 +155,8 @@ final class PluginsFile {
                 throw bad(file, "plugin." + name + ".sha256", "is missing: each plugin's jar is pinned by its SHA-256");
             entries.add(new Entry(name, dir.resolve(jar), sha256(file, name, sha), listen(file, name, listen), lines));
         }
-        return List.copyOf(entries);
+        return new Contents(List.copyOf(entries),
+                new Access.Settings(points.get("caller"), points.get("decision"), points.get("record"), null));
     }
 
     private static byte[] sha256(Path file, String name, String hex) {
