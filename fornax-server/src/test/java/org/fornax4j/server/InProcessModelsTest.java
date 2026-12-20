@@ -33,7 +33,7 @@ public class InProcessModelsTest extends ModelsContract {
 
         @Override public LocalProvider create(FornaxConfig config, LocalProvider.Shared shared) {
             shared.get(LocalRuntime.class, () -> runtime);
-            var f = new ProviderEnginesTest.Fake(shared);
+            var f = new Fake(shared);
             test.made(f);
             return f;
         }

@@ -46,7 +46,7 @@ import java.util.function.UnaryOperator;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * The server's extension points over HTTP, on a stand-in engine ({@link ProviderEnginesTest.Fake}): who a request is for
+ * The server's extension points over HTTP, on a stand-in engine ({@link Fake}): who a request is for
  * ({@link Identifier}), whether they may ({@link AccessPolicy}), what was done ({@link UsageRecorder}) and the
  * allowed-models file, all through the runtime's gate, which the server sets only when it decides or records; and a
  * video job kept to its caller.
@@ -55,7 +55,7 @@ class AccessTest {
     static final String CHAT = "qwen3-0.6b", OTHER = "qwen3-4b", VIDEO = "ltx-2.5-distilled", VAD = "silero-vad";
 
     @TempDir Path dir;
-    private ProviderEnginesTest.Fake fake;
+    private Fake fake;
     private ProviderEngines engines;
     private FornaxServer server;
     private final HttpClient http = HttpClient.newHttpClient();
@@ -136,7 +136,7 @@ class AccessTest {
     private FornaxServer start(FornaxHub hub, boolean downloads, List<String> models, UnaryOperator<FornaxServer.Builder> b)
             throws Exception {
         engines = new ProviderEngines(ProviderEnginesTest.settings(hub, models, 0, 1, PullListener.NONE, s -> {}, downloads),
-                FornaxServer.LanguageEngine.LLAMA_CPP, List.of((config, shared) -> fake = new ProviderEnginesTest.Fake(shared)),
+                FornaxServer.LanguageEngine.LLAMA_CPP, List.of((config, shared) -> fake = new Fake(shared)),
                 MemoryReader.linux(dir.resolve("machine")));
         engines.ffmpeg(() -> "ffmpeg");
         server = b.apply(FornaxServer.builder().port(0).engines(engines).log(logged::add)).build().start();

@@ -750,6 +750,17 @@ project(':fornax') {
 }
 
 project(':fornax-server') {
+    // TestEngines (#1121): a plugin's integration test runs a real server, its /v1 routes held to the plugin's rules and
+    // records, over an engine that loads nothing. Published beside the jar, as org.fornax4j:fornax-server's
+    // test-fixtures variant (classifier test-fixtures); this module's own tests use the same engine.
+    apply plugin: 'java-test-fixtures'
+    dependencies {
+        // what the engine stands in for: transcription, stems, image edits and detection, by their providers' types
+        testFixturesImplementation project(':fornax-whisper')
+        testFixturesImplementation project(':fornax-demucs')
+        testFixturesImplementation project(':fornax-sd')
+        testFixturesImplementation project(':fornax-onnx')
+    }
     dependencies {
         testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, to write test headers
         api project(':fornax-llama')

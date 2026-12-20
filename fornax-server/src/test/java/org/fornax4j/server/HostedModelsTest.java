@@ -38,7 +38,7 @@ class HostedModelsTest extends ModelsContract {
     /** Its own engines over the stand-in provider, made with the side's settings, as {@link #fake}. */
     private ProviderEngines engines() {
         LocalProvider.Factory factory = (config, shared) -> {
-            var f = new ProviderEnginesTest.Fake(shared);
+            var f = new Fake(shared);
             made(f);
             return f;
         };

@@ -1078,8 +1078,8 @@ class FornaxServerTest {
         java.nio.file.Files.write(dir.resolve("models/Qwen3-Embedding-0.6B-Q8_0.gguf"), new byte[] {0});
         var hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).modelFolders(new ModelFolders(List.of(dir.resolve("models"))))
                 .offline(true).build();
-        ProviderEnginesTest.Fake[] fake = {null};
-        LocalProvider.Factory factory = (config, shared) -> fake[0] = new ProviderEnginesTest.Fake(shared);
+        Fake[] fake = {null};
+        LocalProvider.Factory factory = (config, shared) -> fake[0] = new Fake(shared);
         var providers = new ProviderEngines(ProviderEnginesTest.settings(hub, List.of(), 0, 1, PullListener.NONE, s -> {}, false),
                 FornaxServer.LanguageEngine.LLAMA_CPP, List.of(factory));
         try (var remote = FornaxServer.builder().port(0).engines(providers).log(s -> {}).build().start();
