@@ -957,10 +957,19 @@ public final class FornaxServer implements AutoCloseable {
                 "choices", List.of(Json.obj("index", 0, "delta", delta, "logprobs", logprobs, "finish_reason", finish)));
     }
 
+    /**
+     * OpenAI's usage from the engine's, for a chat reply and a streamed one's {@code include_usage} chunk alike: the
+     * prompt and completion tokens, and {@code prompt_tokens_details.cached_tokens}, the prompt's tokens kept from the
+     * model's last chat, when the engine counts them (llama's chats do). An engine that doesn't count them gives none,
+     * and the reply has no {@code prompt_tokens_details} then rather than a 0 that would say nothing was reused.
+     */
     private static Map<String, Object> usage(Object u) {
         long p = org.fornax4j.Json.get(u, "prompt_tokens") instanceof Number n ? n.longValue() : 0;
         long c = org.fornax4j.Json.get(u, "completion_tokens") instanceof Number n ? n.longValue() : 0;
-        return Json.obj("prompt_tokens", p, "completion_tokens", c, "total_tokens", p + c);
+        Map<String, Object> usage = Json.obj("prompt_tokens", p, "completion_tokens", c, "total_tokens", p + c);
+        if (org.fornax4j.Json.get(u, "prompt_tokens_details", "cached_tokens") instanceof Number cached)
+            usage.put("prompt_tokens_details", Json.obj("cached_tokens", cached.longValue()));
+        return usage;
     }
 
     // ---- /v1/models ----

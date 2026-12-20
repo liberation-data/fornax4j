@@ -33,6 +33,8 @@ class StubEngines implements Engines {
     volatile List<String> reasoning = List.of();
     volatile boolean streamsReasoning = true;
     volatile String finish = "stop";
+    /** The usage's prompt_tokens_details.cached_tokens, as llama's chats count them, or null for none (other engines). */
+    volatile Integer cachedTokens;
     volatile long pieceDelayMillis;
     /** Thrown by chat after this many pieces have been sent (a model failing mid-reply), or null for none. */
     volatile RuntimeException failure;
@@ -154,7 +156,8 @@ class StubEngines implements Engines {
         return "{\"message\": {\"role\": \"assistant\", \"content\": " + org.fornax4j.Json.quote(sent.toString())
                 + (reasoning.isEmpty() ? "" : ", \"reasoning_content\": " + org.fornax4j.Json.quote(String.join("", reasoning)))
                 + (toolCalls == null ? "" : ", \"tool_calls\": " + toolCalls) + "}, \"finish_reason\": \"" + finish
-                + "\", \"usage\": {\"prompt_tokens\": 7, \"completion_tokens\": " + pieces.size() + "}"
+                + "\", \"usage\": {\"prompt_tokens\": 7, \"completion_tokens\": " + pieces.size()
+                + (cachedTokens == null ? "" : ", \"prompt_tokens_details\": {\"cached_tokens\": " + cachedTokens + "}") + "}"
                 + (logprobs ? ", \"logprobs\": [" + String.join(", ", tokens) + "]" : "") + "}";
     }
 

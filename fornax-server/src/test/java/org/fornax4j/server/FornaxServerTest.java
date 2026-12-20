@@ -629,6 +629,38 @@ class FornaxServerTest {
     }
 
     /**
+     * The engine's count of the prompt's tokens kept from the last chat goes out as OpenAI's
+     * prompt_tokens_details.cached_tokens, in a reply and in a streamed one's include_usage chunk (#1117).
+     */
+    @Test void aChatsUsageCarriesTheEnginesCachedTokens() throws Exception {
+        engines.cachedTokens = 5;
+        String hi = "\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]";
+        Object j = json(post("/v1/chat/completions", "{" + hi + "}"));
+        assertEquals(Map.of("cached_tokens", 5L), get(j, "usage", "prompt_tokens_details"));
+        assertEquals(10L, get(j, "usage", "total_tokens"), "cached tokens are prompt tokens still, counted once");
+
+        List<Object> ev = events(post("/v1/chat/completions",
+                "{\"stream\": true, \"stream_options\": {\"include_usage\": true}, " + hi + "}").body());
+        Object usage = ev.get(ev.size() - 1);
+        assertEquals(List.of(), get(usage, "choices"));
+        assertEquals(Map.of("cached_tokens", 5L), get(usage, "usage", "prompt_tokens_details"));
+        assertEquals(10L, get(usage, "usage", "total_tokens"));
+    }
+
+    /** An engine that counts no cached tokens (all but llama's) gives replies without prompt_tokens_details, as before. */
+    @Test void aChatsUsageHasNoPromptTokenDetailsWhenTheEngineGivesNone() throws Exception {
+        String hi = "\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]";
+        Object j = json(post("/v1/chat/completions", "{" + hi + "}"));
+        assertEquals(List.of("prompt_tokens", "completion_tokens", "total_tokens"),
+                List.copyOf(((Map<?, ?>) get(j, "usage")).keySet()));
+
+        List<Object> ev = events(post("/v1/chat/completions",
+                "{\"stream\": true, \"stream_options\": {\"include_usage\": true}, " + hi + "}").body());
+        assertEquals(List.of("prompt_tokens", "completion_tokens", "total_tokens"),
+                List.copyOf(((Map<?, ?>) get(ev.get(ev.size() - 1), "usage")).keySet()));
+    }
+
+    /**
      * The reasoning streams as it comes, as reasoning_content deltas before the content, when the engine marks it; an
      * engine that doesn't (jitllm) gives it whole, sent once after the content. Never in the content.
      */

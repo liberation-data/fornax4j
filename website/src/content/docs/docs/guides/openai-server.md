@@ -299,6 +299,11 @@ them: a call's `index`, `id`, `type` and `name` first, then its `arguments` in p
 next call's (some clients, LangChain4j's among them, refuse calls whose pieces are interleaved). With jitllm as the
 language engine, or tools in the generic format, the thinking and the calls come whole after the content, each call
 in one delta. A tool call's `id` is unique to it, for the `tool` message that answers it.
+The reply's `usage` (and the streamed one's last chunk, with `include_usage`) has `prompt_tokens`, `completion_tokens`
+and `total_tokens`, as OpenAI's, and `prompt_tokens_details.cached_tokens` for a llama chat model: how many of the
+prompt's tokens were kept from the model's last chat rather than read again
+([A prompt that starts as the last one did](/docs/guides/language-models/#a-prompt-that-starts-as-the-last-one-did)).
+They are counted in `prompt_tokens` too. jitllm counts none, and its replies have no `prompt_tokens_details`.
 `logprobs: true` gives each token of the reply's content with its log-probability, in `choices[].logprobs.content`
 as OpenAI's, and `top_logprobs` (0 to 20; above 0 only with `logprobs: true`, as OpenAI's) its likeliest alternatives too:
 `{"token", "logprob", "bytes", "top_logprobs": [{"token", "logprob", "bytes"}, ...]}`, likeliest first. Streamed, each
