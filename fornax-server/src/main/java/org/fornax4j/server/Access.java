@@ -346,7 +346,7 @@ final class Access implements AutoCloseable {
     }
 
     /**
-     * The server's refusal that {@code e} is, a 403 its rules gave the runtime's gate ({@link #check}); else null, as for
+     * The server's refusal that {@code e} is, a 403 its rules or its allowed-models file gave the runtime's gate ({@link #check}); else null, as for
      * a policy that failed (a 503) or any other failure.
      */
     static ApiError refusal(Throwable e) {
