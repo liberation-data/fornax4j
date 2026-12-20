@@ -66,7 +66,7 @@ import java.util.function.Function;
  * a generic message.
  */
 final class Access implements AutoCloseable {
-    static final Duration TIMEOUT = Duration.ofSeconds(5);
+    static final Duration TIMEOUT = AccessPolicy.TIME_LIMIT;
     /** The records waiting to be written: past it, one is dropped and counted ({@link UsageRecorder#dropped}). */
     static final int RECORD_QUEUE = 10_000;
     /** The calls to one supplier running at once, those past their time limit included, past which a call is a 503. */

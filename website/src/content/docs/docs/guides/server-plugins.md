@@ -305,12 +305,13 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   ended in an error event among them;
   `CANCELLED` for a client that went), its status and times, and its id. Records are written one at a time on a thread of the
   server's own; past 10,000 waiting, a record is dropped and counted, and the count given to `dropped(count)` before the
-  next record.
+  next record: the outcomes of those requests are missing from what the recorder sees, so one that relies on them can
+  note the gap.
 - **Which models at all.** `fornax server --allowed-models FILE` (the builder's `allowedModels`) runs only the models
   the file lists, whatever a policy says: see the server guide's
   [Allowed models](/docs/guides/openai-server/#allowed-models).
 
-Each is asked within 5 seconds, on a thread of its own, at most 64 calls to each running at once (those past their
+Each is asked within 5 seconds (`AccessPolicy.TIME_LIMIT`), on a thread of its own, at most 64 calls to each running at once (those past their
 time limit included), and the server fails closed: an identifier or a policy that throws, answers null or is late
 fails the request with a 503 and a generic message (a recorder's record is lost, as below), and a plugin named that the server hasn't, or that supplies nothing,
 stops it from starting. Without any of them, the server sets no rules and works as it always has.
@@ -321,7 +322,8 @@ Past the 5 seconds, the call's thread is interrupted, and whatever it returns or
 was answered already. So a plugin that keeps its own record of what it allowed should take each request's outcome
 from the `Event` its `UsageRecorder` is given, not from its `decide` or `identify` having returned. Each should respond
 to the interrupt, as blocking calls that throw `InterruptedException` do, or by checking `Thread.interrupted()`: a
-call still running holds one of its 64 places until it ends.
+call still running holds one of its 64 places until it ends. A hook that waits on something of its own (a service it
+asks, a store it writes to) should bound that wait below the limit, so it answers in time.
 
 What is held to the rules: every HTTP route's models, the server's own work at start (its saved pins, the models it
 starts with, as caller `(server)`), each plugin's `start` (as `(plugin NAME)`), and a video job's clip, made for the

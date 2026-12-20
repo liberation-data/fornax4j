@@ -65,7 +65,8 @@ public interface ServerPlugin {
 
     /**
      * Who requests are for ({@link Identifier}), in place of the server's API keys, where the server's settings name
-     * this plugin for it ({@code caller = NAME} in the plugins file). Asked once, before {@link #start}.
+     * this plugin for it ({@code caller = NAME} in the plugins file). Asked once, before {@link #start}, within
+     * {@link AccessPolicy#TIME_LIMIT}.
      */
     default Optional<Identifier> identifier() { return Optional.empty(); }
 
