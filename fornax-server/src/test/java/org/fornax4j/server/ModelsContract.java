@@ -60,7 +60,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * {@link Fornax#models} do, and its calls of the kinds a server's own routes run (reranking, image edits, songs, stems,
  * video and detection), wherever the model runs: in-process ({@link InProcessModelsTest}) and on a Fornax4j Server
  * through fornax-api's client ({@link RemoteModelsTest}). Both run on the real runtime and pool, and on Fornax4j
- * Server's own routes for the remote side, with a provider that loads nothing ({@link ProviderEnginesTest.Fake}), so
+ * Server's own routes for the remote side, with a provider that loads nothing ({@link Fake}), so
  * that they run without models or natives. Four catalogue models are "downloaded" (files of a header, in a model folder
  * in the test's own directory), each counted as 300 MB in a 1 GB budget whose pin cap is half of it: three fit, and one
  * pinned beside another doesn't. The machine is a made-up one, a 16 GiB one with 6 GiB free, whose floor is 4 GiB, so
@@ -90,7 +90,7 @@ abstract class ModelsContract {
     @TempDir Path dir;
     Fornax fornax;
     /** The side's provider, made when the side opens: what it loaded. */
-    ProviderEnginesTest.Fake fake;
+    Fake fake;
     /** Where the side's "loading ..." lines go, as a load starts in the pool: nowhere unless a test says. */
     volatile java.util.function.Consumer<String> logging = s -> {};
 
@@ -174,7 +174,7 @@ abstract class ModelsContract {
     }
 
     /** The provider, made on first use (in-process) or with the server, each model counted as 300 MB besides its files. */
-    void made(ProviderEnginesTest.Fake f) {
+    void made(Fake f) {
         fake = f;
         f.extra = found -> 300 * MB;
     }
@@ -550,7 +550,7 @@ abstract class ModelsContract {
         List<Image> images = fornax.imageEditor(EDIT).edit(ImageEditRequest.of("make it blue", List.of(picture)).withN(2));
         assertEquals(2, images.size());
         for (Image i : images) {
-            assertArrayEquals(ProviderEnginesTest.Fake.PNG, i.png());
+            assertArrayEquals(Fake.PNG, i.png());
             assertEquals(1, i.width());
         }
         assertEquals(List.of(EDIT + "|1|64x48"), fake.edited);
@@ -632,7 +632,7 @@ abstract class ModelsContract {
         assertEquals(7, clip.seed());
         assertTrue(clip.audio());
         assertEquals(9 / 24.0, clip.seconds(), 1e-9);
-        assertArrayEquals(ProviderEnginesTest.Fake.mp4(7), clip.mp4());
+        assertArrayEquals(Fake.mp4(7), clip.mp4());
         assertTrue(told.stream().anyMatch(p -> p.phase() == VideoProgress.Phase.GENERATING && p.stages() == 2
                 && p.step() >= 1), told.toString());
         assertEquals(List.of(asked), fake.filmed);
@@ -640,7 +640,7 @@ abstract class ModelsContract {
         fake.videoHold = null;
         Video quiet = fornax.videoMaker(VIDEO).video(VideoRequest.of("a kiln").withSeed(8).withFrames(9).withAudio(false));
         assertFalse(quiet.audio());
-        assertArrayEquals(ProviderEnginesTest.Fake.mp4(8), quiet.mp4());
+        assertArrayEquals(Fake.mp4(8), quiet.mp4());
         assertEquals(List.of("VIDEO:" + VIDEO), fake.loaded, "loaded once");
     }
 

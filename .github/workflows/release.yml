@@ -648,6 +648,10 @@ jobs:
           for a in fornax fornax-api fornax-gpu-arbiter fornax-core fornax-llama fornax-jitllm fornax-tts fornax-sd fornax-acestep fornax-yue2 fornax-whisper fornax-demucs fornax-onnx fornax-av fornax-server fornax-cli; do
             signed "$a" "$VERSION"
           done
+          # fornax-server's test fixtures (TestEngines, #1121), for plugins' tests: its jar beside the module's
+          f="fornax-server-$VERSION-test-fixtures.jar"
+          [ -f "$repo/fornax-server/$VERSION/$f" ] || { echo "::error::$f was not built"; exit 1; }
+          [ -f "$repo/fornax-server/$VERSION/$f.asc" ] || { echo "::error::$f was not signed"; exit 1; }
           for a in fornax-bom fornax-natives fornax-onnxruntime fornax-ffmpeg; do   # POMs only
             [ -f "$repo/$a/$VERSION/$a-$VERSION.pom" ] || { echo "::error::$a-$VERSION.pom was not built"; exit 1; }
             [ -f "$repo/$a/$VERSION/$a-$VERSION.pom.asc" ] || { echo "::error::$a-$VERSION.pom was not signed"; exit 1; }

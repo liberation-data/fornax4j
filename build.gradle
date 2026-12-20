@@ -484,6 +484,8 @@ project(':fornax-examples') {
     dependencies { snippetsImplementation 'com.fasterxml.jackson.core:jackson-databind:2.20.0' }
     // the OpenAI-server guide starts a FornaxServer
     dependencies { snippetsImplementation project(':fornax-server') }
+    // the server-plugins guide's test starts one on TestEngines, from its test fixtures
+    dependencies { snippetsImplementation testFixtures(project(':fornax-server')) }
     // the detection guide opens Grounding DINO and SAM 2.1
     dependencies { snippetsImplementation project(':fornax-onnx') }
     // the audio-decoding guide decodes with fornax-av
@@ -750,6 +752,17 @@ project(':fornax') {
 }
 
 project(':fornax-server') {
+    // TestEngines (#1121): a plugin's integration test runs a real server, its /v1 routes held to the plugin's rules and
+    // records, over an engine that loads nothing. Published beside the jar, as org.fornax4j:fornax-server's
+    // test-fixtures variant (classifier test-fixtures); this module's own tests use the same engine.
+    apply plugin: 'java-test-fixtures'
+    dependencies {
+        // what the engine stands in for: transcription, stems, image edits and detection, by their providers' types
+        testFixturesImplementation project(':fornax-whisper')
+        testFixturesImplementation project(':fornax-demucs')
+        testFixturesImplementation project(':fornax-sd')
+        testFixturesImplementation project(':fornax-onnx')
+    }
     dependencies {
         testImplementation project(':fornax-core').sourceSets.test.output   // GgufHeaderTest.gguf, to write test headers
         api project(':fornax-llama')

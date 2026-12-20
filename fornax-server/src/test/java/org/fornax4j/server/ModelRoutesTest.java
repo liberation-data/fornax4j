@@ -34,7 +34,7 @@ import static org.fornax4j.Json.get;
 
 /**
  * {@code POST /v1/models/{id}/load}, {@code /unload}, {@code /pin} and {@code DELETE /v1/models/{id}/pin}, over the
- * server's own engines and pool with a provider that loads nothing ({@link ProviderEnginesTest.Fake}). Four catalogue
+ * server's own engines and pool with a provider that loads nothing ({@link Fake}). Four catalogue
  * models are "downloaded" (files of a header), each counted as 300 MB in the 1 GB budget, whose pin cap is half of it:
  * three fit, and one pinned beside another doesn't. The machine is a made-up one ({@link #machine}), a 16 GiB one with
  * 6 GiB free, whose floor is 4 GiB: what the routes do doesn't hang on the memory free where the test runs. Its pins are
@@ -47,7 +47,7 @@ class ModelRoutesTest {
             SONG = "ace-step-turbo", VIDEO = "ltx-2.5-distilled";
 
     @TempDir Path dir;
-    private ProviderEnginesTest.Fake fake;
+    private Fake fake;
     private ProviderEngines engines;
     private FornaxServer server;
     private final List<String> logged = new CopyOnWriteArrayList<>();
@@ -62,7 +62,7 @@ class ModelRoutesTest {
     /** The most the server's kept clips may take. */
     private long videoStorage = 1L << 30;
     /** Told of each provider made, before its server starts: for a test to set it up. */
-    private java.util.function.Consumer<ProviderEnginesTest.Fake> made = f -> {};
+    private java.util.function.Consumer<Fake> made = f -> {};
 
     /** Writes the made-up machine's /proc/meminfo: 16 GiB, of which {@code availableBytes} is free. */
     private void free(long availableBytes) throws Exception {
@@ -93,7 +93,7 @@ class ModelRoutesTest {
         FornaxHub hub = hubEndpoint == null ? hubs.offline(true).build()
                 : hubs.offline(false).token(null).endpoint(hubEndpoint).build();
         LocalProvider.Factory factory = (config, shared) -> {
-            fake = new ProviderEnginesTest.Fake(shared);
+            fake = new Fake(shared);
             fake.extra = f -> 300 * MB;
             made.accept(fake);
             return fake;
@@ -370,7 +370,7 @@ class ModelRoutesTest {
      * route: they never download, and it isn't in memory to unload or unpin.
      */
     @Test void aModelStartedWithButNotDownloadedIsA404ToLoadOrPin() {
-        LocalProvider.Factory factory = (config, shared) -> new ProviderEnginesTest.Fake(shared);
+        LocalProvider.Factory factory = (config, shared) -> new Fake(shared);
         FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf"))
                 .modelFolders(new ModelFolders(List.of(dir.resolve("models")))).offline(true).build();
         try (var e = new ProviderEngines(ProviderEnginesTest.settings(hub, List.of("qwen3-4b"), 0, 1, PullListener.NONE,
@@ -2197,7 +2197,7 @@ class ModelRoutesTest {
         var mp4 = http.send(request("/v1/videos/" + id + "/content").GET().build(), HttpResponse.BodyHandlers.ofByteArray());
         assertEquals(200, mp4.statusCode());
         assertEquals("video/mp4", mp4.headers().firstValue("Content-Type").orElseThrow());
-        assertArrayEquals(ProviderEnginesTest.Fake.mp4(seed), mp4.body());
+        assertArrayEquals(Fake.mp4(seed), mp4.body());
         assertTrue(Files.exists(keptClip(id)), "kept in the data directory");
         var variant = send("GET", "/v1/videos/" + id + "/content?variant=thumbnail");
         assertEquals(400, variant.statusCode(), variant.body());

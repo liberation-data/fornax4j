@@ -286,7 +286,9 @@ public final class FornaxServer implements AutoCloseable {
         this.discovery = discovery;
         this.clock = b.clock;
         this.pluginAudio = new PluginAudio(log);
-        this.loading = b.loading;
+        // a test's own ProviderEngines (TestEngines): its runtime's settings, not the builder's, as /health says them
+        LocalRuntime.Settings own = b.engines instanceof ProviderEngines provided ? provided.runtime().settings() : null;
+        this.loading = own != null ? own.loading() : b.loading;
         this.downloadRoute = b.downloadRoute;
         this.pins = b.dataDir == null ? null : new SavedPins(b.dataDir, log);
         // a bad keys file: before the port is taken
@@ -338,7 +340,7 @@ public final class FornaxServer implements AutoCloseable {
             this.bufferingKb = (int) Math.min(Integer.MAX_VALUE, kb(b.maxBufferedBytes));
             this.buffering = new java.util.concurrent.Semaphore(bufferingKb);
             // said at start, as /health says it: a budget not set is worked out from this machine
-            this.budget = b.budget();
+            this.budget = own != null ? Budget.set(own.budgetBytes()) : b.budget();
             log.accept((budget.source() == Budget.Source.DEFAULT ? "warning: " : "") + budget.describe());
             // stand-ins: no engine at all, so nothing native loads; the routes serve no model, the plugins the stand-ins
             this.engines = b.engines != null ? b.engines : (made = b.standInProvider != null ? new NoEngines(List.of(b.standInProvider))
@@ -347,11 +349,12 @@ public final class FornaxServer implements AutoCloseable {
             if (access.gates()) {
                 if (!(engines instanceof ProviderEngines provided))
                     throw new IllegalArgumentException("an allowed-models file, or a plugin's rules or records, needs the "
-                            + "server's own engines");
+                            + "server's own engines" + (b.standInProvider == null ? "" : ", not stand-ins: a plugin's test can "
+                            + "run them on TestEngines, from fornax-server's test fixtures"));
                 provided.gate(access::check);
             }
             // the pool's own, which a test's engines set apart from the builder's
-            this.idleTimeout = engines instanceof ProviderEngines provided ? provided.runtime().settings().idleTimeout() : b.idleTimeout;
+            this.idleTimeout = own != null ? own.idleTimeout() : b.idleTimeout;
             // a test's own ProviderEngines too, with the models its settings start with, as the server's own are
             this.warm = engines instanceof ProviderEngines provided
                     ? () -> provided.warm(b.preloading == null ? WarmListener.NONE : b.preloading::loading) : () -> {};
@@ -2900,11 +2903,12 @@ public final class FornaxServer implements AutoCloseable {
          * {@code unload} and {@code unpin}, with a context size or not, change nothing. With any stand-in given, the server makes no engines and loads no native library, and its own
          * {@code /v1} routes answer as a server with no models does: nothing listed, a 404 for any model named (they
          * run on the engines' own types, not fornax-api's). The server neither closes the stand-ins nor uses them
-         * after it closes: they are the caller's, made and closed by it.
+         * after it closes: they are the caller's, made and closed by it. A test whose {@code /v1} requests are to
+         * run, held to a plugin's rules and records, uses {@code TestEngines} from fornax-server's test fixtures instead.
          *
          * <p>{@link #build} refuses, with an {@link IllegalArgumentException}, a model whose {@code id()} or
-         * {@code capabilities()} is null, two with the same id, and stand-ins with {@link #model} models, which would
-         * never be served.
+         * {@code capabilities()} is null, two with the same id, and stand-ins with {@link #model} models or on
+         * {@code TestEngines}' builder, which would never be served.
          *
          * @throws NullPointerException for a null model
          */
@@ -3139,6 +3143,9 @@ public final class FornaxServer implements AutoCloseable {
             // before the plugins load: a stand-in refused leaves no copy of their jars behind
             standInProvider = null;
             if (!standIns.isEmpty()) {
+                if (engines != null)
+                    throw new IllegalArgumentException("a server on a test's engines serves its plugins those engines' models, "
+                            + "so its stand-ins would never be served: name the models the engines have instead");
                 if (!models.isEmpty())
                     throw new IllegalArgumentException("a server with stand-ins serves no model of its own, so it can't start with "
                             + models + ": give the plugin a stand-in for each model it uses instead");
