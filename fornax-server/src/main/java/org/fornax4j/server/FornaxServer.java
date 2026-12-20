@@ -342,7 +342,8 @@ public final class FornaxServer implements AutoCloseable {
             if (access.gates()) {
                 if (!(engines instanceof ProviderEngines provided))
                     throw new IllegalArgumentException("an allowed-models file, or a plugin's rules or records, needs the "
-                            + "server's own engines");
+                            + "server's own engines" + (b.standInProvider == null ? "" : ", not stand-ins: a plugin's test can "
+                            + "run them on TestEngines, from fornax-server's test fixtures"));
                 provided.gate(access::check);
             }
             // the pool's own, which a test's engines set apart from the builder's
@@ -2815,7 +2816,8 @@ public final class FornaxServer implements AutoCloseable {
          * {@code unload} and {@code unpin}, with a context size or not, change nothing. With any stand-in given, the server makes no engines and loads no native library, and its own
          * {@code /v1} routes answer as a server with no models does: nothing listed, a 404 for any model named (they
          * run on the engines' own types, not fornax-api's). The server neither closes the stand-ins nor uses them
-         * after it closes: they are the caller's, made and closed by it.
+         * after it closes: they are the caller's, made and closed by it. A test whose {@code /v1} requests are to
+         * run, held to a plugin's rules and records, uses {@code TestEngines} from fornax-server's test fixtures instead.
          *
          * <p>{@link #build} refuses, with an {@link IllegalArgumentException}, a model whose {@code id()} or
          * {@code capabilities()} is null, two with the same id, and stand-ins with {@link #model} models, which would
