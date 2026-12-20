@@ -983,11 +983,16 @@ class AccessTest {
                 Collections.singleton(null)));
     }
 
-    /** A required plugin whose start throws stops the start, as any plugin's does. */
+    /**
+     * A required plugin whose start throws stops the start, as any plugin's does: one that supplies a point, started
+     * before the server's own start work, and one required for no point, started after it.
+     */
     @Test void aRequiredPluginWhoseStartFailsStopsTheStart() {
         onStart = ctx -> { throw new IllegalStateException("no settings"); };
         var e = assertThrows(IllegalStateException.class, () -> start(b -> rules(b).decisionFrom("rules")
                 .requirePlugin("rules", Set.of(FornaxServer.Point.DECISION))));
+        assertTrue(e.getMessage().startsWith("plugin rules failed to start"), e.getMessage());
+        e = assertThrows(IllegalStateException.class, () -> start(b -> rules(b).requirePlugin("rules", Set.of())));
         assertTrue(e.getMessage().startsWith("plugin rules failed to start"), e.getMessage());
     }
 
