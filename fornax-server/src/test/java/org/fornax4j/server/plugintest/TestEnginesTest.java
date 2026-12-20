@@ -186,4 +186,27 @@ class TestEnginesTest {
         assertEquals(200, chat(CHAT).statusCode());
         assertEquals(403, chat(OTHER).statusCode());
     }
+
+    /** A name that isn't in the catalogue is refused at once, as the Javadoc says. */
+    @Test void anUnknownModelIsRefused() {
+        assertThrows(IllegalArgumentException.class, () -> TestEngines.builder(dir.resolve("hf"), "no-such-model"));
+    }
+
+    /** The server lists each model named, by its catalogue id, and answers an embedding for one that embeds. */
+    @Test void modelsAreListedByCatalogueIdAndEmbedAsWell() throws Exception {
+        server = TestEngines.builder(dir.resolve("hf"), CHAT, OTHER, "qwen3-embedding-0.6b").port(0)
+                .plugin(new Rules(), null, Map.of()).decisionFrom("rules").recordFrom("rules").build().start();
+        var list = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/models")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, list.statusCode(), list.body());
+        assertTrue(list.body().contains("\"" + CHAT + "\""), list.body());
+        assertTrue(list.body().contains("\"" + OTHER + "\""), list.body());
+        assertTrue(list.body().contains("qwen3-embedding-0.6b"), list.body());
+        var embed = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/embeddings"))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"model\": \"qwen3-embedding-0.6b\", \"input\": \"Hi\"}")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, embed.statusCode(), embed.body());
+        assertTrue(asked.stream().anyMatch(a -> "run".equals(a.kind()) && "embedding".equals(a.use())), asked.toString());
+    }
 }
