@@ -385,6 +385,10 @@ plugin rules is required, but the server has no plugins file
 
 A required plugin whose `start` throws stops the start, as any plugin's does.
 
+A required plugin is matched by its name, not by its jar or its code, so whoever can edit the plugins file can still
+put another jar under that name. Keep the plugins file, and the jars it names, writable only by those you'd let choose
+the server's plugins, as for any plugin.
+
 ## Testing a plugin
 
 A plugin's integration test can run a real server, and the plugin's own code unchanged, without native libraries or
