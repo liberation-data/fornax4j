@@ -406,12 +406,7 @@ class PromptReuseIT {
                 int restKv = (again.prompt() + 255) / 256 * 256;
                 assertTrue(again.prompt() + replied > restKv + 1, m[1] + ": a reply of " + replied + " tokens after "
                         + again.prompt() + " ends inside the rest's n_kv (" + restKv + "), freed " + freed + ", rest " + rest);
-                Reply cold = cold(load, req);
-                assertEquals(Json.get(cold.answer(), "message", "content"), Json.get(again.answer(), "message", "content"),
-                        m[1] + ": the reply's tokens");
-                assertEquals(Json.get(cold.answer(), "usage", "completion_tokens"),
-                        Json.get(again.answer(), "usage", "completion_tokens"), m[1] + ": the reply's length");
-                sameAsCold(load, req, again);   // every token's logprobs, and the rest of the response
+                sameAsCold(load, req, again);   // the reply's tokens and length, every token's logprobs, the rest
             }
             ran++;
         }
@@ -459,10 +454,7 @@ class PromptReuseIT {
                 String req = gptOssRequest(80, filler, 48);
                 Reply again = chat(model, req);
                 assertEquals(prompt - 1, again.cached(), "kept, after " + freed + " freed cells");
-                Reply cold = cold(load, req);
-                assertEquals(Json.get(cold.answer(), "message", "content"), Json.get(again.answer(), "message", "content"),
-                        "the reply's tokens, after " + freed + " freed cells");
-                sameAsCold(load, req, again);   // every token's logprobs, and the rest of the response
+                sameAsCold(load, req, again);   // the reply's tokens, every token's logprobs, the rest of the response
             }
             // and the same prompt sent once more after that reply: the rest is the last token again
             String req = gptOssRequest(80, filler, 48);
