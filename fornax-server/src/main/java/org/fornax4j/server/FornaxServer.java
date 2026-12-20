@@ -1380,14 +1380,16 @@ public final class FornaxServer implements AutoCloseable {
     /**
      * {@code /health}'s {@code gpu}: each device's GPU gate ({@link GpuGate}) by its key, with what runs on it now
      * ({@code state}: idle, live, interactive, batch, batch parked, background or background parked), the calls running
-     * and waiting, the turns of each class, batch and background work's parks: how many, how many of them at a yield
-     * point, their time in all and the longest, and the steps a long park or a starved call's let run, and the last
-     * batch or background call's summary ({@link #job}).
+     * and waiting (and the interactive ones before their first output), the turns of each class, batch and
+     * background work's parks: how many, how many of them at a yield point, their time in all and the longest, and
+     * the steps a long park or a starved call's let run, and the last batch or background call's summary
+     * ({@link #job}).
      */
     static Map<String, Object> gpuGates() {
         Map<String, Object> out = new java.util.TreeMap<>();
         GpuGate.allStats().forEach((device, g) -> out.put(device, Json.obj("state", g.state(),
                 "live_running", g.liveRunning(), "interactive_running", g.interactiveRunning(),
+                "interactive_reading", g.interactiveReading(),
                 "batch_running", g.batchRunning(), "batch_parked", g.batchParked(), "batch_waiting", g.batchWaiting(),
                 "background_running", g.backgroundRunning(), "background_parked", g.backgroundParked(),
                 "background_waiting", g.backgroundWaiting(),

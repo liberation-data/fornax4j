@@ -165,11 +165,17 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
                 && GgufHeader.POOLING_ARCHITECTURES.contains(arch);
     }
 
-    /** The model's {@code cancel()} stops it: one request at a time, so it stops only this one. */
+    /**
+     * The model's {@code cancel()} stops it: one request at a time, so it stops only this one. Its first piece tells
+     * the GPU's gate its prompt is read, as llama.cpp's chat does ({@link #markingFirstOutput}, #1097).
+     */
     @Override public String chatJson(String model, String requestJson, Consumer<String> onContent, Stopper stop,
             LoadListener loads) {
         return call(model, Capability.CHAT, loads, stop,   // given up while it waits: never run
-                (JitLlmModel m) -> stop.during(m::cancel, () -> m.chatJson(requestJson, onContent)));
+                (JitLlmModel m) -> {
+                    Consumer<String> pieces = markingFirstOutput(onContent);
+                    return stop.during(m::cancel, () -> m.chatJson(requestJson, pieces));
+                });
     }
 
     @Override public Embeddings embed(String model, List<String> texts) {
@@ -219,7 +225,7 @@ public final class JitLlmProvider extends InProcessProvider implements JsonChat 
             return LlamaProvider.streamedAsync(request, onDelta,
                     (loads, work) -> callAsync(id(), Capability.CHAT, loads, work, Reply::withTiming),
                     (JitLlmModel m, Consumer<String> onContent, Stopper stop)
-                            -> stop.during(m::cancel, () -> m.chatJson(engineRequest, onContent)));
+                            -> stop.during(m::cancel, () -> m.chatJson(engineRequest, markingFirstOutput(onContent))));
         }
 
         /** A text longer than the context is the request's fault, as on a server ({@link #embedError}). */

@@ -642,8 +642,14 @@ public abstract class InProcessProvider implements LocalProvider {
                     // started, so nothing is read for no one, as a serial model's stop reaches only work under way
                     if (cancelled.getAsBoolean()) throw new CancellationException("stopped before it started");
                     if (bound != null && turn != null) bound.bindTurn(turn);
+                    GpuGate.Turn outerTurn = WORKING.get();   // a call made inside another's work: its turn again after
+                    WORKING.set(turn);   // for its work's firstOutput (markingFirstOutput); null on the CPU
                     try { r = work.apply(model); }
-                    finally { if (bound != null && turn != null) bound.bindTurn(null); }
+                    finally {
+                        if (outerTurn != null) WORKING.set(outerTurn);
+                        else WORKING.remove();
+                        if (bound != null && turn != null) bound.bindTurn(null);
+                    }
                     gpuWaited = turn == null ? Duration.ZERO : turn.waited();
                 }
                 checkOpen();   // stopped by close(): what it gave back is cut short
@@ -659,6 +665,31 @@ public abstract class InProcessProvider implements LocalProvider {
                 throw told(e);
             } finally { running.remove(stop); }
         }
+    }
+
+    /** The GPU turn of the call whose work runs on this thread, if any: {@link #markingFirstOutput}'s. */
+    private static final ThreadLocal<GpuGate.Turn> WORKING = new ThreadLocal<>();
+
+    /**
+     * {@code pieces}, telling the GPU's gate at the first piece that the call whose work runs on this thread gave its
+     * first output ({@link GpuGate.Turn#firstOutput}): an interactive call is reading its input until then, and a
+     * starved batch call's step waits for it, up to {@link GpuGate#FIRST_OUTPUT_CEILING} (#1097). For a chat's stream
+     * of tokens, so the gate knows when its prompt is read. Made in a call's work, on the thread that runs it, as
+     * {@code call} gives it; it may be fed from any thread. Its pieces after the first go straight on, without the
+     * gate's lock. With no turn (a model on the CPU, or not in a call's work) it is {@code pieces}; with a turn and
+     * no {@code pieces}, a consumer that only marks, so a chat whose caller takes no pieces (a whole reply) still says
+     * when its prompt is read, and so doesn't hold a picture's step while it answers. Its first piece is the engine's
+     * first: a thinking model's reasoning is one only where the request streams it, else its answer's first token is. A
+     * call that never gives a piece (stopped or failed before it) ends its reading as its turn closes.
+     */
+    protected static <T> Consumer<T> markingFirstOutput(Consumer<T> pieces) {
+        GpuGate.Turn turn = WORKING.get();
+        if (turn == null) return pieces;
+        var first = new java.util.concurrent.atomic.AtomicBoolean(true);
+        return piece -> {
+            if (first.get() && first.getAndSet(false)) turn.firstOutput();
+            if (pieces != null) pieces.accept(piece);
+        };
     }
 
     /**

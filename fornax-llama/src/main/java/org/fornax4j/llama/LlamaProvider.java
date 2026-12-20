@@ -289,8 +289,13 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
         return GenericTools.reply(reply, onContent, stop.requested());
     }
 
-    /** A request on a leased model, stopped by {@code stop} alone: the server's chat and fornax-api's streamed one. */
-    private static String chatJsonOn(LlamaModel m, String requestJson, Consumer<String> onContent, Stopper stop) {
+    /**
+     * A request on a leased model, stopped by {@code stop} alone: the server's chat and fornax-api's streamed one. Its
+     * first piece tells the GPU's gate its prompt is read ({@link #markingFirstOutput}), whether or not its caller
+     * takes the pieces: so a picture's starved step waits for the prompt's read, not for the whole answer (#1097).
+     */
+    private static String chatJsonOn(LlamaModel m, String requestJson, Consumer<String> pieces, Stopper stop) {
+        Consumer<String> onContent = markingFirstOutput(pieces);
         return m.slots() > 1
                 ? chatInSlot(sub -> m.chatJsonAsync(requestJson, List.of(), sub), onContent, stop)
                 : stop.during(m::cancel, () -> m.chatJson(requestJson, onContent));
@@ -381,6 +386,16 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
             if (e.getCause() instanceof RuntimeException re) throw re;
             throw e;
         } finally { stop.detach(); }
+    }
+
+    /** A subscriber taking every piece, each to {@code pieces}: for an async chat whose pieces only mark its start. */
+    static Flow.Subscriber<String> subscriber(Consumer<String> pieces) {
+        return new Flow.Subscriber<>() {
+            @Override public void onSubscribe(Flow.Subscription s) { s.request(Long.MAX_VALUE); }
+            @Override public void onNext(String piece) { pieces.accept(piece); }
+            @Override public void onError(Throwable t) {}
+            @Override public void onComplete() {}
+        };
     }
 
     // ---- fornax-api ----
@@ -507,23 +522,29 @@ public final class LlamaProvider extends InProcessProvider implements JsonChat {
     final class Handle extends InProcessProvider.Handle implements Chat, Embedder, Reranker, Decider {
         Handle(String id, Set<Capability> traits) { super(id, traits); }
 
+        /** Its first piece tells the GPU's gate its prompt is read ({@link #markingFirstOutput}, #1097). */
         @Override public Reply chat(List<Message> messages) {
             Requests.chat(ChatRequest.of(messages), this::need);
             String request = request(messages);
             var timing = new LoadListener.Timing();
             Reply reply = call(id(), Capability.CHAT, timing, (LlamaModel m) -> {
-                try { return reply(m.chatJson(withHistory(id(), request), null)); }
+                try { return reply(m.chatJson(withHistory(id(), request), markingFirstOutput(null))); }
                 catch (IllegalStateException e) { throw EngineFailure.typed(e); }
             });
             return reply.withTiming(timing.get());
         }
 
-        /** Cancelling the future stops the answer: the engine's own future is cancelled, as a server's request is. */
+        /**
+         * Cancelling the future stops the answer: the engine's own future is cancelled, as a server's request is. Its
+         * first piece tells the GPU's gate its prompt is read ({@link #markingFirstOutput}, #1097).
+         */
         @Override public CompletableFuture<Reply> chatAsync(List<Message> messages) {
             Requests.chat(ChatRequest.of(messages), this::need);
             String request = request(messages);
             return callAsync(id(), Capability.CHAT, LoadListener.NONE, (LlamaModel m, CompletableFuture<Reply> out) -> {
-                CompletableFuture<String> engine = m.chatJsonAsync(withHistory(id(), request));
+                Consumer<String> mark = markingFirstOutput(null);   // null on the CPU: no turn to tell
+                CompletableFuture<String> engine = mark == null ? m.chatJsonAsync(withHistory(id(), request))
+                        : m.chatJsonAsync(withHistory(id(), request), List.of(), subscriber(mark));
                 out.whenComplete((r, e) -> { if (out.isCancelled()) engine.cancel(true); });
                 try { return reply(engine.join()); }
                 catch (CompletionException e) {

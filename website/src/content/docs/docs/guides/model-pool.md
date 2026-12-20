@@ -236,22 +236,30 @@ start. Background calls wait for the same turn, after every batch call waiting, 
 still goes first; and they park at their steps as batch work does.
 
 So that a long chat, an hour of dictation or an open microphone can't freeze a render, batch work has a bound. A batch
-call parked more than half of the last 60 s (`-Dfornax.gpu.starveWindowMs`, 0 for never) is starved: its next step
-waits only for the live calls running, not for the 300 ms after them, nor for interactive work. Live work still goes
-first at each step: a decode running when the step comes due runs to its end before the step starts. A decode that
-comes while the step runs starts at once, as always, and shares the GPU with that one step rather than wait for it, so
-the gate never makes a live call wait; but the GPU may. On some GPUs a decode that lands mid-step waits for the step's
-work already queued on the device. On Vulkan, an image or video step keeps at most four GPU submissions queued, so on
-a Strix Halo GPU a whisper base.en decode beside one waits 0.5 s at most, where it waited 1 to 4.6 s before (up to the
-rest of an 18 s FLUX.2 klein step), and the step takes no longer; a large-v3-turbo decode still waits 2 to 3.5 s; song
-and stem steps still queue all their work at once. A starved call makes such a wait more likely, as it runs more steps
-while live work is about, and can start one in the gap between two decodes. Once its parks are back under half the
-minute, the call parks as before; so under steady interactive work, or live work whose calls are shorter than its steps,
-a render gets about half the GPU's time, and takes at most about twice as long as it would alone, plus a minute, rather
-than a step a minute. Live calls longer than its steps hold each step for one call, as live work goes first. An
-occasional decode never makes a call starved. Behind that, a batch call parked for 60 s (`-Dfornax.gpu.maxParkMs`, 0 for
-never) runs one step, and then parks again; but never while live work runs. There is no cap on how often it yields,
-which would make live work wait just when there is most of it.
+call parked more than half of the last 60 s (`-Dfornax.gpu.starveWindowMs`, 0 for never) is starved: its next step waits
+only for the live calls running, not for the 300 ms after them, nor for interactive work that has begun to answer. It
+does wait while an interactive call is still before its first output, a chat reading its prompt: someone waiting for an
+answer sees nothing until its first token, and a step beside the prompt's read delays it (by 7 to 8 s for a 25,830-token
+prompt beside a FLUX.2 klein step on Vulkan). Chats say their first token to the gate, whether streamed or not; a model
+that thinks says its answer's first token, after the reasoning, unless the reasoning is streamed (a streamed request to
+the server); a call that never does, an embedding or a whole file's transcription, whose output comes at its end, is
+before its first output throughout. Either way it waits at most 60 s (`GpuGate.FIRST_OUTPUT_CEILING`, not a setting)
+past when it would have run, and then one step goes on regardless, so chats that come back to back, one always reading
+its prompt, can't starve a render; the step after waits again. Live work still goes first at each step: a decode running
+when the step comes due runs to its end before the step starts. A decode that comes while the step runs starts at once,
+as always, and shares the GPU with that one step rather than wait for it, so the gate never makes a live call wait; but
+the GPU may. On some GPUs a decode that lands mid-step waits for the step's work already queued on the device. On
+Vulkan, an image or video step keeps at most four GPU submissions queued, so on a Strix Halo GPU a whisper base.en
+decode beside one waits 0.5 s at most, where it waited 1 to 4.6 s before (up to the rest of an 18 s FLUX.2 klein step),
+and the step takes no longer; a large-v3-turbo decode still waits 2 to 3.5 s; song and stem steps still queue all their
+work at once. A starved call makes such a wait more likely, as it runs more steps while live work is about, and can
+start one in the gap between two decodes. Once its parks are back under half the minute, the call parks as before; so
+under steady interactive work that streams, or live work whose calls are shorter than its steps, a render gets about
+half the GPU's time, and takes at most about twice as long as it would alone, plus a minute, rather than a step a
+minute. Live calls longer than its steps hold each step for one call, as live work goes first. An occasional decode
+never makes a call starved. Behind that, a batch call parked for 60 s (`-Dfornax.gpu.maxParkMs`, 0 for never) runs one
+step, and then parks again; but never while live work runs. There is no cap on how often it yields, which would make
+live work wait just when there is most of it.
 
 Background work has no such bound: it stays parked for as long as live or interactive work keeps coming. And it gives
 way to batch work too: a background call holding the turn parks at its next step while a batch call waits, and, parked,
@@ -272,8 +280,9 @@ first: a decode that comes mid-step shares the GPU until the step ends, and runs
 (`gpu`). The log says a park of a second or more, and each batch or background call's yields when it is done, as
 `GPU 0: IMAGE:flux2-klein: 16 yield points, yielded 5×, waited 3.2 s (longest park 1.1 s), 0 maxPark steps`, with
 `, 9 starved steps` after it for a call that was starved; a park that ends as the call is starved, at the first of a
-run of them or after a second or more; at DEBUG, each shorter yield as it happens, and the summary of a call that never
-yielded.
+run of them or after a second or more, with how long it was held for a chat before its first token, if it was (a hold that runs to the default `maxPark` is
+counted as a maxPark step instead, without that note); at
+DEBUG, each shorter yield as it happens, and the summary of a call that never yielded.
 
 ## Isolated models
 

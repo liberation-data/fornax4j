@@ -47,6 +47,7 @@ class GpuGateStateTest {
                 State.NEW, EnumSet.of(State.QUEUED, State.PARKED_AT_START, State.RUNNING, State.CLOSED),
                 State.QUEUED, EnumSet.of(State.PARKED_AT_START, State.RUNNING, State.CLOSED),
                 State.PARKED_AT_START, EnumSet.of(State.RUNNING, State.CLOSED),
+                State.READING, EnumSet.noneOf(State.class),
                 State.RUNNING, EnumSet.of(State.RUNNING, State.PARKED, State.CLOSED),
                 State.PARKED, EnumSet.of(State.RUNNING, State.CLOSED),
                 State.HANDED_OVER, EnumSet.noneOf(State.class),
@@ -57,6 +58,7 @@ class GpuGateStateTest {
                 State.NEW, EnumSet.of(State.QUEUED, State.PARKED_AT_START, State.RUNNING, State.CLOSED),
                 State.QUEUED, EnumSet.of(State.PARKED_AT_START, State.RUNNING, State.CLOSED),
                 State.PARKED_AT_START, EnumSet.of(State.RUNNING, State.HANDED_OVER, State.CLOSED),
+                State.READING, EnumSet.noneOf(State.class),
                 State.RUNNING, EnumSet.of(State.RUNNING, State.PARKED, State.HANDED_OVER, State.CLOSED),
                 State.PARKED, EnumSet.of(State.RUNNING, State.HANDED_OVER, State.CLOSED),
                 State.HANDED_OVER, EnumSet.of(State.RUNNING, State.WINDING_DOWN, State.CLOSED),
@@ -69,15 +71,27 @@ class GpuGateStateTest {
                 State.NEW, EnumSet.of(State.RUNNING, State.CLOSED),
                 State.QUEUED, EnumSet.noneOf(State.class),
                 State.PARKED_AT_START, EnumSet.noneOf(State.class),
+                State.READING, EnumSet.noneOf(State.class),
                 State.RUNNING, EnumSet.of(State.CLOSED),
                 State.PARKED, EnumSet.noneOf(State.class),
                 State.HANDED_OVER, EnumSet.noneOf(State.class),
                 State.WINDING_DOWN, EnumSet.noneOf(State.class),
-                State.CLOSED, EnumSet.noneOf(State.class)), GpuGate.HIGHER_MOVES);
+                State.CLOSED, EnumSet.noneOf(State.class)), GpuGate.LIVE_MOVES);
+        // an interactive turn reads its input before its first output (#1097), and may end there
+        assertEquals(Map.of(
+                State.NEW, EnumSet.of(State.READING, State.CLOSED),
+                State.QUEUED, EnumSet.noneOf(State.class),
+                State.PARKED_AT_START, EnumSet.noneOf(State.class),
+                State.READING, EnumSet.of(State.RUNNING, State.CLOSED),
+                State.RUNNING, EnumSet.of(State.CLOSED),
+                State.PARKED, EnumSet.noneOf(State.class),
+                State.HANDED_OVER, EnumSet.noneOf(State.class),
+                State.WINDING_DOWN, EnumSet.noneOf(State.class),
+                State.CLOSED, EnumSet.noneOf(State.class)), GpuGate.INTERACTIVE_MOVES);
         assertSame(GpuGate.MOVES, GpuGate.moves(WorkClass.BATCH));
         assertSame(GpuGate.BACKGROUND_MOVES, GpuGate.moves(WorkClass.BACKGROUND));
-        assertSame(GpuGate.HIGHER_MOVES, GpuGate.moves(WorkClass.LIVE));
-        assertSame(GpuGate.HIGHER_MOVES, GpuGate.moves(WorkClass.INTERACTIVE));
+        assertSame(GpuGate.LIVE_MOVES, GpuGate.moves(WorkClass.LIVE));
+        assertSame(GpuGate.INTERACTIVE_MOVES, GpuGate.moves(WorkClass.INTERACTIVE));
     }
 
     /**
@@ -234,6 +248,17 @@ class GpuGateStateTest {
                 + " 0\\.4 s, it runs its next step";
     }
 
+    /** The line a park that ends starved after it was held for an interactive call's first output says. */
+    static final String HELD_LINE = "INFO an image parked 0\\.\\d s at step 1 for interactive work; starved, parked"
+            + " 0\\.\\d s of the last 0\\.4 s, held 0\\.\\d s for interactive work before its first output, it runs"
+            + " its next step";
+
+    /** An interactive turn past its first output ({@link GpuGate.Turn#firstOutput}): it holds no starved step. */
+    static GpuGate.Turn streaming(GpuGate.Turn t) {
+        t.firstOutput();
+        return t;
+    }
+
     /**
      * The figures a row checks, in one line: the gate's, then the turn's job's, then whose the last job is, then, once
      * a background call came, background's own (so the rows with none say nothing of it).
@@ -269,12 +294,49 @@ class GpuGateStateTest {
                             r.listen();
                             return r.later(r.g.enter(WorkClass.LIVE, "a decode"));
                         }),
-                row(State.NEW, "enter, interactive", State.RUNNING,
+                row(State.NEW, "enter, interactive: before its first output", State.READING,
                         "live=0 interactive=1 batchTurns=0 waiting=0 parks=0 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=none",
                         List.of(), r -> {
                             r.listen();
-                            return r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
+                            var t = r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
+                            assertEquals(1, r.g.stats().interactiveReading());
+                            return t;
+                        }),
+                row(State.READING, "its first output, said twice", State.RUNNING,
+                        "live=0 interactive=1 batchTurns=0 waiting=0 parks=0 yields=0 maxParkSteps=0"
+                                + " | points=0 yielded=0 steps=0 | lastJob=none",
+                        List.of(), r -> {
+                            var t = r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
+                            r.at(State.READING, t);
+                            t.firstOutput();
+                            t.firstOutput();   // again: no move
+                            assertEquals(0, r.g.stats().interactiveReading());
+                            return t;
+                        }),
+                row(State.READING, "close: stopped or failed before its first output", State.CLOSED,
+                        "live=0 interactive=0 batchTurns=0 waiting=0 parks=0 yields=0 maxParkSteps=0"
+                                + " | points=0 yielded=0 steps=0 | lastJob=none",
+                        List.of(), r -> {
+                            var t = r.g.enter(WorkClass.INTERACTIVE, "a chat");
+                            r.at(State.READING, t);
+                            t.close();
+                            t.firstOutput();   // after its close: no move
+                            assertEquals(0, r.g.stats().interactiveReading());
+                            return t;
+                        }),
+                row(State.RUNNING, "a first output of a live or a batch call: no move", State.RUNNING,
+                        "live=1 interactive=0 batchTurns=1 waiting=0 parks=0 yields=0 maxParkSteps=0"
+                                + " | points=0 yielded=0 steps=0 | lastJob=none",
+                        List.of(), r -> {
+                            var t = r.later(r.g.enter(WorkClass.BATCH, "an image"));
+                            var live = r.later(r.g.enter(WorkClass.LIVE, "a decode"));
+                            r.at(State.RUNNING, t);
+                            live.firstOutput();
+                            t.firstOutput();
+                            assertEquals(State.RUNNING, live.state());
+                            assertEquals(0, r.g.stats().interactiveReading());
+                            return t;
                         }),
                 row(State.NEW, "enter, batch, the turn free", State.RUNNING,
                         "live=0 interactive=0 batchTurns=1 waiting=0 parks=0 yields=0 maxParkSteps=0"
@@ -363,7 +425,7 @@ class GpuGateStateTest {
                         "live=0 interactive=1 batchTurns=1 waiting=0 parks=1 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=none",
                         List.of(starvedLine("")), r -> {
-                            r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
+                            r.later(streaming(r.g.enter(WorkClass.INTERACTIVE, "a chat")));
                             var next = r.entering("an image", () -> false);
                             r.at(State.PARKED_AT_START, r.parked());
                             var t = next.get(10, TimeUnit.SECONDS);
@@ -585,12 +647,58 @@ class GpuGateStateTest {
                                 + " | points=1 yielded=1 steps=0 | lastJob=none",
                         List.of(starvedLine(" at step 1")), r -> {
                             var t = r.later(r.g.enter(WorkClass.BATCH, "an image"));
-                            r.later(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
+                            r.later(streaming(r.g.enter(WorkClass.INTERACTIVE, "a chat")));
                             var p = r.yielding(t, () -> false);
                             r.at(State.PARKED, r.parked());
                             p.await();
                             assertEquals(1, t.job().starvedSteps(), t.job().toString());
                             assertEquals(1, r.g.stats().starvedSteps());
+                            return t;
+                        }),
+                starvedRow(State.PARKED, "starved, an interactive call before its first output: it parks on",
+                        State.PARKED,
+                        "live=0 interactive=1 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=none",
+                        List.of(), r -> {
+                            var t = r.later(r.g.enter(WorkClass.BATCH, "an image"));
+                            r.later(r.g.enter(WorkClass.INTERACTIVE, "a cold chat"));
+                            r.yielding(t, () -> false);
+                            r.at(State.PARKED, r.parked());
+                            r.until(t::heldForFirstOutput, "never starved");   // starved at 200 ms, held for the chat
+                            Thread.sleep(200);
+                            assertEquals(0, r.g.stats().starvedSteps());
+                            return t;
+                        }),
+                starvedRow(State.PARKED, "held for an interactive call's first output, which comes", State.RUNNING,
+                        "live=0 interactive=1 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=none",
+                        List.of(HELD_LINE), r -> {
+                            var t = r.later(r.g.enter(WorkClass.BATCH, "an image"));
+                            var chat = r.later(r.g.enter(WorkClass.INTERACTIVE, "a cold chat"));
+                            var p = r.yielding(t, () -> false);
+                            r.at(State.PARKED, r.parked());
+                            r.until(t::heldForFirstOutput, "never starved");
+                            chat.firstOutput();
+                            p.await();
+                            assertEquals(1, t.job().starvedSteps(), t.job().toString());
+                            return t;
+                        }),
+                starvedRow(State.PARKED, "held for an interactive call that ends before its first output",
+                        State.RUNNING,
+                        "live=0 interactive=0 batchTurns=1 waiting=0 parks=1 yields=1 maxParkSteps=0"
+                                + " | points=1 yielded=1 steps=0 | lastJob=none",
+                        List.of(HELD_LINE), r -> {
+                            // a second chat, streaming, holds the park on past the first one's close
+                            var t = r.later(r.g.enter(WorkClass.BATCH, "an image"));
+                            var chat = r.g.enter(WorkClass.INTERACTIVE, "a cold chat");
+                            var p = r.yielding(t, () -> false);
+                            r.at(State.PARKED, r.parked());
+                            r.until(t::heldForFirstOutput, "never starved");
+                            var other = streaming(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
+                            chat.close();   // stopped or failed before its first output
+                            p.await();
+                            other.close();
+                            assertEquals(1, t.job().starvedSteps(), t.job().toString());
                             return t;
                         }),
                 row(State.PARKED, "a stop", State.RUNNING,
@@ -656,7 +764,7 @@ class GpuGateStateTest {
                         "live=0 interactive=0 batchTurns=0 waiting=0 parks=0 yields=0 maxParkSteps=0"
                                 + " | points=0 yielded=0 steps=0 | lastJob=none",
                         List.of(), r -> {
-                            var t = r.g.enter(WorkClass.INTERACTIVE, "a chat");
+                            var t = streaming(r.g.enter(WorkClass.INTERACTIVE, "a chat"));
                             r.at(State.RUNNING, t);
                             t.close();
                             return t;
@@ -1346,7 +1454,14 @@ class GpuGateStateTest {
             maxPark = Duration.ZERO;
             starveWindow = r.nextBoolean() ? Duration.ofMillis(4) : Duration.ofMillis(20);
         }
-        GpuGate g = new GpuGate(device, linger, maxPark, starveWindow);
+        // how long a starved step waits for interactive calls before their first output: off, or short, as a run's
+        // calls are microseconds long, not a prompt's seconds (#1097)
+        Duration ceiling = switch (r.nextInt(3)) {
+            case 0 -> Duration.ZERO;
+            case 1 -> Duration.ofMillis(1);
+            default -> Duration.ofMillis(5);
+        };
+        GpuGate g = new GpuGate(device, linger, maxPark, starveWindow, ceiling, System::nanoTime);
         var escaped = new CopyOnWriteArrayList<Throwable>();
         var turns = new CopyOnWriteArrayList<GpuGate.Turn>();          // every turn given out
         var ownTurns = new CopyOnWriteArrayList<GpuGate.Turn>();       // those known to hold a batch turn of their own
@@ -1387,7 +1502,7 @@ class GpuGateStateTest {
                         var t = g.enter(WorkClass.INTERACTIVE, "a chat");
                         turns.add(t);
                         while (batchDone.getCount() > 0) {
-                            busy(script.nextInt(200));
+                            readThenStream(t, script);
                             if (livesToo && script.nextInt(10) == 0) {   // a short live call, now and then
                                 liveEnters.incrementAndGet();
                                 try (var live = g.enter(WorkClass.LIVE, "a voice turn")) {
@@ -1420,7 +1535,7 @@ class GpuGateStateTest {
                         (live ? liveEnters : interactiveEnters).incrementAndGet();
                         try (var t = g.enter(live ? WorkClass.LIVE : WorkClass.INTERACTIVE, "higher")) {
                             turns.add(t);
-                            busy(script.nextInt(200));
+                            readThenStream(t, script);
                         }
                         if (script.nextBoolean()) Thread.yield();
                     }
@@ -1440,6 +1555,9 @@ class GpuGateStateTest {
                     int firstBackground = q.indexOf(WorkClass.BACKGROUND);
                     if (firstBackground >= 0 && q.lastIndexOf(WorkClass.BATCH) > firstBackground)
                         escaped.add(new AssertionError("a batch call queued behind a background one: " + q));
+                    var st = g.stats();
+                    if (st.interactiveReading() < 0 || st.interactiveReading() > st.interactiveRunning())
+                        escaped.add(new AssertionError("reading isn't some of the interactive calls running: " + st));
                     var holder = g.batchTurn();
                     var runningTurns = ownTurns.stream().filter(t -> t.state() == State.RUNNING).toList();
                     if (runningTurns.size() > 1 || runningTurns.size() == 1 && runningTurns.getFirst() != holder)
@@ -1468,6 +1586,7 @@ class GpuGateStateTest {
         assertEquals(List.of(), escaped, "escaped");
         var s = g.stats();
         assertEquals("idle", s.state(), s.toString());
+        assertEquals(0, s.interactiveReading(), s.toString());
         assertFalse(s.batchParked() || s.backgroundParked(), s.toString());
         assertEquals(0, s.batchWaiting() + s.backgroundWaiting(), s.toString());
         assertEquals(liveEnters.get(), s.liveTurns());
@@ -1630,6 +1749,18 @@ class GpuGateStateTest {
     static void step(GpuGate.Turn t, BooleanSupplier stop, Map<GpuGate.Turn, Set<Thread>> yieldThreads) {
         yieldThreads.computeIfAbsent(t, x -> ConcurrentHashMap.newKeySet()).add(Thread.currentThread());
         t.yieldPoint(stop);
+    }
+
+    /**
+     * A higher call's work, up to 200 µs: an interactive one says its first output at its start, part-way through or
+     * never (ended before it, or a call whose output comes whole), as the script says.
+     */
+    static void readThenStream(GpuGate.Turn t, Random script) {
+        int at = script.nextInt(3);   // 0: at once, 1: part-way, 2: never
+        if (at == 0) t.firstOutput();
+        busy(script.nextInt(100));
+        if (at == 1) t.firstOutput();
+        busy(script.nextInt(100));
     }
 
     /** Holds the thread busy, as a decode holds the GPU, for about this many microseconds. */
