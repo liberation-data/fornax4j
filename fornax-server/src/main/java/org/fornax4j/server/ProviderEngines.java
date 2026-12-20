@@ -1189,19 +1189,24 @@ final class ProviderEngines implements Engines {
     }
 
     @Override public boolean pinned(String model) {
-        try {
-            Capability use = models.use(model);
-            ModelPool.Entry e = pooled().get(LocalModels.key(use, models.canonical(model, use)));
-            return e != null && e.pinned();
-        } catch (RuntimeException e) { return false; }   // a name that names nothing isn't pinned
+        ModelPool.Entry e = pooled(model);
+        return e != null && e.pinned();
     }
 
     @Override public boolean loaded(String model) {
+        ModelPool.Entry e = pooled(model);
+        return e != null && (e.loaded() || e.loading());
+    }
+
+    /**
+     * The pool's entry for the model, by its use and canonical id, as {@link #pinned} and {@link #loaded} look it up:
+     * nothing listed or decided. Null for one the pool hasn't, and for a name that names nothing.
+     */
+    private ModelPool.Entry pooled(String model) {
         try {
             Capability use = models.use(model);
-            ModelPool.Entry e = pooled().get(LocalModels.key(use, models.canonical(model, use)));
-            return e != null && (e.loaded() || e.loading());
-        } catch (RuntimeException e) { return false; }   // a name that names nothing isn't loaded
+            return pooled().get(LocalModels.key(use, models.canonical(model, use)));
+        } catch (RuntimeException e) { return null; }   // a name that names nothing isn't pooled
     }
 
     @Override public String canonical(String model) {

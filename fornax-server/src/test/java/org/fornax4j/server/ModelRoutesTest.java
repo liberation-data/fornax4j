@@ -1657,6 +1657,22 @@ class ModelRoutesTest {
         assertEquals(List.of(CHAT), saved());
     }
 
+    /**
+     * A model the server starts with by another name than the id its pin is saved by (a catalogue alias, here in
+     * capitals) is still found loaded by that id, and pinned once loaded (#1122).
+     */
+    @Test void aSavedPinOfAModelItStartsWithByAnotherNameIsPinned() throws Exception {
+        Files.createDirectories(data);
+        Files.writeString(data.resolve(SavedPins.FILE), "{\"pinned\": [\"" + CHAT + "\"]}");
+        var asked = new java.util.concurrent.atomic.AtomicInteger();
+        made = f -> f.extra = found -> asked.getAndIncrement() == 0 ? 600 * MB : 300 * MB;   // refused at restore
+        logged.clear();
+        start(LocalRuntime.Loading.ON_REQUEST, List.of(CHAT.toUpperCase(java.util.Locale.ROOT)), false);
+        assertTrue(logged.stream().anyMatch(l -> l.startsWith("not pinning " + CHAT + " again")), logged.toString());
+        assertEquals(true, engines.pinned(CHAT), "pinned in the pool");
+        assertEquals(List.of(CHAT), saved());
+    }
+
     // ---- context sizes ----
 
     /** The trained window of the test's language models' files ({@link ProviderEnginesTest#header}). */
