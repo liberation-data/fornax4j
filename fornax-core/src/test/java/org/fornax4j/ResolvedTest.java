@@ -425,7 +425,7 @@ class ResolvedTest {
         Path linkVia = via.resolve(root.relativize(link));
         var hub = hub(root);
         Resolved ref = models(hub, false, REPO + ":Q4_K_M").resolve(REPO + ":Q4_K_M", Capability.CHAT, false);
-        for (Path p : List.of(link, blob, linkVia, via.resolve(root.relativize(blob)))) {
+        for (Path p : List.of(link, blob, linkVia, via.resolve(root.toRealPath().relativize(blob)))) {
             var m = models(hub, false, p.toString());
             Resolved r = m.resolve(p.toString(), Capability.CHAT, false);
             assertEquals(ref, r, p.toString());
