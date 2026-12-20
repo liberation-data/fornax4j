@@ -44,11 +44,16 @@ import java.util.function.Consumer;
  * and its policy decides on it, by its catalogue id and with its main file's SHA-256, as on a server that has
  * downloaded the model; an allowed-models file may name either.
  *
- * <p>The engines are made here with settings of their own: models loaded as a request asks for them, none at start, no
- * downloads, and a 1 GiB budget. So the builder's {@code model}, {@code hub}, {@code allowDownloads}, {@code loading},
- * budget, context and idle settings don't apply to them; everything else does (the plugins, {@code callerFrom},
- * {@code decisionFrom}, {@code recordFrom}, {@code allowedModels}, keys, port, data directory, log). The server
- * closes the engines when it closes. This is for tests only: a production server has no such engine.
+ * <p>The engines are made here with settings of their own, so that a test runs the same on any machine: models loaded
+ * as a request asks for them, none at start, no downloads, a 1 GiB budget with half of it for pins, each model's own
+ * context, one request at a time per model, and no model unloaded for being idle. So the builder's {@code model},
+ * {@code hub}, {@code allowDownloads}, {@code loading}, budget, pin cap, context, {@code parallel},
+ * {@code fullWindowCache}, idle timeout, {@code languageEngine} and {@code pullListener} settings don't apply to them,
+ * and {@code /health} says the engines' own loading and budget; {@code build()} refuses a {@code standIn}, which the
+ * plugins would never be served, as they are served the engines' models. Everything else applies (the plugins,
+ * {@code callerFrom}, {@code decisionFrom}, {@code recordFrom}, {@code allowedModels}, keys, port, data directory,
+ * the server's log). The server closes the engines when it closes. This is for tests only: a production server has no
+ * such engine.
  */
 public final class TestEngines {
     private static final System.Logger LOG = System.getLogger("org.fornax4j.server");
@@ -60,7 +65,8 @@ public final class TestEngines {
     /**
      * {@link FornaxServer#builder()}, with engines that give canned replies, over the catalogue models {@code models},
      * written to {@code dir} (a folder of the test's own, such as a JUnit {@code @TempDir}) as described above. The
-     * engines say so in a warning to the server's log as they are made.
+     * engines say so in a warning as they are made, and log their loads, to the {@code System.Logger}
+     * {@code org.fornax4j.server} (the server's log by default).
      *
      * @param dir    where the models are written, as a Hugging Face cache
      * @param models catalogue ids ({@code fornax pull}'s names), such as {@code qwen3-0.6b}

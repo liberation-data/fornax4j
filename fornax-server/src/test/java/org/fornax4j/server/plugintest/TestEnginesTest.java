@@ -133,6 +133,51 @@ class TestEnginesTest {
         assertFalse(r.body().contains("can't be read"), r.body());
     }
 
+    /** A second chat on the model, loaded now, is decided on again, with the same SHA-256, and answered. */
+    @Test void aSecondChatIsDecidedOnAgain() throws Exception {
+        withRules();
+        assertEquals(200, chat(CHAT).statusCode());
+        var r = chat(CHAT);
+        assertEquals(200, r.statusCode(), r.body());
+        List<Action> runs = asked.stream().filter(a -> a.kind().equals("run")).toList();
+        assertEquals(2, runs.size(), asked.toString());
+        assertEquals(sha256(CHAT), runs.get(1).sha256());
+    }
+
+    private Object health() throws Exception {
+        var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/health")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, r.statusCode(), r.body());
+        return org.fornax4j.Json.parse(r.body());
+    }
+
+    /**
+     * The engines' settings are their own: a builder's loading and budget change neither what they do nor what
+     * /health says of them.
+     */
+    @Test void theBuildersLoadingAndBudgetDontApply() throws Exception {
+        server = TestEngines.builder(dir.resolve("hf"), CHAT).port(0).loading(org.fornax4j.LocalRuntime.Loading.EXPLICIT)
+                .budgetBytes(10L << 30).build().start();
+        var h = (Map<?, ?>) health();
+        assertEquals("on-request", h.get("load"), h.toString());
+        assertEquals(1L << 30, ((Number) ((Map<?, ?>) h.get("budget")).get("bytes")).longValue(), h.toString());
+        assertEquals(200, chat(CHAT).statusCode(), "loaded on request");
+    }
+
+    /** A stand-in would never be served beside the engines: refused, not left unused. */
+    @Test void aStandInIsRefused() {
+        var ears = new org.fornax4j.api.Model() {
+            @Override public String id() { return "ears"; }
+
+            @Override public java.util.Set<org.fornax4j.api.Capability> capabilities() {
+                return java.util.Set.of(org.fornax4j.api.Capability.TRANSCRIPTION);
+            }
+        };
+        var b = TestEngines.builder(dir.resolve("hf"), CHAT).port(0).standIn(ears);
+        var e = assertThrows(IllegalArgumentException.class, b::build);
+        assertTrue(e.getMessage().contains("stand-in"), e.getMessage());
+    }
+
     /** An allowed-models file that names a model's SHA-256 runs that model, and no other. */
     @Test void anAllowedModelsFileNamingASha256RunsThatModel() throws Exception {
         Path allowed = Files.writeString(dir.resolve("allowed.txt"), sha256(CHAT) + "\n");
