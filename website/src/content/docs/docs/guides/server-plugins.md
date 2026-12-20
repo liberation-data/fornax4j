@@ -311,8 +311,8 @@ record = rules     # ServerPlugin.usageRecorder(): what was done, off the reques
   [Allowed models](/docs/guides/openai-server/#allowed-models).
 
 Each is asked within 5 seconds, on a thread of its own, at most 64 calls to each running at once (those past their
-time limit included), and the server fails closed: a supplier that throws, answers null or is late fails
-the request with a 503 and a generic message, and a plugin named that the server hasn't, or that supplies nothing,
+time limit included), and the server fails closed: an identifier or a policy that throws, answers null or is late
+fails the request with a 503 and a generic message (a recorder's record is lost, as below), and a plugin named that the server hasn't, or that supplies nothing,
 stops it from starting. Without any of them, the server sets no rules and works as it always has.
 
 Past the 5 seconds, the call's thread is interrupted, and whatever it returns or throws after that is ignored. For an
