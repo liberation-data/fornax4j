@@ -117,6 +117,8 @@ class RequestLogTest {
         assertEquals(200, r.statusCode());
         assertTrue(r.body().contains("[DONE]"), r.body());
         assertEquals(" background parked 1.5s/3 starved 1", lineAfterTime("POST", "/v1/chat/completions", 200));
+        assertTrue(chatLine().matches("chat qwen3-4b background finished .* total \\d+\\.\\d\\ds parked 1\\.5s/3 starved 1"),
+                "the chat line ends with them too: " + chatLine());
     }
 
     /**

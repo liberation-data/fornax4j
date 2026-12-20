@@ -854,6 +854,15 @@ public final class FornaxServer implements AutoCloseable {
         Priority ran = tally.priority() != null ? tally.priority() : asked;
         StringBuilder b = new StringBuilder();
         if (ran != null) b.append(' ').append(ran.wire());
+        return b.append(parkWords(tally)).toString();
+    }
+
+    /**
+     * {@code parked 318.0s/12} and {@code starved 4} of {@link #gpuWords}, each with a space before it and left out
+     * where it is zero: a chat's own line ({@link ChatLog}) ends with them too.
+     */
+    static String parkWords(CallTally tally) {
+        StringBuilder b = new StringBuilder();
         if (tally.parks() > 0)
             b.append(String.format(Locale.ROOT, " parked %.1fs/%d", tally.parked().toNanos() / 1e9, tally.parks()));
         if (tally.starvedSteps() > 0) b.append(" starved ").append(tally.starvedSteps());

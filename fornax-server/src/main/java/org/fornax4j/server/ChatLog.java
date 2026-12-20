@@ -91,11 +91,7 @@ final class ChatLog {
         if (predictedMs >= 0) b.append(" first ").append(seconds(repliedAt - arrivedAt - (long) (predictedMs * 1e6)));
         if (usage != null) b.append(" generated ").append(Math.max(0, count("completion_tokens")));
         b.append(" total ").append(seconds(now - arrivedAt));
-        if (tally != null) {
-            if (tally.parks() > 0)
-                b.append(String.format(Locale.ROOT, " parked %.1fs/%d", tally.parked().toNanos() / 1e9, tally.parks()));
-            if (tally.starvedSteps() > 0) b.append(" starved ").append(tally.starvedSteps());
-        }
+        if (tally != null) b.append(FornaxServer.parkWords(tally));
         return b.toString();
     }
 
@@ -111,9 +107,7 @@ final class ChatLog {
             return "gone while " + (replied ? "sending" : tally == null || tally.startedAt() < 0 ? "queued"
                     : tally.firstOutputAt() < 0 ? "reading" : "generating");
         // the reply made, but the client gone as it went out: a write that failed
-        if (failure instanceof java.io.IOException
-                || failure instanceof Base64Json.Cut c && c.getCause() instanceof java.io.IOException)
-            return "gone while sending";
+        if (failure instanceof java.io.IOException) return "gone while sending";
         int status = (failure instanceof ApiError a ? a : ApiError.server(failure)).status;
         return (status < 500 ? "refused " : "failed ") + status;
     }
