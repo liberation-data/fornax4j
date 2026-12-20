@@ -44,9 +44,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  *   <li>every Partial's wait for the GPU is at most the render's longest step, measured in the same run, and 1.5 s
  *       ({@link #assertWaitsWithinStep}): a decode that comes mid-step waits for that step at most, as the render
  *       parks at its next step boundary while live work runs (#1075);</li>
- *   <li>the Partials' median wait is at most a quarter of that step: with at most four of a Vulkan render's
- *       submissions in flight (stable-diffusion.cpp patch 0034, #1091), a decode waits for those, not the rest of the
- *       step, so a median that waits out half a step means decodes queue behind the step again;</li>
+ *   <li>the Partials' median wait is at most {@link #MEDIAN_WAIT_SHARE} of that step: a decode waits for the few
+ *       submissions in flight (at most four of a Vulkan render's, stable-diffusion.cpp patch 0034, #1091), not the
+ *       rest of the step, so a median that waits out half a step means decodes queue behind the step again;</li>
  *   <li>every Final (after its endpoint) comes within the render's longest step and 1.5 s, for the same reason;</li>
  *   <li>every render completes, and the gate counts yields.</li>
  * </ul>
@@ -71,8 +71,11 @@ class LiveDuringRenderIT {
     static final double PIECE = 0.02, PAUSE = 1.5;
     /** A Partial's wait's and a Final's slack past the render's longest step, in seconds. */
     static final double SLACK = 1.5;
-    /** The Partials' median wait's share of the render's longest step at most. */
-    static final double MEDIAN_WAIT_SHARE = 0.25;
+    /**
+     * The Partials' median wait's share of the render's longest step at most: the nightlies of 12-17 to 12-20 measured
+     * 0.095 at most (Metal's song), 0.072 for a video (Vulkan's, on the busy 12-20), so 0.15 keeps a 1.5 x margin.
+     */
+    static final double MEDIAN_WAIT_SHARE = 0.15;
     static final String[] SAID = {
             "The kiln was hot by morning, and the potters came in early.",
             "Each bowl went in on a shelf of its own.",
@@ -228,10 +231,10 @@ class LiveDuringRenderIT {
      * {@link #SLACK}, and their median at most {@link #MEDIAN_WAIT_SHARE} of that step. Parking at step boundaries
      * makes a decode that comes mid-step wait for that step at most; a render that never parks makes a Partial wait out
      * step after step, past it. With at most four of the render's submissions in flight, most decodes wait far less
-     * than the step: passing nights' median waits were under 0.1 s beside 6 s steps, and 0.52 s beside a 7.3 s step
-     * on a busy one, while decodes queued behind the rest of each step wait half a step at the median. A longer step
-     * from a slower GPU (a busy CPU sharing its power limit) lengthens both bounds with the waits, so they hold under
-     * load.
+     * than the step: passing nights' median waits were under 0.1 s beside 2 to 6.4 s video steps, 0.52 s beside a
+     * 7.3 s step on a busy one, and up to 0.14 s beside a song's 1.5 s steps, while decodes queued behind the rest of
+     * each step wait half a step at the median. A longer step from a slower GPU (a busy CPU sharing its power limit)
+     * lengthens both bounds with the waits, so they hold under load.
      *
      * @param partials  the Partials' latencies beside the render, in seconds
      * @param aloneP50  the alone run's median, in milliseconds
