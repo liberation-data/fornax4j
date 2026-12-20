@@ -33,6 +33,17 @@ class StubEngines implements Engines {
     volatile List<String> reasoning = List.of();
     volatile boolean streamsReasoning = true;
     volatile String finish = "stop";
+    /**
+     * A chat's work starts, after its waits and its load, as an in-process provider's call tells its request's tally
+     * ({@link org.fornax4j.internal.CallTally#started}).
+     */
+    private void started(java.time.Duration load) {
+        var tally = org.fornax4j.internal.CallTally.current();
+        if (tally != null) tally.started(queuedFor, load);
+    }
+
+    /** How long a chat waited for its model and its GPU turn, as it tells its request's tally. */
+    volatile java.time.Duration queuedFor = java.time.Duration.ZERO;
     /** The usage's prompt_tokens_details.cached_tokens, as llama's chats count them, or null for none (other engines). */
     volatile Integer cachedTokens;
     volatile long pieceDelayMillis;
@@ -80,6 +91,7 @@ class StubEngines implements Engines {
     @Override public String chat(String model, String requestJson, boolean images, boolean tools, Consumer<String> onContent,
             Stopper stop, LoadListener loads) {
         try {
+            if (coldLoad == null) started(java.time.Duration.ZERO);   // a cold load starts its work once loaded
             if (readSlices > 0) {
                 this.model.lock();
                 try { read(stop); }
@@ -137,6 +149,8 @@ class StubEngines implements Engines {
                 generated.incrementAndGet();
             } finally { loadEnded.countDown(); }
         }
+        if (load != null) started(load);
+        var tally = org.fornax4j.internal.CallTally.current();
         boolean[] cancelled = {false};
         stop.attach(() -> { cancelled[0] = true; stopped.countDown(); });
         StringBuilder sent = new StringBuilder();
@@ -155,6 +169,7 @@ class StubEngines implements Engines {
                 if (pieceDelayMillis > 0) Thread.sleep(pieceDelayMillis);
                 if (failure != null && done++ == failAfter) throw failure;
                 if (cancelled[0]) break;
+                if (tally != null && sent.isEmpty()) tally.firstOutput();   // its first piece, as markingFirstOutput tells it
                 sent.append(p);
                 if (logprobs) tokens.add(token(p, -0.25 * (tokens.size() + 1)));
                 if (onContent != null && logprobs) onContent.accept(JsonChat.LOGPROBS_MARK + "[" + tokens.getLast() + "]");

@@ -346,11 +346,12 @@ class FornaxServerTest {
     @Test void theLastBatchJobIsAnObjectOfFigures() {
         assertNull(FornaxServer.job(null));
         var j = new org.fornax4j.gpu.GpuGate.Job("IMAGE:flux2-klein", 16, 5, java.time.Duration.ofMillis(3200),
-                java.time.Duration.ofMillis(1100), 0, 2);
+                java.time.Duration.ofMillis(1100), 0, 2, 6, java.time.Duration.ofMillis(2900));
         assertEquals(Map.of("what", "IMAGE:flux2-klein", "yield_points", 16L, "yields", 5L, "waited_ms", 3200.0,
-                "longest_park_ms", 1100.0, "max_park_steps", 0L, "starved_steps", 2L), FornaxServer.job(j));
+                "longest_park_ms", 1100.0, "max_park_steps", 0L, "starved_steps", 2L, "parks", 6L, "parked_ms", 2900.0),
+                FornaxServer.job(j));
         assertEquals("{\"what\":\"IMAGE:flux2-klein\",\"yield_points\":16,\"yields\":5,\"waited_ms\":3200.0,"
-                + "\"longest_park_ms\":1100.0,\"max_park_steps\":0,\"starved_steps\":2}",
+                + "\"longest_park_ms\":1100.0,\"max_park_steps\":0,\"starved_steps\":2,\"parks\":6,\"parked_ms\":2900.0}",
                 Json.write(FornaxServer.job(j)));
     }
 

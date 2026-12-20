@@ -654,6 +654,10 @@ public abstract class InProcessProvider implements LocalProvider {
                     if (cancelled.getAsBoolean()) throw new CancellationException("stopped before it started");
                     if (bound != null && turn != null) bound.bindTurn(turn);
                     WORKING.set(turn);   // for its work's firstOutput (markingFirstOutput); null on the CPU
+                    CallTally starting = CallTally.current();   // its request's: its work starts now, after its waits
+                    if (starting != null)
+                        starting.started(Duration.ofNanos(Math.max(0, leasedAt - leasing - took[0])
+                                + (turn == null ? 0 : turn.waited().toNanos())), Duration.ofNanos(took[0]));
                     try { r = work.apply(model); }
                     finally {
                         if (outerTurn != null) WORKING.set(outerTurn);
@@ -695,14 +699,19 @@ public abstract class InProcessProvider implements LocalProvider {
      * no {@code pieces}, a consumer that only marks, so a chat whose caller takes no pieces (a whole reply) still says
      * when its prompt is read, and so doesn't hold a picture's step while it answers. Its first piece is the engine's
      * first: a thinking model's reasoning is one only where the request streams it, else its answer's first token is. A
-     * call that never gives a piece (stopped or failed before it) ends its reading as its turn closes.
+     * call that never gives a piece (stopped or failed before it) ends its reading as its turn closes. The request's
+     * tally, if one is bound ({@link CallTally}), is told the first piece too, on the CPU as well.
      */
     protected static <T> Consumer<T> markingFirstOutput(Consumer<T> pieces) {
         GpuGate.Turn turn = WORKING.get();
-        if (turn == null) return pieces;
+        CallTally tally = CallTally.current();   // and its request's, for its time to first output
+        if (turn == null && tally == null) return pieces;
         var first = new java.util.concurrent.atomic.AtomicBoolean(true);
         return piece -> {
-            if (first.get() && first.getAndSet(false)) turn.firstOutput();
+            if (first.get() && first.getAndSet(false)) {
+                if (turn != null) turn.firstOutput();
+                if (tally != null) tally.firstOutput();
+            }
             if (pieces != null) pieces.accept(piece);
         };
     }

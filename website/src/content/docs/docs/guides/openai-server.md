@@ -185,7 +185,10 @@ not at its start), `parked_ms` in all, `longest_park_ms`, `max_park_steps`, the 
 run, and `starved_steps`, the steps a starved batch call ran
 ([batch work's bound](/docs/guides/model-pool/#sharing-the-gpu)), and `last_job`, the last batch or background
 call's yields, once it is done: `{"what": "IMAGE:flux2-klein", "yield_points": 16, "yields": 5, "waited_ms":
-3200.0, "longest_park_ms": 1100.0, "max_park_steps": 0, "starved_steps": 0}` (`null` before the first).
+3200.0, "longest_park_ms": 1100.0, "max_park_steps": 0, "starved_steps": 0, "parks": 6, "parked_ms": 2900.0}` (`null`
+before the first). `waited_ms` is all of its wait for the GPU; `parks` and `parked_ms` are its parks, at its start and
+between its steps, and the time in them, without its wait for another batch call to finish. (Next release, 0.4.7:
+until then `last_job` has no `parks` or `parked_ms`.)
 `plugins` lists the [plugins](/docs/guides/server-plugins/) it runs, each `{"name", "version", "url"}` (`url` where
 its own listener serves, `null` for none; `version` `null` where it doesn't say), `[]` for none.
 `devices` names the devices models run on, as `fornax info` does, each as
@@ -266,6 +269,20 @@ With `fornax.isolation=process` the gate runs in the server's own process, so it
 made after its request has had its reply, isn't in that request's line. (Next release, 0.4.7: until then the line
 ends with the time, or with `key=NAME`.)
 
+A chat request has a second line of its own when it ends, for telling why a turn was slow, without its content, its
+caller or its key: `chat qwen3-4b interactive finished arrived 2026-12-21T09:14:03.120Z queued 0.00s prompt 25830
+kept 25000 read 4.21s first 4.35s generated 312 total 9.80s parked 3.0s/2 starved 1`. In order: the model, the class
+its call ran at, and how it ended: `finished`; `gone while queued`, `reading`, `generating` or `sending` for a client
+that went away (before its model and turn of the GPU were given it, before its first output, after it, or as its reply
+went out); `refused 400` (with the status) for a request refused; or `failed 500` (with the status) for a failure, a
+streamed reply's after its start too, though its status went out as 200. Then when it arrived (UTC), and, each where
+it is known: `queued`, its wait for its model (another request using it, or room for it) and its turn of the GPU;
+`load`, its model's load, if it had one; `prompt`, the prompt's tokens; `kept`, those kept from the model's last chat
+(`cached_tokens`); `read`, from its work's start to its first output; `first`, from its arrival to its first output;
+`generated`, the reply's tokens; `total`, from its arrival to its end; and its parks and starved steps, as the request
+line has them. `read` and `first` are timed as `timings` are, below. (Next release, 0.4.7: until then there is no chat
+line.)
+
 ### Chat completions
 
 Chat runs [`LlamaModel.chatJson`](/docs/guides/language-models/) underneath: the model's own chat template and
@@ -319,6 +336,15 @@ prompt's tokens were kept from the model's (or its slot's) last chat rather than
 ([A prompt that starts as the last one did](/docs/guides/language-models/#a-prompt-that-starts-as-the-last-one-did)).
 They are counted in `prompt_tokens` too. jitllm counts none, and its replies have no `prompt_tokens_details`. (Next
 release, 0.4.7: until then the server's replies have no `prompt_tokens_details`.)
+A reply also has llama-server's `timings` (the streamed one's last chunk: the usage chunk, with `include_usage`, else
+the one with the finish reason): `cache_n`, the prompt's tokens kept, `prompt_n`, those read, `prompt_ms`, from the
+start of the model's work to its first output, `prompt_per_token_ms` and `prompt_per_second`; then `predicted_n`, the
+reply's tokens, `predicted_ms`, from its first output to its end, `predicted_per_token_ms` and
+`predicted_per_second`, counted over the tokens after the first, as llama-server counts them. They are timed by the
+server around the engine, so `prompt_ms` includes the first token's own step, and with `--parallel` above 1 a wait
+for a slot. A reply that isn't streamed hands on only its content as it comes, so for a thinking model or a reply that
+is only tool calls, its first output is later than the end of its prompt's read. (Next release, 0.4.7: until then
+there are no `timings`.)
 `logprobs: true` gives each token of the reply's content with its log-probability, in `choices[].logprobs.content`
 as OpenAI's, and `top_logprobs` (0 to 20; above 0 only with `logprobs: true`, as OpenAI's) its likeliest alternatives too:
 `{"token", "logprob", "bytes", "top_logprobs": [{"token", "logprob", "bytes"}, ...]}`, likeliest first. Streamed, each

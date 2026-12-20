@@ -134,4 +134,185 @@ class RequestLogTest {
                 "the classes its calls ran at, not the one asked for");
         assertEquals(3, tally.calls());
     }
+
+    // ---- the chat line: one per chat request, as it ends ----
+
+    /** The chat line, once logged: the first that starts with {@code chat }. */
+    String chatLine() throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        while (System.nanoTime() < deadline) {
+            for (String l : logged) if (l.startsWith("chat ")) return l;
+            Thread.sleep(5);
+        }
+        throw new AssertionError("no chat line: " + logged);
+    }
+
+    static final String TIME = "\\d+\\.\\d\\ds";
+    static final String ARRIVED = "arrived \\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?Z";
+
+    /**
+     * A finished chat's line has every part, in order, and never its content, its caller or its key; the request's
+     * own line keeps its key. The reply has llama-server's timings, from the same figures (#1086).
+     */
+    @Test void aFinishedChatLogsWhereItsTimeWent() throws Exception {
+        server.close();
+        server = FornaxServer.builder().port(0).engines(engines).apiKey("the-key").log(logged::add).build().start();
+        engines.cachedTokens = 5;
+        engines.pieceDelayMillis = 20;
+        engines.queuedFor = Duration.ofMillis(1500);
+        var r = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/chat/completions"))
+                .header("Content-Type", "application/json").header("Authorization", "Bearer the-key")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"messages\": [{\"role\": \"user\", \"content\": \"a secret\"}]}"))
+                .build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, r.statusCode(), r.body());
+        String line = chatLine();
+        assertTrue(line.matches("chat qwen3-4b interactive finished " + ARRIVED + " queued 1\\.50s prompt 7 kept 5 read "
+                + TIME + " first " + TIME + " generated 3 total " + TIME), line);
+        for (String never : List.of("secret", "Hel", "key", "default", "the-key")) assertFalse(line.contains(never), line);
+        assertTrue(lineAfterTime("POST", "/v1/chat/completions", 200).endsWith(" interactive key=default"));
+
+        Object t = get(org.fornax4j.Json.parse(r.body()), "timings");
+        assertEquals(5L, get(t, "cache_n"));
+        assertEquals(2L, get(t, "prompt_n"), "those read: the prompt's 7 less the 5 kept");
+        assertEquals(3L, get(t, "predicted_n"));
+        assertTrue(((Number) get(t, "prompt_ms")).doubleValue() >= 15, t.toString());   // a piece's delay before the first
+        assertTrue(((Number) get(t, "predicted_ms")).doubleValue() >= 30, t.toString());  // and two more after it
+        assertEquals(List.of("cache_n", "prompt_n", "prompt_ms", "prompt_per_token_ms", "prompt_per_second", "predicted_n",
+                "predicted_ms", "predicted_per_token_ms", "predicted_per_second"),
+                List.copyOf(((java.util.Map<?, ?>) t).keySet()), "llama-server's names, in its order");
+    }
+
+    static Object get(Object doc, Object... path) { return org.fornax4j.Json.get(doc, path); }
+
+    /** The data: lines of a stream, parsed, before [DONE]. */
+    static List<Object> events(String body) {
+        List<Object> out = new java.util.ArrayList<>();
+        for (String l : body.split("\n"))
+            if (l.startsWith("data: ") && !l.equals("data: [DONE]")) out.add(org.fornax4j.Json.parse(l.substring(6)));
+        return out;
+    }
+
+    /**
+     * A streamed chat's timings go on its last chunk, the usage's if it asks for one, as llama-server's do; its line
+     * comes once the stream has ended, with the class it ran at and its load.
+     */
+    @Test void aStreamedChatsTimingsGoOnItsLastChunk() throws Exception {
+        engines.coldLoad = Duration.ofMillis(100);
+        var r = send("POST", "/v1/chat/completions", "{\"stream\": true, \"stream_options\": {\"include_usage\": true}, "
+                + "\"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}", "background");
+        var events = events(r.body());
+        assertNotNull(get(events.getLast(), "usage"));
+        assertEquals(3L, get(events.getLast(), "timings", "predicted_n"), "on the usage chunk");
+        for (Object e : events.subList(0, events.size() - 1)) assertNull(get(e, "timings"), e.toString());
+        String line = chatLine();
+        assertTrue(line.matches("chat qwen3-4b background finished " + ARRIVED + " queued 0\\.00s load 0\\.10s prompt 7 "
+                + "read " + TIME + " first " + TIME + " generated 3 total " + TIME), line);
+
+        logged.clear();
+        var plain = send("POST", "/v1/chat/completions", "{\"stream\": true, \"messages\": [{\"role\": \"user\", "
+                + "\"content\": \"Hi\"}]}", null);
+        var last = events(plain.body()).getLast();
+        assertEquals("stop", get(last, "choices", 0, "finish_reason"));
+        assertEquals(3L, get(last, "timings", "predicted_n"), "on the finish reason's chunk, with no usage asked for");
+    }
+
+    /** A refusal and a failure, a streamed one's mid-stream too, though its status went out as 200. */
+    @Test void refusedAndFailedChatsSaySo() throws Exception {
+        assertEquals(400, send("POST", "/v1/chat/completions", "{\"messages\": 5}", null).statusCode());
+        assertTrue(chatLine().matches("chat - interactive refused 400 " + ARRIVED + " total " + TIME), chatLine());
+
+        logged.clear();
+        assertEquals(404, send("POST", "/v1/chat/completions", "{\"model\": \"missing\", \"messages\": "
+                + "[{\"role\": \"user\", \"content\": \"Hi\"}]}", null).statusCode());
+        assertTrue(chatLine().startsWith("chat missing interactive refused 404 "), chatLine());
+
+        logged.clear();
+        engines.failure = new IllegalStateException("the engine failed");
+        engines.failAfter = 1;
+        assertEquals(500, send("POST", "/v1/chat/completions", CHAT, null).statusCode());
+        assertTrue(chatLine().matches("chat qwen3-4b interactive failed 500 " + ARRIVED + " queued 0\\.00s read " + TIME
+                + " first " + TIME + " total " + TIME), chatLine());
+
+        logged.clear();
+        var r = send("POST", "/v1/chat/completions", "{\"stream\": true, \"messages\": [{\"role\": \"user\", "
+                + "\"content\": \"Hi\"}]}", null);
+        assertEquals(200, r.statusCode());
+        assertTrue(chatLine().startsWith("chat qwen3-4b interactive failed 500 "), chatLine());
+    }
+
+    /** A model's name from the request goes in the line without its spaces or control characters, and cut short. */
+    @Test void theModelsNameIsKeptToOneWord() {
+        assertEquals("-", ChatLog.name(null));
+        assertEquals("a_b_c", ChatLog.name("a b\nc"));
+        assertEquals(200, ChatLog.name("x".repeat(500)).length());
+    }
+
+    /** A client gone: where its call was then, queued, reading its prompt, or generating. */
+    @Test void aClientGoneSaysWhereItsCallWas() throws Exception {
+        Sse.keepAliveMillis = 50;
+        try {
+            engines.coldLoad = Duration.ofMillis(600);   // gone as its model loads: its work never starts
+            hangUp("{\"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}",
+                    in -> assertTrue(in.read(new byte[200]) > 0, "the load's comment"));
+            assertTrue(chatLine().matches("chat qwen3-4b interactive gone while queued " + ARRIVED + " total " + TIME),
+                    chatLine());
+
+            logged.clear();
+            engines.readSlices = 60;   // gone as it reads its prompt
+            engines.sliceMillis = 100;
+            hangUp(CHAT, in -> {
+                try { assertTrue(engines.readStarted.await(5, java.util.concurrent.TimeUnit.SECONDS)); }
+                catch (InterruptedException e) { throw new AssertionError(e); }
+            });
+            assertTrue(chatLine().startsWith("chat qwen3-4b interactive gone while reading "), chatLine());
+            engines.readSlices = 0;
+
+            logged.clear();
+            engines.pieces = java.util.Collections.nCopies(400, "word ");   // gone as it generates
+            engines.pieceDelayMillis = 10;
+            hangUp("{\"stream\": true, \"messages\": [{\"role\": \"user\", \"content\": \"Go on\"}]}", in -> {
+                var text = new StringBuilder();
+                byte[] b = new byte[512];
+                for (int n; !text.toString().contains("word") && (n = in.read(b)) > 0; )
+                    text.append(new String(b, 0, n, java.nio.charset.StandardCharsets.UTF_8));
+            });
+            assertTrue(chatLine().matches("chat qwen3-4b interactive gone while generating " + ARRIVED
+                    + " queued 0\\.00s read " + TIME + " first " + TIME + " total " + TIME), chatLine());
+        } finally {
+            Sse.keepAliveMillis = 3_000;
+        }
+    }
+
+    /** What a test does with the reply's bytes before it hangs up. */
+    interface Reading { void read(java.io.InputStream in) throws Exception; }
+
+    /** Sends a chat on a socket of its own, reads what {@code until} reads, and hangs up. */
+    void hangUp(String json, Reading until) throws Exception {
+        try (var s = new java.net.Socket(java.net.InetAddress.getLoopbackAddress(), server.port())) {
+            byte[] body = json.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            var out = s.getOutputStream();
+            out.write(("POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1:" + server.port()
+                    + "\r\nContent-Type: application/json\r\nContent-Length: " + body.length + "\r\n\r\n")
+                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.write(body);
+            out.flush();
+            until.read(s.getInputStream());
+        }
+    }
+
+    /** Where a call was when its client went: from its request's tally. */
+    @Test void whereACallWasComesFromItsTally() {
+        var gone = new java.util.concurrent.CancellationException("the client has gone");
+        var t = new CallTally();
+        assertEquals("gone while queued", ChatLog.ending(gone, t));
+        t.started(Duration.ofSeconds(2), Duration.ZERO);
+        assertEquals("gone while reading", ChatLog.ending(gone, t));
+        t.firstOutput();
+        assertEquals("gone while generating", ChatLog.ending(gone, t));
+        assertEquals("gone while sending", ChatLog.ending(new java.io.IOException("broken pipe"), t));
+        assertEquals("finished", ChatLog.ending(null, t));
+        assertEquals("refused 409", ChatLog.ending(new ApiError(409, "invalid_request_error", "no room", null, null), t));
+        assertEquals("failed 500", ChatLog.ending(new IllegalStateException("x"), t));
+        assertEquals(Duration.ofSeconds(2), t.queued());
+    }
 }

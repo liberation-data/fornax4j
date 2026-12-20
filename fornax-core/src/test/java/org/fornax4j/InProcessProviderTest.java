@@ -1806,6 +1806,39 @@ class InProcessProviderTest {
     }
 
     /**
+     * A call tells its request's tally when its work starts, after its waits, and when it gives its first output, the
+     * first of each kept: what a server's chat line and timings are made of. On the CPU too, where it has no turn (#1086).
+     */
+    @Test
+    void aCallTellsItsRequestsTallyWhenItsWorkStartsAndItsFirstOutput() throws Exception {
+        String path = chatGguf("model.gguf").toString();
+        try (var p = new Echo(shared, hub())) {
+            for (boolean onGpu : List.of(true, false)) {
+                Engine e = p.call(path, Capability.CHAT, (Engine m) -> m);
+                e.onGpu = onGpu;
+                var tally = new org.fornax4j.internal.CallTally();
+                long[] seen = new long[3];
+                long before = System.nanoTime();
+                org.fornax4j.internal.CallTally.call(tally, () -> p.call(path, Capability.CHAT, (Engine m) -> {
+                    seen[0] = tally.startedAt();
+                    seen[1] = tally.firstOutputAt();
+                    Consumer<String> pieces = InProcessProvider.markingFirstOutput(null);
+                    pieces.accept("Hel");
+                    seen[2] = tally.firstOutputAt();
+                    pieces.accept("lo");
+                    return m;
+                }));
+                assertTrue(seen[0] >= before, "started as its work began, gpu " + onGpu);
+                assertEquals(-1, seen[1], "no output yet");
+                assertTrue(seen[2] >= seen[0], "its first piece");
+                assertEquals(seen[2], tally.firstOutputAt(), "the first kept");
+                assertEquals(Duration.ZERO, tally.loaded(), "loaded already");
+                assertTrue(tally.queued().compareTo(Duration.ofSeconds(5)) < 0, tally.toString());
+            }
+        }
+    }
+
+    /**
      * A live transcription started where a lower class is asked for reads at it, though its reads run later, on the
      * stream's own thread (#975).
      */

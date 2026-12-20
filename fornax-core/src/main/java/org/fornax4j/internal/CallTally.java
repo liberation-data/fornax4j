@@ -17,6 +17,10 @@ import java.util.Objects;
  * ({@link #wrap}): an async engine call is, as it is made. Work that outlives its request (a video job, a live
  * transcription's reads) isn't, and counts towards no request. Its figures may be added from any thread.
  *
+ * <p>It keeps when the request's first engine call started its work ({@link #started}: its model leased and its turn of
+ * the gate given, after its waits for them and its load, which it adds up) and when the first of them gave its first
+ * output ({@link #firstOutput}: a chat's first piece): what a server's chat line and its {@code timings} are made from.
+ *
  * <p>Internal plumbing for Fornax4j's own modules, public only because they are other modules; not an API for
  * applications, and it may change in any release.
  */
@@ -31,6 +35,8 @@ public final class CallTally {
 
     private Priority priority;   // the rest guarded by this
     private long calls, parks, parkedNanos, starvedSteps;
+    private long queuedNanos, loadedNanos;
+    private long startedAt = -1, firstOutputAt = -1;   // System.nanoTime, -1 for not yet
 
     /** The tally bound on this thread; null for none. */
     public static CallTally current() { return CURRENT.get(); }
@@ -71,6 +77,33 @@ public final class CallTally {
         parkedNanos += job.parked().toNanos();
         starvedSteps += job.starvedSteps();
     }
+
+    /**
+     * Tells it an engine call starts its work now, after waiting {@code queued} for its model (in use, or for room) and
+     * its turn of the GPU, and {@code loaded} loading it: the waits and loads add up, the first start is kept.
+     */
+    public synchronized void started(Duration queued, Duration loaded) {
+        if (startedAt < 0) startedAt = System.nanoTime();
+        queuedNanos += queued.toNanos();
+        loadedNanos += loaded.toNanos();
+    }
+
+    /** Tells it an engine call gave its first output now: the first is kept. */
+    public synchronized void firstOutput() {
+        if (firstOutputAt < 0) firstOutputAt = System.nanoTime();
+    }
+
+    /** When the first engine call started its work ({@link System#nanoTime}), or -1 before one did. */
+    public synchronized long startedAt() { return startedAt; }
+
+    /** When the first output came ({@link System#nanoTime}), or -1 before one did. */
+    public synchronized long firstOutputAt() { return firstOutputAt; }
+
+    /** Its calls' waits for their models and their turns of the GPU, in all. */
+    public synchronized Duration queued() { return Duration.ofNanos(queuedNanos); }
+
+    /** Its calls' model loads, in all. */
+    public synchronized Duration loaded() { return Duration.ofNanos(loadedNanos); }
 
     /** The engine calls added. */
     public synchronized long calls() { return calls; }
