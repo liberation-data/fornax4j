@@ -329,6 +329,34 @@ class AccessTest {
     }
 
     /**
+     * With rules but no plugin that identifies callers, a chat runs for its API key, not the key's name, as on a server
+     * without rules (#1130): what an engine keeps for a caller (a chat's kept prompt start) is the same key's alone,
+     * so a name revoked and given a new key is a new caller. Its rules still see the name.
+     */
+    @Test void withRulesAChatIsForItsKeyNotItsName() throws Exception {
+        Path keys = dir.resolve("keys");
+        String laptop = ApiKeys.add(keys, "laptop"), phone = ApiKeys.add(keys, "phone");
+        AtomicLong now = new AtomicLong(1_000_000_000_000L);
+        start(b -> b.keysFile(keys).nanos(now::get).allowedModels(allowed(CHAT + "\n")));
+        List<Object> seen = new CopyOnWriteArrayList<>();
+        fake.midChat = () -> seen.add(java.util.Objects.requireNonNullElse(org.fornax4j.internal.CallScope.key(), "none"));
+        String body = "{\"model\": \"" + CHAT + "\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}]}";
+        for (String key : List.of(laptop, laptop, phone)) assertEquals(200, send("POST", "/v1/chat/completions", body, key).statusCode());
+        ApiKeys.revoke(keys, "laptop");
+        String renewed = ApiKeys.add(keys, "laptop");
+        now.addAndGet(KeysFile.INTERVAL_NANOS);
+        assertEquals(401, send("POST", "/v1/chat/completions", body, laptop).statusCode());
+        assertEquals(200, send("POST", "/v1/chat/completions", body, renewed).statusCode());
+        assertEquals(4, seen.size(), seen.toString());
+        assertSame(seen.get(0), seen.get(1), "one key twice: one caller");
+        assertSame(Guard.caller(laptop), seen.get(0), "its key's caller");
+        assertNotSame(seen.get(0), seen.get(2), "another key, another caller");
+        assertNotSame(seen.get(0), seen.get(3), "the same name, another key: another caller");
+        assertSame(Guard.caller(renewed), seen.get(3));
+        assertFalse(seen.contains(org.fornax4j.internal.CallScope.of("caller", "laptop")), "not the name's");
+    }
+
+    /**
      * Files the catalogue has an engine run beside a call's model (a live transcription's VAD) run with it, unlisted;
      * a file a request names in place of a model's own is decided on by its path, and refused unless listed.
      */

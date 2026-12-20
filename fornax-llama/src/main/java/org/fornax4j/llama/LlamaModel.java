@@ -1382,9 +1382,10 @@ public final class LlamaModel implements FailableModel, GpuWork {
      * (fornax_llama.h lists them).
      * {@code cached_tokens} of the prompt's were kept from the model's (or slot's) last chat, whose prompt began the same
      * way, rather than read again: whole 512-token ubatches, so that the reply is the same to the last bit as a whole
-     * read's. A kept start is its caller's: only a chat for the same caller keeps it (on Fornax4j Server, each API key
-     * is a caller; calls from an application's own code are one caller), and another caller's reads its prompt whole. A prompt with media, a recurrent or hybrid model's, and a sliding-window model's loaded without its full
-     * window cache ({@link #LlamaModel(String, String, int, int, int, boolean)}) are read whole (0).
+     * read's. A kept start is its caller's: only a chat for the same caller keeps it (on Fornax4j Server, each caller a
+     * plugin identifies, or else each API key, is a caller; calls from an application's own code are one caller), and
+     * another caller's reads its prompt whole. A prompt with media, a recurrent or hybrid model's, and a sliding-window
+     * model's loaded without its full window cache ({@link #LlamaModel(String, String, int, int, int, boolean)}) are read whole (0).
      *
      * <p>A model whose template has no tool-call format, which llama.cpp would drop the tools on, calls them through
      * Fornax4j's generic format ({@link GenericTools}): the answer is then streamed whole at the end, one tool is called

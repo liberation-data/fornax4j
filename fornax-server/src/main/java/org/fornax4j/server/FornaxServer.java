@@ -834,11 +834,12 @@ public final class FornaxServer implements AutoCloseable {
                 }
             }
             IOException[] failed = {null};
-            // who its work is for (CallScope): the access rules' caller when there are rules; else, with API keys, its
-            // key's caller (Guard.Verdict.caller); without either, none: every request is one caller. What an engine
-            // keeps for a caller (a chat's kept prompt start, #1130) is kept for that one alone
-            CallScope.Bound bound = call != null ? call.bound()
-                    : verdict.caller() != null ? new CallScope.Bound(verdict.caller(), null) : null;
+            // who its work is for (CallScope): with API keys, its key's caller (Guard.Verdict.caller), with the access
+            // rules' call, named after the key's name, as its context; else the rules' caller, the one a plugin
+            // identifies; without either, none: every request is one caller. What an engine keeps for a caller (a
+            // chat's kept prompt start, #1130) is kept for that one alone, so a name given a new key is a new caller
+            CallScope.Bound bound = verdict.caller() != null ? new CallScope.Bound(verdict.caller(), call)
+                    : call != null ? call.bound() : null;
             CallScope.call(bound, () -> CallTally.call(tally, () -> {
                 try {
                     if (classAsked == null) r.handle(ex);
