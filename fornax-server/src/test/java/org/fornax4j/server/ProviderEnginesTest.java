@@ -3260,38 +3260,36 @@ class ProviderEnginesTest {
             fake.pauseMillis = 20;
             try (var e = engines(hub(fake), List.of(), 0, 1, PullListener.NONE, s -> {}, false)) {
                 String big = "test-org/Big-GGUF:Q4_K_M";
-                assertTrue(e.download(big).underway());
                 List<org.fornax4j.Gate.Kind> kinds = new java.util.concurrent.CopyOnWriteArrayList<>();
-                e.runtime().gate((model, kind) -> {
+                boolean[] cancels = {false};
+                e.runtime().gate((model, kind) -> {   // before the runtime's first call: set once
                     kinds.add(kind);
-                    throw new org.fornax4j.GateRefusedException(model, kind, "no");
+                    if (kind == org.fornax4j.Gate.Kind.CANCEL && !cancels[0])
+                        throw new org.fornax4j.GateRefusedException(model, kind, "no");
                 });
+                assertTrue(e.download(big).underway());
                 assertThrows(org.fornax4j.GateRefusedException.class, () -> e.cancelDownload(big));
-                assertEquals(List.of(org.fornax4j.Gate.Kind.CANCEL), kinds);
+                assertEquals(List.of(org.fornax4j.Gate.Kind.DOWNLOAD, org.fornax4j.Gate.Kind.CANCEL),
+                        kinds.stream().filter(k -> k != org.fornax4j.Gate.Kind.INFO).toList(), "and a listing's INFO");
                 assertTrue(e.runtime().downloads().active(e.runtime().downloadId(big)).isPresent(), "not cancelled");
-                e.runtime().gate(null);
+                cancels[0] = true;
                 assertEquals(Engines.Status.NOT_LOADED, e.cancelDownload(big).state().status());
             }
         }
     }
 
     /**
-     * A cancel the runtime's gate can't be asked about, the Hub out of reach as it resolves what the download fetches, is
-     * the Hub's error, as a download's is: not a 500.
+     * A cancel the runtime's gate can't be asked about, the Hub out of reach as it resolves what the download fetches (one
+     * the runtime has no record of), is the Hub's error, as a download's is: not a 500.
      */
     @Test void aCancelWithTheHubOutOfReachIsTheHubsError() throws Exception {
         try (var fake = new org.fornax4j.hub.FakeHub()) {
             fake.add("test-org/Big-GGUF", "big-Q4_K_M.gguf", 2_000_000, true);
-            fake.pauseMillis = 20;
             try (var e = engines(hub(fake), List.of(), 0, 1, PullListener.NONE, s -> {}, false)) {
-                String big = "test-org/Big-GGUF:Q4_K_M";
-                assertTrue(e.download(big).underway());   // no gate yet: none of it was decided on
                 e.runtime().gate((model, kind) -> {});
                 fake.stopHub();
-                var error = assertThrows(ApiError.class, () -> e.cancelDownload(big));
+                var error = assertThrows(ApiError.class, () -> e.cancelDownload("test-org/Big-GGUF:Q4_K_M"));
                 assertNotEquals(500, error.status, error.getMessage());
-                e.runtime().gate(null);
-                e.cancelDownload(big);
             }
         }
     }

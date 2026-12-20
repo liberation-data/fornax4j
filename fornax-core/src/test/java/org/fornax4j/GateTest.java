@@ -37,6 +37,18 @@ class GateTest {
     FakeHub fake;
     final SharedState shared = new SharedState();
     LocalRuntime runtime;
+    /** What the test's one gate decides as now: {@link #gate} sets it. */
+    volatile Gate rules;
+
+    /**
+     * The runtime's gate deciding as {@code g} from now on: the first sets the gate ({@link LocalRuntime#gate(Gate)}),
+     * which is set once; each after changes what that gate decides, as a host's rules may change.
+     */
+    void gate(Gate g) {
+        boolean first = rules == null;
+        rules = g;
+        if (first) runtime.gate((model, kind) -> rules.check(model, kind));
+    }
     GateCoverageTest.Stub provider;
     final List<Resolved> decided = new CopyOnWriteArrayList<>();
 
@@ -44,11 +56,16 @@ class GateTest {
         fake = new FakeHub();
         FornaxHub hub = FornaxHub.builder().cacheRoot(dir.resolve("hf")).endpoint(fake.endpoint()).token(fake.token)
                 .modelFolders(ModelFolders.none()).offline(false).reserveBytes(0).retryDelay(Duration.ofMillis(10)).build();
-        runtime = new LocalRuntime(new LocalRuntime.Settings(hub, 1L << 30, 1L << 29, null, 2048, 1, List.of(), true,
-                LocalRuntime.Loading.ON_REQUEST, Map.of(), Map.of(), LocalModels.Wording.IN_PROCESS, PullListener.NONE,
-                s -> {}), MadeUp.roomy());
+        runtime = runtime(hub, List.of());
         shared.get(LocalRuntime.class, () -> runtime);
         provider = new GateCoverageTest.Stub(shared);
+    }
+
+    /** A runtime over {@code hub}, on the CPU, started with {@code models} ({@link LocalRuntime#warm}). */
+    static LocalRuntime runtime(FornaxHub hub, List<String> models) {
+        return new LocalRuntime(new LocalRuntime.Settings(hub, 1L << 30, 1L << 29, null, 2048, 1, models, true,
+                LocalRuntime.Loading.ON_REQUEST, Map.of(), Map.of(), LocalModels.Wording.IN_PROCESS, PullListener.NONE,
+                s -> {}), MadeUp.roomy());
     }
 
     @AfterEach void stop() {
@@ -67,7 +84,7 @@ class GateTest {
 
     /** A gate that lets everything through, keeping what it decided on, and asking each file's SHA-256, as a rule might. */
     void gateHashing() {
-        runtime.gate((model, kind) -> {
+        gate((model, kind) -> {
             decided.add(model);
             model.files().forEach(Resolved.File::sha256);
         });
@@ -79,7 +96,7 @@ class GateTest {
         Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
         chat(REF);
         chat(local.toString());
-        runtime.manage(REF, LocalProvider.Action.PIN, f -> {});
+        runtime.manage(REF, LocalProvider.Action.PIN);
         runtime.sizes(local.toString(), Capability.CHAT);
         runtime.load(runtime.models().find(local.toString(), Capability.CHAT, false));   // found without the runtime: no decision needed
         assertEquals(0, runtime.models().hashes().hashed(), "nothing hashed");
@@ -88,16 +105,172 @@ class GateTest {
                 runtime.pool().entries().stream().map(ModelPool.Entry::key).collect(java.util.stream.Collectors.toSet()),
                 "keyed by name");
 
-        runtime.gate((model, kind) -> {});
-        runtime.gate(null);   // and none again: as before
+        // a gate set now would come after uses with none: it is refused, and nothing changes
+        assertThrows(IllegalStateException.class, () -> runtime.gate((model, kind) -> {}));
         chat(local.toString());
         assertEquals(0, runtime.models().hashes().hashed());
+    }
+
+    /** A gate is set once, for the runtime's life: none is no gate, and a second is refused. */
+    @Test void aGateIsSetOnce() {
+        assertThrows(NullPointerException.class, () -> runtime.gate(null), "none is no gate to set");
+        runtime.gate((model, kind) -> {});
+        var e = assertThrows(IllegalStateException.class, () -> runtime.gate((model, kind) -> {}));
+        assertTrue(e.getMessage().contains("set already"), e.getMessage());
+        assertTrue(runtime.gated());
+    }
+
+    /**
+     * A runtime asked anything with no gate takes none after, though nothing it loaded is loaded any more: what it found
+     * then was found with no decision. Finding a model for a call is enough.
+     */
+    @Test void aRuntimeUsedWithNoGateTakesNone() throws Exception {
+        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
+        chat(local.toString());
+        runtime.manage(local.toString(), LocalProvider.Action.UNLOAD);
+        var e = assertThrows(IllegalStateException.class, () -> runtime.gate((model, kind) -> {}));
+        assertTrue(e.getMessage().contains("used with no gate"), e.getMessage());
+        assertFalse(runtime.gated());
+
+        LocalRuntime listed = runtime(runtime.settings().hub(), List.of());
+        try {
+            listed.forCall(local.toString(), Capability.CHAT);
+            assertThrows(IllegalStateException.class, () -> listed.gate((model, kind) -> {}));
+        } finally { listed.close(); }
+    }
+
+    /**
+     * A pin or a lease through the runtime's models ({@link LocalModels#pin}, {@link LocalModels#lease}) is a use: a gate
+     * is not set after it, so that a model loaded with no decision is never leased under one.
+     */
+    @Test void aPinOrLeaseThroughItsModelsIsAUse() throws Exception {
+        String local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString();
+        Found f = runtime.models().find(local, Capability.CHAT, false);
+        runtime.models().pin(f, 0, 1, x -> () -> {});
+        var e = assertThrows(IllegalStateException.class, () -> runtime.gate((model, kind) -> {}));
+        assertTrue(e.getMessage().contains("used with no gate"), e.getMessage());
+        assertEquals(1, runtime.pool().entries().stream().filter(ModelPool.Entry::pinned).count(), "pinned as with none");
+
+        LocalRuntime leased = runtime(runtime.settings().hub(), List.of());
+        try {
+            try (var lease = leased.models().lease(leased.models().find(local, Capability.CHAT, false), 0, 1,
+                    x -> () -> {})) {
+                assertNotNull(lease);
+            }
+            assertThrows(IllegalStateException.class, () -> leased.gate((model, kind) -> {}));
+        } finally { leased.close(); }
+    }
+
+    /**
+     * A header read before a gate (a model's facts and GGUF, a model opened, a size where no provider runs the use) is
+     * no use: a gate is set after it, and decides on the model before it is read again or leased, a model opened before
+     * it included.
+     */
+    @Test void aGateIsSetAfterHeaderReads() throws Exception {
+        String local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString();
+        assertNotNull(runtime.facts(local, Capability.CHAT));
+        assertTrue(runtime.models().gguf(local, Capability.CHAT).isPresent());
+        assertEquals(LocalRuntime.Sizes.UNKNOWN, runtime.sizes(local, Capability.IMAGE));
+        Chat opened = (Chat) provider.open(local);
+        List<Gate.Kind> kinds = new CopyOnWriteArrayList<>();
+        gate((model, kind) -> kinds.add(kind));
+        assertTrue(runtime.gated());
+        runtime.facts(local, Capability.CHAT);
+        opened.chat(List.of(Message.user("hi")));
+        assertEquals(List.of(Gate.Kind.INFO, Gate.Kind.RUN), kinds);
+        assertEquals(1, provider.loaded.size());
+    }
+
+    /**
+     * {@code path}, on a runtime asked nothing before it, trying to set a gate as it leases its model (after what it found
+     * with no gate, and before the pool), and once it is done: refused each time, so that what it found with no decision
+     * never loads, nor is lent or pinned, under a gate. It goes on as with none: its model loaded under its name.
+     */
+    static void noGateOnceUnderWay(LocalRuntime on, GateCoverageTest.Stub stub, String model, Runnable path) {
+        List<Throwable> tried = new CopyOnWriteArrayList<>();
+        on.models().leasing = f -> {
+            try { on.gate((m, k) -> {}); }
+            catch (IllegalStateException e) { tried.add(e); return; }
+            tried.add(new AssertionError("a gate was set as " + f.id() + ", found with none, was leased"));
+        };
+        path.run();
+        on.models().leasing = f -> {};
+        assertFalse(tried.isEmpty(), "leased nothing");
+        tried.forEach(t -> assertInstanceOf(IllegalStateException.class, t));
+        assertThrows(IllegalStateException.class, () -> on.gate((m, k) -> {}), "nor once it is done");
+        assertFalse(on.gated());
+        assertEquals(List.of(LocalModels.key(Capability.CHAT, model)), stub.loaded.stream().map(Found::key).distinct().toList(),
+                "loaded as with no gate");
+        assertEquals(0, on.models().hashes().hashed(), "nothing decided, so nothing hashed");
+    }
+
+    /** {@link #noGateOnceUnderWay}: a call. */
+    @Test void noGateIsSetUnderACall() throws Exception {
+        String local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString();
+        noGateOnceUnderWay(runtime, provider, local, () -> chat(local));
+    }
+
+    /** {@link #noGateOnceUnderWay}: a host's load of a model found for a call, and a gate tried in between. */
+    @Test void noGateIsSetUnderALoad() throws Exception {
+        String local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString();
+        noGateOnceUnderWay(runtime, provider, local, () -> {
+            Found f = runtime.forCall(local, Capability.CHAT);
+            assertThrows(IllegalStateException.class, () -> runtime.gate((model, kind) -> {}));
+            runtime.load(f);
+        });
+    }
+
+    /** {@link #noGateOnceUnderWay}: a host's pin of a model found for a call, and a gate tried in between. */
+    @Test void noGateIsSetUnderAPin() throws Exception {
+        String local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString();
+        noGateOnceUnderWay(runtime, provider, local, () -> {
+            Found f = runtime.forCall(local, Capability.CHAT);
+            assertThrows(IllegalStateException.class, () -> runtime.gate((model, kind) -> {}));
+            runtime.pin(f);
+        });
+        assertEquals(1, runtime.pool().entries().stream().filter(ModelPool.Entry::pinned).count());
+    }
+
+    /** {@link #noGateOnceUnderWay}: a load and a pin by name ({@link LocalRuntime#manage}). */
+    @Test void noGateIsSetUnderManage() throws Exception {
+        String local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString();
+        noGateOnceUnderWay(runtime, provider, local, () -> {
+            runtime.manage(local, LocalProvider.Action.LOAD);
+            runtime.manage(local, LocalProvider.Action.PIN);
+        });
+    }
+
+    /** {@link #noGateOnceUnderWay}: the models a runtime starts with, loaded by {@link LocalRuntime#warm}. */
+    @Test void noGateIsSetUnderWarm() throws Exception {
+        String local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString();
+        SharedState state = new SharedState();
+        LocalRuntime started = runtime(runtime.settings().hub(), List.of(local));
+        state.get(LocalRuntime.class, () -> started);
+        var stub = new GateCoverageTest.Stub(state);
+        try { noGateOnceUnderWay(started, stub, local, started::warm); }
+        finally {
+            stub.close();
+            state.close();
+        }
+    }
+
+    /** {@link #noGateOnceUnderWay}: a call's own pin of a model its host keeps pinned, and a gate tried as it is asked. */
+    @Test void noGateIsSetUnderACallsOwnPin() throws Exception {
+        String local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString();
+        List<Throwable> asked = new CopyOnWriteArrayList<>();
+        runtime.savedPins(id -> {
+            assertThrows(IllegalStateException.class, () -> runtime.gate((model, kind) -> {}));
+            return asked.add(new Throwable());
+        });
+        noGateOnceUnderWay(runtime, provider, local, () -> chat(local));
+        assertFalse(asked.isEmpty(), "its pin asked about");
+        assertEquals(1, runtime.pool().entries().stream().filter(ModelPool.Entry::pinned).count(), "pinned by the call");
     }
 
     /** A reference, and a path to its file in the Hub cache: one model, decided on alike, and loaded once. */
     @Test void twoNamesForTheSameFileShareOneLoadedModel() throws Exception {
         Path link = cachedReference();
-        runtime.gate((model, kind) -> decided.add(model));
+        gate((model, kind) -> decided.add(model));
         chat(REF);
         chat(link.toString());
         assertEquals(2, decided.size());
@@ -131,7 +304,7 @@ class GateTest {
     /** With a gate, a model found around the runtime is leased by no one: not by a host's load, nor by the lookup's own lease. */
     @Test void aModelNoDecisionFoundIsNeverLeased() throws Exception {
         Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
-        runtime.gate((model, kind) -> decided.add(model));
+        gate((model, kind) -> decided.add(model));
         Found around = runtime.models().find(local.toString(), Capability.CHAT, false);
         assertThrows(GateRefusedException.class, () -> runtime.load(around));
         assertThrows(GateRefusedException.class, () -> runtime.pin(around));
@@ -143,7 +316,7 @@ class GateTest {
     /** A gate's own failure is a refusal too, so no caller takes it for something else. */
     @Test void aGatesFailureIsARefusal() throws Exception {
         Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
-        runtime.gate((model, kind) -> { throw new IllegalArgumentException("no"); });
+        gate((model, kind) -> { throw new IllegalArgumentException("no"); });
         var e = assertThrows(GateRefusedException.class, () -> chat(local.toString()));
         assertInstanceOf(IllegalArgumentException.class, e.getCause());
         assertEquals(Gate.Kind.RUN, e.kind());
@@ -154,7 +327,7 @@ class GateTest {
     @Test void aFileInPlaceOfAModelsOwnIsDecidedOnAtEachLease() throws Exception {
         Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
         Path other = Files.write(dir.resolve("other.gguf"), InProcessDownloadTest.chatGguf(3072));
-        runtime.gate((model, kind) -> decided.add(model));
+        gate((model, kind) -> decided.add(model));
         Found variant = runtime.forCall(local.toString(), Capability.CHAT).withFile("gguf", other);
         decided.clear();
         for (int i = 0; i < 2; i++)
@@ -164,7 +337,7 @@ class GateTest {
         assertTrue(decided.get(0).use().isEmpty(), "a file run beside the model, decided as such");
 
         Path refused = other.toRealPath();
-        runtime.gate((model, kind) -> { if (model.files().getFirst().onDisk().orElseThrow().equals(refused))
+        gate((model, kind) -> { if (model.files().getFirst().onDisk().orElseThrow().equals(refused))
             throw new GateRefusedException(model, kind, "not that one"); });
         Found again = runtime.forCall(local.toString(), Capability.CHAT).withFile("gguf", other);
         assertThrows(GateRefusedException.class, () -> runtime.models().lease(again, 0, 1, f -> (AutoCloseable) () -> {}));
@@ -174,7 +347,7 @@ class GateTest {
     @Test void aSplitModelsLaterFileIsCheckedAtItsLease() throws Exception {
         Path first = Files.write(dir.resolve("split-00001-of-00002.gguf"), InProcessDownloadTest.chatGguf(2048));
         Path later = Files.write(dir.resolve("split-00002-of-00002.gguf"), new byte[] {1, 2, 3});
-        runtime.gate((model, kind) -> decided.add(model));
+        gate((model, kind) -> decided.add(model));
         Found f = runtime.forCall(first.toString(), Capability.CHAT);
         assertEquals(2, decided.getFirst().files().size(), "both files decided on");
         Files.write(later, new byte[] {4, 5, 6, 7});
@@ -194,7 +367,7 @@ class GateTest {
         gateHashing();
         Resolved r = runtime.resolveCompanionForCall("silero-vad", org.fornax4j.hub.ModelSet.Kind.VAD);
         assertEquals(copy.toRealPath(), runtime.companionForCall(r).get("model").toRealPath());
-        runtime.gate((model, kind) -> {});   // a gate that asks no hash: what is given is checked all the same
+        gate((model, kind) -> {});   // a gate that asks no hash: what is given is checked all the same
         Files.write(copy, "changed".getBytes());
         var e = assertThrows(GateRefusedException.class, () -> runtime.companionForCall(r));
         assertTrue(e.getMessage().contains("changed"), e.getMessage());
@@ -212,14 +385,57 @@ class GateTest {
                 return java.util.Set.of();
             }
         };
-        runtime.gate((model, kind) -> events.add(kind.name()));
+        gate((model, kind) -> events.add(kind.name()));
         provider.open(local.toString());
         assertEquals(List.of("INFO", "read"), events);
 
         events.clear();
-        runtime.gate((model, kind) -> { throw new GateRefusedException(model, kind, "no"); });
+        gate((model, kind) -> { throw new GateRefusedException(model, kind, "no"); });
         assertThrows(GateRefusedException.class, () -> provider.open(local.toString()));
         assertEquals(List.of(), events, "nothing read");
+    }
+
+    /**
+     * A listing leaves out a chat model whose INFO the gate refuses, its template unread, and lists the rest, where the
+     * provider reads templates for traits.
+     */
+    @Test void aListingLeavesOutAModelRefusedInfoWhereTemplatesAreRead() throws Exception {
+        cachedReference();
+        String other = "Some-Org/Other-GGUF";
+        byte[] content = InProcessDownloadTest.chatGguf(2048);
+        ResolvedTest.cached(dir.resolve("hf"), other, "d".repeat(40), FILE, content, ResolvedTest.sha256(content));
+        provider.close();
+        provider = new GateCoverageTest.Stub(shared) {
+            @Override public boolean readsTemplates() { return true; }
+            @Override public java.util.Set<Capability> templateTraits(Path gguf) { return java.util.Set.of(); }
+        };
+        gate((model, kind) -> {
+            if (model.files().stream().anyMatch(f -> f.repo().filter(REPO::equalsIgnoreCase).isPresent()))
+                throw new GateRefusedException(model, kind, "no");
+        });
+        assertEquals(List.of(other + ":" + FILE), provider.models().stream().map(org.fornax4j.api.ModelInfo::id).toList());
+    }
+
+    /**
+     * A model refused INFO with a download under way, by a provider that reads templates: left out of the listing, as
+     * one on disk is, rather than failing it.
+     */
+    @Test void aListingLeavesOutADownloadRefusedInfo() throws Exception {
+        fake.add(REPO, FILE, 1 << 20, true);
+        fake.pauseMillis = 50;
+        provider.close();
+        provider = new GateCoverageTest.Stub(shared) {
+            @Override public boolean readsTemplates() { return true; }
+            @Override public java.util.Set<Capability> templateTraits(Path gguf) { return java.util.Set.of(); }
+        };
+        gate((model, kind) -> {
+            if (kind == Gate.Kind.INFO) throw new GateRefusedException(model, kind, "no");
+        });
+        var d = runtime.download(REF);
+        try {
+            cachedReference();   // its file on disk by another route while the download is under way
+            assertEquals(List.of(), provider.models().stream().map(org.fornax4j.api.ModelInfo::id).toList());
+        } finally { runtime.cancel(d.set().id(), true); }
     }
 
     /**
@@ -229,17 +445,17 @@ class GateTest {
     @Test void aGgufIsGivenForItsHeaderOnlyOnceDecidedOn() throws Exception {
         Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
         List<Gate.Kind> kinds = new CopyOnWriteArrayList<>();
-        runtime.gate((model, kind) -> kinds.add(kind));
+        gate((model, kind) -> kinds.add(kind));
         assertTrue(runtime.models().gguf(local.toString(), Capability.CHAT).isPresent());
         assertEquals(List.of(Gate.Kind.INFO), kinds);
 
-        runtime.gate((model, kind) -> { throw new GateRefusedException(model, kind, "no"); });
+        gate((model, kind) -> { throw new GateRefusedException(model, kind, "no"); });
         assertThrows(GateRefusedException.class, () -> runtime.models().gguf(local.toString(), Capability.CHAT));
     }
 
     /** What is kept of decisions is bounded: decisions no lease took are let go, those of models in the pool kept. */
     @Test void decisionsKeptAreBounded() throws Exception {
-        runtime.gate((model, kind) -> {});
+        gate((model, kind) -> {});
         runtime.decisionsKept = 4;
         Path loaded = Files.write(dir.resolve("loaded.gguf"), InProcessDownloadTest.chatGguf(2048));
         chat(loaded.toString());
@@ -256,7 +472,7 @@ class GateTest {
      * key its name leads to as it was.
      */
     @Test void anEstimateKeepsNoKeys() throws Exception {
-        runtime.gate((model, kind) -> {});
+        gate((model, kind) -> {});
         Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
         chat(local.toString());
         String key = LocalModels.key(Capability.CHAT, local.toString());
@@ -264,32 +480,79 @@ class GateTest {
         List<Integer> held = runtime.keysHeld();
         for (int i = 1; i <= 8; i++) {
             Files.write(local, InProcessDownloadTest.chatGguf(2048 + i));
-            runtime.estimate(local.toString(), List.of(512), f -> {});
+            runtime.estimate(local.toString(), List.of(512));
             assertEquals(held, runtime.keysHeld(), "after estimate " + i);
             assertEquals(leadsTo, runtime.poolKey(key), "after estimate " + i);
+        }
+    }
+
+    /**
+     * The host's check ({@link LocalRuntime#loadable}) is asked of a load, a pin and an estimate, each once the gate has
+     * decided on the model, and of no unpin or unload; what it throws refuses the load, with nothing loaded.
+     */
+    @Test void theHostsCheckIsAskedOnceTheGateDecides() throws Exception {
+        String local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString();
+        List<String> asked = new CopyOnWriteArrayList<>();
+        java.util.concurrent.atomic.AtomicReference<java.util.function.Consumer<Found>> check =
+                new java.util.concurrent.atomic.AtomicReference<>(f -> asked.add("check"));
+        gate((model, kind) -> asked.add(kind.name()));
+        runtime.loadable(f -> check.get().accept(f));
+        runtime.manage(local, LocalProvider.Action.LOAD);
+        runtime.manage(local, LocalProvider.Action.PIN);
+        runtime.estimate(local, List.of(512));
+        runtime.manage(local, LocalProvider.Action.UNPIN);
+        runtime.manage(local, LocalProvider.Action.UNLOAD);
+        assertEquals(List.of("LOAD", "check", "PIN", "check", "ESTIMATE", "check", "UNPIN", "UNLOAD"),
+                asked.stream().filter(k -> !k.equals("INFO")).toList());
+
+        check.set(f -> { throw new IllegalArgumentException("no route here runs " + f.id()); });
+        var e = assertThrows(IllegalArgumentException.class, () -> runtime.manage(local, LocalProvider.Action.LOAD));
+        assertTrue(e.getMessage().contains("no route here runs"), e.getMessage());
+        assertEquals(List.of(), runtime.pool().entries().stream().filter(ModelPool.Entry::loaded).toList(), "nothing loaded");
+    }
+
+    /**
+     * The host's check ({@link LocalRuntime#loadable}) is set once, before the runtime's first use, as a gate is: a
+     * second is refused, and so is one set once the runtime has been used, with a gate or with none.
+     */
+    @Test void theHostsCheckIsSetOnceBeforeFirstUse() throws Exception {
+        String local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048)).toString();
+        assertThrows(NullPointerException.class, () -> runtime.loadable(null));
+        runtime.loadable(f -> {});
+        var e = assertThrows(IllegalStateException.class, () -> runtime.loadable(f -> {}));
+        assertTrue(e.getMessage().contains("set already"), e.getMessage());
+
+        for (boolean gated : new boolean[] {false, true}) {
+            LocalRuntime used = runtime(runtime.settings().hub(), List.of());
+            try {
+                if (gated) used.gate((model, kind) -> {});
+                used.forCall(local, Capability.CHAT);
+                e = assertThrows(IllegalStateException.class, () -> used.loadable(f -> {}), "gated " + gated);
+                assertTrue(e.getMessage().contains("used already"), e.getMessage());
+            } finally { used.close(); }
         }
     }
 
     /** Two names sharing one loaded model: each lists it as loaded once used, and unloading either unloads it. */
     @Test void namesSharingAModelListAndUnloadItAlike() throws Exception {
         Path link = cachedReference();
-        runtime.gate((model, kind) -> {});
+        gate((model, kind) -> {});
         chat(REF);
         chat(link.toString());
         assertEquals(1, provider.loaded.size());
         assertEquals(org.fornax4j.api.ModelInfo.State.LOADED,
                 runtime.info(link.toString(), Capability.CHAT, java.util.Set.of()).state(), "loaded, under its other name");
-        runtime.manage(link.toString(), LocalProvider.Action.UNLOAD, 0, f -> {});
+        runtime.manage(link.toString(), LocalProvider.Action.UNLOAD, 0);
         assertEquals(List.of(), runtime.pool().entries().stream().filter(ModelPool.Entry::loaded).toList(), "unloaded");
         chat(link.toString());
-        runtime.manage(REF, LocalProvider.Action.UNLOAD, 0, f -> {});
+        runtime.manage(REF, LocalProvider.Action.UNLOAD, 0);
         assertEquals(List.of(), runtime.pool().entries().stream().filter(ModelPool.Entry::loaded).toList());
     }
 
     /** A file rewritten while the gate decides on it is refused: what is pinned is what the decision saw. */
     @Test void aFileRewrittenWhileDecidedOnIsRefused() throws Exception {
         Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
-        runtime.gate((model, kind) -> {
+        gate((model, kind) -> {
             try { Files.write(local, InProcessDownloadTest.chatGguf(3072)); }
             catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
         });
@@ -301,7 +564,7 @@ class GateTest {
     @Test void aHeaderIsReadFromTheFilesDecidedOn() throws Exception {
         Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
         int[] size = {3072};
-        runtime.gate((model, kind) -> {
+        gate((model, kind) -> {
             try { Files.write(local, InProcessDownloadTest.chatGguf(size[0]++)); }
             catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
         });
@@ -314,14 +577,14 @@ class GateTest {
     /** A download fetches the files decided on: when the Hub offers others by then, nothing is downloaded. */
     @Test void aDownloadFetchesTheFilesDecidedOn() throws Exception {
         fake.add(REPO, FILE, InProcessDownloadTest.chatGguf(4096), true);
-        runtime.gate((model, kind) -> {
+        gate((model, kind) -> {
             if (kind == Gate.Kind.DOWNLOAD) fake.add(REPO, FILE, InProcessDownloadTest.chatGguf(5120), true);
         });
         var e = assertThrows(org.fornax4j.hub.HubException.class, () -> runtime.download(REF));
         assertEquals(org.fornax4j.hub.HubException.Reason.CHECKSUM_MISMATCH, e.reason());
         assertFalse(runtime.models().downloaded(REF, Capability.CHAT), "nothing downloaded");
 
-        runtime.gate((model, kind) -> {});   // the Hub's files as decided on: downloaded, and found by the name
+        gate((model, kind) -> {});   // the Hub's files as decided on: downloaded, and found by the name
         runtime.download(REF).result().get();
         assertTrue(runtime.models().downloaded(REF, Capability.CHAT));
     }
@@ -332,7 +595,7 @@ class GateTest {
         fake.pauseMillis = 50;
         List<Resolved> on = new CopyOnWriteArrayList<>();
         List<Gate.Kind> kinds = new CopyOnWriteArrayList<>();
-        runtime.gate((model, kind) -> {
+        gate((model, kind) -> {
             on.add(model);
             kinds.add(kind);
         });
@@ -345,124 +608,19 @@ class GateTest {
     }
 
     /**
-     * A download started under one gate is cancelled under the gate set after it with the Hub out of reach: decided on by
-     * that gate, as what the download was decided on.
-     */
-    @Test void aDownloadIsCancelledOfflineUnderTheGateSetSince() throws Exception {
-        fake.add(REPO, FILE, 1 << 20, true);
-        fake.pauseMillis = 50;
-        List<Resolved> first = new CopyOnWriteArrayList<>();
-        runtime.gate((model, kind) -> first.add(model));
-        var d = runtime.download(REF);
-        List<Resolved> on = new CopyOnWriteArrayList<>();
-        List<Gate.Kind> kinds = new CopyOnWriteArrayList<>();
-        runtime.gate((model, kind) -> {
-            on.add(model);
-            kinds.add(kind);
-        });
-        fake.stopHub();
-        assertSame(d, runtime.cancel(d.set().id(), true).orElseThrow());
-        assertThrows(java.util.concurrent.CancellationException.class, () -> d.result().join());
-        assertEquals(List.of(Gate.Kind.CANCEL), kinds);
-        assertSame(first.get(0), on.get(0), "decided on what the download was decided on");
-    }
-
-    /**
-     * What a download was decided on is kept only while Downloads keeps the download, whichever gate is set: it says what
-     * the download fetches, which a cancel asks the gate set then about.
+     * What a download was decided on is kept only while Downloads keeps the download: it says what the download fetches,
+     * which a cancel asks the gate about.
      */
     @Test void aDownloadsDecisionIsNotKeptOnceItIsGone() throws Exception {
         fake.add(REPO, FILE, 1 << 20, true);
         fake.add("Some-Org/Other-GGUF", FILE, 4096, true);
         fake.pauseMillis = 50;
-        runtime.gate((model, kind) -> {});
+        gate((model, kind) -> {});
         var d = runtime.download(REF);
         runtime.cancel(d.set().id(), true);
         assertThrows(java.util.concurrent.CancellationException.class, () -> d.result().join());
         runtime.download("Some-Org/Other-GGUF:Q4_K_M").result().get();
         assertTrue(runtime.downloadDecisionsHeld() <= 1, "held " + runtime.downloadDecisionsHeld());
-        int held = runtime.downloadDecisionsHeld();
-        runtime.gate(null);
-        assertEquals(held, runtime.downloadDecisionsHeld(), "kept with the download, not with the gate");
-    }
-
-    /** A gate removed or replaced takes its decisions, and which names share a model, with it. */
-    @Test void aGateRemovedTakesItsStateWithIt() throws Exception {
-        Path link = cachedReference();
-        runtime.gate((model, kind) -> {});
-        chat(REF);
-        chat(link.toString());
-        String key = LocalModels.key(Capability.CHAT, link.toString());
-        assertNotEquals(key, runtime.poolKey(key), "shares the reference's model");
-        Found f = runtime.forCall(link.toString(), Capability.CHAT);
-        runtime.gate((model, kind) -> {});
-        assertThrows(GateRefusedException.class, () -> runtime.load(f), "decided on by the gate before");
-        runtime.gate(null);
-        assertEquals(key, runtime.poolKey(key), "keyed by its name again");
-        assertEquals(0, runtime.decisionsHeld());
-    }
-
-    /**
-     * A gate that holds a call's decision until a test lets it go, telling the test once it is asked: a gate set while a
-     * call is being decided on.
-     */
-    static Gate holding(java.util.concurrent.CountDownLatch asked, java.util.concurrent.CountDownLatch go) {
-        return (model, kind) -> {
-            asked.countDown();
-            try { go.await(); }
-            catch (InterruptedException e) { throw new IllegalStateException(e); }
-        };
-    }
-
-    /** A gate replaced while a call is decided on is asked in its turn: the call goes as the gate set now decides. */
-    @Test void aGateReplacedDuringACallIsAskedAgain() throws Exception {
-        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
-        var asked = new java.util.concurrent.CountDownLatch(1);
-        var go = new java.util.concurrent.CountDownLatch(1);
-        runtime.gate(holding(asked, go));
-        var call = java.util.concurrent.CompletableFuture.runAsync(() -> chat(local.toString()));
-        assertTrue(asked.await(10, java.util.concurrent.TimeUnit.SECONDS));
-        List<Gate.Kind> now = new CopyOnWriteArrayList<>();
-        runtime.gate((model, kind) -> {
-            now.add(kind);
-            throw new GateRefusedException(model, kind, "not now");
-        });
-        go.countDown();
-        var e = assertThrows(java.util.concurrent.ExecutionException.class, () -> call.get(10, java.util.concurrent.TimeUnit.SECONDS));
-        assertInstanceOf(GateRefusedException.class, e.getCause());
-        assertEquals(List.of(Gate.Kind.RUN), now, "the gate set now was asked");
-        assertEquals(List.of(), provider.loaded);
-        assertEquals(0, runtime.decisionsHeld());
-    }
-
-    /** A gate removed while a call is decided on leaves the call to go as calls do without one. */
-    @Test void aGateRemovedDuringACallLeavesItUngated() throws Exception {
-        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
-        var asked = new java.util.concurrent.CountDownLatch(1);
-        var go = new java.util.concurrent.CountDownLatch(1);
-        runtime.gate(holding(asked, go));
-        var call = java.util.concurrent.CompletableFuture.runAsync(() -> chat(local.toString()));
-        assertTrue(asked.await(10, java.util.concurrent.TimeUnit.SECONDS));
-        runtime.gate(null);
-        go.countDown();
-        call.get(10, java.util.concurrent.TimeUnit.SECONDS);
-        assertEquals(1, provider.loaded.size());
-        assertEquals(LocalModels.key(Capability.CHAT, local.toString()), provider.loaded.getFirst().key(), "keyed by its name");
-        assertEquals(0, runtime.decisionsHeld());
-    }
-
-    /** A gate replaced while a listing's sizes are decided on is asked too, before anything is read. */
-    @Test void aGateReplacedDuringAListingIsAskedAgain() throws Exception {
-        Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
-        var asked = new java.util.concurrent.CountDownLatch(1);
-        var go = new java.util.concurrent.CountDownLatch(1);
-        runtime.gate(holding(asked, go));
-        var sizes = java.util.concurrent.CompletableFuture.supplyAsync(() -> runtime.sizes(local.toString(), Capability.CHAT));
-        assertTrue(asked.await(10, java.util.concurrent.TimeUnit.SECONDS));
-        runtime.gate((model, kind) -> { throw new GateRefusedException(model, kind, "not now"); });
-        go.countDown();
-        var e = assertThrows(java.util.concurrent.ExecutionException.class, () -> sizes.get(10, java.util.concurrent.TimeUnit.SECONDS));
-        assertInstanceOf(GateRefusedException.class, e.getCause());
     }
 
     /**
@@ -473,7 +631,7 @@ class GateTest {
         Path local = Files.write(dir.resolve("local.gguf"), InProcessDownloadTest.chatGguf(2048));
         Path other = Files.write(dir.resolve("other.gguf"), InProcessDownloadTest.chatGguf(3072));
         List<String> decidedOn = new CopyOnWriteArrayList<>(), loadedFrom = new CopyOnWriteArrayList<>();
-        runtime.gate((model, kind) -> { if (model.use().isEmpty()) decidedOn.add(model.files().getFirst().sha256().orElseThrow()); });
+        gate((model, kind) -> { if (model.use().isEmpty()) decidedOn.add(model.files().getFirst().sha256().orElseThrow()); });
         java.util.function.Function<Found, AutoCloseable> loader = f -> {
             try { loadedFrom.add(ResolvedTest.sha256(Files.readAllBytes(f.files().get("gguf")))); }
             catch (Exception e) { throw new IllegalStateException(e); }

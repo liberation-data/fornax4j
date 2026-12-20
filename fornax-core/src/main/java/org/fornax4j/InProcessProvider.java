@@ -189,7 +189,7 @@ public abstract class InProcessProvider implements LocalProvider {
 
     /**
      * Whether a load or pin of a model found for its use may ask for a context size of its own
-     * ({@link LocalRuntime#manage(String, Action, int, Consumer)}): false by default. An engine that loads a language
+     * ({@link LocalRuntime#manage(String, Action, int)}): false by default. An engine that loads a language
      * model with a context of the caller's choosing says true for it, and loads and sizes it with that context
      * ({@link #load(Found, LocalRuntime.Context)}, {@link #extraBytes(Found, LocalRuntime.Context)}).
      */
@@ -314,7 +314,8 @@ public abstract class InProcessProvider implements LocalProvider {
      * same traits, a chat model's template's among them ({@link #templateTraits}), and the same sizes
      * ({@link LocalRuntime#sizes}): none for a model being downloaded, as its files aren't all here yet. Also, as a
      * server does, a model being downloaded, and one whose last download failed while it isn't on disk: not loaded,
-     * with why ({@link ModelInfo#downloadError}).
+     * with why ({@link ModelInfo#downloadError}). A model whose {@code INFO} its runtime's {@link Gate} refuses is left
+     * out, its template unread.
      */
     @Override public List<ModelInfo> models() {
         checkOpen();
@@ -324,11 +325,13 @@ public abstract class InProcessProvider implements LocalProvider {
         // read in the other order a model that finishes between the two reads would be in neither
         List<Downloads.Status> downloads = runtime.downloads().statuses();
         Map<String, ModelInfo> out = new LinkedHashMap<>();
-        for (LocalModels.Here h : models.here(uses, templateReader())) {
+        for (LocalModels.Here h : models.here(uses)) {   // traits read below, where a refusal leaves the model out
             if (!runs(ModelCatalog.byName(h.id()).orElse(null))) continue;   // another engine's set, its provider's to list
-            out.put(h.id(), LocalRuntime.info(h.id(), h.use(), own(h.traits()), pooled.get(runtime.poolKey(LocalModels.key(h.use(), h.id()))),
-                    runtime.sizes(h.id(), h.use()), runtime.contexts(h.id(), h.use()), runtime.facts(h.id(), h.use()).name(),
-                    runtime.voices(h.id(), h.use())));
+            try {
+                out.put(h.id(), LocalRuntime.info(h.id(), h.use(), traits(h.id(), h.use()), pooled.get(runtime.poolKey(LocalModels.key(h.use(), h.id()))),
+                        runtime.sizes(h.id(), h.use()), runtime.contexts(h.id(), h.use()), runtime.facts(h.id(), h.use()).name(),
+                        runtime.voices(h.id(), h.use())));
+            } catch (GateRefusedException e) { /* the gate refuses INFO: left out, so the rest are listed */ }
         }
         // a download under way of one of its uses' models: listed as downloading, unless it is loaded or loading; and
         // one that failed, of a model not on disk, as not loaded with why (a server's state.error), until the next starts
@@ -337,14 +340,16 @@ public abstract class InProcessProvider implements LocalProvider {
             if (use == null || !uses.contains(use) || !runs(ModelCatalog.byName(d.id()).orElse(null))
                     || models.noUseOf(d.id()).isPresent()) continue;   // no use to list it for, as above
             ModelInfo m = out.get(d.id());
-            if (d.failed()) {   // once its model is on disk, by whatever route, the failure says nothing of it
-                if (m == null && !models.downloaded(d.id(), use))
-                    out.put(d.id(), new ModelInfo(d.id(), traits(d.id(), use), ModelInfo.State.NOT_LOADED, 0, -1, -1,
-                            false, Downloads.error(d.cause()), -1, -1, LocalModels.kind(d.id(), use)));
-            } else if (m == null || m.state() == ModelInfo.State.NOT_LOADED)
-                out.put(d.id(), new ModelInfo(d.id(), m != null ? m.capabilities() : traits(d.id(), use),
-                        ModelInfo.State.DOWNLOADING, 0, -1, -1, m != null && m.pinned(), null, -1, -1,
-                        LocalModels.kind(d.id(), use), m != null ? m.title() : null));   // its title kept, as a server's is
+            try {
+                if (d.failed()) {   // once its model is on disk, by whatever route, the failure says nothing of it
+                    if (m == null && !models.downloaded(d.id(), use))
+                        out.put(d.id(), new ModelInfo(d.id(), traits(d.id(), use), ModelInfo.State.NOT_LOADED, 0, -1, -1,
+                                false, Downloads.error(d.cause()), -1, -1, LocalModels.kind(d.id(), use)));
+                } else if (m == null || m.state() == ModelInfo.State.NOT_LOADED)
+                    out.put(d.id(), new ModelInfo(d.id(), m != null ? m.capabilities() : traits(d.id(), use),
+                            ModelInfo.State.DOWNLOADING, 0, -1, -1, m != null && m.pinned(), null, -1, -1,
+                            LocalModels.kind(d.id(), use), m != null ? m.title() : null));   // its title kept, as a server's is
+            } catch (GateRefusedException e) { /* the gate refuses INFO: left out, as above */ }
         }
         return List.copyOf(out.values());
     }
@@ -426,7 +431,7 @@ public abstract class InProcessProvider implements LocalProvider {
 
     /**
      * {@link #manage(String, Action)}, a load or pin with a context of {@code contextLength} tokens (0 for the default),
-     * through its runtime ({@link LocalRuntime#manage(String, Action, int, Consumer)}), as a Fornax4j Server's routes
+     * through its runtime ({@link LocalRuntime#manage(String, Action, int)}), as a Fornax4j Server's routes
      * take {@code context_length}: refused as the runtime refuses a size, with fornax-api's
      * {@link org.fornax4j.api.ContextLengthException} and
      * {@link org.fornax4j.api.ContextMismatchException}.
@@ -435,7 +440,7 @@ public abstract class InProcessProvider implements LocalProvider {
         Capability use = ownUse(id);
         if (use == null) return null;
         Found f;
-        try { f = runtime.manage(id, action, contextLength, found -> {}); }
+        try { f = runtime.manage(id, action, contextLength); }
         catch (RuntimeException e) {
             if (closed || runtime.closed()) throw closed(e);
             throw told(e);
@@ -487,7 +492,7 @@ public abstract class InProcessProvider implements LocalProvider {
             List<Integer> contextLengths) {
         Capability use = ownUse(id);
         if (use == null) return null;
-        return runtime.estimate(id, contextLengths, found -> {});
+        return runtime.estimate(id, contextLengths);
     }
 
     /** The pool's ({@link LocalRuntime.Settings#idleTimeout}), which a Fornax4j Server's {@code /health} says too. */

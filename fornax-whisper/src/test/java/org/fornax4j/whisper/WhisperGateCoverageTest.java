@@ -4,11 +4,15 @@ import org.fornax4j.Audio;
 import org.fornax4j.Gate;
 import org.fornax4j.GateProbe;
 import org.fornax4j.LocalRuntime;
+import org.fornax4j.SpeechProbabilities;
+import org.fornax4j.api.ListenOptions;
 import org.fornax4j.api.Model;
 import org.fornax4j.api.Transcriber;
 import org.fornax4j.api.internal.SharedState;
 import org.fornax4j.hub.FornaxHub;
+import org.fornax4j.hub.ModelCatalog;
 import org.fornax4j.hub.ModelFolders;
+import org.fornax4j.hub.ModelSet;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -23,7 +27,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 /**
  * fornax-whisper's entry points under a {@link Gate} ({@link GateProbe}'s rule): every public method of
  * {@link WhisperProvider} and of {@link Transcriber}, driven or listed; each driven one decided on for its caller before
- * its lease, and refused as the gate refuses it. No engine loads.
+ * its lease, and refused as the gate refuses it. A live transcription is decided on twice, its voice detector
+ * ({@code silero-vad}, in the cache) and then the model, which its stream's first call leases. No engine loads: the
+ * voice detector is a stand-in.
  */
 class WhisperGateCoverageTest {
     @TempDir Path dir;
@@ -49,24 +55,39 @@ class WhisperGateCoverageTest {
                 GateProbe.driven(p -> transcriber(p).transcribeAsync(SECOND, 16000, null, x -> {}), RUN));
         DRIVEN.put("WhisperProvider.transcriptAsync(String,Audio,String,String,Consumer)", GateProbe.driven(p -> s(p).provider()
                 .transcriptAsync(s(p).model(), Audio.ofMono(SECOND, 16000), null, null, x -> {}), RUN));
-        NO_MODEL.put("Transcriber.listen(ListenOptions,Consumer)", "not driven here: its voice detector loads in the "
-                + "engine once its files are given (LocalRuntime.companionForCall, driven in fornax-core's "
-                + "GateCoverageTest), before the model's lease; it then leases through call() as the others do");
+        DRIVEN.put("Transcriber.listen(ListenOptions,Consumer)",
+                GateProbe.driven(p -> transcriber(p).listen(ListenOptions.of(16000), e -> {}), RUN, RUN));
         NO_MODEL.put("Model.id()", "its name");
         NO_MODEL.put("Model.capabilities()", "its traits");
         NO_MODEL.put("Model.is(Class)", "its traits");
         NO_MODEL.put("Model.as(Class)", "a cast");
     }
 
+    /** The catalogue's voice detector in the cache, laid out as the Hub's tools lay it out: its blob named for its hash. */
+    static void vadOnDisk(Path cache) throws Exception {
+        ModelSet.Source s = ModelCatalog.require(WhisperProvider.VAD).parts().getFirst().primary();
+        GateProbe.cached(cache, s.repo(), s.revision(), s.file(), "vad".getBytes(), s.sha256());
+    }
+
+    /** A voice detector that hears no speech, in place of Silero's. */
+    static final class StandInVad implements SpeechProbabilities {
+        @Override public int frameSamples() { return 512; }
+
+        @Override public float[] probs(float[] frames) { return new float[frames.length / 512]; }
+
+        @Override public void close() {}
+    }
+
     GateProbe probe() {
         try {
             Path root = Files.createTempDirectory(dir, "probe");
             String model = Files.writeString(root.resolve("my-whisper.bin"), "not loaded").toString();
+            vadOnDisk(root.resolve("hf"));
             FornaxHub hub = FornaxHub.builder().cacheRoot(root.resolve("hf")).modelFolders(ModelFolders.none()).offline(true)
                     .token(null).build();
             SharedState shared = new SharedState();
             LocalRuntime runtime = shared.get(LocalRuntime.class, () -> new LocalRuntime(LocalRuntime.Settings.defaults(hub)));
-            WhisperProvider provider = new WhisperProvider(shared);
+            WhisperProvider provider = new WhisperProvider(shared, file -> new StandInVad());
             return new GateProbe(runtime, new Subject(provider, model), () -> {
                 provider.close();
                 shared.close();

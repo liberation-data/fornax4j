@@ -624,7 +624,10 @@ project(':fornax-onnx') {
     // to them as -Dfornax.onnxruntime.lib, where NativeLibrary.locate finds it, and skip without it. ORT's own Java
     // API, the same jar from Maven Central (published 12 August 2026, sha256 5933bbc0...), is the reference the
     // binding is checked against: a test dependency only, never shipped.
-    dependencies { testImplementation 'com.microsoft.onnxruntime:onnxruntime:1.29.0' }
+    dependencies {
+        testImplementation 'com.microsoft.onnxruntime:onnxruntime:1.29.0'
+        testImplementation project(':fornax-core').sourceSets.test.output   // GateProbe, for its entry points under a gate
+    }
     tasks.withType(Test).configureEach {
         def cli = gradle.startParameter.projectProperties
         if (cli.containsKey('fornax.onnx.library')) systemProperty 'fornax.onnxruntime.lib', cli['fornax.onnx.library']

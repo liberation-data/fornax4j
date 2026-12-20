@@ -2,8 +2,8 @@ package org.fornax4j;
 
 /**
  * Decides, for whoever embeds a {@link LocalRuntime}, whether a model may be used for what is asked of it: set on the
- * runtime with {@link LocalRuntime#gate(Gate)}, and none by default, when the runtime decides nothing and works as it
- * always has. So that a host's rules about models (which may run, be loaded, pinned or downloaded) hold however a model
+ * runtime with {@link LocalRuntime#gate(Gate)}, once, before its first call and for its life, and none by default, when
+ * the runtime decides nothing and works as it always has. So that a host's rules about models (which may run, be loaded, pinned or downloaded) hold however a model
  * was named, a decision is made on the model {@link Resolved resolved}, after the name is resolved and before anything
  * is downloaded or leased, on the very value whose files are then used; and a lease of a model no decision let through
  * is refused. Names whose files are the same share one loaded model, which each lists, unloads and unpins alike once
@@ -48,8 +48,9 @@ public interface Gate {
          * What its files say of it is read for a listing or an open, without loading it: its sizes, voices, contexts
          * and facts ({@link LocalRuntime#sizes}, {@link LocalRuntime#voices}, {@link LocalRuntime#contexts},
          * {@link LocalRuntime#facts}), and a chat model's template, for its traits or a call's tools: from the files
-         * decided on, each checked as at a lease first. Naming a model reads only what resolving it needs (a path's
-         * header, for what it is for), as for any decision.
+         * decided on, each checked as at a lease first. Naming a model reads only what resolving it needs, before any
+         * decision: what it is for, from the header of the GGUF it names when that is on disk (a path, or a reference
+         * in the cache; {@link LocalModels#use(String)}), read once per name, and again once a download fetches it.
          */
         INFO
     }

@@ -8,10 +8,12 @@ import org.fornax4j.api.ChatRequest;
 import org.fornax4j.api.DecideRequest;
 import org.fornax4j.api.Decider;
 import org.fornax4j.api.Embedder;
+import org.fornax4j.api.ListenOptions;
 import org.fornax4j.api.Message;
 import org.fornax4j.api.Model;
 import org.fornax4j.api.Reranker;
 import org.fornax4j.api.Transcriber;
+import org.fornax4j.api.UnsupportedCapabilityException;
 import org.fornax4j.api.internal.SharedState;
 import org.fornax4j.hub.FornaxHub;
 import org.fornax4j.hub.GgufHeaderTest;
@@ -32,6 +34,7 @@ import java.util.Set;
 import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * fornax-llama's entry points under a {@link Gate} ({@link GateProbe}'s rule): every public method of its providers
@@ -91,7 +94,8 @@ class LlamaGateCoverageTest {
         DRIVEN.put("Transcriber.transcribeAsync(float[],int,String,Consumer)",
                 GateProbe.driven(p -> asr(p).transcribeAsync(SECOND, 16000, null, x -> {}), RUN));
         NO_MODEL.put("Transcriber.listen(ListenOptions,Consumer)", "refused here before anything is found: no live "
-                + "transcription on llama.cpp's speech recognisers (fornax-whisper's is driven there)");
+                + "transcription on llama.cpp's speech recognisers (listenIsRefusedBeforeAnythingIsFound; "
+                + "fornax-whisper's is driven there)");
         for (String m : List.of("check(Found,boolean)", "checkTools(Found)", "checkTools(Found,String)", "checkDecide(Found)"))
             NO_MODEL.put("LlamaProvider." + m, "a check of a model its caller found, for a decision, before its call");
         NO_MODEL.put("LlamaProvider.templateTraits(Path)", "an engine hook, on a file read once INFO is decided on it");
@@ -142,5 +146,14 @@ class LlamaGateCoverageTest {
 
     @Test void eachIsDecidedOnForItsCallerAndRefusedAsTheGateRefuses() {
         assertEquals(List.of(), GateProbe.drive(this::probe, DRIVEN));
+    }
+
+    /** A live transcription on Qwen3-ASR is refused as unsupported, with nothing decided on or leased. */
+    @Test void listenIsRefusedBeforeAnythingIsFound() {
+        try (GateProbe p = probe()) {
+            assertThrows(UnsupportedCapabilityException.class, () -> asr(p).listen(ListenOptions.of(16000), e -> {}));
+            assertEquals(List.of(), p.decisions);
+            assertEquals(List.of(), p.leases);
+        }
     }
 }

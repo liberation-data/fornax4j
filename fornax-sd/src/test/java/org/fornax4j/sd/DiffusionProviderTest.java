@@ -529,8 +529,9 @@ class DiffusionProviderTest {
         };
         String gguf = Path.of(upsamplerGguf()).getFileName().toString();
         try (var p = provider(loader)) {
-            runtime.gate((m, k) -> events.add(k + (m.use().isPresent() ? " set" : " beside") + " "
-                    + m.files().stream().map(f -> f.onDisk().map(x -> x.getFileName().toString()).orElse("?")).toList()));
+            org.fornax4j.Gate[] rules = {(m, k) -> events.add(k + (m.use().isPresent() ? " set" : " beside") + " "
+                    + m.files().stream().map(f -> f.onDisk().map(x -> x.getFileName().toString()).orElse("?")).toList())};
+            runtime.gate((m, k) -> rules[0].check(m, k));   // set once: what it decides changes below
             ImageMaker flux3 = p.open("flux3-klein").as(ImageMaker.class);
             model.caption = "a".repeat(Requests.MAX_IMAGE_PROMPT + 1);   // stops the call before the set loads
             assertThrows(PromptUpsampler.TooLongException.class,
@@ -540,9 +541,9 @@ class DiffusionProviderTest {
             assertEquals("load " + gguf, events.get(2));
 
             events.clear();
-            runtime.gate((m, k) -> {
+            rules[0] = (m, k) -> {
                 if (m.use().isEmpty()) throw new org.fornax4j.GateRefusedException(m, k, "not the upsampler");
-            });
+            };
             assertThrows(org.fornax4j.GateRefusedException.class,
                     () -> flux3.generate(ImageRequest.of("a fox").withSize(64, 64).withUpsample(true)));
             var async = flux3.generateAsync(ImageRequest.of("a fox").withSize(64, 64).withUpsample(true), x -> {});

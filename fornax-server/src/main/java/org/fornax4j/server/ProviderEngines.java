@@ -238,6 +238,7 @@ final class ProviderEngines implements Engines {
         this.configured = settings.models();
         this.runtime = new LocalRuntime(settings, memory);
         this.pool = runtime.pool();
+        runtime.loadable(this::runnable);   // a load, pin or estimate of a model no route here runs: refused in its words
         this.models = runtime.models();
         this.state = new SharedState();
         List<LocalProvider> made = new ArrayList<>();
@@ -1155,7 +1156,7 @@ final class ProviderEngines implements Engines {
     @Override public Listed manage(String model, LocalProvider.Action action, int contextLength) {
         requireRoute(model);
         Found f;
-        try { f = runtime.manage(model, action, contextLength, this::runnable); }
+        try { f = runtime.manage(model, action, contextLength); }
         catch (IllegalArgumentException | ContextMismatchException e) { throw apiError(e); }
         if ((action == LocalProvider.Action.LOAD || action == LocalProvider.Action.PIN) && SavedRequested.keeps(f.id())
                 && !startedWith(f.id()))
@@ -1177,7 +1178,7 @@ final class ProviderEngines implements Engines {
      */
     @Override public List<ContextEstimate> estimate(String model, List<Integer> contextLengths) {
         requireRoute(model);
-        try { return runtime.estimate(model, contextLengths, this::runnable); }
+        try { return runtime.estimate(model, contextLengths); }
         catch (IllegalArgumentException e) { throw apiError(e); }
     }
 
