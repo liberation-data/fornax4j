@@ -746,12 +746,14 @@ export const isVersion = (v: string): boolean => VERSION.test(v);
 
 /**
  * The Fornax4j release the docs pages document: the version in every `org.fornax4j:fornax-<module>:<version>` they
- * name, which the freeze (RELEASING.md step 1) sets, so a release's tag and docs zip name it.
- * The platform natives jars (fornax-natives-<platform>, fornax-onnxruntime-<os>-<arch>, fornax-ffmpeg-<os>-<arch>) are
- * left out: they have a version of their own (RELEASING.md). The selector POM fornax-natives is at the release's.
- * Docs naming no version, two versions, or a -SNAPSHOT are an error naming the pages: `npm test` runs it over the real
- * docs, so a half-done freeze fails. The site's /docs.zip and /fornax4j-docs.md don't use it: they are the latest
- * release's own, labelled by that release (docs-release.ts).
+ * name, which a release's freeze (RELEASING.md step 1) sets to the release's, so its tag's docs, the ones the site
+ * serves (scripts/docs-from-release.sh), name it. The platform natives jars (fornax-natives-<platform>,
+ * fornax-onnxruntime-<os>-<arch>, fornax-ffmpeg-<os>-<arch>) are left out: they have a version of their own
+ * (RELEASING.md). The selector POM fornax-natives is at the release's. Docs naming no version, two versions, or a
+ * -SNAPSHOT are an error naming the pages: `npm test` runs it over the real docs, so a half-done freeze fails, and
+ * `docs-markdown.ts coordinates` prints it: the release workflow fails unless it is the release's version, and
+ * docs-from-release.sh warns unless a tag's docs name the tag's. The site's /docs.zip and /fornax4j-docs.md don't use
+ * it: they are the latest release's own, labelled by that release (docs-release.ts).
  */
 export const releasedVersionOf = (sources: { file: string; text: string }[]): string => {
     const found = new Map<string, Set<string>>();

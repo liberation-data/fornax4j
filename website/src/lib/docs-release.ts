@@ -1,7 +1,9 @@
 /**
  * The docs the site serves at /docs.zip and /fornax4j-docs.md: the latest Fornax4j release's own, taken from its GitHub
- * release when the site is built (scripts/docs-markdown.ts `site`), not built from main's pages. GitHub's latest release
- * (`releases/latest`: published, not a draft or pre-release, as cliRelease in github.ts asks) gives
+ * release when the site is built (scripts/docs-markdown.ts `site`), not built from main's pages. The release is the one
+ * FORNAX_DOCS_TAG names, which scripts/docs-from-release.sh exports with the tag whose pages it put in place, so the
+ * pages and the downloads are one release's; without it (a pull request's build, `npm run dev`), GitHub's latest
+ * (`releases/latest`: published, not a draft or pre-release, as cliRelease in github.ts asks). The release gives
  * fornax4j-docs-<version>.zip, checked against the release's SHA256SUMS and its .sha256, and its index.json must name
  * that version. Its fornax4j-docs-<version>.md is taken the same way; a release that has none (0.4.2 and earlier) gets
  * one made from the zip's pages (fullTextOfZip). Asked once per build; a failure is an error, never quietly the
@@ -84,11 +86,15 @@ const download = async (asset: Asset): Promise<Buffer> => {
 
 const sha256 = (data: Buffer): string => createHash('sha256').update(data).digest('hex');
 
-async function fetchDocsRelease(): Promise<DocsRelease> {
-    const release = await githubJson(`repos/${FORNAX_REPO}/releases/latest`);
+async function fetchDocsRelease(tag: string | undefined): Promise<DocsRelease> {
+    if (tag !== undefined && !(tag.startsWith('v') && isVersion(tag.slice(1)))) {
+        throw new DocsReleaseError(`FORNAX_DOCS_TAG is ${JSON.stringify(tag)}, not a release tag (v<version>)`);
+    }
+    const which = tag ? `${FORNAX_REPO}'s release ${tag}` : `GitHub's latest release of ${FORNAX_REPO}`;
+    const release = await githubJson(`repos/${FORNAX_REPO}/releases/${tag ? `tags/${tag}` : 'latest'}`);
     const version = typeof release?.tag_name === 'string' ? release.tag_name.replace(/^v/, '') : '';
-    if (!isVersion(version) || typeof release.html_url !== 'string') {
-        throw new DocsReleaseError(`GitHub's latest release of ${FORNAX_REPO} has no version tag or page`);
+    if (!isVersion(version) || typeof release.html_url !== 'string' || (tag && release.tag_name !== tag)) {
+        throw new DocsReleaseError(`${which} has no version tag or page${tag ? ' of its own' : ''}`);
     }
     const url: string = release.html_url;
     const assets: Asset[] = Array.isArray(release.assets) ? release.assets : [];
@@ -97,8 +103,8 @@ async function fetchDocsRelease(): Promise<DocsRelease> {
     const mdName = `fornax4j-docs-${version}.md`;
     const zipAsset = named(zipName);
     if (!zipAsset) {
-        throw new DocsReleaseError(`Fornax4j ${version}'s release (${url}) has no ${zipName}: release-assets attaches it after `
-            + 'the upload to Maven Central (RELEASING.md, step 5); build the site again once it is there');
+        throw new DocsReleaseError(`Fornax4j ${version}'s release (${url}) has no ${zipName}: release.yml's docs-assets attaches `
+            + 'it once Maven Central serves the release (RELEASING.md, step 5), and then builds the site again');
     }
     const mdAsset = named(mdName);
 
@@ -145,9 +151,12 @@ async function fetchDocsRelease(): Promise<DocsRelease> {
 
 let docs: Promise<DocsRelease> | undefined;
 
-/** The latest release's docs, fetched and checked once per build; rejected, saying why, if they can't be. */
+/**
+ * The release's docs (FORNAX_DOCS_TAG's, or the latest's), fetched and checked once per build; rejected, saying why, if
+ * they can't be.
+ */
 export function docsRelease(): Promise<DocsRelease> {
-    docs ??= fetchDocsRelease();
+    docs ??= fetchDocsRelease(process.env.FORNAX_DOCS_TAG || undefined);
     return docs;
 }
 

@@ -19,7 +19,29 @@ npm test          # src/lib's tests (node:test)
   differs from the source on its `master` in the line, the links, the names or the marks; on a push or the daily build
   it only warns, so the deploy goes ahead.
   The top bar's crumb home to liberation-data.com is the same on drivine.org and Desk: a change to one goes to all three.
-- The docs are Markdown in `src/content/docs/docs/`, served at `/docs/`; the sidebar is in `src/sidebar.mjs`, which `astro.config.mjs` imports.
+- **fornax4j.org serves the docs of the latest release on Maven Central, and the rest of the site from main** (#857). On
+  a push to main, daily, and when a release has attached its docs (release.yml's `docs-assets`, which runs only after
+  `verify-central` and then starts this workflow), `.github/workflows/website.yml` checks out main and runs
+  `scripts/docs-from-release.sh`. That picks the newest release (not a draft or a pre-release) that has its docs zip,
+  makes the docs paths it lists exactly as they are at that release's tag, and exports `FORNAX_DOCS_TAG`, so the build
+  takes `/docs.zip` from the same release (`src/lib/docs-release.ts`; without it, a pull request's build or `npm run
+  dev`, GitHub's latest). The docs are the pages (`src/content/docs/`), the sidebar (`src/sidebar.mjs`, which must list
+  exactly the tag's pages), what the pages render (`src/data/`: the model catalogue, which the landing page's showcase
+  reads too, and the measurements), their pictures (`public/guides/`, `public/benchmarks/`) and `public/install.sh`;
+  with them comes the repository's `CHANGELOG.md`, which `npm test` checks the docs against (the site doesn't show it),
+  so main's next freeze doesn't fail the build before that release has its docs. `astro.config.mjs`,
+  `src/content.config.ts`, the landing page, `src/pages/`, `src/components/`, `src/lib/`, `src/styles/`, `src/assets/`
+  and the rest of `public/` come from main, so a fix to them is live after its merge, while a docs change on main
+  reaches the site with the next release. `src/content.config.ts` is Starlight's stock docs collection, with no fields
+  of ours, so it is the site's: a schema field the pages need would have to move it to the docs. The components and
+  `src/lib/` render the release's pages and data, so a change to them must still read those: a pull request builds its
+  own head and can't tell, the push's build can. The script warns unless the tag's docs name its version (release.yml's
+  freeze check is the gate, [RELEASING.md](../RELEASING.md)), and each docs page names the tag and its commit in a
+  `fornax4j:docs-release` meta tag. The landing page links into the docs, so it links only to pages the latest release
+  has: one only main has is a 404. Its test is `scripts/docs-from-release-test.sh`. To see the site as it would be
+  published: `scripts/docs-from-release.sh [<tag>]` in a scratch clone, then the `npm run build` it prints.
+- The docs are Markdown in `src/content/docs/docs/`, served at `/docs/`; the sidebar is in `src/sidebar.mjs`, which
+  `astro.config.mjs` imports.
   `src/styles/docs.css` gives Starlight the landing page's palette, and `src/components/docs/` holds its overrides:
   the fornax4j wordmark in the header, Share beside each page's title, the share card as each page's `og:image`, and
   a line to the docs' downloads under each page.
@@ -45,9 +67,10 @@ npm test          # src/lib's tests (node:test)
   in `src/lib/docs-components.ts`): `npm run build` (and `npm run dev`) first writes the downloads into `public/`
   (git ignores them). `/docs.zip` and `/fornax4j-docs.md` are the latest release's docs, taken from its GitHub
   release and checked against its sha256s (`src/lib/docs-release.ts`; for 0.4.2 and earlier the `.md` is made from the
-  release's zip); `/llms.txt` and `/llms-full.txt` are the site's current pages, the ones the sidebar badges Next
-  marked as the next release's. Without GitHub, `npm run build` fails; `npm run dev` (not on CI) falls back to the
-  working tree's pages, labelled an unreleased build on the download page and in the file's first line.
+  release's zip); `/llms.txt` and `/llms-full.txt` are the site's current pages (on fornax4j.org, the latest
+  release's), the ones the sidebar badges Next marked as the next release's. Without GitHub, `npm run build` fails;
+  `npm run dev` (not on CI) falls back to the working tree's pages, labelled an unreleased build on the download page
+  and in the file's first line.
   `src/pages/docs/download.astro` offers them with their sizes, linked from the docs' footer
   (`src/components/docs/Footer.astro`), the docs' landing page and the landing page's footer, and the build fails
   unless `dist/` has them all, the zip for the latest release (`src/lib/downloads.ts`). Each release attaches
