@@ -171,7 +171,11 @@ class GateCoverageTest {
             NO_MODEL.put("LocalRuntime." + s, "static: formats what its caller has");
 
         // the provider SPI
-        DRIVEN.put("InProcessProvider.models()", new Entry(ON_DISK, e -> e.provider.models(), null));
+        // refused, a model is left out of the listing, not the listing failed: refused, it lists nothing
+        DRIVEN.put("InProcessProvider.models()", new Entry(ON_DISK, e -> {
+            var listed = e.provider.models();
+            return listed.isEmpty() ? null : listed;
+        }, null));
         DRIVEN.put("InProcessProvider.download(String,Consumer)", driven(NOTHING, e -> e.provider.download(REF, p -> {}).result().get(),
                 Gate.Kind.DOWNLOAD, INFO, INFO, INFO, INFO));   // and listed once downloaded
         DRIVEN.put("InProcessProvider.manage(String,Action)", driven(ON_DISK, e -> e.provider.manage(REF, LocalProvider.Action.LOAD),
