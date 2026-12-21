@@ -9,9 +9,10 @@ server=""
 trap '[ -z "$server" ] || kill "$server" 2> /dev/null; rm -rf "${d:?}"' EXIT
 v=1.29.0-1
 # repo1: /maven2/<path> is $d/central/<path> (429 to everything while $d/throttled exists); the Portal's published is
-# true for an artifact named in $d/published. Each request is logged to $d/log.
+# true for an artifact named in $d/published; GitHub's artifacts API lists the artifact <name> when $d/artifacts/<name>
+# exists (a file holding the intent marker), and serves it as a zip. Each request is logged to $d/log.
 cat > "$d/server.py" <<'PY'
-import http.server, json, os, sys, urllib.parse
+import http.server, io, json, os, sys, urllib.parse, zipfile, zlib
 d = sys.argv[1]
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -22,6 +23,17 @@ class H(http.server.BaseHTTPRequestHandler):
             name = urllib.parse.parse_qs(u.query)['name'][0]
             names = open(d + '/published').read().split() if os.path.exists(d + '/published') else []
             code, out = 200, json.dumps({'published': name in names}).encode()
+        elif u.path == '/repos/org/repo/actions/artifacts':
+            name = urllib.parse.parse_qs(u.query)['name'][0]
+            arts = [{'id': zlib.crc32(name.encode()), 'name': name, 'expired': False}] if os.path.isfile(d + '/artifacts/' + name) else []
+            code, out = 200, json.dumps({'total_count': len(arts), 'artifacts': arts}).encode()
+        elif u.path.startswith('/repos/org/repo/actions/artifacts/') and u.path.endswith('/zip'):
+            code, out = 404, b''
+            for name in os.listdir(d + '/artifacts') if os.path.isdir(d + '/artifacts') else []:
+                if str(zlib.crc32(name.encode())) == u.path.split('/')[-2]:
+                    b = io.BytesIO()
+                    with zipfile.ZipFile(b, 'w') as z: z.writestr('id' if name.endswith('-id') else 'intent', open(d + '/artifacts/' + name).read())
+                    code, out = 200, b.getvalue()
         elif u.path.startswith('/maven2/') and os.path.isfile(d + '/central/' + u.path[8:]):
             code, out = 200, open(d + '/central/' + u.path[8:], 'rb').read()
         else: code, out = 404, b''
@@ -36,8 +48,10 @@ python3 -I "$d/server.py" "$d" & server=$!
 for _ in $(seq 50); do [ -s "$d/port" ] && break; sleep 0.1; done
 base="http://127.0.0.1:$(cat "$d/port")"
 # off GitHub Actions as far as central.sh knows (it lets tests replace the hosts), with short waits on a throttle
-unset GITHUB_ACTIONS GITHUB_EVENT_NAME PORTAL_ANSWER CENTRAL_PORTAL_USERNAME CENTRAL_PORTAL_PASSWORD
-export REPO1_URL=$base/maven2 CENTRAL_PORTAL_URL=$base CENTRAL_BUDGET=4 CENTRAL_BACKOFF=1 CENTRAL_BACKOFF_MAX=1
+unset GITHUB_ACTIONS GITHUB_EVENT_NAME PORTAL_ANSWER CENTRAL_PORTAL_USERNAME CENTRAL_PORTAL_PASSWORD GH_TOKEN RELEASE_VERSION
+export REPO1_URL=$base/maven2 CENTRAL_PORTAL_URL=$base GITHUB_API_URL=$base CENTRAL_BUDGET=4 CENTRAL_BACKOFF=1 CENTRAL_BACKOFF_MAX=1
+# kept's answer, from the step before check: no run kept an upload that may carry the jars (tested below)
+export KEPT_ANSWER=none GITHUB_REPOSITORY=org/repo
 props() {
   cat > "$d/onnxruntime.properties" <<EOF
 # a comment, with artifact.version=0 in it
@@ -146,9 +160,46 @@ props "${pins[0]}"; expect 2 "couldn't tell" check; rm "$d/throttled"
 # a jar already downloaded needs none of the budget: the budget spent on the GETs isn't "couldn't tell"
 mkdir -p "$d/slow"; printf '#!/bin/sh\nsleep 3\nexec %s "$@"\n' "$(command -v curl)" > "$d/slow/curl"; chmod +x "$d/slow/curl"
 on_central; props "${pins[@]}"
-out=$(PATH="$d/slow:$PATH" NATIVES_PROPERTIES=$d/onnxruntime.properties \
+out=$(CENTRAL_TEST_PATH="$d/slow" NATIVES_PROPERTIES=$d/onnxruntime.properties \
     CENTRAL_BUDGET=5 "$here/natives-central.sh" onnxruntime check 2>&1) && rc=0 || rc=$?
 [ "$rc" = 0 ] && [[ $out == *"on_central=true"* ]] || { echo "FAILED: the budget spent, every jar downloaded: $rc $out"; exit 1; }
+
+# "none there" needs kept's none too (#1126 review): the Portal's no or repo1's 404 can't see a deployment on its way
+rm -rf "$d/central"; props
+KEPT_ANSWER=found PORTAL_ANSWER=no expect 2 "may carry them (couldn't tell)" check
+[ ! -s "$d/github-output" ] || { echo "FAILED: on_central with a kept upload: $(cat "$d/github-output")"; exit 1; }
+KEPT_ANSWER=found expect 2 "Deployments, find the deployments named fornax4j-" check
+KEPT_ANSWER='' PORTAL_ANSWER=no expect 2 "couldn't tell whether any run kept" check
+KEPT_ANSWER=maybe expect 2 "couldn't tell whether any run kept" check
+# ... and inputs, deciding nothing, doesn't need it; nor does "all there"
+KEPT_ANSWER='' expect 0 "isn't on Maven Central" inputs
+on_central; props "${pins[@]}"; KEPT_ANSWER='' expect 0 "on_central=true" check
+# kept: GitHub's listing of this release's artifacts (and, for the engines', artifact.version's)
+rm -rf "$d/artifacts"; mkdir "$d/artifacts"
+GH_TOKEN=ghs_x RELEASE_VERSION=0.4.8 expect 0 "kept=none" kept
+grep -qx 'kept=none' "$d/github-output" || { echo "FAILED: kept wrote no kept=none"; exit 1; }
+grep -q 'name=central-deployment-0.4.8&' "$d/log" || { echo "FAILED: kept didn't ask for the release's artifacts: $(cat "$d/log")"; exit 1; }
+printf 'run=1 attempt=1\n' > "$d/artifacts/central-deployment-0.4.8"
+GH_TOKEN=ghs_x RELEASE_VERSION=0.4.8 expect 0 "kept=found" kept
+grep -qx 'kept=found' "$d/github-output" || { echo "FAILED: kept wrote no kept=found"; exit 1; }
+GH_TOKEN=ghs_x RELEASE_VERSION=../x expect 2 "couldn't tell whether any run kept" kept
+[ ! -s "$d/github-output" ] || { echo "FAILED: kept answered on a bad version"; exit 1; }
+expect 2 "couldn't tell" kept
+# what reaches the log from a jar or the properties goes through central.sh say: no workflow command, no control character
+on_central; props "${pins[@]}"; jar "$d/central" linux-x86_64 linux-lib $'ONNX Runtime 1.28.0 ::error::INJECTED\r##[error]x'
+expect 1 "isn't ONNX Runtime 1.29.0" check
+out=$(NATIVES_PROPERTIES=$d/onnxruntime.properties "$here/natives-central.sh" onnxruntime check 2>&1) || true
+! sed -E 's/^::(error|warning|notice):://' <<< "$out" | grep -qF -e '::' -e '##[' || { echo "FAILED: a workflow command from SOURCE.txt reached the log: $out"; exit 1; }
+[[ $out != *$'\r'* ]] || { echo "FAILED: a carriage return reached the log"; exit 1; }
+# a NUL in SOURCE.txt: no "ignored null byte" from bash
+on_central; jar "$d/central" linux-x86_64 linux-lib "$(printf 'ONNX Runtime 1.29.0, built.\nrepository: https://example.invalid/onnxruntime\ncommit: c0ffee\ninputs: 1nputs')"
+printf 'ONNX Runtime 1.29.0, b\0uilt.\ninputs: 1nputs\n' > "$d/work/linux-x86_64/META-INF/onnxruntime/SOURCE.txt"
+(cd "$d/work/linux-x86_64" && rm -f "$d/central/org/fornax4j/fornax-onnxruntime-linux-x86_64/$v/fornax-onnxruntime-linux-x86_64-$v.jar" && zip -qr "$d/central/org/fornax4j/fornax-onnxruntime-linux-x86_64/$v/fornax-onnxruntime-linux-x86_64-$v.jar" .)
+out=$(NATIVES_PROPERTIES=$d/onnxruntime.properties "$here/natives-central.sh" onnxruntime check 2>&1) || true
+[[ $out != *"null byte"* ]] || { echo "FAILED: bash warned of a null byte: $out"; exit 1; }
+# values from the properties file that go into paths, URLs and the log: checked first
+props; sed -i 's/^artifact.version=.*/artifact.version=::error::x/' "$d/onnxruntime.properties"; expect 2 "artifact.version isn't a version" check
+props; sed -i 's/^platforms=.*/platforms=linux-x86_64,..\/x/' "$d/onnxruntime.properties"; expect 2 "isn't a platform" check
 
 # inputs, for a pull request that changes them: Central's SOURCE.txt must name them, pins or none
 rm -rf "$d/central"; props; expect 0 "isn't on Maven Central: the release builds it" inputs
