@@ -1,0 +1,186 @@
+# Keeps the release's Gradle and Maven dependencies warm (#1165): fetches what release.yml's gradle-deps job fetches
+# and saves it under the key .github/scripts/release-deps.sh makes. A tag release restores it and fetches only what
+# changed since, rather than everything from Maven Central, which once refused a cold fetch with 429s for its whole 20
+# minutes (run 50855350365).
+#
+# Each key is built from empty, never from an older key's cache: no fetch carries over what an earlier one took in, and
+# Gradle, which keeps a fixed version it already holds and checks no checksums here (#1166), would keep a bad answer
+# for good. The key ends in the ISO week, so even with nothing else changed the cache starts again from nothing weekly.
+# An exact hit has nothing to do; a miss starts from an empty ~/.gradle and m2 repository, fetches, saves, and checks
+# the save landed.
+#
+# Only this workflow saves under release-deps- in main's scope, and only run on main: on a push to main that changes
+# what the key's hash is made of, daily on a schedule (which GitHub runs on main), and by hand on main, before a
+# release. A tag's runs read their own tag's caches, then main's. release.yml only restores this key. What that does
+# and doesn't promise: release-deps.sh, and RELEASING.md.
+#
+# NO SECRETS. Runs only this repository's build, as gradle-deps does.
+name: Release dependencies
+
+on:
+  push:
+    branches: [main]
+    # the files the key's hash is made of (release-deps.sh key), and this workflow; its week turns on the schedule
+    paths:
+      - settings.gradle
+      - build.gradle
+      - gradle.properties
+      - '*/build.gradle'
+      - '*/build.gradle.kts'
+      - 'gradle/**'
+      - '**/gradle.lockfile'
+      - 'samples/hello-fornax/**'
+      - native/natives.properties
+      - native/onnxruntime/onnxruntime.properties
+      - native/ffmpeg/ffmpeg.properties
+      - .github/scripts/release-deps.sh
+      - .github/workflows/release-deps.yml
+  # Daily, too: a natives release can change what resolves with no file changed (the on_central flags), and a new
+  # ISO week makes a new key, which the first run of the week (Monday's, at the latest) builds from empty. A cache
+  # unused for 7 days is deleted; the exact key's restore counts as a use.
+  schedule:
+    - cron: '7 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-deps
+  cancel-in-progress: false
+
+env:
+  RESOLVE: org.apache.maven.plugins:maven-dependency-plugin:3.8.1:resolve
+  # As release.yml's: every mvn call retries a 429 or 503 (never a 404) 5 times, 10 s more apart each time. Both
+  # spellings of the keys, for the runner images' Maven 3.10 (resolver 2) and Maven 3.9 (resolver 1.9).
+  MAVEN_ARGS: >-
+    -Daether.transport.http.retryHandler.count=5 -Daether.transport.http.retryHandler.interval=10000
+    -Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000
+
+jobs:
+  warm:
+    name: Warm the release's dependency cache
+    # Never saves from another ref: a run by hand on a branch or tag would save only into that ref's scope, but it isn't
+    # what the key is for.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    # The three natives checks (seconds, at most 20 minutes each when Central throttles), the fetch's 40 minutes and its
+    # last stop's 30 s, at most 5 for the restore, 10 for the save, 3 for each of its two checks and the 5-minute wait
+    # between them: 127, with room for the checkout and Java.
+    timeout-minutes: 140
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # What the next release passes: whether Maven Central has each natives jar at its pinned version, as the
+      # release's natives-central, onnxruntime-central and ffmpeg-central jobs ask.
+      - id: nat
+        run: scripts/natives-central.sh natives check
+      - id: ort
+        run: scripts/natives-central.sh onnxruntime check
+      - id: ff
+        run: scripts/natives-central.sh ffmpeg check
+
+      - name: The flags and version the release would pass
+        env:
+          NAT_ON_CENTRAL: ${{ steps.nat.outputs.on_central }}
+          ORT_ON_CENTRAL: ${{ steps.ort.outputs.on_central }}
+          FF_ON_CENTRAL: ${{ steps.ff.outputs.on_central }}
+        run: |
+          set -euo pipefail
+          # the version the next release will carry, as a dry run builds as
+          version=$(sed -n 's/^version=//p' gradle.properties)
+          {
+            echo "NAT=-Pfornax.natives.central=$NAT_ON_CENTRAL"
+            echo "ORT=-Pfornax.onnxruntime.central=$ORT_ON_CENTRAL"
+            echo "FF=-Pfornax.ffmpeg.central=$FF_ON_CENTRAL"
+            echo "VERSION=${version%-SNAPSHOT}"
+          } >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: |
+            22
+            25
+
+      - name: The warm cache's key
+        id: key
+        run: .github/scripts/release-deps.sh key
+
+      # The exact key only: a key is built from empty or not at all, never from an older key's cache. The paths are
+      # gradle-deps', which a cache is found only under.
+      - name: Look for this key's cache
+        id: warm
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            ${{ runner.temp }}/m2
+          key: ${{ steps.key.outputs.key }}
+      # On any miss: nothing else restored here, but actions/cache reports a failed download or extraction of the exact
+      # key only as a warning and a miss, which can leave part of an archive behind. All of ~/.gradle goes, not only the
+      # cached paths, and the fetch must find it gone.
+      - name: Start empty
+        if: steps.warm.outputs.cache-hit != 'true'
+        run: |
+          rm -rf ~/.gradle "$RUNNER_TEMP/m2"
+          [ ! -e ~/.gradle ] && [ ! -e "$RUNNER_TEMP/m2" ]
+
+      # An exact hit has everything this key resolves, and a key is saved only once.
+      - name: Fetch them
+        if: steps.warm.outputs.cache-hit != 'true'
+        run: .github/scripts/release-deps.sh fetch
+
+      - name: Save the warm cache
+        id: save
+        if: >-
+          steps.warm.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+          && contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name)
+        timeout-minutes: 10
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            ${{ runner.temp }}/m2
+          key: ${{ steps.key.outputs.key }}
+
+      # As gradle-deps checks its own save: actions/cache/save only warns when it can't save, and a saved cache can take
+      # minutes to become visible (actions/cache#1710, #1735), so a miss is checked once more after a wait before it
+      # fails the job. A save that found the key already there (another run saved it first) passes too.
+      - name: Check the warm cache is there
+        id: check
+        if: steps.save.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            ${{ runner.temp }}/m2
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+          fail-on-cache-miss: true
+
+      - name: Wait for the warm cache to show
+        if: steps.check.outcome == 'failure'
+        run: sleep 300
+
+      - name: Check the warm cache is there, again
+        if: steps.check.outcome == 'failure'
+        timeout-minutes: 3
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            ${{ runner.temp }}/m2
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+          fail-on-cache-miss: true
