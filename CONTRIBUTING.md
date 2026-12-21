@@ -38,7 +38,10 @@ are; `-Pfornax.natives.pack=true` packs them into one `natives.tar.xz`, as a rel
   artifact you meant to bring in. CI's "Check dependency checksums" step fails, naming the script, when it's out of
   date. The sample (`samples/hello-fornax`) has no such file: it is what users copy. A checksum that differs on a change
   that bumps nothing isn't fixed by regenerating: the download may not be the published artifact, so say so in the pull
-  request.
+  request. Reviewers: CI checks the build against the file, not the file against what was published, so a pull request
+  that changes a version and its checksum together passes with any hash. Read the file's diff as part of the change:
+  every changed entry follows from a version or dependency changed in the build files, and a hash that changes for a
+  version that didn't is a reason to stop and ask.
 - **Tests.** A new branch or failure path needs a test that drives it. A bug fix needs a test that failed before it.
 - **Docs in the same pull request.** If behaviour a user can see changes, update the Javadoc, the README and the
   guide under `website/src/content/docs/` that describes it.
