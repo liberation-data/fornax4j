@@ -143,7 +143,11 @@ doesn't parse, a bad setting or a crash are all couldn't tell. repo1.maven.org's
 for half an hour, so the release asks the Central Portal first, with the same token, and repo1 only when the Portal
 can't tell. The token goes only to steps that do nothing but ask the Portal; it never reaches a command line or the
 log, and neither does any part of an answer but its status code and a deployment's id and state. Every wait has a
-deadline, requests included, and each step a `timeout-minutes` above it.
+deadline, requests included, and each step a `timeout-minutes` above it. central.sh reads everything from outside (its
+arguments, the environment, stdin, the files it keeps, and every answer: body, header, status and curl's exit) in one
+parse layer, where each value is checked against what it may be before the rest of the script sees it, and only a
+parser decides an answer; `.github/scripts/central-lint-test.sh` fails CI when code outside that layer reads anything
+raw, or when the log is given anything but literals and checked values.
 
 **One upload, whatever is re-run.** Before the upload, the publish job keeps an artifact
 `central-deployment-<version>`, an intent marker, and uploads only in the attempt that kept it, and only when no run

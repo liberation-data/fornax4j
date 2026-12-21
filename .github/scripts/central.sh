@@ -35,9 +35,14 @@
 # Any other exit is "couldn't tell": a 429, 5xx, timeout or dropped connection to the end, an answer that doesn't parse,
 # a bad setting, a missing argument, a crash or a kill. Workflow steps branch on the answer output, never on the exit.
 #
-# Every probe starts at R=unknown, and only classify() sets anything else, from curl's exit, the HTTP code and a strict
-# jq parse. The log comes from say() alone: it says only what this script decided (codes, numbers, validated ids and
-# states), never a body or a header, and strips control characters and workflow-command markers from what it prints.
+# Everything from outside -- the arguments, the environment, stdin, the state dir's files and the artifacts' contents,
+# and curl's bodies, headers, HTTP codes and exits -- is read in one place, the parse layer (between its begin and end
+# comments below). Each parse_* checks a value against its allow-list and either sets v_* names, the only values the
+# rest of the script uses, or fails as couldn't tell. A probe's answer is v_result, which only a parser sets beyond
+# unknown, so nothing from outside can steer an answer but through a parser. The log comes from say() alone, and say()
+# is given only literals, numbers and v_* values (codes, validated ids and states), never a body or a header; it strips
+# control characters and workflow-command markers too. central-lint-test.sh fails the build when code outside the layer
+# reads anything raw, or when say() is given anything else.
 # The Portal token goes from CENTRAL_PORTAL_USERNAME and CENTRAL_PORTAL_PASSWORD straight into a curl config file
 # (mode 0600, in a mode-700 temp dir) that curl reads with --config: never on a command line, never in a shell variable,
 # and xtrace is off. The same for GH_TOKEN. Every request and every wait comes out of one deadline per run,
@@ -54,8 +59,15 @@
 set -Eeuo pipefail
 umask 077
 
-answered="" child="" tmp=""
-R=unknown V="" crc=0 code=000
+# --- globals: every variable read outside the parse layer is set here first, so none comes from the environment
+answered="" child="" tmp="" portal_auth="" http_exit=99 kind=""
+declare -i deadline=0 found=0 yes=0 no=0 i=0 wait_for=0 pb=0 full=0
+v_cmd="" v_portal_url="" v_repo1_url="" v_api_url="" v_output="" v_mark="" v_repository=""
+v_group="" v_artifact="" v_version="" v_ext="" v_file="" v_state="" v_bundle="" v_bundle_name=""
+v_sid="" v_intent_present=no v_intent_mark="" v_marker="" v_id="" v_result=unknown v_code=000 v_deploy_state=""
+v_upload_id="" v_artifact_value="" v_what="" v_deployment="" v_artifact_name=""
+declare -i v_budget=0 v_backoff=0 v_backoff_max=0 v_poll=0 v_crc=99 v_retry_after=-1
+v_artifacts=() v_served_g=() v_served_a=() v_served_v=() v_served_ext=() v_ids=()
 
 # --- logging: one way out -------------------------------------------------------------------------------------------
 # say [error|warning|notice] <text>: one line on stderr. Control characters (newlines too) become spaces, "::" and "##["
@@ -74,7 +86,7 @@ say() {
 # answer <word>: the definite answer, the only way to exit 0
 answer() {
   [[ $1 =~ ^[a-z-]{1,30}$ ]] || exit 70
-  if [[ -n ${GITHUB_OUTPUT:-} ]]; then printf 'answer=%s\n' "$1" >> "$GITHUB_OUTPUT"; fi
+  if [[ -n $v_output ]]; then printf 'answer=%s\n' "$1" >> "$v_output"; fi
   printf 'answer=%s\n' "$1"
   answered=1
   exit 0
@@ -100,54 +112,168 @@ usage() {
   exit 64
 }
 
-# --- settings ---------------------------------------------------------------------------------------------------------
-[[ -n ${EPOCHSECONDS:-} ]] || cant "central.sh needs bash 5"
-cmd=${1:-}; [[ -n $cmd ]] || usage; shift
-case $cmd in
-  exists) default_budget=1200 ;;
-  published | prepare) default_budget=300 ;;
-  fetch) default_budget=600 ;;
-  state-fetch) default_budget=120 ;;
-  publish) default_budget=2400 ;;
-  await-published) default_budget=1500 ;;
-  await-served) default_budget=1800 ;;
-  *) usage ;;
-esac
-# setting <name> <default>: a whole number of seconds, or a bad setting
-setting() {
-  local val=${!1:-$2}
-  [[ $val =~ ^[0-9]{1,6}$ ]] || cant "$1 must be a whole number of seconds"
-  printf -v "$1" '%d' "$(( 10#$val ))"
+# --- parse layer: begin ----------------------------------------------------------------------------------------------
+# The only code that reads anything from outside. Each parser below sets v_* names from a value it has checked against
+# an allow-list, or fails (cant, usage, or a return of 1 that its caller turns into one). Messages name what was wrong,
+# never the raw value.
+
+# a letter, digit or _ first: "." and ".." would be path segments, which curl resolves to another file
+coord_re='^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$'
+version_re='^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
+# paths given as arguments or GITHUB_OUTPUT: no control characters, quotes, ";" or "," (which curl's -F would read)
+path_re='^[A-Za-z0-9_./ +@=-]{1,4096}$'
+
+# parse_command <word>: v_cmd, one of the subcommands, or usage
+parse_command() {
+  case $1 in
+    exists | published | fetch | state-fetch | prepare | publish | await-published | await-served) v_cmd=$1 ;;
+    *) usage ;;
+  esac
 }
-setting CENTRAL_BUDGET "$default_budget"
-setting CENTRAL_BACKOFF 5
-setting CENTRAL_BACKOFF_MAX 180
-setting CENTRAL_POLL 15
-deadline=$(( EPOCHSECONDS + CENTRAL_BUDGET ))
 
-portal_url=https://central.sonatype.com
-repo1_url=https://repo1.maven.org/maven2
-api_url=${GITHUB_API_URL:-https://api.github.com}
-if [[ -n ${CENTRAL_PORTAL_URL:-} || -n ${REPO1_URL:-} ]]; then
-  # The hosts are fixed for a release. On GitHub Actions they may be replaced only in a run started by hand that sets
-  # CENTRAL_DRY_RUN=true (no workflow sets it, or either URL, today); a release, which a tag starts, can't be pointed
-  # at another Portal or repository by any setting.
-  if [[ ${GITHUB_ACTIONS:-} == true ]] && ! [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${CENTRAL_DRY_RUN:-} == true ]]; then
-    cant "CENTRAL_PORTAL_URL and REPO1_URL may be set only in a dry run started by hand"
+# parse_seconds <name> <value>: <name> (a v_*) set to a whole number of seconds; 1 when <value> isn't one
+parse_seconds() {
+  [[ $2 =~ ^[0-9]{1,6}$ ]] || return 1
+  printf -v "$1" '%d' "$(( 10#$2 ))"
+}
+
+# parse_settings: every setting from the environment. v_budget, v_backoff, v_backoff_max and v_poll (whole seconds),
+# v_portal_url, v_repo1_url and v_api_url (plain http(s) URLs, the real hosts unless replaced off Actions or in a dry
+# run), v_output (GITHUB_OUTPUT, a path, or empty), v_mark (this attempt's intent marker, empty without a valid run id
+# and attempt: this_attempt refuses then)
+parse_settings() {
+  local budget u portal=https://central.sonatype.com repo1=https://repo1.maven.org/maven2 api
+  local url_re='^https?://[A-Za-z0-9.:-]+(/[A-Za-z0-9._/-]*)?$'
+  case $v_cmd in
+    exists) budget=1200 ;;
+    published | prepare) budget=300 ;;
+    fetch) budget=600 ;;
+    state-fetch) budget=120 ;;
+    publish) budget=2400 ;;
+    await-published) budget=1500 ;;
+    await-served) budget=1800 ;;
+  esac
+  parse_seconds v_budget "${CENTRAL_BUDGET:-$budget}" || cant "CENTRAL_BUDGET must be a whole number of seconds"
+  parse_seconds v_backoff "${CENTRAL_BACKOFF:-5}" || cant "CENTRAL_BACKOFF must be a whole number of seconds"
+  parse_seconds v_backoff_max "${CENTRAL_BACKOFF_MAX:-180}" || cant "CENTRAL_BACKOFF_MAX must be a whole number of seconds"
+  parse_seconds v_poll "${CENTRAL_POLL:-15}" || cant "CENTRAL_POLL must be a whole number of seconds"
+
+  api=${GITHUB_API_URL:-https://api.github.com}
+  if [[ -n ${CENTRAL_PORTAL_URL:-} || -n ${REPO1_URL:-} ]]; then
+    # The hosts are fixed for a release. On GitHub Actions they may be replaced only in a run started by hand that sets
+    # CENTRAL_DRY_RUN=true (no workflow sets it, or either URL, today); a release, which a tag starts, can't be pointed
+    # at another Portal or repository by any setting.
+    if [[ ${GITHUB_ACTIONS:-} == true ]] && ! [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${CENTRAL_DRY_RUN:-} == true ]]; then
+      cant "CENTRAL_PORTAL_URL and REPO1_URL may be set only in a dry run started by hand"
+    fi
+    portal=${CENTRAL_PORTAL_URL:-$portal}
+    repo1=${REPO1_URL:-$repo1}
   fi
-  portal_url=${CENTRAL_PORTAL_URL:-$portal_url}
-  repo1_url=${REPO1_URL:-$repo1_url}
-fi
-url_re='^https?://[A-Za-z0-9.:-]+(/[A-Za-z0-9._/-]*)?$'
-for u in "$portal_url" "$repo1_url" "$api_url"; do [[ $u =~ $url_re ]] || cant "a host URL setting isn't a plain http(s) URL"; done
-portal_url=${portal_url%/} repo1_url=${repo1_url%/} api_url=${api_url%/}
+  for u in "$portal" "$repo1" "$api"; do [[ $u =~ $url_re ]] || cant "a host URL setting isn't a plain http(s) URL"; done
+  v_portal_url=${portal%/} v_repo1_url=${repo1%/} v_api_url=${api%/}
 
-tmp=$(mktemp -d)
-chmod 700 "$tmp"
+  v_output=""
+  if [[ -n ${GITHUB_OUTPUT:-} ]]; then
+    [[ $GITHUB_OUTPUT =~ $path_re ]] || cant "GITHUB_OUTPUT isn't a path central.sh writes to"
+    v_output=$GITHUB_OUTPUT
+  fi
+  v_mark=""
+  if [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]{1,20}$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[0-9]{1,6}$ ]]; then
+    v_mark="run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT"
+  fi
+}
+
+# parse_version <value>: v_version, a Fornax4j release version, or cant
+parse_version() {
+  [[ $1 =~ $version_re ]] || cant "not a version"
+  v_version=$1
+}
+
+# parse_coordinate <name> <part|packaging> <value>: <name> set to <value>, a part of a Maven coordinate (a group,
+# artifact or version: letters, digits, _ . -, not starting with . or -) or a packaging (jar or pom); 1 when it isn't
+parse_coordinate() {
+  case $2 in
+    part) [[ $3 =~ $coord_re ]] || return 1 ;;
+    packaging) [[ $3 == jar || $3 == pom ]] || return 1 ;;
+    *) return 1 ;;
+  esac
+  printf -v "$1" '%s' "$3"
+}
+
+# parse_path <name> <value>: <name> set to <value>, a path as path_re allows; 1 when it isn't one
+parse_path() {
+  [[ $2 =~ $path_re ]] || return 1
+  printf -v "$1" '%s' "$2"
+}
+
+# parse_deployment_id <plain|answer> <file>: v_id, a Central Portal deployment id (hex digits and dashes, 8 to 64),
+# from a kept id file (spaces and line ends dropped) or the Portal's answer to an upload (the id, quoted or not, alone);
+# 1 when the file doesn't hold one
+parse_deployment_id() {
+  local s
+  v_id=""
+  [[ -f $2 ]] || return 1
+  case $1 in
+    plain)
+      s=$(tr -d ' \r\n' < "$2")
+      [[ $s =~ ^[0-9a-fA-F-]{8,64}$ ]] || return 1
+      v_id=$s ;;
+    answer)
+      [[ $(< "$2") =~ ^[[:space:]]*\"?([0-9a-fA-F-]{8,64})\"?[[:space:]]*$ ]] || return 1
+      v_id=${BASH_REMATCH[1]} ;;
+    *) return 1 ;;
+  esac
+}
+
+# parse_intent_marker <file>: v_marker, an intent marker ("run=<id> attempt=<n>"); 1 when the file doesn't hold one
+parse_intent_marker() {
+  local m
+  v_marker=""
+  [[ -f $1 ]] || return 1
+  m=$(< "$1")
+  [[ $m =~ ^run=[0-9]{1,20}\ attempt=[0-9]{1,6}$ ]] || return 1
+  v_marker=$m
+}
+
+# parse_state <dir>: what a state dir holds, at most two files: intent (written before the upload) and id (the
+# deployment). v_sid, the id, or empty without one (cant on a garbled one); v_intent_present, yes or no; v_intent_mark,
+# the marker, or "invalid" when the intent file holds something else.
+parse_state() {
+  v_sid="" v_intent_present=no v_intent_mark=""
+  if [[ -e $1/id ]]; then
+    parse_deployment_id plain "$1/id" || cant "The state dir's id file doesn't hold a deployment id: look at the Central Portal's deployments"
+    v_sid=$v_id
+  fi
+  if [[ -e $1/intent ]]; then
+    v_intent_present=yes v_intent_mark=invalid
+    if parse_intent_marker "$1/intent"; then v_intent_mark=$v_marker; fi
+  fi
+}
+
+# parse_served: stdin's lines, <group> <artifact> <version> [jar|pom] (blank lines skipped), into v_served_g,
+# v_served_a, v_served_v and v_served_ext; cant on a line that isn't one, or on none
+parse_served() {
+  local line f one; local -i n=0
+  v_served_g=() v_served_a=() v_served_v=() v_served_ext=()
+  while IFS= read -r line || [[ -n $line ]]; do
+    n=$(( n + 1 ))
+    [[ -n ${line// /} ]] || continue
+    read -ra f <<< "$line"
+    { (( ${#f[@]} == 3 || ${#f[@]} == 4 )) && parse_coordinate one packaging "${f[3]:-jar}"; } \
+      || cant "line $n on stdin is not <group> <artifact> <version> [jar|pom]"
+    v_served_ext+=("$one")
+    parse_coordinate one part "${f[0]}" || cant "not a Maven coordinate: the group on line $n of stdin"
+    v_served_g+=("$one")
+    parse_coordinate one part "${f[1]}" || cant "not a Maven coordinate: the artifact on line $n of stdin"
+    v_served_a+=("$one")
+    parse_coordinate one part "${f[2]}" || cant "not a Maven coordinate: the version on line $n of stdin"
+    v_served_v+=("$one")
+  done
+  (( ${#v_served_g[@]} )) || cant "no files on stdin"
+}
 
 # The Portal token, straight into a curl config file: never in a variable or on a command line. 1 when it isn't set,
 # 2 when the file couldn't be made.
-portal_auth=""
 make_portal_auth() {
   { set +x; } 2> /dev/null
   [[ -n ${CENTRAL_PORTAL_USERNAME:-} && -n ${CENTRAL_PORTAL_PASSWORD:-} ]] || return 1
@@ -156,62 +282,153 @@ make_portal_auth() {
   printf '"\n' >> "$tmp/portal.cfg" || return 2
   portal_auth=$tmp/portal.cfg
 }
-rc=0; make_portal_auth || rc=$?
-unset CENTRAL_PORTAL_USERNAME CENTRAL_PORTAL_PASSWORD
-(( rc != 2 )) || cant "The Portal token's curl config couldn't be made"
 need_portal() { [[ -n $portal_auth ]] || cant "CENTRAL_PORTAL_USERNAME and CENTRAL_PORTAL_PASSWORD must be set"; }
 
-# --- requests -----------------------------------------------------------------------------------------------------------
-# http <cap> <method> <url> [curl args...]: one request, cut off at <cap> seconds or the deadline, whichever is first.
-# Leaves curl's exit in $crc (99: no time left to ask), the status in $code (000 when none), the body in $tmp/body and
-# the headers in $tmp/headers. In the background and waited for, so a TERM stops it at once.
-http() {
-  local cap=$1 method=$2 url=$3 left mt; shift 3
-  rm -f "$tmp/body" "$tmp/headers" "$tmp/code"
-  crc=99 code=000
-  left=$(( deadline - EPOCHSECONDS ))
-  (( left >= 1 )) || return 0
-  mt=$(( left < cap ? left : cap ))
-  if [[ $method == HEAD ]]; then set -- --head "$@"; else set -- -X "$method" "$@"; fi
-  curl -sS --proto =http,https --connect-timeout $(( mt < 15 ? mt : 15 )) --max-time "$mt" \
-      -o "$tmp/body" -D "$tmp/headers" -w '%{http_code}' "$@" "$url" > "$tmp/code" 2> "$tmp/curl-errors" &
-  child=$!
-  crc=0; wait "$child" || crc=$?
-  child=""
-  code=$(< "$tmp/code") || code=000
-  [[ $code =~ ^[0-9]{3}$ ]] || code=000
+# parse_args <args...>: the dispatcher, each subcommand's arguments (and the environment and state it needs) into v_*
+parse_args() {
+  local one
+  case $v_cmd in
+    exists)
+      (( $# == 3 || $# == 4 )) || usage
+      parse_coordinate v_ext packaging "${4:-jar}" || usage
+      parse_coordinate v_group part "$1" || cant "not a Maven coordinate: the group"
+      parse_coordinate v_artifact part "$2" || cant "not a Maven coordinate: the artifact"
+      parse_coordinate v_version part "$3" || cant "not a Maven coordinate: the version" ;;
+    published)
+      (( $# >= 3 )) || usage
+      need_portal
+      parse_coordinate v_group part "$1" || cant "not a Maven coordinate: the group"
+      parse_coordinate v_version part "$2" || cant "not a Maven coordinate: the version"
+      shift 2
+      for one in "$@"; do
+        parse_coordinate one part "$one" || cant "not a Maven coordinate: an artifact"
+        v_artifacts+=("$one")
+      done ;;
+    fetch)
+      (( $# == 4 )) || usage
+      parse_coordinate v_group part "$1" || cant "not a Maven coordinate: the group"
+      parse_coordinate v_artifact part "$2" || cant "not a Maven coordinate: the artifact"
+      parse_coordinate v_version part "$3" || cant "not a Maven coordinate: the version"
+      parse_path v_file "$4" || cant "not a path central.sh writes the jar to"
+      v_ext=jar ;;
+    state-fetch)
+      (( $# == 2 )) || usage
+      parse_version "$1"
+      parse_path v_state "$2" || cant "not a state dir path"
+      [[ ${GITHUB_REPOSITORY:-} =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || cant "GITHUB_REPOSITORY must be set"
+      v_repository=$GITHUB_REPOSITORY
+      [[ ${GH_TOKEN:-} =~ ^[A-Za-z0-9_.-]{1,255}$ ]] || cant "GH_TOKEN must be set"
+      { printf 'header = "Authorization: Bearer '; printf '%s' "$GH_TOKEN"; printf '"\n'; } > "$tmp/github.cfg"
+      unset GH_TOKEN
+      mkdir -p "$v_state" ;;
+    prepare)
+      (( $# == 2 )) || usage
+      parse_version "$1"
+      { parse_path v_state "$2" && [[ -d $v_state ]]; } || cant "no state dir"
+      need_portal
+      parse_state "$v_state" ;;
+    publish)
+      (( $# == 3 )) || usage
+      parse_version "$2"
+      { parse_path v_bundle "$1" && [[ -f $v_bundle ]]; } || cant "no bundle"
+      v_bundle_name=$(basename "$v_bundle")
+      { parse_path v_state "$3" && [[ -d $v_state ]]; } || cant "no state dir"
+      need_portal
+      parse_state "$v_state" ;;
+    await-published)
+      (( $# == 2 )) || usage
+      parse_version "$1"
+      need_portal
+      v_sid=""
+      if [[ -d $2 ]]; then parse_state "$2"; fi ;;
+    await-served)
+      (( $# == 0 )) || usage
+      parse_served ;;
+  esac
 }
 
-# classify <kind>: the one place a probe's result is decided, from $crc, $code and a strict parse of $tmp/body. Sets R
-# (and V): yes/no, state (V the deployment state), id (V the deployment id), refused, list (V artifact ids), got,
-# retry (worth asking again: a throttle, a 5xx, no connection) or unknown.
-classify() {
-  local kind=$1 j
-  R=unknown V=""
-  if (( crc != 0 )); then
-    # no answer at all: timed out, refused, dropped. An upload may have reached the Portal all the same.
-    (( crc == 99 )) || [[ $kind == upload ]] || R=retry
-    return 0
-  fi
-  case $kind:$code in
-    published:200)
+# --- what curl brought back. http (below) leaves curl's exit in http_exit, the status in $tmp/code, the body in
+# $tmp/body and the headers in $tmp/headers; these turn them into v_result, the one answer to a request: yes/no,
+# state (v_deploy_state), id (v_upload_id), refused, list (v_ids), got (v_artifact_value), retry (worth asking again:
+# a throttle, a 5xx, no connection) or unknown.
+
+# parse_exchange <retry|once>: v_crc, curl's exit (99: no time was left to ask), and v_code, the HTTP status (000 when
+# none); v_result unknown. 1 when curl got no answer at all (timed out, refused, dropped): v_result is then retry if
+# asking again is safe (retry) and there was time to ask, else unknown. An upload may have reached the Portal all the
+# same, so it is asked once.
+parse_exchange() {
+  local c=""
+  v_result=unknown v_crc=99 v_code=000
+  if [[ $http_exit =~ ^[0-9]{1,3}$ ]]; then v_crc=$http_exit; fi
+  if [[ -f $tmp/code ]]; then c=$(< "$tmp/code"); fi
+  if [[ $c =~ ^[0-9]{3}$ ]]; then v_code=$c; fi
+  (( v_crc != 0 )) || return 0
+  if (( v_crc != 99 )) && [[ $1 == retry ]]; then v_result=retry; fi
+  return 1
+}
+
+# parse_portal_published: GET /api/v1/publisher/published; yes or no only from a JSON object whose published is a
+# boolean
+parse_portal_published() {
+  local j
+  parse_exchange retry || return 0
+  case $v_code in
+    200)
       j=$(jq -r 'if type == "object" and (.published | type) == "boolean" then .published | tostring else "-" end' "$tmp/body" 2> /dev/null) || j=-
-      case $j in true) R=yes ;; false) R=no ;; esac ;;
-    status:200)
-      # the deployment's name too, as an id kept in an artifact could be another version's
-      j=$(jq -r --arg n "$2" 'if type == "object" and (.deploymentState | type) == "string" and .deploymentName == $n
+      case $j in true) v_result=yes ;; false) v_result=no ;; esac ;;
+    429 | 5??) v_result=retry ;;
+  esac
+}
+
+# parse_portal_status <name>: POST /api/v1/publisher/status; state, with v_deploy_state ([A-Z_], 1 to 40), only when
+# the deployment's deploymentName is <name> (fornax4j-<version>), as an id kept in an artifact could be another version's
+parse_portal_status() {
+  local j
+  v_deploy_state=""
+  parse_exchange retry || return 0
+  case $v_code in
+    200)
+      j=$(jq -r --arg n "$1" 'if type == "object" and (.deploymentState | type) == "string" and .deploymentName == $n
             then .deploymentState else "-" end' "$tmp/body" 2> /dev/null) || j=-
-      if [[ $j =~ ^[A-Z_]{1,40}$ ]]; then R=state V=$j; fi ;;
-    upload:200 | upload:201)
-      if [[ $(< "$tmp/body") =~ ^[[:space:]]*\"?([0-9a-fA-F-]{8,64})\"?[[:space:]]*$ ]]; then R=id V=${BASH_REMATCH[1]}; fi ;;
-    upload:429) R=retry ;;     # throttled before it took anything
-    upload:4??) R=refused ;;   # refused: nothing taken
-    upload:*) ;;               # a 5xx or anything else: it may have taken the bundle
-    head:200 | get:200) R=yes ;;
-    head:404 | get:404)
-      # repo1 throttles with 404s too, but those carry Retry-After
-      if grep -qi '^retry-after:' "$tmp/headers" 2> /dev/null; then R=retry; else R=no; fi ;;
-    head:403 | get:403) R=retry ;;
+      if [[ $j =~ ^[A-Z_]{1,40}$ ]]; then v_result=state v_deploy_state=$j; fi ;;
+    429 | 5??) v_result=retry ;;
+  esac
+}
+
+# parse_upload_answer: POST /api/v1/publisher/upload; id (v_upload_id) from a 200 or 201 whose body is an id, retry on a
+# 429 (throttled before it took anything), refused on any other 4xx (nothing taken); anything else, a 5xx included,
+# is unknown: it may have taken the bundle
+parse_upload_answer() {
+  v_upload_id=""
+  parse_exchange once || return 0
+  case $v_code in
+    200 | 201) if parse_deployment_id answer "$tmp/body"; then v_result=id v_upload_id=$v_id; fi ;;
+    429) v_result=retry ;;
+    4??) v_result=refused ;;
+  esac
+}
+
+# parse_repo1_answer: a HEAD or GET of repo1; yes on a 200, no on a plain 404, retry on a 404 with Retry-After (repo1
+# throttles with those too), a 403, a 429 or a 5xx; else unknown
+parse_repo1_answer() {
+  parse_exchange retry || return 0
+  case $v_code in
+    200) v_result=yes ;;
+    404) if grep -qi '^retry-after:' "$tmp/headers" 2> /dev/null; then v_result=retry; else v_result=no; fi ;;
+    403 | 429 | 5??) v_result=retry ;;
+  esac
+}
+
+# parse_github_artifacts artifacts <name>: GitHub's listing of the artifacts named <name>: list, with v_ids the ids of
+# those not expired and not from a fork's pull request, from a listing of at most 100 that GitHub says is whole.
+# parse_github_artifacts zip <intent|id>: one artifact's zip: got, with v_artifact_value the intent marker or the
+# deployment id it holds, as its one file of that name; cant when it holds anything else (v_artifact_name names it)
+parse_github_artifacts() {
+  local j
+  v_artifact_value=""
+  [[ $1 != artifacts ]] || v_ids=()
+  parse_exchange retry || return 0
+  case $1:$v_code in
     artifacts:200)
       # A fork's pull request runs here without the Portal token, so an artifact one kept says nothing of an upload
       # (and could name any id): only one GitHub says came from a fork is left out.
@@ -221,10 +438,80 @@ classify() {
             and (.artifacts | type) == "array" and (.artifacts | length) == .total_count
             and all(.artifacts[]; type == "object" and (.id | type) == "number" and (.name | type) == "string" and (.expired | type) == "boolean")
           then "ids:" + ([.artifacts[] | select(.name == $n and .expired == false and (from_fork | not)) | .id | tostring] | join(" ")) else "-" end' "$tmp/body" 2> /dev/null) || j=-
-      if [[ $j =~ ^ids:([0-9 ]*)$ ]]; then R=list V=${BASH_REMATCH[1]}; fi ;;
-    zip:200) R=got ;;
-    *:429 | *:5??) R=retry ;;
+      if [[ $j =~ ^ids:([0-9 ]*)$ ]]; then v_result=list; read -ra v_ids <<< "${BASH_REMATCH[1]}"; fi ;;
+    zip:200)
+      rm -rf "$tmp/unzip"; mkdir "$tmp/unzip"
+      unzip -qq "$tmp/body" -d "$tmp/unzip" 2> /dev/null || cant "The artifact $v_artifact_name isn't a zip"
+      case $2 in
+        intent)
+          [[ $(find "$tmp/unzip" -mindepth 1 | wc -l) == 1 && -f $tmp/unzip/intent && ! -L $tmp/unzip/intent ]] \
+            || cant "The artifact $v_artifact_name holds something other than its intent file"
+          parse_intent_marker "$tmp/unzip/intent" || cant "The artifact $v_artifact_name isn't an intent marker"
+          v_artifact_value=$v_marker ;;
+        id)
+          [[ $(find "$tmp/unzip" -mindepth 1 | wc -l) == 1 && -f $tmp/unzip/id && ! -L $tmp/unzip/id ]] \
+            || cant "The artifact $v_artifact_name holds something other than its id file"
+          parse_deployment_id plain "$tmp/unzip/id" || cant "The artifact $v_artifact_name doesn't hold a deployment id"
+          v_artifact_value=$v_id ;;
+        *) return 0 ;;
+      esac
+      v_result=got ;;
+    *:429 | *:5??) v_result=retry ;;
   esac
+}
+
+# parse_answer <kind> [<expect>]: the parser for a kind of request (published, status, upload, head, get, artifacts,
+# zip), given what it expects (status: the deployment's name; artifacts: the artifacts' name; zip: the file in it)
+parse_answer() {
+  case $1 in
+    published) parse_portal_published ;;
+    status) parse_portal_status "$2" ;;
+    upload) parse_upload_answer ;;
+    head | get) parse_repo1_answer ;;
+    artifacts | zip) parse_github_artifacts "$1" "$2" ;;
+    *) parse_exchange once || true; v_result=unknown ;;
+  esac
+}
+
+# parse_retry_after: v_retry_after, the last request's Retry-After in whole seconds, or -1 when there is none in that
+# form (an HTTP date is none)
+parse_retry_after() {
+  local ra
+  v_retry_after=-1
+  ra=$(awk 'tolower($1) == "retry-after:" { v = $2 } END { print v }' "$tmp/headers" 2> /dev/null | tr -d '\r') || ra=""
+  if [[ $ra =~ ^[0-9]{1,6}$ ]]; then v_retry_after=$(( 10#$ra )); fi
+}
+
+# --- at entry: the subcommand, the settings, the token, then the subcommand's arguments
+[[ -n ${EPOCHSECONDS:-} ]] || cant "central.sh needs bash 5"
+parse_command "${1:-}"; shift
+parse_settings
+deadline=$(( EPOCHSECONDS + v_budget ))
+tmp=$(mktemp -d)
+chmod 700 "$tmp"
+rc=0; make_portal_auth || rc=$?
+unset CENTRAL_PORTAL_USERNAME CENTRAL_PORTAL_PASSWORD
+(( rc != 2 )) || cant "The Portal token's curl config couldn't be made"
+parse_args "$@"
+# --- parse layer: end ------------------------------------------------------------------------------------------------
+
+# --- requests -----------------------------------------------------------------------------------------------------------
+# http <cap> <method> <url> [curl args...]: one request, cut off at <cap> seconds or the deadline, whichever is first.
+# Leaves curl's exit in http_exit (99: no time left to ask), the status in $tmp/code, the body in $tmp/body and the
+# headers in $tmp/headers, for a parser. In the background and waited for, so a TERM stops it at once. -q: no .curlrc.
+http() {
+  local cap=$1 method=$2 url=$3; local -i left mt; shift 3
+  rm -f "$tmp/body" "$tmp/headers" "$tmp/code"
+  http_exit=99
+  left=$(( deadline - EPOCHSECONDS ))
+  (( left >= 1 )) || return 0
+  mt=$(( left < cap ? left : cap ))
+  if [[ $method == HEAD ]]; then set -- --head "$@"; else set -- -X "$method" "$@"; fi
+  curl -q -sS --proto =http,https --connect-timeout $(( mt < 15 ? mt : 15 )) --max-time "$mt" \
+      -o "$tmp/body" -D "$tmp/headers" -w '%{http_code}' "$@" "$url" > "$tmp/code" 2> "$tmp/curl-errors" &
+  child=$!
+  http_exit=0; wait "$child" || http_exit=$?
+  child=""
 }
 
 # nap <seconds>: sleeps, unless that would pass the deadline (then 1)
@@ -234,279 +521,216 @@ nap() {
   wait "$child"; child=""
 }
 
-# ask <kind> <what> <cap> <method> <url> [curl args...]: http + classify, asked again on a retry (after Retry-After
-# in seconds when given, else the backoff) while time is left. Ends with R anything but retry.
+# ask <kind> <expect> <cap> <method> <url> [curl args...]: http + parse_answer, asked again on a retry (after
+# Retry-After in seconds when given, else the backoff) while time is left. Ends with v_result anything but retry.
+# v_what says what is asked, for the log.
 ask() {
-  local kind=$1 what=$2 backoff=$CENTRAL_BACKOFF w ra why; shift 2
+  local kind=$1 expect=$2 why; local -i backoff=$v_backoff w; shift 2
   while :; do
     http "$@"
-    classify "$kind" "${expect:-}"
-    [[ $R == retry ]] || return 0
-    ra=$(awk 'tolower($1) == "retry-after:" { v = $2 } END { print v }' "$tmp/headers" 2> /dev/null | tr -d '\r') || ra=""
-    if [[ $ra =~ ^[0-9]{1,6}$ ]]; then w=$(( 10#$ra )); why="asked to wait"
-    else w=$backoff; why="backing off"; backoff=$(( backoff * 2 > CENTRAL_BACKOFF_MAX ? CENTRAL_BACKOFF_MAX : backoff * 2 )); fi
+    parse_answer "$kind" "$expect"
+    [[ $v_result == retry ]] || return 0
+    parse_retry_after
+    if (( v_retry_after >= 0 )); then w=$v_retry_after; why="asked to wait"
+    else w=$backoff; why="backing off"; backoff=$(( backoff * 2 > v_backoff_max ? v_backoff_max : backoff * 2 )); fi
     if ! nap "$w"; then
-      say "$what: answered $code (curl $crc), and waiting $w s more would pass this check's $CENTRAL_BUDGET s"
-      R=unknown; return 0
+      say "$v_what: answered $v_code (curl $v_crc), and waiting $w s more would pass this check's $v_budget s"
+      v_result=unknown; return 0
     fi
-    say "$what: answered $code (curl $crc); $why $w s"
+    say "$v_what: answered $v_code (curl $v_crc); $why $w s"
   done
 }
 
-# a letter, digit or _ first: "." and ".." would be path segments, which curl resolves to another file
-coord_re='^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$'
-check_coords() { local c; for c in "$@"; do [[ $c =~ $coord_re ]] || cant "not a Maven coordinate: $c"; done; }
-version_re='^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
-id_re='^[0-9a-fA-F-]{8,64}$'
-
-# portal_published <group> <artifact> <version>: R yes, no or unknown
+# portal_published: the Portal on v_group v_artifact v_version; v_result yes, no or unknown
 portal_published() {
-  ask published "the Central Portal, on whether $2 $3 is published" 60 GET \
-      "$portal_url/api/v1/publisher/published?namespace=$1&name=$2&version=$3" --config "$portal_auth" --max-filesize 1048576
+  v_what="the Central Portal, on whether $v_artifact $v_version is published"
+  ask published - 60 GET "$v_portal_url/api/v1/publisher/published?namespace=$v_group&name=$v_artifact&version=$v_version" \
+      --config "$portal_auth" --max-filesize 1048576
 }
-# repo1_probe <kind> <group> <artifact> <version> <ext> [curl args]: R yes, no or unknown
+# repo1_probe <head|get> [curl args]: repo1 on v_group v_artifact v_version v_ext; v_result yes, no or unknown
 repo1_probe() {
-  local kind=$1 g=$2 a=$3 v=$4 ext=$5 cap=60; shift 5
+  local kind=$1 method=GET; local -i cap=60; shift
   [[ $kind == get ]] && cap=600
-  ask "$kind" "repo1.maven.org, on $a-$v.$ext" "$cap" "$( [[ $kind == head ]] && echo HEAD || echo GET )" \
-      "$repo1_url/${g//.//}/$a/$v/$a-$v.$ext" "$@"
+  [[ $kind == head ]] && method=HEAD
+  v_what="repo1.maven.org, on $v_artifact-$v_version.$v_ext"
+  ask "$kind" - "$cap" "$method" "$v_repo1_url/${v_group//.//}/$v_artifact/$v_version/$v_artifact-$v_version.$v_ext" "$@"
 }
 
 # --- the state of an upload ---------------------------------------------------------------------------------------------
-# A state dir holds at most two files: intent ("run=<id> attempt=<n>", written before the upload) and id (the deployment).
-state_id() {   # sets sid when the dir holds a valid id; cant on a garbled one
-  sid=""
-  [[ -e $1/id ]] || return 0
-  sid=$(tr -d ' \r\n' < "$1/id")
-  [[ $sid =~ $id_re ]] || cant "$1/id doesn't hold a deployment id: look at the Central Portal's deployments"
-}
-this_attempt() {   # sets mark, the intent marker this attempt writes
-  [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]{1,20}$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[0-9]{1,6}$ ]] \
-    || cant "GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT must be set (the upload's intent marker names the attempt)"
-  mark="run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT"
+this_attempt() {   # v_mark is the intent marker this attempt writes; there must be one
+  [[ -n $v_mark ]] || cant "GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT must be set (the upload's intent marker names the attempt)"
 }
 intent_stop() {   # an attempt may have uploaded, and nothing says which deployment: only a person can tell
-  local v=$1
-  say error "An earlier attempt meant to upload Fornax4j $v to the Central Portal and kept no deployment id, so it may or may not have uploaded. Nothing is uploaded until a person checks: on central.sonatype.com, Publish, Deployments, find the deployments named fornax4j-$v (couldn't tell)"
+  say error "An earlier attempt meant to upload Fornax4j $v_version to the Central Portal and kept no deployment id, so it may or may not have uploaded. Nothing is uploaded until a person checks: on central.sonatype.com, Publish, Deployments, find the deployments named fornax4j-$v_version (couldn't tell)"
   say "  PUBLISHED: Central has it. Re-run, and this step finds it published."
   say "  PUBLISHING, VALIDATED, VALIDATING or PENDING: wait until it is PUBLISHED, then re-run."
   say "  FAILED: Central refused it. Fix it on main and release the next patch version."
-  say "  None at all: no upload happened. Delete the artifact central-deployment-$v (Actions, the run that kept it, Artifacts), then re-run."
+  say "  None at all: no upload happened. Delete the artifact central-deployment-$v_version (Actions, the run that kept it, Artifacts), then re-run."
   exit 2
 }
 
-# wait_deployment <id> <until>: until PUBLISHING (validated, being published) or PUBLISHED; answers. The Portal must
-# name the deployment fornax4j-<version> ($v), as the upload did.
+# wait_deployment <until>: until deployment v_deployment is PUBLISHING (validated, being published) or PUBLISHED;
+# answers. The Portal must name the deployment fornax4j-<version>, as the upload did.
 wait_deployment() {
-  local id=$1 until=$2 expect=fornax4j-$v
+  local until=$1
+  v_what="the Central Portal, on deployment $v_deployment"
   while :; do
-    ask status "the Central Portal, on deployment $id" 60 POST "$portal_url/api/v1/publisher/status?id=$id" \
+    ask status "fornax4j-$v_version" 60 POST "$v_portal_url/api/v1/publisher/status?id=$v_deployment" \
         --config "$portal_auth" --max-filesize 1048576
-    [[ $R == state ]] || cant "The Central Portal gave no state for deployment $id of fornax4j-$v (answered $code)"
-    case $V in
-      PUBLISHED) say "Deployment $id is PUBLISHED"; answer published ;;
-      PUBLISHING) if [[ $until == PUBLISHING ]]; then say "Deployment $id is PUBLISHING: validated, and Central is publishing it"; answer publishing; fi ;;
-      FAILED) say error "The Central Portal failed deployment $id: its validation errors are on central.sonatype.com, Publish, Deployments"; answer failed ;;
+    [[ $v_result == state ]] || cant "The Central Portal gave no state for deployment $v_deployment of fornax4j-$v_version (answered $v_code)"
+    case $v_deploy_state in
+      PUBLISHED) say "Deployment $v_deployment is PUBLISHED"; answer published ;;
+      PUBLISHING) if [[ $until == PUBLISHING ]]; then say "Deployment $v_deployment is PUBLISHING: validated, and Central is publishing it"; answer publishing; fi ;;
+      FAILED) say error "The Central Portal failed deployment $v_deployment: its validation errors are on central.sonatype.com, Publish, Deployments"; answer failed ;;
     esac
-    say "Deployment $id is $V: asking again in $CENTRAL_POLL s"
-    nap "$CENTRAL_POLL" || cant "Deployment $id is still $V after this check's $CENTRAL_BUDGET s; run it again, which waits on the same deployment"
+    say "Deployment $v_deployment is $v_deploy_state: asking again in $v_poll s"
+    nap "$v_poll" || cant "Deployment $v_deployment is still $v_deploy_state after this check's $v_budget s; run it again, which waits on the same deployment"
   done
 }
 
 # --- subcommands --------------------------------------------------------------------------------------------------------
-case $cmd in
+case $v_cmd in
   exists)
-    (( $# == 3 || $# == 4 )) || usage
-    g=$1 a=$2 v=$3 ext=${4:-jar}
-    [[ $ext == jar || $ext == pom ]] || usage
-    check_coords "$g" "$a" "$v"
     if [[ -n $portal_auth ]]; then
       # the Portal gets a quarter of the budget (at least 30 s), so that repo1 still has time when the Portal can't tell
-      pb=$(( CENTRAL_BUDGET / 4 > 30 ? CENTRAL_BUDGET / 4 : 30 ))
-      full=$deadline deadline=$(( EPOCHSECONDS + (pb < CENTRAL_BUDGET ? pb : CENTRAL_BUDGET) ))
-      portal_published "$g" "$a" "$v"
+      pb=$(( v_budget / 4 > 30 ? v_budget / 4 : 30 ))
+      full=$deadline deadline=$(( EPOCHSECONDS + (pb < v_budget ? pb : v_budget) ))
+      portal_published
       deadline=$full
-      case $R in
-        yes) say "$a $v is on Maven Central (the Central Portal says it is published)"; answer yes ;;
-        no) say "$a $v isn't on Maven Central (the Central Portal says it isn't published)"; answer no ;;
+      case $v_result in
+        yes) say "$v_artifact $v_version is on Maven Central (the Central Portal says it is published)"; answer yes ;;
+        no) say "$v_artifact $v_version isn't on Maven Central (the Central Portal says it isn't published)"; answer no ;;
       esac
-      say "The Central Portal couldn't tell whether $a $v is published (answered $code): asking repo1.maven.org"
+      say "The Central Portal couldn't tell whether $v_artifact $v_version is published (answered $v_code): asking repo1.maven.org"
     fi
-    repo1_probe head "$g" "$a" "$v" "$ext"
-    case $R in
-      yes) say "$a $v is on Maven Central (repo1.maven.org)"; answer yes ;;
-      no) say "$a $v isn't on Maven Central (a 404 from repo1.maven.org)"; answer no ;;
+    repo1_probe head
+    case $v_result in
+      yes) say "$v_artifact $v_version is on Maven Central (repo1.maven.org)"; answer yes ;;
+      no) say "$v_artifact $v_version isn't on Maven Central (a 404 from repo1.maven.org)"; answer no ;;
     esac
-    cant "Whether $a $v is on Maven Central: repo1.maven.org last answered $code, which isn't saying it's not there" ;;
+    cant "Whether $v_artifact $v_version is on Maven Central: repo1.maven.org last answered $v_code, which isn't saying it's not there" ;;
 
   published)
-    (( $# >= 3 )) || usage
-    need_portal
-    g=$1 v=$2; shift 2
-    check_coords "$g" "$v" "$@"
     yes=0 no=0
-    for a in "$@"; do
-      portal_published "$g" "$a" "$v"
-      case $R in
+    for v_artifact in "${v_artifacts[@]}"; do
+      portal_published
+      case $v_result in
         yes) yes=$(( yes + 1 )) ;;
         no) no=$(( no + 1 )) ;;
-        *) cant "The Central Portal couldn't tell whether $a $v is published (answered $code)" ;;
+        *) cant "The Central Portal couldn't tell whether $v_artifact $v_version is published (answered $v_code)" ;;
       esac
     done
-    say "The Central Portal says $yes of $# are published at $v"
+    say "The Central Portal says $yes of ${#v_artifacts[@]} are published at $v_version"
     if (( no == 0 )); then answer yes; elif (( yes == 0 )); then answer no; else answer mixed; fi ;;
 
   fetch)
-    (( $# == 4 )) || usage
-    check_coords "$1" "$2" "$3"
-    repo1_probe get "$1" "$2" "$3" jar
-    case $R in
-      yes) mv "$tmp/body" "$4"; say "Downloaded $2-$3.jar from repo1.maven.org"; answer fetched ;;
-      no) say "$2 $3 isn't on Maven Central (a 404 from repo1.maven.org)"; answer absent ;;
+    repo1_probe get
+    case $v_result in
+      yes) mv "$tmp/body" "$v_file"; say "Downloaded $v_artifact-$v_version.jar from repo1.maven.org"; answer fetched ;;
+      no) say "$v_artifact $v_version isn't on Maven Central (a 404 from repo1.maven.org)"; answer absent ;;
     esac
-    cant "Downloading $2-$3.jar: repo1.maven.org last answered $code" ;;
+    cant "Downloading $v_artifact-$v_version.jar: repo1.maven.org last answered $v_code" ;;
 
   state-fetch)
-    (( $# == 2 )) || usage
-    v=$1 state=$2
-    [[ $v =~ $version_re ]] || cant "not a version: $v"
-    [[ ${GITHUB_REPOSITORY:-} =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || cant "GITHUB_REPOSITORY must be set"
-    [[ ${GH_TOKEN:-} =~ ^[A-Za-z0-9_.-]{1,255}$ ]] || cant "GH_TOKEN must be set"
-    { printf 'header = "Authorization: Bearer '; printf '%s' "$GH_TOKEN"; printf '"\n'; } > "$tmp/github.cfg"
-    unset GH_TOKEN
-    mkdir -p "$state"
     found=0
     for kind in intent id; do
-      artifact_name=central-deployment-$v; [[ $kind == intent ]] || artifact_name+=-id; expect=$artifact_name
-      ask artifacts "GitHub, on the artifact $artifact_name" 30 GET \
-          "$api_url/repos/$GITHUB_REPOSITORY/actions/artifacts?name=$artifact_name&per_page=100" \
+      v_artifact_name=central-deployment-$v_version; [[ $kind == intent ]] || v_artifact_name+=-id
+      v_what="GitHub, on the artifact $v_artifact_name"
+      ask artifacts "$v_artifact_name" 30 GET \
+          "$v_api_url/repos/$v_repository/actions/artifacts?name=$v_artifact_name&per_page=100" \
           --config "$tmp/github.cfg" -H 'Accept: application/vnd.github+json' --max-filesize 1048576
-      [[ $R == list ]] || cant "GitHub didn't list the artifacts named $artifact_name (answered $code)"
-      read -ra ids <<< "$V"
-      (( ${#ids[@]} <= 1 )) || cant "${#ids[@]} artifacts are named $artifact_name; there should be one at most"
-      (( ${#ids[@]} == 1 )) || continue
-      ask zip "GitHub, downloading $artifact_name" 60 GET "$api_url/repos/$GITHUB_REPOSITORY/actions/artifacts/${ids[0]}/zip" \
+      [[ $v_result == list ]] || cant "GitHub didn't list the artifacts named $v_artifact_name (answered $v_code)"
+      (( ${#v_ids[@]} <= 1 )) || cant "${#v_ids[@]} artifacts are named $v_artifact_name; there should be one at most"
+      (( ${#v_ids[@]} == 1 )) || continue
+      v_what="GitHub, downloading $v_artifact_name"
+      ask zip "$kind" 60 GET "$v_api_url/repos/$v_repository/actions/artifacts/${v_ids[0]}/zip" \
           --config "$tmp/github.cfg" -L --max-filesize 1048576
-      [[ $R == got ]] || cant "GitHub didn't give the artifact $artifact_name (answered $code)"
-      rm -rf "$tmp/unzip"; mkdir "$tmp/unzip"
-      unzip -qq "$tmp/body" -d "$tmp/unzip" 2> /dev/null || cant "The artifact $artifact_name isn't a zip"
-      [[ $(find "$tmp/unzip" -mindepth 1 | wc -l) == 1 && -f $tmp/unzip/$kind && ! -L $tmp/unzip/$kind ]] \
-        || cant "The artifact $artifact_name holds something other than its $kind file"
-      if [[ $kind == intent ]]; then
-        [[ $(< "$tmp/unzip/intent") =~ ^run=[0-9]{1,20}\ attempt=[0-9]{1,6}$ ]] || cant "The artifact $artifact_name isn't an intent marker"
-      else
-        [[ $(tr -d ' \r\n' < "$tmp/unzip/id") =~ $id_re ]] || cant "The artifact $artifact_name doesn't hold a deployment id"
-      fi
-      cp "$tmp/unzip/$kind" "$state/$kind"
+      [[ $v_result == got ]] || cant "GitHub didn't give the artifact $v_artifact_name (answered $v_code)"
+      printf '%s\n' "$v_artifact_value" > "$v_state/$kind"
       found=$(( found + 1 ))
-      say "Found $artifact_name (artifact ${ids[0]})"
+      say "Found $v_artifact_name (artifact ${v_ids[0]})"
     done
     if (( found )); then answer found; fi
-    say "No run of $GITHUB_REPOSITORY kept an upload of Fornax4j $v"
+    say "No run of $v_repository kept an upload of Fornax4j $v_version"
     answer none ;;
 
   prepare)
-    (( $# == 2 )) || usage
-    v=$1 state=$2
-    [[ $v =~ $version_re ]] || cant "not a version: $v"
-    [[ -d $state ]] || cant "no state dir $state"
-    need_portal
-    state_id "$state"
-    if [[ -n $sid ]]; then
+    if [[ -n $v_sid ]]; then
       # publish waits on it, and never uploads again: whether Central has the version yet changes nothing
-      say "An earlier attempt uploaded deployment $sid: not asking whether Fornax4j $v is published"
+      say "An earlier attempt uploaded deployment $v_sid: not asking whether Fornax4j $v_version is published"
       answer deployment
     fi
-    portal_published org.fornax4j fornax-core "$v"
-    case $R in
-      yes) say notice "Fornax4j $v is already published on Maven Central: not uploading it again"; answer published ;;
+    v_group=org.fornax4j v_artifact=fornax-core
+    portal_published
+    case $v_result in
+      yes) say notice "Fornax4j $v_version is already published on Maven Central: not uploading it again"; answer published ;;
       no) ;;
-      *) cant "Whether Fornax4j $v is published: the Central Portal answered $code, so nothing was uploaded; re-run the job" ;;
+      *) cant "Whether Fornax4j $v_version is published: the Central Portal answered $v_code, so nothing was uploaded; re-run the job" ;;
     esac
     # published:false isn't "absent" by itself: a deployment can be VALIDATING or PUBLISHING. The intent marker says
     # whether any attempt of any run may have uploaded one (state-fetch looks across every run).
-    [[ ! -e $state/intent ]] || intent_stop "$v"
+    [[ $v_intent_present == no ]] || intent_stop
     this_attempt
-    printf '%s\n' "$mark" > "$state/intent"
-    say "Fornax4j $v isn't published, and no run has uploaded it: this attempt uploads it, once its intent is kept"
+    printf '%s\n' "$v_mark" > "$v_state/intent"
+    say "Fornax4j $v_version isn't published, and no run has uploaded it: this attempt uploads it, once its intent is kept"
     answer absent ;;
 
   publish)
-    (( $# == 3 )) || usage
-    bundle=$1 v=$2 state=$3
-    [[ $v =~ $version_re ]] || cant "not a version: $v"
-    [[ -f $bundle ]] || cant "no bundle $bundle"
-    [[ -d $state ]] || cant "no state dir $state"
-    need_portal
-    state_id "$state"
-    if [[ -n $sid ]]; then
-      say "Waiting on deployment $sid, which an earlier attempt uploaded; not uploading again"
-      wait_deployment "$sid" PUBLISHING
+    if [[ -n $v_sid ]]; then
+      say "Waiting on deployment $v_sid, which an earlier attempt uploaded; not uploading again"
+      v_deployment=$v_sid
+      wait_deployment PUBLISHING
     fi
-    [[ -e $state/intent ]] || cant "publish uploads only after prepare answered absent in this attempt"
+    [[ $v_intent_present == yes ]] || cant "publish uploads only after prepare answered absent in this attempt"
     this_attempt
-    [[ $(< "$state/intent") == "$mark" ]] || intent_stop "$v"
-    ask upload "the Central Portal, on the upload of $(basename "$bundle")" 900 POST \
-        "$portal_url/api/v1/publisher/upload?name=fornax4j-$v&publishingType=AUTOMATIC" \
-        --config "$portal_auth" --max-filesize 1048576 -F "bundle=@$bundle;type=application/octet-stream"
-    case $R in
+    [[ $v_intent_mark == "$v_mark" ]] || intent_stop
+    v_what="the Central Portal, on the upload of $v_bundle_name"
+    ask upload - 900 POST "$v_portal_url/api/v1/publisher/upload?name=fornax4j-$v_version&publishingType=AUTOMATIC" \
+        --config "$portal_auth" --max-filesize 1048576 -F "bundle=@$v_bundle;type=application/octet-stream"
+    case $v_result in
       id)
-        printf '%s\n' "$V" > "$state/id"
-        say "Uploaded $(basename "$bundle") for Fornax4j $v: deployment $V"
-        wait_deployment "$V" PUBLISHING ;;
-      refused) say error "The Central Portal refused the upload (answered $code), so it took nothing. Fix the cause, delete the artifact central-deployment-$v (Actions, the run, Artifacts), then re-run."; answer refused ;;
+        printf '%s\n' "$v_upload_id" > "$v_state/id"
+        say "Uploaded $v_bundle_name for Fornax4j $v_version: deployment $v_upload_id"
+        v_deployment=$v_upload_id
+        wait_deployment PUBLISHING ;;
+      refused) say error "The Central Portal refused the upload (answered $v_code), so it took nothing. Fix the cause, delete the artifact central-deployment-$v_version (Actions, the run, Artifacts), then re-run."; answer refused ;;
     esac
-    say error "The Central Portal answered $code (curl $crc) to the upload, so it may or may not have taken the bundle."
-    intent_stop "$v" ;;
+    say error "The Central Portal answered $v_code (curl $v_crc) to the upload, so it may or may not have taken the bundle."
+    intent_stop ;;
 
   await-published)
-    (( $# == 2 )) || usage
-    v=$1 state=$2
-    [[ $v =~ $version_re ]] || cant "not a version: $v"
-    need_portal
-    sid=""; [[ ! -d $state ]] || state_id "$state"
-    [[ -z $sid ]] || wait_deployment "$sid" PUBLISHED
+    if [[ -n $v_sid ]]; then v_deployment=$v_sid; wait_deployment PUBLISHED; fi
+    v_group=org.fornax4j v_artifact=fornax-bom
     while :; do
-      portal_published org.fornax4j fornax-bom "$v"
-      case $R in
-        yes) say "The Central Portal says fornax-bom $v is published"; answer published ;;
+      portal_published
+      case $v_result in
+        yes) say "The Central Portal says fornax-bom $v_version is published"; answer published ;;
         no) ;;
-        *) cant "The Central Portal couldn't tell whether fornax-bom $v is published (answered $code)" ;;
+        *) cant "The Central Portal couldn't tell whether fornax-bom $v_version is published (answered $v_code)" ;;
       esac
-      say "fornax-bom $v isn't published yet: asking again in $CENTRAL_POLL s"
-      nap "$CENTRAL_POLL" || cant "fornax-bom $v still isn't published after this check's $CENTRAL_BUDGET s"
+      say "fornax-bom $v_version isn't published yet: asking again in $v_poll s"
+      nap "$v_poll" || cant "fornax-bom $v_version still isn't published after this check's $v_budget s"
     done ;;
 
   await-served)
-    (( $# == 0 )) || usage
-    files=()
-    while IFS= read -r line || [[ -n $line ]]; do
-      [[ -n ${line// /} ]] || continue
-      read -ra f <<< "$line"
-      (( ${#f[@]} == 3 || ${#f[@]} == 4 )) && [[ ${f[3]:-jar} == jar || ${f[3]:-jar} == pom ]] \
-        || cant "not <group> <artifact> <version> [jar|pom]: $line"
-      check_coords "${f[@]:0:3}"
-      files+=("$line")
-    done
-    (( ${#files[@]} )) || cant "no files on stdin"
     # A release appears as one deployment: while the first file isn't there the rest aren't either, so only the first
     # missing one is polled, and the rest are asked about once each after it
-    wait_for=$CENTRAL_POLL i=0
-    while (( i < ${#files[@]} )); do
-      read -ra f <<< "${files[i]}"
-      repo1_probe head "${f[0]}" "${f[1]}" "${f[2]}" "${f[3]:-jar}"
-      case $R in
+    wait_for=$v_poll i=0
+    while (( i < ${#v_served_g[@]} )); do
+      v_group=${v_served_g[i]} v_artifact=${v_served_a[i]} v_version=${v_served_v[i]} v_ext=${v_served_ext[i]}
+      repo1_probe head
+      case $v_result in
         yes) i=$(( i + 1 )); continue ;;
         no) ;;
-        *) cant "${f[1]} ${f[2]}: repo1.maven.org last answered $code ($i of ${#files[@]} files served); re-run the job" ;;
+        *) cant "$v_artifact $v_version: repo1.maven.org last answered $v_code ($i of ${#v_served_g[@]} files served); re-run the job" ;;
       esac
-      say "${f[1]} ${f[2]} isn't served yet ($i of ${#files[@]} files served): asking again in $wait_for s"
+      say "$v_artifact $v_version isn't served yet ($i of ${#v_served_g[@]} files served): asking again in $wait_for s"
       if ! nap "$wait_for"; then
-        say error "${f[1]} ${f[2]} isn't on repo1.maven.org (a 404) after this check's $CENTRAL_BUDGET s: $i of ${#files[@]} files served"
+        say error "$v_artifact $v_version isn't on repo1.maven.org (a 404) after this check's $v_budget s: $i of ${#v_served_g[@]} files served"
         answer missing
       fi
       wait_for=$(( wait_for * 2 > 300 ? 300 : wait_for * 2 ))
     done
-    say "All ${#files[@]} files are served by repo1.maven.org"
+    say "All ${#v_served_g[@]} files are served by repo1.maven.org"
     answer served ;;
 esac
