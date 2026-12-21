@@ -12,6 +12,11 @@
 #   hash. Exit 1 when they differ, or some are there and some not, or a pin is missing or left from an earlier version:
 #   the release stops, since it can neither publish that version again nor ship jars unlike what this commit pins.
 #   Exit 2 when it couldn't tell. on_central=... goes to $GITHUB_OUTPUT too, when that is set.
+# natives-central.sh <natives> portal
+#   The release's step before check, the only one with the Central Portal token: asks the Portal whether it has
+#   published each platform's jar at artifact.version (.github/scripts/central.sh published), and answers as that does:
+#   answer=yes (all), no (none) or mixed, to $GITHUB_OUTPUT. Downloads nothing; exits non-zero when it can't tell, and
+#   check then asks repo1.maven.org alone.
 # natives-central.sh <natives> inputs
 #   For a pull request that changes the inputs or the pins (the onnxruntime or ffmpeg workflow): check's every test, so
 #   that what passes the pull request doesn't stop the release after the tag (a version Central has from other inputs, a
@@ -27,16 +32,16 @@
 # (libonnxruntime; the shim, libfornax_av). The engines' jars hold their libraries packed (natives.tar.xz), with the list
 # of their SHA-256s that unpacking checks them by (natives.sha256): their pin is that list's SHA-256.
 #
-# Asks Central as little as it can: when every platform is pinned, a release published them, so it downloads each jar
-# with one GET and asks whether it is there only when that fails; else it asks once each (on-central.sh). With the
-# release's publish token in the environment (CENTRAL_PORTAL_USERNAME and CENTRAL_PORTAL_PASSWORD), that asks the
-# Central Portal first, whose answer doesn't go through repo1.maven.org's CDN; then repo1 when the Portal can't tell
-# (#1126). Its probes and downloads share one budget of 20 minutes, which fits the job's limit, and wait out repo1's
-# 429s within it: Retry-After when given, else gaps growing to 3 minutes. A 429 to the end is exit 2, never "not there".
+# check and inputs ask repo1.maven.org with one GET of each jar (.github/scripts/central.sh fetch): the jar is wanted
+# when it is there, and a plain 404 says it isn't. With PORTAL_ANSWER (portal's answer, from the step before; check
+# only) they ask the Portal's word instead: no is none there, and nothing is downloaded; yes is all there, and each
+# is downloaded, a 404 then being couldn't tell (repo1 doesn't serve it yet); mixed stops the release. Empty: the
+# Portal couldn't tell, and repo1 decides alone (#1126). Downloads share one budget of 20 minutes, which fits the job's
+# limit, and wait out repo1's 429s within it: Retry-After when given, else gaps growing to 3 minutes. A 429 to the end
+# is exit 2, never "not there". No step that runs this with check or inputs has the Portal token.
 #
-# Needs curl, unzip and sha256sum (or shasum). NATIVES_PROPERTIES (in place of the properties file), ON_CENTRAL (a
-# script answering as .github/scripts/on-central.sh does), CENTRAL_REPO (the repository URL to download from) and
-# CENTRAL_BUDGET (the budget, in seconds) are for the test.
+# Needs curl, jq, unzip and sha256sum (or shasum). NATIVES_PROPERTIES (in place of the properties file) and
+# CENTRAL_BUDGET (the budget, in seconds) are for the test; REPO1_URL passes to central.sh.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 natives=${1:-}
@@ -44,15 +49,16 @@ case $natives in
   onnxruntime) title="ONNX Runtime" ;;
   ffmpeg) title=FFmpeg ;;
   natives) title="Fornax4j natives" ;;
-  *) echo "usage: natives-central.sh onnxruntime|ffmpeg|natives check | inputs | pins <maven repository>"; exit 2 ;;
+  *) echo "usage: natives-central.sh onnxruntime|ffmpeg|natives check | portal | inputs | pins <maven repository>"; exit 2 ;;
 esac
 shift
 artifact=fornax-$natives
 if [ "$natives" = natives ]; then props=${NATIVES_PROPERTIES:-$here/../native/natives.properties}
 else props=${NATIVES_PROPERTIES:-$here/../native/$natives/$natives.properties}; fi
-on_central=${ON_CENTRAL:-$here/../.github/scripts/on-central.sh}
-repo=${CENTRAL_REPO:-https://repo1.maven.org/maven2}
-deadline=$(( $(date +%s) + ${CENTRAL_BUDGET:-1200} ))
+central=$here/../.github/scripts/central.sh
+budget=${CENTRAL_BUDGET:-1200}
+[[ $budget =~ ^[0-9]{1,6}$ ]] || { echo "::error::CENTRAL_BUDGET must be a whole number of seconds"; exit 2; }
+deadline=$(( $(date +%s) + 10#$budget ))
 
 get() { awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2) }' "$props"; }
 sha256() { if command -v sha256sum > /dev/null; then sha256sum | cut -d' ' -f1; else shasum -a 256 | cut -d' ' -f1; fi; }
@@ -91,8 +97,12 @@ case ${1:-} in
       echo "artifact.sha256.$p=$sha"
     done
     exit 0 ;;
+  portal)
+    artifacts=()
+    for p in "${platforms[@]}"; do artifacts+=("$artifact-$p"); done
+    exec "$central" published org.fornax4j "$v" "${artifacts[@]}" ;;
   check | inputs) mode=$1 ;;
-  *) echo "usage: natives-central.sh onnxruntime|ffmpeg|natives check | inputs | pins <maven repository>"; exit 2 ;;
+  *) echo "usage: natives-central.sh onnxruntime|ffmpeg|natives check | portal | inputs | pins <maven repository>"; exit 2 ;;
 esac
 
 tmp=$(mktemp -d) || exit 2; trap 'rm -rf "${tmp:?}"' EXIT
@@ -104,30 +114,21 @@ left() {
   (( s > 0 )) || { echo "::error::Maven Central kept us waiting past this check's budget; run it again" >&2; exit 2; }
   echo "$s"
 }
-# whether $artifact-$p is on Central at artifact.version: 0 there, 1 not; exits 2 when it couldn't tell
-is_on_central() {
-  local rc=0 s; s=$(left) || exit 2
-  ON_CENTRAL_BUDGET=$s ON_CENTRAL_TRIES=${ON_CENTRAL_TRIES:-30} ON_CENTRAL_MAX_WAIT=${ON_CENTRAL_MAX_WAIT:-180} \
-    "$on_central" org.fornax4j "$artifact-$p" "$v" || rc=$?
-  case $rc in
-    0 | 1) return $rc ;;
-    *) echo "::error::couldn't tell whether $artifact-$p $v is on Maven Central; run it again"; exit 2 ;;
-  esac
-}
-# $artifact-$p's jar from Central, into $tmp/$p.jar: 0 when it could, else 1
+# $artifact-$p's jar from repo1.maven.org into $tmp/$p.jar (central.sh fetch, which waits out throttling within what is
+# left of the budget): 0 fetched, 1 a plain 404; exits 2 when it couldn't tell. Its answer is read from the output
+# file it writes, never from its exit.
 fetch() {
   local s
   [ -f "$tmp/$p.jar" ] && return 0
   s=$(left) || exit 2
-  # curl's own retries on a throttle (429, 503, ...): the same host, after Retry-After when given, else a backoff
-  # doubling from 1 s to 10 minutes; as many as fit in what is left of the budget. Never another host or route to
-  # Central instead.
-  curl -sSfL --retry 20 --retry-max-time "$s" --max-time "$s" -o "$tmp/$p.jar" \
-      "$repo/org/fornax4j/$artifact-$p/$v/$artifact-$p-$v.jar" 2> /dev/null && return 0
-  rm -f "$tmp/$p.jar"; return 1
+  : > "$tmp/answer"
+  GITHUB_OUTPUT=$tmp/answer CENTRAL_BUDGET=$s "$central" fetch org.fornax4j "$artifact-$p" "$v" "$tmp/$p.jar" > /dev/null || true
+  case $(cat "$tmp/answer") in
+    answer=fetched) [ -f "$tmp/$p.jar" ] || exit 2; return 0 ;;
+    answer=absent) return 1 ;;
+    *) echo "::error::couldn't tell whether $artifact-$p $v is on Maven Central; run it again"; exit 2 ;;
+  esac
 }
-# as fetch, but exits 2 when it couldn't
-download() { fetch || { echo "::error::couldn't download $artifact-$p $v; run it again"; exit 2; }; }
 # a problem for each line of $tmp/$p.jar's SOURCE.txt that isn't the pinned version, repository, commit and inputs
 # (the engines' jars: the stamp beside their libraries, naming artifact.version and the inputs hash)
 check_source() {
@@ -147,17 +148,29 @@ check_source() {
 # check decides the release; inputs, on a pull request, decides nothing
 output() { [ "$mode" = check ] || return 0; echo "on_central=$1"; [ -z "${GITHUB_OUTPUT:-}" ] || echo "on_central=$1" >> "$GITHUB_OUTPUT"; }
 pinned=$(grep -c '^artifact\.sha256\.' "$props")
-all_pinned=true
-for p in "${platforms[@]}"; do [ -n "$(get "artifact.sha256.$p")" ] || all_pinned=false; done
+portal_answer=${PORTAL_ANSWER:-}
+[ "$mode" = check ] || portal_answer=""
+case $portal_answer in
+  yes | no | '') ;;
+  mixed)
+    # Central takes a release as one deployment, so this is a platform added without a new artifact.version.
+    echo "::error::The Central Portal has published $artifact $v for some of ${platforms[*]} but not all: raise artifact.version"
+    exit 1 ;;
+  *) echo "::error::PORTAL_ANSWER is yes, no, mixed or empty"; exit 2 ;;
+esac
+case $portal_answer in
+  yes) echo "The Central Portal says every $artifact-* $v is published" ;;
+  no) echo "The Central Portal says no $artifact-* $v is published" ;;
+  *) [ "$mode" = inputs ] || echo "The Central Portal couldn't tell: asking repo1.maven.org alone" ;;
+esac
 there=() missing=()
 for p in "${platforms[@]}"; do
-  # pinned: the jar is wanted anyway, and is most likely there; a GET that fails asks whether it is, so that a 404
-  # still reads as not there, and anything else as couldn't tell
-  if $all_pinned && fetch; then there+=("$p")
-  elif is_on_central; then
-    $all_pinned && { echo "::error::couldn't download $artifact-$p $v, though Maven Central has it; run it again"; exit 2; }
-    there+=("$p")
-  else missing+=("$p"); fi
+  case $portal_answer in
+    no) missing+=("$p") ;;
+    yes) fetch || { echo "::error::The Central Portal says $artifact-$p $v is published, but repo1.maven.org doesn't serve it yet; run it again"; exit 2; }
+         there+=("$p") ;;
+    *) if fetch; then there+=("$p"); else missing+=("$p"); fi ;;
+  esac
 done
 
 if [ "${#there[@]}" = 0 ]; then
@@ -178,7 +191,7 @@ if [ "${#missing[@]}" != 0 ]; then
 fi
 
 for p in "${platforms[@]}"; do
-  download
+  [ -f "$tmp/$p.jar" ] || exit 2
   sha=$(lib_sha "$tmp/$p.jar" "$p") || { problem "has no $(lib_of "$p")"; continue; }
   pin=$(get "artifact.sha256.$p")
   if [ -z "$pin" ]; then
