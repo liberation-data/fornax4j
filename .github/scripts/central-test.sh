@@ -170,7 +170,8 @@ run "exists: another host by hand, not a dry run" 2 - "only in a dry run" GITHUB
 # stub in the same job) in a dry run started by hand: anything else plain http is refused before any request
 port=${base##*:}
 for host in "http://localhost:$port" "http://127.0.0.2:$port" "http://127.0.0.1.example.com:$port" "http://0x7f000001:$port" \
-            "http://2130706433:$port" "http://0177.0.0.1:$port" "http://127.1:$port"; do
+            "http://2130706433:$port" "http://0177.0.0.1:$port" "http://127.1:$port" "http://127a0a0a1:$port" \
+            "http://127.0.0.1x:$port" "http://127.0.0.1x"; do
   run "exists: an http host in a dry run ($host)" 2 - "must be https" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch CENTRAL_DRY_RUN=true \
       CENTRAL_PORTAL_URL="$host" REPO1_URL="$host/maven2" -- exists org.example thing 1.0
 done
@@ -610,6 +611,7 @@ grep -q '^GET /repos/org/repo/actions/artifacts/5/zip Bearer ghs_SECRETgithubTOK
 ! grep -q -e ghs_ -e Bearer "$d/s2/log" || bad "the token went to the redirect's host"
 [ "$(cat "$d/state/intent")" = "run=70 attempt=2" ] || bad "the redirected download: $(ls "$d/state")"
 grep -q -- '--proto-redir =https' "$d/argv" || bad "no --proto-redir =https: $(cat "$d/argv")"
+! grep -qv '^-q ' "$d/argv" || bad "a curl without -q first (the https stub's curl refuses it): $(cat "$d/argv")"
 # ... and a redirect to http is never followed (--proto-redir =https): the second stub, now plain http (off Actions
 # central.sh's own hosts may be http), is asked nothing
 kill "$server2" 2> /dev/null; wait "$server2" 2> /dev/null || true; server2=""
