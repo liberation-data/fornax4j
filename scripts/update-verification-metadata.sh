@@ -53,6 +53,8 @@ finish() {
   rm -rf "$scratch"
 }
 trap finish EXIT
+# A signal (Ctrl-C during Gradle) would run finish with status 0 and leave the files with no components: exit non-zero.
+trap 'exit 130' INT; trap 'exit 143' TERM; trap 'exit 129' HUP
 
 # Drops the components, keeping the configuration: Gradle merges what it resolves into the file and never removes.
 reset_components() {
