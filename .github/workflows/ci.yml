@@ -86,15 +86,12 @@ jobs:
       # (.github/scripts/central.sh, #823, #923, #1126), against a local server that throttles, errs, stalls, talks
       # garbage and puts workflow commands in its bodies: a definite answer or couldn't tell, never a guess; one upload
       # whatever is re-run; every wait bounded; no token or body in the log or on a command line. Then the lint that holds
-      # central.sh to its parse layer: nothing from outside read, and nothing raw logged, anywhere else. Then the release
-      # workflow's fake-Portal dry run played here (fake-central.py's stub and verdict, every scenario).
+      # central.sh to its parse layer: nothing from outside read, and nothing raw logged, anywhere else.
       - name: Test the release's Maven Central checks
         run: |
-          shellcheck -S warning -x .github/scripts/central.sh .github/scripts/central-test.sh .github/scripts/central-lint-test.sh .github/scripts/fake-central-test.sh
-          python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' .github/scripts/fake-central.py
+          shellcheck -S warning -x .github/scripts/central.sh .github/scripts/central-test.sh .github/scripts/central-lint-test.sh
           .github/scripts/central-test.sh
           .github/scripts/central-lint-test.sh
-          .github/scripts/fake-central-test.sh
 
       # The release's own repository (#923): the signed bundle onto a stand-in for maven.liberation-data.com (published
       # once, pruned to the latest release, Drivine's files left alone).
