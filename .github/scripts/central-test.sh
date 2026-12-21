@@ -641,7 +641,7 @@ urls=$(grep -v '^[[:space:]]*#' "$here/central.sh" | grep -oE 'https://[A-Za-z0-
 [ "$urls" = "https://api.github.com https://central.sonatype.com https://repo1.maven.org/maven2 " ] && echo "ok: three hosts" || bad "hosts: $urls"
 # The variables the clean re-exec keeps, pinned: the list is matched as " NAME ", so a formatter that strips trailing
 # spaces (spotlessApply) or rewraps it must not change what it keeps. Its lines as central.sh has them, run alone.
-keep_lines=$(grep -E '^pro_keep\+?=' "$here/central.sh")
+keep_lines=$(grep -E '^pro_keep\+?=' "$here/central.sh" || true)
 pinned='CENTRAL_BUDGET CENTRAL_BACKOFF CENTRAL_BACKOFF_MAX CENTRAL_POLL CENTRAL_PORTAL_URL REPO1_URL GITHUB_API_URL
   CENTRAL_DRY_RUN GITHUB_ACTIONS GITHUB_EVENT_NAME GITHUB_OUTPUT GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_REPOSITORY GH_TOKEN
   CENTRAL_PORTAL_USERNAME CENTRAL_PORTAL_PASSWORD RUNNER_TEMP CENTRAL_TEST_PATH PATH LC_ALL PWD OLDPWD SHLVL'
@@ -649,6 +649,9 @@ kept=$(PINNED=$pinned bash --noprofile --norc -c "$keep_lines"'
   for n in $PINNED; do [[ $pro_keep == *" $n "* ]] || echo "missing $n"; done
   all=" ${PINNED//[[:space:]]/ } "; for n in $pro_keep; do [[ $all == *" $n "* ]] || echo "extra $n"; done
   echo end' 2>&1) || kept="the check didn't run: $kept"
+# an assignment the grep above can't see (indented, in a branch, after &&) would change the list unchecked
+unseen=$(grep -v '^[[:space:]]*#' "$here/central.sh" | grep -E '(^|[^A-Za-z0-9_])pro_keep\+?=' | grep -vE '^pro_keep\+?=' || true)
+[ -z "$unseen" ] || kept="a pro_keep line the pin doesn't run: $unseen"
 [ -n "$keep_lines" ] && [ "$kept" = end ] && echo "ok: the kept variables are exactly the pinned list, each matched" \
   || bad "the kept-variable list: ${kept:-no pro_keep lines in central.sh}"
 # and the match itself: a name at a line's end, with no space after it, is what spotless would leave
