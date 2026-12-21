@@ -194,40 +194,39 @@ or, for FAILED or none, delete those artifacts and re-run.
 GitHub API for `central-test.sh` and for a dry run started by hand (`CENTRAL_DRY_RUN=true` on a `workflow_dispatch`
 run). A release, started by its tag, can't: on GitHub Actions, central.sh refuses any of them anywhere else
 (`GITHUB_API_URL` but the runner's own `https://api.github.com`), and refuses `CENTRAL_DRY_RUN=true` there too. Every
-host must be https, but `http://127.0.0.1:<port>` in such a dry run: the fake Portal (below), a stub in the same job.
+host must be https, but `http://127.0.0.1:<port>` in such a dry run: the fake Portal below, a stub in the same job.
 (Not a self-signed certificate for 127.0.0.1: curl would trust it only through a CA setting, which central.sh's clean
 re-exec drops on purpose, or a CA put into the runner's trust store for the whole job. The loopback exception is one
 check a release can't reach, since a release can't set a host at all, and it adds no setting.) In a dry run the intent
 and id artifacts are `dryrun-<run id>-central-deployment-<version>[-id]`, and state-fetch looks for those alone: a dry
 run's marker never blocks a release, nor a release's a dry run. And a dry run uploads to `http://127.0.0.1[:<port>]` alone.
 
-**The fake-Portal harness** ([#1126](https://github.com/liberation-data/fornax4j/issues/1126)) lives on the branch
-`central-dryrun-harness`, kept for good: never delete it. Main's `release.yml` has no fake-Portal steps, so the file
-that holds the real secrets carries no fake-mode logic; on that branch, a `fake_portal` input runs the whole release
-workflow as a dry run, Maven Central steps included, against a stub on 127.0.0.1 (`.github/scripts/fake-central.py`,
-playing the Portal, repo1 and GitHub's artifacts API), with central.sh's dry-run support above and no secret, and a
-`fake-portal-verdict` job checks the outcome. **When central.sh or the Central steps of `release.yml` change**, rebase
-the branch onto main, push it (`git push --force-with-lease`), and dispatch all five scenarios, with `<version>` the
-changelog's top version:
+**A fake-Portal dry run** ([#1126](https://github.com/liberation-data/fornax4j/issues/1126)) runs the whole
+workflow as a dry run, Maven Central steps included, against a fake Portal: every job with Central steps (the three
+`*-central` jobs, publish, verify-central) starts `.github/scripts/fake-central.py` on 127.0.0.1, which plays the
+Portal, repo1 and GitHub's artifacts API, and those steps run for real against it with `CENTRAL_DRY_RUN=true`, dummy
+credentials and no secret. The `*-central` jobs still decide for the run as a dry run does (without the Portal token,
+so repo1 alone), and then ask the stub the same three questions. The signing build still runs (about 47 minutes): a
+fake run doesn't need the real signing, and gets no secret, so it signs with a key made in the job and thrown away;
+the bundle it uploads is the build's own, to the stub alone. verify-central skips the sample's builds, which would ask
+the real repo1 for what the stub "published". `fake-portal-verdict` fails the run when the outcome differs, and writes
+the table to its summary:
 
-```
-gh workflow run release.yml --ref central-dryrun-harness -f dry_run=true -f version=<version> -f fake_portal=throttle
-gh workflow run release.yml --ref central-dryrun-harness -f dry_run=true -f version=<version> -f fake_portal=post-5xx
-gh workflow run release.yml --ref central-dryrun-harness -f dry_run=true -f version=<version> -f fake_portal=stall
-gh workflow run release.yml --ref central-dryrun-harness -f dry_run=true -f version=<version> -f fake_portal=garbage
-gh workflow run release.yml --ref central-dryrun-harness -f dry_run=true -f version=<version> -f fake_portal=happy
-```
-
-Once post-5xx's run ends, `gh run rerun <run id> --failed` for its attempt 2. Read each run's logs (each Central step's
-answer and the stub's requests), not only the verdict. Each must show:
-
-| `fake_portal` | the stub | must show |
+| `fake_portal` | the stub | must give |
 |---|---|---|
 | `throttle` | 429 to every Portal and repo1 request | every Portal and repo1 step can't tell; publish fails at prepare, before any POST |
-| `post-5xx` | as `happy`, but the upload: read whole, then 502 | one POST, publish can't tell with the intent-without-id guidance, nothing sent again; the re-run's prepare finds the intent and stops, no POST |
-| `stall` | takes the connection and never answers | as throttle, each step ending by itself within its `timeout-minutes`, and each job's stub holding a request until its client hung up |
+| `post-5xx` | as `happy`, but the upload: read whole, then 502 | one POST, publish can't tell with the intent-without-id guidance, nothing sent again; re-run (attempt 2), prepare finds the intent and stops, no POST |
+| `stall` | takes the connection and never answers | the same as throttle, each step ending by itself within its `timeout-minutes`, and each job's stub holding a request until its client hung up |
 | `garbage` | 200 with a body that isn't JSON or has the wrong types; repo1 answers bytes that aren't HTTP | can't tell, as throttle |
 | `happy` | not published until the upload; then VALIDATING, PUBLISHING, PUBLISHED, and repo1 serves all | prepare absent, one POST, publishing; verify-central published and served |
+
+GitHub's artifacts API is played faithfully in every scenario, from this run's `dryrun-<run id>-` artifacts, so that
+each step meets the Portal's answer (and a re-run's attempt finds its earlier attempt's marker). Every step's limit
+holds the stub's stalls: the timings in the verdict come from GitHub's own record of the run's jobs. Dispatch one with
+`gh workflow run release.yml --ref <branch> -f dry_run=true -f version=<version> -f fake_portal=<scenario>` (each
+scenario has a concurrency group of its own, so all five can be dispatched together); for post-5xx's attempt 2, once
+the run ends, `gh run rerun <run id> --failed`. `fake_portal` is refused on a release and on a run by hand that isn't a
+dry run. `.github/scripts/fake-central-test.sh` (CI) plays each scenario locally the same way, in seconds.
 
 **The latest release only.** In the same commit, every `org.fornax4j` artifact there keeps only the versions the new
 BOM names, and the release's own: a natives jar an earlier release published stays while the BOM names it. Central

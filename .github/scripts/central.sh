@@ -79,15 +79,11 @@
 # dry run: a run started by hand (workflow_dispatch) with CENTRAL_DRY_RUN=true. A release (a tag) can't point them
 # anywhere else: there, setting the first two, or GITHUB_API_URL to anything but https://api.github.com, is a bad
 # setting. On GitHub Actions every host is https, but in that dry run, where a host may be http://127.0.0.1:<port>: the
-# fake Portal (fake-central.py), a stub in the same job. The dry-run support here (CENTRAL_DRY_RUN, the dryrun-<run id>-
-# artifacts, that loopback exception and the dry run's upload to the stub alone) is used by the fake-Portal harness,
-# which lives on the branch central-dryrun-harness (kept for good; RELEASING.md says when to run it). release.yml on
-# main sets none of it: no step, its own dry_run included, sets CENTRAL_DRY_RUN or a host. That loopback exception
-# rather than a self-signed certificate for 127.0.0.1, which curl would trust only through a CA setting the clean
-# re-exec drops (or a CA put into the runner's trust store for the whole job): the exception is one check, which a
-# release can't reach, as it can't set a host at all, and it adds no setting. Redirects are https anywhere. Off
-# Actions, CENTRAL_DRY_RUN=true names the artifacts as a dry run's too (for central-test.sh); on Actions it is refused
-# but in a run started by hand.
+# release workflow's fake Portal (fake-central.py), a stub in the same job. That rather than a self-signed certificate
+# for 127.0.0.1, which curl would trust only through a CA setting the clean re-exec drops (or a CA put into the
+# runner's trust store for the whole job): the exception is one check, which a release can't reach, as it can't set a
+# host at all, and it adds no setting. Redirects are https anywhere. Off Actions, CENTRAL_DRY_RUN=true names the
+# artifacts as a dry run's too (for central-test.sh); on Actions it is refused but in a run started by hand.
 # The temp dir is made in RUNNER_TEMP (a checked path), else /tmp.
 # Needs bash 5, curl, jq, base64, wc, tr, head and unzip, in /usr/bin or /bin.
 
@@ -244,9 +240,8 @@ parse_settings() {
   fi
   if [[ -n ${CENTRAL_PORTAL_URL:-} || -n ${REPO1_URL:-} || ( -n ${GITHUB_API_URL:-} && $GITHUB_API_URL != "$api" ) ]]; then
     # The hosts are fixed for a release. On GitHub Actions they may be replaced only in a run started by hand that sets
-    # CENTRAL_DRY_RUN=true (main's release.yml never does; the harness on branch central-dryrun-harness does); a
-    # release, which a tag starts, can't be pointed at another Portal, repository or GitHub API by any setting. The
-    # runner sets GITHUB_API_URL to the real one.
+    # CENTRAL_DRY_RUN=true (release.yml does only with its fake_portal input); a release, which a tag starts, can't be pointed
+    # at another Portal, repository or GitHub API by any setting. The runner sets GITHUB_API_URL to the real one.
     if [[ $actions == yes && $dry == no ]]; then
       cant "CENTRAL_PORTAL_URL, REPO1_URL and GITHUB_API_URL (but https://api.github.com) may be set only in a dry run started by hand"
     fi
