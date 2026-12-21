@@ -18,10 +18,11 @@ if [ -e "$d/hang" ]; then echo \$\$ > "$d/hung"; exec "$real_sleep" 300; fi
 [ "\$n" -ge "\$(cat "$d/pass")" ] || { echo "Could not GET 'https://repo.example/a.pom'. Received status code 429"; exit 1; }
 echo "BUILD SUCCESSFUL"
 EOF
-printf '#!/bin/sh\nexit 0\n' > "$t/samples/hello-fornax/gradlew"
+printf '#!/bin/sh\necho "sample $*" >> "%s/args"\n' "$d" > "$t/samples/hello-fornax/gradlew"
 # Maven's fetch: the release's own files, which the fetch deletes after, and another's, which it keeps
 cat > "$d/bin/mvn" <<EOF
 #!/bin/sh
+echo "mvn \$*" >> "$d/args"
 mkdir -p "$d/runner/m2/org/fornax4j/fornax-bom" "$d/runner/m2/org/other"
 EOF
 # the waits, logged and not waited
@@ -50,6 +51,10 @@ run() {   # run <name> <budget> <passes on try> <expected exit> <expected text> 
 run "passes on try 3" 100000 3 0 "Fetched on try 3" 3 "60 120 "
 grep -qx -- "--no-daemon -Pversion=1.2.3 -Pfornax.natives.central=true -Pfornax.onnxruntime.central=true -Pfornax.ffmpeg.central=true --info resolveDependencies spotlessCheck" "$d/args" \
     || { echo "FAILED: gradlew's arguments: $(cat "$d/args")"; fail=1; }
+# and, after the try that passes, the sample's own wrapper and Maven, into the runner's repository
+[ "$(grep -v -- -Pversion= "$d/args")" = "sample --no-daemon --info -p samples/hello-fornax help
+mvn -B -ntp -f samples/hello-fornax/pom.xml org.apache.maven.plugins:maven-dependency-plugin:3.8.1:resolve-plugins -Dmaven.repo.local=$d/runner/m2" ] \
+    || { echo "FAILED: the sample's and Maven's fetches: $(cat "$d/args")"; fail=1; }
 [ ! -e "$d/runner/m2/org/fornax4j" ] && [ -d "$d/runner/m2/org/other" ] \
     || { echo "FAILED: the release's own Maven files, deleted, and only those"; fail=1; }
 grep -q "status code 429" <<< "$out" || { echo "FAILED: a failed try shows what the servers answered"; fail=1; }

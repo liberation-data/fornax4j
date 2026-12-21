@@ -392,7 +392,7 @@ jobs:
     needs: [version, natives-central, onnxruntime-central, ffmpeg-central]
     runs-on: ubuntu-24.04
     # The fetch's 40 minutes (release-deps.sh) and its last stop's 30 s, at most 5 for the warm cache's restore, 10 for
-    # this run's save, 3 for each of its three lookups and the 5-minute wait between the last two: 72, with room for
+    # this run's save, 3 for each of its three lookups and the 5-minute wait between the last two: 70, with room for
     # the checkout and Java.
     timeout-minutes: 85
     env:
@@ -455,8 +455,12 @@ jobs:
           restore-keys: |
             ${{ steps.warm-key.outputs.prefix }}
             release-deps-
+      # Also when it restored nothing: actions/cache reports a failed download or extraction only as a warning and a
+      # miss, which can leave part of an archive behind.
       - name: Start cold
-        if: steps.cached.outputs.cache-hit != 'true' && steps.warm.outcome == 'failure'
+        if: >-
+          steps.cached.outputs.cache-hit != 'true'
+          && (steps.warm.outcome == 'failure' || steps.warm.outputs.cache-matched-key == '')
         run: rm -rf ~/.gradle/caches/modules-2 ~/.gradle/wrapper/dists "$RUNNER_TEMP/m2"
 
       - name: Fetch them

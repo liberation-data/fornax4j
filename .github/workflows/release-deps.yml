@@ -116,8 +116,10 @@ jobs:
           restore-keys: |
             ${{ steps.key.outputs.prefix }}
             release-deps-
+      # Also when it restored nothing: actions/cache reports a failed download or extraction only as a warning and a
+      # miss, which can leave part of an archive behind, for the save to keep.
       - name: Start cold
-        if: steps.warm.outcome == 'failure'
+        if: steps.warm.outcome == 'failure' || steps.warm.outputs.cache-matched-key == ''
         run: rm -rf ~/.gradle/caches/modules-2 ~/.gradle/wrapper/dists "$RUNNER_TEMP/m2"
 
       # An exact hit has everything this key resolves, and a key is saved only once.
