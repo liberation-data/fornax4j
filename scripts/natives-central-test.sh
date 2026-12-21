@@ -147,6 +147,9 @@ rm -rf "$d/mirror" "$d/central/org/fornax4j/fornax-onnxruntime-macos-aarch64"; e
 [ ! -e "$d/mirror/org/fornax4j/fornax-onnxruntime-macos-aarch64/$v/fornax-onnxruntime-macos-aarch64-$v.jar" ] \
   || { echo "FAILED: mirror kept a 404"; exit 1; }
 touch "$d/throttled"; expect 2 "couldn't tell" mirror "$d/mirror"; rm "$d/throttled"
+# ... its fetches out of one budget: none left, couldn't tell before asking
+out=$(NATIVES_PROPERTIES=$d/onnxruntime.properties CENTRAL_BUDGET=0 "$here/natives-central.sh" onnxruntime mirror "$d/mirror" 2>&1) && rc=0 || rc=$?
+[ "$rc" = 2 ] && [[ $out == *"past this mirror's budget"* ]] || { echo "FAILED: mirror out of budget: $rc $out"; exit 1; }
 # ... and inputs, on a pull request, never takes it
 rm -rf "$d/central"; props; PORTAL_ANSWER=yes expect 0 "isn't on Maven Central" inputs
 # portal: the Central Portal, asked about each platform's jar (the token's step), answering as central.sh does

@@ -166,8 +166,9 @@ jobs:
     name: Natives on Maven Central?
     needs: version
     runs-on: ubuntu-24.04
-    # the Portal's step (7), the kept one (5) and the check's (25); in a fake-Portal run, the same three again
-    timeout-minutes: ${{ needs.version.outputs.fake_portal != 'off' && 80 || 40 }}
+    # the Portal's step (7), the kept one (5) and the check's (25); in a fake-Portal run, the kept one and the check's,
+    # the stub's start (11, the mirror's fetches), then the same three again against the stub
+    timeout-minutes: ${{ needs.version.outputs.fake_portal != 'off' && 90 || 40 }}
     # actions: read, for central.sh state-fetch to list this repository's artifacts by name
     permissions:
       contents: read
@@ -217,12 +218,15 @@ jobs:
         with:
           pattern: ${{ needs.version.outputs.artifact_prefix }}central-deployment-*
           path: ${{ runner.temp }}/fake-central/artifacts
+      # (the mirror's fetches share one budget of 10 minutes, inside the step's 11)
       - name: Start the fake Central
         if: needs.version.outputs.fake_portal != 'off'
+        timeout-minutes: 11
         env:
           FAKE_PORTAL: ${{ needs.version.outputs.fake_portal }}
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           ON_CENTRAL: ${{ steps.check.outputs.on_central }}
+          CENTRAL_BUDGET: 600
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/fake-central"
@@ -452,8 +456,9 @@ jobs:
     name: ONNX Runtime's jars on Maven Central?
     needs: version
     runs-on: ubuntu-24.04
-    # the Portal's step (7), the kept one (5) and the check's (25); in a fake-Portal run, the same three again
-    timeout-minutes: ${{ needs.version.outputs.fake_portal != 'off' && 80 || 40 }}
+    # the Portal's step (7), the kept one (5) and the check's (25); in a fake-Portal run, the kept one and the check's,
+    # the stub's start (11, the mirror's fetches), then the same three again against the stub
+    timeout-minutes: ${{ needs.version.outputs.fake_portal != 'off' && 90 || 40 }}
     # actions: read, for central.sh state-fetch to list this repository's artifacts by name
     permissions:
       contents: read
@@ -503,12 +508,15 @@ jobs:
         with:
           pattern: ${{ needs.version.outputs.artifact_prefix }}central-deployment-*
           path: ${{ runner.temp }}/fake-central/artifacts
+      # (the mirror's fetches share one budget of 10 minutes, inside the step's 11)
       - name: Start the fake Central
         if: needs.version.outputs.fake_portal != 'off'
+        timeout-minutes: 11
         env:
           FAKE_PORTAL: ${{ needs.version.outputs.fake_portal }}
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           ON_CENTRAL: ${{ steps.check.outputs.on_central }}
+          CENTRAL_BUDGET: 600
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/fake-central"
@@ -587,8 +595,9 @@ jobs:
     name: ffmpeg's jars on Maven Central?
     needs: version
     runs-on: ubuntu-24.04
-    # the Portal's step (7), the kept one (5) and the check's (25); in a fake-Portal run, the same three again
-    timeout-minutes: ${{ needs.version.outputs.fake_portal != 'off' && 80 || 40 }}
+    # the Portal's step (7), the kept one (5) and the check's (25); in a fake-Portal run, the kept one and the check's,
+    # the stub's start (11, the mirror's fetches), then the same three again against the stub
+    timeout-minutes: ${{ needs.version.outputs.fake_portal != 'off' && 90 || 40 }}
     # actions: read, for central.sh state-fetch to list this repository's artifacts by name
     permissions:
       contents: read
@@ -638,12 +647,15 @@ jobs:
         with:
           pattern: ${{ needs.version.outputs.artifact_prefix }}central-deployment-*
           path: ${{ runner.temp }}/fake-central/artifacts
+      # (the mirror's fetches share one budget of 10 minutes, inside the step's 11)
       - name: Start the fake Central
         if: needs.version.outputs.fake_portal != 'off'
+        timeout-minutes: 11
         env:
           FAKE_PORTAL: ${{ needs.version.outputs.fake_portal }}
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           ON_CENTRAL: ${{ steps.check.outputs.on_central }}
+          CENTRAL_BUDGET: 600
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/fake-central"
@@ -1586,7 +1598,8 @@ jobs:
   #   post-5xx                  one POST, answered 502: publish can't tell, with the intent-without-id guidance, and
   #                             sends nothing again; re-run, its next attempt finds the intent, and sends no POST
   #   happy                     prepare absent, one POST, publishing; verify-central: published and served
-  # In every scenario, each Central step ends by itself within its timeout-minutes (a stall's point).
+  # In every scenario, each Central step ends by itself within its timeout-minutes (a stall's point: there, each job's
+# stub must have held a request until its client hung up).
   fake-portal-verdict:
     name: Fake Portal verdict (${{ needs.version.outputs.fake_portal }})
     needs: [version, natives-central, onnxruntime-central, ffmpeg-central, publish, verify-central]
