@@ -128,6 +128,17 @@ jobs:
           grep -Eq '^distributionSha256Sum=[0-9a-f]{64}$' "$w" || { echo "$w pins no distributionSha256Sum"; exit 1; }
           cmp "$w" "samples/hello-fornax/$w" || { echo "the sample's wrapper differs from the root's"; exit 1; }
 
+      # Gradle's dependency verification (#1166): every artifact a build resolves, plugins included, must be in
+      # gradle/verification-metadata.xml with its SHA-256, or the build fails. Resolved before the build, so a dependency
+      # added or bumped without regenerating the file fails here, and verification-hint.sh (tested first) says to run
+      # scripts/update-verification-metadata.sh. The sample's own file is checked where the sample builds, below.
+      - name: Check dependency checksums
+        run: |
+          shellcheck -S warning .github/scripts/verification-hint.sh .github/scripts/verification-hint-test.sh \
+              scripts/update-verification-metadata.sh
+          .github/scripts/verification-hint-test.sh
+          .github/scripts/verification-hint.sh ./gradlew --no-daemon resolveDependencies
+
       # The format check (.editorconfig, and the spotless block in build.gradle): unused imports, tab indents, trailing
       # whitespace and final newlines. First, so a formatting slip fails in seconds, by name. `build` runs it again as
       # part of `check`, which costs nothing once it has passed. Fix with ./gradlew spotlessApply.
@@ -193,7 +204,7 @@ jobs:
       - name: Build the sample against it
         run: |
           set -euo pipefail
-          samples/hello-fornax/gradlew --no-daemon -p samples/hello-fornax installDist -PfornaxLocal=true -PfornaxVersion="$VERSION" -Dmaven.repo.local="$RUNNER_TEMP/m2"
+          .github/scripts/verification-hint.sh samples/hello-fornax/gradlew --no-daemon -p samples/hello-fornax installDist -PfornaxLocal=true -PfornaxVersion="$VERSION" -Dmaven.repo.local="$RUNNER_TEMP/m2"
           mvn -B -q -f samples/hello-fornax/pom.xml compile $RESOLVE -DoutputFile="$RUNNER_TEMP/maven-deps.txt" -Dfornax.version="$VERSION" -Dmaven.repo.local="$RUNNER_TEMP/m2"
           # fornax-natives' OS profiles, not the sample's POM, bring in this machine's natives jar
           grep -q 'org.fornax4j:fornax-natives-linux-x86_64-vulkan:jar' "$RUNNER_TEMP/maven-deps.txt" \
