@@ -22,6 +22,13 @@
 #   that what passes the pull request doesn't stop the release after the tag (a version Central has from other inputs, a
 #   pin missing, unlike Central's jar or left from an earlier version, a platform added without a new version). The same
 #   exits, without on_central: it downloads each jar Central has at artifact.version.
+# natives-central.sh <natives> kept
+#   The release's step before check, with GH_TOKEN (actions: read) and RELEASE_VERSION (the release's version): whether
+#   any run of this repository kept an upload that may carry these jars (.github/scripts/central.sh state-fetch). The
+#   jars at artifact.version go to Central only inside a release's one bundle, whose intent marker and deployment id are
+#   kept as central-deployment-<release version>[-id]: so it asks for RELEASE_VERSION's, and for the engines' natives,
+#   whose artifact.version is the release that first published them, for artifact.version's too. Writes kept=none (no
+#   run kept any) or kept=found to $GITHUB_OUTPUT; exits non-zero when it can't tell.
 # natives-central.sh <natives> pins <maven repository>
 #   The artifact.sha256.<platform> lines for the jars at artifact.version in a local Maven repository (the release's
 #   signed one, after it built them), for the commit that records them.
@@ -36,28 +43,39 @@
 # when it is there, and a plain 404 says it isn't. With PORTAL_ANSWER (portal's answer, from the step before; check
 # only) they ask the Portal's word instead: no is none there, and nothing is downloaded; yes is all there, and each
 # is downloaded, a 404 then being couldn't tell (repo1 doesn't serve it yet); mixed stops the release. Empty: the
-# Portal couldn't tell, and repo1 decides alone (#1126). Downloads share one budget of 20 minutes, which fits the job's
+# Portal couldn't tell, and repo1 decides alone (#1126). Either way "none there" (on_central=false) needs KEPT_ANSWER=none
+# as well (kept's answer, from the step before): the Portal's no and repo1's 404 can't see a deployment still on its
+# way, so a kept upload of this release (or, for the engines' natives, of the release artifact.version names) is
+# couldn't tell, exit 2, with what to look at; so is an empty KEPT_ANSWER (kept couldn't tell). Another release's bundle
+# could carry these jars at artifact.version only while that release is unfinished; Central would then refuse this
+# release's deployment of the same files (FAILED), never take them twice. Downloads share one budget of 20 minutes, which fits the job's
 # limit, and wait out repo1's 429s within it: Retry-After when given, else gaps growing to 3 minutes. A 429 to the end
 # is exit 2, never "not there". No step that runs this with check or inputs has the Portal token.
 #
+# Every line it logs goes through central.sh say, the one sanitiser: values from the properties file and the jars (a
+# SOURCE.txt line) never reach the log raw. SOURCE.txt is read capped at 64 KiB, NULs dropped.
+#
 # Needs curl, jq, unzip and sha256sum (or shasum). NATIVES_PROPERTIES (in place of the properties file) and
-# CENTRAL_BUDGET (the budget, in seconds) are for the test; REPO1_URL passes to central.sh.
+# CENTRAL_BUDGET (the budget, in seconds) are for the test; REPO1_URL, CENTRAL_PORTAL_URL and GITHUB_API_URL pass to
+# central.sh.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+central=$here/../.github/scripts/central.sh
+# say [error|warning|notice] <text>: one line on stderr, through central.sh's sanitiser
+say() { "$central" say "$@" || exit 2; }
 natives=${1:-}
 case $natives in
   onnxruntime) title="ONNX Runtime" ;;
   ffmpeg) title=FFmpeg ;;
   natives) title="Fornax4j natives" ;;
-  *) echo "usage: natives-central.sh onnxruntime|ffmpeg|natives check | portal | inputs | pins <maven repository>"; exit 2 ;;
+  *) say error "usage: natives-central.sh onnxruntime|ffmpeg|natives check | portal | kept | inputs | pins <maven repository>"; exit 2 ;;
 esac
 shift
 artifact=fornax-$natives
 if [ "$natives" = natives ]; then props=${NATIVES_PROPERTIES:-$here/../native/natives.properties}
 else props=${NATIVES_PROPERTIES:-$here/../native/$natives/$natives.properties}; fi
-central=$here/../.github/scripts/central.sh
 budget=${CENTRAL_BUDGET:-1200}
-[[ $budget =~ ^[0-9]{1,6}$ ]] || { echo "::error::CENTRAL_BUDGET must be a whole number of seconds"; exit 2; }
+[[ $budget =~ ^[0-9]{1,6}$ ]] || { say error "CENTRAL_BUDGET must be a whole number of seconds"; exit 2; }
 deadline=$(( $(date +%s) + 10#$budget ))
 
 get() { awk -v k="$1" 'index($0, k "=") == 1 { print substr($0, length(k) + 2) }' "$props"; }
@@ -74,26 +92,29 @@ lib_of() {
 # the SHA-256 of a jar's libraries (above); fails when the jar hasn't got the one it always has
 lib_sha() {
   local jar=$1 dir="org/fornax4j/natives/$2/" files f
-  unzip -Z1 "$jar" "$(lib_of "$2")" > /dev/null 2>&1 || return 1
-  if [ "$natives" = natives ]; then unzip -p "$jar" "$(lib_of "$2")" | sha256; return; fi
-  files=$(unzip -Z1 "$jar" 2> /dev/null | grep "^${dir}[^/]\{1,\}\$" | LC_ALL=C sort)
-  if [ "$(wc -l <<< "$files")" = 1 ]; then unzip -p "$jar" "$files" | sha256; return; fi
-  for f in $files; do printf '%s  %s\n' "$(unzip -p "$jar" "$f" | sha256)" "${f#"$dir"}"; done | sha256
+  unzip -Z1 "$jar" "$(lib_of "$2")" > /dev/null 2>&1 < /dev/null || return 1
+  if [ "$natives" = natives ]; then unzip -p "$jar" "$(lib_of "$2")" < /dev/null | sha256; return; fi
+  files=$(unzip -Z1 "$jar" 2> /dev/null < /dev/null | grep "^${dir}[^/]\{1,\}\$" | LC_ALL=C sort)
+  if [ "$(wc -l <<< "$files")" = 1 ]; then unzip -p "$jar" "$files" < /dev/null | sha256; return; fi
+  for f in $files; do printf '%s  %s\n' "$(unzip -p "$jar" "$f" < /dev/null | sha256)" "${f#"$dir"}"; done | sha256
 }
 
-[ -f "$props" ] || { echo "no $props"; exit 2; }
+[ -f "$props" ] || { say error "no $props"; exit 2; }
 v=$(get artifact.version)
-[ -n "$v" ] || { echo "$props has no artifact.version"; exit 2; }
+[ -n "$v" ] || { say error "$props has no artifact.version"; exit 2; }
+# they go into paths, URLs and the log: a Maven version and platform names, nothing else
+[[ $v =~ ^[0-9A-Za-z_][0-9A-Za-z_.-]{0,63}$ ]] || { say error "$props: artifact.version isn't a version"; exit 2; }
 read -ra platforms <<< "$(get platforms | tr ',' ' ')"
-[ "${#platforms[@]}" -gt 0 ] || { echo "$props has no platforms"; exit 2; }
+[ "${#platforms[@]}" -gt 0 ] || { say error "$props has no platforms"; exit 2; }
+for p in "${platforms[@]}"; do [[ $p =~ ^[a-z0-9][a-z0-9_-]{0,39}$ ]] || { say error "$props: platforms has a name that isn't a platform"; exit 2; }; done
 
 case ${1:-} in
   pins)
     repo=${2:?usage: natives-central.sh <natives> pins <maven repository>}
     for p in "${platforms[@]}"; do
       jar="$repo/org/fornax4j/$artifact-$p/$v/$artifact-$p-$v.jar"
-      [ -f "$jar" ] || { echo "no $jar" >&2; exit 1; }
-      sha=$(lib_sha "$jar" "$p") || { echo "$jar has no $(lib_of "$p")" >&2; exit 1; }
+      [ -f "$jar" ] || { say "no $jar"; exit 1; }
+      sha=$(lib_sha "$jar" "$p") || { say "$jar has no $(lib_of "$p")"; exit 1; }
       echo "artifact.sha256.$p=$sha"
     done
     exit 0 ;;
@@ -101,17 +122,35 @@ case ${1:-} in
     artifacts=()
     for p in "${platforms[@]}"; do artifacts+=("$artifact-$p"); done
     exec "$central" published org.fornax4j "$v" "${artifacts[@]}" ;;
+  kept)
+    # central.sh checks RELEASE_VERSION as a version (and refuses anything else); the answers come from its output file
+    versions=("${RELEASE_VERSION:-}")
+    if [ "$natives" = natives ] && [ "$v" != "${RELEASE_VERSION:-}" ]; then versions+=("$v"); fi
+    tmp=$(mktemp -d) || exit 2; trap 'rm -rf "${tmp:?}"' EXIT
+    kept=none i=0
+    for rv in "${versions[@]}"; do
+      i=$(( i + 1 )); : > "$tmp/answer"
+      GITHUB_OUTPUT=$tmp/answer "$central" state-fetch "$rv" "$tmp/state-$i" > /dev/null || true
+      case $(head -c 64 "$tmp/answer") in
+        answer=none) ;;
+        answer=found) kept=found; say warning "A run of this repository kept an upload of Fornax4j $rv, whose deployment may carry $artifact-* $v" ;;
+        *) say error "couldn't tell whether any run kept an upload of Fornax4j $rv; run it again"; exit 2 ;;
+      esac
+    done
+    echo "kept=$kept"
+    [ -z "${GITHUB_OUTPUT:-}" ] || echo "kept=$kept" >> "$GITHUB_OUTPUT"
+    exit 0 ;;
   check | inputs) mode=$1 ;;
-  *) echo "usage: natives-central.sh onnxruntime|ffmpeg|natives check | portal | inputs | pins <maven repository>"; exit 2 ;;
+  *) say error "usage: natives-central.sh onnxruntime|ffmpeg|natives check | portal | kept | inputs | pins <maven repository>"; exit 2 ;;
 esac
 
 tmp=$(mktemp -d) || exit 2; trap 'rm -rf "${tmp:?}"' EXIT
 fail=0
-problem() { echo "::error::$artifact-$p $v on Maven Central $1"; fail=1; }
+problem() { say error "$artifact-$p $v on Maven Central $1"; fail=1; }
 # the seconds left of the budget; exits 2 when none are
 left() {
   local s=$(( deadline - $(date +%s) ))
-  (( s > 0 )) || { echo "::error::Maven Central kept us waiting past this check's budget; run it again" >&2; exit 2; }
+  (( s > 0 )) || { say error "Maven Central kept us waiting past this check's budget; run it again"; exit 2; }
   echo "$s"
 }
 # $artifact-$p's jar from repo1.maven.org into $tmp/$p.jar (central.sh fetch, which waits out throttling within what is
@@ -123,10 +162,10 @@ fetch() {
   s=$(left) || exit 2
   : > "$tmp/answer"
   GITHUB_OUTPUT=$tmp/answer CENTRAL_BUDGET=$s "$central" fetch org.fornax4j "$artifact-$p" "$v" "$tmp/$p.jar" > /dev/null || true
-  case $(cat "$tmp/answer") in
+  case $(head -c 64 "$tmp/answer") in
     answer=fetched) [ -f "$tmp/$p.jar" ] || exit 2; return 0 ;;
     answer=absent) return 1 ;;
-    *) echo "::error::couldn't tell whether $artifact-$p $v is on Maven Central; run it again"; exit 2 ;;
+    *) say error "couldn't tell whether $artifact-$p $v is on Maven Central; run it again"; exit 2 ;;
   esac
 }
 # a problem for each line of $tmp/$p.jar's SOURCE.txt that isn't the pinned version, repository, commit and inputs
@@ -134,9 +173,11 @@ fetch() {
 check_source() {
   local source line k keys=(repository:source.repository commit:source.commit inputs:artifact.inputs) first
   if [ "$natives" = natives ]; then
-    source=$(unzip -p "$tmp/$p.jar" "org/fornax4j/natives/$p/SOURCE.txt" 2> /dev/null); first="$title $v"; keys=(inputs:artifact.inputs)
+    source=$(unzip -p "$tmp/$p.jar" "org/fornax4j/natives/$p/SOURCE.txt" 2> /dev/null < /dev/null | head -c 65536 | tr -d '\000')
+    first="$title $v"; keys=(inputs:artifact.inputs)
   else
-    source=$(unzip -p "$tmp/$p.jar" "META-INF/$natives/SOURCE.txt" 2> /dev/null); first="$title $(get version)"
+    source=$(unzip -p "$tmp/$p.jar" "META-INF/$natives/SOURCE.txt" 2> /dev/null < /dev/null | head -c 65536 | tr -d '\000')
+    first="$title $(get version)"
   fi
   [[ $(head -1 <<< "$source") == "$first"[,:]* ]] || problem "isn't $first: its SOURCE.txt starts '$(head -1 <<< "$source")'"
   for k in "${keys[@]}"; do
@@ -154,20 +195,20 @@ case $portal_answer in
   yes | no | '') ;;
   mixed)
     # Central takes a release as one deployment, so this is a platform added without a new artifact.version.
-    echo "::error::The Central Portal has published $artifact $v for some of ${platforms[*]} but not all: raise artifact.version"
+    say error "The Central Portal has published $artifact $v for some of ${platforms[*]} but not all: raise artifact.version"
     exit 1 ;;
-  *) echo "::error::PORTAL_ANSWER is yes, no, mixed or empty"; exit 2 ;;
+  *) say error "PORTAL_ANSWER is yes, no, mixed or empty"; exit 2 ;;
 esac
 case $portal_answer in
-  yes) echo "The Central Portal says every $artifact-* $v is published" ;;
-  no) echo "The Central Portal says no $artifact-* $v is published" ;;
-  *) [ "$mode" = inputs ] || echo "The Central Portal couldn't tell: asking repo1.maven.org alone" ;;
+  yes) say "The Central Portal says every $artifact-* $v is published" ;;
+  no) say "The Central Portal says no $artifact-* $v is published" ;;
+  *) [ "$mode" = inputs ] || say "The Central Portal couldn't tell: asking repo1.maven.org alone" ;;
 esac
 there=() missing=()
 for p in "${platforms[@]}"; do
   case $portal_answer in
     no) missing+=("$p") ;;
-    yes) fetch || { echo "::error::The Central Portal says $artifact-$p $v is published, but repo1.maven.org doesn't serve it yet; run it again"; exit 2; }
+    yes) fetch || { say error "The Central Portal says $artifact-$p $v is published, but repo1.maven.org doesn't serve it yet; run it again"; exit 2; }
          there+=("$p") ;;
     *) if fetch; then there+=("$p"); else missing+=("$p"); fi ;;
   esac
@@ -176,17 +217,30 @@ done
 if [ "${#there[@]}" = 0 ]; then
   # Pins beside a version Central hasn't got were recorded for an earlier one, and left when it was bumped.
   if [ "$pinned" != 0 ]; then
-    echo "::error::$natives.properties pins artifact.sha256 lines, but Maven Central has no jars at artifact.version $v: delete those lines, which are for an earlier version"
+    say error "$natives.properties pins artifact.sha256 lines, but Maven Central has no jars at artifact.version $v: delete those lines, which are for an earlier version"
     exit 1
   fi
-  echo "$artifact-* $v isn't on Maven Central: the release builds it from source and publishes it."
-  echo "Then record the lines it prints (RELEASING.md)."
+  # Not there now, but maybe on its way: an upload kept by a run of this release (or the one artifact.version names)
+  # is couldn't tell, as for the main release (central.sh prepare)
+  if [ "$mode" = check ]; then
+    case ${KEPT_ANSWER:-} in
+      none) ;;
+      found)
+        say error "Maven Central hasn't got $artifact-* $v, but a run of this repository kept an upload that may carry them (couldn't tell). On central.sonatype.com, Publish, Deployments, find the deployments named fornax4j-${RELEASE_VERSION:-<version>}$([ "$natives" = natives ] && printf ' or fornax4j-%s' "$v")"
+        say "  PUBLISHED, PUBLISHING, VALIDATED, VALIDATING or PENDING: wait until it is PUBLISHED, then re-run: Central then has them."
+        say "  FAILED, or none at all: delete the artifacts central-deployment-<version> and central-deployment-<version>-id of that version (Actions, the run that kept them, Artifacts), then re-run."
+        exit 2 ;;
+      *) say error "couldn't tell whether any run kept an upload of these jars (KEPT_ANSWER is '${KEPT_ANSWER:-}'); run it again"; exit 2 ;;
+    esac
+  fi
+  say "$artifact-* $v isn't on Maven Central: the release builds it from source and publishes it."
+  say "Then record the lines it prints (RELEASING.md)."
   output false
   exit 0
 fi
 if [ "${#missing[@]}" != 0 ]; then
   # Central takes a release as one deployment, so this is a platform added without a new artifact.version.
-  echo "::error::Maven Central has $artifact $v for ${there[*]} but not for ${missing[*]}: raise artifact.version"
+  say error "Maven Central has $artifact $v for ${there[*]} but not for ${missing[*]}: raise artifact.version"
   exit 1
 fi
 
@@ -202,5 +256,5 @@ for p in "${platforms[@]}"; do
   check_source
 done
 [ "$fail" = 0 ] || exit 1
-echo "$artifact-* $v is on Maven Central for ${platforms[*]}, and each is the jar pinned here: the release doesn't build or publish it."
+say "$artifact-* $v is on Maven Central for ${platforms[*]}, and each is the jar pinned here: the release doesn't build or publish it."
 output true

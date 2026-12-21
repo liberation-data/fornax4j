@@ -67,9 +67,11 @@ mkdir "$d/bin"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/argv"\nexec %s "$@"\n' "$d" "$(command -v curl)" > "$d/bin/curl"
 chmod +x "$d/bin/curl"
 
-export PATH="$d/bin:$PATH" CENTRAL_PORTAL_URL=$base REPO1_URL=$base/maven2 GITHUB_API_URL=$base \
+# central.sh runs itself again with PATH=/usr/bin:/bin; off Actions CENTRAL_TEST_PATH goes before it
+export CENTRAL_TEST_PATH="$d/bin" CENTRAL_PORTAL_URL=$base REPO1_URL=$base/maven2 GITHUB_API_URL=$base \
        CENTRAL_BUDGET=10 CENTRAL_BACKOFF=0 CENTRAL_BACKOFF_MAX=1 GITHUB_REPOSITORY=org/repo GITHUB_RUN_ID=77 GITHUB_RUN_ATTEMPT=1
 creds=(CENTRAL_PORTAL_USERNAME=user CENTRAL_PORTAL_PASSWORD=secret-pass)
+gh=(GH_TOKEN=ghs_SECRETgithubTOKEN)
 bearer=$(printf user:secret-pass | base64 -w0)
 id=0123abcd-4567-89ef-0123-456789abcdef
 # what no line of output may hold: the token, the GitHub token, any body text, a Retry-After's raw value, an injected
@@ -155,13 +157,22 @@ run "exists: a file type it doesn't know" 64 - "usage:" -- exists org.example th
 run "exists: another host in a release" 2 - "only in a dry run" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=release CENTRAL_DRY_RUN=true -- exists org.example thing 1.0
 run "exists: another host by hand, not a dry run" 2 - "only in a dry run" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch -- exists org.example thing 1.0
 [ ! -s "$d/log" ] || bad "a refused host was still asked"
-run "exists: another host in a dry run" 0 yes "(repo1.maven.org)" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch CENTRAL_DRY_RUN=true -- exists org.example thing 1.0
+# ... and on Actions, every host is https, a dry run's too: a plain http one is refused before any request
+run "exists: an http host in a dry run" 2 - "must be https" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch CENTRAL_DRY_RUN=true -- exists org.example thing 1.0
+[ ! -s "$d/log" ] || bad "an http host was asked on Actions"
+# GITHUB_API_URL as the others (#1126 review): on Actions the runner's https://api.github.com, or a dry run's
+run "state-fetch: another GitHub API in a release" 2 - "only in a dry run" "${gh[@]}" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=release CENTRAL_PORTAL_URL= REPO1_URL= -- state-fetch 1.2.3 "$d/state"
+run "state-fetch: another GitHub API by hand, not a dry run" 2 - "only in a dry run" "${gh[@]}" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch CENTRAL_PORTAL_URL= REPO1_URL= -- state-fetch 1.2.3 "$d/state"
+[ ! -s "$d/log" ] || bad "another GitHub API was asked in a release"
+# an https host in a dry run passes the gate (and, nothing listening there, can't tell)
+run "exists: an https host in a dry run" 2 - "isn't saying it's not there" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch CENTRAL_DRY_RUN=true \
+    CENTRAL_PORTAL_URL=https://127.0.0.1:1 REPO1_URL=https://127.0.0.1:1/maven2 GITHUB_API_URL=https://127.0.0.1:1 CENTRAL_BUDGET=2 CENTRAL_BACKOFF=1 -- exists org.example thing 1.0
 run "exists: a host that isn't a URL" 2 - "plain http(s) URL" REPO1_URL='http://x/$(id)' -- exists org.example thing 1.0
 # a crash: mktemp dies (central.sh stops where it was), or base64 dies making the token's config
 mkdir "$d/crash"; printf '#!/bin/sh\nkill -SEGV $$\n' > "$d/crash/mktemp"; chmod +x "$d/crash/mktemp"
-run "exists: a crash" nonzero - "stopped at line" PATH="$d/crash:$PATH" -- exists org.example thing 1.0
+run "exists: a crash" nonzero - "stopped at line" CENTRAL_TEST_PATH="$d/crash:$d/bin" -- exists org.example thing 1.0
 rm "$d/crash/mktemp"; printf '#!/bin/sh\nkill -SEGV $$\n' > "$d/crash/base64"; chmod +x "$d/crash/base64"
-run "exists: base64 crashing on the token" 2 - "curl config couldn't be made" "${creds[@]}" PATH="$d/crash:$PATH" -- exists org.example thing 1.0
+run "exists: base64 crashing on the token" 2 - "curl config couldn't be made" "${creds[@]}" CENTRAL_TEST_PATH="$d/crash:$d/bin" -- exists org.example thing 1.0
 [ ! -s "$d/log" ] || bad "asked after a crash: $(cat "$d/log")"
 # a kill, in the middle of a stalled request: no answer, at once
 for sig in TERM KILL; do
@@ -195,7 +206,6 @@ run "fetch: throttled to the end" 2 - "last answered 429" CENTRAL_BUDGET=2 CENTR
 : > "$d/script"
 
 # --- state-fetch: what any run kept of this version's upload ---------------------------------------------------------------
-gh=(GH_TOKEN=ghs_SECRETgithubTOKEN)
 listing() {   # listing <name> [<artifact id> <expired>]...
   local name=$1 items=() ; shift
   while (( $# )); do items+=("{\"id\": $1, \"name\": \"$name\", \"expired\": $2}"); shift 2; done
@@ -307,14 +317,26 @@ run "publish: a stalled upload" 2 - "may or may not have taken" "${creds[@]}" CE
 fresh; printf 'run=77 attempt=1\n' > "$d/state/intent"
 answers '{"code": 201, "body": "<html>BODY-MARKER</html>"}'
 run "publish: an upload answer that isn't an id" 2 - "may or may not have taken" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
-# a 429 on the upload took nothing: asked again
-answers '{"code": 429, "body": "", "retry": 0}' '{"code": 201, "body": "'"$id"'"}' "$(st PUBLISHED)"
-run "publish: a 429 on the upload, then taken" 0 published "is PUBLISHED" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
-[ "$(uploads)" = 2 ] || bad "a throttled upload: $(uploads) POSTs, not 2"
-# refused: nothing taken
+# a 429 on the upload: the bundle is POSTed once and never again, on any answer (#1126 review: it was POSTed twice)
 fresh; printf 'run=77 attempt=1\n' > "$d/state/intent"
-answers '{"code": 401, "body": "BODY-MARKER"}'
-run "publish: refused" 0 refused "refused the upload (answered 401)" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+answers '{"code": 429, "body": "", "retry": 0}' '{"code": 201, "body": "'"$id"'"}' "$(st PUBLISHED)"
+run "publish: a 429 on the upload is can't tell, sent once" 2 - "It is not sent again" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+[ "$(uploads)" = 1 ] || bad "a throttled upload: $(uploads) POSTs, not 1"
+[[ $out == *"Deployments, find the deployments named fornax4j-1.2.3"* ]] || bad "a 429 on the upload without the intent guidance: $out"
+[ -e "$d/state/intent" ] && [ -e "$d/state/posted" ] && [ ! -e "$d/state/id" ] || bad "after the 429: $(ls "$d/state")"
+# the same attempt's publish again (the marker is this attempt's): posted says it was sent, so nothing is
+run "publish: again in the same attempt after the 429" 2 - "may or may not have uploaded" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+[ "$(uploads)" = 0 ] || bad "the same attempt uploaded again: $(uploads)"
+answers "$(pub false)"
+run "prepare: again in the same attempt after the 429" 2 - "may or may not have uploaded" "${creds[@]}" -- prepare 1.2.3 "$d/state"
+# a 4xx is no proof the Portal took nothing: can't tell, as a 5xx, never "refused, re-run"
+for code in 400 401 403; do
+  fresh; printf 'run=77 attempt=1\n' > "$d/state/intent"
+  answers '{"code": '"$code"', "body": "BODY-MARKER"}'
+  run "publish: a $code on the upload is can't tell" 2 - "answered $code (curl 0) to the upload" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+  [[ $out != *"delete the artifact central-deployment-1.2.3 (Actions, the run, Artifacts), then re-run"* ]] || bad "a $code told to delete and re-run: $out"
+  [ "$(uploads)" = 1 ] || bad "a $code: $(uploads) POSTs"
+done
 # published:false while a deployment is in flight: the id decides, no probe, no upload
 fresh; printf 'run=70 attempt=1\n' > "$d/state/intent"; echo "$id" > "$d/state/id"
 answers "$(pub false)"
@@ -392,6 +414,91 @@ run "await-served: nothing on stdin" 2 - "no files on stdin" -- await-served < /
 # text from outside that does reach the log, neutralised: no workflow command, no control characters
 run "await-served: a line with workflow commands in it" 2 - "not <group> <artifact> <version>" -- await-served <<< $'org.example a 2.0 jar ::error::x\r##[error]y'
 [[ $out != *$'\r'* ]] || bad "a carriage return reached the log"
+
+# --- the clean re-exec (#1126 review): what the environment brings in is gone before anything is asked ---------------
+# a proxy: the request goes straight to the host, never by way of the proxy (which would see an absolute URL)
+answers "$(pub true)"
+run "env: a proxy is no route" 0 yes "the Central Portal says it is published" "${creds[@]}" http_proxy="$base" HTTP_PROXY="$base" \
+    HTTPS_PROXY="$base" ALL_PROXY="$base" all_proxy="$base" NO_PROXY=none CURL_CA_BUNDLE=/nonexistent SSL_CERT_FILE=/nonexistent \
+    SSL_CERT_DIR=/nonexistent SSLKEYLOGFILE="$d/keylog" -- exists org.example thing 1.0
+! grep -q ' http://' "$d/log" || bad "a request went by way of the proxy: $(cat "$d/log")"
+[ ! -e "$d/keylog" ] || bad "SSLKEYLOGFILE was honoured"
+# an exported function in place of jq, saying published to anything: dropped
+answers "$(pub false)"
+run "env: an exported jq function" 0 no "it isn't published" "${creds[@]}" 'BASH_FUNC_jq%%=() { echo true; }' -- exists org.example thing 1.0
+# BASHOPTS=nocasematch: a state "published" would match PUBLISHED and [A-Z_]; with it gone, it is no state
+fresh; echo "$id" > "$d/state/id"
+answers '{"code": 200, "body": {"deploymentName": "fornax4j-1.2.3", "deploymentState": "published"}}'
+run "env: BASHOPTS=nocasematch" 2 - "no state for deployment" "${creds[@]}" BASHOPTS=nocasematch SHELLOPTS=braceexpand:hashall:interactive-comments:noglob -- await-published 1.2.3 "$d/state"
+# BASH_ENV, run before central.sh's first line: what it defines is gone in the shell that runs the checks
+printf 'jq() { echo true; }\nshopt -s nocasematch\nIFS=x\n' > "$d/bash-env"
+answers "$(pub false)"
+run "env: BASH_ENV" 0 no "it isn't published" "${creds[@]}" BASH_ENV="$d/bash-env" ENV="$d/bash-env" -- exists org.example thing 1.0
+# TMPDIR: not where the temp dir goes (RUNNER_TEMP, checked, or /tmp)
+answers "$(pub true)"
+run "env: TMPDIR" 0 yes "published" "${creds[@]}" TMPDIR=/nonexistent IFS=x -- exists org.example thing 1.0
+mkdir "$d/runner-temp"; answers "$(pub true)"
+run "env: RUNNER_TEMP" 0 yes "published" "${creds[@]}" RUNNER_TEMP="$d/runner-temp" -- exists org.example thing 1.0
+[ -z "$(ls -A "$d/runner-temp")" ] || bad "the temp dir was left in RUNNER_TEMP: $(ls "$d/runner-temp")"
+run "env: a RUNNER_TEMP that isn't a directory" 2 - "RUNNER_TEMP isn't a directory" RUNNER_TEMP="$d/none" -- exists org.example thing 1.0
+# CENTRAL_TEST_PATH is a test's alone: on Actions, PATH is /usr/bin:/bin whatever is set (no curl that logs its argv)
+: > "$d/argv"; answers "$(pub true)"
+env "${creds[@]}" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch CENTRAL_DRY_RUN=true CENTRAL_PORTAL_URL=https://127.0.0.1:1 \
+    REPO1_URL=https://127.0.0.1:1/maven2 GITHUB_API_URL=https://127.0.0.1:1 CENTRAL_BUDGET=1 "$here/central.sh" exists org.example thing 1.0 > /dev/null 2>&1 || true
+[ ! -s "$d/argv" ] && echo "ok: CENTRAL_TEST_PATH ignored on Actions" || bad "CENTRAL_TEST_PATH was used on Actions"
+: > "$d/script"
+
+# --- bounded reads and waits ---------------------------------------------------------------------------------------------
+# a Retry-After of 0 (or CENTRAL_BACKOFF=0) waits 1 s, never spins
+answers '{"code": 429, "body": "", "retry": 0}' '{"code": 200, "body": ""}'
+run "bounds: a Retry-After of 0 waits 1 s" 0 yes "asked to wait 1 s" CENTRAL_BACKOFF=0 -- exists org.example thing 1.0
+for _ in $(seq 40); do echo '{"code": 429, "body": ""}'; done > "$d/script"
+run "bounds: a backoff of 0 waits 1 s" 2 - "backing off 1 s" CENTRAL_BUDGET=3 CENTRAL_BACKOFF=0 CENTRAL_BACKOFF_MAX=0 -- exists org.example thing 1.0
+(( $(requests /maven2/) <= 4 )) || bad "a backoff of 0 spun: $(requests /maven2/) requests in 3 s"
+: > "$d/script"
+# a GET of a jar is capped (natives jars are about 100 MB at most; 400 MiB is 4x)
+run "bounds: fetch caps the size" 0 fetched "Downloaded" -- fetch org.example thing 1.0 "$d/got.jar"
+grep -q -- '--max-filesize 419430400' "$d/argv" || bad "fetch's GET has no size cap: $(cat "$d/argv")"
+# stdin that never ends: await-served gives up at the deadline, not never
+mkfifo "$d/fifo"; exec 8<> "$d/fifo"; start=$SECONDS
+run "bounds: stdin that stays open" 2 - "stdin wasn't read within" CENTRAL_BUDGET=2 -- await-served < "$d/fifo"
+exec 8>&-
+(( SECONDS - start <= 4 )) || bad "an open stdin held await-served for $(( SECONDS - start )) s"
+head -c 3000 /dev/zero | tr '\0' a > "$d/long"
+run "bounds: a line over 1000 characters" 2 - "over 1000 characters" -- await-served < "$d/long"
+# a NUL in a kept file: refused, and bash never says "ignored null byte"
+fresh; printf '0123abcd\0-4567-89ef' > "$d/state/id"
+run "bounds: a NUL in the id file" 2 - "doesn't hold a deployment id" "${creds[@]}" -- prepare 1.2.3 "$d/state"
+[[ $out != *"null byte"* ]] || bad "bash warned of a null byte: $out"
+fresh; printf 'run=77\0 attempt=1\n' > "$d/state/intent"
+run "bounds: a NUL in the intent file" 2 - "may or may not have uploaded" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+[[ $out != *"null byte"* ]] || bad "bash warned of a null byte: $out"
+fresh; head -c 5000 /dev/zero | tr '\0' 0 > "$d/state/id"
+run "bounds: an id file over 4 KiB" 2 - "doesn't hold a deployment id" "${creds[@]}" -- prepare 1.2.3 "$d/state"
+# artifacts' zips: one regular entry of at most 4 KiB, looked into before anything comes out of it
+zipof() {   # zipof <name> [-y] <files...>: a zip made in $d/z of those files (-y: links as links), as an answer
+  local name=$1 opts=(-q); shift
+  if [ "$1" = -y ]; then opts+=(-y); shift; fi
+  rm -f "$d/$name.zip"; (cd "$d/z" && zip "${opts[@]}" "$d/$name.zip" "$@")
+  printf '{"code": 200, "file": "%s"}\n' "$d/$name.zip"
+}
+rm -rf "$d/z"; mkdir "$d/z"; printf 'run=70 attempt=2\n' > "$d/z/intent"; printf 'x' > "$d/z/other"
+answers "$(listing central-deployment-1.2.3 5 false)" "$(zipof two intent other)"
+run "bounds: an artifact of two files" 2 - "something other than its intent file" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+rm -rf "$d/z"; mkdir "$d/z"; printf 'run=70 attempt=2\n' > "$d/z/real"; ln -s real "$d/z/intent"
+answers "$(listing central-deployment-1.2.3 5 false)" "$(zipof link -y intent)"
+run "bounds: an artifact whose file is a link" 2 - "a regular file of at most 4 KiB" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+rm -rf "$d/z"; mkdir "$d/z"; { printf 'run=70 attempt=2\n'; head -c 100000 /dev/zero | tr '\0' ' '; } > "$d/z/intent"
+answers "$(listing central-deployment-1.2.3 5 false)" "$(zipof big intent)"
+run "bounds: an artifact over 4 KiB" 2 - "a regular file of at most 4 KiB" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+: > "$d/script"
+# paths that start with "-" are no paths (a command would take them for options)
+run "paths: a leading -" 2 - "not a path central.sh writes the jar to" -- fetch org.example thing 1.0 -o
+run "paths: a leading - for the state dir" 2 - "not a state dir path" "${gh[@]}" -- state-fetch 1.2.3 --help
+
+# say: the one sanitiser, for natives-central.sh too: no answer, no workflow command but its own
+run "say: the sanitiser" 0 - "::warning::a : :error: : b # #[c" -- say warning $'a ::error:: b\n##[c'
+[ "$(cat "$d/output")" = "" ] || bad "say wrote an answer"
 
 # one host each: nothing in central.sh names another route to Maven Central
 urls=$(grep -v '^[[:space:]]*#' "$here/central.sh" | grep -oE 'https://[A-Za-z0-9./-]+' | sort -u | tr '\n' ' ')

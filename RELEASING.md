@@ -147,7 +147,13 @@ deadline, requests included, and each step a `timeout-minutes` above it. central
 arguments, the environment, stdin, the files it keeps, and every answer: body, header, status and curl's exit) in one
 parse layer, where each value is checked against what it may be before the rest of the script sees it, and only a
 parser decides an answer; `.github/scripts/central-lint-test.sh` fails CI when code outside that layer reads anything
-raw, or when the log is given anything but literals and checked values.
+raw, or when the log is given anything but literals and checked values. The lint is a strong guard, not a proof: a
+reviewer still reads the layer. Before anything else central.sh runs itself again in a clean environment (bash
+`--noprofile --norc`, only the variables it parses exported, `PATH=/usr/bin:/bin`, no shell functions), so a proxy,
+CA or key-log setting, an exported function, `BASH_ENV`, `BASHOPTS`, `TMPDIR` or `IFS` from the step's environment
+changes nothing it does. Anyone who controls a step's environment or the runner already has its secrets; env-level
+hardening beyond the clean re-exec is out of scope. This is a release-reliability check, not a CI sandbox.
+`scripts/natives-central.sh` logs through `central.sh say`, the same sanitiser.
 
 **One upload, whatever is re-run.** Before the upload, the publish job keeps an artifact
 `central-deployment-<version>`, an intent marker, and uploads only in the attempt that kept it, and only when no run
@@ -159,8 +165,9 @@ any other deployment is couldn't tell). So:
 - the Portal says the version is published: nothing is uploaded;
 - an id kept: the job waits on that deployment;
 - not published, and no marker in any run: GitHub's own answer that no attempt got as far as the upload, so it uploads;
-- a marker but no id: the upload may or may not have gone through (the Portal answered a 5xx, or didn't answer, or
-  the job stopped between the two), and the job stops until someone looks. Its error says how: on
+- a marker but no id: the upload may or may not have gone through (the Portal answered anything but a 200 or 201 with a
+  deployment id: a 4xx, a 429, a 5xx, no answer, or the job stopped between the two), and the job stops until someone
+  looks. The upload is sent at most once for a marker and never again on any answer, a 429 included. Its error says how: on
   central.sonatype.com, Publish, Deployments, find the deployments named `fornax4j-<version>`. PUBLISHED: re-run, and
   the job finds it published. Still on its way (PUBLISHING, VALIDATED, VALIDATING, PENDING): wait, then re-run.
   FAILED: release the next patch version. None: delete the `central-deployment-<version>` artifact, then re-run.
@@ -175,9 +182,18 @@ asked to the end but the Portal said PUBLISHED, the job goes on and its summary 
 sample's builds below still resolve from repo1, run again for up to 20 minutes when they fail on a 429, a 5xx or an
 `org.fornax4j` file not found yet. A file still a plain 404 at the end, or a FAILED deployment, fails it.
 
-**Pointing it elsewhere.** `CENTRAL_PORTAL_URL` and `REPO1_URL` replace the Portal and repo1 for `central-test.sh`
-and for a dry run started by hand (`CENTRAL_DRY_RUN=true` on a `workflow_dispatch` run). A release, started by its tag,
-can't: on GitHub Actions, central.sh refuses either setting anywhere else.
+**The natives jars ride in the same bundle.** The engines', ONNX Runtime's and ffmpeg's jars at their own
+`artifact.version` reach Central only inside a release's one deployment, so their "not there" follows the same rule:
+the `*-central` jobs' `kept` step (`scripts/natives-central.sh <natives> kept`) asks GitHub for the artifacts
+`central-deployment-<release version>` (and, for the engines', `central-deployment-<artifact.version>`, the release
+that first published them), and `check` builds them only when the Portal says no (or repo1 a plain 404) and no run kept
+either. A kept one stops the job, couldn't tell, with what to look at on the Portal's Deployments: wait for PUBLISHED,
+or, for FAILED or none, delete those artifacts and re-run.
+
+**Pointing it elsewhere.** `CENTRAL_PORTAL_URL`, `REPO1_URL` and `GITHUB_API_URL` replace the Portal, repo1 and the
+GitHub API for `central-test.sh` and for a dry run started by hand (`CENTRAL_DRY_RUN=true` on a `workflow_dispatch`
+run). A release, started by its tag, can't: on GitHub Actions, central.sh refuses any of them anywhere else
+(`GITHUB_API_URL` but the runner's own `https://api.github.com`), and every host must be https.
 
 **The latest release only.** In the same commit, every `org.fornax4j` artifact there keeps only the versions the new
 BOM names, and the release's own: a natives jar an earlier release published stays while the BOM names it. Central

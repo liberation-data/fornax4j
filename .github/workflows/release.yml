@@ -133,8 +133,12 @@ jobs:
     name: Natives on Maven Central?
     needs: version
     runs-on: ubuntu-24.04
-    # the Portal's step (7) and the check's (25)
-    timeout-minutes: 35
+    # the Portal's step (7), the kept one (5) and the check's (25)
+    timeout-minutes: 40
+    # actions: read, for central.sh state-fetch to list this repository's artifacts by name
+    permissions:
+      contents: read
+      actions: read
     outputs:
       on_central: ${{ steps.check.outputs.on_central }}
     steps:
@@ -152,11 +156,22 @@ jobs:
           CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
           CENTRAL_BUDGET: 300
         run: scripts/natives-central.sh natives portal
+      # Whether any run kept an upload that may carry these jars (central.sh state-fetch, #1126): "none there" needs
+      # kept=none as well, since neither the Portal's no nor repo1's 404 sees a deployment still on its way.
+      - name: What any run kept of an upload that may carry them
+        id: kept
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: scripts/natives-central.sh natives kept
       # Downloads and checks the jars from repo1.maven.org: no token here. Its own budget is 20 minutes.
       - id: check
         timeout-minutes: 25
         env:
           PORTAL_ANSWER: ${{ steps.portal.outputs.answer }}
+          KEPT_ANSWER: ${{ steps.kept.outputs.kept }}
         run: scripts/natives-central.sh natives check
 
   natives:
@@ -326,8 +341,12 @@ jobs:
     name: ONNX Runtime's jars on Maven Central?
     needs: version
     runs-on: ubuntu-24.04
-    # the Portal's step (7) and the check's (25)
-    timeout-minutes: 35
+    # the Portal's step (7), the kept one (5) and the check's (25)
+    timeout-minutes: 40
+    # actions: read, for central.sh state-fetch to list this repository's artifacts by name
+    permissions:
+      contents: read
+      actions: read
     outputs:
       on_central: ${{ steps.check.outputs.on_central }}
     steps:
@@ -345,11 +364,22 @@ jobs:
           CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
           CENTRAL_BUDGET: 300
         run: scripts/natives-central.sh onnxruntime portal
+      # Whether any run kept an upload that may carry these jars (central.sh state-fetch, #1126): "none there" needs
+      # kept=none as well, since neither the Portal's no nor repo1's 404 sees a deployment still on its way.
+      - name: What any run kept of an upload that may carry them
+        id: kept
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: scripts/natives-central.sh onnxruntime kept
       # Downloads and checks the jars from repo1.maven.org: no token here. Its own budget is 20 minutes.
       - id: check
         timeout-minutes: 25
         env:
           PORTAL_ANSWER: ${{ steps.portal.outputs.answer }}
+          KEPT_ANSWER: ${{ steps.kept.outputs.kept }}
         run: scripts/natives-central.sh onnxruntime check
 
   # ONNX Runtime for fornax-onnx's natives jars: the workflow of its own, called here (cached by its inputs), when the
@@ -368,8 +398,12 @@ jobs:
     name: ffmpeg's jars on Maven Central?
     needs: version
     runs-on: ubuntu-24.04
-    # the Portal's step (7) and the check's (25)
-    timeout-minutes: 35
+    # the Portal's step (7), the kept one (5) and the check's (25)
+    timeout-minutes: 40
+    # actions: read, for central.sh state-fetch to list this repository's artifacts by name
+    permissions:
+      contents: read
+      actions: read
     outputs:
       on_central: ${{ steps.check.outputs.on_central }}
     steps:
@@ -387,11 +421,22 @@ jobs:
           CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
           CENTRAL_BUDGET: 300
         run: scripts/natives-central.sh ffmpeg portal
+      # Whether any run kept an upload that may carry these jars (central.sh state-fetch, #1126): "none there" needs
+      # kept=none as well, since neither the Portal's no nor repo1's 404 sees a deployment still on its way.
+      - name: What any run kept of an upload that may carry them
+        id: kept
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+        run: scripts/natives-central.sh ffmpeg kept
       # Downloads and checks the jars from repo1.maven.org: no token here. Its own budget is 20 minutes.
       - id: check
         timeout-minutes: 25
         env:
           PORTAL_ANSWER: ${{ steps.portal.outputs.answer }}
+          KEPT_ANSWER: ${{ steps.kept.outputs.kept }}
         run: scripts/natives-central.sh ffmpeg check
 
   # ffmpeg's libraries and fornax-av's shim, built and checked on each platform (and fornax-av's tests run against
@@ -1002,7 +1047,6 @@ jobs:
             published:) echo "Fornax4j $VERSION was already published on Maven Central: nothing uploaded" ;;
             *:publishing | *:published) echo "Fornax4j $VERSION: the Central Portal has validated its deployment ($PUBLISHED)" ;;
             *:failed) echo "::error::The Central Portal failed Fornax4j $VERSION's deployment: fix it on main and release the next patch version"; exit 1 ;;
-            *:refused) echo "::error::The Central Portal refused the upload: see the step above"; exit 1 ;;
             *) echo "::error::Couldn't tell whether Maven Central took Fornax4j $VERSION: see the steps above"; exit 1 ;;
           esac
 
