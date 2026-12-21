@@ -1207,6 +1207,13 @@ jobs:
         run: |
           set -euo pipefail
           samples/hello-fornax/gradlew --no-daemon --offline -p samples/hello-fornax installDist -PfornaxLocal=true -PfornaxVersion="$VERSION" -Dmaven.repo.local="$RUNNER_TEMP/m2"
+          # Natives reused from Maven Central (natives-central found them there) aren't in the bundle, so publishToMavenLocal
+          # put no natives jar in this repository: take this machine's from Central, at artifact.version, before Maven
+          # resolves offline (#1162). Built natives are in the bundle and need nothing.
+          if [ "$NAT" = -Pfornax.natives.central=true ]; then
+            nv=$(sed -n 's/^artifact\.version=//p' native/natives.properties)
+            mvn -B -q -ntp "${RESOLVE%:*}:get" -Dartifact="org.fornax4j:fornax-natives-linux-x86_64-vulkan:$nv:jar" -Dtransitive=false -Dmaven.repo.local="$RUNNER_TEMP/m2"
+          fi
           mvn -B -q -o -f samples/hello-fornax/pom.xml compile $RESOLVE -DoutputFile="$RUNNER_TEMP/maven-deps.txt" -Dfornax.version="$VERSION" -Dmaven.repo.local="$RUNNER_TEMP/m2"
           # fornax-natives' OS profiles, not the sample's POM, bring in this machine's natives jar
           grep -q 'org.fornax4j:fornax-natives-linux-x86_64-vulkan:jar' "$RUNNER_TEMP/maven-deps.txt" \
