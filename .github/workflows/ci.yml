@@ -103,7 +103,8 @@ jobs:
           .github/scripts/central-upload-test.sh
 
       # The release's dependency fetch and its warm cache's key (#1165), which only a release or main runs: the key at
-      # least makes itself from this tree, and the fetch's tries, waits and per-try stop work on stand-ins, offline.
+      # least makes itself from this tree, in its form (flags, hash, this ISO week) with the release's restore prefixes,
+      # and the fetch's tries, waits and per-try stop, and the restore's classification, work on stand-ins, offline.
       - name: Check the release's dependency fetch
         env:
           NAT: -Pfornax.natives.central=true
@@ -111,7 +112,11 @@ jobs:
           FF: -Pfornax.ffmpeg.central=false
         run: |
           shellcheck -S warning .github/scripts/release-deps.sh .github/scripts/release-deps-test.sh
-          .github/scripts/release-deps.sh key | grep -x 'key=release-deps-ttf-[0-9a-f]\{64\}'
+          out=$(.github/scripts/release-deps.sh key)
+          hash=$(sed -n 's/^key=release-deps-ttf-\([0-9a-f]\{64\}\)-[0-9]\{4\}w[0-9]\{2\}$/\1/p' <<< "$out")
+          [ "$out" = "key=release-deps-ttf-$hash-$(date -u +%Gw%V)
+          files=release-deps-ttf-$hash-
+          prefix=release-deps-ttf-" ] && [ -n "$hash" ] || { echo "not the key's form: $out"; exit 1; }
           if NAT=-Pfornax.natives.central= .github/scripts/release-deps.sh key; then exit 1; fi
           .github/scripts/release-deps-test.sh
 

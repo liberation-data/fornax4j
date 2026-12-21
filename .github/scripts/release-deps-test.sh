@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests release-deps.sh fetch's tries on a scratch tree, with stand-ins for both gradlews, mvn and sleep, and no
 # network: a try that fails then one that passes, giving up with no wait the budget can't follow, the waits' doubling
-# to their cap, and a try that hangs stopped by its own limit.
+# to their cap, and a try that hangs stopped by its own limit. Then key's week and prefixes, and match's naming of
+# what a release restored.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 real_sleep=$(command -v sleep)
@@ -74,4 +75,40 @@ run "a hung try" 2 hang 1 "Try 1 was stopped after 2 s" 1 ""
 if [ -s "$d/hung" ] && kill -0 "$(cat "$d/hung")" 2> /dev/null; then
   echo "FAILED: the hung try's process outlived its stop"; kill "$(cat "$d/hung")"; fail=1
 fi
+
+# key: the week given, the release's prefixes each a prefix of the key, newest-first order; a bad week refused
+keyed() { NAT=-Pfornax.natives.central=true ORT=-Pfornax.onnxruntime.central=false FF=-Pfornax.ffmpeg.central=true \
+  RELEASE_DEPS_WEEK=$1 "$t/.github/scripts/release-deps.sh" key; }
+out=$(keyed 2026w52)
+key=$(sed -n 's/^key=//p' <<< "$out"); files=$(sed -n 's/^files=//p' <<< "$out"); prefix=$(sed -n 's/^prefix=//p' <<< "$out")
+if [[ $key =~ ^release-deps-tft-[0-9a-f]{64}-2026w52$ ]] && [ "$files" = "${key%2026w52}" ] \
+    && [ "$prefix" = release-deps-tft- ] && [ "$(wc -l <<< "$out")" = 3 ]; then
+  echo "ok: the key and its prefixes"
+else
+  echo "FAILED: the key and its prefixes: $out"; fail=1
+fi
+[ "$(keyed 2027w01 | sed -n 's/^key=//p')" = "${files}2027w01" ] || { echo "FAILED: another week, the same files"; fail=1; }
+for week in 2026W52 2026w5 26w52 '2026w52 x'; do
+  if keyed "$week" > /dev/null 2>&1; then echo "FAILED: a bad week taken: '$week'"; fail=1; fi
+done
+
+# match: each kind of restore, in the notice and the step summary; a matched key not of the key's form isn't shown
+other=$(printf '%064d' 0)
+matches() {   # matches <name> <matched key> <expected text>
+  local got summary=$d/summary
+  : > "$summary"
+  got=$(GITHUB_STEP_SUMMARY=$summary "$t/.github/scripts/release-deps.sh" match "$key" "$2" 2>&1) || true
+  if [[ $got == "::notice title=Warm cache::Restored $3 (wanted $key)" ]] && grep -qF "restored: $3 (wanted" "$summary"; then
+    echo "ok: match: $1"
+  else
+    echo "FAILED: match: $1: '$got'; summary: $(cat "$summary")"; fail=1
+  fi
+}
+matches exact "$key" "exact: $key"
+matches "an older week" "${files}2026w51" "the same files and flags from week 2026w51: ${files}2026w51"
+matches "the same flags" "release-deps-tft-$other-2026w52" "the same flags, other files: release-deps-tft-$other-2026w52"
+matches any "release-deps-ttt-$other-2026w50" "any, other flags: release-deps-ttt-$other-2026w50"
+matches none "" "none: the fetch starts cold"
+matches "an unrecognised key" "release-deps-tft-$other::error::x" "an unrecognised key: not shown"
+if "$t/.github/scripts/release-deps.sh" match "not-a-key" "" > /dev/null 2>&1; then echo "FAILED: match took a bad key"; fail=1; fi
 exit $fail

@@ -436,8 +436,9 @@ jobs:
         if: steps.cached.outputs.cache-hit != 'true'
         run: .github/scripts/release-deps.sh key
 
-      # Read only: this workflow never saves the warm key; release-deps.yml on main does. Its exact key, else the newest
-      # with the same natives flags, else the newest of all: whatever it lacks, the fetch gets. The same paths as this
+      # Read only: this workflow never saves the warm key; release-deps.yml on main does. Its exact key (this ISO week's),
+      # else the newest of an older week with the same files and natives flags, else the newest with the same flags,
+      # else the newest of all: whatever it lacks, the fetch gets. The same paths as this
       # run's cache, which a cache is found only under. A restore that fails or stalls leaves the fetch to start cold,
       # with nothing half-restored left behind.
       - name: Restore the warm cache
@@ -453,6 +454,7 @@ jobs:
             ${{ runner.temp }}/m2
           key: ${{ steps.warm-key.outputs.key }}
           restore-keys: |
+            ${{ steps.warm-key.outputs.files }}
             ${{ steps.warm-key.outputs.prefix }}
             release-deps-
       # Also when it restored nothing: actions/cache reports a failed download or extraction only as a warning and a
@@ -462,6 +464,16 @@ jobs:
           steps.cached.outputs.cache-hit != 'true'
           && (steps.warm.outcome == 'failure' || steps.warm.outputs.cache-matched-key == '')
         run: rm -rf ~/.gradle/caches/modules-2 ~/.gradle/wrapper/dists "$RUNNER_TEMP/m2"
+
+      # Which warm cache this release built on, in its log and summary, so one that found only an older week's or
+      # another's shows: exact, the same files and flags from an older week, the same flags only, any, or none (cold,
+      # also when the restore failed).
+      - name: Say which warm cache it restored
+        if: steps.cached.outputs.cache-hit != 'true'
+        env:
+          WARM_KEY: ${{ steps.warm-key.outputs.key }}
+          MATCHED: ${{ steps.warm.outcome == 'success' && steps.warm.outputs.cache-matched-key || '' }}
+        run: .github/scripts/release-deps.sh match "$WARM_KEY" "$MATCHED"
 
       - name: Fetch them
         if: steps.cached.outputs.cache-hit != 'true'

@@ -3,8 +3,12 @@
 # approval, and release-deps.yml keeps warm for it on main.
 #
 # release-deps.sh key
-#   The warm cache's key, release-deps-<natives>-<hash>, and its restore prefix, release-deps-<natives>-, to stdout and
-#   as key= and prefix= to $GITHUB_OUTPUT when that is set. <natives> is NAT's, ORT's and FF's on_central (t or f each):
+#   The warm cache's key, release-deps-<natives>-<hash>-<week>, to stdout and as key= to $GITHUB_OUTPUT when that is
+#   set, with the release's restore prefixes, newest of each first: files=release-deps-<natives>-<hash>- (the same files
+#   and flags, an older week) and prefix=release-deps-<natives>- (the same flags). <week> is the ISO week, in UTC, as
+#   2026w52 (RELEASE_DEPS_WEEK overrides it, for tests): release-deps.yml rebuilds a key it hasn't got from empty, so
+#   with it in the key the warm cache starts again from nothing at least weekly, even when nothing else changed, rather
+#   than carrying whatever it once fetched forever. <natives> is NAT's, ORT's and FF's on_central (t or f each):
 #   they decide which projects settings.gradle includes and so what resolves, and they change when Maven Central
 #   publishes natives, with no file changed. <hash> is the SHA-256 of each file below that exists, its path then its
 #   bytes, in this order. They are what decides the resolved set; there are no lockfiles, no version catalog and no
@@ -21,6 +25,12 @@
 #   - this script: how they are fetched.
 #   The release's version isn't in it: it changes every release, and decides nothing fetched but Fornax's own natives
 #   jars, which natives.properties' artifact.version names.
+#
+# release-deps.sh match <key> <matched key>
+#   Says which warm cache a release restored, given the key it computed and the restore's cache-matched-key (empty when
+#   it restored nothing or failed): exact, an older week of the same files and flags, the same flags only, any, or none
+#   (cold). As a ::notice:: line, and to $GITHUB_STEP_SUMMARY when that is set. A matched key is printed only when it
+#   has the key's own form; any other is named as unrecognised, without it.
 #
 # release-deps.sh fetch
 #   Fetches them into ~/.gradle and $RUNNER_TEMP/m2, from whatever a cache restored there: resolveDependencies
@@ -43,15 +53,18 @@
 # Needs NAT, ORT and FF (-Pfornax.<natives>.central=true|false, as publish passes them), and for fetch VERSION (the
 # release's, as publish passes it), RESOLVE (the maven-dependency-plugin coordinates) and RUNNER_TEMP.
 #
-# Why a warm cache can go into a release: it holds jars and plugins that run in the build, so who writes it matters. The
-# key is written only by release-deps.yml run on main (on a push or a schedule, whose runs are main's), from code on
-# main, and it resolves the same repositories, over HTTPS, that a cold release would. GitHub scopes a cache to the ref
-# that saved it: a tag's runs read main's caches and their own, and a pull request's are seen only by that pull request.
-# release.yml only restores this key, and saves only its own run's (release-deps- is no prefix of gradle-release-), so
-# a tag or pull request can't put anything under it that a release would read. So a restored cache holds nothing a
-# fresh fetch from main's build files couldn't have, and nobody who can't already change main can change it. Gradle
-# checks no checksums or signatures of what it fetches here (there is no gradle/verification-metadata.xml), cold or
-# warm, so a warm cache neither adds that check nor loses it.
+# Why a warm cache can go into a release: it holds jars and plugins that run in the build, so who writes it matters.
+# GitHub scopes a cache to the ref that saved it: a tag's runs read their own tag's caches first, then main's; a
+# branch's read their own and main's; a pull request's are seen only by that pull request. In main's scope only
+# release-deps.yml saves under release-deps-: it is the only workflow on main that saves that prefix (release.yml saves
+# only gradle-release-<run>, which release-deps- is no prefix of), and nothing but code on main runs in main's scope
+# (no workflow here runs on pull_request_target or workflow_run). A run on a tag could save under release-deps- into
+# that tag's own scope, which that tag's release reads first; but whoever can push a tag already chooses the code the
+# release builds, workflows included. A branch's or pull request's caches no tag reads. That is all that holds: it
+# fetches from the same repositories, over HTTPS, that a cold release would, and Gradle checks no checksums or
+# signatures of what it fetches (there is no gradle/verification-metadata.xml; #1166), cold or warm. So a bad answer
+# that a fetch once took in stays in that key's cache for as long as the key does: a week at most, since a new week's
+# key starts from empty (release-deps.yml), though a release that finds no exact key may restore an older one.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -82,10 +95,38 @@ key() {
     [ -f "$f" ] || continue
     printf '%s\n' "$f"; cat "$f"
   done | sha256sum | cut -d' ' -f1)
-  echo "key=release-deps-$natives-$hash"
-  echo "prefix=release-deps-$natives-"
-  if [ -n "${GITHUB_OUTPUT:-}" ]; then
-    { echo "key=release-deps-$natives-$hash"; echo "prefix=release-deps-$natives-"; } >> "$GITHUB_OUTPUT"
+  local week=${RELEASE_DEPS_WEEK:-$(date -u +%Gw%V)}
+  [[ $week =~ ^[0-9]{4}w[0-9]{2}$ ]] || { echo "release-deps.sh: not a week: '$week'" >&2; exit 2; }
+  local out="key=release-deps-$natives-$hash-$week
+files=release-deps-$natives-$hash-
+prefix=release-deps-$natives-"
+  echo "$out"
+  if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "$out" >> "$GITHUB_OUTPUT"; fi
+}
+
+# The form of every key key() makes: release-deps-<natives>-<hash>-<week>.
+KEY_FORM='^release-deps-([tf]{3})-([0-9a-f]{64})-([0-9]{4}w[0-9]{2})$'
+
+match() {
+  local key=$1 matched=$2 what
+  [[ $key =~ $KEY_FORM ]] || { echo "release-deps.sh: not a warm key: '$key'" >&2; exit 2; }
+  local natives=${BASH_REMATCH[1]} hash=${BASH_REMATCH[2]}
+  if [ -z "$matched" ]; then
+    what="none: the fetch starts cold"
+  elif ! [[ $matched =~ $KEY_FORM ]]; then
+    what="an unrecognised key: not shown"
+  elif [ "$matched" = "$key" ]; then
+    what="exact: $matched"
+  elif [ "${BASH_REMATCH[1]}" = "$natives" ] && [ "${BASH_REMATCH[2]}" = "$hash" ]; then
+    what="the same files and flags from week ${BASH_REMATCH[3]}: $matched"
+  elif [ "${BASH_REMATCH[1]}" = "$natives" ]; then
+    what="the same flags, other files: $matched"
+  else
+    what="any, other flags: $matched"
+  fi
+  echo "::notice title=Warm cache::Restored $what (wanted $key)"
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    echo "Warm dependency cache restored: $what (wanted \`$key\`)" >> "$GITHUB_STEP_SUMMARY"
   fi
 }
 
@@ -134,6 +175,7 @@ fetch() {
 
 case ${1:-} in
   key) key ;;
+  match) [ $# = 3 ] || { echo "usage: release-deps.sh match <key> <matched key>" >&2; exit 2; }; match "$2" "$3" ;;
   fetch) fetch ;;
-  *) echo "usage: release-deps.sh key | fetch" >&2; exit 2 ;;
+  *) echo "usage: release-deps.sh key | match <key> <matched key> | fetch" >&2; exit 2 ;;
 esac
