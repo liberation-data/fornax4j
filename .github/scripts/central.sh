@@ -129,9 +129,9 @@ portal_url=https://central.sonatype.com
 repo1_url=https://repo1.maven.org/maven2
 api_url=${GITHUB_API_URL:-https://api.github.com}
 if [[ -n ${CENTRAL_PORTAL_URL:-} || -n ${REPO1_URL:-} ]]; then
-  # The hosts are fixed for a release. On GitHub Actions they may be replaced only in a run started by hand as a dry
-  # run (the release workflow's dry_run input, passed as CENTRAL_DRY_RUN), which uploads nothing real; a release, which
-  # a tag starts, can't be pointed at another Portal or repository by any setting.
+  # The hosts are fixed for a release. On GitHub Actions they may be replaced only in a run started by hand that sets
+  # CENTRAL_DRY_RUN=true (no workflow sets it, or either URL, today); a release, which a tag starts, can't be pointed
+  # at another Portal or repository by any setting.
   if [[ ${GITHUB_ACTIONS:-} == true ]] && ! [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${CENTRAL_DRY_RUN:-} == true ]]; then
     cant "CENTRAL_PORTAL_URL and REPO1_URL may be set only in a dry run started by hand"
   fi
@@ -253,7 +253,8 @@ ask() {
   done
 }
 
-coord_re='^[A-Za-z0-9_.-]{1,100}$'
+# a letter, digit or _ first: "." and ".." would be path segments, which curl resolves to another file
+coord_re='^[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$'
 check_coords() { local c; for c in "$@"; do [[ $c =~ $coord_re ]] || cant "not a Maven coordinate: $c"; done; }
 version_re='^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
 id_re='^[0-9a-fA-F-]{8,64}$'
