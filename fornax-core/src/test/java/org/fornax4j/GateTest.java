@@ -499,7 +499,11 @@ class GateTest {
         try {
             cachedReference();   // its file on disk by another route while the download is under way
             assertEquals(List.of(), provider.models().stream().map(org.fornax4j.api.ModelInfo::id).toList());
-        } finally { runtime.cancel(d.set().id(), true); }
+        } finally {
+            runtime.cancel(d.set().id(), true);
+            // its result settles only once the download has stopped writing, so @TempDir isn't deleted under it (#1144)
+            d.result().handle((files, failure) -> null).get(30, java.util.concurrent.TimeUnit.SECONDS);
+        }
     }
 
     /**
