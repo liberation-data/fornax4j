@@ -57,9 +57,9 @@ jobs:
     # what the key is for.
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    # The three natives checks (seconds, at most 20 minutes each when Central throttles), the fetch's 40 minutes and
-    # the cache steps.
-    timeout-minutes: 120
+    # The three natives checks (seconds, at most 20 minutes each when Central throttles), the fetch's 40 minutes and its
+    # last stop's 30 s, at most 5 for the restore and 10 for the save: 116, with room for the checkout and Java.
+    timeout-minutes: 130
     steps:
       - uses: actions/checkout@v7
         with:
@@ -129,6 +129,7 @@ jobs:
         if: >-
           steps.warm.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
           && contains(fromJSON('["push", "schedule", "workflow_dispatch"]'), github.event_name)
+        timeout-minutes: 10
         uses: actions/cache/save@v6
         with:
           path: |

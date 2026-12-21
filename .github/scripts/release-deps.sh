@@ -30,11 +30,12 @@
 #   release builds them); nothing builds them here. The sample configures with its own wrapper. Maven fetches the
 #   plugins the sample's mvn step runs, into the repository that step uses, through the sample's POM at the release it
 #   names (its BOM import needs one that is on Central); that release's own files are deleted after.
-#   Tries within 40 minutes (at most 8), each stopped after 8 (a healthy fetch takes about one, and less from a warm
-#   cache), so a stalled try still leaves room for the next and its report. Between tries the wait doubles from 60 s
-#   to at most 480 (60, 120, 240, 480, 480, ...), so a throttle that outlasts the first waits meets longer ones, and
-#   tries that fail fast keep trying for the whole budget: seven of them span 34 minutes, where a throttle once lasted
-#   20 (#1165). Gradle reports no Retry-After to its caller, so there is none to honour here; Maven's own retries are
+#   Tries as many times as fit in 40 minutes (seven when each fails at once, fewer when they stall; the cap of 8 is
+#   only reached with a longer RELEASE_DEPS_BUDGET), each stopped after 8 (a healthy fetch takes about one, and less
+#   from a warm cache), so a stalled try still leaves room for the next and its report. Between tries the wait doubles
+#   from 60 s to at most 480 (60, 120, 240, 480, 480, ...), so a throttle that outlasts the first waits meets longer
+#   ones, and tries that fail fast keep trying for the whole budget: seven of them span 34 minutes, where a throttle
+#   once lasted 20 (#1165). Gradle reports no Retry-After to its caller, so there is none to honour here; Maven's own retries are
 #   MAVEN_ARGS' (the workflows set it). The fetch fails, without a wait, when the wait would leave less than a minute
 #   of the budget for a try after it. Every try runs with --info
 #   into a log, and a failed or stopped try shows what the servers answered. RELEASE_DEPS_BUDGET (seconds) is for tests.

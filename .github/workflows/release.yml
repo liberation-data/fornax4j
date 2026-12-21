@@ -391,9 +391,10 @@ jobs:
     name: Gradle and Maven dependencies
     needs: [version, natives-central, onnxruntime-central, ffmpeg-central]
     runs-on: ubuntu-24.04
-    # The fetch's 40 minutes (release-deps.sh), at most 5 for the warm cache's restore, and the saving and checking
-    # after (with its 5-minute wait), with room to spare.
-    timeout-minutes: 60
+    # The fetch's 40 minutes (release-deps.sh) and its last stop's 30 s, at most 5 for the warm cache's restore, 10 for
+    # this run's save, 3 for each of its three lookups and the 5-minute wait between the last two: 72, with room for
+    # the checkout and Java.
+    timeout-minutes: 85
     env:
       # As publish passes them: with Central's ONNX Runtime and ffmpeg jars, fornax-onnx's and fornax-av's tests resolve
       # the host's from there; with Central's natives jars, fornax-cli's distribution takes them from there.
@@ -420,6 +421,7 @@ jobs:
       # when it was saved, and skips the rest: a cache key can be saved only once.
       - name: Look for this run's cache
         id: cached
+        timeout-minutes: 3
         uses: actions/cache/restore@v6
         with:
           path: |
@@ -463,6 +465,7 @@ jobs:
 
       - uses: actions/cache/save@v6
         if: steps.cached.outputs.cache-hit != 'true'
+        timeout-minutes: 10
         with:
           path: |
             ~/.gradle/caches/modules-2
@@ -476,6 +479,7 @@ jobs:
       - name: Check the cache is there
         id: check
         continue-on-error: true
+        timeout-minutes: 3
         uses: actions/cache/restore@v6
         with:
           path: |
@@ -492,6 +496,7 @@ jobs:
 
       - name: Check the cache is there, again
         if: steps.check.outcome == 'failure'
+        timeout-minutes: 3
         uses: actions/cache/restore@v6
         with:
           path: |
