@@ -587,14 +587,16 @@ run "bounds: a Retry-After past the deadline stops at once" 2 - "would pass this
 
 # --- redirects: GitHub's artifact download follows one (-L), so the token must never reach the redirect's host ---------
 # A second stub on another port speaks https, with a certificate for 127.0.0.1 that a test curl alone trusts (it adds
-# --cacert; central.sh's own flags are as they are): what that stub receives is what a redirect's host would.
+# --cacert after central.sh's leading -q; its own flags are as they are): what that stub receives is what a redirect's
+# host would.
 mkdir "$d/s2" "$d/tls-bin"; : > "$d/s2/script"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
     -keyout "$d/s2/key.pem" -out "$d/s2/cert.pem" 2> /dev/null || { echo "FAILED: openssl made no certificate"; exit 1; }
 python3 -I "$d/server.py" "$d/s2" "$d/s2/cert.pem" "$d/s2/key.pem" & server2=$!
 for _ in $(seq 50); do [ -s "$d/s2/port" ] && break; sleep 0.1; done
 port2=$(cat "$d/s2/port")
-printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/argv"\nexec %s --cacert "%s" "$@"\n' "$d" "$(command -v curl)" "$d/s2/cert.pem" > "$d/tls-bin/curl"
+# (-q stays first: curl honours it only there, and would read a .curlrc)
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/argv"\n[ "$1" = -q ] || exit 97\nshift\nexec %s -q --cacert "%s" "$@"\n' "$d" "$(command -v curl)" "$d/s2/cert.pem" > "$d/tls-bin/curl"
 chmod +x "$d/tls-bin/curl"
 s2() { printf '%s\n' "$@" > "$d/s2/script"; : > "$d/s2/log"; }
 fresh
