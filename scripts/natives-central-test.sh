@@ -343,6 +343,10 @@ grep -q 'name=central-deployment-0.4.8&' "$d/log" && grep -q "name=central-deplo
     || { echo "FAILED: natives kept didn't ask for both releases' artifacts: $(cat "$d/log")"; exit 1; }
 printf 'run=1 attempt=1\n' > "$d/artifacts/central-deployment-$nv"
 GH_TOKEN=ghs_x RELEASE_VERSION=0.4.8 nexpect 0 "kept=found" kept
+# the release's own kept upload is found too, though artifact.version's (asked after it) has none
+mv "$d/artifacts/central-deployment-$nv" "$d/artifacts/central-deployment-0.4.8"
+GH_TOKEN=ghs_x RELEASE_VERSION=0.4.8 nexpect 0 "kept=found" kept
+mv "$d/artifacts/central-deployment-0.4.8" "$d/artifacts/central-deployment-$nv"
 # ... and once, when artifact.version is the release itself
 : > "$d/log"; GH_TOKEN=ghs_x RELEASE_VERSION=$nv nexpect 0 "kept=found" kept
 [ "$(grep -c '/actions/artifacts?name=central-deployment-' "$d/log")" = 2 ] \
