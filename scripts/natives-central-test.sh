@@ -174,6 +174,19 @@ KEPT_ANSWER=found expect 2 "delete the artifacts central-deployment-<version> an
 KEPT_ANSWER=found CENTRAL_DRY_RUN=true GITHUB_RUN_ID=77 expect 2 "delete the artifacts dryrun-77-central-deployment-<version> and dryrun-77-central-deployment-<version>-id" check
 KEPT_ANSWER='' PORTAL_ANSWER=no expect 2 "couldn't tell whether any run kept" check
 KEPT_ANSWER=maybe expect 2 "couldn't tell whether any run kept" check
+# the "no" guard, every way in: the Portal's no (or, when it can't tell, repo1's 404s) without kept=none is never
+# on_central=false, nor any answer; with kept=none it is
+rm -rf "$d/central"; props
+for kept in found '' maybe NONE ' none' 'none x'; do
+  for portal in no ''; do
+    KEPT_ANSWER=$kept PORTAL_ANSWER=$portal expect 2 "couldn't tell" check
+    [ ! -s "$d/github-output" ] || { echo "FAILED: kept '$kept', Portal '$portal': $(cat "$d/github-output")"; exit 1; }
+  done
+done
+for portal in no ''; do
+  KEPT_ANSWER=none PORTAL_ANSWER=$portal expect 0 "on_central=false" check
+  grep -qx 'on_central=false' "$d/github-output" || { echo "FAILED: kept none, Portal '$portal': no on_central=false"; exit 1; }
+done
 # ... and inputs, deciding nothing, doesn't need it; nor does "all there"
 KEPT_ANSWER='' expect 0 "isn't on Maven Central" inputs
 on_central; props "${pins[@]}"; KEPT_ANSWER='' expect 0 "on_central=true" check
