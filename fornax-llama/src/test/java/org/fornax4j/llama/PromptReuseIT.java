@@ -55,7 +55,10 @@ class PromptReuseIT {
                 "logprobs", true, "top_logprobs", 3, "enable_thinking", false));
     }
 
-    /** A reply: what it says and its logprobs, the usage less what was kept; and the prompt tokens it kept. */
+    /**
+     * A reply: what it says and its logprobs, the usage less what was kept, without its timings (which differ from run to
+     * run); and the prompt tokens it kept.
+     */
     record Reply(Object answer, int cached, int prompt, String json) {
         static Reply of(String json) {
             @SuppressWarnings("unchecked")
@@ -64,6 +67,7 @@ class PromptReuseIT {
             var usage = (Map<String, Object>) r.get("usage");
             int cached = ((Number) Json.get(usage, "prompt_tokens_details", "cached_tokens")).intValue();
             usage.remove("prompt_tokens_details");
+            r.remove("timings");
             return new Reply(r, cached, ((Number) usage.get("prompt_tokens")).intValue(), json);
         }
     }
