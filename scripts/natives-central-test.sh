@@ -336,6 +336,18 @@ njar "$d/central" linux-x86_64-vulkan -; nexpect 1 "has no org/fornax4j/natives/
 njar "$d/central" linux-x86_64-vulkan 'list linux'; nexpect 0 "each is the jar pinned here" inputs
 rm -rf "$d/m2"; njar "$d/m2" linux-x86_64-vulkan 'list linux'; njar "$d/m2" macos-aarch64-metal 'list mac'; nprops
 nexpect 0 "${npins[0]}"$'\n'"${npins[1]}" pins "$d/m2"
+# kept, for the engines': artifact.version is the release that first published them, so its upload is asked about too
+rm -rf "$d/artifacts"; mkdir "$d/artifacts"; nprops; : > "$d/log"
+GH_TOKEN=ghs_x RELEASE_VERSION=0.4.8 nexpect 0 "kept=none" kept
+grep -q 'name=central-deployment-0.4.8&' "$d/log" && grep -q "name=central-deployment-$nv&" "$d/log" \
+    || { echo "FAILED: natives kept didn't ask for both releases' artifacts: $(cat "$d/log")"; exit 1; }
+printf 'run=1 attempt=1\n' > "$d/artifacts/central-deployment-$nv"
+GH_TOKEN=ghs_x RELEASE_VERSION=0.4.8 nexpect 0 "kept=found" kept
+# ... and once, when artifact.version is the release itself
+: > "$d/log"; GH_TOKEN=ghs_x RELEASE_VERSION=$nv nexpect 0 "kept=found" kept
+[ "$(grep -c '/actions/artifacts?name=central-deployment-' "$d/log")" = 2 ] \
+    || { echo "FAILED: natives kept asked more than once for one release: $(cat "$d/log")"; exit 1; }
+rm -rf "$d/artifacts"
 # the natives.properties that is here is one it reads
 real=$here/../native/natives.properties
 rm -rf "$d/central"
