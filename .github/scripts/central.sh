@@ -13,8 +13,8 @@
 #   state-fetch <version> <state dir>                   found | none
 #       What any run of this repository kept of this version's upload: the artifacts central-deployment-<version> (the
 #       intent marker) and central-deployment-<version>-id (the deployment id), found by name through the GitHub API
-#       (GH_TOKEN, GITHUB_REPOSITORY) and unpacked into <state dir>. "none" is GitHub's own answer that no such
-#       artifact exists (none expired counts): a listing or download that fails is can't tell.
+#       (GH_TOKEN, GITHUB_REPOSITORY; not a fork's pull request runs) and unpacked into <state dir>. "none" is GitHub's
+#       own answer that no such artifact exists (none expired counts): a listing or download that fails is can't tell.
 #   prepare <version> <state dir>                       deployment | published | absent
 #       Before the upload. An id in <state dir>: "deployment", without asking anything (publish waits on it). Else the
 #       Portal's published for fornax-core: true is "published". false is "absent" only with no intent marker either;
@@ -198,7 +198,9 @@ classify() {
       j=$(jq -r 'if type == "object" and (.published | type) == "boolean" then .published | tostring else "-" end' "$tmp/body" 2> /dev/null) || j=-
       case $j in true) R=yes ;; false) R=no ;; esac ;;
     status:200)
-      j=$(jq -r 'if type == "object" and (.deploymentState | type) == "string" then .deploymentState else "-" end' "$tmp/body" 2> /dev/null) || j=-
+      # the deployment's name too, as an id kept in an artifact could be another version's
+      j=$(jq -r --arg n "$2" 'if type == "object" and (.deploymentState | type) == "string" and .deploymentName == $n
+            then .deploymentState else "-" end' "$tmp/body" 2> /dev/null) || j=-
       if [[ $j =~ ^[A-Z_]{1,40}$ ]]; then R=state V=$j; fi ;;
     upload:200 | upload:201)
       if [[ $(< "$tmp/body") =~ ^[[:space:]]*\"?([0-9a-fA-F-]{8,64})\"?[[:space:]]*$ ]]; then R=id V=${BASH_REMATCH[1]}; fi ;;
@@ -211,10 +213,14 @@ classify() {
       if grep -qi '^retry-after:' "$tmp/headers" 2> /dev/null; then R=retry; else R=no; fi ;;
     head:403 | get:403) R=retry ;;
     artifacts:200)
-      j=$(jq -r --arg n "$2" 'if type == "object" and (.total_count | type) == "number" and .total_count <= 100
+      # A fork's pull request runs here without the Portal token, so an artifact one kept says nothing of an upload
+      # (and could name any id): only one GitHub says came from a fork is left out.
+      j=$(jq -r --arg n "$2" 'def from_fork: (.workflow_run | type) == "object" and (.workflow_run.repository_id | type) == "number"
+            and (.workflow_run.head_repository_id | type) == "number" and .workflow_run.head_repository_id != .workflow_run.repository_id;
+          if type == "object" and (.total_count | type) == "number" and .total_count <= 100
             and (.artifacts | type) == "array" and (.artifacts | length) == .total_count
             and all(.artifacts[]; type == "object" and (.id | type) == "number" and (.name | type) == "string" and (.expired | type) == "boolean")
-          then "ids:" + ([.artifacts[] | select(.name == $n and .expired == false) | .id | tostring] | join(" ")) else "-" end' "$tmp/body" 2> /dev/null) || j=-
+          then "ids:" + ([.artifacts[] | select(.name == $n and .expired == false and (from_fork | not)) | .id | tostring] | join(" ")) else "-" end' "$tmp/body" 2> /dev/null) || j=-
       if [[ $j =~ ^ids:([0-9 ]*)$ ]]; then R=list V=${BASH_REMATCH[1]}; fi ;;
     zip:200) R=got ;;
     *:429 | *:5??) R=retry ;;
@@ -234,7 +240,7 @@ ask() {
   local kind=$1 what=$2 backoff=$CENTRAL_BACKOFF w ra why; shift 2
   while :; do
     http "$@"
-    classify "$kind" "${artifact_name:-}"
+    classify "$kind" "${expect:-}"
     [[ $R == retry ]] || return 0
     ra=$(awk 'tolower($1) == "retry-after:" { v = $2 } END { print v }' "$tmp/headers" 2> /dev/null | tr -d '\r') || ra=""
     if [[ $ra =~ ^[0-9]{1,6}$ ]]; then w=$(( 10#$ra )); why="asked to wait"
@@ -288,13 +294,14 @@ intent_stop() {   # an attempt may have uploaded, and nothing says which deploym
   exit 2
 }
 
-# wait_deployment <id> <until>: until PUBLISHING (validated, being published) or PUBLISHED; answers
+# wait_deployment <id> <until>: until PUBLISHING (validated, being published) or PUBLISHED; answers. The Portal must
+# name the deployment fornax4j-<version> ($v), as the upload did.
 wait_deployment() {
-  local id=$1 until=$2
+  local id=$1 until=$2 expect=fornax4j-$v
   while :; do
     ask status "the Central Portal, on deployment $id" 60 POST "$portal_url/api/v1/publisher/status?id=$id" \
         --config "$portal_auth" --max-filesize 1048576
-    [[ $R == state ]] || cant "The Central Portal gave no state for deployment $id (answered $code)"
+    [[ $R == state ]] || cant "The Central Portal gave no state for deployment $id of fornax4j-$v (answered $code)"
     case $V in
       PUBLISHED) say "Deployment $id is PUBLISHED"; answer published ;;
       PUBLISHING) if [[ $until == PUBLISHING ]]; then say "Deployment $id is PUBLISHING: validated, and Central is publishing it"; answer publishing; fi ;;
@@ -369,7 +376,7 @@ case $cmd in
     mkdir -p "$state"
     found=0
     for kind in intent id; do
-      artifact_name=central-deployment-$v; [[ $kind == intent ]] || artifact_name+=-id
+      artifact_name=central-deployment-$v; [[ $kind == intent ]] || artifact_name+=-id; expect=$artifact_name
       ask artifacts "GitHub, on the artifact $artifact_name" 30 GET \
           "$api_url/repos/$GITHUB_REPOSITORY/actions/artifacts?name=$artifact_name&per_page=100" \
           --config "$tmp/github.cfg" -H 'Accept: application/vnd.github+json' --max-filesize 1048576
