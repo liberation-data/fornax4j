@@ -1558,6 +1558,12 @@ class AccessTest {
      * A decision raced against its call's record, many times over on fresh calls: each is either in the record, marked
      * asked if and only if the policy was asked of it, or refused with a 503 and the policy not asked. Never asked and
      * missing from the record.
+     *
+     * <p>One decider thread runs every round, and both threads meet before they spin, so the spins alone decide the
+     * order: a thread's start-up, slower than the spin on macOS (#1154), never gives the record every round. They meet
+     * spinning ({@link #meet}), not parked at a barrier, as the one woken from a park would start late and lose. A
+     * decision's path is longer than a record's, on macOS by more than the whole spin range, so the record side also
+     * spins a lead that each round moves toward the even race: longer after a refusal, shorter after a decision in.
      */
     @Test void aDecisionRacedAgainstItsRecordIsInItOrNeverAsked() throws Exception {
         withRules();
@@ -1567,23 +1573,44 @@ class AccessTest {
         Map<String, ApiError> outcomes = new java.util.HashMap<>();
         List<Access.Call> calls = new java.util.ArrayList<>();
         var random = new java.util.Random(1137);
-        for (int i = 0; i < n; i++) {
-            Access.Call c = access.call(Caller.of("alice"));
-            calls.add(c);
-            var go = new CountDownLatch(1);
-            int spinDecide = random.nextInt(2_000), spinRecord = random.nextInt(2_000);
-            ApiError[] out = {null};
-            Thread decider = Thread.ofPlatform().start(() -> {
-                try { go.await(); } catch (InterruptedException x) { return; }
-                for (int s = 0; s < spinDecide; s++) Thread.onSpinWait();
-                out[0] = decideOn(access, c, model);
-            });
-            go.countDown();
-            for (int s = 0; s < spinRecord; s++) Thread.onSpinWait();
-            access.record(c, Event.Outcome.COMPLETED, 200);
-            decider.join();
-            outcomes.put(c.id, out[0]);
+        int lead = 0;
+        var arrived = new java.util.concurrent.atomic.AtomicInteger();
+        var done = new java.util.concurrent.CyclicBarrier(2);
+        // Set before meeting and read after done, so the meeting and the barrier order them between the threads.
+        Access.Call[] round = {null};
+        int[] spinDecide = {0};
+        ApiError[] decided = {null};
+        Thread decider = Thread.ofPlatform().daemon().start(() -> {
+            try {
+                for (int i = 0; i < n; i++) {
+                    meet(arrived, i);
+                    for (int s = 0; s < spinDecide[0]; s++) Thread.onSpinWait();
+                    decided[0] = decideOn(access, round[0], model);
+                    done.await();
+                }
+            } catch (InterruptedException | java.util.concurrent.BrokenBarrierException
+                     | java.util.concurrent.TimeoutException x) {
+                // the test thread gave up on a round, or ended
+            }
+        });
+        try {
+            for (int i = 0; i < n; i++) {
+                Access.Call c = access.call(Caller.of("alice"));
+                calls.add(c);
+                round[0] = c;
+                spinDecide[0] = random.nextInt(2_000);
+                int spinRecord = lead + random.nextInt(2_000);
+                meet(arrived, i);
+                for (int s = 0; s < spinRecord; s++) Thread.onSpinWait();
+                access.record(c, Event.Outcome.COMPLETED, 200);
+                done.await(10, TimeUnit.SECONDS);
+                outcomes.put(c.id, decided[0]);
+                lead = decided[0] == null ? Math.max(0, lead - 50) : lead + 50;
+            }
+        } finally {
+            decider.interrupt();
         }
+        decider.join();
         Map<String, Event> byRequest = new java.util.HashMap<>();
         for (int i = 0; i < n; i++) {
             Event e = records.poll(10, TimeUnit.SECONDS);
@@ -1610,8 +1637,27 @@ class AccessTest {
                 assertNull(out, "allowed: " + out);
             }
         }
+        System.out.printf("[race] %d in the record, %d refused, the record's lead at the end %d spins%n", inRecord,
+                refused, lead);
         assertTrue(inRecord > 0 && refused > 0, "both sides of the race were run: " + inRecord + " in the record, "
                 + refused + " refused");
+    }
+
+    /**
+     * Two threads meeting for {@code round} (from 0) of a race: each counts itself in and spins until both have, so
+     * both are running as they leave, and neither waits on a wake-up.
+     */
+    private static void meet(java.util.concurrent.atomic.AtomicInteger arrived, int round)
+            throws InterruptedException, java.util.concurrent.TimeoutException {
+        arrived.incrementAndGet();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (arrived.get() < 2 * (round + 1)) {
+            if (Thread.interrupted()) throw new InterruptedException();
+            if (System.nanoTime() - deadline > 0) {
+                throw new java.util.concurrent.TimeoutException("the other side never came: round " + round);
+            }
+            Thread.onSpinWait();
+        }
     }
 
     /**
