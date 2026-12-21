@@ -25,15 +25,6 @@
 # Central credentials. The Central Portal token (CENTRAL_PORTAL_USERNAME and CENTRAL_PORTAL_PASSWORD) goes only to
 # steps that do nothing but ask the Portal (.github/scripts/central.sh, #1126): the *-central jobs' first step, the
 # publish job's prepare and upload, and verify-central's Portal step. None of them builds, downloads or unpacks a jar.
-#
-# A FAKE-PORTAL DRY RUN (the fake_portal input, by hand with dry_run alone): every job with Maven Central steps starts
-# a stub on 127.0.0.1 (.github/scripts/fake-central.py) that plays the Portal, repo1.maven.org and GitHub's artifacts
-# API as the scenario says (throttle, post-5xx, stall, garbage, happy), and those steps run for real against it, with
-# CENTRAL_DRY_RUN=true, dummy credentials and no secret at all: the signing build gets a throwaway key made in the job,
-# the bundle goes to the stub alone, and the intent and id artifacts are named dryrun-<run id>-..., which a release's
-# state-fetch never looks at (nor a dry run's at a release's). fake-portal-verdict then fails the run when what those
-# steps answered isn't what the scenario must give, and writes the table to its summary. RELEASING.md has the commands.
-# Everything else in this file behaves as before when fake_portal is off: what a fake run changes is behind it.
 name: Release
 
 on:
@@ -49,11 +40,6 @@ on:
         description: "Dry run only: the version the release will carry, which the dry run builds as (default: gradle.properties' version without -SNAPSHOT)"
         type: string
         required: false
-      fake_portal:
-        description: "Dry run only: run the Maven Central steps too, against a fake Portal on the runner that answers so (#1126)"
-        type: choice
-        options: ['off', throttle, post-5xx, stall, garbage, happy]
-        default: 'off'
 
 permissions:
   contents: read
@@ -69,11 +55,8 @@ env:
     -Daether.transport.http.retryHandler.count=5 -Daether.transport.http.retryHandler.interval=10000
     -Daether.connector.http.retryHandler.count=5 -Daether.connector.http.retryHandler.interval=10000
 
-# A fake-Portal dry run has a group of its own per scenario (each publishes nothing, and runs beside the rest), so
-# that five dispatched together all run: one group holds one run and one waiting, and cancels any other that waits.
-# Off (and on a release, which has no inputs), the group is release-<ref>, as before.
 concurrency:
-  group: release-${{ github.ref }}${{ inputs.fake_portal && inputs.fake_portal != 'off' && format('-fake-{0}', inputs.fake_portal) || '' }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -82,9 +65,6 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       dry_run: ${{ steps.v.outputs.dry_run }}
-      # off, or a fake-Portal dry run's scenario; and the names its artifacts start with (empty when off)
-      fake_portal: ${{ steps.v.outputs.fake_portal }}
-      artifact_prefix: ${{ steps.v.outputs.artifact_prefix }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -93,7 +73,6 @@ jobs:
         env:
           DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
           INTENDED_VERSION: ${{ inputs.version }}
-          FAKE_PORTAL: ${{ inputs.fake_portal || 'off' }}
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
@@ -109,21 +88,9 @@ jobs:
           fi
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || { echo "::error::not a version: $version"; exit 1; }
           [[ "$version" != *-SNAPSHOT ]] || { echo "::error::a release can't be a snapshot: $version"; exit 1; }
-          # A fake Portal only in a dry run started by hand: never on a release, nor a run by hand that publishes.
-          prefix=""
-          case "$FAKE_PORTAL" in
-            off) ;;
-            throttle | post-5xx | stall | garbage | happy)
-              [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$DRY_RUN" = true ] \
-                || { echo "::error::fake_portal=$FAKE_PORTAL is for a dry run started by hand (dry_run=true) alone"; exit 1; }
-              prefix="dryrun-$GITHUB_RUN_ID-" ;;
-            *) echo "::error::fake_portal is off, throttle, post-5xx, stall, garbage or happy"; exit 1 ;;
-          esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "dry_run=$DRY_RUN" >> "$GITHUB_OUTPUT"
-          echo "fake_portal=$FAKE_PORTAL" >> "$GITHUB_OUTPUT"
-          echo "artifact_prefix=$prefix" >> "$GITHUB_OUTPUT"
-          echo "Fornax $version (dry run: $DRY_RUN, fake Portal: $FAKE_PORTAL)"
+          echo "Fornax $version (dry run: $DRY_RUN)"
       # jbang-catalog.json (copied to the fornax4j/jbang-catalog repo after the release) runs this release's CLI. Checked
       # first, so a missed bump fails in seconds, before the natives build and long before the approval. A dry run
       # builds as the version the release will carry (the `version` input, or gradle.properties' without -SNAPSHOT).
@@ -166,9 +133,8 @@ jobs:
     name: Natives on Maven Central?
     needs: version
     runs-on: ubuntu-24.04
-    # the Portal's step (7), the kept one (5) and the check's (25); in a fake-Portal run, the kept one and the check's,
-    # the stub's start (11, the mirror's fetches), then the same three again against the stub
-    timeout-minutes: ${{ needs.version.outputs.fake_portal != 'off' && 90 || 40 }}
+    # the Portal's step (7), the kept one (5) and the check's (25)
+    timeout-minutes: 40
     # actions: read, for central.sh state-fetch to list this repository's artifacts by name
     permissions:
       contents: read
@@ -181,10 +147,8 @@ jobs:
           persist-credentials: false
       # The Central Portal first, with its token, on this step alone, which downloads nothing (#1126): its answer
       # (yes, no or mixed) passes to the check. When it can't tell, the step fails, and the check asks repo1 alone.
-      # Not in a fake-Portal run, which gives no step the token: there the check asks repo1 alone.
       - name: Ask the Central Portal
         id: portal
-        if: needs.version.outputs.fake_portal == 'off'
         continue-on-error: true
         timeout-minutes: 7
         env:
@@ -209,85 +173,6 @@ jobs:
           PORTAL_ANSWER: ${{ steps.portal.outputs.answer }}
           KEPT_ANSWER: ${{ steps.kept.outputs.kept }}
         run: scripts/natives-central.sh natives check
-      # A fake-Portal dry run: the steps above decide for the run (on_central), as a dry run's do; these ask the stub the
-      # same three questions, with dummy credentials, and record what they answered for fake-portal-verdict. Each
-      # records its exit, as 2 (can't tell) and 1 (stops the release) are both a failure. In happy and post-5xx the
-      # stub serves the jars Central really has (fetched here from repo1, no token), so its check can pass.
-      - uses: actions/download-artifact@v8
-        if: needs.version.outputs.fake_portal != 'off'
-        with:
-          pattern: ${{ needs.version.outputs.artifact_prefix }}central-deployment-*
-          path: ${{ runner.temp }}/fake-central/artifacts
-      # (the mirror's fetches share one budget of 10 minutes, inside the step's 11)
-      - name: Start the fake Central
-        if: needs.version.outputs.fake_portal != 'off'
-        timeout-minutes: 11
-        env:
-          FAKE_PORTAL: ${{ needs.version.outputs.fake_portal }}
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
-          ON_CENTRAL: ${{ steps.check.outputs.on_central }}
-          CENTRAL_BUDGET: 600
-        run: |
-          set -euo pipefail
-          d="$RUNNER_TEMP/fake-central"
-          mkdir -p "$d/repo"
-          case "$ON_CENTRAL:$FAKE_PORTAL" in true:happy | true:post-5xx) scripts/natives-central.sh natives mirror "$d/repo" ;; esac
-          python3 -I .github/scripts/fake-central.py start --dir "$d" --scenario "$FAKE_PORTAL" --version "$RELEASE_VERSION"
-      - name: Ask the fake Central Portal
-        id: fake_portal
-        if: needs.version.outputs.fake_portal != 'off'
-        continue-on-error: true
-        timeout-minutes: 7
-        env:
-          CENTRAL_PORTAL_USERNAME: dry-user
-          CENTRAL_PORTAL_PASSWORD: dry-pass
-          CENTRAL_BUDGET: 300
-        run: |
-          rc=0; scripts/natives-central.sh natives portal || rc=$?
-          echo "exit=$rc" >> "$GITHUB_OUTPUT"; exit "$rc"
-      # GITHUB_API_URL on the command line: a step's env can't replace a GITHUB_* variable the runner sets
-      - name: What the fake GitHub says any run kept
-        id: fake_kept
-        if: needs.version.outputs.fake_portal != 'off'
-        continue-on-error: true
-        timeout-minutes: 5
-        env:
-          GH_TOKEN: dry-gh-token
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          rc=0; GITHUB_API_URL=$FAKE_CENTRAL_URL scripts/natives-central.sh natives kept || rc=$?
-          echo "exit=$rc" >> "$GITHUB_OUTPUT"; exit "$rc"
-      - name: Check against the fake Central
-        id: fake_check
-        if: needs.version.outputs.fake_portal != 'off'
-        continue-on-error: true
-        timeout-minutes: 25
-        env:
-          PORTAL_ANSWER: ${{ steps.fake_portal.outputs.answer }}
-          KEPT_ANSWER: ${{ steps.fake_kept.outputs.kept }}
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          rc=0; scripts/natives-central.sh natives check || rc=$?
-          echo "exit=$rc" >> "$GITHUB_OUTPUT"; exit "$rc"
-      - name: Keep what the fake Central saw
-        if: always() && needs.version.outputs.fake_portal != 'off'
-        env:
-          STEPS: ${{ toJSON(steps) }}
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          d="$RUNNER_TEMP/fake-central"; mkdir -p "$d"
-          python3 -I .github/scripts/fake-central.py stop --dir "$d"
-          python3 -I .github/scripts/fake-central.py record --dir "$d" --job natives-central --attempt "$GITHUB_RUN_ATTEMPT" --status "$JOB_STATUS"
-      - uses: actions/upload-artifact@v7
-        if: always() && needs.version.outputs.fake_portal != 'off'
-        with:
-          name: ${{ needs.version.outputs.artifact_prefix }}fake-central-natives-central-attempt${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/fake-central/record.json
-            ${{ runner.temp }}/fake-central/requests.jsonl
-            ${{ runner.temp }}/fake-central/stub.log
-          if-no-files-found: warn
-          retention-days: 7
 
   natives:
     name: Natives (${{ matrix.platform }})
@@ -456,9 +341,8 @@ jobs:
     name: ONNX Runtime's jars on Maven Central?
     needs: version
     runs-on: ubuntu-24.04
-    # the Portal's step (7), the kept one (5) and the check's (25); in a fake-Portal run, the kept one and the check's,
-    # the stub's start (11, the mirror's fetches), then the same three again against the stub
-    timeout-minutes: ${{ needs.version.outputs.fake_portal != 'off' && 90 || 40 }}
+    # the Portal's step (7), the kept one (5) and the check's (25)
+    timeout-minutes: 40
     # actions: read, for central.sh state-fetch to list this repository's artifacts by name
     permissions:
       contents: read
@@ -471,10 +355,8 @@ jobs:
           persist-credentials: false
       # The Central Portal first, with its token, on this step alone, which downloads nothing (#1126): its answer
       # (yes, no or mixed) passes to the check. When it can't tell, the step fails, and the check asks repo1 alone.
-      # Not in a fake-Portal run, which gives no step the token: there the check asks repo1 alone.
       - name: Ask the Central Portal
         id: portal
-        if: needs.version.outputs.fake_portal == 'off'
         continue-on-error: true
         timeout-minutes: 7
         env:
@@ -499,85 +381,6 @@ jobs:
           PORTAL_ANSWER: ${{ steps.portal.outputs.answer }}
           KEPT_ANSWER: ${{ steps.kept.outputs.kept }}
         run: scripts/natives-central.sh onnxruntime check
-      # A fake-Portal dry run: the steps above decide for the run (on_central), as a dry run's do; these ask the stub the
-      # same three questions, with dummy credentials, and record what they answered for fake-portal-verdict. Each
-      # records its exit, as 2 (can't tell) and 1 (stops the release) are both a failure. In happy and post-5xx the
-      # stub serves the jars Central really has (fetched here from repo1, no token), so its check can pass.
-      - uses: actions/download-artifact@v8
-        if: needs.version.outputs.fake_portal != 'off'
-        with:
-          pattern: ${{ needs.version.outputs.artifact_prefix }}central-deployment-*
-          path: ${{ runner.temp }}/fake-central/artifacts
-      # (the mirror's fetches share one budget of 10 minutes, inside the step's 11)
-      - name: Start the fake Central
-        if: needs.version.outputs.fake_portal != 'off'
-        timeout-minutes: 11
-        env:
-          FAKE_PORTAL: ${{ needs.version.outputs.fake_portal }}
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
-          ON_CENTRAL: ${{ steps.check.outputs.on_central }}
-          CENTRAL_BUDGET: 600
-        run: |
-          set -euo pipefail
-          d="$RUNNER_TEMP/fake-central"
-          mkdir -p "$d/repo"
-          case "$ON_CENTRAL:$FAKE_PORTAL" in true:happy | true:post-5xx) scripts/natives-central.sh onnxruntime mirror "$d/repo" ;; esac
-          python3 -I .github/scripts/fake-central.py start --dir "$d" --scenario "$FAKE_PORTAL" --version "$RELEASE_VERSION"
-      - name: Ask the fake Central Portal
-        id: fake_portal
-        if: needs.version.outputs.fake_portal != 'off'
-        continue-on-error: true
-        timeout-minutes: 7
-        env:
-          CENTRAL_PORTAL_USERNAME: dry-user
-          CENTRAL_PORTAL_PASSWORD: dry-pass
-          CENTRAL_BUDGET: 300
-        run: |
-          rc=0; scripts/natives-central.sh onnxruntime portal || rc=$?
-          echo "exit=$rc" >> "$GITHUB_OUTPUT"; exit "$rc"
-      # GITHUB_API_URL on the command line: a step's env can't replace a GITHUB_* variable the runner sets
-      - name: What the fake GitHub says any run kept
-        id: fake_kept
-        if: needs.version.outputs.fake_portal != 'off'
-        continue-on-error: true
-        timeout-minutes: 5
-        env:
-          GH_TOKEN: dry-gh-token
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          rc=0; GITHUB_API_URL=$FAKE_CENTRAL_URL scripts/natives-central.sh onnxruntime kept || rc=$?
-          echo "exit=$rc" >> "$GITHUB_OUTPUT"; exit "$rc"
-      - name: Check against the fake Central
-        id: fake_check
-        if: needs.version.outputs.fake_portal != 'off'
-        continue-on-error: true
-        timeout-minutes: 25
-        env:
-          PORTAL_ANSWER: ${{ steps.fake_portal.outputs.answer }}
-          KEPT_ANSWER: ${{ steps.fake_kept.outputs.kept }}
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          rc=0; scripts/natives-central.sh onnxruntime check || rc=$?
-          echo "exit=$rc" >> "$GITHUB_OUTPUT"; exit "$rc"
-      - name: Keep what the fake Central saw
-        if: always() && needs.version.outputs.fake_portal != 'off'
-        env:
-          STEPS: ${{ toJSON(steps) }}
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          d="$RUNNER_TEMP/fake-central"; mkdir -p "$d"
-          python3 -I .github/scripts/fake-central.py stop --dir "$d"
-          python3 -I .github/scripts/fake-central.py record --dir "$d" --job onnxruntime-central --attempt "$GITHUB_RUN_ATTEMPT" --status "$JOB_STATUS"
-      - uses: actions/upload-artifact@v7
-        if: always() && needs.version.outputs.fake_portal != 'off'
-        with:
-          name: ${{ needs.version.outputs.artifact_prefix }}fake-central-onnxruntime-central-attempt${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/fake-central/record.json
-            ${{ runner.temp }}/fake-central/requests.jsonl
-            ${{ runner.temp }}/fake-central/stub.log
-          if-no-files-found: warn
-          retention-days: 7
 
   # ONNX Runtime for fornax-onnx's natives jars: the workflow of its own, called here (cached by its inputs), when the
   # release publishes them.
@@ -595,9 +398,8 @@ jobs:
     name: ffmpeg's jars on Maven Central?
     needs: version
     runs-on: ubuntu-24.04
-    # the Portal's step (7), the kept one (5) and the check's (25); in a fake-Portal run, the kept one and the check's,
-    # the stub's start (11, the mirror's fetches), then the same three again against the stub
-    timeout-minutes: ${{ needs.version.outputs.fake_portal != 'off' && 90 || 40 }}
+    # the Portal's step (7), the kept one (5) and the check's (25)
+    timeout-minutes: 40
     # actions: read, for central.sh state-fetch to list this repository's artifacts by name
     permissions:
       contents: read
@@ -610,10 +412,8 @@ jobs:
           persist-credentials: false
       # The Central Portal first, with its token, on this step alone, which downloads nothing (#1126): its answer
       # (yes, no or mixed) passes to the check. When it can't tell, the step fails, and the check asks repo1 alone.
-      # Not in a fake-Portal run, which gives no step the token: there the check asks repo1 alone.
       - name: Ask the Central Portal
         id: portal
-        if: needs.version.outputs.fake_portal == 'off'
         continue-on-error: true
         timeout-minutes: 7
         env:
@@ -638,85 +438,6 @@ jobs:
           PORTAL_ANSWER: ${{ steps.portal.outputs.answer }}
           KEPT_ANSWER: ${{ steps.kept.outputs.kept }}
         run: scripts/natives-central.sh ffmpeg check
-      # A fake-Portal dry run: the steps above decide for the run (on_central), as a dry run's do; these ask the stub the
-      # same three questions, with dummy credentials, and record what they answered for fake-portal-verdict. Each
-      # records its exit, as 2 (can't tell) and 1 (stops the release) are both a failure. In happy and post-5xx the
-      # stub serves the jars Central really has (fetched here from repo1, no token), so its check can pass.
-      - uses: actions/download-artifact@v8
-        if: needs.version.outputs.fake_portal != 'off'
-        with:
-          pattern: ${{ needs.version.outputs.artifact_prefix }}central-deployment-*
-          path: ${{ runner.temp }}/fake-central/artifacts
-      # (the mirror's fetches share one budget of 10 minutes, inside the step's 11)
-      - name: Start the fake Central
-        if: needs.version.outputs.fake_portal != 'off'
-        timeout-minutes: 11
-        env:
-          FAKE_PORTAL: ${{ needs.version.outputs.fake_portal }}
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
-          ON_CENTRAL: ${{ steps.check.outputs.on_central }}
-          CENTRAL_BUDGET: 600
-        run: |
-          set -euo pipefail
-          d="$RUNNER_TEMP/fake-central"
-          mkdir -p "$d/repo"
-          case "$ON_CENTRAL:$FAKE_PORTAL" in true:happy | true:post-5xx) scripts/natives-central.sh ffmpeg mirror "$d/repo" ;; esac
-          python3 -I .github/scripts/fake-central.py start --dir "$d" --scenario "$FAKE_PORTAL" --version "$RELEASE_VERSION"
-      - name: Ask the fake Central Portal
-        id: fake_portal
-        if: needs.version.outputs.fake_portal != 'off'
-        continue-on-error: true
-        timeout-minutes: 7
-        env:
-          CENTRAL_PORTAL_USERNAME: dry-user
-          CENTRAL_PORTAL_PASSWORD: dry-pass
-          CENTRAL_BUDGET: 300
-        run: |
-          rc=0; scripts/natives-central.sh ffmpeg portal || rc=$?
-          echo "exit=$rc" >> "$GITHUB_OUTPUT"; exit "$rc"
-      # GITHUB_API_URL on the command line: a step's env can't replace a GITHUB_* variable the runner sets
-      - name: What the fake GitHub says any run kept
-        id: fake_kept
-        if: needs.version.outputs.fake_portal != 'off'
-        continue-on-error: true
-        timeout-minutes: 5
-        env:
-          GH_TOKEN: dry-gh-token
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          rc=0; GITHUB_API_URL=$FAKE_CENTRAL_URL scripts/natives-central.sh ffmpeg kept || rc=$?
-          echo "exit=$rc" >> "$GITHUB_OUTPUT"; exit "$rc"
-      - name: Check against the fake Central
-        id: fake_check
-        if: needs.version.outputs.fake_portal != 'off'
-        continue-on-error: true
-        timeout-minutes: 25
-        env:
-          PORTAL_ANSWER: ${{ steps.fake_portal.outputs.answer }}
-          KEPT_ANSWER: ${{ steps.fake_kept.outputs.kept }}
-          RELEASE_VERSION: ${{ needs.version.outputs.version }}
-        run: |
-          rc=0; scripts/natives-central.sh ffmpeg check || rc=$?
-          echo "exit=$rc" >> "$GITHUB_OUTPUT"; exit "$rc"
-      - name: Keep what the fake Central saw
-        if: always() && needs.version.outputs.fake_portal != 'off'
-        env:
-          STEPS: ${{ toJSON(steps) }}
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          d="$RUNNER_TEMP/fake-central"; mkdir -p "$d"
-          python3 -I .github/scripts/fake-central.py stop --dir "$d"
-          python3 -I .github/scripts/fake-central.py record --dir "$d" --job ffmpeg-central --attempt "$GITHUB_RUN_ATTEMPT" --status "$JOB_STATUS"
-      - uses: actions/upload-artifact@v7
-        if: always() && needs.version.outputs.fake_portal != 'off'
-        with:
-          name: ${{ needs.version.outputs.artifact_prefix }}fake-central-ffmpeg-central-attempt${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/fake-central/record.json
-            ${{ runner.temp }}/fake-central/requests.jsonl
-            ${{ runner.temp }}/fake-central/stub.log
-          if-no-files-found: warn
-          retention-days: 7
 
   # ffmpeg's libraries and fornax-av's shim, built and checked on each platform (and fornax-av's tests run against
   # them there) by the workflow of their own, called here when the release publishes them. It builds third-party code,
@@ -936,8 +657,6 @@ jobs:
       FFMPEG_ON_CENTRAL: ${{ needs.ffmpeg-central.outputs.on_central }}
       # The same for ffmpeg's jars and fornax-av's tests.
       FF: -Pfornax.ffmpeg.central=${{ needs.ffmpeg-central.outputs.on_central }}
-      # off, or a fake-Portal dry run's scenario (see the head): then the Maven Central steps run, against the stub
-      FAKE_PORTAL: ${{ needs.version.outputs.fake_portal }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -1014,28 +733,11 @@ jobs:
       - name: Test on Java 22
         run: ./gradlew --no-daemon --offline test -Pversion="$VERSION" "$NAT" "$ORT" "$FF" -Pfornax.natives.require=true -Pfornax.testJdk=22 -Porg.gradle.java.installations.fromEnv=JAVA_HOME_22_X64
 
-      # A fake-Portal run gets no secret, the signing key included: it signs with a key made here and thrown away, so the
-      # bundle the stub is sent is the build's own, as a release's is, but for whose signatures they are. (Only the stub
-      # takes it: the real signing isn't what a fake run tests, and the normal dry run still signs with the real key.)
-      - name: A throwaway signing key (fake Portal)
-        if: needs.version.outputs.fake_portal != 'off'
-        run: |
-          set -euo pipefail
-          export GNUPGHOME="$RUNNER_TEMP/fake-gnupg"
-          mkdir -m 700 "$GNUPGHOME"
-          gpg --batch --pinentry-mode loopback --passphrase dry-signing-pass \
-              --quick-gen-key 'Fornax4j fake-Portal dry run, thrown away <dry-run@invalid>' rsa3072 sign 1d
-          key=$(gpg --batch --pinentry-mode loopback --passphrase dry-signing-pass --armor --export-secret-keys)
-          gpgconf --kill gpg-agent
-          [ -n "$key" ] || { echo "::error::no throwaway key"; exit 1; }
-          { echo 'FAKE_SIGNING_KEY<<FAKE_SIGNING_KEY_END'; echo "$key"; echo FAKE_SIGNING_KEY_END; echo FAKE_SIGNING_PASSWORD=dry-signing-pass; } >> "$GITHUB_ENV"
-
-      # Everything signed, into a local repository: what a release uploads, and what a dry run stops at. (In a
-      # fake-Portal run, the throwaway key above: off, the expressions are the secrets, as before.)
+      # Everything signed, into a local repository: what a release uploads, and what a dry run stops at.
       - name: Sign into a local repository
         env:
-          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ needs.version.outputs.fake_portal == 'off' && secrets.SIGNING_KEY || env.FAKE_SIGNING_KEY }}
-          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ needs.version.outputs.fake_portal == 'off' && secrets.SIGNING_PASSWORD || env.FAKE_SIGNING_PASSWORD }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_PASSWORD }}
         run: |
           set -euo pipefail
           ./gradlew --no-daemon --offline publishToMavenLocal -Pversion="$VERSION" "$NAT" "$ORT" "$FF" -Pfornax.natives.require=true -Dmaven.repo.local="$RUNNER_TEMP/m2"
@@ -1289,36 +991,21 @@ jobs:
       # between the two) is can't tell, and only a person clears it (the step's error says how). The artifacts are looked
       # up across every run, not only this one's attempts, as a run started again by hand on the same tag shares none of
       # this run's artifacts, and asking repo1.maven.org instead would not help: a deployment in flight isn't on repo1.
-      #
-      # In a fake-Portal dry run these steps run too, against the stub started here (CENTRAL_DRY_RUN, CENTRAL_PORTAL_URL,
-      # REPO1_URL and FAKE_CENTRAL_URL come from it, through GITHUB_ENV), with dummy credentials in place of the secrets,
-      # and their artifacts named dryrun-<run id>-...: the stub's GitHub serves this run's, which a re-run's attempt sees.
-      - uses: actions/download-artifact@v8
-        if: needs.version.outputs.fake_portal != 'off'
-        with:
-          pattern: ${{ needs.version.outputs.artifact_prefix }}central-deployment-*
-          path: ${{ runner.temp }}/fake-central/artifacts
-      - name: Start the fake Central
-        if: needs.version.outputs.fake_portal != 'off'
-        run: python3 -I .github/scripts/fake-central.py start --dir "$RUNNER_TEMP/fake-central" --scenario "$FAKE_PORTAL" --version "$VERSION"
-      # (A fake run puts GITHUB_API_URL on the command line: a step's env can't replace a GITHUB_* variable the runner
-      # sets. Off, the expression is empty, and the command is as it was.)
       - name: What any run kept of this version's upload
-        id: state
-        if: env.DRY_RUN != 'true' || needs.version.outputs.fake_portal != 'off'
+        if: env.DRY_RUN != 'true'
         timeout-minutes: 5
         env:
-          GH_TOKEN: ${{ needs.version.outputs.fake_portal != 'off' && 'dry-gh-token' || github.token }}
-        run: ${{ needs.version.outputs.fake_portal != 'off' && 'GITHUB_API_URL=$FAKE_CENTRAL_URL ' || '' }}.github/scripts/central.sh state-fetch "$VERSION" "$RUNNER_TEMP/central"
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/central.sh state-fetch "$VERSION" "$RUNNER_TEMP/central"
       # The Portal token, on the steps that ask the Portal alone. An earlier deployment id: "deployment", without asking.
       # Else published (nothing to upload), or absent, which writes the intent marker for this attempt.
       - name: Is it on Maven Central, or on its way?
         id: prepare
-        if: env.DRY_RUN != 'true' || needs.version.outputs.fake_portal != 'off'
+        if: env.DRY_RUN != 'true'
         timeout-minutes: 7
         env:
-          CENTRAL_PORTAL_USERNAME: ${{ needs.version.outputs.fake_portal != 'off' && 'dry-user' || secrets.CENTRAL_PORTAL_USERNAME }}
-          CENTRAL_PORTAL_PASSWORD: ${{ needs.version.outputs.fake_portal != 'off' && 'dry-pass' || secrets.CENTRAL_PORTAL_PASSWORD }}
+          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
+          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
         run: .github/scripts/central.sh prepare "$VERSION" "$RUNNER_TEMP/central"
       # The intent, kept before the upload: if keeping it fails, nothing is uploaded. Never overwritten (a second one of
       # the name fails here), and kept for 90 days, longer than any deployment takes.
@@ -1326,7 +1013,7 @@ jobs:
         if: steps.prepare.outputs.answer == 'absent'
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ needs.version.outputs.artifact_prefix }}central-deployment-${{ env.VERSION }}
+          name: central-deployment-${{ env.VERSION }}
           path: ${{ runner.temp }}/central/intent
           if-no-files-found: error
           retention-days: 90
@@ -1336,8 +1023,8 @@ jobs:
         if: steps.prepare.outputs.answer == 'absent' || steps.prepare.outputs.answer == 'deployment'
         timeout-minutes: 45
         env:
-          CENTRAL_PORTAL_USERNAME: ${{ needs.version.outputs.fake_portal != 'off' && 'dry-user' || secrets.CENTRAL_PORTAL_USERNAME }}
-          CENTRAL_PORTAL_PASSWORD: ${{ needs.version.outputs.fake_portal != 'off' && 'dry-pass' || secrets.CENTRAL_PORTAL_PASSWORD }}
+          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
+          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
         run: .github/scripts/central.sh publish "$RUNNER_TEMP/bundle/fornax4j-$VERSION-bundle.zip" "$VERSION" "$RUNNER_TEMP/central"
       # The id, whenever this attempt uploaded and got one, passed or failed after (hashFiles can't see runner.temp, so
       # a missing file is ignored): a re-run waits on that deployment.
@@ -1345,13 +1032,12 @@ jobs:
         if: always() && steps.prepare.outputs.answer == 'absent' && steps.central.outcome != 'skipped'
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ needs.version.outputs.artifact_prefix }}central-deployment-${{ env.VERSION }}-id
+          name: central-deployment-${{ env.VERSION }}-id
           path: ${{ runner.temp }}/central/id
           if-no-files-found: ignore
           retention-days: 90
       - name: Maven Central took it
-        id: took
-        if: env.DRY_RUN != 'true' || needs.version.outputs.fake_portal != 'off'
+        if: env.DRY_RUN != 'true'
         env:
           PREPARED: ${{ steps.prepare.outputs.answer }}
           PUBLISHED: ${{ steps.central.outputs.answer }}
@@ -1363,26 +1049,6 @@ jobs:
             *:failed) echo "::error::The Central Portal failed Fornax4j $VERSION's deployment: fix it on main and release the next patch version"; exit 1 ;;
             *) echo "::error::Couldn't tell whether Maven Central took Fornax4j $VERSION: see the steps above"; exit 1 ;;
           esac
-      # A fake-Portal run: what its Central steps answered, and every request the stub had, for fake-portal-verdict
-      - name: Keep what the fake Central saw
-        if: always() && needs.version.outputs.fake_portal != 'off'
-        env:
-          STEPS: ${{ toJSON(steps) }}
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          d="$RUNNER_TEMP/fake-central"; mkdir -p "$d"
-          python3 -I .github/scripts/fake-central.py stop --dir "$d"
-          python3 -I .github/scripts/fake-central.py record --dir "$d" --job publish --attempt "$GITHUB_RUN_ATTEMPT" --status "$JOB_STATUS"
-      - uses: actions/upload-artifact@v7
-        if: always() && needs.version.outputs.fake_portal != 'off'
-        with:
-          name: ${{ needs.version.outputs.artifact_prefix }}fake-central-publish-attempt${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/fake-central/record.json
-            ${{ runner.temp }}/fake-central/requests.jsonl
-            ${{ runner.temp }}/fake-central/stub.log
-          if-no-files-found: warn
-          retention-days: 7
 
   # After the upload to Maven Central: the fornax-cli downloads and their SHA256SUMS, which install.sh fetches, onto the
   # GitHub release. Not the docs: docs-assets attaches them once Central serves the release. One of the two jobs that
@@ -1422,8 +1088,8 @@ jobs:
   verify-central:
     name: Resolve ${{ needs.version.outputs.version }} from Maven Central
     needs: [version, publish]
-    # as release-assets; and in a fake-Portal dry run, against the stub, but for the sample's builds (below)
-    if: ${{ !cancelled() && needs.publish.result == 'success' && (needs.version.outputs.dry_run != 'true' || needs.version.outputs.fake_portal != 'off') }}
+    # as release-assets
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.version.outputs.dry_run != 'true' }}
     runs-on: ubuntu-24.04
     # each step bounded: state-fetch 5, the Portal's wait 30, repo1's 35, and the sample's builds, which wait out a
     # throttle for 20 minutes in all (and their downloads)
@@ -1434,30 +1100,17 @@ jobs:
       actions: read
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      FAKE_PORTAL: ${{ needs.version.outputs.fake_portal }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      # A fake-Portal dry run: the stub, serving this run's dryrun-<run id>- artifacts (as the publish job's)
-      - uses: actions/download-artifact@v8
-        if: needs.version.outputs.fake_portal != 'off'
-        with:
-          pattern: ${{ needs.version.outputs.artifact_prefix }}central-deployment-*
-          path: ${{ runner.temp }}/fake-central/artifacts
-      - name: Start the fake Central
-        if: needs.version.outputs.fake_portal != 'off'
-        run: python3 -I .github/scripts/fake-central.py start --dir "$RUNNER_TEMP/fake-central" --scenario "$FAKE_PORTAL" --version "$VERSION"
-
-      # The deployment the publish job uploaded, when it uploaded one (central.sh state-fetch, as there; a fake run's
-      # GITHUB_API_URL on the command line, as there)
+      # The deployment the publish job uploaded, when it uploaded one (central.sh state-fetch, as there)
       - name: What the publish job kept of its upload
-        id: state
         timeout-minutes: 5
         env:
-          GH_TOKEN: ${{ needs.version.outputs.fake_portal != 'off' && 'dry-gh-token' || github.token }}
-        run: ${{ needs.version.outputs.fake_portal != 'off' && 'GITHUB_API_URL=$FAKE_CENTRAL_URL ' || '' }}.github/scripts/central.sh state-fetch "$VERSION" "$RUNNER_TEMP/central"
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/central.sh state-fetch "$VERSION" "$RUNNER_TEMP/central"
 
       # Before setup-java or any build, and the only step with the Portal token: has the Portal published this release
       # (its deployment PUBLISHED, or with no id the BOM published)? A FAILED deployment fails the job below. Couldn't
@@ -1467,8 +1120,8 @@ jobs:
         continue-on-error: true
         timeout-minutes: 30
         env:
-          CENTRAL_PORTAL_USERNAME: ${{ needs.version.outputs.fake_portal != 'off' && 'dry-user' || secrets.CENTRAL_PORTAL_USERNAME }}
-          CENTRAL_PORTAL_PASSWORD: ${{ needs.version.outputs.fake_portal != 'off' && 'dry-pass' || secrets.CENTRAL_PORTAL_PASSWORD }}
+          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
+          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
         run: .github/scripts/central.sh await-published "$VERSION" "$RUNNER_TEMP/central"
 
       # served: repo1.maven.org answered 200 for every file. It polls the first file not there yet and asks about the
@@ -1506,7 +1159,6 @@ jobs:
       # served, or the Portal's PUBLISHED when repo1 couldn't be asked to the end (portal-published, said so in the
       # summary). Anything else fails: a file still a 404, a FAILED deployment, or neither able to tell.
       - name: Is it on Maven Central?
-        id: onc
         env:
           PORTAL: ${{ steps.portal.outputs.answer }}
           SERVED: ${{ steps.served.outputs.answer }}
@@ -1525,9 +1177,7 @@ jobs:
             echo "::error::Couldn't tell whether Maven Central has Fornax4j $VERSION: neither the Central Portal nor repo1.maven.org could say. Re-run the job"; exit 1
           fi
 
-      # Not in a fake-Portal run: the stub published nothing, and Gradle and Maven would ask the real repo1 for it.
       - uses: actions/setup-java@v6
-        if: needs.version.outputs.fake_portal == 'off'
         with:
           distribution: temurin
           java-version: 25
@@ -1537,7 +1187,6 @@ jobs:
       # 1, 2, 4, then 5 minutes, for up to 20 minutes in all (both builds); any other failure fails at once. No secrets
       # on this step.
       - name: Build the sample from Maven Central
-        if: needs.version.outputs.fake_portal == 'off'
         timeout-minutes: 30
         run: |
           set -euo pipefail
@@ -1558,76 +1207,6 @@ jobs:
           # fornax-natives' OS profiles, not the sample's POM, bring in this machine's natives jar
           grep -q 'org.fornax4j:fornax-natives-linux-x86_64-vulkan:jar' "$RUNNER_TEMP/maven-deps.txt" \
             || { echo "::error::Maven took no natives jar from fornax-natives"; cat "$RUNNER_TEMP/maven-deps.txt"; exit 1; }
-
-      - name: Keep what the fake Central saw
-        if: always() && needs.version.outputs.fake_portal != 'off'
-        env:
-          STEPS: ${{ toJSON(steps) }}
-          JOB_STATUS: ${{ job.status }}
-        run: |
-          d="$RUNNER_TEMP/fake-central"; mkdir -p "$d"
-          python3 -I .github/scripts/fake-central.py stop --dir "$d"
-          python3 -I .github/scripts/fake-central.py record --dir "$d" --job verify-central --attempt "$GITHUB_RUN_ATTEMPT" --status "$JOB_STATUS"
-      - uses: actions/upload-artifact@v7
-        if: always() && needs.version.outputs.fake_portal != 'off'
-        with:
-          name: ${{ needs.version.outputs.artifact_prefix }}fake-central-verify-central-attempt${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/fake-central/record.json
-            ${{ runner.temp }}/fake-central/requests.jsonl
-            ${{ runner.temp }}/fake-central/stub.log
-          if-no-files-found: warn
-          retention-days: 7
-
-  # A fake-Portal dry run's verdict (see the head): what every Maven Central step answered against the stub, each job's
-  # result, the uploads the stub had (in every attempt) and how long each Central step took (GitHub's own account of the
-  # run's jobs), against what the scenario must give. The table goes to this job's summary; anything else fails it:
-  #   throttle, stall, garbage  every Portal and repo1 step can't tell (GitHub's artifacts, played faithfully, answer
-  #                             none), and publish fails at prepare, before any POST; verify-central doesn't run
-  #   post-5xx                  one POST, answered 502: publish can't tell, with the intent-without-id guidance, and
-  #                             sends nothing again; re-run, its next attempt finds the intent, and sends no POST
-  #   happy                     prepare absent, one POST, publishing; verify-central: published and served
-  # In every scenario, each Central step ends by itself within its timeout-minutes (a stall's point: there, each job's
-# stub must have held a request until its client hung up).
-  fake-portal-verdict:
-    name: Fake Portal verdict (${{ needs.version.outputs.fake_portal }})
-    needs: [version, natives-central, onnxruntime-central, ffmpeg-central, publish, verify-central]
-    if: ${{ !cancelled() && needs.version.result == 'success' && needs.version.outputs.fake_portal != 'off' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    # actions: read, for this run's artifacts and its jobs' steps and logs
-    permissions:
-      contents: read
-      actions: read
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-      FAKE_PORTAL: ${{ needs.version.outputs.fake_portal }}
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: ${{ needs.version.outputs.artifact_prefix }}fake-central-*
-          path: ${{ runner.temp }}/records
-      - name: What the fake Portal run did, against what ${{ needs.version.outputs.fake_portal }} must give
-        env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/records"
-          printf '%s' "$NEEDS" > "$RUNNER_TEMP/needs.json"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" > "$RUNNER_TEMP/jobs.json"
-          log=()
-          if [ "$FAKE_PORTAL" = post-5xx ]; then
-            # the publish job's log, for the guidance a post-5xx must give
-            id=$(jq -r '[.jobs[] | select(.name | startswith("Publish "))][0].id // empty' "$RUNNER_TEMP/jobs.json")
-            [ -z "$id" ] || { gh api "repos/$GITHUB_REPOSITORY/actions/jobs/$id/logs" > "$RUNNER_TEMP/publish.log" && log=(--log "$RUNNER_TEMP/publish.log"); }
-          fi
-          python3 -I .github/scripts/fake-central.py verdict --scenario "$FAKE_PORTAL" --version "$VERSION" \
-              --records "$RUNNER_TEMP/records" --needs "$RUNNER_TEMP/needs.json" --jobs "$RUNNER_TEMP/jobs.json" \
-              --workflow .github/workflows/release.yml "${log[@]}" --attempt "$GITHUB_RUN_ATTEMPT" --summary "$GITHUB_STEP_SUMMARY"
 
   # Once Maven Central serves the release (verify-central): the docs zip and single file with their .sha256 onto the
   # GitHub release, then the Website workflow, which takes its docs from the newest release that has its docs zip
