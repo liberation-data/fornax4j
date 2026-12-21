@@ -25,7 +25,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 root_meta=gradle/verification-metadata.xml
-gradle=(--no-daemon -Pfornax.backend=cpu -Dkotlin.compiler.daemon=false --write-verification-metadata sha256)
+# --refresh-dependencies: Gradle writes only the files it resolves through, and a warm cache can resolve a module from
+# its .pom where a cold one, as in CI, takes its .module too (junit-bom), which would then fail unlisted.
+gradle=(--no-daemon --refresh-dependencies -Pfornax.backend=cpu -Dkotlin.compiler.daemon=false --write-verification-metadata sha256)
 version=$(sed -n 's/^version=//p' gradle.properties)
 release=${version%-SNAPSHOT}
 repo=${CENTRAL_REPO:-https://repo1.maven.org/maven2}
