@@ -1609,8 +1609,8 @@ class AccessTest {
             }
         } finally {
             decider.interrupt();
+            decider.join();   // gone before the next test, on a failure too: a meet gives up within 10 s
         }
-        decider.join();
         Map<String, Event> byRequest = new java.util.HashMap<>();
         for (int i = 0; i < n; i++) {
             Event e = records.poll(10, TimeUnit.SECONDS);
