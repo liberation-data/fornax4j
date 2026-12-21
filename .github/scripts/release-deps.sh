@@ -11,12 +11,13 @@
 #   than carrying whatever it once fetched forever. <natives> is NAT's, ORT's and FF's on_central (t or f each):
 #   they decide which projects settings.gradle includes and so what resolves, and they change when Maven Central
 #   publishes natives, with no file changed. <hash> is the SHA-256 of each file below that exists, its path then its
-#   bytes, in this order. They are what decides the resolved set; there are no lockfiles, no version catalog and no
-#   dependency verification metadata today, and they are listed so that one added later changes the key:
+#   bytes, in this order. They are what decides the resolved set and what Gradle accepts of it; there are no lockfiles
+#   and no version catalog today, and they are listed so that one added later changes the key:
 #   - settings.gradle: the plugin repositories, and the projects it includes;
 #   - build.gradle, gradle.properties and every */build.gradle*: the plugins, the dependencies and their versions
 #     (gradle.properties holds jitllmVersion), and the module repositories;
-#   - gradle/libs.versions.toml, gradle/verification-metadata.xml and every gradle.lockfile, if any;
+#   - gradle/verification-metadata.xml (#1166): the checksums the root build accepts, so a regenerated file starts a
+#     new key; and gradle/libs.versions.toml and every gradle.lockfile, if any;
 #   - gradle/wrapper/gradle-wrapper.properties: the Gradle distribution, into ~/.gradle/wrapper/dists;
 #   - the sample's build files, gradle.properties, wrapper and pom.xml: its own Gradle and plugins, and the Maven
 #     plugins the sample's mvn step runs;
@@ -48,7 +49,10 @@
 #   once lasted 20 (#1165). Gradle reports no Retry-After to its caller, so there is none to honour here; Maven's own retries are
 #   MAVEN_ARGS' (the workflows set it). The fetch fails, without a wait, when the wait would leave less than a minute
 #   of the budget for a try after it. Every try runs with --info
-#   into a log, and a failed or stopped try shows what the servers answered. RELEASE_DEPS_BUDGET (seconds) is for tests.
+#   into a log, and a failed or stopped try shows what the servers answered. A try that fails on dependency
+#   verification (an artifact not in gradle/verification-metadata.xml, or with another SHA-256) ends the fetch at once,
+#   with verification-hint.sh's hint: no later try would download anything else. RELEASE_DEPS_BUDGET (seconds) is for
+#   tests.
 #
 # Needs NAT, ORT and FF (-Pfornax.<natives>.central=true|false, as publish passes them), and for fetch VERSION (the
 # release's, as publish passes it), RESOLVE (the maven-dependency-plugin coordinates) and RUNNER_TEMP.
@@ -61,10 +65,13 @@
 # (no workflow here runs on pull_request_target or workflow_run). A run on a tag could save under release-deps- into
 # that tag's own scope, which that tag's release reads first; but whoever can push a tag already chooses the code the
 # release builds, workflows included. A branch's or pull request's caches no tag reads. That is all that holds: it
-# fetches from the same repositories, over HTTPS, that a cold release would, and Gradle checks no checksums or
-# signatures of what it fetches (there is no gradle/verification-metadata.xml; #1166), cold or warm. So a bad answer
-# that a fetch once took in stays in that key's cache for as long as the key does: a week at most, since a new week's
-# key starts from empty (release-deps.yml), though a release that finds no exact key may restore an older one.
+# fetches from the same repositories, over HTTPS, that a cold release would, and the root build checks the SHA-256 of
+# every artifact it resolves, cold or warm, against gradle/verification-metadata.xml (#1166), which is in the key; it
+# checks no signatures. The sample's build has no metadata of its own and checks nothing: its third-party artifacts are
+# ones the root's metadata lists, and the rest are Fornax4j's own. So a bad answer the root's checksums don't catch is
+# one the metadata itself let in, and a bad answer that a fetch once took in stays in that key's cache for as long as
+# the key does: a week at most, since a new week's key starts from empty (release-deps.yml), though a release that
+# finds no exact key may restore an older one.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -163,6 +170,10 @@ fetch() {
     grep -Ei 'status code|resource missing|could not (get|head|resolve)|refused|timed out|reset|forbidden|too many requests' "$log" | sort | uniq -c | head -50 || true
     tail -40 "$log"
     echo "::endgroup::"
+    # A checksum that isn't in the metadata, or differs, is the same on every try: no wait, no retry.
+    if .github/scripts/verification-hint.sh --log "$log"; then
+      echo "::error::Try $attempt failed dependency verification: not tried again"; exit 1
+    fi
     delay=$((60 << (attempt - 1))); [ "$delay" -le 480 ] || delay=480
     # No wait when no try could follow it: a minute of the budget must be left after the wait.
     [ "$attempt" -lt "$tries" ] && [ $((budget - SECONDS - delay)) -ge 60 ] \

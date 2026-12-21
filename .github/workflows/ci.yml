@@ -104,7 +104,8 @@ jobs:
 
       # The release's dependency fetch and its warm cache's key (#1165), which only a release or main runs: the key at
       # least makes itself from this tree, in its form (flags, hash, this ISO week) with the release's restore prefixes,
-      # and the fetch's tries, waits and per-try stop, and the restore's classification, work on stand-ins, offline.
+      # and the fetch's tries, waits, per-try stop and stop on a checksum failure, and the restore's classification, work
+      # on stand-ins, offline.
       - name: Check the release's dependency fetch
         env:
           NAT: -Pfornax.natives.central=true
@@ -131,7 +132,7 @@ jobs:
       # Gradle's dependency verification (#1166): every artifact a build resolves, plugins included, must be in
       # gradle/verification-metadata.xml with its SHA-256, or the build fails. Resolved before the build, so a dependency
       # added or bumped without regenerating the file fails here, and verification-hint.sh (tested first) says to run
-      # scripts/update-verification-metadata.sh. The sample's own file is checked where the sample builds, below.
+      # scripts/update-verification-metadata.sh. The sample, which users copy, has no file of its own and checks nothing.
       - name: Check dependency checksums
         run: |
           shellcheck -S warning .github/scripts/verification-hint.sh .github/scripts/verification-hint-test.sh \
@@ -204,7 +205,7 @@ jobs:
       - name: Build the sample against it
         run: |
           set -euo pipefail
-          .github/scripts/verification-hint.sh samples/hello-fornax/gradlew --no-daemon -p samples/hello-fornax installDist -PfornaxLocal=true -PfornaxVersion="$VERSION" -Dmaven.repo.local="$RUNNER_TEMP/m2"
+          samples/hello-fornax/gradlew --no-daemon -p samples/hello-fornax installDist -PfornaxLocal=true -PfornaxVersion="$VERSION" -Dmaven.repo.local="$RUNNER_TEMP/m2"
           mvn -B -q -f samples/hello-fornax/pom.xml compile $RESOLVE -DoutputFile="$RUNNER_TEMP/maven-deps.txt" -Dfornax.version="$VERSION" -Dmaven.repo.local="$RUNNER_TEMP/m2"
           # fornax-natives' OS profiles, not the sample's POM, bring in this machine's natives jar
           grep -q 'org.fornax4j:fornax-natives-linux-x86_64-vulkan:jar' "$RUNNER_TEMP/maven-deps.txt" \

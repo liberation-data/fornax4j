@@ -69,10 +69,14 @@ runs on `pull_request_target` or `workflow_run`), so what a release restores fro
 on a tag can save under `release-deps-` into that tag's own scope, which that tag's release reads first; but whoever
 can push a tag already chooses the code the release builds. The cache holds jars and plugins that run in the build, the
 upload job's too, and that is all that is promised about them: they were fetched from the same repositories over HTTPS
-that a cold release uses, and Gradle checks no checksums or signatures of what it downloads here, cold or warm (there
-is no `gradle/verification-metadata.xml`, and no lockfiles; #1166 adds verification). So a bad answer one fetch took in
+that a cold release uses, and the root build checks the SHA-256 of every artifact it resolves, cold or warm, against
+`gradle/verification-metadata.xml` (#1166), which is in the key; it checks no signatures, and there are no lockfiles. A
+try that fails that check ends the fetch at once, with a hint, rather than try again. The sample's build
+(`samples/hello-fornax`, which CI and the release build too) has no metadata of its own, so it checks nothing it
+downloads: what it resolves is Fornax4j's own modules and natives jars, and xz, whose version the root's metadata lists,
+though the sample's own download of it goes unchecked. So a bad answer one fetch took in that the checksums don't cover
 stays in that key's cache while the key lives, a week at most, and a release that finds no exact key may build on an
-older one. When adding dependency verification, the key already takes the metadata in.
+older one.
 
 ## ONNX Runtime's jars
 

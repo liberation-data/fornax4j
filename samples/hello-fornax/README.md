@@ -31,9 +31,9 @@ yourself, run `./gradlew publishToMavenLocal` in the Fornax repository, then:
 mvn -q compile exec:java -Dfornax.version=0.4.8-SNAPSHOT       # Maven always looks in ~/.m2 first
 ```
 
-Gradle checks every dependency against the SHA-256 in `gradle/verification-metadata.xml`. In your own copy, after you
-change `fornaxVersion` or add or bump a dependency, regenerate it
-(`./gradlew --write-verification-metadata sha256 installDist`) or delete it.
+**Verify your dependencies.** Gradle can check the checksums of everything a build downloads. In your own project you
+may want to turn that on: `./gradlew --write-verification-metadata sha256 <tasks>` writes the file it checks against
+([Gradle's dependency verification](https://docs.gradle.org/current/userguide/dependency_verification.html)).
 
 ## Did it work?
 
