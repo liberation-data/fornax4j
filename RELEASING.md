@@ -41,10 +41,33 @@ run again on the same tag.
 **Before the approval,** the release workflow's `gradle-deps` job fetches every plugin and dependency the upload job
 builds with and caches them for the run; the upload job builds from that cache offline. When `gradle-deps` fails, a
 repository (Maven Central and its mirror, the Gradle Plugin Portal, or Gradle's own downloads) refused or stalled the
-runner on every try (up to four in 20 minutes, each stopped after 8), or the cache couldn't be saved; its log shows
-which. Re-run it, which costs no approval. GitHub deletes the cache after 7 days unused, or sooner when the repository's
-caches pass 10 GB (the least recently used go first). When the upload job then fails at once on a missing cache, "Re-run
-failed jobs" fails the same way: re-run `gradle-deps` instead, which runs the upload job again after it.
+runner on every try (as many as fit in 40 minutes, at most eight, each stopped after 8 minutes, with waits of 60, 120,
+240 and then 480 s between them), or the cache couldn't be saved; its log shows which. Re-run it, which costs no
+approval. GitHub deletes the cache after 7 days unused, or sooner when the repository's caches pass 10 GB (the least
+recently used go first). When the upload job then fails at once on a missing cache, "Re-run failed jobs" fails the same
+way: re-run `gradle-deps` instead, which runs the upload job again after it.
+
+**The warm dependency cache** (#1165). `gradle-deps` doesn't start empty: it first restores the newest cache that the
+`Release dependencies` workflow (`release-deps.yml`) saved on main, so a release fetches only what changed since, and a
+throttling Maven Central (it once answered 429 for a cold fetch's whole 20 minutes) has little to refuse. That workflow
+fetches exactly what `gradle-deps` does (both run `.github/scripts/release-deps.sh fetch`, with the natives flags the
+next release would pass), and saves it under `release-deps-<flags>-<hash>`: the flags are whether Maven Central has the
+engines', ONNX Runtime's and ffmpeg's natives jars, and the hash is of the files that decide what resolves (the Gradle
+build files, `gradle.properties`, the wrapper, the sample's build files and POM, the natives properties files, and any
+lockfile, version catalog or verification metadata; `release-deps.sh` lists them). A release restores that exact key,
+else the newest with the same flags, else the newest of all. It runs on a push to main that changes one of those files,
+daily, and by hand on main: before a release, run it by hand when you want the cache warm for the tagged commit, and
+check that it passed.
+
+Only that workflow saves the key, and only on main. GitHub scopes a cache to the ref that saved it, and a tag's runs
+read the main branch's caches and their own: `release.yml` only restores the key (it saves just `gradle-release-<run>`,
+which isn't under the prefix), and a pull request's caches are seen by that pull request alone. A restored cache holds
+jars and plugins that run in the build, the upload job's too, so this is why it is acceptable: only code on main can
+write it, it fetches from the same repositories over HTTPS that a cold release would, and a cold release would fetch
+the same files. Nobody who can't already change main can change what a release builds with. Gradle checks no checksums
+or signatures of what it downloads here, cold or warm (there is no `gradle/verification-metadata.xml`, and no lockfiles):
+the cache neither adds that check nor takes one away. When adding dependency verification, the key already takes the
+metadata in.
 
 ## ONNX Runtime's jars
 

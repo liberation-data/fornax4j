@@ -385,12 +385,15 @@ jobs:
   # Everything the publish job's Gradle and Maven steps download, fetched before the approval and cached for this run:
   # Maven Central now and then refuses a runner, and when the publish job met that it failed after the approval (#737).
   # Here a retry costs no approval, and publish restores the cache and builds offline. Runs only this repository's
-  # build, and gets no secrets.
+  # build, and gets no secrets. It starts from the warm cache release-deps.yml keeps on main, so a tag fetches only what
+  # changed since (#1165); .github/scripts/release-deps.sh says what is in its key, and why a release may use it.
   gradle-deps:
     name: Gradle and Maven dependencies
     needs: [version, natives-central, onnxruntime-central, ffmpeg-central]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # The fetch's 40 minutes (release-deps.sh), at most 5 for the warm cache's restore, and the saving and checking
+    # after (with its 5-minute wait), with room to spare.
+    timeout-minutes: 60
     env:
       # As publish passes them: with Central's ONNX Runtime and ffmpeg jars, fornax-onnx's and fornax-av's tests resolve
       # the host's from there; with Central's natives jars, fornax-cli's distribution takes them from there.
@@ -426,60 +429,37 @@ jobs:
           key: gradle-release-${{ github.run_id }}
           lookup-only: true
 
-      # resolveDependencies (build.gradle) resolves every configuration of every project, and the plugins as the build
-      # configures; spotlessCheck fetches the formatter, which no configuration holds. Empty natives, ONNX Runtime and
-      # ffmpeg directories make settings.gradle include those projects, as in publish (ONNX Runtime's and ffmpeg's only
-      # when this release builds them); nothing builds them here. The sample
-      # configures with its own wrapper. Maven fetches the plugins the sample's mvn step runs, into the repository that
-      # step uses, through the sample's POM at the release it names (its BOM import needs one that is on Central); that
-      # release's own files are deleted after.
-      # Up to four tries, 30, 60 and 120 s apart, within 20 minutes: each try gets at most 8 of them (a healthy fetch
-      # takes about one) and stops there, so a stalled try still leaves room for the next and its report, inside the
-      # job's 30 minutes with the cache steps after (#830). Every try runs with --info into a log, and a failed or
-      # stopped try shows what the servers answered.
+      - name: The warm cache's key
+        id: warm-key
+        if: steps.cached.outputs.cache-hit != 'true'
+        run: .github/scripts/release-deps.sh key
+
+      # Read only: this workflow never saves the warm key; release-deps.yml on main does. Its exact key, else the newest
+      # with the same natives flags, else the newest of all: whatever it lacks, the fetch gets. The same paths as this
+      # run's cache, which a cache is found only under. A restore that fails or stalls leaves the fetch to start cold,
+      # with nothing half-restored left behind.
+      - name: Restore the warm cache
+        id: warm
+        if: steps.cached.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper/dists
+            ${{ runner.temp }}/m2
+          key: ${{ steps.warm-key.outputs.key }}
+          restore-keys: |
+            ${{ steps.warm-key.outputs.prefix }}
+            release-deps-
+      - name: Start cold
+        if: steps.cached.outputs.cache-hit != 'true' && steps.warm.outcome == 'failure'
+        run: rm -rf ~/.gradle/caches/modules-2 ~/.gradle/wrapper/dists "$RUNNER_TEMP/m2"
+
       - name: Fetch them
         if: steps.cached.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          if [ "$NAT" = -Pfornax.natives.central=false ]; then mkdir -p build/native/linux-x86_64-vulkan build/native/macos-arm64-metal; fi
-          if [ "$ORT" = -Pfornax.onnxruntime.central=false ]; then
-            for p in $(sed -n 's/^platforms=//p' native/onnxruntime/onnxruntime.properties | tr ',' ' '); do mkdir -p "build/onnxruntime/$p"; done
-          fi
-          if [ "$FF" = -Pfornax.ffmpeg.central=false ]; then
-            for p in $(sed -n 's/^platforms=//p' native/ffmpeg/ffmpeg.properties | tr ',' ' '); do mkdir -p "build/ffmpeg/$p"; done
-          fi
-          fetch() {
-            ./gradlew --no-daemon -Pversion="$VERSION" "$NAT" "$ORT" "$FF" "$@" resolveDependencies spotlessCheck \
-              && samples/hello-fornax/gradlew --no-daemon "$@" -p samples/hello-fornax help \
-              && mvn -B -ntp -f samples/hello-fornax/pom.xml "${RESOLVE%:*}:resolve-plugins" -Dmaven.repo.local="$RUNNER_TEMP/m2"
-          }
-          export -f fetch
-          log="$RUNNER_TEMP/gradle-deps.log"
-          budget=1200 per_try=480 SECONDS=0
-          for attempt in 1 2 3 4; do
-            left=$((budget - SECONDS))
-            limit=$((left < per_try ? left : per_try))
-            # Into a file, not a pipe: a process the stop leaves behind can't hold the step open. Its task lines are shown
-            # as they come, so their timestamps say where a slow try spends its time.
-            : > "$log"
-            timeout -k 30 "$limit" bash -c 'fetch --info' > "$log" 2>&1 & try=$!
-            tail -n +1 -f --pid="$try" "$log" | grep --line-buffered -E '^(> Task |BUILD )' || true
-            status=0
-            wait "$try" || status=$?
-            [ "$status" != 0 ] || { echo "Fetched on try $attempt in $SECONDS s"; break; }
-            echo "::group::Try $attempt: what the servers answered"
-            [ "$status" != 124 ] && [ "$status" != 137 ] || echo "Try $attempt was stopped after $limit s"
-            grep -Ei 'status code|resource missing|could not (get|head|resolve)|refused|timed out|reset|forbidden|too many requests' "$log" | sort | uniq -c | head -50 || true
-            tail -40 "$log"
-            echo "::endgroup::"
-            delay=$((30 << (attempt - 1)))
-            # No wait when no try could follow it: a minute of the budget must be left after the wait.
-            [ "$attempt" -lt 4 ] && [ $((budget - SECONDS - delay)) -ge 60 ] \
-              || { echo "::error::Gradle or Maven couldn't fetch the release's dependencies in $attempt tries ($SECONDS s)"; exit 1; }
-            echo "Try $attempt failed; trying again in $delay s"
-            sleep "$delay"
-          done
-          rm -rf "$RUNNER_TEMP/m2/org/fornax4j"
+        run: .github/scripts/release-deps.sh fetch
 
       - uses: actions/cache/save@v6
         if: steps.cached.outputs.cache-hit != 'true'
