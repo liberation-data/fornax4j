@@ -147,9 +147,10 @@ deadline, requests included, and each step a `timeout-minutes` above it.
 
 **One upload, whatever is re-run.** Before the upload, the publish job keeps an artifact
 `central-deployment-<version>`, an intent marker, and uploads only in the attempt that kept it, and only when no run
-of the repository kept one before (`central.sh state-fetch` asks GitHub for that name across every run). After the
-upload it keeps the deployment's id as `central-deployment-<version>-id`, and every later attempt or run waits on that
-deployment rather than upload. So:
+of the repository kept one before (`central.sh state-fetch` asks GitHub for that name across every run but a fork's pull
+request's). After the upload it keeps the deployment's id as `central-deployment-<version>-id`, and every later
+attempt or run waits on that deployment rather than upload, once the Portal names it `fornax4j-<version>` (an id of
+any other deployment is couldn't tell). So:
 
 - the Portal says the version is published: nothing is uploaded;
 - an id kept: the job waits on that deployment;

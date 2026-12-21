@@ -101,7 +101,7 @@ run() {
   [ "$failures" != "$before" ] || echo "ok: $name ($(( SECONDS - began )) s)"
 }
 pub() { printf '{"code": 200, "body": {"published": %s, "note": "BODY-MARKER"}}\n' "$1"; }
-st() { printf '{"code": 200, "body": {"deploymentId": "%s", "deploymentState": "%s", "note": "BODY-MARKER"}}\n' "$id" "$1"; }
+st() { printf '{"code": 200, "body": {"deploymentId": "%s", "deploymentName": "%s", "deploymentState": "%s", "note": "BODY-MARKER"}}\n' "$id" "${2:-fornax4j-1.2.3}" "$1"; }
 answers() { printf '%s\n' "$@" > "$d/script"; }
 jar() { mkdir -p "$d/repo/maven2/org/example/$1/$2"; printf 'jar %s' "$1" > "$d/repo/maven2/org/example/$1/$2/$1-$2.${3:-jar}"; }
 requests() { grep -c "$1" "$d/log" || true; }
@@ -209,6 +209,13 @@ run "state-fetch: none, GitHub says so" 0 none "No run of org/repo kept" "${gh[@
 grep -q '^GET /repos/org/repo/actions/artifacts?name=central-deployment-1.2.3&per_page=100 Bearer ghs_SECRETgithubTOKEN ' "$d/log" || bad "the listing: $(cat "$d/log")"
 answers "$(listing central-deployment-1.2.3 5 true)" "$(listing central-deployment-1.2.3-id)"
 run "state-fetch: an expired artifact is none" 0 none "No run" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+# a fork's pull request (no Portal token there) can keep an artifact of any name: left out; one from this repository isn't
+answers '{"code": 200, "body": {"total_count": 1, "artifacts": [{"id": 5, "name": "central-deployment-1.2.3-id", "expired": false, "workflow_run": {"id": 9, "repository_id": 1, "head_repository_id": 2}}]}}' \
+    '{"code": 200, "body": {"total_count": 1, "artifacts": [{"id": 5, "name": "central-deployment-1.2.3-id", "expired": false, "workflow_run": {"id": 9, "repository_id": 1, "head_repository_id": 2}}]}}'
+run "state-fetch: a fork's artifact is left out" 0 none "No run" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+answers '{"code": 200, "body": {"total_count": 1, "artifacts": [{"id": 5, "name": "central-deployment-1.2.3", "expired": false, "workflow_run": {"id": 9, "repository_id": 1, "head_repository_id": 1}}]}}' "$(zipped intent 'run=70 attempt=2')" "$(listing central-deployment-1.2.3-id)"
+run "state-fetch: this repository's artifact counts" 0 found "Found central-deployment-1.2.3 " "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+rm -rf "$d/state"
 answers "$(listing central-deployment-1.2.3 5 false)" "$(zipped intent 'run=70 attempt=2')" "$(listing central-deployment-1.2.3-id 6 false)" "$(zipped id "$id")"
 run "state-fetch: the intent and the id" 0 found "Found central-deployment-1.2.3-id" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
 [ "$(cat "$d/state/intent")" = "run=70 attempt=2" ] && [ "$(cat "$d/state/id")" = "$id" ] || bad "state-fetch's state: $(cat "$d/state"/*)"
@@ -294,6 +301,11 @@ run "prepare: published:false, a deployment in flight" 0 deployment "not asking"
 answers "$(st VALIDATING)" "$(st PUBLISHING)"
 run "publish: waits on the deployment in flight" 0 publishing "not uploading again" "${creds[@]}" CENTRAL_POLL=0 -- publish "$d/bundle.zip" 1.2.3 "$d/state"
 [ "$(uploads)" = 0 ] && [ "$(requests "^POST /api/v1/publisher/status?id=$id Bearer $bearer ")" = 2 ] || bad "the wait on the deployment: $(cat "$d/log")"
+answers "$(st PUBLISHED fornax4j-1.2.2)"
+run "publish: an id of another version's deployment" 2 - "no state for deployment $id of fornax4j-1.2.3" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+[ "$(uploads)" = 0 ] || bad "uploaded beside another version's deployment"
+answers "$(st PUBLISHED fornax4j-1.2.2)"
+run "await-published: an id of another version's deployment" 2 - "no state for deployment" "${creds[@]}" -- await-published 1.2.3 "$d/state"
 answers "$(st FAILED)"
 run "publish: the deployment FAILED" 0 failed "failed deployment $id" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
 answers '{"code": 404, "body": "BODY-MARKER"}'
