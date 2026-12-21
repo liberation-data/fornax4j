@@ -511,7 +511,9 @@ class GateTest {
                 unsettled = e;
             }
         }
-        if (unsettled != null) throw new AssertionError("the cancelled download didn't stop within 30 s", unsettled);
+        if (unsettled != null) throw new AssertionError(unsettled instanceof InterruptedException
+                ? "the wait for the cancelled download to stop was interrupted"
+                : "the cancelled download didn't stop within 30 s", unsettled);
     }
 
     /**
