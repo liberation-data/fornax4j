@@ -29,7 +29,7 @@
 #       written, and a publish that finds it uploads nothing. Only a 200 or 201 whose body is a deployment id is an
 #       answer; anything else (a 4xx, a 429, a 5xx, a timeout, a body that isn't an id) is can't tell, and the marker
 #       stays, so no attempt uploads again on its own: a person looks at the Portal's Deployments (the error says how).
-#       A dry run (CENTRAL_DRY_RUN=true) uploads to a replaced Portal alone: to the real one it is a bad setting.
+#       A dry run (CENTRAL_DRY_RUN=true) uploads to http://127.0.0.1[:<port>] alone: any other Portal is a bad setting.
 #   await-published <version> <state dir>               published | failed
 #       Until the Portal says the deployment (or, with no id, fornax-bom) is PUBLISHED.
 #   await-served                                        served | missing
@@ -122,7 +122,7 @@ declare -i v_deadline=0 v_found=0 v_yes=0 v_no=0 v_i=0 v_wait_for=0 v_pb=0 v_ful
 v_cmd="" v_proto="=https" v_portal_url="" v_repo1_url="" v_api_url="" v_output="" v_mark="" v_repository="" v_level="" v_text=""
 v_group="" v_artifact="" v_version="" v_ext="" v_file="" v_state="" v_bundle="" v_bundle_name="" v_posted=no
 v_sid="" v_intent_present=no v_intent_mark="" v_marker="" v_id="" v_result=unknown v_code=000 v_deploy_state=""
-v_upload_id="" v_artifact_value="" v_what="" v_deployment="" v_artifact_name="" v_artifact_prefix="" v_portal_real=yes
+v_upload_id="" v_artifact_value="" v_what="" v_deployment="" v_artifact_name="" v_artifact_prefix="" v_portal_stub=no
 declare -i v_budget=0 v_backoff=0 v_backoff_max=0 v_poll=0 v_crc=99 v_retry_after=-1
 v_artifacts=() v_served_g=() v_served_a=() v_served_v=() v_served_ext=() v_ids=()
 
@@ -211,11 +211,13 @@ parse_seconds() {
 # v_portal_url, v_repo1_url and v_api_url (plain http(s) URLs, https on Actions, the real hosts unless replaced off
 # Actions or in a dry run), v_output (GITHUB_OUTPUT, a path, or empty), v_tmp_root (RUNNER_TEMP, a directory, or /tmp),
 # v_mark (this attempt's intent marker, empty without a valid run id and attempt: this_attempt refuses then),
-# v_artifact_prefix (dryrun-<run id>- in a dry run, else empty) and v_portal_real (no when the Portal is replaced)
+# v_artifact_prefix (dryrun-<run id>- in a dry run, else empty) and v_portal_stub (yes when the Portal is
+# http://127.0.0.1[:<port>], the fake Portal, else no)
 parse_settings() {
   local budget u portal=https://central.sonatype.com repo1=https://repo1.maven.org/maven2 api=https://api.github.com
   local url_re='^https?://[A-Za-z0-9.:-]+(/[A-Za-z0-9._/-]*)?$' actions=no dry=no
   local loopback_re='^http://127\.0\.0\.1(:[0-9]{1,5})?(/[A-Za-z0-9._/-]*)?$' plain=no
+  local stub_re='^http://127\.0\.0\.1(:[0-9]{1,5})?$'
   case $v_cmd in
     exists) budget=1200 ;;
     published | prepare) budget=300 ;;
@@ -256,8 +258,8 @@ parse_settings() {
     fi
   done
   v_portal_url=${portal%/} v_repo1_url=${repo1%/} v_api_url=${api%/}
-  v_portal_real=yes
-  if [[ $v_portal_url != https://central.sonatype.com ]]; then v_portal_real=no; fi
+  v_portal_stub=no
+  if [[ $v_portal_url =~ $stub_re ]]; then v_portal_stub=yes; fi
   # and curl itself: https alone on Actions (and http only when a host is that loopback one), and a redirect (GitHub's
   # artifact downloads) https anywhere
   v_proto='=http,https'
@@ -843,8 +845,9 @@ case $v_cmd in
     [[ $v_intent_present == yes ]] || cant "publish uploads only after prepare answered absent in this attempt"
     this_attempt
     [[ $v_intent_mark == "$v_mark" && $v_posted == no ]] || intent_stop
-    # a dry run's bundle goes to a fake Portal alone (the release workflow's fake_portal), never to the real one
-    [[ -z $v_artifact_prefix || $v_portal_real == no ]] || cant "A dry run uploads to a fake Portal (CENTRAL_PORTAL_URL) alone, never to central.sonatype.com"
+    # a dry run's bundle goes to the fake Portal on this runner's loopback alone (the release workflow's fake_portal):
+    # any other Portal, the real one however spelt included, is refused
+    [[ -z $v_artifact_prefix || $v_portal_stub == yes ]] || cant "A dry run uploads to a fake Portal on http://127.0.0.1 (CENTRAL_PORTAL_URL) alone"
     v_what="the Central Portal, on the upload of $v_bundle_name"
     ask upload - 900 POST "$v_portal_url/api/v1/publisher/upload?name=fornax4j-$v_version&publishingType=AUTOMATIC" \
         --config "$v_portal_auth" --max-filesize 1048576 -F "bundle=@$v_bundle;type=application/octet-stream"

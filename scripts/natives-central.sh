@@ -246,7 +246,9 @@ if [ "${#there[@]}" = 0 ]; then
       found)
         say error "Maven Central hasn't got $artifact-* $v, but a run of this repository kept an upload that may carry them (couldn't tell). On central.sonatype.com, Publish, Deployments, find the deployments named fornax4j-${RELEASE_VERSION:-<version>}$([ "$natives" = natives ] && printf ' or fornax4j-%s' "$v")"
         say "  PUBLISHED, PUBLISHING, VALIDATED, VALIDATING or PENDING: wait until it is PUBLISHED, then re-run: Central then has them."
-        say "  FAILED, or none at all: delete the artifacts central-deployment-<version> and central-deployment-<version>-id of that version (Actions, the run that kept them, Artifacts), then re-run."
+        # a dry run's (a fake-Portal run's) are named as central.sh state-fetch names them there: dryrun-<run id>-...
+        prefix=""; [ "${CENTRAL_DRY_RUN:-}" != true ] || prefix="dryrun-${GITHUB_RUN_ID:-<run id>}-"
+        say "  FAILED, or none at all: delete the artifacts ${prefix}central-deployment-<version> and ${prefix}central-deployment-<version>-id of that version (Actions, the run that kept them, Artifacts), then re-run."
         exit 2 ;;
       *) say error "couldn't tell whether any run kept an upload of these jars (KEPT_ANSWER is '${KEPT_ANSWER:-}'); run it again"; exit 2 ;;
     esac

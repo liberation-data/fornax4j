@@ -199,7 +199,7 @@ host must be https, but `http://127.0.0.1:<port>` in such a dry run: the fake Po
 re-exec drops on purpose, or a CA put into the runner's trust store for the whole job. The loopback exception is one
 check a release can't reach, since a release can't set a host at all, and it adds no setting.) In a dry run the intent
 and id artifacts are `dryrun-<run id>-central-deployment-<version>[-id]`, and state-fetch looks for those alone: a dry
-run's marker never blocks a release, nor a release's a dry run. And a dry run uploads to a replaced Portal alone.
+run's marker never blocks a release, nor a release's a dry run. And a dry run uploads to `http://127.0.0.1[:<port>]` alone.
 
 **A fake-Portal dry run** ([#1126](https://github.com/liberation-data/fornax4j/issues/1126)) runs the whole
 workflow as a dry run, Maven Central steps included, against a fake Portal: every job with Central steps (the three
