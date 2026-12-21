@@ -439,6 +439,11 @@ def verdict(a):
             continue
         st = r['steps']
         real = (needs.get(j, {}).get('outputs') or {}).get('on_central', '')
+        # the answers below are the stub's: a step that failed before asking it (a refused setting) can't pass as can't tell
+        kinds = {q.get('kind') for q in r['requests']}
+        check(j, "the stub's Portal was asked", 'yes', 'yes' if 'portal-published' in kinds else 'no')
+        if failing:
+            check(j, "the stub's repo1 was asked", 'yes', 'yes' if 'repo1' in kinds else 'no')
         if failing:
             check(j, 'the Portal (natives-central.sh portal)', CANT, step_result(st, 'fake_portal', 'answer'))
             check(j, 'what any run kept (state-fetch)', 'none', step_result(st, 'fake_kept', 'kept'))
@@ -460,6 +465,8 @@ def verdict(a):
         where = 'publish (attempt %d)' % att
         ups = posts.get(att, 0)
         first = att == min(pub)
+        asked = any(str(q.get('kind', '')).startswith('portal-') for q in pub[att]['requests'])
+        check(where, "the stub's Portal was asked", 'yes', 'yes' if asked else 'no')
         if failing:
             check(where, 'state-fetch', 'none', step_result(st, 'state', 'answer'))
             check(where, 'prepare', CANT, step_result(st, 'prepare', 'answer'))
