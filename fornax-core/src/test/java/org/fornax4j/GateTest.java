@@ -496,18 +496,22 @@ class GateTest {
             if (kind == Gate.Kind.INFO) throw new GateRefusedException(model, kind, "no");
         });
         var d = runtime.download(REF);
+        Exception unsettled = null;
         try {
             cachedReference();   // its file on disk by another route while the download is under way
             assertEquals(List.of(), provider.models().stream().map(org.fornax4j.api.ModelInfo::id).toList());
         } finally {
             runtime.cancel(d.set().id(), true);
-            // its result settles only once the download has stopped writing, so @TempDir isn't deleted under it (#1144)
+            // its result settles only once the download has stopped writing, so @TempDir isn't deleted under it (#1144);
+            // a wait that ends early is kept, not thrown here, so it can't replace a failed assertion above
             try {
                 d.result().handle((files, failure) -> null).get(30, java.util.concurrent.TimeUnit.SECONDS);
-            } catch (java.util.concurrent.TimeoutException stillWriting) {
-                // not thrown over a failed assertion above; @TempDir cleanup will then say so
+            } catch (java.util.concurrent.TimeoutException | InterruptedException e) {
+                if (e instanceof InterruptedException) Thread.currentThread().interrupt();
+                unsettled = e;
             }
         }
+        if (unsettled != null) throw new AssertionError("the cancelled download didn't stop within 30 s", unsettled);
     }
 
     /**
