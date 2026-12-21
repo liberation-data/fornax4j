@@ -28,8 +28,11 @@
 # of their SHA-256s that unpacking checks them by (natives.sha256): their pin is that list's SHA-256.
 #
 # Asks Central as little as it can: when every platform is pinned, a release published them, so it downloads each jar
-# with one GET and asks whether it is there only when that fails; else one HEAD each (on-central.sh). Its probes and
-# downloads share one budget of 20 minutes, which fits the job's limit; past it, exit 2.
+# with one GET and asks whether it is there only when that fails; else it asks once each (on-central.sh). With the
+# release's publish token in the environment (CENTRAL_PORTAL_USERNAME and CENTRAL_PORTAL_PASSWORD), that asks the
+# Central Portal first, whose answer doesn't go through repo1.maven.org's CDN; then repo1 when the Portal can't tell
+# (#1126). Its probes and downloads share one budget of 20 minutes, which fits the job's limit, and wait out repo1's
+# 429s within it: Retry-After when given, else gaps growing to 3 minutes. A 429 to the end is exit 2, never "not there".
 #
 # Needs curl, unzip and sha256sum (or shasum). NATIVES_PROPERTIES (in place of the properties file), ON_CENTRAL (a
 # script answering as .github/scripts/on-central.sh does), CENTRAL_REPO (the repository URL to download from) and
@@ -104,7 +107,8 @@ left() {
 # whether $artifact-$p is on Central at artifact.version: 0 there, 1 not; exits 2 when it couldn't tell
 is_on_central() {
   local rc=0 s; s=$(left) || exit 2
-  ON_CENTRAL_BUDGET=$s "$on_central" org.fornax4j "$artifact-$p" "$v" || rc=$?
+  ON_CENTRAL_BUDGET=$s ON_CENTRAL_TRIES=${ON_CENTRAL_TRIES:-30} ON_CENTRAL_MAX_WAIT=${ON_CENTRAL_MAX_WAIT:-180} \
+    "$on_central" org.fornax4j "$artifact-$p" "$v" || rc=$?
   case $rc in
     0 | 1) return $rc ;;
     *) echo "::error::couldn't tell whether $artifact-$p $v is on Maven Central; run it again"; exit 2 ;;
@@ -115,9 +119,10 @@ fetch() {
   local s
   [ -f "$tmp/$p.jar" ] && return 0
   s=$(left) || exit 2
-  # curl's own retries on a throttle (429, 503, ...): the same host, after Retry-After when given, else a doubling
-  # backoff; at most 7 of them within what is left of the budget. Never another host or route to Central instead.
-  curl -sSfL --retry 7 --retry-max-time "$s" --max-time "$s" -o "$tmp/$p.jar" \
+  # curl's own retries on a throttle (429, 503, ...): the same host, after Retry-After when given, else a backoff
+  # doubling from 1 s to 10 minutes; as many as fit in what is left of the budget. Never another host or route to
+  # Central instead.
+  curl -sSfL --retry 20 --retry-max-time "$s" --max-time "$s" -o "$tmp/$p.jar" \
       "$repo/org/fornax4j/$artifact-$p/$v/$artifact-$p-$v.jar" 2> /dev/null && return 0
   rm -f "$tmp/$p.jar"; return 1
 }

@@ -135,6 +135,17 @@ Portal publishes it. A re-run of the job publishes the kept bundle, never a new 
 they were made), and waits on the deployment an earlier attempt uploaded (`central-deployment-<version>`) rather than
 upload it again. A dry run pushes the bundle to a stand-in, twice, and checks it byte for byte.
 
+**Asking whether Central has a version** ([#1126](https://github.com/liberation-data/fornax4j/issues/1126)).
+repo1.maven.org's CDN can answer GitHub's runners 429 for half an hour, so the release asks the Central Portal first,
+with the same token (`.github/scripts/central-portal.sh`, on the asking step alone, which runs no build), and repo1
+only when the Portal can't tell. Every check has three answers: there, not there, and couldn't tell, which stops it
+and is never taken for "not there" (a 429 is always couldn't tell); the log says whether the Portal or repo1 answered.
+The publish job doesn't ask at all when it has an earlier attempt's deployment id. `verify-central` waits for the
+Portal to say that deployment (or, without one, the BOM) is PUBLISHED, then takes a file repo1 still throttles on on
+the Portal's word; its sample builds, which resolve from repo1, are run again for up to 20 minutes when they fail on a
+429, a 5xx or an `org.fornax4j` file not found yet. No step prints the token or the body of a Portal answer: only the
+HTTP status, a deployment's id and state, and a FAILED deployment's validation errors.
+
 **The latest release only.** In the same commit, every `org.fornax4j` artifact there keeps only the versions the new
 BOM names, and the release's own: a natives jar an earlier release published stays while the BOM names it. Central
 keeps the whole history. The site is capped at 1 GB; the push fails past 900 MB. A pre-release (not x.y.z), or a

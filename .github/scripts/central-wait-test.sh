@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests central-wait.sh with a stand-in for on-central.sh that logs each probe: it polls only the first missing file,
-# checks the rest once, backs off, keeps to its budget, and treats "couldn't tell" as "not yet".
+# checks the rest once, backs off, keeps to its budget, and treats "couldn't tell" as "not yet", and at the end as
+# couldn't tell (exit 3), never as not there; with the Central Portal's PUBLISHED, takes a throttled file on its word.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
@@ -64,10 +65,21 @@ grep -q "waiting 1 s" <<< "$out" && grep -q "waiting 2 s" <<< "$out" || { echo "
 
 # couldn't tell is not yet, and said so
 reset; echo a > "$d/throttled"
-run "throttled" 1 "a 1.0 couldn't be checked" 1
-# no budget left: no probe at all, and not all there
+run "throttled to the end: couldn't tell, not missing" 3 "a 1.0 couldn't be checked (repo1.maven.org kept us waiting), and 3 of 3 files are still to check: couldn't tell" 2
+grep -q "not all on Maven Central" <<< "$out" && { echo "FAILED: throttled to the end, called missing: $out"; fail=1; }
+# the Central Portal says published: a throttled file, and those after it, on its word; a 404 still waited out
+reset; echo a > "$d/there"; echo b > "$d/throttled"
+CENTRAL_PORTAL_PUBLISHED=true run "throttled, the Portal's PUBLISHED" 0 "All 3 files are on Maven Central: 1 checked on repo1.maven.org, the rest on the Central Portal's word"
+[ "$(probes)" = "a b " ] || { echo "FAILED: throttled, the Portal's PUBLISHED, asked about the rest: $(probes)"; fail=1; }
+reset; printf 'b\nc\n' > "$d/there"; appear_after a 1 &
+CENTRAL_PORTAL_PUBLISHED=true run "a 404, the Portal's PUBLISHED: waited out" 0 "All 3 files are on Maven Central (repo1.maven.org)"
+wait
+[ "$(probes)" = "a a b c " ] || { echo "FAILED: a 404, the Portal's PUBLISHED: $(probes)"; fail=1; }
+reset
+CENTRAL_PORTAL_PUBLISHED=true run "never there, the Portal's PUBLISHED" 1 "a 1.0 isn't there yet" 2
+# no budget left: no probe at all, so couldn't tell
 reset; printf 'a\nb\nc\n' > "$d/there"
-run "no budget" 1 "a 1.0 wasn't asked about, with no time left, and 3 of 3 files are still to check" 0
+run "no budget" 3 "a 1.0 wasn't asked about, with no time left, and 3 of 3 files are still to check" 0
 [ ! -s "$d/log" ] || { echo "FAILED: no budget, yet probed: $(probes)"; fail=1; }
 reset
 out=$(ON_CENTRAL=$d/on-central "$here/central-wait.sh" < /dev/null 2>&1) && rc=0 || rc=$?
