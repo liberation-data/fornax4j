@@ -40,7 +40,19 @@ remove_created() {
   for d in ${created[@]+"${created[@]}"}; do rm -rf "$d"; rmdir -p "$(dirname "$d")" 2>/dev/null || true; done
   created=()
 }
-trap 'remove_created; rm -rf "$scratch"' EXIT
+# A run that fails part-way puts both files back as they were, rather than leave them with only some components.
+cp "$root_meta" "$scratch/root.xml"
+cp "$sample_meta" "$scratch/sample.xml"
+finish() {
+  local status=$?
+  remove_created
+  if [ "$status" != 0 ]; then
+    cp "$scratch/root.xml" "$root_meta"; cp "$scratch/sample.xml" "$sample_meta"
+    echo "Failed: $root_meta and $sample_meta are left as they were" >&2
+  fi
+  rm -rf "$scratch"
+}
+trap finish EXIT
 
 # Drops the components, keeping the configuration: Gradle merges what it resolves into the file and never removes.
 reset_components() {
