@@ -269,11 +269,11 @@ jobs:
         if: always() && needs.version.outputs.fake_portal != 'off'
         env:
           STEPS: ${{ toJSON(steps) }}
-          natives-central_STATUS: ${{ job.status }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           d="$RUNNER_TEMP/fake-central"; mkdir -p "$d"
           python3 -I .github/scripts/fake-central.py stop --dir "$d"
-          python3 -I .github/scripts/fake-central.py record --dir "$d" --job natives-central --attempt "$GITHUB_RUN_ATTEMPT" --status "$natives-central_STATUS"
+          python3 -I .github/scripts/fake-central.py record --dir "$d" --job natives-central --attempt "$GITHUB_RUN_ATTEMPT" --status "$JOB_STATUS"
       - uses: actions/upload-artifact@v7
         if: always() && needs.version.outputs.fake_portal != 'off'
         with:
@@ -555,11 +555,11 @@ jobs:
         if: always() && needs.version.outputs.fake_portal != 'off'
         env:
           STEPS: ${{ toJSON(steps) }}
-          onnxruntime-central_STATUS: ${{ job.status }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           d="$RUNNER_TEMP/fake-central"; mkdir -p "$d"
           python3 -I .github/scripts/fake-central.py stop --dir "$d"
-          python3 -I .github/scripts/fake-central.py record --dir "$d" --job onnxruntime-central --attempt "$GITHUB_RUN_ATTEMPT" --status "$onnxruntime-central_STATUS"
+          python3 -I .github/scripts/fake-central.py record --dir "$d" --job onnxruntime-central --attempt "$GITHUB_RUN_ATTEMPT" --status "$JOB_STATUS"
       - uses: actions/upload-artifact@v7
         if: always() && needs.version.outputs.fake_portal != 'off'
         with:
@@ -690,11 +690,11 @@ jobs:
         if: always() && needs.version.outputs.fake_portal != 'off'
         env:
           STEPS: ${{ toJSON(steps) }}
-          ffmpeg-central_STATUS: ${{ job.status }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           d="$RUNNER_TEMP/fake-central"; mkdir -p "$d"
           python3 -I .github/scripts/fake-central.py stop --dir "$d"
-          python3 -I .github/scripts/fake-central.py record --dir "$d" --job ffmpeg-central --attempt "$GITHUB_RUN_ATTEMPT" --status "$ffmpeg-central_STATUS"
+          python3 -I .github/scripts/fake-central.py record --dir "$d" --job ffmpeg-central --attempt "$GITHUB_RUN_ATTEMPT" --status "$JOB_STATUS"
       - uses: actions/upload-artifact@v7
         if: always() && needs.version.outputs.fake_portal != 'off'
         with:

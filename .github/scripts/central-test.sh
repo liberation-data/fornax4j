@@ -162,9 +162,14 @@ run "exists: another host by hand, not a dry run" 2 - "only in a dry run" GITHUB
 # ... and on Actions, every host is https, a dry run's too, but http://127.0.0.1 (the release workflow's fake Portal, a
 # stub in the same job) in a dry run started by hand: anything else plain http is refused before any request
 port=${base##*:}
-for host in "http://localhost:$port" "http://127.0.0.2:$port" "http://127.0.0.1.example.com:$port" "http://0x7f000001:$port"; do
+for host in "http://localhost:$port" "http://127.0.0.2:$port" "http://127.0.0.1.example.com:$port" "http://0x7f000001:$port" \
+            "http://2130706433:$port" "http://0177.0.0.1:$port" "http://127.1:$port"; do
   run "exists: an http host in a dry run ($host)" 2 - "must be https" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch CENTRAL_DRY_RUN=true \
       CENTRAL_PORTAL_URL="$host" REPO1_URL="$host/maven2" -- exists org.example thing 1.0
+done
+for host in "http://127.0.0.1@example.com:$port" "http://127.0.0.1:$port@example.com" "http://[::1]:$port" "http://127.0.0.1:$port?x"; do
+  run "exists: not a plain URL in a dry run ($host)" 2 - "isn't a plain http(s) URL" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch CENTRAL_DRY_RUN=true \
+      CENTRAL_PORTAL_URL="$host" REPO1_URL="http://127.0.0.1:$port/maven2" -- exists org.example thing 1.0
 done
 [ ! -s "$d/log" ] || bad "an http host was asked on Actions"
 run "exists: http://127.0.0.1 by hand, not a dry run" 2 - "only in a dry run" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch -- exists org.example thing 1.0

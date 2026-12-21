@@ -206,6 +206,19 @@ mv "$d/jobs2.json" "$d/jobs.json"
 verdict happy "with prepare at its 7 minutes" 1
 grep -q "Is it on Maven Central, or on its way?: ended by itself within its 7 min" "$d/verdict.out" || bad "the timeout row: $(cat "$d/verdict.out")"
 rm -rf "$f"; verdict happy "without publish's record" 1
+# ... and a can't tell that never reached the stub (a step that failed on its settings) isn't the scenario's
+run throttle > /dev/null
+f=$(ls -d "$d"/records/*-natives-central-attempt1); : > "$f/requests.jsonl"
+verdict throttle "with natives-central never asking the stub" 1
+run throttle > /dev/null
+f=$(ls -d "$d"/records/*-publish-attempt1); : > "$f/requests.jsonl"
+verdict throttle "with publish never asking the stub" 1
+
+# release.yml's record steps hand fake-central.py record the job's status (an env name bash can read)
+wf=$here/../workflows/release.yml n=$(grep -c 'fake-central.py record ' "$here/../workflows/release.yml")
+[ "$n" = 5 ] && [ "$(grep -c 'fake-central.py record .* --status "\$JOB_STATUS"$' "$wf")" = "$n" ] \
+  && [ "$(grep -cxE ' +JOB_STATUS: \$\{\{ job\.status \}\}' "$wf")" = "$n" ] \
+  || bad "a record step in release.yml doesn't pass JOB_STATUS as the status"
 
 # the stub listens on 127.0.0.1 alone, and nothing of it is left running
 ! pgrep -f "$d/stub-" > /dev/null || bad "a stub is still running"
