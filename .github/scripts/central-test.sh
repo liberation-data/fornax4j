@@ -128,6 +128,8 @@ answers '{"code": 503, "body": "", "retry": "Wed, 21 Oct 2026 07:28:00 GMT"}' '{
 run "exists: Retry-After as a date: the backoff, the date never logged" 0 no "backing off" -- exists org.example other 1.0
 answers '{"code": 404, "body": "", "retry": 0}' '{"code": 200, "body": ""}'
 run "exists: a 404 with Retry-After is a throttle" 0 yes "(repo1.maven.org)" -- exists org.example thing 1.0
+answers '{"code": 403, "body": "BODY-MARKER"}' '{"code": 404, "body": ""}'
+run "exists: a 403 is a throttle" 0 no "answered 403" -- exists org.example other 1.0
 for _ in $(seq 40); do echo '{"code": 429, "body": "BODY-MARKER", "retry": "::error::INJECTED"}'; done > "$d/script"
 run "exists: repo1 throttling to the end" 2 - "isn't saying it's not there" CENTRAL_BUDGET=2 CENTRAL_BACKOFF=1 -- exists org.example thing 1.0
 for _ in $(seq 40); do echo '{"code": 502, "body": "x\n::error::INJECTED\n::set-output name=answer::yes\n##[error]INJECTED"}'; done > "$d/script"
@@ -147,6 +149,7 @@ run "exists: a backoff that isn't a number" 2 - "must be a whole number" CENTRAL
 run "exists: missing arguments" 64 - "usage:" -- exists org.example thing
 run "exists: no subcommand" 64 - "usage:" --
 run "exists: not a coordinate" 2 - "not a Maven coordinate" -- exists 'org/example' thing 1.0
+run "exists: a version that is a path segment" 2 - "not a Maven coordinate" -- exists org.example thing ..
 run "exists: a file type it doesn't know" 64 - "usage:" -- exists org.example thing 1.0 war
 # the hosts can't be replaced in a release: only off Actions, or in a dry run started by hand
 run "exists: another host in a release" 2 - "only in a dry run" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=release CENTRAL_DRY_RUN=true -- exists org.example thing 1.0
@@ -236,6 +239,18 @@ run "state-fetch: an intent artifact holding something else" 2 - "something othe
 answers "$(listing central-deployment-1.2.3)" "$(listing central-deployment-1.2.3-id 6 false)" "$(zipped id 'BODY-MARKER')"
 run "state-fetch: an id artifact without an id" 2 - "doesn't hold a deployment id" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
 run "state-fetch: no GitHub token" 2 - "GH_TOKEN must be set" -- state-fetch 1.2.3 "$d/state"
+answers "$(listing central-deployment-1.2.3 5 false)" '{"code": 200, "body": "BODY-MARKER"}'
+run "state-fetch: an artifact that isn't a zip" 2 - "isn't a zip" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+answers "$(listing central-deployment-1.2.3 5 false)" "$(zipped intent 'run=70 attempt=2 BODY-MARKER')"
+run "state-fetch: an intent artifact that isn't a marker" 2 - "isn't an intent marker" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+[ ! -e "$d/state/intent" ] || bad "state-fetch kept a garbled intent"
+: > "$d/script"
+# versions go into URLs and artifact names: anything but a version is refused before a request
+for bad_v in '1.2.3/../x' '1.2.3&name=x' '1.2.3?x' '1.2.3 x' ''; do
+  run "state-fetch: not a version ('$bad_v')" 2 - "not a version" "${gh[@]}" -- state-fetch "$bad_v" "$d/state"
+  run "prepare: not a version ('$bad_v')" 2 - "not a version" "${creds[@]}" -- prepare "$bad_v" "$d/state"
+done
+[ ! -s "$d/log" ] || bad "asked about a version that isn't one: $(cat "$d/log")"
 
 # --- prepare and publish: one upload, ever ---------------------------------------------------------------------------------
 printf 'PK bundle' > "$d/bundle.zip"
@@ -255,6 +270,14 @@ grep -q 'name="bundle"; filename="bundle.zip"' "$d/upload-body" && grep -q 'Cont
 fresh; answers "$(pub true)"
 run "prepare: published already" 0 published "already published" "${creds[@]}" -- prepare 1.2.3 "$d/state"
 [ ! -e "$d/state/intent" ] || bad "an intent marker for a version Central has"
+# the Portal can't tell: never absent, no marker
+fresh; for _ in $(seq 40); do echo '{"code": 503, "body": "BODY-MARKER"}'; done > "$d/script"
+run "prepare: the Portal can't tell" 2 - "nothing was uploaded" "${creds[@]}" CENTRAL_BUDGET=2 CENTRAL_BACKOFF=1 -- prepare 1.2.3 "$d/state"
+[ ! -e "$d/state/intent" ] || bad "an intent marker when the Portal couldn't tell"
+answers '{"code": 200, "body": {"published": null}}'
+run "prepare: published null" 2 - "nothing was uploaded" "${creds[@]}" -- prepare 1.2.3 "$d/state"
+[ ! -e "$d/state/intent" ] || bad "an intent marker for published null"
+: > "$d/script"
 
 # a 502 on the upload: can't tell, the marker stays; the re-run (attempt 2, the marker from the artifact) uploads nothing
 fresh; answers "$(pub false)"
@@ -347,6 +370,8 @@ run "await-published: no id, the BOM" 0 published "fornax-bom 1.2.3 is published
 grep -q '^GET /api/v1/publisher/published?namespace=org.fornax4j&name=fornax-bom&version=1.2.3 ' "$d/log" || bad "the BOM request: $(cat "$d/log")"
 for _ in $(seq 20); do pub false; done > "$d/script"
 run "await-published: not published within the budget" 2 - "still isn't published" "${creds[@]}" CENTRAL_BUDGET=2 CENTRAL_POLL=1 -- await-published 1.2.3 "$d/state"
+for _ in $(seq 40); do echo '{"code": 429, "body": "BODY-MARKER"}'; done > "$d/script"
+run "await-published: the Portal can't tell about the BOM" 2 - "couldn't tell whether fornax-bom" "${creds[@]}" CENTRAL_BUDGET=2 CENTRAL_BACKOFF=1 -- await-published 1.2.3 "$d/state"
 : > "$d/script"
 
 # --- await-served ------------------------------------------------------------------------------------------------------------
