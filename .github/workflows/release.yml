@@ -773,6 +773,9 @@ jobs:
       NAT: -Pfornax.natives.central=${{ needs.natives-central.outputs.on_central }}
       ORT: -Pfornax.onnxruntime.central=${{ needs.onnxruntime-central.outputs.on_central }}
       FF: -Pfornax.ffmpeg.central=${{ needs.ffmpeg-central.outputs.on_central }}
+      # The release's version, as the build, test and publish steps pass it: with -SNAPSHOT the build takes the natives
+      # jars at the project's version, which Central hasn't got when they're reused from an earlier release.
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -822,7 +825,7 @@ jobs:
             for p in $(sed -n 's/^platforms=//p' native/ffmpeg/ffmpeg.properties | tr ',' ' '); do mkdir -p "build/ffmpeg/$p"; done
           fi
           fetch() {
-            ./gradlew --no-daemon "$NAT" "$ORT" "$FF" "$@" resolveDependencies spotlessCheck \
+            ./gradlew --no-daemon -Pversion="$VERSION" "$NAT" "$ORT" "$FF" "$@" resolveDependencies spotlessCheck \
               && samples/hello-fornax/gradlew --no-daemon "$@" -p samples/hello-fornax help \
               && mvn -B -ntp -f samples/hello-fornax/pom.xml "${RESOLVE%:*}:resolve-plugins" -Dmaven.repo.local="$RUNNER_TEMP/m2"
           }
