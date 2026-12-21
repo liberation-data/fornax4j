@@ -64,7 +64,8 @@ flag() {
 
 key() {
   local natives files=() f
-  natives="$(flag "$NAT")$(flag "$ORT")$(flag "$FF")"
+  # One at a time: set -e sees only the last command substitution of an assignment.
+  natives=$(flag "$NAT"); natives+=$(flag "$ORT"); natives+=$(flag "$FF")
   shopt -s nullglob
   files=(settings.gradle build.gradle gradle.properties */build.gradle */build.gradle.kts
     gradle/libs.versions.toml gradle/verification-metadata.xml gradle/wrapper/gradle-wrapper.properties)
