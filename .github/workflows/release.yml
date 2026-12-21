@@ -811,6 +811,7 @@ jobs:
           # resolves offline (#1162). Built natives are in the bundle and need nothing.
           if [ "$NAT" = -Pfornax.natives.central=true ]; then
             nv=$(sed -n 's/^artifact\.version=//p' native/natives.properties)
+            [ -n "$nv" ] || { echo "::error::native/natives.properties has no artifact.version"; exit 1; }
             mvn -B -q -ntp "${RESOLVE%:*}:get" -Dartifact="org.fornax4j:fornax-natives-linux-x86_64-vulkan:$nv:jar" -Dtransitive=false -Dmaven.repo.local="$RUNNER_TEMP/m2"
           fi
           mvn -B -q -o -f samples/hello-fornax/pom.xml compile $RESOLVE -DoutputFile="$RUNNER_TEMP/maven-deps.txt" -Dfornax.version="$VERSION" -Dmaven.repo.local="$RUNNER_TEMP/m2"
