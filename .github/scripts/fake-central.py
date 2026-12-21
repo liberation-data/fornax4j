@@ -10,10 +10,13 @@ python3 -I. Standard library only; it listens on 127.0.0.1 alone and opens no ot
   stop    --dir D                            stops it
   record  --dir D --job J --attempt N --status S   writes D/record.json: the job, its attempt and status, and the
                                             steps context ($STEPS, toJSON(steps)) its Central steps left
-  verdict --scenario S --version V --records R --needs F [--jobs F] [--workflow F] [--log F] [--summary F]
+  verdict --scenario S --version V --records R --needs F [--jobs F] [--workflow F] [--log F] [--attempt N]
+          [--summary F]
                                             what each job's Central steps answered (R: every record's folder, with
                                             its requests.jsonl), against what the scenario must give; the table to
-                                            --summary ($GITHUB_STEP_SUMMARY); exit 1 when anything differs
+                                            --summary ($GITHUB_STEP_SUMMARY); exit 1 when anything differs. --log
+                                            (the publish job's log, which post-5xx must have) and --attempt (the
+                                            verdict's own run attempt: post-5xx's re-run must have publish's record)
   serve   ...                                the stub itself, in the foreground (start runs it)
 
 The stub, per scenario, for the Portal (published, status, upload) and repo1 (HEAD and GET):
@@ -442,8 +445,8 @@ def verdict(a):
         # the answers below are the stub's: a step that failed before asking it (a refused setting) can't pass as can't tell
         kinds = {q.get('kind') for q in r['requests']}
         check(j, "the stub's Portal was asked", 'yes', 'yes' if 'portal-published' in kinds else 'no')
-        if failing:
-            check(j, "the stub's repo1 was asked", 'yes', 'yes' if 'repo1' in kinds else 'no')
+        # the check always asks repo1 (a jar or a 404 per platform): the real one would give the real check's answer too
+        check(j, "the stub's repo1 was asked", 'yes', 'yes' if 'repo1' in kinds else 'no')
         if failing:
             check(j, 'the Portal (natives-central.sh portal)', CANT, step_result(st, 'fake_portal', 'answer'))
             check(j, 'what any run kept (state-fetch)', 'none', step_result(st, 'fake_kept', 'kept'))
@@ -490,8 +493,11 @@ def verdict(a):
             check(where, 'upload POSTs', '1' if first else '0', str(ups))
     check('publish', 'upload POSTs in all attempts', '1' if sc in ('post-5xx', 'happy') else '0', str(total))
     check('publish', 'the job', 'success' if sc == 'happy' else 'failure', result)
-    if sc == 'post-5xx' and a.log:
-        text = open(a.log, errors='replace').read()
+    if sc == 'post-5xx' and a.attempt > 1:
+        # the re-run's own checks above (prepare finds the intent, no POST) only with its record
+        check('publish', 'a record of the re-run (attempt 2 or later)', 'kept', 'kept' if pub and max(pub) > 1 else 'none')
+    if sc == 'post-5xx':
+        text = open(a.log, errors='replace').read() if a.log else ''
         guidance = 'Deployments, find the deployments named fornax4j-%s' % a.version
         check('publish', "the log's intent-without-id guidance", 'there', 'there' if guidance in text else 'missing')
         if len(pub) > 0 and max(pub) == 1:
@@ -576,6 +582,7 @@ def main():
     s.add_argument('--jobs')
     s.add_argument('--workflow')
     s.add_argument('--log')
+    s.add_argument('--attempt', type=int, default=1)
     s.add_argument('--summary')
     a = p.parse_args()
     if getattr(a, 'version', None) is not None and not re.match(r'^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$', a.version):

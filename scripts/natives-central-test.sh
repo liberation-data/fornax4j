@@ -179,6 +179,9 @@ rm -rf "$d/central"; props
 KEPT_ANSWER=found PORTAL_ANSWER=no expect 2 "may carry them (couldn't tell)" check
 [ ! -s "$d/github-output" ] || { echo "FAILED: on_central with a kept upload: $(cat "$d/github-output")"; exit 1; }
 KEPT_ANSWER=found expect 2 "Deployments, find the deployments named fornax4j-" check
+KEPT_ANSWER=found expect 2 "delete the artifacts central-deployment-<version> and central-deployment-<version>-id" check
+# ... and a fake-Portal dry run's guidance names its own artifacts (central.sh state-fetch's names there)
+KEPT_ANSWER=found CENTRAL_DRY_RUN=true GITHUB_RUN_ID=77 expect 2 "delete the artifacts dryrun-77-central-deployment-<version> and dryrun-77-central-deployment-<version>-id" check
 KEPT_ANSWER='' PORTAL_ANSWER=no expect 2 "couldn't tell whether any run kept" check
 KEPT_ANSWER=maybe expect 2 "couldn't tell whether any run kept" check
 # ... and inputs, deciding nothing, doesn't need it; nor does "all there"

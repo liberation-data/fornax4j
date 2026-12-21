@@ -171,15 +171,21 @@ run() {
     # Re-run failed jobs: publish's attempt 2 finds attempt 1's intent marker, and sends nothing
     publish_job "$sc" 2
     printf '%s' "$needs" > "$d/needs.json"; jobs='{"jobs": []}'; printf '%s' "$jobs" > "$d/jobs.json"
-    verdict "$sc" "attempt 2" 0
+    ATTEMPT=2 verdict "$sc" "attempt 2" 0
+    # ... and the re-run's verdict fails without the re-run's record, or without the publish job's log
+    mv "$d/records/dryrun-$RUN-fake-central-publish-attempt2" "$d/held"
+    ATTEMPT=2 verdict "$sc" "attempt 2 without its publish record" 1
+    mv "$d/held" "$d/records/dryrun-$RUN-fake-central-publish-attempt2"
+    mv "$d/log-publish" "$d/log-held"; ATTEMPT=2 verdict "$sc" "attempt 2 without the publish log" 1; mv "$d/log-held" "$d/log-publish"
   fi
   echo "-- $sc: $(( SECONDS - began )) s; the stub's requests: $(cat "$d"/records/*/requests.jsonl | jq -r '.kind + " " + (.code | tostring)' | sort | uniq -c | tr -s ' ' | tr '\n' ',' )"
 }
 # verdict <scenario> <what> <exit wanted> [<as scenario>]: fake-central.py verdict on the records so far
 verdict() {
-  local rc=0
+  local rc=0 log=()
+  [ ! -f "$d/log-publish" ] || log=(--log "$d/log-publish")   # as the workflow, which passes it when it got it
   python3 -I "$fake" verdict --scenario "${4:-$1}" --version "$V" --records "$d/records" --needs "$d/needs.json" \
-      --jobs "$d/jobs.json" --workflow "$here/../workflows/release.yml" --log "$d/log-publish" --summary "$d/summary" > "$d/verdict.out" 2>&1 || rc=$?
+      --jobs "$d/jobs.json" --workflow "$here/../workflows/release.yml" "${log[@]}" --attempt "${ATTEMPT:-1}" --summary "$d/summary" > "$d/verdict.out" 2>&1 || rc=$?
   if [ "$rc" = "$3" ]; then echo "ok: $1, $2: the verdict exits $rc${4:+ as $4}"
   else bad "$1, $2${4:+ as $4}: the verdict exits $rc, wanted $3:"; cat "$d/verdict.out"; fi
 }
@@ -213,6 +219,10 @@ verdict throttle "with natives-central never asking the stub" 1
 run throttle > /dev/null
 f=$(ls -d "$d"/records/*-publish-attempt1); : > "$f/requests.jsonl"
 verdict throttle "with publish never asking the stub" 1
+# ... nor, in happy, a check that asked another repo1 than the stub's (it would answer as the real check did)
+run happy > /dev/null
+f=$(ls -d "$d"/records/*-onnxruntime-central-attempt1); sed -i '/"kind": "repo1"/d' "$f/requests.jsonl"
+verdict happy "with onnxruntime-central's check never asking the stub's repo1" 1
 
 # release.yml's record steps hand fake-central.py record the job's status (an env name bash can read)
 wf=$here/../workflows/release.yml n=$(grep -c 'fake-central.py record ' "$here/../workflows/release.yml")

@@ -300,8 +300,13 @@ fresh_state; printf 'run=77 attempt=1\n' > "$d/state/intent"; printf 'run=77 att
 answers "$(pub false)"
 run "prepare: a dry run's intent stop names its artifact" 2 - "Delete the artifact dryrun-77-central-deployment-1.2.3 " "${creds[@]}" CENTRAL_DRY_RUN=true GITHUB_RUN_ATTEMPT=2 -- prepare 1.2.3 "$d/state"
 fresh_state; printf 'run=77 attempt=1\n' > "$d/state/intent"; printf 'PK bundle' > "$d/dry-bundle.zip"
-run "publish: a dry run never uploads to the real Portal" 2 - "never to central.sonatype.com" "${creds[@]}" CENTRAL_DRY_RUN=true CENTRAL_PORTAL_URL= -- publish "$d/dry-bundle.zip" 1.2.3 "$d/state"
-[ ! -e "$d/state/posted" ] && [ ! -s "$d/argv" ] || bad "a dry run's upload went towards the real Portal: $(cat "$d/argv")"
+# a dry run uploads to http://127.0.0.1[:<port>] alone: the real Portal however spelt, and any other host, are refused
+for host in "" https://central.sonatype.com https://Central.Sonatype.com https://central.sonatype.com:443 \
+            https://central.sonatype.com. https://example.com "http://localhost:${base##*:}" "http://127.0.0.1:${base##*:}/api"; do
+  run "publish: a dry run uploads to the stub alone (${host:-the real Portal})" 2 - "uploads to a fake Portal on http://127.0.0.1" "${creds[@]}" \
+      CENTRAL_DRY_RUN=true CENTRAL_PORTAL_URL="$host" -- publish "$d/dry-bundle.zip" 1.2.3 "$d/state"
+  [ ! -e "$d/state/posted" ] && [ ! -s "$d/argv" ] || bad "a dry run's upload went towards ${host:-the real Portal}: $(cat "$d/argv")"
+done
 run "state-fetch: a dry run without a run id" 2 - "GITHUB_RUN_ID must be set in a dry run" "${gh[@]}" CENTRAL_DRY_RUN=true GITHUB_RUN_ID= -- state-fetch 1.2.3 "$d/state"
 rm -rf "$d/state"
 : > "$d/script"
