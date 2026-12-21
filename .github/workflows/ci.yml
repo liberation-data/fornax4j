@@ -72,7 +72,7 @@ jobs:
       # against a made-up Central. The release runs it with no chance to try it first.
       - name: Test the release's natives check
         run: |
-          shellcheck -S warning scripts/natives-central.sh scripts/natives-central-test.sh
+          shellcheck -S warning -x scripts/natives-central.sh scripts/natives-central-test.sh
           scripts/natives-central-test.sh
 
       # The check that fails an ffmpeg build holding anything but the LGPL-only allowlist (#894), against made-up probe
@@ -82,29 +82,21 @@ jobs:
           shellcheck -S warning native/ffmpeg/build.sh native/ffmpeg/build-test.sh fornax-av/src/test/resources/org/fornax4j/av/make-fixtures.sh
           native/ffmpeg/build-test.sh
 
-      # The probe that check, the release's publish and verify-central (and plugin.yml) ask whether a version is on
-      # Maven Central, against a local server that throttles: Retry-After honoured, a backoff without it, one host only,
-      # the limits on waiting, and the Central Portal asked first with the token. Then verify-central's wait, which
-      # polls one file at a time and backs off, and tells "couldn't tell" from "not there".
-      - name: Test the Maven Central probe
+      # Everything the release (and plugin.yml) asks Maven Central and the Central Portal, and its one upload
+      # (.github/scripts/central.sh, #823, #923, #1126), against a local server that throttles, errs, stalls, talks
+      # garbage and puts workflow commands in its bodies: a definite answer or couldn't tell, never a guess; one upload
+      # whatever is re-run; every wait bounded; no token or body in the log or on a command line.
+      - name: Test the release's Maven Central checks
         run: |
-          shellcheck -S warning .github/scripts/on-central.sh .github/scripts/on-central-test.sh \
-              .github/scripts/central-wait.sh .github/scripts/central-wait-test.sh
-          .github/scripts/on-central-test.sh
-          .github/scripts/central-wait-test.sh
+          shellcheck -S warning -x .github/scripts/central.sh .github/scripts/central-test.sh
+          .github/scripts/central-test.sh
 
-      # The release's publishing (#923): the signed bundle onto a stand-in for maven.liberation-data.com (published once,
-      # pruned to the latest release, Drivine's files left alone), and to a made-up Central Portal (validated, 429s
-      # waited out, a failed deployment, a re-run that waits on its earlier upload, and no probe when it has the id).
-      # Then the Portal's published check and the wait on a deployment (#1126), the token on no command line or output.
+      # The release's own repository (#923): the signed bundle onto a stand-in for maven.liberation-data.com (published
+      # once, pruned to the latest release, Drivine's files left alone).
       - name: Test the release's publishing
         run: |
-          shellcheck -S warning -x .github/scripts/maven-mirror.sh .github/scripts/maven-mirror-test.sh \
-              .github/scripts/central-upload.sh .github/scripts/central-upload-test.sh .github/scripts/central-publish.sh \
-              .github/scripts/central-portal.sh .github/scripts/central-portal-test.sh .github/scripts/central-portal-lib.sh
+          shellcheck -S warning -x .github/scripts/maven-mirror.sh .github/scripts/maven-mirror-test.sh
           .github/scripts/maven-mirror-test.sh
-          .github/scripts/central-upload-test.sh
-          .github/scripts/central-portal-test.sh
 
       # The format check (.editorconfig, and the spotless block in build.gradle): unused imports, tab indents, trailing
       # whitespace and final newlines. First, so a formatting slip fails in seconds, by name. `build` runs it again as

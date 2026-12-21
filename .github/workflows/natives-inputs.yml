@@ -16,6 +16,7 @@ on:
       - native/patches/**
       - fornax-*/native/**
       - scripts/natives-central.sh
+      - .github/scripts/central.sh
       - .github/workflows/natives-inputs.yml
 
 permissions:

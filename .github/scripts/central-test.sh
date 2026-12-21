@@ -1,0 +1,363 @@
+#!/usr/bin/env bash
+# central.sh against a stand-in for the Central Portal, repo1.maven.org and GitHub's artifacts API: a local python3
+# http.server that plays a script of answers (429, 5xx, a stall, garbage, a body with workflow commands in it) and,
+# with the script empty, serves repo1's files from a folder. Throughout, for every run: exit 0 only with one answer in
+# GITHUB_OUTPUT (and none otherwise), the token on no command line (a curl on PATH logs argv) and in no output, and
+# nothing of a body or a Retry-After in the log.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+d=$(mktemp -d)
+server=""
+trap '[ -z "$server" ] || kill "$server" 2> /dev/null; rm -rf "${d:?}"' EXIT
+command -v jq > /dev/null || { echo "central-test.sh needs jq"; exit 1; }
+# not GitHub's, even on CI: the hosts may be replaced only off Actions or in a dry run (tested below)
+unset GITHUB_ACTIONS GITHUB_EVENT_NAME CENTRAL_DRY_RUN GITHUB_OUTPUT CENTRAL_POLL GH_TOKEN CENTRAL_PORTAL_USERNAME CENTRAL_PORTAL_PASSWORD
+
+# The stand-in: each request takes the next answer from $d/script (one JSON object a line: code, body or file, retry,
+# stall, raw), and logs its method, path, Authorization header and body length to $d/log. With no answer left, a path
+# under /maven2/ is a file in $d/repo (200, or 404); anything else is a 500.
+cat > "$d/server.py" <<'EOF'
+import http.server, json, os, sys, time
+d = sys.argv[1]
+class H(http.server.BaseHTTPRequestHandler):
+    def answer(self):
+        n = int(self.headers.get('Content-Length') or 0)
+        body = self.rfile.read(n) if n else b''
+        if 'upload' in self.path:
+            open(d + '/upload-body', 'wb').write(body)
+        with open(d + '/log', 'a') as log:
+            log.write('%s %s %s %d\n' % (self.command, self.path, self.headers.get('Authorization', '-'), len(body)))
+        lines = open(d + '/script').read().splitlines()
+        open(d + '/script', 'w').write(''.join(l + '\n' for l in lines[1:]))
+        if lines:
+            a = json.loads(lines[0])
+        elif self.path.startswith('/maven2/'):
+            f = d + '/repo' + self.path
+            a = {'code': 200, 'file': f} if os.path.isfile(f) else {'code': 404, 'body': ''}
+        else:
+            a = {'code': 500, 'body': 'BODY-MARKER: the script ran out'}
+        time.sleep(a.get('stall', 0))
+        try:
+            if 'raw' in a:   # not HTTP at all
+                self.wfile.write(a['raw'].encode()); return
+            if 'file' in a:
+                out = open(a['file'], 'rb').read()
+            else:
+                out = (a['body'] if isinstance(a['body'], str) else json.dumps(a['body'])).encode()
+            self.send_response(a['code'])
+            if 'retry' in a: self.send_header('Retry-After', str(a['retry']))
+            self.send_header('Content-Length', str(len(out)))
+            self.end_headers()
+            if self.command != 'HEAD': self.wfile.write(out)
+        except OSError: pass
+    do_GET = do_POST = do_HEAD = answer
+    def log_message(self, *args): pass
+s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
+s.daemon_threads = True
+open(d + '/port', 'w').write(str(s.server_port))
+s.serve_forever()
+EOF
+: > "$d/script"
+python3 -I "$d/server.py" "$d" & server=$!
+for _ in $(seq 50); do [ -s "$d/port" ] && break; sleep 0.1; done
+base="http://127.0.0.1:$(cat "$d/port")"
+
+# curl, as central.sh runs it: each command line logged, to show no token is on one
+mkdir "$d/bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/argv"\nexec %s "$@"\n' "$d" "$(command -v curl)" > "$d/bin/curl"
+chmod +x "$d/bin/curl"
+
+export PATH="$d/bin:$PATH" CENTRAL_PORTAL_URL=$base REPO1_URL=$base/maven2 GITHUB_API_URL=$base \
+       CENTRAL_BUDGET=10 CENTRAL_BACKOFF=0 CENTRAL_BACKOFF_MAX=1 GITHUB_REPOSITORY=org/repo GITHUB_RUN_ID=77 GITHUB_RUN_ATTEMPT=1
+creds=(CENTRAL_PORTAL_USERNAME=user CENTRAL_PORTAL_PASSWORD=secret-pass)
+bearer=$(printf user:secret-pass | base64 -w0)
+id=0123abcd-4567-89ef-0123-456789abcdef
+# what no line of output may hold: the token, the GitHub token, any body text, a Retry-After's raw value, an injected
+# workflow command
+secrets=(-e secret-pass -e "$bearer" -e ghs_SECRETgithubTOKEN -e BODY-MARKER -e INJECTED -e 'Wed, 21 Oct')
+fail=0 failures=0
+bad() { echo "FAILED: $*"; fail=1; failures=$(( failures + 1 )); }
+
+# run <name> <exit> <answer, or - for none> <text in the output> [VAR=value...] -- <args...> [< stdin]
+run() {
+  local name=$1 want=$2 want_answer=$3 text=$4 got=0 envs=() before=$failures began=$SECONDS; shift 4
+  while [ "$1" != -- ]; do envs+=("$1"); shift; done; shift
+  : > "$d/log"; : > "$d/argv"; : > "$d/output"
+  out=$(env "${envs[@]}" GITHUB_OUTPUT="$d/output" "$here/central.sh" "$@" 2>&1) || got=$?
+  local answers; answers=$(cat "$d/output")
+  if [ "$want" = nonzero ]; then [ "$got" != 0 ] || bad "$name: exit 0, wanted can't tell: $out"
+  elif [ "$got" != "$want" ]; then bad "$name: exit $got, wanted $want: $out"; fi
+  if [ "$want_answer" = - ]; then [ -z "$answers" ] || bad "$name: an answer without exit 0: $answers"
+  else
+    [ "$answers" = "answer=$want_answer" ] || bad "$name: GITHUB_OUTPUT is '$answers', wanted answer=$want_answer: $out"
+    [ "$(tail -1 <<< "$out")" = "answer=$want_answer" ] || bad "$name: stdout's last line isn't the answer: $out"
+  fi
+  [[ $out == *"$text"* ]] || bad "$name: no '$text' in: $out"
+  ! grep -qF "${secrets[@]}" <<< "$out" || bad "$name: a token, a body or a header in the output: $out"
+  ! grep -qF -e secret-pass -e "$bearer" -e ghs_SECRET "$d/argv" || bad "$name: a token on curl's command line: $(cat "$d/argv")"
+  # the only workflow commands are central.sh's own, at the start of a line
+  ! sed -E 's/^::(error|warning|notice):://' <<< "$out" | grep -qF -e '::' -e '##[' \
+    || bad "$name: a workflow command in the output: $out"
+  [ "$failures" != "$before" ] || echo "ok: $name ($(( SECONDS - began )) s)"
+}
+pub() { printf '{"code": 200, "body": {"published": %s, "note": "BODY-MARKER"}}\n' "$1"; }
+st() { printf '{"code": 200, "body": {"deploymentId": "%s", "deploymentState": "%s", "note": "BODY-MARKER"}}\n' "$id" "$1"; }
+answers() { printf '%s\n' "$@" > "$d/script"; }
+jar() { mkdir -p "$d/repo/maven2/org/example/$1/$2"; printf 'jar %s' "$1" > "$d/repo/maven2/org/example/$1/$2/$1-$2.${3:-jar}"; }
+requests() { grep -c "$1" "$d/log" || true; }
+
+# --- exists ------------------------------------------------------------------------------------------------------------
+answers "$(pub true)"
+run "exists: the Portal says published" 0 yes "the Central Portal says it is published" "${creds[@]}" -- exists org.example thing 1.0
+[ "$(cat "$d/log")" = "GET /api/v1/publisher/published?namespace=org.example&name=thing&version=1.0 Bearer $bearer 0" ] || bad "the published request: $(cat "$d/log")"
+answers "$(pub false)"
+run "exists: the Portal says not published" 0 no "it isn't published" "${creds[@]}" -- exists org.example thing 1.0
+jar thing 1.0
+answers '{"code": 429, "body": "BODY-MARKER"}' '{"code": 429, "body": "BODY-MARKER", "retry": 999999}'
+run "exists: the Portal throttled, repo1 has it" 0 yes "(repo1.maven.org)" "${creds[@]}" CENTRAL_BUDGET=60 -- exists org.example thing 1.0
+grep -q "^HEAD /maven2/org/example/thing/1.0/thing-1.0.jar - " "$d/log" || bad "repo1 was asked with the token, or not at all: $(cat "$d/log")"
+answers '{"code": 200, "body": "<html>BODY-MARKER</html>"}'
+run "exists: an unreadable Portal answer, then a 404" 0 no "a 404 from repo1" "${creds[@]}" -- exists org.example other 1.0
+answers '{"code": 200, "body": {"published": "true"}}'
+run "exists: published as a string isn't published" 0 no "a 404" "${creds[@]}" -- exists org.example other 1.0
+run "exists: no token, repo1 alone" 0 yes "(repo1.maven.org)" -- exists org.example thing 1.0
+[ "$(requests /api/)" = 0 ] || bad "the Portal was asked without a token"
+answers '{"code": 429, "body": "", "retry": 1}' '{"code": 200, "body": ""}'
+run "exists: Retry-After in seconds, honoured" 0 yes "asked to wait 1 s" -- exists org.example thing 1.0
+answers '{"code": 503, "body": "", "retry": "Wed, 21 Oct 2026 07:28:00 GMT"}' '{"code": 404, "body": ""}'
+run "exists: Retry-After as a date: the backoff, the date never logged" 0 no "backing off" -- exists org.example other 1.0
+answers '{"code": 404, "body": "", "retry": 0}' '{"code": 200, "body": ""}'
+run "exists: a 404 with Retry-After is a throttle" 0 yes "(repo1.maven.org)" -- exists org.example thing 1.0
+for _ in $(seq 40); do echo '{"code": 429, "body": "BODY-MARKER", "retry": "::error::INJECTED"}'; done > "$d/script"
+run "exists: repo1 throttling to the end" 2 - "isn't saying it's not there" CENTRAL_BUDGET=2 CENTRAL_BACKOFF=1 -- exists org.example thing 1.0
+for _ in $(seq 40); do echo '{"code": 502, "body": "x\n::error::INJECTED\n::set-output name=answer::yes\n##[error]INJECTED"}'; done > "$d/script"
+run "exists: 5xx with workflow commands in the body" 2 - "answered 502" CENTRAL_BUDGET=2 CENTRAL_BACKOFF=1 -- exists org.example thing 1.0
+for _ in $(seq 40); do echo '{"raw": "garbage BODY-MARKER\r\n\r\n"}'; done > "$d/script"
+run "exists: garbage instead of HTTP" 2 - "couldn't tell" CENTRAL_BUDGET=2 CENTRAL_BACKOFF=1 -- exists org.example thing 1.0
+: > "$d/script"
+# a stall: the Portal takes the connection and says nothing; the budget holds, request time included
+answers '{"code": 200, "body": {"published": true}, "stall": 30}' '{"code": 200, "body": "", "stall": 30}'
+start=$SECONDS
+run "exists: a stall stays bounded" 2 - "couldn't tell" "${creds[@]}" CENTRAL_BUDGET=4 -- exists org.example thing 1.0
+(( SECONDS - start <= 6 )) || bad "a stall held exists for $(( SECONDS - start )) s on a 4 s budget"
+: > "$d/script"
+run "exists: a budget that isn't a number" 2 - "must be a whole number" CENTRAL_BUDGET=2m -- exists org.example thing 1.0
+run "exists: a backoff that isn't a number" 2 - "must be a whole number" CENTRAL_BACKOFF=-1 -- exists org.example thing 1.0
+[ ! -s "$d/log" ] || bad "a bad setting still asked"
+run "exists: missing arguments" 64 - "usage:" -- exists org.example thing
+run "exists: no subcommand" 64 - "usage:" --
+run "exists: not a coordinate" 2 - "not a Maven coordinate" -- exists 'org/example' thing 1.0
+run "exists: a file type it doesn't know" 64 - "usage:" -- exists org.example thing 1.0 war
+# the hosts can't be replaced in a release: only off Actions, or in a dry run started by hand
+run "exists: another host in a release" 2 - "only in a dry run" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=release CENTRAL_DRY_RUN=true -- exists org.example thing 1.0
+run "exists: another host by hand, not a dry run" 2 - "only in a dry run" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch -- exists org.example thing 1.0
+[ ! -s "$d/log" ] || bad "a refused host was still asked"
+run "exists: another host in a dry run" 0 yes "(repo1.maven.org)" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch CENTRAL_DRY_RUN=true -- exists org.example thing 1.0
+run "exists: a host that isn't a URL" 2 - "plain http(s) URL" REPO1_URL='http://x/$(id)' -- exists org.example thing 1.0
+# a crash: mktemp dies (central.sh stops where it was), or base64 dies making the token's config
+mkdir "$d/crash"; printf '#!/bin/sh\nkill -SEGV $$\n' > "$d/crash/mktemp"; chmod +x "$d/crash/mktemp"
+run "exists: a crash" nonzero - "stopped at line" PATH="$d/crash:$PATH" -- exists org.example thing 1.0
+rm "$d/crash/mktemp"; printf '#!/bin/sh\nkill -SEGV $$\n' > "$d/crash/base64"; chmod +x "$d/crash/base64"
+run "exists: base64 crashing on the token" 2 - "curl config couldn't be made" "${creds[@]}" PATH="$d/crash:$PATH" -- exists org.example thing 1.0
+[ ! -s "$d/log" ] || bad "asked after a crash: $(cat "$d/log")"
+# a kill, in the middle of a stalled request: no answer, at once
+for sig in TERM KILL; do
+  answers '{"code": 200, "body": {"published": true}, "stall": 30}'
+  : > "$d/output"
+  env "${creds[@]}" GITHUB_OUTPUT="$d/output" "$here/central.sh" exists org.example thing 1.0 > "$d/killed" 2>&1 & pid=$!
+  sleep 1; start=$SECONDS; kill -s "$sig" "$pid"; rc=0; wait "$pid" 2> /dev/null || rc=$?
+  { [ "$rc" != 0 ] && [ ! -s "$d/output" ] && (( SECONDS - start <= 2 )); } && echo "ok: exists: killed ($sig)" \
+    || bad "killed with $sig: exit $rc, output '$(cat "$d/output")', $(( SECONDS - start )) s: $(cat "$d/killed")"
+done
+sleep 0.5; : > "$d/script"
+
+# --- published (the Portal alone, several artifacts) ---------------------------------------------------------------------
+answers "$(pub true)" "$(pub true)"
+run "published: all" 0 yes "2 of 2" "${creds[@]}" -- published org.example 1.0 a b
+answers "$(pub false)" "$(pub false)"
+run "published: none" 0 no "0 of 2" "${creds[@]}" -- published org.example 1.0 a b
+answers "$(pub true)" "$(pub false)"
+run "published: some" 0 mixed "1 of 2" "${creds[@]}" -- published org.example 1.0 a b
+answers "$(pub true)" '{"code": 401, "body": "BODY-MARKER"}'
+run "published: one it can't tell" 2 - "answered 401" "${creds[@]}" -- published org.example 1.0 a b
+run "published: no token" 2 - "must be set" -- published org.example 1.0 a b
+
+# --- fetch ---------------------------------------------------------------------------------------------------------------
+run "fetch: there" 0 fetched "Downloaded" -- fetch org.example thing 1.0 "$d/got.jar"
+[ "$(cat "$d/got.jar")" = "jar thing" ] || bad "fetch wrote $(cat "$d/got.jar" 2> /dev/null)"
+run "fetch: a 404" 0 absent "a 404" -- fetch org.example other 1.0 "$d/none.jar"
+[ ! -e "$d/none.jar" ] || bad "fetch wrote a file for a 404"
+for _ in $(seq 40); do echo '{"code": 429, "body": "BODY-MARKER"}'; done > "$d/script"
+run "fetch: throttled to the end" 2 - "last answered 429" CENTRAL_BUDGET=2 CENTRAL_BACKOFF=1 -- fetch org.example thing 1.0 "$d/t.jar"
+: > "$d/script"
+
+# --- state-fetch: what any run kept of this version's upload ---------------------------------------------------------------
+gh=(GH_TOKEN=ghs_SECRETgithubTOKEN)
+listing() {   # listing <name> [<artifact id> <expired>]...
+  local name=$1 items=() ; shift
+  while (( $# )); do items+=("{\"id\": $1, \"name\": \"$name\", \"expired\": $2}"); shift 2; done
+  local IFS=,; printf '{"code": 200, "body": {"total_count": %d, "artifacts": [%s]}}\n' "${#items[@]}" "${items[*]}"
+}
+zipped() {   # zipped <file name> <content>: a zip as GitHub gives an artifact
+  rm -rf "$d/z"; mkdir "$d/z"; printf '%s\n' "$2" > "$d/z/$1"; (cd "$d/z" && zip -q "$d/$1.zip" "$1")
+  printf '{"code": 200, "file": "%s"}\n' "$d/$1.zip"
+}
+rm -rf "$d/state"
+answers "$(listing central-deployment-1.2.3)" "$(listing central-deployment-1.2.3-id)"
+run "state-fetch: none, GitHub says so" 0 none "No run of org/repo kept" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+[ -z "$(ls -A "$d/state")" ] || bad "state-fetch wrote into the state dir: $(ls "$d/state")"
+grep -q '^GET /repos/org/repo/actions/artifacts?name=central-deployment-1.2.3&per_page=100 Bearer ghs_SECRETgithubTOKEN ' "$d/log" || bad "the listing: $(cat "$d/log")"
+answers "$(listing central-deployment-1.2.3 5 true)" "$(listing central-deployment-1.2.3-id)"
+run "state-fetch: an expired artifact is none" 0 none "No run" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+answers "$(listing central-deployment-1.2.3 5 false)" "$(zipped intent 'run=70 attempt=2')" "$(listing central-deployment-1.2.3-id 6 false)" "$(zipped id "$id")"
+run "state-fetch: the intent and the id" 0 found "Found central-deployment-1.2.3-id" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+[ "$(cat "$d/state/intent")" = "run=70 attempt=2" ] && [ "$(cat "$d/state/id")" = "$id" ] || bad "state-fetch's state: $(cat "$d/state"/*)"
+grep -q '^GET /repos/org/repo/actions/artifacts/6/zip ' "$d/log" || bad "the download: $(cat "$d/log")"
+rm -rf "$d/state"
+for _ in $(seq 40); do echo '{"code": 500, "body": "BODY-MARKER"}'; done > "$d/script"
+run "state-fetch: a listing that fails is can't tell" 2 - "didn't list" "${gh[@]}" CENTRAL_BUDGET=2 CENTRAL_BACKOFF=1 -- state-fetch 1.2.3 "$d/state"
+answers "$(listing central-deployment-1.2.3 5 false)" '{"code": 404, "body": "BODY-MARKER"}'
+run "state-fetch: a download that fails is can't tell" 2 - "didn't give" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+answers '{"code": 200, "body": {"total_count": 1, "artifacts": [{"id": "5", "name": "central-deployment-1.2.3", "expired": false}]}}'
+run "state-fetch: a listing it can't read" 2 - "didn't list" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+answers '{"code": 200, "body": {"total_count": 150, "artifacts": []}}'
+run "state-fetch: more than a page" 2 - "didn't list" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+answers "$(listing central-deployment-1.2.3 5 false 7 false)"
+run "state-fetch: two intents" 2 - "2 artifacts are named" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+answers "$(listing central-deployment-1.2.3 5 false)" "$(zipped id "$id")"
+run "state-fetch: an intent artifact holding something else" 2 - "something other than its intent file" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+answers "$(listing central-deployment-1.2.3)" "$(listing central-deployment-1.2.3-id 6 false)" "$(zipped id 'BODY-MARKER')"
+run "state-fetch: an id artifact without an id" 2 - "doesn't hold a deployment id" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+run "state-fetch: no GitHub token" 2 - "GH_TOKEN must be set" -- state-fetch 1.2.3 "$d/state"
+
+# --- prepare and publish: one upload, ever ---------------------------------------------------------------------------------
+printf 'PK bundle' > "$d/bundle.zip"
+fresh() { rm -rf "$d/state"; mkdir "$d/state"; }
+uploads() { requests '^POST /api/v1/publisher/upload'; }
+# attempt 1: not published, no intent: absent, the marker written; then the upload, validated
+fresh; answers "$(pub false)"
+run "prepare: not published, nothing kept: absent" 0 absent "this attempt uploads it" "${creds[@]}" -- prepare 1.2.3 "$d/state"
+[ "$(cat "$d/state/intent")" = "run=77 attempt=1" ] || bad "the intent marker: $(cat "$d/state/intent")"
+answers '{"code": 201, "body": "'"$id"'"}' "$(st VALIDATING)" "$(st PUBLISHING)"
+run "publish: uploaded, then validated" 0 publishing "deployment $id" "${creds[@]}" CENTRAL_POLL=0 -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+grep -q "^POST /api/v1/publisher/upload?name=fornax4j-1.2.3&publishingType=AUTOMATIC Bearer $bearer " "$d/log" || bad "the upload request: $(cat "$d/log")"
+grep -q 'name="bundle"; filename="bundle.zip"' "$d/upload-body" && grep -q 'Content-Type: application/octet-stream' "$d/upload-body" \
+  && grep -q 'PK bundle' "$d/upload-body" || bad "the upload's form: $(cat "$d/upload-body")"
+[ "$(cat "$d/state/id")" = "$id" ] || bad "the id wasn't kept"
+# published already
+fresh; answers "$(pub true)"
+run "prepare: published already" 0 published "already published" "${creds[@]}" -- prepare 1.2.3 "$d/state"
+[ ! -e "$d/state/intent" ] || bad "an intent marker for a version Central has"
+
+# a 502 on the upload: can't tell, the marker stays; the re-run (attempt 2, the marker from the artifact) uploads nothing
+fresh; answers "$(pub false)"
+run "prepare: attempt 1" 0 absent "uploads it" "${creds[@]}" -- prepare 1.2.3 "$d/state"
+answers '{"code": 502, "body": "BODY-MARKER\n::error::INJECTED"}'
+run "publish: a 502 on the upload" 2 - "may or may not have taken" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+[ "$(uploads)" = 1 ] || bad "the 502 was uploaded again: $(uploads) uploads"
+[ -e "$d/state/intent" ] && [ ! -e "$d/state/id" ] || bad "after the 502: $(ls "$d/state")"
+answers "$(pub false)"
+run "prepare: the re-run after a 502" 2 - "Deployments, find the deployments named fornax4j-1.2.3" "${creds[@]}" GITHUB_RUN_ATTEMPT=2 -- prepare 1.2.3 "$d/state"
+run "publish: the re-run after a 502, called anyway" 2 - "may or may not have uploaded" "${creds[@]}" GITHUB_RUN_ATTEMPT=2 -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+[ "$(uploads)" = 0 ] || bad "a re-run uploaded again"
+# the marker with no id, re-run after a person looked: still stops until the Portal says published, then goes on
+answers "$(pub false)"
+run "prepare: an intent without an id, again" 2 - "None at all: no upload happened. Delete the artifact central-deployment-1.2.3" "${creds[@]}" GITHUB_RUN_ID=78 -- prepare 1.2.3 "$d/state"
+[[ $out == *"::error::"* ]] || bad "the intent stop isn't an error: $out"
+answers "$(pub true)"
+run "prepare: an intent without an id, once published" 0 published "already published" "${creds[@]}" GITHUB_RUN_ATTEMPT=3 -- prepare 1.2.3 "$d/state"
+# a stalled upload: bounded, can't tell, the marker stays
+fresh; answers "$(pub false)"
+run "prepare: before a stalled upload" 0 absent "uploads it" "${creds[@]}" -- prepare 1.2.3 "$d/state"
+answers '{"code": 201, "body": "'"$id"'", "stall": 30}'
+start=$SECONDS
+run "publish: a stalled upload" 2 - "may or may not have taken" "${creds[@]}" CENTRAL_BUDGET=3 -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+(( SECONDS - start <= 5 )) || bad "a stalled upload held publish for $(( SECONDS - start )) s"
+# an answer to the upload that isn't an id
+fresh; printf 'run=77 attempt=1\n' > "$d/state/intent"
+answers '{"code": 201, "body": "<html>BODY-MARKER</html>"}'
+run "publish: an upload answer that isn't an id" 2 - "may or may not have taken" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+# a 429 on the upload took nothing: asked again
+answers '{"code": 429, "body": "", "retry": 0}' '{"code": 201, "body": "'"$id"'"}' "$(st PUBLISHED)"
+run "publish: a 429 on the upload, then taken" 0 published "is PUBLISHED" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+[ "$(uploads)" = 2 ] || bad "a throttled upload: $(uploads) POSTs, not 2"
+# refused: nothing taken
+fresh; printf 'run=77 attempt=1\n' > "$d/state/intent"
+answers '{"code": 401, "body": "BODY-MARKER"}'
+run "publish: refused" 0 refused "refused the upload (answered 401)" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+# published:false while a deployment is in flight: the id decides, no probe, no upload
+fresh; printf 'run=70 attempt=1\n' > "$d/state/intent"; echo "$id" > "$d/state/id"
+answers "$(pub false)"
+run "prepare: published:false, a deployment in flight" 0 deployment "not asking" "${creds[@]}" -- prepare 1.2.3 "$d/state"
+[ ! -s "$d/log" ] || bad "prepare asked with an id: $(cat "$d/log")"
+: > "$d/script"
+answers "$(st VALIDATING)" "$(st PUBLISHING)"
+run "publish: waits on the deployment in flight" 0 publishing "not uploading again" "${creds[@]}" CENTRAL_POLL=0 -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+[ "$(uploads)" = 0 ] && [ "$(requests "^POST /api/v1/publisher/status?id=$id Bearer $bearer ")" = 2 ] || bad "the wait on the deployment: $(cat "$d/log")"
+answers "$(st FAILED)"
+run "publish: the deployment FAILED" 0 failed "failed deployment $id" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+answers '{"code": 404, "body": "BODY-MARKER"}'
+run "publish: a deployment the Portal doesn't know" 2 - "no state for deployment" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+answers '{"code": 200, "body": {"deploymentState": "published\n::error::INJECTED"}}'
+run "publish: a state it can't read" 2 - "no state for deployment" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+for _ in $(seq 20); do st VALIDATING; done > "$d/script"
+run "publish: still VALIDATING past the budget" 2 - "still VALIDATING" "${creds[@]}" CENTRAL_BUDGET=2 CENTRAL_POLL=1 -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+: > "$d/script"
+echo 'not an id' > "$d/state/id"
+run "prepare: a garbled id" 2 - "doesn't hold a deployment id" "${creds[@]}" -- prepare 1.2.3 "$d/state"
+# publish without prepare's absent in this attempt: never an upload
+fresh
+run "publish: no intent marker" 2 - "only after prepare answered absent" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+printf 'run=77 attempt=1\n' > "$d/state/intent"
+run "publish: no run id" 2 - "GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT must be set" "${creds[@]}" GITHUB_RUN_ID= -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+run "publish: no token" 2 - "must be set" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+run "publish: no bundle" 2 - "no bundle" "${creds[@]}" -- publish "$d/none.zip" 1.2.3 "$d/state"
+run "publish: missing arguments" 64 - "usage:" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3
+[ "$(uploads)" = 0 ] || bad "an upload without its preconditions"
+# the missing artifact on attempt 2: GitHub lists none, so no attempt reached the intent step (its artifact is kept
+# before any upload), and attempt 2 is a first upload
+fresh
+answers "$(listing central-deployment-1.2.3)" "$(listing central-deployment-1.2.3-id)"
+run "state-fetch: attempt 2, no artifact" 0 none "No run" "${gh[@]}" GITHUB_RUN_ATTEMPT=2 -- state-fetch 1.2.3 "$d/state"
+answers "$(pub false)"
+run "prepare: attempt 2, no artifact" 0 absent "uploads it" "${creds[@]}" GITHUB_RUN_ATTEMPT=2 -- prepare 1.2.3 "$d/state"
+answers '{"code": 201, "body": "'"$id"'"}' "$(st PUBLISHED)"
+run "publish: attempt 2's upload" 0 published "Uploaded" "${creds[@]}" GITHUB_RUN_ATTEMPT=2 -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+
+# --- await-published -------------------------------------------------------------------------------------------------------
+fresh; echo "$id" > "$d/state/id"
+answers "$(st PUBLISHING)" "$(st PUBLISHED)"
+run "await-published: the deployment" 0 published "is PUBLISHED" "${creds[@]}" CENTRAL_POLL=0 -- await-published 1.2.3 "$d/state"
+answers "$(st FAILED)"
+run "await-published: FAILED" 0 failed "failed deployment" "${creds[@]}" -- await-published 1.2.3 "$d/state"
+fresh; answers "$(pub false)" "$(pub true)"
+run "await-published: no id, the BOM" 0 published "fornax-bom 1.2.3 is published" "${creds[@]}" CENTRAL_POLL=0 -- await-published 1.2.3 "$d/state"
+grep -q '^GET /api/v1/publisher/published?namespace=org.fornax4j&name=fornax-bom&version=1.2.3 ' "$d/log" || bad "the BOM request: $(cat "$d/log")"
+for _ in $(seq 20); do pub false; done > "$d/script"
+run "await-published: not published within the budget" 2 - "still isn't published" "${creds[@]}" CENTRAL_BUDGET=2 CENTRAL_POLL=1 -- await-published 1.2.3 "$d/state"
+: > "$d/script"
+
+# --- await-served ------------------------------------------------------------------------------------------------------------
+jar a 2.0; jar a 2.0 pom; jar b 2.0
+coords=$'org.example a 2.0 pom\norg.example a 2.0\n\norg.example b 2.0 jar'
+run "await-served: all there" 0 served "All 3 files" -- await-served <<< "$coords"
+rm "$d/repo/maven2/org/example/b/2.0/b-2.0.jar"
+( sleep 2; jar b 2.0 ) & later=$!
+run "await-served: one appears" 0 served "isn't served yet" CENTRAL_POLL=1 -- await-served <<< "$coords"
+wait "$later"
+rm "$d/repo/maven2/org/example/b/2.0/b-2.0.jar"
+run "await-served: a 404 to the end" 0 missing "isn't on repo1.maven.org (a 404)" CENTRAL_BUDGET=3 CENTRAL_POLL=1 -- await-served <<< "$coords"
+for _ in $(seq 40); do echo '{"code": 429, "body": "BODY-MARKER"}'; done > "$d/script"
+run "await-served: throttled to the end" 2 - "last answered 429" CENTRAL_BUDGET=2 CENTRAL_BACKOFF=1 -- await-served <<< "$coords"
+: > "$d/script"
+run "await-served: a bad line" 2 - "not <group> <artifact> <version>" -- await-served <<< 'org.example a 2.0 war'
+run "await-served: nothing on stdin" 2 - "no files on stdin" -- await-served < /dev/null
+# text from outside that does reach the log, neutralised: no workflow command, no control characters
+run "await-served: a line with workflow commands in it" 2 - "not <group> <artifact> <version>" -- await-served <<< $'org.example a 2.0 jar ::error::x\r##[error]y'
+[[ $out != *$'\r'* ]] || bad "a carriage return reached the log"
+
+# one host each: nothing in central.sh names another route to Maven Central
+urls=$(grep -v '^[[:space:]]*#' "$here/central.sh" | grep -oE 'https://[A-Za-z0-9./-]+' | sort -u | tr '\n' ' ')
+[ "$urls" = "https://api.github.com https://central.sonatype.com https://repo1.maven.org/maven2 " ] && echo "ok: three hosts" || bad "hosts: $urls"
+[ "$fail" = 0 ] && echo "central.sh: all pass"
+exit $fail

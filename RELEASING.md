@@ -130,21 +130,49 @@ has taken hours. The repository is liberation-data/maven's main branch, served b
 **One signed bundle, both places.** The publish job signs into a local repository and checks it, as before, then zips
 what it holds of `org.fornax4j` with each file's checksums: the bundle, kept as the run's artifact
 `maven-bundle-<version>`. `.github/scripts/maven-mirror.sh` pushes the bundle's files to liberation-data/maven, then
-`.github/scripts/central-upload.sh` uploads the same zip to the Central Portal as one deployment and waits until the
-Portal publishes it. A re-run of the job publishes the kept bundle, never a new signing (signatures carry the time
-they were made), and waits on the deployment an earlier attempt uploaded (`central-deployment-<version>`) rather than
-upload it again. A dry run pushes the bundle to a stand-in, twice, and checks it byte for byte.
+`.github/scripts/central.sh publish` uploads the same zip to the Central Portal as one deployment and waits until the
+Portal has validated it. A re-run of the job publishes the kept bundle, never a new signing (signatures carry the time
+they were made), and waits on the deployment an earlier attempt uploaded rather than upload it again. A dry run pushes
+the bundle to a stand-in, twice, and checks it byte for byte.
 
-**Asking whether Central has a version** ([#1126](https://github.com/liberation-data/fornax4j/issues/1126)).
-repo1.maven.org's CDN can answer GitHub's runners 429 for half an hour, so the release asks the Central Portal first,
-with the same token (`.github/scripts/central-portal.sh`, on the asking step alone, which runs no build), and repo1
-only when the Portal can't tell. Every check has three answers: there, not there, and couldn't tell, which stops it
-and is never taken for "not there" (a 429 is always couldn't tell); the log says whether the Portal or repo1 answered.
-The publish job doesn't ask at all when it has an earlier attempt's deployment id. `verify-central` waits for the
-Portal to say that deployment (or, without one, the BOM) is PUBLISHED, then takes a file repo1 still throttles on on
-the Portal's word; its sample builds, which resolve from repo1, are run again for up to 20 minutes when they fail on a
-429, a 5xx or an `org.fornax4j` file not found yet. No step prints the token or the body of a Portal answer: only the
-HTTP status, a deployment's id and state, and a FAILED deployment's validation errors.
+**Asking Maven Central** ([#1126](https://github.com/liberation-data/fornax4j/issues/1126)). Every question the
+release asks Central, and its one upload, is a subcommand of `.github/scripts/central.sh` (its head lists them). Each
+gives a definite answer (as `answer=` in the step's outputs, which the workflow goes on by) or exits non-zero:
+couldn't tell, which stops that step and is never taken for "not there". A 429, a 5xx, a timeout, an answer that
+doesn't parse, a bad setting or a crash are all couldn't tell. repo1.maven.org's CDN can answer GitHub's runners 429
+for half an hour, so the release asks the Central Portal first, with the same token, and repo1 only when the Portal
+can't tell. The token goes only to steps that do nothing but ask the Portal; it never reaches a command line or the
+log, and neither does any part of an answer but its status code and a deployment's id and state. Every wait has a
+deadline, requests included, and each step a `timeout-minutes` above it.
+
+**One upload, whatever is re-run.** Before the upload, the publish job keeps an artifact
+`central-deployment-<version>`, an intent marker, and uploads only in the attempt that kept it, and only when no run
+of the repository kept one before (`central.sh state-fetch` asks GitHub for that name across every run). After the
+upload it keeps the deployment's id as `central-deployment-<version>-id`, and every later attempt or run waits on that
+deployment rather than upload. So:
+
+- the Portal says the version is published: nothing is uploaded;
+- an id kept: the job waits on that deployment;
+- not published, and no marker in any run: GitHub's own answer that no attempt got as far as the upload, so it uploads;
+- a marker but no id: the upload may or may not have gone through (the Portal answered a 5xx, or didn't answer, or
+  the job stopped between the two), and the job stops until someone looks. Its error says how: on
+  central.sonatype.com, Publish, Deployments, find the deployments named `fornax4j-<version>`. PUBLISHED: re-run, and
+  the job finds it published. Still on its way (PUBLISHING, VALIDATED, VALIDATING, PENDING): wait, then re-run.
+  FAILED: release the next patch version. None: delete the `central-deployment-<version>` artifact, then re-run.
+
+The Portal's published:false alone is never "not there" for the upload: a deployment may be VALIDATING or PUBLISHING.
+Nor would repo1's 404 help, as repo1 has nothing of a deployment until it is published. A deployment that FAILED is
+not uploaded again: its errors are on the Portal's Deployments page, and the fix is the next patch version.
+
+**`verify-central`** asks the Portal (in its own step, before any build) whether this release's deployment, or without
+an id the BOM, is PUBLISHED, then waits for repo1 to answer 200 for every file (`served`). When repo1 couldn't be
+asked to the end but the Portal said PUBLISHED, the job goes on and its summary says so (`portal-published`): the
+sample's builds below still resolve from repo1, run again for up to 20 minutes when they fail on a 429, a 5xx or an
+`org.fornax4j` file not found yet. A file still a plain 404 at the end, or a FAILED deployment, fails it.
+
+**Pointing it elsewhere.** `CENTRAL_PORTAL_URL` and `REPO1_URL` replace the Portal and repo1 for `central-test.sh`
+and for a dry run started by hand (`CENTRAL_DRY_RUN=true` on a `workflow_dispatch` run). A release, started by its tag,
+can't: on GitHub Actions, central.sh refuses either setting anywhere else.
 
 **The latest release only.** In the same commit, every `org.fornax4j` artifact there keeps only the versions the new
 BOM names, and the release's own: a natives jar an earlier release published stays while the BOM names it. Central
