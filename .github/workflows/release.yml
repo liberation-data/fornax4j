@@ -22,7 +22,9 @@
 # NO SECRETS WHERE THIRD-PARTY CODE BUILDS. The natives job builds llama.cpp, stable-diffusion.cpp, acestep.cpp,
 # yue2.cpp, whisper.cpp and stems.cpp (fetched by native/build.sh at the commits native/engines.properties pins), so it gets no
 # secrets; only the publish job, which runs Gradle on this repository's own code, sees the signing key and the
-# Central credentials.
+# Central credentials. The Central Portal token (CENTRAL_PORTAL_USERNAME and CENTRAL_PORTAL_PASSWORD) is also given,
+# on that step alone, to the steps that ask the Portal whether a version is published (#1126): the *-central checks
+# and verify-central's first step. None of them runs a build, and each runs before any build in its job.
 name: Release
 
 on:
@@ -138,7 +140,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # The Portal token, on this step alone, so the check asks the Central Portal before repo1.maven.org (#1126)
       - id: check
+        env:
+          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
+          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
         run: scripts/natives-central.sh natives check
 
   natives:
@@ -314,7 +320,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # The Portal token, on this step alone, so the check asks the Central Portal before repo1.maven.org (#1126)
       - id: check
+        env:
+          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
+          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
         run: scripts/natives-central.sh onnxruntime check
 
   # ONNX Runtime for fornax-onnx's natives jars: the workflow of its own, called here (cached by its inputs), when the
@@ -339,7 +349,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # The Portal token, on this step alone, so the check asks the Central Portal before repo1.maven.org (#1126)
       - id: check
+        env:
+          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
+          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
         run: scripts/natives-central.sh ffmpeg check
 
   # ffmpeg's libraries and fornax-av's shim, built and checked on each platform (and fornax-av's tests run against
@@ -539,7 +553,8 @@ jobs:
       && (needs.ffmpeg.result == 'success'
       || (needs.ffmpeg.result == 'skipped' && needs.ffmpeg-central.outputs.on_central == 'true')) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # the build and tests (about 50 minutes), then Maven Central: the probe's waits (up to 20) and the upload's (30)
+    timeout-minutes: 120
     # A real release waits in the `release` environment for a maintainer to approve the upload; it allows main and v* tags.
     # A dry run uploads nothing, so it skips the environment and needs no approval.
     environment: ${{ needs.version.outputs.dry_run != 'true' && 'release' || '' }}
@@ -903,19 +918,11 @@ jobs:
         env:
           CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
           CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
-        run: |
-          set -euo pipefail
-          # A re-run after an upload that went through (the job failed later, or while waiting): Central refuses a
-          # version it already has, so go on to verify-central instead of failing here every time. Only a plain 404
-          # uploads: a throttle that outlasts the probe's waits stops here rather than guess (#823).
-          rc=0; .github/scripts/on-central.sh org.fornax4j fornax-core "$VERSION" || rc=$?
-          case $rc in
-            0) echo "::notice::Fornax $VERSION is already on Maven Central; not uploading it again"; exit 0 ;;
-            1) ;;
-            *) echo "::error::Couldn't tell whether Fornax $VERSION is on Maven Central: throttled. Re-run the job"; exit 1 ;;
-          esac
-          mkdir -p "$RUNNER_TEMP/deployment"
-          .github/scripts/central-upload.sh "$RUNNER_TEMP/bundle/fornax4j-$VERSION-bundle.zip" "$VERSION" "$RUNNER_TEMP/deployment/id"
+        # With an earlier attempt's deployment id: no probe, as central-upload.sh waits on that deployment and never
+        # uploads again. Without one: whether Central has the version already (a re-run after an upload that went
+        # through: Central refuses a version it has), asking the Central Portal first, then repo1.maven.org with
+        # backoff. Only a clear "not there" uploads: couldn't tell stops here rather than guess (#823, #1126).
+        run: .github/scripts/central-publish.sh "$RUNNER_TEMP/bundle/fornax4j-$VERSION-bundle.zip" "$VERSION" "$RUNNER_TEMP/deployment/id"
       # Whenever that step ran, passed or failed: the id is there once the Portal gave one (hashFiles can't tell, as it
       # sees only the workspace, not runner.temp).
       - name: Keep the deployment's id
@@ -960,14 +967,16 @@ jobs:
           gh release upload "v$VERSION" cli-dist/fornax-cli-*.zip cli-dist/SHA256SUMS --clobber
 
   # After a release: wait until Maven Central serves every artifact, then build the sample from Central alone, the
-  # way a user would (built, not run: runners have no GPU to run it on).
+  # way a user would (built, not run: runners have no GPU to run it on). The Central Portal is asked first whether it
+  # has published the release, as repo1.maven.org's CDN may answer 429 to every probe for half an hour (#1126).
   verify-central:
     name: Resolve ${{ needs.version.outputs.version }} from Maven Central
     needs: [version, publish]
     # as release-assets
     if: ${{ !cancelled() && needs.publish.result == 'success' && needs.version.outputs.dry_run != 'true' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # the Portal's wait (25 minutes at most), repo1's (30) and the sample's builds, which wait out a throttle (20)
+    timeout-minutes: 90
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -975,14 +984,44 @@ jobs:
         with:
           persist-credentials: false
 
+      # The deployment the publish job uploaded (none when it found the version on Central already, or a run before
+      # this artifact): then the Portal is asked about the BOM instead.
+      - name: The deployment the publish job uploaded
+        continue-on-error: true
+        uses: actions/download-artifact@v8
+        with:
+          name: central-deployment-${{ env.VERSION }}
+          path: ${{ runner.temp }}/deployment
+
+      # Before any build, and the only step with the Portal token: has the Portal published this release? Its
+      # deployment PUBLISHED (or, with no id, the BOM published) is trusted over repo1's 429s below. Couldn't tell
+      # isn't a failure: the repo1 wait then decides alone. Only a FAILED deployment fails here. Prints only states.
+      - name: Ask the Central Portal
+        id: portal
+        env:
+          CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME }}
+          CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD }}
+        run: |
+          set -uo pipefail
+          rc=0; .github/scripts/central-portal.sh wait org.fornax4j fornax-bom "$VERSION" "$RUNNER_TEMP/deployment/id" || rc=$?
+          case $rc in
+            0) echo "published=true" >> "$GITHUB_OUTPUT" ;;
+            1) exit 1 ;;
+            *) echo "::warning::The Central Portal couldn't tell whether Fornax4j $VERSION is published: repo1.maven.org alone decides"
+               echo "published=false" >> "$GITHUB_OUTPUT" ;;
+          esac
+
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 25
 
       # Polls one file at a time, the first not there yet, honouring Retry-After and otherwise backing off; the rest
-      # are asked about once each (central-wait.sh, #823).
+      # are asked about once each (central-wait.sh, #823). A 429 to the end is couldn't tell, not missing; with the
+      # Portal's PUBLISHED, a file repo1 throttles on is taken on its word (#1126).
       - name: Wait for repo1.maven.org
+        env:
+          CENTRAL_PORTAL_PUBLISHED: ${{ steps.portal.outputs.published }}
         run: |
           set -euo pipefail
           {
@@ -1005,11 +1044,27 @@ jobs:
             done
           } | .github/scripts/central-wait.sh
 
+      # Gradle and Maven resolve from repo1.maven.org, which may still throttle, or not yet serve a file the Portal has
+      # published. A build that failed on that (a 429, a 5xx, or an org.fornax4j file not found) is run again after
+      # 1, 2, 4, then 5 minutes, for up to 20 minutes in all (both builds); any other failure fails at once. No secrets
+      # on this step.
       - name: Build the sample from Maven Central
         run: |
           set -euo pipefail
-          samples/hello-fornax/gradlew --no-daemon -p samples/hello-fornax installDist --refresh-dependencies -PfornaxVersion="$VERSION"
-          mvn -B -q -U -f samples/hello-fornax/pom.xml compile $RESOLVE -DoutputFile="$RUNNER_TEMP/maven-deps.txt" -Dfornax.version="$VERSION"
+          deadline=$(( $(date +%s) + 1200 ))
+          resolve() {
+            local wait=60 rc
+            while :; do
+              rc=0; "$@" 2>&1 | tee "$RUNNER_TEMP/resolve.log" || rc=$?
+              (( rc )) || return 0
+              grep -qE 'status code:? 429|Too Many Requests|status code:? 5[0-9][0-9]|Could not find (artifact )?org\.fornax4j' "$RUNNER_TEMP/resolve.log" || return "$rc"
+              (( $(date +%s) + wait < deadline )) || { echo "::error::repo1.maven.org kept refusing the sample's build for 20 minutes (throttled, or not serving the release yet); re-run the job"; return "$rc"; }
+              echo "::warning::The sample's build failed resolving from repo1.maven.org (throttled, or not serving the release yet): again in $wait s"
+              sleep "$wait"; wait=$(( wait * 2 > 300 ? 300 : wait * 2 ))
+            done
+          }
+          resolve samples/hello-fornax/gradlew --no-daemon -p samples/hello-fornax installDist --refresh-dependencies -PfornaxVersion="$VERSION"
+          resolve mvn -B -q -U -f samples/hello-fornax/pom.xml compile $RESOLVE -DoutputFile="$RUNNER_TEMP/maven-deps.txt" -Dfornax.version="$VERSION"
           # fornax-natives' OS profiles, not the sample's POM, bring in this machine's natives jar
           grep -q 'org.fornax4j:fornax-natives-linux-x86_64-vulkan:jar' "$RUNNER_TEMP/maven-deps.txt" \
             || { echo "::error::Maven took no natives jar from fornax-natives"; cat "$RUNNER_TEMP/maven-deps.txt"; exit 1; }

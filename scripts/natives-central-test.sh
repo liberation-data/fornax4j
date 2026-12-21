@@ -83,6 +83,21 @@ on_central; jar "$d/central" linux-x86_64 linux-lib ''; expect 1 "isn't ONNX Run
 on_central; rm -rf "$d/central/org/fornax4j/fornax-onnxruntime-macos-aarch64"; expect 1 "but not for macos-aarch64: raise artifact.version" check
 # couldn't tell, or couldn't download: neither build nor reuse, but try again
 on_central; props; touch "$d/throttled"; expect 2 "couldn't tell" check; rm "$d/throttled"
+# the probe waits out repo1's throttling for long (30 tries, gaps to 3 minutes, within the budget), and gets the
+# publish token, which makes on-central.sh ask the Central Portal first (#1126)
+cat > "$d/on-central-env" <<EOF
+#!/bin/sh
+echo "\$ON_CENTRAL_TRIES \$ON_CENTRAL_MAX_WAIT \$ON_CENTRAL_BUDGET \${CENTRAL_PORTAL_USERNAME:-none}" >> "$d/probe-env"
+exit 1
+EOF
+chmod +x "$d/on-central-env"; : > "$d/probe-env"
+on_central; props
+out=$(NATIVES_PROPERTIES=$d/onnxruntime.properties ON_CENTRAL=$d/on-central-env CENTRAL_REPO="file://$d/central" \
+    CENTRAL_PORTAL_USERNAME=user CENTRAL_PORTAL_PASSWORD=secret-pass "$here/natives-central.sh" onnxruntime check 2>&1) && rc=0 || rc=$?
+read -r tries cap budget user < "$d/probe-env"
+[ "$rc" = 0 ] && [ "$tries $cap $user" = "30 180 user" ] && (( budget > 1100 && budget <= 1200 )) \
+    || { echo "FAILED: the probe's waits and token: $rc $(cat "$d/probe-env") $out"; exit 1; }
+! grep -q secret-pass <<< "$out" || { echo "FAILED: the password in the output: $out"; exit 1; }
 # every platform pinned: one GET each, and no HEAD while the GETs work (on-central.sh would say couldn't tell)
 on_central; props "${pins[@]}"; touch "$d/throttled"; expect 0 "on_central=true" check; rm "$d/throttled"
 # ... and a GET that fails asks: a 404 is not there, the same as without the pins

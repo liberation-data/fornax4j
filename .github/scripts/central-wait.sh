@@ -6,8 +6,14 @@
 # A release appears on Central as one deployment, so while the first file isn't there the rest aren't either: this
 # polls only the first missing file, and checks the rest once each after it appears. Between polls it waits 60 s,
 # doubling to at most 5 minutes; each probe goes through on-central.sh, which honours Retry-After and keeps to one
-# host, and waits no longer than is left. Exit 0 when every file is there, 1 when some still aren't (or couldn't be
-# checked) after 30 minutes, 2 on bad input.
+# host, and waits no longer than is left. A 429 to the end is "couldn't tell", never "isn't there" (#1126).
+# Exit 0 when every file is there; 1 when one still isn't after 30 minutes (a plain 404); 3 when repo1.maven.org kept
+# throttling to the end, so whether they are there couldn't be told; 2 on bad input.
+#
+# CENTRAL_PORTAL_PUBLISHED=true says the Central Portal has published this release (central-portal.sh wait, which
+# verify-central runs first). Then a file repo1 still throttles on is taken on the Portal's word, as are those after it,
+# which aren't asked about: exit 0. A 404 is still waited out, as repo1 may take a while to serve what the Portal put on
+# Central.
 # CENTRAL_WAIT_BUDGET, CENTRAL_WAIT_FIRST and CENTRAL_WAIT_MAX (seconds) override those times, and ON_CENTRAL a
 # script answering as on-central.sh does, for tests.
 set -uo pipefail
@@ -40,15 +46,25 @@ while (( i < ${#files[@]} )); do
     0) i=$(( i + 1 )); continue ;;
     1) why="isn't there yet" ;;
     3) why="wasn't asked about, with no time left" ;;
-    *) why="couldn't be checked (Maven Central kept us waiting)" ;;
+    *)
+      if [ "${CENTRAL_PORTAL_PUBLISHED:-}" = true ]; then
+        echo "${f[1]} ${f[2]} couldn't be checked (repo1.maven.org kept us waiting): taking this and the $(( ${#files[@]} - i - 1 )) files after it on the Central Portal's word, which says the release is published"
+        echo "All ${#files[@]} files are on Maven Central: $i checked on repo1.maven.org, the rest on the Central Portal's word"
+        exit 0
+      fi
+      why="couldn't be checked (repo1.maven.org kept us waiting)" ;;
   esac
   left=$(( deadline - $(date +%s) ))
   if (( wait > left )); then
-    echo "::error::${f[1]} ${f[2]} $why, and $(( ${#files[@]} - i )) of ${#files[@]} files are still to check: not all on Maven Central after $(( budget / 60 )) minutes"
-    exit 1
+    if (( rc == 1 )); then
+      echo "::error::${f[1]} ${f[2]} $why, and $(( ${#files[@]} - i )) of ${#files[@]} files are still to check: not all on Maven Central after $(( budget / 60 )) minutes"
+      exit 1
+    fi
+    echo "::error::${f[1]} ${f[2]} $why, and $(( ${#files[@]} - i )) of ${#files[@]} files are still to check: couldn't tell whether they are on Maven Central after $(( budget / 60 )) minutes: repo1.maven.org kept us waiting, which isn't saying they aren't there. Re-run the job"
+    exit 3
   fi
   echo "${f[1]} ${f[2]} $why ($i of ${#files[@]} files there); waiting ${wait} s"
   sleep "$wait"
   wait=$(( wait * 2 > cap ? cap : wait * 2 ))
 done
-echo "All ${#files[@]} files are on Maven Central"
+echo "All ${#files[@]} files are on Maven Central (repo1.maven.org)"
