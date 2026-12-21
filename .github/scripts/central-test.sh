@@ -7,15 +7,17 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d)
-server=""
-trap '[ -z "$server" ] || kill "$server" 2> /dev/null; rm -rf "${d:?}"' EXIT
+server="" server2=""
+trap '[ -z "$server" ] || kill "$server" 2> /dev/null; [ -z "$server2" ] || kill "$server2" 2> /dev/null; rm -rf "${d:?}"' EXIT
 command -v jq > /dev/null || { echo "central-test.sh needs jq"; exit 1; }
+command -v openssl > /dev/null || { echo "central-test.sh needs openssl (the redirect tests' https stub)"; exit 1; }
 # not GitHub's, even on CI: the hosts may be replaced only off Actions or in a dry run (tested below)
 unset GITHUB_ACTIONS GITHUB_EVENT_NAME CENTRAL_DRY_RUN GITHUB_OUTPUT CENTRAL_POLL GH_TOKEN CENTRAL_PORTAL_USERNAME CENTRAL_PORTAL_PASSWORD
 
 # The stand-in: each request takes the next answer from $d/script (one JSON object a line: code, body or file, retry,
-# stall, raw), and logs its method, path, Authorization header and body length to $d/log. With no answer left, a path
-# under /maven2/ is a file in $d/repo (200, or 404); anything else is a 500.
+# stall, raw, location), and logs its method, path, Authorization header and body length to $d/log. With no answer left,
+# a path under /maven2/ is a file in $d/repo (200, or 404); anything else is a 500. Given a certificate and its key
+# after the dir, it speaks https (the redirect tests' second stub).
 cat > "$d/server.py" <<'EOF'
 import http.server, json, os, sys, time
 d = sys.argv[1]
@@ -46,6 +48,7 @@ class H(http.server.BaseHTTPRequestHandler):
                 out = (a['body'] if isinstance(a['body'], str) else json.dumps(a['body'])).encode()
             self.send_response(a['code'])
             if 'retry' in a: self.send_header('Retry-After', str(a['retry']))
+            if 'location' in a: self.send_header('Location', a['location'])
             self.send_header('Content-Length', str(len(out)))
             self.end_headers()
             if self.command != 'HEAD': self.wfile.write(out)
@@ -54,6 +57,10 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args): pass
 s = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
 s.daemon_threads = True
+if len(sys.argv) > 3:
+    import ssl
+    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(sys.argv[2], sys.argv[3])
+    s.socket = c.wrap_socket(s.socket, server_side=True)
 open(d + '/port', 'w').write(str(s.server_port))
 s.serve_forever()
 EOF
@@ -159,7 +166,7 @@ run "exists: CENTRAL_DRY_RUN in a release" 2 - "CENTRAL_DRY_RUN=true may be set 
 run "exists: CENTRAL_DRY_RUN in a release, the real hosts" 2 - "only in a run started by hand" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=release CENTRAL_DRY_RUN=true CENTRAL_PORTAL_URL= REPO1_URL= GITHUB_API_URL= -- exists org.example thing 1.0
 run "exists: another host by hand, not a dry run" 2 - "only in a dry run" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch -- exists org.example thing 1.0
 [ ! -s "$d/log" ] || bad "a refused host was still asked"
-# ... and on Actions, every host is https, a dry run's too, but http://127.0.0.1 (the release workflow's fake Portal, a
+# ... and on Actions, every host is https, a dry run's too, but http://127.0.0.1 (the harness's fake Portal, a
 # stub in the same job) in a dry run started by hand: anything else plain http is refused before any request
 port=${base##*:}
 for host in "http://localhost:$port" "http://127.0.0.2:$port" "http://127.0.0.1.example.com:$port" "http://0x7f000001:$port" \
@@ -272,7 +279,7 @@ answers "$(listing central-deployment-1.2.3 5 false)" "$(zipped intent 'run=70 a
 run "state-fetch: an intent artifact that isn't a marker" 2 - "isn't an intent marker" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
 [ ! -e "$d/state/intent" ] || bad "state-fetch kept a garbled intent"
 : > "$d/script"
-# A fake-Portal dry run's artifacts are dryrun-<run id>-central-deployment-<version>[-id] (release.yml): its state-fetch
+# A fake-Portal dry run's artifacts are dryrun-<run id>-central-deployment-<version>[-id] (the harness's): its state-fetch
 # asks for those names alone, and a release's for the plain ones alone, whatever a listing holds (the stand-in here
 # lists every name it is given, so GitHub's own filter by name is no part of the test)
 both() {   # both <artifact id> <expired> <name>...: a listing of each name, all with that id
@@ -369,6 +376,10 @@ answers '{"code": 201, "body": "'"$id"'", "stall": 30}'
 start=$SECONDS
 run "publish: a stalled upload" 2 - "may or may not have taken" "${creds[@]}" CENTRAL_BUDGET=3 -- publish "$d/bundle.zip" 1.2.3 "$d/state"
 (( SECONDS - start <= 5 )) || bad "a stalled upload held publish for $(( SECONDS - start )) s"
+[ "$(uploads)" = 1 ] || bad "a stalled upload: $(uploads) POSTs, not 1"
+[ -e "$d/state/intent" ] && [ -e "$d/state/posted" ] && [ ! -e "$d/state/id" ] || bad "after the stalled upload: $(ls "$d/state")"
+run "publish: again in the same attempt after the stall" 2 - "may or may not have uploaded" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+[ "$(uploads)" = 0 ] || bad "the same attempt uploaded again after a stall: $(uploads)"
 # an answer to the upload that isn't an id
 fresh; printf 'run=77 attempt=1\n' > "$d/state/intent"
 answers '{"code": 201, "body": "<html>BODY-MARKER</html>"}'
@@ -547,6 +558,71 @@ run "bounds: an artifact whose file is a link" 2 - "a regular file of at most 4 
 rm -rf "$d/z"; mkdir "$d/z"; { printf 'run=70 attempt=2\n'; head -c 100000 /dev/zero | tr '\0' ' '; } > "$d/z/intent"
 answers "$(listing central-deployment-1.2.3 5 false)" "$(zipof big intent)"
 run "bounds: an artifact over 4 KiB" 2 - "a regular file of at most 4 KiB" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+: > "$d/script"
+# the intent file in the state dir is capped as the id file is
+fresh; { printf 'run=77 attempt=1\n'; head -c 5000 /dev/zero | tr '\0' ' '; } > "$d/state/intent"
+run "bounds: an intent file over 4 KiB" 2 - "may or may not have uploaded" "${creds[@]}" -- publish "$d/bundle.zip" 1.2.3 "$d/state"
+[ "$(uploads)" = 0 ] || bad "an intent file over 4 KiB let an upload through"
+# stdin: at most 1000 lines, as at most 1000 characters a line
+for _ in $(seq 1001); do echo 'org.example a 2.0'; done > "$d/many"
+run "bounds: over 1000 lines on stdin" 2 - "more than 1000 lines" -- await-served < "$d/many"
+[ ! -s "$d/log" ] || bad "await-served asked repo1 about an over-long stdin: $(cat "$d/log")"
+# a body over 1 MiB (--max-filesize) is no answer: every request central.sh makes is capped
+head -c 2000000 /dev/zero | tr '\0' ' ' > "$d/huge"
+answers '{"code": 200, "file": "'"$d/huge"'"}'
+run "bounds: a listing over 1 MiB" 2 - "didn't list" "${gh[@]}" CENTRAL_BUDGET=2 CENTRAL_BACKOFF=1 -- state-fetch 1.2.3 "$d/state"
+answers "$(pub true)" "$(pub true)"
+run "bounds: every request is size-capped" 0 yes "2 of 2" "${creds[@]}" -- published org.example 1.0 a b
+[ "$(wc -l < "$d/argv")" = 2 ] && ! grep -qv -- '--max-filesize ' "$d/argv" || bad "a request without --max-filesize: $(cat "$d/argv")"
+: > "$d/script"
+# backoff: it doubles up to CENTRAL_BACKOFF_MAX and no further; a Retry-After past the deadline stops at once
+for _ in $(seq 40); do echo '{"code": 429, "body": ""}'; done > "$d/script"
+run "bounds: the backoff doubles up to CENTRAL_BACKOFF_MAX" 2 - "backing off 2 s" CENTRAL_BUDGET=7 CENTRAL_BACKOFF=1 CENTRAL_BACKOFF_MAX=2 -- exists org.example thing 1.0
+[[ $out == *"backing off 1 s"* && $out != *"backing off 4 s"* ]] || bad "the backoff past CENTRAL_BACKOFF_MAX: $out"
+answers '{"code": 429, "body": "", "retry": 999999}'
+start=$SECONDS
+run "bounds: a Retry-After past the deadline stops at once" 2 - "would pass this check's 30 s" CENTRAL_BUDGET=30 -- exists org.example thing 1.0
+(( SECONDS - start <= 3 )) && [ "$(requests /maven2/)" = 1 ] || bad "a Retry-After past the deadline: $(( SECONDS - start )) s, $(requests /maven2/) requests"
+: > "$d/script"
+
+# --- redirects: GitHub's artifact download follows one (-L), so the token must never reach the redirect's host ---------
+# A second stub on another port speaks https, with a certificate for 127.0.0.1 that a test curl alone trusts (it adds
+# --cacert; central.sh's own flags are as they are): what that stub receives is what a redirect's host would.
+mkdir "$d/s2" "$d/tls-bin"; : > "$d/s2/script"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 \
+    -keyout "$d/s2/key.pem" -out "$d/s2/cert.pem" 2> /dev/null || { echo "FAILED: openssl made no certificate"; exit 1; }
+python3 -I "$d/server.py" "$d/s2" "$d/s2/cert.pem" "$d/s2/key.pem" & server2=$!
+for _ in $(seq 50); do [ -s "$d/s2/port" ] && break; sleep 0.1; done
+port2=$(cat "$d/s2/port")
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "%s/argv"\nexec %s --cacert "%s" "$@"\n' "$d" "$(command -v curl)" "$d/s2/cert.pem" > "$d/tls-bin/curl"
+chmod +x "$d/tls-bin/curl"
+s2() { printf '%s\n' "$@" > "$d/s2/script"; : > "$d/s2/log"; }
+fresh
+answers "$(listing central-deployment-1.2.3 5 false)" '{"code": 302, "body": "", "location": "https://127.0.0.1:'"$port2"'/blob/intent.zip"}' \
+    "$(listing central-deployment-1.2.3-id)"
+s2 "$(zipped intent 'run=70 attempt=2')"
+run "redirects: the download followed to https, no token sent there" 0 found "Found central-deployment-1.2.3 " "${gh[@]}" \
+    CENTRAL_TEST_PATH="$d/tls-bin" -- state-fetch 1.2.3 "$d/state"
+grep -q '^GET /repos/org/repo/actions/artifacts/5/zip Bearer ghs_SECRETgithubTOKEN ' "$d/log" || bad "the API host wasn't sent the token: $(cat "$d/log")"
+[ "$(cat "$d/s2/log")" = "GET /blob/intent.zip - 0" ] || bad "the redirect's host got: $(cat "$d/s2/log")"
+! grep -q -e ghs_ -e Bearer "$d/s2/log" || bad "the token went to the redirect's host"
+[ "$(cat "$d/state/intent")" = "run=70 attempt=2" ] || bad "the redirected download: $(ls "$d/state")"
+grep -q -- '--proto-redir =https' "$d/argv" || bad "no --proto-redir =https: $(cat "$d/argv")"
+# ... and a redirect to http is never followed (--proto-redir =https): the second stub, now plain http (off Actions
+# central.sh's own hosts may be http), is asked nothing
+kill "$server2" 2> /dev/null; wait "$server2" 2> /dev/null || true; server2=""
+rm -f "$d/s2/port"; python3 -I "$d/server.py" "$d/s2" & server2=$!
+for _ in $(seq 50); do [ -s "$d/s2/port" ] && break; sleep 0.1; done
+port2=$(cat "$d/s2/port")
+fresh
+{ listing central-deployment-1.2.3 5 false
+  for _ in $(seq 20); do echo '{"code": 302, "body": "", "location": "http://127.0.0.1:'"$port2"'/blob/intent.zip"}'; done; } > "$d/script"
+s2 "$(zipped intent 'run=70 attempt=2')"
+run "redirects: a redirect to http isn't followed" 2 - "didn't give the artifact" "${gh[@]}" CENTRAL_BUDGET=3 CENTRAL_BACKOFF=1 \
+    -- state-fetch 1.2.3 "$d/state"
+[ ! -s "$d/s2/log" ] || bad "a redirect to http was followed: $(cat "$d/s2/log")"
+[ -z "$(ls -A "$d/state")" ] || bad "a refused redirect left: $(ls "$d/state")"
+kill "$server2" 2> /dev/null; wait "$server2" 2> /dev/null || true; server2=""
 : > "$d/script"
 # paths that start with "-" are no paths (a command would take them for options)
 run "paths: a leading -" 2 - "not a path central.sh writes the jar to" -- fetch org.example thing 1.0 -o
