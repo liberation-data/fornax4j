@@ -502,7 +502,11 @@ class GateTest {
         } finally {
             runtime.cancel(d.set().id(), true);
             // its result settles only once the download has stopped writing, so @TempDir isn't deleted under it (#1144)
-            d.result().handle((files, failure) -> null).get(30, java.util.concurrent.TimeUnit.SECONDS);
+            try {
+                d.result().handle((files, failure) -> null).get(30, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (java.util.concurrent.TimeoutException stillWriting) {
+                // not thrown over a failed assertion above; @TempDir cleanup will then say so
+            }
         }
     }
 
