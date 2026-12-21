@@ -80,7 +80,7 @@ class ServerDiscoveryTest {
      * socket.gethostname() give the same: the first label, ASCII lowercased, anything but [a-z0-9-] a dash.
      */
     @Test void theHostFolderIsTheHostNamesFirstLabelNormalised() {
-        assertEquals("jaspers-mac-mini", ServerDiscovery.normalizeHost("Jaspers-Mac-mini.local"));
+        assertEquals("studio-mac-mini", ServerDiscovery.normalizeHost("Studio-Mac-mini.local"));
         assertEquals("sidepiece", ServerDiscovery.normalizeHost("sidepiece.tail8c7b6f.ts.net"));
         assertEquals("build-07", ServerDiscovery.normalizeHost("BUILD-07"));
         assertEquals("my-box-1", ServerDiscovery.normalizeHost("my_box 1"));
