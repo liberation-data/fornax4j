@@ -22,7 +22,8 @@ python3 -I. Standard library only; it listens on 127.0.0.1 alone and opens no ot
 The stub, per scenario, for the Portal (published, status, upload) and repo1 (HEAD and GET):
   throttle   429 to everything (a Retry-After: 30 on every other Portal answer; repo1's have none)
   post-5xx   as happy, but the upload: the whole bundle is read, then 502 (and nothing is ever published)
-  stall      the connection taken and the request read, then no answer until the client hangs up
+  stall      the connection taken and the request read, then no answer until the client hangs up (logged then, as
+             a stall-end: the verdict wants one in each job)
   garbage    the Portal answers 200 with a body that isn't JSON, or JSON of the wrong types; repo1 answers bytes
              that aren't HTTP at all
   happy      published is false for this release until its upload, which answers 201 and an id; then the deployment
@@ -44,7 +45,6 @@ import os
 import re
 import select
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -134,16 +134,18 @@ class Handler(http.server.BaseHTTPRequestHandler):
         return got
 
     def stall(self):
-        # the request is read; no answer until the client hangs up (or two hours pass)
+        """The request is read; no answer until the client hangs up (or two hours pass). Anything more it sends is read
+        and dropped, so that it can't keep the socket readable and spin this loop. True when it hung up."""
         end = time.time() + 7200
         while time.time() < end:
             r, _, _ = select.select([self.connection], [], [], 5)
             if r:
                 try:
-                    if not self.connection.recv(1, socket.MSG_PEEK):
-                        return
+                    if not self.connection.recv(65536):
+                        return True
                 except OSError:
-                    return
+                    return True
+        return False
 
     def handle_one(self):
         s = self.stub
@@ -167,7 +169,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         def done(code, body=b'', headers=()):
             s.log(method=self.command, path=self.path, kind=kind, code=code, length=length)
             if code == 'stall':
-                self.stall()
+                t0 = time.time()
+                hung = self.stall()
+                # what the verdict wants of a stall: the stub held the request until the client gave up on it
+                s.log(method=self.command, path=self.path, kind='stall-end', code='hung up' if hung else 'held',
+                      held=round(time.time() - t0, 1), length=0)
             elif code == 'raw':
                 try:
                     self.wfile.write(body)
@@ -354,6 +360,11 @@ def step_result(steps, sid, word):
     return CANT
 
 
+def held_to_hang_up(reqs):
+    """yes when the stub logged a stall it held until the client hung up (not one it ended itself)"""
+    return 'yes' if any(q.get('kind') == 'stall-end' and q.get('code') == 'hung up' for q in reqs) else 'no'
+
+
 def workflow_timeouts(path):
     """{job id: (display-name regex, {step name: timeout minutes})} from release.yml, read line by line"""
     jobs, job, step = {}, None, None
@@ -447,6 +458,8 @@ def verdict(a):
         check(j, "the stub's Portal was asked", 'yes', 'yes' if 'portal-published' in kinds else 'no')
         # the check always asks repo1 (a jar or a 404 per platform): the real one would give the real check's answer too
         check(j, "the stub's repo1 was asked", 'yes', 'yes' if 'repo1' in kinds else 'no')
+        if sc == 'stall':
+            check(j, 'the stub held a request until the client hung up', 'yes', held_to_hang_up(r['requests']))
         if failing:
             check(j, 'the Portal (natives-central.sh portal)', CANT, step_result(st, 'fake_portal', 'answer'))
             check(j, 'what any run kept (state-fetch)', 'none', step_result(st, 'fake_kept', 'kept'))
@@ -470,6 +483,8 @@ def verdict(a):
         first = att == min(pub)
         asked = any(str(q.get('kind', '')).startswith('portal-') for q in pub[att]['requests'])
         check(where, "the stub's Portal was asked", 'yes', 'yes' if asked else 'no')
+        if sc == 'stall':
+            check(where, 'the stub held a request until the client hung up', 'yes', held_to_hang_up(pub[att]['requests']))
         if failing:
             check(where, 'state-fetch', 'none', step_result(st, 'state', 'answer'))
             check(where, 'prepare', CANT, step_result(st, 'prepare', 'answer'))
@@ -537,7 +552,10 @@ def verdict(a):
         for jid, name, secs, t, ok in longest:
             check(jid, '%s: ended by itself within its %d min (took %d s)' % (name, t, secs), 'yes', 'yes' if ok else 'no')
         if sc == 'stall':
-            check('stall', 'Central steps timed', 'at least one', 'at least one' if longest else 'none')
+            # each job's, as a display name the reader above misses would leave that job's steps untimed
+            for jid in ('natives-central', 'onnxruntime-central', 'ffmpeg-central', 'publish'):
+                n = sum(1 for x in longest if x[0] == jid)
+                check(jid, 'Central steps timed', 'at least one', 'at least one' if n else 'none')
 
     out = ['### Fake Portal: %s (Fornax4j %s)' % (sc, a.version), '',
            '| Job | Step | Expected | Got | |', '|---|---|---|---|---|']

@@ -35,7 +35,8 @@
 # natives-central.sh <natives> mirror <dir>
 #   Each platform's jar at artifact.version from repo1.maven.org (central.sh fetch, no token) into <dir>, a Maven
 #   repository's layout: what a fake-Portal dry run's stub (.github/scripts/fake-central.py) serves as repo1, so that
-#   its check finds the jars Central really has. A plain 404 leaves that one out. Exits 2 when it couldn't tell.
+#   its check finds the jars Central really has. A plain 404 leaves that one out. Exits 2 when it couldn't tell, or
+#   when the fetches, which share one CENTRAL_BUDGET (1200 s), outrun it.
 #
 # A pin is the SHA-256 of the jar's libraries, the files under org/fornax4j/natives/<platform>/: of the library itself
 # when there is one (ONNX Runtime's), and of the list sha256sum makes of them, sorted by name, when there are several
@@ -128,8 +129,11 @@ case ${1:-} in
     for p in "${platforms[@]}"; do
       dir="$repo/org/fornax4j/$artifact-$p/$v"
       mkdir -p "$dir" || exit 2
+      # every fetch out of the one budget (CENTRAL_BUDGET), as check's: the step's timeout-minutes holds it
+      s=$(( deadline - $(date +%s) ))
+      (( s > 0 )) || { say error "Maven Central kept us waiting past this mirror's budget; run it again"; exit 2; }
       : > "$tmp/answer"
-      GITHUB_OUTPUT=$tmp/answer "$central" fetch org.fornax4j "$artifact-$p" "$v" "$dir/$artifact-$p-$v.jar" > /dev/null || true
+      GITHUB_OUTPUT=$tmp/answer CENTRAL_BUDGET=$s "$central" fetch org.fornax4j "$artifact-$p" "$v" "$dir/$artifact-$p-$v.jar" > /dev/null || true
       case $(head -c 64 "$tmp/answer") in
         answer=fetched | answer=absent) ;;
         *) say error "couldn't tell whether $artifact-$p $v is on Maven Central; run it again"; exit 2 ;;

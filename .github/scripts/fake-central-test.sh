@@ -224,6 +224,32 @@ run happy > /dev/null
 f=$(ls -d "$d"/records/*-onnxruntime-central-attempt1); sed -i '/"kind": "repo1"/d' "$f/requests.jsonl"
 verdict happy "with onnxruntime-central's check never asking the stub's repo1" 1
 
+# ... nor, in stall, a stub that ended a stall itself (the client's can't tell would then be no stall's)
+run stall > /dev/null
+f=$(ls -d "$d"/records/*-ffmpeg-central-attempt1); sed -i '/"kind": "stall-end"/d' "$f/requests.jsonl"
+verdict stall "with ffmpeg-central's stub never holding a request to the hang-up" 1
+run stall > /dev/null
+jq '.jobs |= map(select(.name | startswith("Publish ") | not))' "$d/jobs.json" > "$d/jobs2.json"; mv "$d/jobs2.json" "$d/jobs.json"
+verdict stall "with publish's steps untimed" 1
+
+# the stall reads and drops what a client sends after its request, rather than spin on it, and logs the hang-up
+S="$d/stub-spin"; mkdir -p "$S"
+GITHUB_ENV="$S/env" python3 -I "$fake" start --dir "$S" --scenario stall --version "$V" 2> /dev/null
+port=$(cat "$S/port") pid=$(cat "$S/pid")
+python3 -I -c '
+import socket, sys, time
+c = socket.create_connection(("127.0.0.1", int(sys.argv[1])))
+c.sendall(b"GET /api/v1/publisher/published HTTP/1.1\r\nHost: x\r\n\r\n")
+time.sleep(0.5)   # a packet of its own, past what the request reader buffered
+c.sendall(b"more bytes after the request")
+time.sleep(3)
+c.close()' "$port"
+cpu=$(awk '{ print $14 + $15 }' "/proc/$pid/stat")   # clock ticks (100 a second) the stub used
+sleep 1
+python3 -I "$fake" stop --dir "$S"
+[ "$cpu" -lt 50 ] || bad "the stall spun on bytes after the request: $cpu ticks of CPU in 3 s"
+grep -q '"kind": "stall-end", "code": "hung up"' "$S/requests.jsonl" || bad "the stall's hang-up wasn't logged: $(cat "$S/requests.jsonl")"
+
 # release.yml's record steps hand fake-central.py record the job's status (an env name bash can read)
 wf=$here/../workflows/release.yml n=$(grep -c 'fake-central.py record ' "$here/../workflows/release.yml")
 [ "$n" = 5 ] && [ "$(grep -c 'fake-central.py record .* --status "\$JOB_STATUS"$' "$wf")" = "$n" ] \

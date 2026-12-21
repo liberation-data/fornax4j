@@ -216,7 +216,7 @@ the table to its summary:
 |---|---|---|
 | `throttle` | 429 to every Portal and repo1 request | every Portal and repo1 step can't tell; publish fails at prepare, before any POST |
 | `post-5xx` | as `happy`, but the upload: read whole, then 502 | one POST, publish can't tell with the intent-without-id guidance, nothing sent again; re-run (attempt 2), prepare finds the intent and stops, no POST |
-| `stall` | takes the connection and never answers | the same as throttle, each step ending by itself within its `timeout-minutes` |
+| `stall` | takes the connection and never answers | the same as throttle, each step ending by itself within its `timeout-minutes`, and each job's stub holding a request until its client hung up |
 | `garbage` | 200 with a body that isn't JSON or has the wrong types; repo1 answers bytes that aren't HTTP | can't tell, as throttle |
 | `happy` | not published until the upload; then VALIDATING, PUBLISHING, PUBLISHED, and repo1 serves all | prepare absent, one POST, publishing; verify-central published and served |
 
