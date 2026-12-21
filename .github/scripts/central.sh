@@ -15,6 +15,8 @@
 #       intent marker) and central-deployment-<version>-id (the deployment id), found by name through the GitHub API
 #       (GH_TOKEN, GITHUB_REPOSITORY; not a fork's pull request runs) and unpacked into <state dir>. "none" is GitHub's
 #       own answer that no such artifact exists (none expired counts): a listing or download that fails is can't tell.
+#       In a dry run (CENTRAL_DRY_RUN=true, below) both names start dryrun-<GITHUB_RUN_ID>-, as the release workflow
+#       names a fake-Portal run's artifacts: a dry run's marker never names a release's, nor a release's a dry run's.
 #   prepare <version> <state dir>                       deployment | published | absent
 #       Before the upload. An id in <state dir>: "deployment", without asking anything (publish waits on it). Else the
 #       Portal's published for fornax-core: true is "published". false is "absent" only with no intent marker either;
@@ -27,6 +29,7 @@
 #       written, and a publish that finds it uploads nothing. Only a 200 or 201 whose body is a deployment id is an
 #       answer; anything else (a 4xx, a 429, a 5xx, a timeout, a body that isn't an id) is can't tell, and the marker
 #       stays, so no attempt uploads again on its own: a person looks at the Portal's Deployments (the error says how).
+#       A dry run (CENTRAL_DRY_RUN=true) uploads to a replaced Portal alone: to the real one it is a bad setting.
 #   await-published <version> <state dir>               published | failed
 #       Until the Portal says the deployment (or, with no id, fornax-bom) is PUBLISHED.
 #   await-served                                        served | missing
@@ -75,7 +78,13 @@
 # CENTRAL_PORTAL_URL, REPO1_URL and GITHUB_API_URL replace the real hosts for tests and, on GitHub Actions, only in a
 # dry run: a run started by hand (workflow_dispatch) with CENTRAL_DRY_RUN=true. A release (a tag) can't point them
 # anywhere else: there, setting the first two, or GITHUB_API_URL to anything but https://api.github.com, is a bad
-# setting. On GitHub Actions every host is https. The temp dir is made in RUNNER_TEMP (a checked path), else /tmp.
+# setting. On GitHub Actions every host is https, but in that dry run, where a host may be http://127.0.0.1:<port>: the
+# release workflow's fake Portal (fake-central.py), a stub in the same job. That rather than a self-signed certificate
+# for 127.0.0.1, which curl would trust only through a CA setting the clean re-exec drops (or a CA put into the
+# runner's trust store for the whole job): the exception is one check, which a release can't reach, as it can't set a
+# host at all, and it adds no setting. Redirects are https anywhere. Off Actions, CENTRAL_DRY_RUN=true names the
+# artifacts as a dry run's too (for central-test.sh); on Actions it is refused but in a run started by hand.
+# The temp dir is made in RUNNER_TEMP (a checked path), else /tmp.
 # Needs bash 5, curl, jq, base64, wc, tr, head and unzip, in /usr/bin or /bin.
 
 # --- prologue: begin -------------------------------------------------------------------------------------------------
@@ -113,7 +122,7 @@ declare -i v_deadline=0 v_found=0 v_yes=0 v_no=0 v_i=0 v_wait_for=0 v_pb=0 v_ful
 v_cmd="" v_proto="=https" v_portal_url="" v_repo1_url="" v_api_url="" v_output="" v_mark="" v_repository="" v_level="" v_text=""
 v_group="" v_artifact="" v_version="" v_ext="" v_file="" v_state="" v_bundle="" v_bundle_name="" v_posted=no
 v_sid="" v_intent_present=no v_intent_mark="" v_marker="" v_id="" v_result=unknown v_code=000 v_deploy_state=""
-v_upload_id="" v_artifact_value="" v_what="" v_deployment="" v_artifact_name=""
+v_upload_id="" v_artifact_value="" v_what="" v_deployment="" v_artifact_name="" v_artifact_prefix="" v_portal_real=yes
 declare -i v_budget=0 v_backoff=0 v_backoff_max=0 v_poll=0 v_crc=99 v_retry_after=-1
 v_artifacts=() v_served_g=() v_served_a=() v_served_v=() v_served_ext=() v_ids=()
 
@@ -201,10 +210,12 @@ parse_seconds() {
 # parse_settings: every setting from the environment. v_budget, v_backoff, v_backoff_max and v_poll (whole seconds),
 # v_portal_url, v_repo1_url and v_api_url (plain http(s) URLs, https on Actions, the real hosts unless replaced off
 # Actions or in a dry run), v_output (GITHUB_OUTPUT, a path, or empty), v_tmp_root (RUNNER_TEMP, a directory, or /tmp),
-# v_mark (this attempt's intent marker, empty without a valid run id and attempt: this_attempt refuses then)
+# v_mark (this attempt's intent marker, empty without a valid run id and attempt: this_attempt refuses then),
+# v_artifact_prefix (dryrun-<run id>- in a dry run, else empty) and v_portal_real (no when the Portal is replaced)
 parse_settings() {
   local budget u portal=https://central.sonatype.com repo1=https://repo1.maven.org/maven2 api=https://api.github.com
   local url_re='^https?://[A-Za-z0-9.:-]+(/[A-Za-z0-9._/-]*)?$' actions=no dry=no
+  local loopback_re='^http://127\.0\.0\.1(:[0-9]{1,5})?(/[A-Za-z0-9._/-]*)?$' plain=no
   case $v_cmd in
     exists) budget=1200 ;;
     published | prepare) budget=300 ;;
@@ -221,9 +232,13 @@ parse_settings() {
 
   if [[ ${GITHUB_ACTIONS:-} == true ]]; then actions=yes; fi
   if [[ ${GITHUB_EVENT_NAME:-} == workflow_dispatch && ${CENTRAL_DRY_RUN:-} == true ]]; then dry=yes; fi
+  if [[ $actions == no && ${CENTRAL_DRY_RUN:-} == true ]]; then dry=yes; fi
+  if [[ $actions == yes && $dry == no && ${CENTRAL_DRY_RUN:-} == true ]]; then
+    cant "CENTRAL_DRY_RUN=true may be set only in a run started by hand"
+  fi
   if [[ -n ${CENTRAL_PORTAL_URL:-} || -n ${REPO1_URL:-} || ( -n ${GITHUB_API_URL:-} && $GITHUB_API_URL != "$api" ) ]]; then
     # The hosts are fixed for a release. On GitHub Actions they may be replaced only in a run started by hand that sets
-    # CENTRAL_DRY_RUN=true (no workflow sets it, or any URL, today); a release, which a tag starts, can't be pointed
+    # CENTRAL_DRY_RUN=true (release.yml does only with its fake_portal input); a release, which a tag starts, can't be pointed
     # at another Portal, repository or GitHub API by any setting. The runner sets GITHUB_API_URL to the real one.
     if [[ $actions == yes && $dry == no ]]; then
       cant "CENTRAL_PORTAL_URL, REPO1_URL and GITHUB_API_URL (but https://api.github.com) may be set only in a dry run started by hand"
@@ -234,12 +249,19 @@ parse_settings() {
   fi
   for u in "$portal" "$repo1" "$api"; do
     [[ $u =~ $url_re ]] || cant "a host URL setting isn't a plain http(s) URL"
-    [[ $actions == no || $u == https://* ]] || cant "on GitHub Actions every host URL must be https"
+    # on Actions, http only to the fake Portal on this runner's loopback, in a dry run started by hand (see the head)
+    if [[ $actions == yes && $u != https://* ]]; then
+      [[ $dry == yes && $u =~ $loopback_re ]] || cant "on GitHub Actions every host URL must be https (but http://127.0.0.1 in a dry run started by hand)"
+      plain=yes
+    fi
   done
   v_portal_url=${portal%/} v_repo1_url=${repo1%/} v_api_url=${api%/}
-  # and curl itself: https alone on Actions, and a redirect (GitHub's artifact downloads) https anywhere
+  v_portal_real=yes
+  if [[ $v_portal_url != https://central.sonatype.com ]]; then v_portal_real=no; fi
+  # and curl itself: https alone on Actions (and http only when a host is that loopback one), and a redirect (GitHub's
+  # artifact downloads) https anywhere
   v_proto='=http,https'
-  if [[ $actions == yes ]]; then v_proto='=https'; fi
+  if [[ $actions == yes && $plain == no ]]; then v_proto='=https'; fi
 
   v_output=""
   if [[ -n ${GITHUB_OUTPUT:-} ]]; then
@@ -254,6 +276,11 @@ parse_settings() {
   v_mark=""
   if [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]{1,20}$ && ${GITHUB_RUN_ATTEMPT:-} =~ ^[0-9]{1,6}$ ]]; then
     v_mark="run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT"
+  fi
+  v_artifact_prefix=""
+  if [[ $dry == yes ]]; then
+    [[ ${GITHUB_RUN_ID:-} =~ ^[0-9]{1,20}$ ]] || cant "GITHUB_RUN_ID must be set in a dry run (its artifacts are named by it)"
+    v_artifact_prefix="dryrun-$GITHUB_RUN_ID-"
   fi
 }
 
@@ -697,7 +724,7 @@ intent_stop() {   # an attempt may have uploaded, and nothing says which deploym
   say "  PUBLISHED: Central has it. Re-run, and this step finds it published."
   say "  PUBLISHING, VALIDATED, VALIDATING or PENDING: wait until it is PUBLISHED, then re-run."
   say "  FAILED: Central refused it. Fix it on main and release the next patch version."
-  say "  None at all: no upload happened. Delete the artifact central-deployment-$v_version (Actions, the run that kept it, Artifacts), then re-run."
+  say "  None at all: no upload happened. Delete the artifact ${v_artifact_prefix}central-deployment-$v_version (Actions, the run that kept it, Artifacts), then re-run."
   exit 2
 }
 
@@ -766,7 +793,7 @@ case $v_cmd in
   state-fetch)
     v_found=0
     for v_kind in intent id; do
-      v_artifact_name=central-deployment-$v_version; [[ $v_kind == intent ]] || v_artifact_name+=-id
+      v_artifact_name=${v_artifact_prefix}central-deployment-$v_version; [[ $v_kind == intent ]] || v_artifact_name+=-id
       v_what="GitHub, on the artifact $v_artifact_name"
       ask artifacts "$v_artifact_name" 30 GET \
           "$v_api_url/repos/$v_repository/actions/artifacts?name=$v_artifact_name&per_page=100" \
@@ -816,6 +843,8 @@ case $v_cmd in
     [[ $v_intent_present == yes ]] || cant "publish uploads only after prepare answered absent in this attempt"
     this_attempt
     [[ $v_intent_mark == "$v_mark" && $v_posted == no ]] || intent_stop
+    # a dry run's bundle goes to a fake Portal alone (the release workflow's fake_portal), never to the real one
+    [[ -z $v_artifact_prefix || $v_portal_real == no ]] || cant "A dry run uploads to a fake Portal (CENTRAL_PORTAL_URL) alone, never to central.sonatype.com"
     v_what="the Central Portal, on the upload of $v_bundle_name"
     ask upload - 900 POST "$v_portal_url/api/v1/publisher/upload?name=fornax4j-$v_version&publishingType=AUTOMATIC" \
         --config "$v_portal_auth" --max-filesize 1048576 -F "bundle=@$v_bundle;type=application/octet-stream"

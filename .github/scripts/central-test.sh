@@ -154,12 +154,24 @@ run "exists: not a coordinate" 2 - "not a Maven coordinate" -- exists 'org/examp
 run "exists: a version that is a path segment" 2 - "not a Maven coordinate" -- exists org.example thing ..
 run "exists: a file type it doesn't know" 64 - "usage:" -- exists org.example thing 1.0 war
 # the hosts can't be replaced in a release: only off Actions, or in a dry run started by hand
-run "exists: another host in a release" 2 - "only in a dry run" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=release CENTRAL_DRY_RUN=true -- exists org.example thing 1.0
+run "exists: another host in a release" 2 - "only in a dry run" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=release -- exists org.example thing 1.0
+run "exists: CENTRAL_DRY_RUN in a release" 2 - "CENTRAL_DRY_RUN=true may be set only in a run started by hand" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=release CENTRAL_DRY_RUN=true -- exists org.example thing 1.0
+run "exists: CENTRAL_DRY_RUN in a release, the real hosts" 2 - "only in a run started by hand" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=release CENTRAL_DRY_RUN=true CENTRAL_PORTAL_URL= REPO1_URL= GITHUB_API_URL= -- exists org.example thing 1.0
 run "exists: another host by hand, not a dry run" 2 - "only in a dry run" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch -- exists org.example thing 1.0
 [ ! -s "$d/log" ] || bad "a refused host was still asked"
-# ... and on Actions, every host is https, a dry run's too: a plain http one is refused before any request
-run "exists: an http host in a dry run" 2 - "must be https" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch CENTRAL_DRY_RUN=true -- exists org.example thing 1.0
+# ... and on Actions, every host is https, a dry run's too, but http://127.0.0.1 (the release workflow's fake Portal, a
+# stub in the same job) in a dry run started by hand: anything else plain http is refused before any request
+port=${base##*:}
+for host in "http://localhost:$port" "http://127.0.0.2:$port" "http://127.0.0.1.example.com:$port" "http://0x7f000001:$port"; do
+  run "exists: an http host in a dry run ($host)" 2 - "must be https" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch CENTRAL_DRY_RUN=true \
+      CENTRAL_PORTAL_URL="$host" REPO1_URL="$host/maven2" -- exists org.example thing 1.0
+done
 [ ! -s "$d/log" ] || bad "an http host was asked on Actions"
+run "exists: http://127.0.0.1 by hand, not a dry run" 2 - "only in a dry run" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch -- exists org.example thing 1.0
+[ ! -s "$d/log" ] || bad "http://127.0.0.1 was asked outside a dry run"
+answers "$(pub true)"
+run "exists: http://127.0.0.1 in a dry run" 0 yes "the Central Portal says it is published" "${creds[@]}" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch CENTRAL_DRY_RUN=true -- exists org.example thing 1.0
+[ "$(requests /api/v1/publisher/published)" = 1 ] || bad "the dry run's http://127.0.0.1 wasn't asked: $(cat "$d/log")"
 # GITHUB_API_URL as the others (#1126 review): on Actions the runner's https://api.github.com, or a dry run's
 run "state-fetch: another GitHub API in a release" 2 - "only in a dry run" "${gh[@]}" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=release CENTRAL_PORTAL_URL= REPO1_URL= -- state-fetch 1.2.3 "$d/state"
 run "state-fetch: another GitHub API by hand, not a dry run" 2 - "only in a dry run" "${gh[@]}" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch CENTRAL_PORTAL_URL= REPO1_URL= -- state-fetch 1.2.3 "$d/state"
@@ -255,6 +267,40 @@ answers "$(listing central-deployment-1.2.3 5 false)" "$(zipped intent 'run=70 a
 run "state-fetch: an intent artifact that isn't a marker" 2 - "isn't an intent marker" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
 [ ! -e "$d/state/intent" ] || bad "state-fetch kept a garbled intent"
 : > "$d/script"
+# A fake-Portal dry run's artifacts are dryrun-<run id>-central-deployment-<version>[-id] (release.yml): its state-fetch
+# asks for those names alone, and a release's for the plain ones alone, whatever a listing holds (the stand-in here
+# lists every name it is given, so GitHub's own filter by name is no part of the test)
+both() {   # both <artifact id> <expired> <name>...: a listing of each name, all with that id
+  local aid=$1 exp=$2 items=() n; shift 2
+  for n in "$@"; do items+=("{\"id\": $aid, \"name\": \"$n\", \"expired\": $exp}"); done
+  local IFS=,; printf '{"code": 200, "body": {"total_count": %d, "artifacts": [%s]}}\n' "${#items[@]}" "${items[*]}"
+}
+rm -rf "$d/state"
+answers "$(both 5 false central-deployment-1.2.3)" "$(both 6 false central-deployment-1.2.3-id)"
+run "state-fetch: a dry run never sees a release's marker" 0 none "No run of org/repo kept" "${gh[@]}" CENTRAL_DRY_RUN=true -- state-fetch 1.2.3 "$d/state"
+grep -q '^GET /repos/org/repo/actions/artifacts?name=dryrun-77-central-deployment-1.2.3&per_page=100 ' "$d/log" \
+  && grep -q '^GET /repos/org/repo/actions/artifacts?name=dryrun-77-central-deployment-1.2.3-id&per_page=100 ' "$d/log" \
+  || bad "a dry run's state-fetch asked for other names: $(cat "$d/log")"
+[ -z "$(ls -A "$d/state")" ] || bad "a dry run's state-fetch kept a release's marker: $(ls "$d/state")"
+answers "$(both 5 false dryrun-77-central-deployment-1.2.3 dryrun-78-central-deployment-1.2.3)" "$(both 6 false dryrun-77-central-deployment-1.2.3-id)"
+run "state-fetch: a release never sees a dry run's marker" 0 none "No run of org/repo kept" "${gh[@]}" -- state-fetch 1.2.3 "$d/state"
+grep -q '^GET /repos/org/repo/actions/artifacts?name=central-deployment-1.2.3&per_page=100 ' "$d/log" || bad "a release's state-fetch: $(cat "$d/log")"
+[ -z "$(ls -A "$d/state")" ] || bad "a release's state-fetch kept a dry run's marker: $(ls "$d/state")"
+answers "$(both 5 false central-deployment-1.2.3 dryrun-78-central-deployment-1.2.3 dryrun-77-central-deployment-1.2.3)" \
+    "$(zipped intent 'run=77 attempt=1')" "$(both 6 false central-deployment-1.2.3-id)"
+run "state-fetch: a dry run finds its own run's marker alone" 0 found "Found dryrun-77-central-deployment-1.2.3 " "${gh[@]}" CENTRAL_DRY_RUN=true -- state-fetch 1.2.3 "$d/state"
+[ "$(cat "$d/state/intent")" = "run=77 attempt=1" ] && [ ! -e "$d/state/id" ] || bad "a dry run's state: $(ls "$d/state")"
+fresh_state() { rm -rf "$d/state"; mkdir "$d/state"; }
+fresh_state; printf 'run=77 attempt=1\n' > "$d/state/intent"; printf 'run=77 attempt=1\n' > "$d/state/posted"
+answers "$(pub false)"
+run "prepare: a dry run's intent stop names its artifact" 2 - "Delete the artifact dryrun-77-central-deployment-1.2.3 " "${creds[@]}" CENTRAL_DRY_RUN=true GITHUB_RUN_ATTEMPT=2 -- prepare 1.2.3 "$d/state"
+fresh_state; printf 'run=77 attempt=1\n' > "$d/state/intent"; printf 'PK bundle' > "$d/dry-bundle.zip"
+run "publish: a dry run never uploads to the real Portal" 2 - "never to central.sonatype.com" "${creds[@]}" CENTRAL_DRY_RUN=true CENTRAL_PORTAL_URL= -- publish "$d/dry-bundle.zip" 1.2.3 "$d/state"
+[ ! -e "$d/state/posted" ] && [ ! -s "$d/argv" ] || bad "a dry run's upload went towards the real Portal: $(cat "$d/argv")"
+run "state-fetch: a dry run without a run id" 2 - "GITHUB_RUN_ID must be set in a dry run" "${gh[@]}" CENTRAL_DRY_RUN=true GITHUB_RUN_ID= -- state-fetch 1.2.3 "$d/state"
+rm -rf "$d/state"
+: > "$d/script"
+
 # versions go into URLs and artifact names: anything but a version is refused before a request
 for bad_v in '1.2.3/../x' '1.2.3&name=x' '1.2.3?x' '1.2.3 x' ''; do
   run "state-fetch: not a version ('$bad_v')" 2 - "not a version" "${gh[@]}" -- state-fetch "$bad_v" "$d/state"
