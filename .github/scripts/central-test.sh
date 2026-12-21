@@ -639,5 +639,22 @@ run "say: the sanitiser" 0 - "::warning::a : :error: : b # #[c" -- say warning $
 # one host each: nothing in central.sh names another route to Maven Central
 urls=$(grep -v '^[[:space:]]*#' "$here/central.sh" | grep -oE 'https://[A-Za-z0-9./-]+' | sort -u | tr '\n' ' ')
 [ "$urls" = "https://api.github.com https://central.sonatype.com https://repo1.maven.org/maven2 " ] && echo "ok: three hosts" || bad "hosts: $urls"
+# The variables the clean re-exec keeps, pinned: the list is matched as " NAME ", so a formatter that strips trailing
+# spaces (spotlessApply) or rewraps it must not change what it keeps. Its lines as central.sh has them, run alone.
+keep_lines=$(grep -E '^pro_keep\+?=' "$here/central.sh")
+pinned='CENTRAL_BUDGET CENTRAL_BACKOFF CENTRAL_BACKOFF_MAX CENTRAL_POLL CENTRAL_PORTAL_URL REPO1_URL GITHUB_API_URL
+  CENTRAL_DRY_RUN GITHUB_ACTIONS GITHUB_EVENT_NAME GITHUB_OUTPUT GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_REPOSITORY GH_TOKEN
+  CENTRAL_PORTAL_USERNAME CENTRAL_PORTAL_PASSWORD RUNNER_TEMP CENTRAL_TEST_PATH PATH LC_ALL PWD OLDPWD SHLVL'
+kept=$(PINNED=$pinned bash --noprofile --norc -c "$keep_lines"'
+  for n in $PINNED; do [[ $pro_keep == *" $n "* ]] || echo "missing $n"; done
+  all=" ${PINNED//[[:space:]]/ } "; for n in $pro_keep; do [[ $all == *" $n "* ]] || echo "extra $n"; done
+  echo end' 2>&1) || kept="the check didn't run: $kept"
+[ -n "$keep_lines" ] && [ "$kept" = end ] && echo "ok: the kept variables are exactly the pinned list, each matched" \
+  || bad "the kept-variable list: ${kept:-no pro_keep lines in central.sh}"
+# and the match itself: a name at a line's end, with no space after it, is what spotless would leave
+bash --noprofile --norc -c 'pro_keep=" A B
+ C "; [[ $pro_keep == *" B "* ]]' && bad "a name before a newline matched: the pin above wouldn't catch spotless" \
+  || echo "ok: a name before a newline doesn't match, so the pin catches a stripped space"
+
 [ "$fail" = 0 ] && echo "central.sh: all pass"
 exit $fail
