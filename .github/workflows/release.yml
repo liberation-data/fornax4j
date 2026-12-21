@@ -397,6 +397,9 @@ jobs:
       NAT: -Pfornax.natives.central=${{ needs.natives-central.outputs.on_central }}
       ORT: -Pfornax.onnxruntime.central=${{ needs.onnxruntime-central.outputs.on_central }}
       FF: -Pfornax.ffmpeg.central=${{ needs.ffmpeg-central.outputs.on_central }}
+      # The release's version, as the build, test and publish steps pass it: with -SNAPSHOT the build takes the natives
+      # jars at the project's version, which Central hasn't got when they're reused from an earlier release.
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -446,7 +449,7 @@ jobs:
             for p in $(sed -n 's/^platforms=//p' native/ffmpeg/ffmpeg.properties | tr ',' ' '); do mkdir -p "build/ffmpeg/$p"; done
           fi
           fetch() {
-            ./gradlew --no-daemon "$NAT" "$ORT" "$FF" "$@" resolveDependencies spotlessCheck \
+            ./gradlew --no-daemon -Pversion="$VERSION" "$NAT" "$ORT" "$FF" "$@" resolveDependencies spotlessCheck \
               && samples/hello-fornax/gradlew --no-daemon "$@" -p samples/hello-fornax help \
               && mvn -B -ntp -f samples/hello-fornax/pom.xml "${RESOLVE%:*}:resolve-plugins" -Dmaven.repo.local="$RUNNER_TEMP/m2"
           }
@@ -803,6 +806,14 @@ jobs:
         run: |
           set -euo pipefail
           samples/hello-fornax/gradlew --no-daemon --offline -p samples/hello-fornax installDist -PfornaxLocal=true -PfornaxVersion="$VERSION" -Dmaven.repo.local="$RUNNER_TEMP/m2"
+          # Natives reused from Maven Central (natives-central found them there) aren't in the bundle, so publishToMavenLocal
+          # put no natives jar in this repository: take this machine's from Central, at artifact.version, before Maven
+          # resolves offline (#1162). Built natives are in the bundle and need nothing.
+          if [ "$NAT" = -Pfornax.natives.central=true ]; then
+            nv=$(sed -n 's/^artifact\.version=//p' native/natives.properties)
+            [ -n "$nv" ] || { echo "::error::native/natives.properties has no artifact.version"; exit 1; }
+            mvn -B -q -ntp "${RESOLVE%:*}:get" -Dartifact="org.fornax4j:fornax-natives-linux-x86_64-vulkan:$nv:jar" -Dtransitive=false -Dmaven.repo.local="$RUNNER_TEMP/m2"
+          fi
           mvn -B -q -o -f samples/hello-fornax/pom.xml compile $RESOLVE -DoutputFile="$RUNNER_TEMP/maven-deps.txt" -Dfornax.version="$VERSION" -Dmaven.repo.local="$RUNNER_TEMP/m2"
           # fornax-natives' OS profiles, not the sample's POM, bring in this machine's natives jar
           grep -q 'org.fornax4j:fornax-natives-linux-x86_64-vulkan:jar' "$RUNNER_TEMP/maven-deps.txt" \
