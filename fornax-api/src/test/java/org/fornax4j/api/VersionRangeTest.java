@@ -104,4 +104,27 @@ class VersionRangeTest {
         assertTrue(e.getMessage().contains("[1.2,2)"), e.getMessage());
         assertThrows(NullPointerException.class, () -> VersionRange.parse(null));
     }
+    static boolean below(String range, String version) { return VersionRange.parse(range).below(version); }
+
+    /**
+     * Below the range is older than all of it, so that an install too old for the app is passed over
+     * ({@link SharedServer.Options.Builder#olderInstall}), and never one that is newer, unreadable or in it.
+     */
+    @Test void belowIsOlderThanAllOfTheRange() {
+        assertTrue(below("[0.4.8,0.5)", "0.4.7"));
+        assertTrue(below("[0.4.8,0.5)", "0.3.12"));
+        assertTrue(below("[0.4.8,0.5)", "0.4.8-SNAPSHOT"), "a pre-release is below its release");
+        assertTrue(below("(0.4.8,0.5)", "0.4.8"), "( leaves its bound out, below with it");
+        assertFalse(below("[0.4.8,0.5)", "0.4.8"));
+        assertFalse(below("[0.4.8,0.5)", "0.4.9"));
+        assertFalse(below("[0.4.8,0.5)", "0.5.0"), "newer is not below");
+        assertFalse(below("[0.4.8,0.5)", "dev"), "unreadable may be anything");
+        assertFalse(below("[0.4.8,0.5)", null));
+        assertFalse(below("(,0.5)", "0.0.1"), "no lower bound to be below");
+        assertTrue(below("0.4", "0.3.9"));
+        assertFalse(below("0.4", "0.4.0-SNAPSHOT"), "a line takes its pre-releases");
+        assertFalse(below("0.4", "0.5.0"));
+        assertTrue(below("1", "0.9.0"));
+        assertFalse(below("*", "0.0.1"), "* checks nothing");
+    }
 }

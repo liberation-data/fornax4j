@@ -1057,6 +1057,7 @@ project(':fornax-studio-server') {
         inputs.file engineSources
         inputs.dir enginePatches
         inputs.property 'commit', fornaxCommit
+        inputs.property 'version', project.version.toString()
         outputs.dir aboutDir
         doLast {
             def lines = engineSources.readLines()
@@ -1066,6 +1067,8 @@ project(':fornax-studio-server') {
                     .collectEntries()
             def facts = new Properties()
             facts['fornax.commit'] = fornaxCommit.get()
+            // the shared server's version check: the jar's manifest has no version
+            facts['fornax.version'] = project.version.toString()
             facts['engines'] = engines.collect { it[0] }.join(',')
             engines.each { name, commit ->
                 facts["${name}.upstream".toString()] = tags[name] ?: commit.take(7)

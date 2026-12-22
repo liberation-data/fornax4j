@@ -501,5 +501,5 @@ only: a production server has no such engine, and nothing in its options gives o
   `FornaxServer.pluginUrl(name)`.
 - **Fornax4j Studio's server** loads plugins only with the server in its backend (`FORNAX_STUDIO_ENGINE=server`), from
   the plugins file the app names (`FORNAX_STUDIO_PLUGINS`), with its voice plugin (`FORNAX_STUDIO_VOICE_PLUGIN`). Its
-  own model pool, used otherwise, has none.
+  own model pool, used otherwise, has none, and neither has the shared server (`FORNAX_STUDIO_ENGINE=shared`).
 - **Out-of-process plugins**, for code that isn't trusted.

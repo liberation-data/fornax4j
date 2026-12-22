@@ -14,11 +14,13 @@ import java.util.function.Predicate;
 
 /**
  * What this backend is built from, for the About window ({@code GET /api/health}): Fornax4j's commit and each engine's
- * upstream version with the Fornax4j patches on it. Fixed when the jar is built: build.gradle's {@code aboutFacts} writes
- * {@code about.properties} from {@code native/engines.properties}, {@code native/patches} and git. Null and empty when it
+ * upstream version with the Fornax4j patches on it; and Fornax4j's version, the one the shared server is checked
+ * against ({@link Placement#shared}), as this jar's manifest doesn't say it. Fixed when the jar is built:
+ * build.gradle's {@code aboutFacts} writes {@code about.properties} from {@code native/engines.properties},
+ * {@code native/patches}, git and the build's version. Null and empty when it
  * isn't there (a build that skipped it), never a guess.
  */
-record BuildFacts(String commit, List<Engine> engines) {
+record BuildFacts(String commit, String version, List<Engine> engines) {
 
     /** An engine's source: its upstream release (or short commit), and how many Fornax4j patches apply to it. */
     record Engine(String name, String upstream, int patches) {
@@ -42,13 +44,13 @@ record BuildFacts(String commit, List<Engine> engines) {
     /** This jar's facts. */
     static BuildFacts read() {
         try (InputStream in = BuildFacts.class.getResourceAsStream(RESOURCE)) {
-            if (in == null) return new BuildFacts(null, List.of());
+            if (in == null) return new BuildFacts(null, null, List.of());
             var p = new Properties();
             p.load(in);
             return of(p);
         } catch (IOException | IllegalArgumentException e) {
             System.err.println("[fornax-studio] WARN: " + RESOURCE + " can't be read, so About can't say what this is built from: " + e);
-            return new BuildFacts(null, List.of());
+            return new BuildFacts(null, null, List.of());
         }
     }
 
@@ -60,7 +62,8 @@ record BuildFacts(String commit, List<Engine> engines) {
             if (name.isBlank() || upstream == null) continue;
             engines.add(new Engine(name, upstream, Integer.parseInt(p.getProperty(name + ".patches", "0").strip())));
         }
-        return new BuildFacts(blankAsNull(p.getProperty("fornax.commit")), List.copyOf(engines));
+        return new BuildFacts(blankAsNull(p.getProperty("fornax.commit")), blankAsNull(p.getProperty("fornax.version")),
+                List.copyOf(engines));
     }
 
     /** The engines shipped: those this server loads, and another when {@code found} finds its library. */

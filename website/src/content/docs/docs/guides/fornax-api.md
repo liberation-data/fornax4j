@@ -556,6 +556,19 @@ takes another:
 A bare version (`0.4.7`) is refused, as it could mean "exactly" or "or later". A server of another version is left
 running, as it is other apps' too.
 
+An app whose jar's manifest doesn't say its version, because the app ships one jar of every module with a manifest of
+its own, gives it with `clientVersion("0.4.9")`, for the same default range; without it, no version is checked.
+
+**An installed launcher too old for the app.** By default an installed launcher is run whatever its version, as above.
+An app that bundles its own (`serverCommand`) can ask for an older install to be passed over for it, with
+`olderInstall(told)`: an install whose record says a version below the range is passed over before it runs, so no
+server older than the app wants is started; and one that exits 2 at `--detach`, a launcher from before that option, is
+passed over once it has. `told` gets a `SharedServer.OlderInstall` first, with the launcher, the version its record
+gives (null for an install from before the record) and the reason, such as `it is version 0.4.8, older than
+[0.4.9,0.5)`, for the app to say so and offer to update the install, as Fornax4j Studio does. `FORNAX_SERVER_COMMAND`'s
+launcher is never passed over, nor is a newer install, nor a running server: one too old is still an
+`IncompatibleServer`.
+
 **Other options:** `timeout(duration)`, how long to wait for one to start (30 seconds by default). The launcher is
 given 10 seconds past it to say how it went before it is killed, so `connect` can take that long more, and a few seconds
 for the server it finds to prove itself and say its version. `start(false)`, to join one only.

@@ -20,6 +20,8 @@ import org.fornax4j.api.ImageEditor;
 import org.fornax4j.api.ImageMaker;
 import org.fornax4j.api.ImageRequest;
 import org.fornax4j.api.ModelInfo;
+import org.fornax4j.api.ServerDiscovery.RunningServer;
+import org.fornax4j.api.SharedServer;
 import org.fornax4j.api.Reply;
 import org.fornax4j.api.Song;
 import org.fornax4j.api.SongMaker;
@@ -158,7 +160,7 @@ import java.util.regex.Pattern;
  * POST /api/models/files/delete {repo, file} | {repo, etag}  deletes a cached file, or discards an interrupted download: {bytesFreed, removed}; 409 (code DOWNLOADING) while a download holds it, (IN_USE) for a loaded model's file, 404 when nothing was there, 400 with a server or for a bad repo or path
  * GET  /api/hub                   {"tokenSet": ...}: whether the app has given a Hugging Face token
  * POST /api/hub/token   {token}    the token for gated repos, from the app's keychain (null or "" clears it); 400 for one that isn't a token
- * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "inProcess" (true for a server in this backend, FORNAX_STUDIO_ENGINE=server; else absent), "portTaken" (the port that server wanted, in use by another program, so it listens on the one in "server" instead; else absent), "valid", "problem", "local": "on" | "off", "features", "devices" (what models run on there, as the server's health says: empty with no server, or one that doesn't say), and "idleMinutes" where the server's health says it (minutes, or null for never)} ({@link Placement#status}, {@link Features})
+ * GET  /api/placement             where models run: {"placement": "local" | "server", "server", "provided", "inProcess" (true for a server in this backend, FORNAX_STUDIO_ENGINE=server; else absent), "portTaken" (the port that server wanted, in use by another program, so it listens on the one in "server" instead; else absent), "shared" (true for the server this user's apps share, FORNAX_STUDIO_ENGINE=shared; else absent), with it "notJoined" (why it couldn't be joined, until it is) and "olderInstall" ({launcher, version, reason}: the installed launcher passed over for Studio's own, once one was), "valid", "problem", "local": "on" | "off", "features", "devices" (what models run on there, as the server's health says: empty with no server, or one that doesn't say), and "idleMinutes" where the server's health says it (minutes, or null for never)} ({@link Placement#status}, {@link Features})
  * GET  /api/settings/memory       the model budget: {budgetBytes (in force), source (property, environment, settings, machine or default), savedGb, automatic (the machine's budget: bytes, source, reason)} ({@link MemorySetting})
  * POST /api/settings/memory/budget {budgetGb}  saves the budget Settings chose for the next start (null clears it): the status as GET has it; 400 for one that isn't a number of GB above 0; 500, saving nothing, where settings.json is there but can't be read
  * GET  /api/models/about?id=   a model's description, notes and usage, Studio's own with a server too: {key (what follows the kind in the id, lower-cased: chat: and vision: of one model share it), description ({text, repo, url}: its Hugging Face card's summary, read from the Hub at the first ask or when its download completes, never under HF_HUB_OFFLINE, and kept in the home; null for a card with no prose, or none read), descriptionProblem (why none was read, or null), notes ("" for none), usage ({uses, lastUsed, tokensPerSecond, firstTokenSeconds}, the speeds null for a model never timed; null when unused)} ({@link ModelAbout}); 400 with no id
@@ -220,9 +222,15 @@ import java.util.regex.Pattern;
  * or request under way before it exits anyway, naming the model: whole seconds, 0 or more; 10),
  * {@code FORNAX_STUDIO_ENGINE} ({@code studio}, the default: Studio's own pool runs the models; {@code server}: a
  * Fornax4j Server started in this backend runs them, in-process, and other apps on this computer can use the same
- * loaded models through it ({@link #embeddedServer}); not with {@code FORNAX_SERVER}),
- * with that server, {@code FORNAX_STUDIO_PLUGINS} (its plugins file, as {@code fornax server --plugins} takes one; blank
- * for none), {@code FORNAX_STUDIO_CORS_ORIGINS} (the web origins, comma-separated, that may call it and its plugins'
+ * loaded models through it ({@link #embeddedServer}); {@code shared}: the Fornax4j Server this user's apps share on
+ * this computer runs them, joined, or started when none runs, through fornax-api's {@code SharedServer}, its idle
+ * models unloaded as any server's, and it goes on after Studio quits ({@link Placement#shared}, {@link #sharedJoin});
+ * neither with {@code FORNAX_SERVER}),
+ * with {@code shared}, {@code FORNAX_STUDIO_SERVER_COMMAND} (the full path of Studio's own {@code fornax} launcher,
+ * which starts the shared server when Fornax4j isn't installed, or when the installed launcher is too old for this
+ * Studio; blank for none: {@link #serverCommand}),
+ * with {@code server}, {@code FORNAX_STUDIO_PLUGINS} (its plugins file, as {@code fornax server --plugins} takes
+ * one; blank for none), {@code FORNAX_STUDIO_CORS_ORIGINS} (the web origins, comma-separated, that may call it and its plugins'
  * listeners, as {@code --cors} gives them) and {@code FORNAX_STUDIO_VOICE_PLUGIN} (the name of the plugin that listens
  * and speaks, the server's voice plugin: {@code fornax server --voice-plugin}; blank for none) ({@link Embedding}),
  * {@code FORNAX_STUDIO_PARENT_PID}: the pid of the app that started it, whose exit ends the server too (at once, if it has
@@ -476,10 +484,12 @@ public final class StudioServer {
         Set<Catalog.Kind> stubs;
         Path home;
         Duration idle, shutdown;
-        boolean embeds;
+        Engine engine;
+        Path serverCommand;
         Embedding embedding;
         try {
-            embeds = embedsServer(System.getenv(ENGINE), System.getenv("FORNAX_SERVER"));
+            engine = engine(System.getenv(ENGINE), System.getenv("FORNAX_SERVER"));
+            serverCommand = engine == Engine.SHARED ? serverCommand(System.getenv(SERVER_COMMAND)) : null;
             embedding = Embedding.of(System.getenv("FORNAX_STUDIO_PLUGINS"), System.getenv("FORNAX_STUDIO_CORS_ORIGINS"),
                     System.getenv("FORNAX_STUDIO_VOICE_PLUGIN"));
             parent = parentPid(System.getenv("FORNAX_STUDIO_PARENT_PID"));
@@ -507,7 +517,7 @@ public final class StudioServer {
         String secret = System.getenv("FORNAX_STUDIO_SECRET");
         FornaxServer embedded = null;
         Placement placement;
-        if (embeds) {
+        if (engine == Engine.SERVER) {
             String key = serverKey(secret);
             try {
                 embedded = embeddedServer(home, budget, idle, key, pulls, studio.catalog().root(), FornaxServer.DEFAULT_PORT,
@@ -518,6 +528,11 @@ public final class StudioServer {
                 return;
             }
             placement = hostedPlacement(embedded, key, FornaxServer.DEFAULT_PORT);
+        } else if (engine == Engine.SHARED) {
+            sharedNotes(embedding).forEach(line -> System.err.println("[fornax-studio] " + line));
+            // joined before Studio answers, so that its first status says where models run; a start can take a while
+            placement = Placement.shared(sharedJoin(serverCommand, BUILD.version()),
+                    m -> System.err.println("[fornax-studio] " + m));
         } else {
             placement = Placement.fromEnvironment();
         }
@@ -540,8 +555,10 @@ public final class StudioServer {
         // The line the desktop app waits for (it then asks /api/health, as it does of the Next.js server).
         System.out.println("[fornax-studio] listening on http://127.0.0.1:" + server.port() + " (cache " + studio.catalog().root()
                 + ", " + budget.describe() + (stubs.isEmpty() ? "" : ", stubs " + stubs)
-                + (server.placement.server() == null ? "" : (server.placement.inProcess() ? ", in-process server " : ", server ")
-                        + server.placement.server())
+                + (server.placement.server() == null ? "" : (server.placement.inProcess() ? ", in-process server "
+                        : server.placement.shared() ? ", shared server " : ", server ") + server.placement.server())
+                + (server.placement.notJoined() == null ? ""
+                        : ", shared server not joined: " + server.placement.notJoined())
                 + (server.placement.valid() ? "" : ", Settings' server unusable: " + server.placement.problem())
                 + ")");
     }
@@ -583,24 +600,100 @@ public final class StudioServer {
         }
     }
 
-    /** Which engine runs Studio's models: Studio's own pool ({@code studio}, the default), or a Fornax4j Server in it. */
+    /**
+     * Which engine runs Studio's models: Studio's own pool ({@code studio}, the default), a Fornax4j Server in it
+     * ({@code server}), or the one this user's apps share ({@code shared}).
+     */
     static final String ENGINE = "FORNAX_STUDIO_ENGINE";
 
-    /**
-     * Whether {@link #ENGINE} says a Fornax4j Server in this backend runs the models ({@code server}); unset, blank or
-     * {@code studio} for Studio's own pool, as before.
-     *
-     * @throws IllegalArgumentException for any other value, or {@code server} with {@code FORNAX_SERVER} set: a server
-     *                                  elsewhere already runs them
-     */
-    static boolean embedsServer(String engine, String server) {
-        String e = engine == null ? "" : engine.strip();
-        if (e.isEmpty() || e.equalsIgnoreCase("studio")) return false;
-        if (!e.equalsIgnoreCase("server")) throw new IllegalArgumentException(ENGINE + " is studio or server");
-        if (server != null && !server.isBlank())
-            throw new IllegalArgumentException(ENGINE + "=server runs a server in Studio; FORNAX_SERVER names one elsewhere: set one or the other");
-        return true;
+    /** What {@link #ENGINE} chooses. */
+    enum Engine {
+        /** Studio's own pool, as before: the default. */
+        STUDIO,
+        /** A Fornax4j Server in this backend ({@link #embeddedServer}), which other apps on this computer may use. */
+        SERVER,
+        /** The Fornax4j Server this user's apps share on this computer ({@link Placement#shared}). */
+        SHARED
     }
+
+    /**
+     * What {@link #ENGINE} says runs the models: unset, blank or {@code studio} for Studio's own pool, as before;
+     * {@code server} or {@code shared}, case aside.
+     *
+     * @throws IllegalArgumentException for any other value, or {@code server} or {@code shared} with
+     *                                  {@code FORNAX_SERVER} set: a server elsewhere already runs them; never naming
+     *                                  that URL, which may hold a password
+     */
+    static Engine engine(String engine, String server) {
+        String e = engine == null ? "" : engine.strip().toLowerCase(java.util.Locale.ROOT);
+        Engine chosen = switch (e) {
+            case "", "studio" -> Engine.STUDIO;
+            case "server" -> Engine.SERVER;
+            case "shared" -> Engine.SHARED;
+            default -> throw new IllegalArgumentException(ENGINE + " is studio, server or shared");
+        };
+        if (chosen != Engine.STUDIO && server != null && !server.isBlank())
+            throw new IllegalArgumentException(ENGINE + "=" + e + (chosen == Engine.SERVER ? " runs a server in Studio"
+                    : " runs the models on the shared server")
+                    + "; FORNAX_SERVER names one elsewhere: set one or the other");
+        return chosen;
+    }
+
+    /** Studio's own {@code fornax} launcher, for the shared server ({@link #serverCommand}). */
+    static final String SERVER_COMMAND = "FORNAX_STUDIO_SERVER_COMMAND";
+
+    /**
+     * {@link #SERVER_COMMAND}'s launcher: the {@code fornax} Studio bundles, rendered by the app to a file of its own,
+     * which starts the shared server where Fornax4j isn't installed, or where the installed launcher is too old for
+     * this Studio ({@link #sharedJoin}); null when it is unset or blank, so that only an installed one can start it.
+     * Whether it is a file that runs is said once it is needed, by {@code SharedServer}, as it may be put in place
+     * after this backend starts.
+     *
+     * @throws IllegalArgumentException for a value that isn't a full path, naming the variable and the value
+     */
+    static Path serverCommand(String value) {
+        if (value == null || value.isBlank()) return null;
+        Path p;
+        try { p = Path.of(value.strip()); }
+        catch (java.nio.file.InvalidPathException e) { p = null; }
+        if (p == null || !p.isAbsolute())
+            throw new IllegalArgumentException(SERVER_COMMAND + " is the full path of Studio's own fornax launcher, "
+                    + "not " + value.strip());
+        return p;
+    }
+
+    /**
+     * How the shared server is joined ({@link Placement#shared}): {@code SharedServer.connect} with the default data
+     * directory, the one every app of this user's shares; {@code serverCommand}, Studio's own launcher, for a machine
+     * where Fornax4j isn't installed, or in place of an installed one too old for this Studio
+     * ({@link SharedServer.Options.Builder#olderInstall}: fornax4j#1205's decision b), which is told to the placement;
+     * and {@code version}, this Studio's Fornax4j version (its build's, {@link BuildFacts#version}), as the server's
+     * check, since this jar's manifest doesn't say it: a running server of an older version, or of another line, is
+     * refused as {@code IncompatibleServer}, and its words are what the status says. Null checks no version (a
+     * build that skipped the facts).
+     */
+    static Function<java.util.function.Consumer<SharedServer.OlderInstall>, RunningServer> sharedJoin(Path serverCommand,
+                                                                                                    String version) {
+        return told -> SharedServer.connect(SharedServer.Options.builder().serverCommand(serverCommand)
+                .clientVersion(version).olderInstall(told).build());
+    }
+
+    /**
+     * What the backend says at start of what the shared server doesn't do for Studio, one line each: the app's
+     * plugins, voice plugin and web origins are given to Studio's own server alone ({@link Embedding}), as plugins
+     * stay with it until they have a caller of their own (fornax4j#1183, #1205's decision d), so they aren't loaded.
+     * Empty when the app gives none.
+     */
+    static List<String> sharedNotes(Embedding embedding) {
+        if (embedding.plugins() == null && embedding.voicePlugin() == null && embedding.origins().isEmpty())
+            return List.of();
+        return List.of(PLUGINS_NEED_OWN_SERVER);
+    }
+
+    /** {@link #sharedNotes}' line. */
+    static final String PLUGINS_NEED_OWN_SERVER = "plugins need Studio's own server (FORNAX_STUDIO_ENGINE=server), not "
+            + "the shared one: FORNAX_STUDIO_PLUGINS, FORNAX_STUDIO_VOICE_PLUGIN and FORNAX_STUDIO_CORS_ORIGINS are "
+            + "for it, so none is loaded or given to the shared server";
 
     /**
      * The Fornax4j Server that runs Studio's models in this backend ({@link #ENGINE}), started: on this computer only
