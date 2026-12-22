@@ -31,6 +31,7 @@ import org.fornax4j.api.internal.ChatAssembly;
 import org.fornax4j.api.internal.ContentTokens;
 import org.fornax4j.api.internal.Decisions;
 import org.fornax4j.api.internal.Hosting;
+import org.fornax4j.api.internal.InstallRecord;
 import org.fornax4j.api.internal.Languages;
 import org.fornax4j.api.internal.ProgressComments;
 import org.fornax4j.api.internal.Requests;
@@ -85,7 +86,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.regex.Pattern;
 
 /**
  * An OpenAI-compatible HTTP server over Fornax's engines, on the JDK's {@code com.sun.net.httpserver} with no framework
@@ -1187,8 +1187,6 @@ public final class FornaxServer implements AutoCloseable {
     /** {@code GET /v1/info}'s {@code installed} for a server that can't say how it was installed. */
     static final String UNKNOWN_INSTALL = "unknown";
 
-    /** What {@link Builder#installed} takes: an installer's short name. */
-    private static final Pattern INSTALLER = Pattern.compile("[a-z0-9][a-z0-9.+-]{0,31}");
 
     /**
      * This server's version, as its jar's manifest says it ({@code Implementation-Version}), else {@code dev}, a build
@@ -2854,7 +2852,7 @@ public final class FornaxServer implements AutoCloseable {
          *                                  {@code +} or {@code -}
          */
         public Builder installed(String how) {
-            if (how != null && !INSTALLER.matcher(how).matches())
+            if (how != null && !InstallRecord.installer(how))
                 throw new IllegalArgumentException("installed must be an installer's name, such as install.sh, not "
                         + how);
             this.installed = how == null ? UNKNOWN_INSTALL : how;

@@ -258,6 +258,33 @@ class InstallScriptTest {
                 record(where).get("launcher"));
     }
 
+    /**
+     * A FORNAX_HOME whose name JSON escapes, or a shell would expand, is recorded as it is, in every shell; one with a
+     * control character gets no record, and a warning, as it would need escapes the script doesn't write. (No
+     * backslash: sha256sum escapes a name with one, so the checksum check refuses such an install before this.)
+     */
+    @Test
+    void recordsAnInstallHomeOfAnyNameOrNone() throws Exception {
+        Path odd = tmp.resolve("a \"quoted\" $HOME `id` dir");
+        for (String s : SHELLS.stream().filter(s -> shellThere(s.split(" ")[0])).toList()) {
+            shell = s;
+            Run r = install(Map.of("FORNAX_HOME", odd.toString(), "FORNAX_BIN_DIR", tmp.resolve("bin").toString()));
+            assertEquals(0, r.code(), s + ": " + r.output());
+            Path launcher = odd.toRealPath().resolve("fornax-cli-" + VERSION + "/bin/fornax");
+            assertEquals(launcher.toString(), record(odd).get("launcher"), s);
+            assertEquals(launcher,
+                    org.fornax4j.api.internal.InstallRecord.read(odd.resolve("install.json")).orElseThrow().launcher());
+        }
+
+        shell = "sh";
+        Path control = tmp.resolve("tab\there");
+        Run r = install(Map.of("FORNAX_HOME", control.toString(), "FORNAX_BIN_DIR", tmp.resolve("bin2").toString()));
+        assertEquals(0, r.code(), r.output());
+        assertTrue(r.output().contains("wrote no install record, as " + control.toRealPath()), r.output());
+        assertFalse(Files.exists(control.resolve("install.json"), LinkOption.NOFOLLOW_LINKS));
+        assertTrue(Files.isExecutable(control.resolve("current/bin/fornax")));
+    }
+
     @Test
     void refusesAZipThatDoesntMatchItsChecksum() throws Exception {
         String sums = Files.readString(dist.resolve("SHA256SUMS")).replaceAll("(?m)^[0-9a-f]{64}", "0".repeat(64));

@@ -9,7 +9,6 @@ import java.nio.file.LinkOption;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
-import java.nio.file.attribute.UserPrincipal;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -77,11 +76,14 @@ public record InstallRecord(Path launcher, String version, String line, String i
         return (xdg != null ? xdg : Path.of(userHome).resolve(".local").resolve("share")).resolve("fornax");
     }
 
-    /** {@code s}, stripped, as a path if it is a full one; else null. */
+    /**
+     * {@code s} as a path if it is a full one; else null. Not stripped: install.sh takes a variable as it is, so
+     * {@code " /opt/fx"} is a folder under the one it is run in, never {@code /opt/fx}.
+     */
     public static Path absolute(String s) {
         if (s == null || s.isBlank()) return null;
         try {
-            Path p = Path.of(s.strip());
+            Path p = Path.of(s);
             return p.isAbsolute() ? p : null;
         } catch (InvalidPathException e) {
             return null;
@@ -114,16 +116,8 @@ public record InstallRecord(Path launcher, String version, String line, String i
         var before = Files.readAttributes(at, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
         if (!before.isRegularFile()) throw new IllegalArgumentException("isn't a regular file");
         if (posix) {
-            Map<String, Object> a = Files.readAttributes(at, "unix:uid,mode,owner", LinkOption.NOFOLLOW_LINKS);
-            int uid = (Integer) a.get("uid"), mode = (Integer) a.get("mode");
-            String owner = ((UserPrincipal) a.get("owner")).getName();
-            if (!StrictModes.trustedOwner(uid, me))
-                throw new IllegalArgumentException("belongs to " + owner + ", " + StrictModes.notTrusted(me) + ": "
-                        + owner + " could name a launcher of theirs in it");
-            String who = StrictModes.who((mode & 020) != 0, (mode & 02) != 0);
-            if (who != null)
-                throw new IllegalArgumentException("can be written by " + who + ", who could name a launcher of theirs "
-                        + "in it: chmod " + StrictModes.chmodWho(who) + "-w " + at);
+            String why = StrictModes.unsafeFile(at, me, "name a launcher of theirs in it");
+            if (why != null) throw new IllegalArgumentException(why);
         }
         byte[] content;
         try (InputStream in = Files.newInputStream(at, LinkOption.NOFOLLOW_LINKS)) {
@@ -160,7 +154,7 @@ public record InstallRecord(Path launcher, String version, String line, String i
         Path launcher = absolute(string(m, "launcher"));
         if (launcher == null) throw new IllegalArgumentException("names no launcher by its full path");
         String by = string(m, "installedBy");
-        if (by != null && !INSTALLER.matcher(by).matches()) by = null;
+        if (!installer(by)) by = null;
         return new InstallRecord(launcher, string(m, "version"), string(m, "line"), by);
     }
 
@@ -169,6 +163,12 @@ public record InstallRecord(Path launcher, String version, String line, String i
      * says it on; anything else is read as none rather than repeated.
      */
     private static final Pattern INSTALLER = Pattern.compile("[a-z0-9][a-z0-9.+-]{0,31}");
+
+    /**
+     * Whether {@code name} is an installer's short name, as {@link #installedBy} is kept and the server's
+     * {@code GET /v1/info} takes one: 1 to 32 lower-case letters, digits, {@code .}, {@code +} or {@code -}.
+     */
+    public static boolean installer(String name) { return name != null && INSTALLER.matcher(name).matches(); }
 
     /** {@code m}'s string {@code key}, or null when it is absent or null. */
     private static String string(Map<String, Object> m, String key) {

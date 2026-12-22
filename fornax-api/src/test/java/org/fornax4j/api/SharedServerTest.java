@@ -505,7 +505,7 @@ class SharedServerTest {
 
         Files.setPosixFilePermissions(link, PosixFilePermissions.fromString("rwxrwx---"));
         e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env()));
-        assertTrue(e.getMessage().contains("as group can write it"), e.getMessage());
+        assertTrue(e.getMessage().contains("as it can be written by group"), e.getMessage());
         Files.setPosixFilePermissions(link, PosixFilePermissions.fromString("rwx------"));
 
         Path shared = Files.createDirectories(tmp.resolve("shared"));
@@ -700,7 +700,7 @@ class SharedServerTest {
         Files.setPosixFilePermissions(recorded, PosixFilePermissions.fromString("rwxrwx---"));
         e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env()));
         assertTrue(e.getMessage().contains("refused the launcher the install record " + file + " names, " + recorded
-                + ", as group can write it"), e.getMessage());
+                + ", as it can be written by group"), e.getMessage());
         Path app = launcher(tmp.resolve("app/fornax"), serves(0));
         assertEquals(app, SharedServer.launcher(app, env()), "the app's own in its place");
         assertFalse(ran(recorded));

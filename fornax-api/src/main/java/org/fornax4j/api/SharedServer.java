@@ -19,9 +19,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.attribute.UserPrincipal;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -249,18 +247,8 @@ public final class SharedServer {
         if (!p.getFileSystem().supportedFileAttributeViews().contains("unix")) return null;
         int me = StrictModes.processUid();
         try {
-            Path real = StrictModes.walk(p, me, LAUNCHER_FILE);
-            Map<String, Object> a = Files.readAttributes(real, "unix:uid,mode,owner", LinkOption.NOFOLLOW_LINKS);
-            int uid = (Integer) a.get("uid"), mode = (Integer) a.get("mode");
-            String owner = ((UserPrincipal) a.get("owner")).getName();
-            if (!StrictModes.trustedOwner(uid, me))
-                return "as it belongs to " + owner + ", " + StrictModes.notTrusted(me) + ": " + owner + " could change "
-                        + "what it runs";
-            String who = StrictModes.who((mode & 020) != 0, (mode & 02) != 0);
-            if (who != null)
-                return "as " + who + " can write it, and could change what it runs: chmod " + StrictModes.chmodWho(who)
-                        + "-w " + real;
-            return null;
+            String why = StrictModes.unsafeFile(StrictModes.walk(p, me, LAUNCHER_FILE), me, "change what it runs");
+            return why == null ? null : "as it " + why;
         } catch (IllegalArgumentException e) {
             return "as it " + e.getMessage();
         } catch (IOException | UnsupportedOperationException | SecurityException e) {
