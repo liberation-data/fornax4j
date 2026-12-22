@@ -733,11 +733,12 @@ if out=$(lint "$d/nomarkers.sh"); then bad "a file without the layer's markers p
 # Every workflow step that runs central.sh or natives-central.sh runs it as /usr/bin/bash <script>, so a bash earlier on
 # PATH can't stand in (central.sh's threat line). wf_bad <dir> prints each line of <dir>'s workflows that names either
 # script any other way, once comments (whole-line, or from " #" on), path filters ("- <path>" alone on a line) and
-# shellcheck lines are set aside. It reads strictly: any other mention fails, an echo of the name included.
+# lines that run shellcheck and nothing else are set aside. /usr/bin/bash counts only as a word of its own, so
+# $X/usr/bin/bash doesn't. It reads strictly: any other mention fails, an echo of the name included.
 wf_bad() {
   awk '{ l = $0; sub(/(^|[[:space:]])#.*/, "", l)
-    if (l ~ /^[[:space:]]*- [^[:space:]]+[[:space:]]*$/ || l ~ /^[[:space:]]*(- )?(run: )?shellcheck /) next
-    gsub(/\/usr\/bin\/bash (\.github\/scripts\/central|scripts\/natives-central)\.sh( |$)/, "", l)
+    if (l ~ /^[[:space:]]*- [^[:space:]]+[[:space:]]*$/ || l ~ /^[[:space:]]*(- )?(run: )?shellcheck [^;&|`$]*$/) next
+    gsub(/(^|[[:space:];&|(`])\/usr\/bin\/bash (\.github\/scripts\/central|scripts\/natives-central)\.sh( |$)/, "", l)
     if (l ~ /(^|[^[:alnum:]_])(natives-)?central\.sh/) print FILENAME ":" FNR ": " $0 }' "$1"/.github/workflows/*.y*ml
 }
 wf=$(wf_bad "$(cd "$here/../.." && pwd)")
@@ -763,10 +764,16 @@ wf_must fail a.yml '        run: /usr/bin/bash -c true; scripts/natives-central.
 wf_must fail a.yml 'run: /usr/bin/bash scripts/natives-central.sh natives check; scripts/natives-central.sh x'
 wf_must fail a.yml '        run: /usr/bin/bash scripts/natives-central.sh.bak natives check'
 wf_must fail a.yml '        run: echo "scripts/natives-central.sh"'
+wf_must fail a.yml '        run: $D/usr/bin/bash scripts/natives-central.sh natives check'
+wf_must fail a.yml '        run: ./x/usr/bin/bash .github/scripts/central.sh exists org.fornax4j fornax-cli "$V"'
+wf_must fail a.yml '        run: /usr/bin/bashx scripts/natives-central.sh natives check'
+wf_must fail a.yml '        run: shellcheck scripts/natives-central.sh; scripts/natives-central.sh natives check'
+wf_must fail a.yml '        run: shellcheck scripts/natives-central.sh && scripts/natives-central.sh natives check'
 wf_must fail a.yaml '      - run: scripts/natives-central.sh natives check'
 wf_must fail a.yml $'      - run: |\n          set -e\n          scripts/natives-central.sh natives check'
 wf_must pass a.yml '      - run: /usr/bin/bash scripts/natives-central.sh natives check'
 wf_must pass a.yml '          pins=$(/usr/bin/bash scripts/natives-central.sh natives pins "$RUNNER_TEMP/m2")'
+wf_must pass a.yml '        run: set -e; /usr/bin/bash scripts/natives-central.sh natives check'
 wf_must pass a.yml '      - scripts/natives-central.sh'
 wf_must pass a.yml '# them at artifact.version (scripts/natives-central.sh, RELEASING.md)'
 wf_must pass a.yml '      # .github/scripts/central.sh does each step'
