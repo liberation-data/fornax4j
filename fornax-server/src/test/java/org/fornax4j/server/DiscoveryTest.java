@@ -320,6 +320,13 @@ class DiscoveryTest {
         for (String secret : List.of(token, token.substring(0, 12), "sk-own-key-123", data.toString(),
                 data.toRealPath().toString(), System.getProperty("user.home")))
             assertFalse(r.body().contains(secret), secret + " in " + r.body());
+        // a web page holding the token is still refused, before the route: the Origin check is every route's
+        var page = http.send(HttpRequest.newBuilder(URI.create(server.url() + "/info"))
+                .header("Authorization", "Bearer " + token).header("Origin", "https://page.example").build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(403, page.statusCode(), page.body());
+        assertFalse(page.body().contains("\"installed\""), "the refusal, not the answer: " + page.body());
+        assertTrue(page.headers().firstValue("Access-Control-Allow-Origin").isEmpty(), page.headers().toString());
     }
 
     /**
