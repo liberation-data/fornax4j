@@ -96,10 +96,12 @@ fetch() {
     esac
 }
 
+# sha256 FILE: FILE's SHA-256, in hex. Read from stdin, so each tool prints the hash then a name of its own ("  -",
+# " *stdin"): given the path, GNU sha256sum escapes a name with a backslash in it, and puts a \ before the hash.
 sha256() {
-    if has sha256sum; then sha256sum "$1" | cut -d ' ' -f 1
-    elif has shasum; then shasum -a 256 "$1" | cut -d ' ' -f 1
-    elif has openssl; then openssl dgst -sha256 -r "$1" | cut -d ' ' -f 1
+    if has sha256sum; then sha256sum < "$1" | cut -d ' ' -f 1
+    elif has shasum; then shasum -a 256 < "$1" | cut -d ' ' -f 1
+    elif has openssl; then openssl dgst -sha256 -r < "$1" | cut -d ' ' -f 1
     else die "needs sha256sum, shasum or openssl to check the download"
     fi
 }
