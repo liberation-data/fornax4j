@@ -294,8 +294,8 @@ Contents read and write. It expires on 2027-12-15: renew it before then, or the 
 and nowhere else ([#1170](https://github.com/liberation-data/fornax4j/issues/1170)): only the publish job, once a
 maintainer approves it, can read them. CI's `secrets-scope.py` fails a pull request in which any other job reads
 them, or the publish job reads them, or the signing key, other than as an `env:` value written exactly
-`${{ needs.version.outputs.dry_run != 'true' && secrets.<NAME> || '' }}`, the complement of its `environment:`
-expression, so a dry run gets them empty even while a repository copy exists (a copy put back by `gh secret set`
+`${{ needs.version.outputs.dry_run != 'true' && secrets.<NAME> || '' }}`, on the same condition as its
+`environment:` expression, so a dry run gets them empty even while a repository copy exists (a copy put back by `gh secret set`
 without `--env`, say). It catches a mistake, and is no boundary against a change written to get past it, as a pull request can change
 the check too: the boundary is the environment itself, its branch policy (main and `v*` tags) and its required
 reviewer. A dry run skips the environment, so it never has the token and can't show that it works.

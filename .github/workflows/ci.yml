@@ -147,7 +147,8 @@ jobs:
           shellcheck -S warning .github/scripts/signing-key.sh .github/scripts/signing-key-test.sh
           .github/scripts/signing-key-test.sh
 
-      # The Central Portal token is the release environment's alone (#1170): no job outside it reads it. The check
+      # The Central Portal token (#1170) and the signing key (#1171) are the release environment's alone: no job outside
+      # it reads them, and the publish job, outside it on a dry run, reads them only in a form empty then. The check
       # parses the workflows with PyYAML: the runner's, else Ubuntu's own package (never pip).
       - name: Check the release environment's secrets stay in it
         run: |

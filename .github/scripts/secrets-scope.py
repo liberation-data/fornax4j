@@ -117,8 +117,9 @@ def unguarded_in_dry_run(name, job, cond):
     form = re.compile(r"\$\{\{\s*" + re.escape(cond) + r"\s*!=\s*'true'\s*&&\s*secrets\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)"
                       r"\s*\|\|\s*''\s*\}\}", re.IGNORECASE)
     errors = []
+    # steps that aren't a list (no workflow GitHub runs) stay in the job's own part, so every string is still read
     steps = job.get("steps") if isinstance(job.get("steps"), list) else []
-    parts = [(f"job {name}", {k: v for k, v in job.items() if k != "steps"})]
+    parts = [(f"job {name}", {k: v for k, v in job.items() if k != "steps" or not steps})]
     for i, step in enumerate(steps, 1):
         label = step.get("name") if isinstance(step, dict) and isinstance(step.get("name"), str) else f"step {i}"
         parts.append((f"job {name}, {label}", step))

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # secrets-scope.py on workflows made up here: a release-environment secret read in the environment passes; read in a
 # job outside it, outside any job, or through secrets: inherit, secrets[...] or toJSON(secrets), fails, naming the file
-# and job; and this repository's own workflows pass.
+# and job; in a job whose environment is release.yml's conditional form, only an env: value in the exact dry-run-empty
+# form passes (#1171); and this repository's own workflows pass.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
@@ -180,11 +181,25 @@ no $'      - env:\n          K:\n            - ${{ '"$C"$' != \'true\' && secret
 # ... an unnamed step is named by its place; a job-level read is the job's
 no $'      - run: true\n      - run: echo ${{ secrets.SIGNING_KEY }}' "job publish, step 2 reads SIGNING_KEY"
 no $'      - run: true\n    env:\n      K: ${{ secrets.SIGNING_KEY }}' "job publish reads SIGNING_KEY on a dry run too"
+# ... a block scalar is its text: the form and a line break passes, a second line reading one fails
+ok $'      - env:\n          K: |\n            ${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY || \'\' }}\n        run: true'
+no $'      - env:\n          K: >\n            ${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY || \'\' }}\n            ${{ secrets.SIGNING_PASSWORD }}\n        run: true' "reads SIGNING_PASSWORD on a dry run too"
+# ... a container's or a service's env: is an env: too; a with: input named env, or ENV:, isn't
+ok $'      - run: true\n    container:\n      image: x\n      env:\n        K: ${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY || \'\' }}'
+ok $'      - run: true\n    services:\n      db:\n        image: x\n        env:\n          K: ${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY || \'\' }}'
+no $'      - uses: x/y@v1\n        with:\n          env: ${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY || \'\' }}'
+no $'      - ENV:\n          K: ${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY || \'\' }}\n        run: true'
+# ... a plain read merged or aliased into an env: is read where it lands, and where it's written
+no $'      - x: &k\n          K: ${{ secrets.SIGNING_KEY }}\n        env:\n          <<: *k\n        run: true'
+no $'      - x: &k ${{ secrets.SIGNING_KEY }}\n        env:\n          K: *k\n        run: true'
+# ... steps that aren't a list are still read
+wf a.yml "${cond%$'\n'}"$'\n      a: ${{ secrets.SIGNING_KEY }}'; expect 1 "job publish reads SIGNING_KEY on a dry run too"
 # ... other secrets are no business of this rule
 ok $'      - run: echo ${{ secrets.GITHUB_TOKEN }}'
 # an environment naming release in any other form is one this can't follow, read or not
 for e in "\${{ inputs.dry && '' || 'release' }}" "\${{ needs.version.outputs.dry_run == 'false' && 'release' || '' }}" \
-    "\${{ needs.version.outputs.dry_run != 'true' && 'release' || 'other' }}" "\${{ 'release' }}" "x \${{ needs.version.outputs.dry_run != 'true' && 'release' || '' }}"; do
+    "\${{ needs.version.outputs.dry_run != 'true' && 'release' || 'other' }}" "\${{ 'release' }}" \
+    "\${{ needs['version'].outputs.dry_run != 'true' && 'release' || '' }}" "x \${{ needs.version.outputs.dry_run != 'true' && 'release' || '' }}"; do
   wf a.yml "  publish:
     environment: \"$e\"
     steps:
