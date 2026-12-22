@@ -166,6 +166,14 @@ wf a.yml "$cond"$'      - run: echo ${{ env.NOT_DRY_RUN != \'true\' && secrets.S
 expect 1 "reads SIGNING_KEY on a dry run too"
 wf a.yml "$cond"$'      - if: steps.p.outputs.NOT_DRY_RUN != \'true\'\n        run: echo ${{ secrets.SIGNING_KEY }}'
 expect 1 "reads SIGNING_KEY on a dry run too"
+# ... nor a guard that isn't an operand of its own: after ! or ==, it is true on a dry run too
+wf a.yml "$cond"$'      - run: echo ${{ !env.DRY_RUN != \'true\' && secrets.SIGNING_KEY }}'
+expect 1 "reads SIGNING_KEY on a dry run too"
+wf a.yml "$cond"$'      - run: echo ${{ \'x\' == env.DRY_RUN != \'true\' && secrets.SIGNING_KEY }}'
+expect 1 "reads SIGNING_KEY on a dry run too"
+# ... nor an if: with text around a ${{ }}: it is a string, so always true
+wf a.yml "$cond"$'      - if: env.DRY_RUN != \'true\' && ${{ always() }}\n        run: echo ${{ secrets.SIGNING_KEY }}'
+expect 1 "reads SIGNING_KEY on a dry run too"
 # ... an if: that || joins the guard to the rest runs on a dry run when the rest is true: not guarded
 wf a.yml "$cond"$'      - if: env.DRY_RUN != \'true\' || always()\n        run: echo ${{ secrets.SIGNING_KEY }}'
 expect 1 "reads SIGNING_KEY on a dry run too"

@@ -43,9 +43,10 @@ EXPR = re.compile(r"\$\{\{((?:'[^']*'|[^'}]|\}(?!\}))*)\}\}")
 OPAQUE = re.compile(r"(?<![A-Za-z0-9_.])secrets(?!\s*\.\s*[A-Za-z_])", re.IGNORECASE)
 RELEASE = re.compile(r"(?<![a-z0-9_-])release(?![a-z0-9_-])")
 # a dry run's guard, env.DRY_RUN != 'true': a term of a step's `if:` (guards), or just before the read, as
-# `env.DRY_RUN != 'true' && secrets.<NAME> || ...`
+# `env.DRY_RUN != 'true' && secrets.<NAME> || ...`, the guard starting an operand: after ${{, (, a comma, && or || (after
+# ! or ==, `!env.DRY_RUN != 'true'` and `'x' == env.DRY_RUN != 'true'` are true on a dry run too)
 NOT_DRY = re.compile(r"env\s*\.\s*DRY_RUN\s*!=\s*'true'", re.IGNORECASE)
-GUARD_BEFORE = re.compile(r"(?<![A-Za-z0-9_.])env\s*\.\s*DRY_RUN\s*!=\s*'true'\s*&&\s*$", re.IGNORECASE)
+GUARD_BEFORE = re.compile(r"(?:\$\{\{|[(,]|&&|\|\|)\s*env\s*\.\s*DRY_RUN\s*!=\s*'true'\s*&&\s*$", re.IGNORECASE)
 # an expression's tokens: '...' literals, && and ||, parentheses, and the text between
 TOKEN = re.compile(r"'[^']*'|&&|\|\||[()]|[^'()&|]+|[&|]")
 
@@ -93,6 +94,8 @@ def guards(cond):
     """Whether a step's `if:` keeps a dry run out: env.DRY_RUN != 'true' is the whole of it, or one of its &&-joined
     terms, and no || joins it to the rest (in `a || b` either lets the step run; one inside parentheses is the term's)."""
     m = EXPR.fullmatch(cond.strip())
+    if not m and "${{" in cond:   # text around a ${{ }} makes the if: a string, true whatever it says
+        return False
     terms, cur, depth = [], "", 0
     for t in TOKEN.findall(m.group(1) if m else cond):
         depth += (t == "(") - (t == ")")
