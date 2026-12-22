@@ -46,21 +46,37 @@ class DetachTest {
 
     Path data() { return tmp.resolve("data"); }
 
-    /** A finished {@code fornax args}: its exit code and output (stderr in it). */
-    record Run(int code, String out) {}
+    /** A finished {@code fornax args}: its exit code, stdout, stderr, and how long it took. */
+    record Run(int code, String out, String err, java.time.Duration took) {
+        /** Both, for a failed assertion's message. */
+        @Override public String toString() { return "exit " + code + "\nstdout:\n" + out + "stderr:\n" + err; }
+    }
 
     /** Runs {@code fornax args} in its own JVM to its end, as an app would, recording the server it names. */
     Run fornax(String... args) throws Exception {
         var pb = ChildJvm.builder(tmp, Main.class.getName());
         pb.command().addAll(List.of(args));
+        return finish(pb);
+    }
+
+    /** Runs {@code pb} with stdout and stderr apart, to its end. */
+    Run finish(ProcessBuilder pb) throws Exception {
+        Path errFile = Files.createTempFile(tmp, "stderr", ".txt");
+        pb.redirectErrorStream(false).redirectError(errFile.toFile());
+        long t0 = System.nanoTime();
         Process p = pb.start();
         try {
             var out = new StringBuffer();
             Thread reader = ChildJvm.read(p, out, null, new java.util.concurrent.CompletableFuture<>());
             assertTrue(p.waitFor(3, TimeUnit.MINUTES), out::toString);
             assertTrue(reader.join(java.time.Duration.ofSeconds(10)), out::toString);
+            var took = java.time.Duration.ofNanos(System.nanoTime() - t0);
             ServerDiscovery.read(ServerDiscovery.file(data())).ifPresent(s -> started.add(s.pid()));
-            return new Run(p.exitValue(), out.toString());
+            String err = Files.readString(errFile);
+            // a child named in a refusal (one still starting, say) is stopped after the test too
+            var named = java.util.regex.Pattern.compile("\\(pid (\\d+)\\)").matcher(err);
+            while (named.find()) started.add(Long.parseLong(named.group(1)));
+            return new Run(p.exitValue(), out.toString(), err, took);
         } finally {
             // a command that didn't end (a test that timed out) still has its server as a child, before it is killed
             p.descendants().forEach(d -> started.add(d.pid()));
@@ -71,12 +87,14 @@ class DetachTest {
     @Test
     void theServerOutlivesTheCommandThatStartedIt() throws Exception {
         Run run = fornax("server", "--port", "0", "--detach");
-        assertEquals(0, run.code(), run.out());
-        var s = ServerDiscovery.find(data()).orElseThrow(() -> new AssertionError(run.out()));   // it attests
+        assertEquals(0, run.code(), run::toString);
+        var s = ServerDiscovery.find(data()).orElseThrow(() -> new AssertionError(run));   // it attests
         Path log = ServerDiscovery.hostDir(data().toAbsolutePath()).resolve(Detach.LOG_NAME);
-        assertEquals(List.of("serving at " + s.openAiBase() + " (pid " + s.pid() + "), detached; its log is " + log),
-                run.out().lines().toList());
-        assertTrue(ProcessHandle.of(s.pid()).map(ProcessHandle::isAlive).orElse(false), run.out());
+        // stdout: the URL, as a server in the foreground prints it, then the pid; the words on stderr
+        assertEquals(List.of(s.openAiBase().toString(), "pid " + s.pid()), run.out().lines().toList());
+        assertTrue(run.err().contains("[fornax] serving at " + s.openAiBase() + " (pid " + s.pid() + "), detached; "
+                + "its log is " + log), run::toString);
+        assertTrue(ProcessHandle.of(s.pid()).map(ProcessHandle::isAlive).orElse(false), run::toString);
         // the command has ended (fornax waited for it) and the server still answers
         Thread.sleep(500);
         assertEquals(s.pid(), ServerDiscovery.find(data()).orElseThrow().pid());
@@ -86,7 +104,7 @@ class DetachTest {
     @EnabledOnOs(value = OS.LINUX, disabledReason = "read from /proc")
     void itRunsInASessionOfItsOwnWithStdinFromDevNull() throws Exception {
         Run run = fornax("server", "--port", "0", "--detach");
-        assertEquals(0, run.code(), run.out());
+        assertEquals(0, run.code(), run::toString);
         long pid = ServerDiscovery.find(data()).orElseThrow().pid();
         long sid = session(pid);
         assertNotEquals(session(ProcessHandle.current().pid()), sid);
@@ -107,12 +125,13 @@ class DetachTest {
     @Test
     void aSecondDetachForTheSameDataDirectoryExits3NamingTheFirst() throws Exception {
         Run first = fornax("server", "--port", "0", "--detach");
-        assertEquals(0, first.code(), first.out());
+        assertEquals(0, first.code(), first::toString);
         var s = ServerDiscovery.find(data()).orElseThrow();
         Run second = fornax("server", "--port", "0", "--detach");
-        assertEquals(Server.ALREADY_RUNNING, second.code(), second.out());
+        assertEquals(Server.ALREADY_RUNNING, second.code(), second::toString);
         String named = "a Fornax4j server is already running at " + s.url() + " (pid " + s.pid() + ")";
-        assertTrue(second.out().contains(named), second.out());
+        assertTrue(second.err().contains(named), second::toString);
+        assertEquals("", second.out());
         assertEquals(s.pid(), ServerDiscovery.find(data()).orElseThrow().pid());   // the first is untouched
     }
 
@@ -124,7 +143,7 @@ class DetachTest {
         Files.writeString(log, "an earlier server's line\n");
         Files.setPosixFilePermissions(log, PosixFilePermissions.fromString("rw-r--r--"));
         Run run = fornax("server", "--port", "0", "--detach");
-        assertEquals(0, run.code(), run.out());
+        assertEquals(0, run.code(), run::toString);
         assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(log));
         String text = Files.readString(log);
         assertTrue(text.startsWith("an earlier server's line\n"), text);
@@ -132,11 +151,47 @@ class DetachTest {
     }
 
     @Test
+    void aLogOverTheCapIsSetAsideAsServerLog1() throws Exception {
+        Path hostDir = Files.createDirectories(tmp.resolve("hosts").resolve("box"));
+        Path log = hostDir.resolve(Detach.LOG_NAME), old = hostDir.resolve(Detach.LOG_NAME + ".1");
+        Files.writeString(old, "the log before last\n");
+        try (var f = new java.io.RandomAccessFile(log.toFile(), "rw")) { f.setLength(Detach.LOG_CAP + 1); }
+        Files.setPosixFilePermissions(log, PosixFilePermissions.fromString("rw-r--r--"));
+        assertEquals(log, Detach.log(hostDir));
+        assertEquals(0, Files.size(log), "a new one begun");
+        assertEquals(Detach.LOG_CAP + 1, Files.size(old), "the one over the cap, in place of the one before");
+        assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(old));
+        assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(log));
+        // at the cap, it is kept and appended to
+        Files.delete(log);
+        try (var f = new java.io.RandomAccessFile(log.toFile(), "rw")) { f.setLength(Detach.LOG_CAP); }
+        Detach.log(hostDir);
+        assertEquals(Detach.LOG_CAP, Files.size(log));
+        assertEquals(Detach.LOG_CAP + 1, Files.size(old));
+    }
+
+    @Test
+    void aLogOverTheCapIsNeverRenamedOverALinksTarget() throws Exception {
+        // a link at server.log.1 is replaced by the rename, as a name; what it points to is left alone
+        Path hostDir = Files.createDirectories(tmp.resolve("hosts").resolve("box"));
+        Path target = Files.writeString(tmp.resolve("elsewhere"), "mine");
+        Path old = hostDir.resolve(Detach.LOG_NAME + ".1");
+        Files.createSymbolicLink(old, target);
+        try (var f = new java.io.RandomAccessFile(hostDir.resolve(Detach.LOG_NAME).toFile(), "rw")) {
+            f.setLength(Detach.LOG_CAP + 1);
+        }
+        Detach.log(hostDir);
+        assertFalse(Files.isSymbolicLink(old));
+        assertEquals(Detach.LOG_CAP + 1, Files.size(old));
+        assertEquals("mine", Files.readString(target));
+    }
+
+    @Test
     @EnabledOnOs(value = OS.LINUX, disabledReason = "read from /proc")
     void theKeyReachesTheServerThroughItsEnvironmentNotItsCommandLine() throws Exception {
         String key = "detach-test-key-1188";
         Run run = fornax("server", "--port", "0", "--detach", "--api-key=" + key, "--data-dir", data().toString());
-        assertEquals(0, run.code(), run.out());
+        assertEquals(0, run.code(), run::toString);
         long pid = ServerDiscovery.find(data()).orElseThrow().pid();
         String cmdline = Files.readString(Path.of("/proc", Long.toString(pid), "cmdline")).replace('\0', ' ');
         assertFalse(cmdline.contains(key), cmdline);
@@ -177,10 +232,11 @@ class DetachTest {
     void aServerThatFailsToStartGivesItsCodeAndTheEndOfItsLog() throws Exception {
         Path keys = tmp.resolve("no-such-keys-file");
         Run run = fornax("server", "--port", "0", "--detach", "--keys", keys.toString());
-        assertNotEquals(0, run.code(), run.out());
-        assertTrue(run.out().contains("before serving; the end of its log"), run.out());
-        assertTrue(run.out().contains(keys.toString()), run.out());   // the server's own reason, from the log
-        assertTrue(ServerDiscovery.find(data()).isEmpty(), run.out());
+        assertEquals(1, run.code(), run::toString);
+        assertTrue(run.err().contains("exited with code 1 before serving; the end of its log"), run::toString);
+        assertTrue(run.err().contains(keys.toString()), run::toString);   // the server's own reason, from the log
+        assertEquals("", run.out());
+        assertTrue(ServerDiscovery.find(data()).isEmpty(), run::toString);
     }
 
     ByteArrayOutputStream out = new ByteArrayOutputStream(), err = new ByteArrayOutputStream();
@@ -204,14 +260,44 @@ class DetachTest {
     }
 
     @Test
-    void aHostTheServerWritesNoDiscoveryFileForIsRefused() throws Exception {
-        // it would serve, but this command would wait for a server.json that never comes
-        assertEquals(2, run("server", "--detach", "--host", "127.0.0.2", "--data-dir", data().toString()));
-        assertTrue(err.toString().contains("--detach needs the discovery file, which a server on --host 127.0.0.2"),
-                err.toString());
+    void aHostTheServerWritesNoDiscoveryFileForFailsTheChildAtOnce() throws Exception {
+        // the server's own rule, required in the child: it fails at build, rather than serve where nothing looks, and
+        // this command says so as soon as it exits, not when the wait ends
+        Run run = fornax("server", "--port", "0", "--detach", "--host", "127.0.0.2", "--api-key", "sk-detach-1188");
+        assertEquals(1, run.code(), run::toString);
+        assertTrue(run.err().contains("exited with code 1 before serving; the end of its log"), run::toString);
+        assertTrue(run.err().contains("can't listen on 127.0.0.2, where it writes none"), run::toString);
+        assertTrue(run.took().compareTo(java.time.Duration.ofSeconds(60)) < 0, run.took() + "\n" + run);
+        assertTrue(ServerDiscovery.find(data()).isEmpty(), run::toString);
+    }
+
+    @Test
+    void theWaitIsAWholeNumberOfSecondsForDetach() {
+        for (String bad : List.of("0", "-5", "two", "1.5", "")) {
+            assertEquals(2, run("server", "--detach", "--wait", bad, "--data-dir", data().toString()), bad);
+            assertTrue(err.toString().contains("--wait must be"), err.toString());
+        }
+        assertEquals(2, run("server", "--wait", "5", "--data-dir", data().toString()));
+        assertTrue(err.toString().contains("give it with --detach"), err.toString());
         assertFalse(Files.exists(data()));
-        for (String host : List.of("127.0.0.1", "::1", "0.0.0.0"))
-            Detach.checkHost(host, java.net.InetAddress.getByName(host));
+        Args a = Args.parse(List.of("--detach", "--wait=7"), Server.OPTIONS, Server.FLAGS);
+        assertEquals(java.time.Duration.ofSeconds(7), Detach.waitOption(a));
+        assertEquals(Detach.WAIT, Detach.waitOption(Args.parse(List.of("--detach"), Server.OPTIONS, Server.FLAGS)));
+        assertEquals(List.of("server"), Detach.serverArgs(a));   // the wait is this command's, not the server's
+    }
+
+    @Test
+    void aChildStillStartingWhenTheWaitEndsExits4AndGoesOn() throws Exception {
+        // a lock held without a server.json keeps the child waiting (10 s) for it: longer than a 1 s wait
+        Path hostDir = Detach.log(ServerDiscovery.hostDir(data().toAbsolutePath())).getParent();
+        try (var ch = java.nio.channels.FileChannel.open(hostDir.toRealPath().resolve("server.lock"),
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)) {
+            ch.lock();
+            Run run = fornax("server", "--port", "0", "--detach", "--wait", "1");
+            assertEquals(Detach.STILL_STARTING, run.code(), run::toString);
+            assertTrue(run.err().contains("is still starting after 1 s, and goes on"), run::toString);
+            assertEquals("", run.out());
+        }
     }
 
     @Test
@@ -222,8 +308,8 @@ class DetachTest {
                 java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)) {
             ch.lock();   // released as the channel closes
             Run run = fornax("server", "--port", "0", "--detach");
-            assertEquals(Server.ALREADY_RUNNING, run.code(), run.out());
-            assertTrue(run.out().contains("exited with code 3 before serving; the end of its log"), run.out());
+            assertEquals(Server.ALREADY_RUNNING, run.code(), run::toString);
+            assertTrue(run.err().contains("exited with code 3 before serving; the end of its log"), run::toString);
         }
     }
 
@@ -237,6 +323,68 @@ class DetachTest {
         Detach.check(a, "Mac OS X");
         assertThrows(UsageException.class, () -> Detach.check(Args.parse(List.of("--detach", "--no-discovery"),
                 Server.OPTIONS, Server.FLAGS), "Windows 11"));   // a usage mistake anywhere comes first
+    }
+
+    @Test
+    void throughALauncherTheChildIsTheLauncherWithTheServersOptions() throws Exception {
+        Path launcher = Files.writeString(tmp.resolve("fornax"), "#!/bin/sh\n");
+        Args a = Args.parse(List.of("--port", "0", "--detach", "--wait", "9", "--api-key", "k"), Server.OPTIONS,
+                Server.FLAGS, Server.SHORT);
+        assertNull(Detach.launcher(launcher.toString()), "not executable");
+        Files.setPosixFilePermissions(launcher, PosixFilePermissions.fromString("rwx------"));
+        assertEquals(launcher, Detach.launcher(launcher.toString()));
+        assertNull(Detach.launcher(tmp.resolve("gone").toString()));
+        assertNull(Detach.launcher("fornax"), "relative: the child may not be where this started");
+        assertNull(Detach.launcher(null));
+        List<String> cmd = Detach.command(a, launcher);
+        assertTrue(cmd.get(0).endsWith("/nohup"), cmd.toString());
+        assertEquals(List.of(launcher.toString(), "server", "--port=0"), cmd.subList(1, cmd.size()));
+        // without one, this JVM's own command line, its child property on it
+        List<String> own = Detach.command(a, null);
+        assertTrue(own.contains("-D" + Detach.CHILD_PROPERTY + "=true"), own.toString());
+        assertEquals(Main.class.getName(), own.get(own.size() - 3));
+    }
+
+    @Test
+    void theChildsEnvironmentTellsTheLauncherItIsTheChild() {
+        var env = new java.util.HashMap<>(java.util.Map.of("JAVA_OPTS", "-Xmx2g", "FORNAX_OPTS", "-Dx=1",
+                "FORNAX_JAVA", "/j/bin/java", "FORNAX_CLI_LIB", "/lib", "JAVA_TOOL_OPTIONS", "-agentlib:jdwp",
+                "_JAVA_OPTIONS", "-Dy", "JDK_JAVA_OPTIONS", "-Dz", Detach.CHILD_ENV, "1"));
+        Detach.environment(env, true, Path.of("/d"), "sk-k");
+        assertEquals(java.util.Map.of("JAVA_OPTS", "-Xmx2g", "FORNAX_OPTS", "-Dx=1", "FORNAX_JAVA", "/j/bin/java",
+                "FORNAX_CLI_LIB", "/lib", Detach.CHILD_ENV, "1", ServerDiscovery.DATA_DIR_ENV, "/d",
+                "FORNAX_API_KEY", "sk-k"), env);
+        // not through a launcher, the property on the command line says it, and a stray variable is dropped
+        env.put(Detach.CHILD_ENV, "1");
+        Detach.environment(env, false, Path.of("/d"), null);
+        assertFalse(env.containsKey(Detach.CHILD_ENV));
+    }
+
+    @Test
+    @EnabledOnOs(value = OS.LINUX, disabledReason = "read from /proc")
+    void throughTheShippedLauncherTheChildTakesItsOptionsFromTheEnvironment() throws Exception {
+        // bin/fornax as installed, reached through a link on PATH: the child is started through it again
+        Path shipped = LauncherTest.install().resolve("bin/fornax").toAbsolutePath();
+        Path onPath = Files.createDirectories(tmp.resolve("bin")).resolve("fornax");
+        Files.createSymbolicLink(onPath, shipped);
+        var pb = ChildJvm.builder(tmp);
+        pb.command().clear();
+        pb.command().addAll(List.of(onPath.toString(), "server", "--port", "0", "--detach"));
+        pb.environment().keySet().removeAll(List.of("FORNAX_JAVA", "FORNAX_CLI_LIB", "FORNAX_OPTS",
+                Detach.CHILD_ENV));
+        pb.environment().put("JAVA_HOME", Path.of(System.getProperty("java.home")).toString());
+        pb.environment().put("JAVA_OPTS", "-Dfornax.detach.test=from-env");
+        Run run = finish(pb);
+        assertEquals(0, run.code(), run::toString);
+        long pid = ServerDiscovery.find(data()).orElseThrow(() -> new AssertionError(run)).pid();
+        List<String> cmdline = List.of(Files.readString(Path.of("/proc", Long.toString(pid), "cmdline")).split("\0"));
+        assertTrue(cmdline.contains("-Dfornax.detach.test=from-env"), cmdline.toString());
+        assertTrue(cmdline.contains("-D" + Detach.LAUNCHER_PROPERTY + "=" + shipped.toRealPath()), cmdline.toString());
+        assertTrue(cmdline.contains("-D" + Detach.CHILD_PROPERTY + "=true"), cmdline.toString());
+        List<String> env = List.of(Files.readString(Path.of("/proc", Long.toString(pid), "environ")).split("\0"));
+        assertTrue(env.contains("JAVA_OPTS=-Dfornax.detach.test=from-env"), "inherited unchanged");
+        assertTrue(env.stream().noneMatch(e -> e.startsWith(Detach.CHILD_ENV + "=")), "the launcher unset it");
+        assertEquals(pid, session(pid), "it leads a session of its own");
     }
 
     @Test

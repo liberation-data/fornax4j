@@ -65,8 +65,9 @@ public final class Main {
             Map.entry("server", Server.USAGE), Map.entry("test", SmokeTest.USAGE), Map.entry("info", Info.USAGE));
 
     public static void main(String[] argv) {
-        // fornax server --detach's child: in a session of its own before anything else runs (Detach)
-        if (Boolean.getBoolean(Detach.CHILD_PROPERTY)) Detach.ownSession();
+        // fornax server --detach's launcher path and child: a child in a session of its own before anything else
+        // runs (Detach)
+        Detach.init();
         Server.httpLimits();   // before any HTTP server class loads
         // fornax server loads models in this process, so an engine's abort() would leave a core holding the prompts, the
         // models and the API key: off before any engine loads. The other commands run in the user's own terminal, at

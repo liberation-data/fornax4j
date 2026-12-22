@@ -38,15 +38,21 @@ if ! command -v "$java" > /dev/null 2>&1; then
     exit 1
 fi
 
-# The jars: by default ../lib from where this script really is (it may be reached through a symlink on PATH)
+# Where this script really is (it may be reached through a symlink on PATH), as an absolute path: the jars are by
+# default beside it, and fornax server --detach starts its server through it again, from wherever, so that server
+# picks its java, jars and options as this did
+self=$0
+while [ -h "$self" ]; do
+    target=$(ls -ld "$self" | sed 's/.* -> //')
+    case "$target" in /*) self=$target ;; *) self=$(dirname "$self")/$target ;; esac
+done
+here=$(cd "$(dirname "$self")" 2> /dev/null && pwd -P)
+if [ -n "$here" ]; then self=$here/$(basename "$self"); else self=; fi
+
+# The jars: by default ../lib from where this script really is
 lib=${FORNAX_CLI_LIB:-$FORNAX_DEFAULT_CLI_LIB}
-if [ -z "$lib" ]; then
-    self=$0
-    while [ -h "$self" ]; do
-        target=$(ls -ld "$self" | sed 's/.* -> //')
-        case "$target" in /*) self=$target ;; *) self=$(dirname "$self")/$target ;; esac
-    done
-    lib=$(cd "$(dirname "$self")/../lib" 2> /dev/null && pwd -P)
+if [ -z "$lib" ] && [ -n "$here" ]; then
+    lib=$(cd "$here/../lib" 2> /dev/null && pwd -P)
 fi
 if [ -z "$lib" ] || [ ! -d "$lib" ]; then
     echo "fornax: no folder of jars (${lib:-../lib}); set FORNAX_CLI_LIB" >&2
@@ -57,6 +63,15 @@ fi
 natives=${FORNAX_LIBRARY_PATH:-$FORNAX_DEFAULT_LIBRARY_PATH}
 if [ -n "$natives" ]; then FORNAX_LIBRARY_PATH=$natives; export FORNAX_LIBRARY_PATH; fi
 
-# FORNAX_OPTS and JAVA_OPTS are split on spaces, as in Gradle's own launchers.
+# fornax server --detach's server, started through this script (Detach.java): told so by a property, which Main reads
+# and clears, rather than by the variable, which the server and whatever it starts would inherit (a JVM can't unset
+# its own environment)
+detached=
+if [ "$FORNAX_DETACHED_CHILD" = 1 ]; then detached=-Dfornax.detached=true; fi
+unset FORNAX_DETACHED_CHILD
+
+# FORNAX_OPTS and JAVA_OPTS are split on spaces, as in Gradle's own launchers. This script's own path (if found) and
+# $detached come after them, as no user's option sets them.
 # shellcheck disable=SC2086
-exec "$java" --enable-native-access=ALL-UNNAMED $JAVA_OPTS $FORNAX_OPTS -cp "$lib/*" org.fornax4j.cli.Main "$@"
+exec "$java" --enable-native-access=ALL-UNNAMED $JAVA_OPTS $FORNAX_OPTS ${self:+"-Dfornax.launcher=$self"} $detached \
+    -cp "$lib/*" org.fornax4j.cli.Main "$@"

@@ -194,6 +194,47 @@ class DiscoveryTest {
         assertStarting(e);
     }
 
+    /**
+     * With requireDiscovery, the same file that can't be written stops the start instead: the server is closed, saying
+     * why, its lock let go, and nothing answers at its port.
+     */
+    @Test void aFileThatCantBeWrittenStopsAServerThatMustBeFound() throws Exception {
+        Files.writeString(Files.createDirectories(dir().resolve("server.json.tmp")).resolve("x"), "x");
+        var server = builder().requireDiscovery(true).build();
+        int port = server.port();
+        var e = assertThrows(IllegalStateException.class, server::start);
+        assertTrue(e.getMessage().startsWith("couldn't write " + file() + " ("), e.getMessage());
+        assertTrue(e.getMessage().endsWith("(requireDiscovery): stopped rather than serve where no client looks"),
+                e.getMessage());
+        assertFalse(logged.stream().anyMatch(l -> l.startsWith("warning: couldn't write")), logged.toString());
+        assertFalse(Files.exists(file()));
+        assertThrows(java.io.IOException.class, () -> new java.net.Socket("127.0.0.1", port).close());
+        Files.delete(dir().resolve("server.json.tmp").resolve("x"));
+        Files.delete(dir().resolve("server.json.tmp"));
+        start(builder().requireDiscovery(true));   // the lock is free, and a file that can be written is
+        assertTrue(Files.exists(file()));
+    }
+
+    /**
+     * With requireDiscovery, a host it would write no file for is refused at build, before the lock or the port is
+     * taken; without it, the same host serves, saying in the log that it writes no file (as below).
+     */
+    @Test void aServerThatMustBeFoundRefusesAHostItWritesNoFileFor() throws Exception {
+        var e = assertThrows(IllegalArgumentException.class,
+                () -> builder().host("127.0.0.2").apiKey("sk-own-key-123").requireDiscovery(true).build());
+        assertEquals("a server that clients must find by its server.json can't listen on 127.0.0.2, where it writes "
+                + "none: clients look for it at 127.0.0.1 or ::1, so listen there or on every interface (0.0.0.0)",
+                e.getMessage());
+        assertFalse(Files.exists(dir().resolve("server.lock")), "refused before the lock is taken");
+        var off = assertThrows(IllegalArgumentException.class,
+                () -> builder().discovery(false).requireDiscovery(true).build());
+        assertTrue(off.getMessage().startsWith("requireDiscovery needs discovery on"), off.getMessage());
+        // and every host it writes a file for starts as before
+        start(builder().host("0.0.0.0").apiKey("sk-own-key-123").requireDiscovery(true)).close();
+        start(builder().requireDiscovery(true));
+        assertTrue(ServerDiscovery.find(data).isPresent());
+    }
+
     /** Links planted at server.json.tmp or server.json are replaced, never written through. */
     @Test void linksInTheDataDirAreNeverWrittenThrough(@TempDir Path elsewhere) throws Exception {
         Path victim = Files.writeString(elsewhere.resolve("victim"), "mine");

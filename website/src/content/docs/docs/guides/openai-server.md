@@ -1498,11 +1498,13 @@ fornax server [-m MODEL]... [options]
                        stdin, which closes when that program ends, however it ends. A terminal,
                        /dev/null or a file as stdin is refused (Linux and macOS)
   --detach             start the server apart from this command, which waits until it serves, prints
-                       its URL and pid, and exits (0; 3 when one is running already, naming it); the
+                       its URL, then pid N, and exits: 0 serving, 3 one running already (naming it),
+                       4 still starting after --wait, 1 it failed (the end of its log shown). The
                        server goes on after whatever started it ends: in a session of its own, SIGHUP
-                       ignored, stdin /dev/null, its output appended to server.log beside server.json.
-                       Linux and macOS; not with --exit-on-stdin-eof, --no-discovery, or a --host
-                       but 127.0.0.1, ::1 or 0.0.0.0
+                       ignored, stdin /dev/null, its output appended to server.log beside server.json,
+                       set aside as server.log.1 past 10 MB. Linux and macOS; not with
+                       --exit-on-stdin-eof or --no-discovery
+  --wait N             how long --detach waits for the server to serve, in seconds (default 120)
   --shutdown-seconds N how long stopping (Ctrl-C, a signal, --exit-on-stdin-eof) waits for a model's
                        load or call under way before it exits anyway, naming the model in the log
                        (default 10)
@@ -1554,36 +1556,50 @@ when the time runs out the server logs which model it stopped waiting for (`stop
 The opposite of a child process: a server that goes on after whatever started it ends, the terminal it was typed in
 or the app that started it, for apps on the machine to share ([find the running
 server](#find-the-running-server-serverjson)). With `--detach`, `fornax server` starts the server again apart from
-itself, waits until it serves and its `server.json` names it, prints one line, and exits:
+itself, waits until it serves and its `server.json` names it, and exits. On stdout it prints the server's URL, the
+line `fornax server` prints in the foreground, then its pid as `pid N`; everything else goes to stderr:
 
 ```text
 $ fornax server --detach
-serving at http://127.0.0.1:54154/v1 (pid 41234), detached; its log is /home/me/.local/share/fornax/server/hosts/box/server.log
+[fornax] serving at http://127.0.0.1:54154/v1 (pid 41234), detached; its log is /home/me/.local/share/fornax/server/hosts/box/server.log
+http://127.0.0.1:54154/v1
+pid 41234
 ```
+
+A script takes the first line as the URL, as from a server in the foreground, and the second's number as the pid. The
+exit code says what happened:
 
 - **0:** it serves, at that URL, as that pid.
 - **3:** a server is running for the data directory already: `a Fornax4j server is already running at
-  http://127.0.0.1:54154 (pid 40001)`. Nothing is started.
-- **Anything else:** it exited before serving, with that code, and the last lines of its log are printed. One still
-  starting after 2 minutes (downloading an `-m` model, say) is left to go on, and the command exits with 1, naming
-  its pid and log.
+  http://127.0.0.1:54154 (pid 40001)`. Nothing is started. It is the code a server in the foreground exits with for
+  the same reason.
+- **4:** it is still starting when the wait ends (`--wait N` seconds, 120 by default; downloading an `-m` model, say).
+  It is left to go on: the message names its pid and log, and `server.json` names it once it serves.
+- **1:** it exited before serving. The message gives its exit code and the last lines of its log, with its reason.
+- **2:** a usage mistake, as for any command: `--detach` with `--exit-on-stdin-eof` or `--no-discovery`, or a
+  `--wait` that isn't a whole number of seconds, 1 or more.
 
 The server runs in a session of its own, with SIGHUP ignored and stdin from `/dev/null`, so a closed terminal doesn't
 stop it. Its stdout and stderr are appended to `server.log`, readable by its user alone, in this machine's folder of
-the data directory, beside `server.json`. It stops as any server does: SIGTERM (`kill PID`) or Fornax4j Studio's Stop
-server. The same java, JVM options (`FORNAX_OPTS`, `JAVA_OPTS`) and options run it, from the same working directory,
-but `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` and `JDK_JAVA_OPTIONS` aren't passed on, as their options (a debugger's port,
-say) are for one JVM. `--api-key` reaches it through its environment rather than its command line, which other users
-may read.
+the data directory, beside `server.json`. A `server.log` over 10 MB when a detached server starts is renamed to
+`server.log.1`, in place of the one there, and a new one begun: one old log is kept. A `server.log` that is a link,
+or isn't a file, is refused, as is this machine's folder of the data directory when others may write it, as the
+server refuses it for `server.json`: the refusal gives the `chmod` that fixes it. The server stops as any does:
+SIGTERM (`kill PID`) or Fornax4j Studio's Stop server.
 
-`--detach` needs the discovery file, so it is refused with `--no-discovery`, and with a `--host` the server writes
-none for: one but `127.0.0.1`, `::1` or `0.0.0.0`. It is refused with `--exit-on-stdin-eof` too, which stops the
-server when its starter goes, and when this machine's folder of the data directory is one others may write, as the
-server refuses it for `server.json`: the refusal gives the `chmod` that fixes it. It is for Linux and macOS: Windows
-refuses it, not yet available there. On
-Linux, a server started this way from a desktop app stays in that app's cgroup scope, so stopping the scope (closing
-the app, on some desktops) stops the server too; to keep it apart from the app, start it as a systemd user service or
-through `systemd-run --user`.
+It is started through the same `fornax` launcher, from the same working directory, with the same options, so it
+picks its java, jars and JVM options (`FORNAX_JAVA`, `FORNAX_CLI_LIB`, `JAVA_OPTS`, `FORNAX_OPTS`) from the same
+environment. But `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` and `JDK_JAVA_OPTIONS` aren't passed on, as their options (a
+debugger's port, say) are for one JVM. `--api-key` reaches it through its environment rather than its command line,
+which other users may read.
+
+A detached server must be found by its `server.json`, as nobody else is told its URL: it fails rather than serves
+when it can't write it, or when its `--host` is one it writes none for (one but `127.0.0.1`, `::1` or `0.0.0.0`).
+That failure is code 1, with the server's reason from its log. `--detach` is refused with `--no-discovery`, for the
+same reason, and with `--exit-on-stdin-eof`, which stops the server when its starter goes. It is for Linux and macOS:
+Windows refuses it, not yet available there. On Linux, a server started this way from a desktop app stays in that
+app's cgroup scope, so stopping the scope (closing the app, on some desktops) stops the server too; to keep it apart
+from the app, start it as a systemd user service or through `systemd-run --user`.
 
 ### Show its startup: `--progress-file`
 

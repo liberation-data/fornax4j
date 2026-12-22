@@ -249,6 +249,8 @@ public final class FornaxServer implements AutoCloseable {
     private final Consumer<String> log;
     /** The discovery file's lock, token and file ({@link Builder#discovery}); null without one. */
     private final Discovery discovery;
+    /** Whether a discovery file that can't be written stops the start ({@link Builder#requireDiscovery}). */
+    private final boolean discoveryRequired;
     /** What the discovery file's {@code started} is read from. */
     private final java.time.InstantSource clock;
     private final long maxBody;
@@ -292,6 +294,7 @@ public final class FornaxServer implements AutoCloseable {
         InetAddress address = InetAddress.getByName(b.host);
         this.log = b.log;
         this.discovery = discovery;
+        this.discoveryRequired = b.requireDiscovery;
         this.clock = b.clock;
         this.pluginAudio = new PluginAudio(log);
         // a test's own ProviderEngines (TestEngines): its runtime's settings, not the builder's, as /health says them
@@ -477,7 +480,9 @@ public final class FornaxServer implements AutoCloseable {
      *
      * @throws RuntimeException as the engines throw, when a model won't download or load (the server is closed then)
      * @throws IllegalStateException naming the plugin, for one whose {@code start} throws (the server is closed then,
-     *                               the plugins started before it stopped)
+     *                               the plugins started before it stopped); and, with
+     *                               {@link Builder#requireDiscovery}, for a discovery file it couldn't write (the
+     *                               server is closed then too)
      */
     public FornaxServer start() {
         try {
@@ -510,22 +515,34 @@ public final class FornaxServer implements AutoCloseable {
         }
         // under the close's lock: a close on another thread either comes after, and deletes the file, or came before,
         // and let the lock go, when the file isn't this server's to write (the next server's may be there)
-        if (discovery != null) synchronized (closing) { if (!closed) publish(); }
+        String unwritten = null;
+        if (discovery != null) synchronized (closing) { if (!closed) unwritten = publish(); }
+        if (unwritten != null) {   // closed outside the lock, as a close on another thread takes it too
+            close();
+            throw new IllegalStateException("couldn't write " + discovery.file() + " (" + unwritten + "), and this "
+                    + "server is to be found by it (requireDiscovery): stopped rather than serve where no client "
+                    + "looks");
+        }
         return this;
     }
 
     /**
      * Writes the discovery file, now that the server answers ({@link Builder#discovery}). One that can't be written is
-     * logged, and the server serves on: its clients are those told its URL, as without one.
+     * logged, and the server serves on: its clients are those told its URL, as without one. With
+     * {@link Builder#requireDiscovery}, nothing is logged, and the reason is returned, for {@link #start} to stop.
+     *
+     * @return null once written; else, with {@link Builder#requireDiscovery}, why it couldn't be
      */
-    private void publish() {
+    private String publish() {
         try {
             discovery.write(origin(), port(), version(), clock.instant());
             log.accept("wrote " + discovery.file() + ", where clients on this machine find this server");
         } catch (IOException | RuntimeException e) {
+            if (discoveryRequired) return DataFiles.reason(e);
             log.accept("warning: couldn't write " + discovery.file() + " (" + DataFiles.reason(e)
                     + "): clients can't find this server by it");
         }
+        return null;
     }
 
     /**
@@ -2719,6 +2736,7 @@ public final class FornaxServer implements AutoCloseable {
         private final Map<String, AppRoute> appRoutes = new LinkedHashMap<>();
         private String voicePlugin;
         private boolean discovery;
+        private boolean requireDiscovery;
         private Duration discoveryWait = Discovery.WAIT;
         /** The machine's name for the discovery folder; null for {@link org.fornax4j.api.ServerDiscovery#hostName()}. */
         private String discoveryHost;
@@ -2799,6 +2817,19 @@ public final class FornaxServer implements AutoCloseable {
          * @throws IllegalArgumentException at {@link #build}, when there is no {@link #dataDir}
          */
         public Builder discovery(boolean on) { this.discovery = on; return this; }
+
+        /**
+         * Whether a server that clients couldn't find by its discovery file fails rather than serves; off by default,
+         * when such a server serves, its clients being those told its URL. For a server started to be found and
+         * nothing else, which no one is told the URL of: {@code fornax server --detach}'s, whose starter waits for its
+         * {@code server.json}. With it, {@link #build} throws an {@link IllegalArgumentException} for a {@link #host}
+         * it would write no file for (one but 127.0.0.1, ::1 or every interface), and {@link FornaxServer#start}, for
+         * a file it can't write, closes the server and throws an {@link IllegalStateException} saying why, where both
+         * would otherwise log it and serve on.
+         *
+         * @throws IllegalArgumentException at {@link #build}, when {@link #discovery} isn't on
+         */
+        public Builder requireDiscovery(boolean on) { this.requireDiscovery = on; return this; }
 
         /** How long {@link #build} waits for the server holding the lock to write its file ({@link #discovery}): tests. */
         Builder discoveryWait(Duration wait) { this.discoveryWait = Objects.requireNonNull(wait, "wait"); return this; }
@@ -3240,6 +3271,8 @@ public final class FornaxServer implements AutoCloseable {
          *
          * @throws IllegalArgumentException as well for a keys file that can't be read or is malformed, with the reason
          * @throws AlreadyRunningException  with {@link #discovery}, when another server holds the data directory
+         * @throws IllegalArgumentException  with {@link #requireDiscovery}, for a {@link #host} it would write no
+         *                                   discovery file for
          */
         public FornaxServer build() throws IOException {
             // here, before the server makes its model pool, whose reaper thread a refused build would leave running
@@ -3280,6 +3313,9 @@ public final class FornaxServer implements AutoCloseable {
          * every interface counts, as it answers on 127.0.0.1 too; another 127.x.y.z doesn't.
          */
         private Discovery discovery() throws IOException {
+            if (requireDiscovery && !discovery)
+                throw new IllegalArgumentException("requireDiscovery needs discovery on, which writes the file: "
+                        + "set discovery(true)");
             if (!discovery) return null;
             if (dataDir == null)
                 throw new IllegalArgumentException("discovery needs a data directory, where its server.json is written: set dataDir");
@@ -3289,6 +3325,11 @@ public final class FornaxServer implements AutoCloseable {
             if (literal)
                 return Discovery.take(dataDir, discoveryHost != null ? discoveryHost
                         : org.fornax4j.api.ServerDiscovery.hostName(), discoveryWait);
+            if (requireDiscovery)
+                throw new IllegalArgumentException("a server that clients must find by its "
+                        + org.fornax4j.api.ServerDiscovery.FILE_NAME + " can't listen on " + host + ", where it writes "
+                        + "none: clients look for it at 127.0.0.1 or ::1, so listen there or on every interface "
+                        + "(0.0.0.0)");
             log.accept("not writing " + org.fornax4j.api.ServerDiscovery.FILE_NAME + ": listening on " + host
                     + ", not 127.0.0.1 or ::1, the server doesn't answer where clients look; clients find it by its URL");
             return null;
