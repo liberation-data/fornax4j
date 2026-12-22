@@ -4,8 +4,8 @@
 # minutes (run 50855350365).
 #
 # Each key is built from empty, never from an older key's cache: no fetch carries over what an earlier one took in, and
-# Gradle, which keeps a fixed version it already holds and checks no checksums here (#1166), would keep a bad answer
-# for good. The key ends in the ISO week, so even with nothing else changed the cache starts again from nothing weekly.
+# Gradle, which keeps a fixed version it already holds, would keep for good a bad answer that its checksums
+# (gradle/verification-metadata.xml, #1166) don't catch. The key ends in the ISO week, so even with nothing else changed the cache starts again from nothing weekly.
 # An exact hit has nothing to do; a miss starts from an empty ~/.gradle and m2 repository, fetches, saves, and checks
 # the save landed.
 #

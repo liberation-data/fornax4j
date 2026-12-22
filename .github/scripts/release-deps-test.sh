@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests release-deps.sh fetch's tries on a scratch tree, with stand-ins for both gradlews, mvn and sleep, and no
 # network: a try that fails then one that passes, giving up with no wait the budget can't follow, the waits' doubling
-# to their cap, and a try that hangs stopped by its own limit. Then key's week and prefixes, and match's naming of
+# to their cap, a try that hangs stopped by its own limit, and a dependency verification failure, never tried again. Then key's week and prefixes, and match's naming of
 # what a release restored.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -9,13 +9,18 @@ real_sleep=$(command -v sleep)
 d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
 t=$d/tree
 mkdir -p "$t/.github/scripts" "$t/samples/hello-fornax" "$d/bin" "$d/runner"
-cp "$here/release-deps.sh" "$t/.github/scripts/"
+cp "$here/release-deps.sh" "$here/verification-hint.sh" "$t/.github/scripts/"
 
-# fails until its try $d/pass (with a line of what a throttle answers), passes from it; hangs when $d/hang exists
+# fails until its try $d/pass (with a line of what a throttle answers), passes from it; hangs when $d/hang exists, and
+# fails as Gradle does on a checksum when $d/verify does
 cat > "$t/gradlew" <<EOF
 #!/bin/sh
 n=\$(( \$(cat "$d/tries" 2> /dev/null || echo 0) + 1 )); echo "\$n" > "$d/tries"; echo "\$*" >> "$d/args"
 if [ -e "$d/hang" ]; then echo \$\$ > "$d/hung"; exec "$real_sleep" 300; fi
+if [ -e "$d/verify" ]; then
+  echo "Dependency verification failed for configuration ':fornax-core:compileClasspath'"
+  echo "One artifact failed verification: xz-1.12.jar (org.tukaani:xz:1.12) from repository MavenRepo"; exit 1
+fi
 [ "\$n" -ge "\$(cat "$d/pass")" ] || { echo "Could not GET 'https://repo.example/a.pom'. Received status code 429"; exit 1; }
 echo "BUILD SUCCESSFUL"
 EOF
@@ -32,9 +37,10 @@ chmod +x "$t/gradlew" "$t/samples/hello-fornax/gradlew" "$d/bin/mvn" "$d/bin/sle
 
 fail=0
 run() {   # run <name> <budget> <passes on try> <expected exit> <expected text> <expected tries> <expected waits>
-  rm -f "$d/tries" "$d/args" "$d/sleeps" "$d/hang" "$d/hung"; rm -rf "$d/runner/m2"; : > "$d/sleeps"
+  rm -f "$d/tries" "$d/args" "$d/sleeps" "$d/hang" "$d/hung" "$d/verify"; rm -rf "$d/runner/m2"; : > "$d/sleeps"
   echo "$3" > "$d/pass"
   [ "$3" != hang ] || touch "$d/hang"
+  [ "$3" != verify ] || touch "$d/verify"
   local rc=0 waits
   out=$(PATH="$d/bin:$PATH" RUNNER_TEMP=$d/runner RELEASE_DEPS_BUDGET=$2 VERSION=1.2.3 \
         RESOLVE=org.apache.maven.plugins:maven-dependency-plugin:3.8.1:resolve NAT=-Pfornax.natives.central=true \
@@ -75,6 +81,11 @@ run "a hung try" 2 hang 1 "Try 1 was stopped after 2 s" 1 ""
 if [ -s "$d/hung" ] && kill -0 "$(cat "$d/hung")" 2> /dev/null; then
   echo "FAILED: the hung try's process outlived its stop"; kill "$(cat "$d/hung")"; fail=1
 fi
+
+# a verification failure: one try, no wait, verification-hint.sh's hint, with all the budget left
+run "a verification failure" 100000 verify 1 "Try 1 failed dependency verification: not tried again" 1 ""
+grep -q '^::error title=Dependency verification::.*scripts/update-verification-metadata.sh' <<< "$out" \
+    || { echo "FAILED: a verification failure gets the hint: $out"; fail=1; }
 
 # key: the week given, the release's prefixes each a prefix of the key, newest-first order; a bad week refused
 keyed() { NAT=-Pfornax.natives.central=true ORT=-Pfornax.onnxruntime.central=false FF=-Pfornax.ffmpeg.central=true \
