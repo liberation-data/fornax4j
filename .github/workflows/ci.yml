@@ -120,6 +120,14 @@ jobs:
           if NAT=-Pfornax.natives.central= .github/scripts/release-deps.sh key; then exit 1; fi
           .github/scripts/release-deps-test.sh
 
+      # The wrapper runs only a Gradle whose SHA-256 is pinned (#1168): the root's and the sample's wrapper both pin it,
+      # and name the same distribution and sum, so a Gradle bump can't leave one behind.
+      - name: Check the wrappers pin Gradle's checksum
+        run: |
+          w=gradle/wrapper/gradle-wrapper.properties
+          grep -Eq '^distributionSha256Sum=[0-9a-f]{64}$' "$w" || { echo "$w pins no distributionSha256Sum"; exit 1; }
+          cmp "$w" "samples/hello-fornax/$w" || { echo "the sample's wrapper differs from the root's"; exit 1; }
+
       # The format check (.editorconfig, and the spotless block in build.gradle): unused imports, tab indents, trailing
       # whitespace and final newlines. First, so a formatting slip fails in seconds, by name. `build` runs it again as
       # part of `check`, which costs nothing once it has passed. Fix with ./gradlew spotlessApply.

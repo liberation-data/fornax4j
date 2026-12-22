@@ -44,6 +44,12 @@ are; `-Pfornax.natives.pack=true` packs them into one `natives.tar.xz`, as a rel
   `// --8<-- [skip]` compiles but doesn't show. Edit the snippet, not the block, then run `./gradlew syncSnippets` to
   copy it into the docs; `./gradlew build` fails while a block differs from its region or has no marker. See
   `scripts/Snippets.java` for the details.
+- **A Gradle bump pins the distribution's checksum.** Both `gradle/wrapper/gradle-wrapper.properties` and the
+  sample's set `distributionSha256Sum`, which the wrapper checks before it runs a downloaded Gradle. Update both with
+  `./gradlew wrapper --gradle-version <v> --gradle-distribution-sha256-sum <sum>` (and the same in
+  `samples/hello-fornax`), taking `<sum>` for the `-bin.zip` from https://gradle.org/release-checksums/. Run it twice:
+  the second run, on the new Gradle, updates `gradle-wrapper.jar` and the scripts too. CI fails if the two
+  `gradle-wrapper.properties` differ.
 - **Numbers for performance claims.** Say what got faster, by how much, on what hardware, and give the command that
   produced the numbers (for example `./gradlew bench --args='out/bench acestep'` from `fornax-bench`, or the
   integration test's own timing output), so a reviewer can rerun it.
