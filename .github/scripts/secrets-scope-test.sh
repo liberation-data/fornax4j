@@ -36,7 +36,18 @@ expect 0 "read only"
 # other secrets aren't this check's
 wf a.yml $'  probe:\n    steps:\n      - run: echo ${{ secrets.GITHUB_TOKEN }}'
 expect 0 "read only"
+# expressions ignore case: secrets.central_portal_username is the same secret
+wf a.yml $'  probe:\n    steps:\n      - run: echo ${{ secrets.central_portal_username }}'
+expect 1 "job probe reads CENTRAL_PORTAL_USERNAME"
+# an environment whose name only holds release isn't it
+wf a.yml $'  probe:\n    environment: pre-release\n    steps:\n      - run: echo ${{ secrets.CENTRAL_PORTAL_USERNAME }}'
+expect 1 "job probe reads CENTRAL_PORTAL_USERNAME"
+# a job key with a comment after it is still a job: its reads aren't the environment job's before it
+wf a.yml "$in_env"$'\n  verify: # after publish\n    steps:\n      - run: echo ${{ secrets.CENTRAL_PORTAL_PASSWORD }}'
+expect 1 "job verify reads CENTRAL_PORTAL_PASSWORD"
 # the ways past a name
+wf a.yml $'  probe:\n    steps:\n      - run: echo ${{ toJson(secrets) }}'
+expect 1 "a form this check can't follow"
 wf a.yml $'  call:\n    uses: ./.github/workflows/b.yml\n    secrets: inherit'
 expect 1 "secrets: inherit"
 wf a.yml $'  probe:\n    steps:\n      - run: echo ${{ secrets[\'CENTRAL_PORTAL_USERNAME\'] }}'
@@ -53,6 +64,11 @@ printf 'name: y\non: push\njobs:\n  other:\n    runs-on: x\n' > "$d/wf/b.yml"
 expect 1 "file=$d/wf/a.yml::job probe"
 # nothing to read
 rm -rf "$d/wf"; mkdir "$d/wf"; expect 2 "no workflows"
+# portal-token-check.yml checks each secret release.yml reads, and each moved into the environment, is set
+check_yml=$here/../workflows/portal-token-check.yml
+for n in $(grep -o 'secrets\.[A-Z_]*' "$here/../workflows/release.yml" | cut -d. -f2) $(sed -n 's/^  \([A-Z_]*\)$/\1/p' "$here/secrets-scope.sh"); do
+  grep -q "^          SET_$n: \${{ secrets\.$n != '' }}$" "$check_yml" || bad "portal-token-check.yml doesn't check that $n is set"
+done
 # and this repository's
 "$here/secrets-scope.sh" > /dev/null || bad "this repository's workflows"
 echo "secrets-scope.sh: all pass"

@@ -29,10 +29,12 @@ jobs:
         with:
           persist-credentials: false
 
-      # Each secret the publish job reads, as true or false alone: no value reaches this step. A secret moved into the
-      # environment gets a line here.
+      # Each secret the publish job reads, as true or false alone: no value reaches this step. A secret release.yml
+      # comes to read gets a line here (secrets-scope-test.sh fails without it).
       - name: Each secret is set
         env:
+          SET_SIGNING_KEY: ${{ secrets.SIGNING_KEY != '' }}
+          SET_SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD != '' }}
           SET_CENTRAL_PORTAL_USERNAME: ${{ secrets.CENTRAL_PORTAL_USERNAME != '' }}
           SET_CENTRAL_PORTAL_PASSWORD: ${{ secrets.CENTRAL_PORTAL_PASSWORD != '' }}
           SET_FORNAX_MAVEN_TOKEN: ${{ secrets.FORNAX_MAVEN_TOKEN != '' }}
