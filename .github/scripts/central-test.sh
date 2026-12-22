@@ -665,7 +665,9 @@ kept_by() {
     GITHUB_REPOSITORY=org/repo GH_TOKEN=$'ghs_SECRETgithubTOKEN\nLINE_IN_A_VALUE' "${creds[@]}" RUNNER_TEMP="$d" LC_ALL=C.UTF-8 \
     OLDPWD=/ SHLVL=5 \
     pro_keep=' CANARY_KEEP ' CANARY_KEEP=1 CANARY_X=1 PATHX=1 XPWD=1 GH_TOKEN2=1 CENTRAL_PORTAL=1 HTTPS_PROXY=http://127.0.0.1:9 \
-    BASH_ENV=/dev/null SSL_CERT_FILE=/dev/null 'BASH_FUNC_jq%%=() { :; }' \
+    BASH_ENV=/dev/null TMPDIR="$d" ALL_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9 NO_PROXY='*' \
+    CURL_CA_BUNDLE=/dev/null CURL_HOME="$d" SSL_CERT_FILE=/dev/null SSL_CERT_DIR=/dev/null SSLKEYLOGFILE=/dev/null \
+    'BASH_FUNC_jq%%=() { :; }' \
     "$1" exists org.example thing 1.0 > /dev/null 2>&1 || true
   if [ -s "$d/kept" ]; then cat "$d/kept"; else echo "(no clean re-exec seen)"; fi
 }
@@ -683,6 +685,7 @@ mutant "a name dropped" "s/ RUNNER_TEMP / /"
 mutant "the last name's trailing space stripped" "s/ SHLVL '/ SHLVL'/"
 mutant "the list in an if false" "s/^(pro_keep='.*)$/if false; then \1/; s/^(pro_keep\+='.* SHLVL ')$/\1; fi/"
 mutant "a substring match" 's/\*" \$pro_name "\*/*"$pro_name"*/g'
+mutant "a setting it drops kept (TMPDIR)" "s/ SHLVL '/ SHLVL TMPDIR '/"
 
 [ "$fail" = 0 ] && echo "central.sh: all pass"
 exit $fail
