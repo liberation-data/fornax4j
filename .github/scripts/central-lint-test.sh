@@ -36,7 +36,6 @@
 #   shell-state IFS set (but IFS= read), local IFS, shopt, alias, unalias, set +... but set +x: outside the prologue
 #   prologue    any other command in the prologue, or a function there
 # Then the same lint on copies of central.sh with raw uses put in, each of which it must fail, and ones it must pass.
-# Last, that every workflow runs central.sh and natives-central.sh only as /usr/bin/bash <script>, and on bad lines.
 # With <file>, lints that file alone and exits 1 on any finding (2 when it can't read the file).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -729,56 +728,6 @@ must_pass layer 'parse_more() { local l; IFS= read -r l; v_x=$l; }'
 # and a file it can't read is no pass
 printf '#!/usr/bin/env bash\necho "$1"\n' > "$d/nomarkers.sh"
 if out=$(lint "$d/nomarkers.sh"); then bad "a file without the layer's markers passed"; else echo "ok: no markers -> $out"; fi
-
-# Every workflow step that runs central.sh or natives-central.sh runs it as /usr/bin/bash <script>, so a bash earlier on
-# PATH can't stand in (central.sh's threat line). wf_bad <dir> prints each line of <dir>'s workflows that names either
-# script any other way, once comments (whole-line, or from " #" on), path filters ("- <path>" alone on a line) and
-# lines that run shellcheck and nothing else are set aside. /usr/bin/bash counts only as a word of its own, so
-# $X/usr/bin/bash doesn't. It reads strictly: any other mention fails, an echo of the name included.
-wf_bad() {
-  awk '{ l = $0; sub(/(^|[[:space:]])#.*/, "", l)
-    if (l ~ /^[[:space:]]*- [^[:space:]]+[[:space:]]*$/ || l ~ /^[[:space:]]*(- )?(run: )?shellcheck [^;&|`$]*$/) next
-    gsub(/(^|[[:space:];&|(`])\/usr\/bin\/bash (\.github\/scripts\/central|scripts\/natives-central)\.sh( |$)/, "", l)
-    if (l ~ /(^|[^[:alnum:]_])(natives-)?central\.sh/) print FILENAME ":" FNR ": " $0 }' "$1"/.github/workflows/*.y*ml
-}
-wf=$(wf_bad "$(cd "$here/../.." && pwd)")
-[ -z "$wf" ] && echo "ok: every workflow step runs central.sh and natives-central.sh through /usr/bin/bash" \
-  || bad "workflow lines run central.sh or natives-central.sh without /usr/bin/bash: $wf"
-# wf_must <fail|pass> <file> <line>: a workflow <file> of just <line> is one wf_bad prints (fail) or passes
-wf_must() {
-  rm -rf "$d/wf"; mkdir -p "$d/wf/.github/workflows"; printf '%s\n' "$3" > "$d/wf/.github/workflows/$2"
-  local out; out=$(wf_bad "$d/wf")
-  case $1:$out in
-    fail:|pass:?*) bad "workflow check didn't $1 on $2: $3 ($out)" ;;
-    *) echo "ok: workflow check: $1 on $3" ;;
-  esac
-}
-wf_must fail a.yml '      - run: scripts/natives-central.sh natives check'
-wf_must fail a.yml '        run: bash .github/scripts/central.sh exists org.fornax4j fornax-cli "$V"'
-wf_must fail a.yml '          ./scripts/natives-central.sh ffmpeg check'
-wf_must fail a.yml '          pins=$(scripts/natives-central.sh natives pins "$RUNNER_TEMP/m2")'
-wf_must fail a.yml '          exec scripts/natives-central.sh natives check'
-wf_must fail a.yml '        run: ${{ github.workspace }}/scripts/natives-central.sh natives check'
-wf_must fail a.yml '        run: env X=1 scripts/natives-central.sh natives check'
-wf_must fail a.yml '        run: /usr/bin/bash -c true; scripts/natives-central.sh natives check'
-wf_must fail a.yml 'run: /usr/bin/bash scripts/natives-central.sh natives check; scripts/natives-central.sh x'
-wf_must fail a.yml '        run: /usr/bin/bash scripts/natives-central.sh.bak natives check'
-wf_must fail a.yml '        run: echo "scripts/natives-central.sh"'
-wf_must fail a.yml '        run: $D/usr/bin/bash scripts/natives-central.sh natives check'
-wf_must fail a.yml '        run: ./x/usr/bin/bash .github/scripts/central.sh exists org.fornax4j fornax-cli "$V"'
-wf_must fail a.yml '        run: /usr/bin/bashx scripts/natives-central.sh natives check'
-wf_must fail a.yml '        run: shellcheck scripts/natives-central.sh; scripts/natives-central.sh natives check'
-wf_must fail a.yml '        run: shellcheck scripts/natives-central.sh && scripts/natives-central.sh natives check'
-wf_must fail a.yaml '      - run: scripts/natives-central.sh natives check'
-wf_must fail a.yml $'      - run: |\n          set -e\n          scripts/natives-central.sh natives check'
-wf_must pass a.yml '      - run: /usr/bin/bash scripts/natives-central.sh natives check'
-wf_must pass a.yml '          pins=$(/usr/bin/bash scripts/natives-central.sh natives pins "$RUNNER_TEMP/m2")'
-wf_must pass a.yml '        run: set -e; /usr/bin/bash scripts/natives-central.sh natives check'
-wf_must pass a.yml '      - scripts/natives-central.sh'
-wf_must pass a.yml '# them at artifact.version (scripts/natives-central.sh, RELEASING.md)'
-wf_must pass a.yml '      # .github/scripts/central.sh does each step'
-wf_must pass a.yml '  run: /usr/bin/bash scripts/natives-central.sh natives check  # not scripts/natives-central.sh'
-wf_must pass a.yml '          shellcheck -S warning -x scripts/natives-central.sh scripts/natives-central-test.sh'
 
 [ "$fail" = 0 ] && echo "central-lint: all pass"
 exit $fail

@@ -88,11 +88,16 @@ fail=0 failures=0
 bad() { echo "FAILED: $*"; fail=1; failures=$(( failures + 1 )); }
 
 # run <name> <exit> <answer, or - for none> <text in the output> [VAR=value...] -- <args...> [< stdin]
+# central.sh runs through its shebang, or with GITHUB_ACTIONS=true as the workflow steps run it, /usr/bin/bash
+# central.sh. via (a command to put before central.sh) replaces that: env, to run it through its shebang there too.
+via=()
 run() {
   local name=$1 want=$2 want_answer=$3 text=$4 got=0 envs=() before=$failures began=$SECONDS; shift 4
+  local shell=("${via[@]}")
   while [ "$1" != -- ]; do envs+=("$1"); shift; done; shift
+  if (( ${#shell[@]} == 0 )) && [[ " ${envs[*]} " == *" GITHUB_ACTIONS=true "* ]]; then shell=(/usr/bin/bash); fi
   : > "$d/log"; : > "$d/argv"; : > "$d/output"
-  out=$(env "${envs[@]}" GITHUB_OUTPUT="$d/output" "$here/central.sh" "$@" 2>&1) || got=$?
+  out=$(env "${envs[@]}" GITHUB_OUTPUT="$d/output" "${shell[@]}" "$here/central.sh" "$@" 2>&1) || got=$?
   local answers; answers=$(cat "$d/output")
   if [ "$want" = nonzero ]; then [ "$got" != 0 ] || bad "$name: exit 0, wanted can't tell: $out"
   elif [ "$got" != "$want" ]; then bad "$name: exit $got, wanted $want: $out"; fi
@@ -512,7 +517,8 @@ run "env: a RUNNER_TEMP that isn't a directory" 2 - "RUNNER_TEMP isn't a directo
 # CENTRAL_TEST_PATH is a test's alone: on Actions, PATH is /usr/bin:/bin whatever is set (no curl that logs its argv)
 : > "$d/argv"; answers "$(pub true)"
 env "${creds[@]}" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=workflow_dispatch CENTRAL_DRY_RUN=true CENTRAL_PORTAL_URL=https://127.0.0.1:1 \
-    REPO1_URL=https://127.0.0.1:1/maven2 GITHUB_API_URL=https://127.0.0.1:1 CENTRAL_BUDGET=1 "$here/central.sh" exists org.example thing 1.0 > /dev/null 2>&1 || true
+    REPO1_URL=https://127.0.0.1:1/maven2 GITHUB_API_URL=https://127.0.0.1:1 CENTRAL_BUDGET=1 \
+    /usr/bin/bash "$here/central.sh" exists org.example thing 1.0 > /dev/null 2>&1 || true
 [ ! -s "$d/argv" ] && echo "ok: CENTRAL_TEST_PATH ignored on Actions" || bad "CENTRAL_TEST_PATH was used on Actions"
 : > "$d/script"
 
@@ -635,6 +641,20 @@ run "paths: a leading - for the state dir" 2 - "not a state dir path" "${gh[@]}"
 # say: the one sanitiser, for natives-central.sh too: no answer, no workflow command but its own
 run "say: the sanitiser" 0 - "::warning::a : :error: : b # #[c" -- say warning $'a ::error:: b\n##[c'
 [ "$(cat "$d/output")" = "" ] || bad "say wrote an answer"
+
+# On Actions, /usr/bin/bash alone (central.sh's threat line): a copy of bash at another path is refused as a bad
+# setting, before even say or a usage error, whether named or found first on PATH; /usr/bin/bash isn't, nor off Actions
+mkdir "$d/otherbash"; cp /usr/bin/bash "$d/otherbash/bash"
+refused="runs under /usr/bin/bash alone, and this is $d/otherbash/bash"
+via=("$d/otherbash/bash")
+run "bash: another bash on Actions" 2 - "$refused" GITHUB_ACTIONS=true -- say hello
+run "bash: another bash on Actions, before a usage error" 2 - "$refused" GITHUB_ACTIONS=true -- nonsense
+run "bash: another bash off Actions" 0 - hello -- say hello
+via=(env)
+run "bash: another bash first on PATH, on Actions" 2 - "$refused" PATH="$d/otherbash:$PATH" GITHUB_ACTIONS=true \
+    -- say hello
+via=()
+run "bash: /usr/bin/bash on Actions" 0 - hello GITHUB_ACTIONS=true -- say hello
 
 # one host each: nothing in central.sh names another route to Maven Central
 urls=$(grep -v '^[[:space:]]*#' "$here/central.sh" | grep -oE 'https://[A-Za-z0-9./-]+' | sort -u | tr '\n' ' ')
