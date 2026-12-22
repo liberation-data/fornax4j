@@ -389,15 +389,24 @@ out=$(GITHUB_ACTIONS=true "$d/otherbash/bash" "$here/natives-central.sh" nonsens
 out=$(PATH="$d/otherbash:$PATH" GITHUB_ACTIONS=true "$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
 [ "$rc" = 2 ] && [[ $out == *"$refused"* ]] \
   || { echo "FAILED: another bash first on PATH on Actions: $rc $out"; exit 1; }
+# a bash at a path that would make a workflow command, through say's sanitiser: one line, no command of its own
+mkdir "$d/odd"$'\n'"::error::x"; cp /usr/bin/bash "$d/odd"$'\n'"::error::x/bash"
+out=$(GITHUB_ACTIONS=true "$d/odd"$'\n'"::error::x/bash" "$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
+[ "$rc" = 2 ] && [[ $out == *"bash alone"* && $out != *$'\n'* && $out != *"::error::x"* ]] \
+  || { echo "FAILED: a bash at an odd path on Actions: $rc $out"; exit 1; }
 out=$(GITHUB_ACTIONS=true /usr/bin/bash "$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
 [ "$rc" = 2 ] && [[ $out == *usage* && $out != *"bash alone"* ]] \
   || { echo "FAILED: /usr/bin/bash on Actions: $rc $out"; exit 1; }
 out=$("$d/otherbash/bash" "$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
 [ "$rc" = 2 ] && [[ $out == *usage* && $out != *"bash alone"* ]] \
   || { echo "FAILED: another bash off Actions: $rc $out"; exit 1; }
-# sh natives-central.sh, where sh is dash (as on the runners), or zsh: no $BASH, and refused before the usage error
+# sh natives-central.sh, where sh is dash (as on the runners), or zsh: no $BASH, and refused before the usage error.
+# Skipped where the shell is missing, but with FORNAX_TEST_ALL_SHELLS set (as CI sets it, with both installed), failed
 for sh in dash zsh; do
-  command -v "$sh" > /dev/null || continue
+  if ! command -v "$sh" > /dev/null; then
+    [ -z "${FORNAX_TEST_ALL_SHELLS:-}" ] || { echo "FAILED: no $sh, which FORNAX_TEST_ALL_SHELLS asks for"; exit 1; }
+    echo "skipped: no $sh"; continue
+  fi
   out=$(GITHUB_ACTIONS=true "$sh" "$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
   [ "$rc" = 2 ] && [[ $out != *usage* ]] || { echo "FAILED: $sh on Actions: $rc $out"; exit 1; }
 done

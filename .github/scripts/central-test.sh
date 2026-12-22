@@ -651,6 +651,12 @@ run "bash: another bash on Actions" 2 - "$refused" GITHUB_ACTIONS=true -- say he
 run "bash: another bash on Actions, before a usage error" 2 - "$refused" GITHUB_ACTIONS=true -- nonsense
 run "bash: another bash off Actions" 0 - hello -- say hello
 run "bash: another bash, GITHUB_ACTIONS not exactly true" 0 - hello GITHUB_ACTIONS=TRUE -- say hello
+# a bash at a path that would make a workflow command isn't named
+mkdir "$d/odd%0A::error::x"; cp /usr/bin/bash "$d/odd%0A::error::x/bash"
+via=("$d/odd%0A::error::x/bash")
+run "bash: another bash at an odd path on Actions" 2 - "and this is a bash whose path central.sh doesn't print:" \
+    GITHUB_ACTIONS=true -- say hello
+[[ $out != *"odd%0A"* ]] || bad "bash: the odd path was printed: $out"
 via=(env)
 run "bash: another bash first on PATH, on Actions" 2 - "$refused" PATH="$d/otherbash:$PATH" GITHUB_ACTIONS=true \
     -- say hello
