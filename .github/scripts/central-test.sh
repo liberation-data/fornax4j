@@ -674,6 +674,12 @@ kept_by() {
 got_kept=$(kept_by "$here/central.sh")
 [ "$got_kept" = "$want_kept" ] && echo "ok: the clean re-exec starts with exactly the pinned variables" \
   || bad "the clean re-exec's variables differ from the pinned list: $(diff <(echo "$want_kept") <(echo "$got_kept") | grep '^[<>]' | tr '\n' ' ')"
+# ... and a tripwire beside it, for a name the run above sets no value for (a kept name it never sees): the names
+# central.sh's pro_keep lines write, as text, are the pinned list too. A change to the list changes both.
+written_by() { sed -nE "s/^pro_keep\+?='(.*)'$/\1/p" "$1" | tr -s '[:space:]' '\n' | grep . | sort; }   # <central.sh>
+written=$(written_by "$here/central.sh")
+[ "$written" = "$want_kept" ] && echo "ok: central.sh's pro_keep lines name exactly the pinned variables" \
+  || bad "central.sh's pro_keep lines differ from the pinned list: $(diff <(echo "$want_kept") <(echo "$written") | grep '^[<>]' | tr '\n' ' ')"
 # ... and the pin sees what it is there to see: each of these copies of central.sh changes the set, and must differ
 mutant() {   # <name> <sed script>
   sed -E "$2" "$here/central.sh" > "$d/mut/central.sh"; chmod +x "$d/mut/central.sh"
@@ -686,6 +692,10 @@ mutant "the last name's trailing space stripped" "s/ SHLVL '/ SHLVL'/"
 mutant "the list in an if false" "s/^(pro_keep='.*)$/if false; then \1/; s/^(pro_keep\+='.* SHLVL ')$/\1; fi/"
 mutant "a substring match" 's/\*" \$pro_name "\*/*"$pro_name"*/g'
 mutant "a setting it drops kept (TMPDIR)" "s/ SHLVL '/ SHLVL TMPDIR '/"
+# ... and the tripwire sees a kept name the run sets no value for, which the run can't
+sed -E "s/ SHLVL '/ SHLVL NEVER_SET_X '/" "$here/central.sh" > "$d/mut/central.sh"
+[ "$(written_by "$d/mut/central.sh")" != "$want_kept" ] && [ "$(kept_by "$d/mut/central.sh")" = "$want_kept" ] \
+  && echo "ok: the tripwire catches a kept name the run never sets" || bad "the tripwire misses a kept name the run never sets"
 
 [ "$fail" = 0 ] && echo "central.sh: all pass"
 exit $fail
