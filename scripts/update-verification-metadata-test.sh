@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # update-verification-metadata.sh on a scratch tree, with stand-ins for gradlew and on-central.sh, and no network: a run
 # that rewrites the components and keeps the configuration, with the release's combinations Central decides and the
-# platform directories it made removed; then a run that fails part-way, one stopped by a signal, and one where it
-# couldn't tell what Central has, each leaving the file as it was.
+# platform directories it made removed; then a run that fails part-way, one stopped by a signal, one where it couldn't
+# tell what Central has, and ones with no version or platform to ask about, each leaving the file as it was.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 d=$(mktemp -d); trap 'rm -rf "${d:?}"' EXIT
@@ -78,6 +78,10 @@ grep -q -- '-Pfornax.natives.central=false -Pfornax.onnxruntime.central=false -P
   || { echo "FAILED: no release run that builds them all: $(cat "$d/args")"; fail=1; }
 [ ! -e "$t/build" ] || { echo "FAILED: left build/: $(find "$t/build")"; fail=1; }
 grep -q 'Wrote gradle/verification-metadata.xml (5 components)' <<< "$out" || { echo "FAILED: no count: $out"; fail=1; }
+want='org.fornax4j fornax-natives-linux-x86_64-vulkan 0.4.7 pom
+org.fornax4j fornax-onnxruntime-linux-x86_64 1.29.0-1 pom
+org.fornax4j fornax-ffmpeg-linux-x86_64 9.1-1 pom'
+[ "$(cat "$d/asked")" = "$want" ] || { echo "FAILED: Central asked, not once for each natives' first platform: $(cat "$d/asked")"; fail=1; }
 
 # A machine that built the natives keeps its own directory
 cp "$d/before.xml" "$t/gradle/verification-metadata.xml"
@@ -95,7 +99,15 @@ grep -q 'is left as it was' <<< "$out" || { echo "FAILED: no word of the restore
 # Couldn't tell what Central has: fails, rather than leave the release's Central combinations out of the file
 touch "$d/throttled"; run 1; unchanged "a run that couldn't ask Central"
 grep -q "couldn't tell" <<< "$out" || { echo "FAILED: no word of Central: $out"; fail=1; }
+[ "$(wc -l < "$d/asked")" = 1 ] && [ ! -e "$d/tries" ] || { echo "FAILED: asked on, or ran Gradle, after Central couldn't tell"; fail=1; }
 rm -f "$d/throttled"
+# A properties file with no artifact.version (or no platforms) to ask about: fails, rather than call it not on Central
+cp "$t/native/ffmpeg/ffmpeg.properties" "$d/ffmpeg.properties"
+echo 'platforms=linux-x86_64' > "$t/native/ffmpeg/ffmpeg.properties"; run 1; unchanged "a run with no artifact.version"
+grep -q 'has no artifact.version' <<< "$out" || { echo "FAILED: no word of the version: $out"; fail=1; }
+printf 'artifact.version=9.1-1\n' > "$t/native/ffmpeg/ffmpeg.properties"; run 1; unchanged "a run with no platforms"
+[ ! -e "$d/tries" ] || { echo "FAILED: ran Gradle with nothing to ask Central"; fail=1; }
+cp "$d/ffmpeg.properties" "$t/native/ffmpeg/ffmpeg.properties"
 
 [ "$fail" = 0 ] && echo "update-verification-metadata-test.sh: all passed"
 exit "$fail"

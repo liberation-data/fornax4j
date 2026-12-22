@@ -66,10 +66,12 @@ sed -i.bak '/<components>/,/<\/components>/{/<components>/!{/<\/components>/!d;}
 rm -f "$root_meta.bak"
 
 # Whether Maven Central has a natives jar at its artifact.version: <properties file> <artifact of its first platform>.
-# 0 there, 1 not; exits when on-central.sh couldn't tell, rather than leave the release's Central combinations out.
+# 0 there, 1 not; exits when on-central.sh couldn't tell, or the file names no version or platform to ask about,
+# rather than leave the release's Central combinations out.
 on_central() {
   local v rc=0
   v=$(sed -n 's/^artifact\.version=//p' "$1")
+  [ -n "$v" ] && [ "${2%-}" = "$2" ] || { echo "$1 has no artifact.version or platforms to ask Maven Central about" >&2; exit 1; }
   "$on_central" org.fornax4j "$2" "$v" pom > /dev/null || rc=$?
   case $rc in
     0 | 1) return $rc ;;
