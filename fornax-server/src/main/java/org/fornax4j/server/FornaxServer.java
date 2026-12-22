@@ -1184,7 +1184,8 @@ public final class FornaxServer implements AutoCloseable {
      *       {@code /health} lists them, without the URL of its listener, which a version check has no use for;</li>
      *   <li>{@code installed}, how it was installed: {@code unknown} until an install records it (#1189), rather than a
      *       guess from where its jar is, which a client would then trust. Said as {@code unknown}, not left out, so a
-     *       client has one case for a server that can't say, now and once a record exists.</li>
+     *       client has one case for a server that can't say, now and once a record exists. That record will add other
+     *       values, so the guide tells clients to read a value they don't know as {@code unknown}.</li>
      * </ul>
      * Behind the same checks as every route (its keys, the discovery file's token). Nothing in it is secret: no key or
      * token, and no path, which would name the user's home folder.
