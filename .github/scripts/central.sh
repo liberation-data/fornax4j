@@ -93,6 +93,9 @@
 
 # --- prologue: begin -------------------------------------------------------------------------------------------------
 # The clean re-exec (the threat line above). Nothing here reads a value but to choose what to export.
+# First the builtins it uses back from any function of their name (an exported `compgen` would list nothing to drop):
+# an assignment can't be shadowed, and in posix mode the special builtin unset is found before any function.
+POSIXLY_CORRECT=y; unset -f compgen shopt set; unset POSIXLY_CORRECT
 { set +x; } 2> /dev/null
 shopt -u nocasematch nocaseglob
 IFS=$' \t\n'

@@ -150,8 +150,9 @@ parser decides an answer; `.github/scripts/central-lint-test.sh` fails CI when c
 raw, or when the log is given anything but literals and checked values. The lint is a strong guard, not a proof: a
 reviewer still reads the layer. Before anything else central.sh runs itself again in a clean environment (bash
 `--noprofile --norc`, only the variables it parses exported, `PATH=/usr/bin:/bin`, no shell functions), so a proxy,
-CA or key-log setting, an exported function, `BASH_ENV`, `BASHOPTS`, `TMPDIR` or `IFS` from the step's environment
-changes nothing it does. Anyone who controls a step's environment or the runner already has its secrets; env-level
+CA or key-log setting, an exported function (one named for a builtin too), `BASHOPTS`, `TMPDIR` or `IFS` from the
+step's environment changes nothing it does. A `BASH_ENV` file runs before the script's first line, so it is the step's
+own code, which the threat line leaves out. Anyone who controls a step's environment or the runner already has its secrets; env-level
 hardening beyond the clean re-exec is out of scope. This is a release-reliability check, not a CI sandbox.
 `scripts/natives-central.sh` logs through `central.sh say`, the same sanitiser.
 
