@@ -456,6 +456,122 @@ downloader, else an `IllegalStateException` that says what the Hub or the disk r
 switch on that, never the message) and `message`, and `failure(id)` gives the exception above. It is gone once the
 model's next download starts or the model is on disk, and a cancelled download leaves none.
 
+## Join the shared server
+
+Several apps on one machine can share one [Fornax4j Server](/docs/guides/openai-server/), so each model is loaded once
+for all of them rather than once in each. `Fornax.shared()` gives a `Fornax` on the server this user's apps share,
+found if one is running and started if not:
+
+<!-- snippet: FornaxApi#shared -->
+```java
+import org.fornax4j.api.Fornax;
+import org.fornax4j.api.SharedServer;
+import org.fornax4j.api.SharedServerException;
+
+import java.nio.file.Path;
+import java.time.Duration;
+
+var options = SharedServer.Options.builder()
+        .serverCommand(Path.of("/opt/my-app/fornax/bin/fornax"))   // the app's bundled one, if none is installed
+        .timeout(Duration.ofSeconds(60))                           // to start one (30 s by default)
+        .build();
+try (Fornax fornax = Fornax.shared(options)) {                     // found, or started and waited for
+    System.out.println(fornax.models().size() + " models");
+} catch (SharedServerException.IncompatibleServer e) {
+    System.out.println("running " + e.found() + ", not one of " + e.wanted());
+} catch (SharedServerException e) {
+    System.out.println(e.getMessage());   // not installed, failed to start, or still starting
+}
+```
+
+`SharedServer.connect()` does the same without the `Fornax`: it returns the `RunningServer`, whose `openAiBase()` and
+`token()` any OpenAI client can use:
+
+<!-- snippet: FornaxApi#shared-connect -->
+```java
+import org.fornax4j.api.ServerDiscovery.RunningServer;
+import org.fornax4j.api.SharedServer;
+
+import java.net.URI;
+
+RunningServer server = SharedServer.connect();
+URI base = server.openAiBase();          // http://127.0.0.1:54154/v1, for any OpenAI client...
+String key = server.token().reveal();    // ...with this as its API key
+```
+
+How it goes:
+
+1. **The running server**, found by its [`server.json`](/docs/guides/openai-server/#find-the-running-server-serverjson)
+   in the data directory (`FORNAX_DATA_DIR`, or the platform's place; `dataDir(path)` for another), which proves it
+   holds its token before the token is sent. Its version is then asked of the server itself, `GET /v1/info`, with the
+   token; a server from before that route answers 404, and the version in its `server.json` is taken.
+2. **If none runs**, a launcher, the first of:
+   - `FORNAX_SERVER_COMMAND`, a full path: an override, for tests and operators;
+   - where the installer puts it: `$FORNAX_HOME/current/bin/fornax` (`FORNAX_HOME` is `$XDG_DATA_HOME/fornax`, or
+     `~/.local/share/fornax`, by default), then `$FORNAX_BIN_DIR/fornax` (`~/.local/bin/fornax`). One that someone
+     else could change is refused, as sshd's StrictModes would: every folder on its path, every link to it and the
+     file itself must be root's or the user's, and written by no one else;
+   - `serverCommand(path)`, the fallback: an app that bundles Fornax4j names its own bundled `fornax` here, so the
+     server starts on a machine where Fornax4j isn't installed. An installed one comes first, so that the user's
+     install, which they keep up to date, serves every app, rather than whichever app's bundled version started first.
+
+   Never one on `PATH`: a `fornax` there may be another program by that name, which would be run with the app's
+   environment. A launcher named by `FORNAX_SERVER_COMMAND` that isn't an executable file is a failure at once, not
+   passed over for an installed one; one named by `serverCommand` is a failure once it is reached, with nothing
+   installed.
+3. **It starts one:** `<launcher> server --detach --wait <seconds left>`, plus `--data-dir` when `dataDir` was given.
+   [`--detach`](/docs/guides/openai-server/#keep-it-running-on-its-own---detach) chooses how the server leaves the app
+   (the systemd user unit, `systemd-run --user`, the launchd agent, or a session of its own), the same on Linux and
+   macOS. The launcher gets the app's environment, but `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`,
+   `FORNAX_API_KEY` and `FORNAX_KEYS_FILE`: the shared server is every app's, each reaching it with the discovery
+   file's token, so it is started with no one app's key. Once the launcher says it serves, the server is found again
+   in the data directory, rather than taken from what the launcher printed, and its version is checked as in 1. When
+   another app started one at the same moment, its server wins and this app joins it.
+
+A server started this way keeps running after the app quits, so the next app joins it rather than start another.
+There is no idle exit: its idle models unload as any server's do (after 15 minutes, unless pinned), and Fornax4j
+Studio's Stop server, or `kill PID`, ends it. Closing the `Fornax` cuts off its calls and leaves the server running.
+
+**Versions.** By default, a server on the app's own compatibility line at its version or later: `[0.4.7,0.5)` for an
+app on fornax-api 0.4.7. The app's version is fornax-api's own, from its jar's manifest (`Implementation-Version`);
+classes run outside a jar, a build from source or a test, have none, and then no version is checked. `versions(range)`
+takes another:
+
+- `*`: any version, unchecked (a server built from source says `dev`, which only `*` takes);
+- a [compatibility line](/docs/guides/openai-server/#its-version-get-v1info): `0.4` (any 0.4.x, snapshots included)
+  or `1`;
+- an interval, as Maven writes them: `[0.4.7,0.5)` (0.4.7 or later before 0.5), `[0.4.7,)` (0.4.7 or later); `[`
+  and `]` take their bound, `(` and `)` leave it out. A pre-release is just below its release (`0.4.8-SNAPSHOT` is
+  below `0.4.8`), and an upper bound left out leaves out its pre-releases too, so `[0.4,0.5)` never takes a
+  `0.5.0-SNAPSHOT`.
+
+A bare version (`0.4.7`) is refused, as it could mean "exactly" or "or later". A server of another version is left
+running, as it is other apps' too.
+
+**Other options:** `timeout(duration)`, how long to wait for one to start (30 seconds by default). The launcher is
+given 10 seconds past it to say how it went before it is killed, so `connect` can take that long more, and a few seconds
+for the server it finds to prove itself and say its version. `start(false)`, to join one only.
+
+**When it fails,** each is a `SharedServerException` (an `IllegalStateException`), whose message never has the token:
+
+- `NotRunning`: none runs, and `start(false)` said not to start one; `dataDir()` says where it looked.
+- `NotInstalled`: none runs, and no launcher was found (an installed one others could change is refused, and the
+  message says why), or the one named isn't an executable file; `searched()` lists where it looked.
+- `IncompatibleServer`: the server's version isn't in the range; `found()`, `wanted()`, `url()` and `pid()`.
+- `ServerStartFailed`: the launcher didn't start one. `exitCode()` is 1 for a server that exited before serving, 2
+  for a usage mistake (a launcher from before `--detach`, likely), or any other code it exited with (-1 where it
+  couldn't be run); `output()` is the end of what it said on stderr, which holds the server's reason and its log's
+  last lines.
+- `StartTimedOut`: no server serves within the timeout. One still starting goes on, and a later connect finds it;
+  `output()` names its pid and log.
+- `SharedServerException` itself: a server that wouldn't say its version, or a wait that was interrupted.
+
+**Windows:** not yet. A server already running is joined; with none, `connect` throws an
+`UnsupportedOperationException`, as `fornax server --detach` isn't available there yet.
+
+An app that has to keep a server of its own (its own data directory, models or keys) starts one itself, with
+`--no-discovery`, rather than call this.
+
 ## How long a server is waited for
 
 fornax-api waits for a server up to three bounds, the same on every route, a streamed chat's included: to connect

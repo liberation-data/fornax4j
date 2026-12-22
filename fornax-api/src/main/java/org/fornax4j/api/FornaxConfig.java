@@ -351,6 +351,18 @@ public final class FornaxConfig {
             return this;
         }
 
+        /**
+         * {@link #server(URI, String)} with the key as a {@link Secret}, kept as it is (not stripped): for the shared
+         * server's token ({@link Fornax#shared}), which is never revealed only to be wrapped again. Named apart from
+         * {@code server(URI, String)}, as an overload would make {@code server(uri, null)} ambiguous.
+         *
+         * @throws IllegalArgumentException for a key that would go in the clear (plain http to another machine)
+         */
+        Builder serverWithToken(URI server, Secret apiKey) {
+            this.server = new Target(where(Objects.requireNonNull(server, "server").toString(), "server"), apiKey);
+            return this;
+        }
+
         /** {@code model} on this server with no key, or in-process for {@code local} (as {@link #local}). */
         public Builder model(String model, URI server) { return model(model, server, null); }
 

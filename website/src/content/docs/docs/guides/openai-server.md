@@ -1810,6 +1810,9 @@ ServerDiscovery.find().ifPresentOrElse(
         () -> System.out.println("no server running: start one"));
 ```
 
+To join the shared server, or start it when none runs, in one call, a Java app uses `SharedServer.connect()` or
+`Fornax.shared()` ([Join the shared server](/docs/guides/fornax-api/#join-the-shared-server)).
+
 `find()` looks in `FORNAX_DATA_DIR`, or the platform's folder above, for this machine; `find(dataDir)` in another, and `read(file)`
 parses a file without the stale check. A server's token is `server.token().reveal()`, as a `Secret` that prints as
 `[hidden]`. In-process, `FornaxServer.builder().discovery(true)` with a `dataDir` does what `fornax server` does; it
