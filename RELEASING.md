@@ -186,9 +186,9 @@ left in the step's environment by accident (a proxy, CA or key-log setting, an e
 or `IFS`) never reaches curl. That is all it claims. What runs before its first line is the step's own code, out of
 scope: `BASH_ENV`, the `bash` that runs it, `LD_PRELOAD`, a false `GITHUB_ACTIONS`, and the caller
 (`scripts/natives-central.sh`, whose own tools run in the step's environment). The steps keep the two cheap ones
-fixed: they run it as `/usr/bin/bash .github/scripts/central.sh`, and `release.yml` and `plugin.yml` set `BASH_ENV`
-empty. Anyone who controls a step's environment or the runner already has its secrets. This is a release-reliability
-check, not a CI sandbox.
+fixed: they run it as `/usr/bin/bash .github/scripts/central.sh` (and `/usr/bin/bash scripts/natives-central.sh`, as
+the lint checks), and `release.yml` and `plugin.yml` set `BASH_ENV` empty. Anyone who controls a step's environment or
+the runner already has its secrets. This is a release-reliability check, not a CI sandbox.
 `scripts/natives-central.sh` logs through `central.sh say`, the same sanitiser.
 
 **One upload, whatever is re-run.** Before the upload, the publish job keeps an artifact
