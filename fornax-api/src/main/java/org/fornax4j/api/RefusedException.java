@@ -51,7 +51,10 @@ public class RefusedException extends IllegalStateException {
     /** 403 ({@link #REFUSED}) for a refusal, decided; 503 ({@link #UNDECIDED}) where the gate couldn't decide. */
     public int status() { return status; }
 
-    /** The error code: a Fornax4j Server's ({@code forbidden}, {@code server_error}), or a refusal's own. */
+    /**
+     * The error code: a Fornax4j Server's ({@code forbidden}, {@code server_error}), or a refusal's own; null where the
+     * gate that threw it gave none, which a server's and fornax-core's own refusals never do.
+     */
     public String code() { return code; }
 
     /** Whether the gate couldn't decide (a 503), rather than refused: the call may pass once asked again. */
