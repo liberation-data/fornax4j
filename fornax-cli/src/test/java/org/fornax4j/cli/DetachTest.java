@@ -24,6 +24,8 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * {@code fornax server --detach}, each run in a JVM of its own as an app would start it, offline with an empty cache
  * (no model, so no engine loads): the server it starts outlives it. Every server a test starts is stopped after it.
+ * Each takes the route of a session of its own ({@link DetachRoute#ROUTE_PROPERTY}), which every machine has; the
+ * route's choice is {@link DetachRouteTest}'s, and the systemd-run route {@link DetachSystemdTest}'s.
  */
 @EnabledOnOs(value = {OS.LINUX, OS.MAC}, disabledReason = "--detach is for Linux and macOS")
 class DetachTest {
@@ -46,6 +48,9 @@ class DetachTest {
 
     Path data() { return tmp.resolve("data"); }
 
+    /** The JVM option that makes the route a session of its own, whatever this machine has. */
+    static final String SESSION = "-D" + DetachRoute.ROUTE_PROPERTY + "=session";
+
     /** A finished {@code fornax args}: its exit code, stdout, stderr, and how long it took. */
     record Run(int code, String out, String err, java.time.Duration took) {
         /** Both, for a failed assertion's message. */
@@ -54,7 +59,7 @@ class DetachTest {
 
     /** Runs {@code fornax args} in its own JVM to its end, as an app would, recording the server it names. */
     Run fornax(String... args) throws Exception {
-        var pb = ChildJvm.builder(tmp, Main.class.getName());
+        var pb = ChildJvm.builder(tmp, SESSION, Main.class.getName());
         pb.command().addAll(List.of(args));
         return finish(pb);
     }
@@ -391,7 +396,7 @@ class DetachTest {
         pb.environment().keySet().removeAll(List.of("FORNAX_JAVA", "FORNAX_CLI_LIB", "FORNAX_OPTS",
                 Detach.CHILD_ENV));
         pb.environment().put("JAVA_HOME", Path.of(System.getProperty("java.home")).toString());
-        pb.environment().put("JAVA_OPTS", "-Dfornax.detach.test=from-env");
+        pb.environment().put("JAVA_OPTS", "-Dfornax.detach.test=from-env " + SESSION);
         Run run = finish(pb);
         assertEquals(0, run.code(), run::toString);
         long pid = ServerDiscovery.find(data()).orElseThrow(() -> new AssertionError(run)).pid();
@@ -400,7 +405,7 @@ class DetachTest {
         assertTrue(cmdline.contains("-D" + Detach.LAUNCHER_PROPERTY + "=" + shipped.toRealPath()), cmdline.toString());
         assertTrue(cmdline.contains("-D" + Detach.CHILD_PROPERTY + "=true"), cmdline.toString());
         List<String> env = List.of(Files.readString(Path.of("/proc", Long.toString(pid), "environ")).split("\0"));
-        assertTrue(env.contains("JAVA_OPTS=-Dfornax.detach.test=from-env"), "inherited unchanged");
+        assertTrue(env.contains("JAVA_OPTS=-Dfornax.detach.test=from-env " + SESSION), "inherited unchanged");
         assertTrue(env.stream().noneMatch(e -> e.startsWith(Detach.CHILD_ENV + "=")), "the launcher unset it");
         assertEquals(pid, session(pid), "it leads a session of its own");
     }

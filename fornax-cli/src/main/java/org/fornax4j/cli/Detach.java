@@ -30,6 +30,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -48,7 +49,12 @@ import java.util.TreeSet;
  * {@code requireDiscovery}), turned on in the child ({@link #child}), so a host it writes no discovery file for is
  * the child's refusal, in its log, rather than a copy of the server's rule here.
  *
- * <p>The child is cut loose from its starter in three ways, on Linux and macOS alike:
+ * <p>How the server leaves its starter is the route {@link DetachRoute} chooses (#1193): the user unit or launchd agent
+ * installed for this compatibility line, for a plain {@code fornax server --detach}; else, on Linux,
+ * {@code systemd-run --user}; else a session of its own, below. Each route ends in the same wait and the same failures,
+ * so an app that starts the shared server has one path to follow.
+ *
+ * <p>In a session of its own, the child is cut loose from its starter in three ways, on Linux and macOS alike:
  * <ul>
  *   <li>a session of its own: the child calls {@code setsid()} itself through the JDK's foreign function API, first
  *       thing in {@link Main#main} ({@link #ownSession}). A child of {@link ProcessBuilder} is in its parent's process
@@ -62,9 +68,8 @@ import java.util.TreeSet;
  *       the data directory ({@link ServerDiscovery#hostDir}), beside the discovery file, made owner-only
  *       ({@link #log}), so no terminal or pipe it might outlive is left open.
  * </ul>
- * On Linux, an app's cgroup scope (a desktop app's) still holds the child, so stopping the scope stops it: an app that
- * starts the shared server prefers a systemd user unit or {@code systemd-run --user}, with this as the fallback. Not
- * on Windows yet: it is refused there ({@link #check}).
+ * On Linux, an app's cgroup scope (a desktop app's) still holds such a child, so stopping the scope stops it: hence
+ * the systemd routes first, and this one last. Not on Windows yet: it is refused there ({@link #check}).
  */
 final class Detach {
     private Detach() {}
@@ -129,8 +134,8 @@ final class Detach {
     /** Whether this process is a detached child ({@link #CHILD_PROPERTY}), read at {@link #init}. */
     private static volatile boolean child;
 
-    /** How often it looks for the child's discovery file. */
-    private static final Duration POLL = Duration.ofMillis(200);
+    /** {@link DetachRoute#ROUTE_PROPERTY}'s value, read at {@link #init}; null when unset. */
+    private static volatile String route;
 
     /** How many of the log's last lines a failure shows. */
     static final int TAIL_LINES = 20;
@@ -182,6 +187,8 @@ final class Detach {
         System.clearProperty(LAUNCHER_PROPERTY);
         child = Boolean.getBoolean(CHILD_PROPERTY);
         System.clearProperty(CHILD_PROPERTY);
+        route = System.getProperty(DetachRoute.ROUTE_PROPERTY);
+        System.clearProperty(DetachRoute.ROUTE_PROPERTY);
         if (child) ownSession();
     }
 
@@ -226,56 +233,85 @@ final class Detach {
      *                      is still starting after {@code wait}
      */
     static int start(Args a, Path dataDir, Duration wait, PrintStream out, PrintStream err) throws IOException {
+        return start(a, dataDir, wait, out, err, DetachRoute.Host.REAL);
+    }
+
+    /** {@link #start} on the machine {@code h} says. */
+    static int start(Args a, Path dataDir, Duration wait, PrintStream out, PrintStream err, DetachRoute.Host h)
+            throws IOException {
         Path data = dataDir.toAbsolutePath();
         var running = ServerDiscovery.find(data);
         if (running.isPresent()) throw alreadyRunning(running.get());
         Path log = log(ServerDiscovery.hostDir(data));
-        Files.writeString(log, "[fornax] " + Instant.now().truncatedTo(ChronoUnit.SECONDS)
-                + " fornax server --detach\n", StandardCharsets.UTF_8, StandardOpenOption.APPEND,
-                LinkOption.NOFOLLOW_LINKS);
-        long from = Files.size(log);
 
         Path through = launcher(launcher);
-        var pb = new ProcessBuilder(command(a, through))
-                .redirectInput(ProcessBuilder.Redirect.from(new File("/dev/null")))
-                .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile())).redirectErrorStream(true);
-        environment(pb.environment(), through != null, data, a.option("api-key", null));
-        Process child = pb.start();
-        long pid = child.pid();
+        Map<String, String> env = new HashMap<>(System.getenv());
+        environment(env, through != null, data, a.option("api-key", null));
+        boolean plain = DetachRoute.plain(a, data, DetachRoute.defaultDataDir(), System::getenv);
+        var r = DetachRoute.choose(System.getProperty("os.name"), DetachRoute.line(), plain, route, data, h);
+        Files.writeString(log, "[fornax] " + Instant.now().truncatedTo(ChronoUnit.SECONDS) + " fornax server --detach"
+                + (r.name() == null ? "" : ", as " + r.name()) + "\n", StandardCharsets.UTF_8,
+                StandardOpenOption.APPEND, LinkOption.NOFOLLOW_LINKS);
+        long from = Files.size(log);
 
+        DetachRoute.Started started;
+        if (r.kind() == DetachRoute.Kind.SESSION) {
+            var pb = new ProcessBuilder(command(a, through))
+                    .redirectInput(ProcessBuilder.Redirect.from(new File("/dev/null")))
+                    .redirectOutput(ProcessBuilder.Redirect.appendTo(log.toFile())).redirectErrorStream(true);
+            pb.environment().clear();
+            pb.environment().putAll(env);
+            started = new DetachRoute.SessionStart(h.start(pb), log, from);
+        } else {
+            started = DetachRoute.start(r, serverCommand(a, through), env, data, log, from, h);
+        }
+        return await(started, data, wait, out, err);
+    }
+
+    /**
+     * Waits until {@code s}'s server is named by the discovery file and attests, saying so; or it exits before, or
+     * {@code wait} passes, failing as {@link #start} says: the one wait every route ends in.
+     */
+    static int await(DetachRoute.Started s, Path data, Duration wait, PrintStream out, PrintStream err) {
         long deadline = System.nanoTime() + wait.toNanos();
-        while (true) {
-            var found = ServerDiscovery.find(data);
-            if (found.isPresent() && found.get().pid() == pid) {
-                err.println("[fornax] serving at " + found.get().openAiBase() + " (pid " + pid + "), detached; its "
-                        + "log is " + log);
-                out.println(found.get().openAiBase());
-                out.println("pid " + pid);
-                out.flush();
-                return 0;
-            }
-            if (!child.isAlive()) {
-                int code = child.exitValue();
-                if (code == Server.ALREADY_RUNNING) {   // another started at the same moment, and holds the lock
-                    var other = ServerDiscovery.find(data);
-                    if (other.isPresent()) throw alreadyRunning(other.get());
+        try {
+            while (true) {
+                var found = ServerDiscovery.find(data);
+                if (found.isPresent() && s.isServer(found.get().pid())) {
+                    long pid = found.get().pid();
+                    err.println("[fornax] serving at " + found.get().openAiBase() + " (pid " + pid + "), detached"
+                            + s.as() + "; " + s.log() + "; " + s.stop(pid) + " stops it");
+                    out.println(found.get().openAiBase());
+                    out.println("pid " + pid);
+                    out.flush();
+                    return 0;
                 }
-                // its code is in the message, and not passed on, but for 3: the codes of this command mean what it
-                // says, and a child's 2 (a usage mistake's) or 4 would mean something else here
-                throw new Main.Failure("the detached server (pid " + pid + ") exited with code " + code
-                        + " before serving; the end of its log, " + log + ":\n" + tail(log, from, TAIL_LINES),
-                        code == Server.ALREADY_RUNNING ? code : 1);
+                var exited = s.exited();
+                if (exited.isPresent()) {
+                    int code = exited.getAsInt();
+                    if (code == Server.ALREADY_RUNNING) {   // another started at the same moment, and holds the lock
+                        var other = ServerDiscovery.find(data);
+                        if (other.isPresent()) throw alreadyRunning(other.get());
+                    }
+                    // its code is in the message, and not passed on, but for 3: the codes of this command mean what it
+                    // says, and a child's 2 (a usage mistake's) or 4 would mean something else here
+                    throw new Main.Failure("the detached server (" + s.who() + ") exited "
+                            + (code < 0 ? "" : "with code " + code + " ") + "before serving; the end of its log, "
+                            + s.logName() + ":\n" + s.tail(), code == Server.ALREADY_RUNNING ? code : 1);
+                }
+                if (System.nanoTime() - deadline >= 0)
+                    throw new Main.Failure("the detached server (" + s.who() + ") is still starting after "
+                            + wait.toSeconds() + " s, and goes on: " + s.log() + "; " + s.stop(0) + " stops it",
+                            STILL_STARTING);
+                try { s.pause(); }
+                catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new Main.Failure("interrupted waiting for the detached server (" + s.who() + "); "
+                            + s.log());
+                }
             }
-            if (System.nanoTime() - deadline >= 0)
-                throw new Main.Failure("the detached server (pid " + pid + ") is still starting after "
-                        + wait.toSeconds() + " s, and goes on: its log is " + log + "; kill " + pid + " stops it",
-                        STILL_STARTING);
-            try { child.waitFor(POLL.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS); }
-            catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new Main.Failure("interrupted waiting for the detached server (pid " + pid + "); its log is "
-                        + log);
-            }
+        } finally {
+            s.release();
         }
     }
 
@@ -312,20 +348,28 @@ final class Detach {
     }
 
     /**
-     * The child's command: {@code nohup}, then {@code launcher} when there is one ({@link #launcher}); else this JVM's
-     * java with its JVM options ({@link #jvmOptions}) and {@link #CHILD_PROPERTY}, its class path and main class; then
-     * {@code server} with {@code a}'s options ({@link #serverArgs}).
+     * The child's command in a session of its own: {@code nohup}, then the server's command ({@link #serverCommand}).
      */
     static List<String> command(Args a, Path launcher) {
         Path nohup = NOHUP.stream().filter(Files::isExecutable).findFirst()
                 .orElseThrow(() -> new Main.Failure("--detach needs nohup, at /usr/bin/nohup or /bin/nohup"));
+        List<String> cmd = new ArrayList<>(List.of(nohup.toString()));
+        cmd.addAll(serverCommand(a, launcher));
+        return cmd;
+    }
+
+    /**
+     * The server's command, on any route but an installed unit's: {@code launcher} when there is one
+     * ({@link #launcher}); else this JVM's java with its JVM options ({@link #jvmOptions}) and {@link #CHILD_PROPERTY},
+     * its class path and main class; then {@code server} with {@code a}'s options ({@link #serverArgs}).
+     */
+    static List<String> serverCommand(Args a, Path launcher) {
         if (launcher != null) {
-            List<String> cmd = new ArrayList<>(List.of(nohup.toString(), launcher.toString()));
+            List<String> cmd = new ArrayList<>(List.of(launcher.toString()));
             cmd.addAll(serverArgs(a));
             return cmd;
         }
-        List<String> cmd = new ArrayList<>(List.of(nohup.toString(),
-                Path.of(System.getProperty("java.home"), "bin", "java").toString()));
+        List<String> cmd = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", "java").toString()));
         List<String> argv = ProcessHandle.current().info().arguments().map(Arrays::asList).orElse(List.of());
         cmd.addAll(jvmOptions(argv, Main.class.getName()));
         cmd.add("-D" + CHILD_PROPERTY + "=true");
@@ -453,12 +497,17 @@ final class Detach {
     /**
      * Gives this process, the detached child, a session of its own, through C's {@code setsid()}: no terminal's
      * hangup or job control reaches it, nor a signal to its starter's process group. Exits with 1, saying why in the
-     * log, if it can't, rather than serve tied to its starter.
+     * log, if it can't, rather than serve tied to its starter. One that leads its session already is left as it is: a
+     * unit's or a launchd agent's main process, which its manager started in a session of its own, and which
+     * {@code setsid()} would fail for (a session's leader can't start another).
      */
     static void ownSession() {
         int sid;
         try {
             var linker = Linker.nativeLinker();
+            var getsid = linker.downcallHandle(linker.defaultLookup().find("getsid").orElseThrow(),
+                    FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_INT));
+            if ((int) getsid.invokeExact(0) == ProcessHandle.current().pid()) return;
             var handle = linker.downcallHandle(linker.defaultLookup().find("setsid").orElseThrow(),
                     FunctionDescriptor.of(ValueLayout.JAVA_INT));
             sid = (int) handle.invokeExact();

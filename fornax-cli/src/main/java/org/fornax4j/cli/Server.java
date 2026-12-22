@@ -134,10 +134,12 @@ final class Server {
               --detach             start the server apart from this command, which waits until it serves, prints
                                    its URL, then pid N, and exits: 0 serving, 3 one running already (naming it),
                                    4 still starting after --wait, 1 it failed (the end of its log shown). The
-                                   server goes on after whatever started it ends: in a session of its own, SIGHUP
-                                   ignored, stdin /dev/null, its output appended to server.log beside server.json,
-                                   set aside as server.log.1 past 10 MiB. Linux and macOS; not with
-                                   --exit-on-stdin-eof or --no-discovery
+                                   server goes on after whatever started it ends: through the user unit or launchd
+                                   agent installed for this version line when no other option is given, else
+                                   systemd-run --user (Linux), else in a session of its own, SIGHUP ignored. Its
+                                   output is appended to server.log beside server.json (an installed unit's goes
+                                   where the unit says), set aside as server.log.1 past 10 MiB. Linux and macOS;
+                                   not with --exit-on-stdin-eof or --no-discovery
               --wait N             how long --detach waits for the server to serve, in seconds (default 120)
               --shutdown-seconds N how long stopping (Ctrl-C, a signal, --exit-on-stdin-eof) waits for a model's
                                    load or call under way before it exits anyway, naming the model in the log

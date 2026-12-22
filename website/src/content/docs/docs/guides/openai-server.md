@@ -1500,10 +1500,12 @@ fornax server [-m MODEL]... [options]
   --detach             start the server apart from this command, which waits until it serves, prints
                        its URL, then pid N, and exits: 0 serving, 3 one running already (naming it),
                        4 still starting after --wait, 1 it failed (the end of its log shown). The
-                       server goes on after whatever started it ends: in a session of its own, SIGHUP
-                       ignored, stdin /dev/null, its output appended to server.log beside server.json,
-                       set aside as server.log.1 past 10 MiB. Linux and macOS; not with
-                       --exit-on-stdin-eof or --no-discovery
+                       server goes on after whatever started it ends: through the user unit or launchd
+                       agent installed for this version line when no other option is given, else
+                       systemd-run --user (Linux), else in a session of its own, SIGHUP ignored. Its
+                       output is appended to server.log beside server.json (an installed unit's goes
+                       where the unit says), set aside as server.log.1 past 10 MiB. Linux and macOS;
+                       not with --exit-on-stdin-eof or --no-discovery
   --wait N             how long --detach waits for the server to serve, in seconds (default 120)
   --shutdown-seconds N how long stopping (Ctrl-C, a signal, --exit-on-stdin-eof) waits for a model's
                        load or call under way before it exits anyway, naming the model in the log
@@ -1579,28 +1581,55 @@ exit code says what happened:
 - **2:** a usage mistake, as for any command: `--detach` with `--exit-on-stdin-eof` or `--no-discovery`, a `--wait`
   that isn't a whole number of seconds, 1 or more, or `--wait` without `--detach`.
 
-The server runs in a session of its own, with SIGHUP ignored and stdin from `/dev/null`, so a closed terminal doesn't
-stop it. Its stdout and stderr are appended to `server.log`, readable by its user alone, in this machine's folder of
-the data directory, beside `server.json`. A `server.log` over 10 MiB when a detached server starts is renamed to
-`server.log.1`, in place of the one there, and a new one begun: one old log is kept. It is kept as it is while a
-server still starting for the data directory holds its lock, as that server writes to it. A `server.log` that is a link,
-or isn't a file, is refused, as is this machine's folder of the data directory when others may write it, as the
-server refuses it for `server.json`: the refusal gives the `chmod` that fixes it. The server stops as any does:
-SIGTERM (`kill PID`) or Fornax4j Studio's Stop server.
+How the server leaves the process that started it depends on what the machine has. `--detach` takes the first of
+these routes, and waits, exits and fails the same way on each:
 
-It is started through the same `fornax` launcher, from the same working directory, with the same options, so it
-picks its java, jars and JVM options (`FORNAX_JAVA`, `FORNAX_CLI_LIB`, `JAVA_OPTS`, `FORNAX_OPTS`) from the same
-environment. But `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` and `JDK_JAVA_OPTIONS` aren't passed on, as their options (a
-debugger's port, say) are for one JVM. `--api-key` reaches it through its environment rather than its command line,
-which other users may read.
+1. **The service installed for this version line.** On Linux, the systemd user unit `fornax4j-<line>.service`
+   (`fornax4j-0.4.service` for any 0.4.x), started with `systemctl --user start`; on macOS, the launchd agent
+   `org.fornax4j.server-<line>`, started with `launchctl kickstart`. Only for a plain `fornax server --detach`: no
+   option but `--wait` (and a `--data-dir` naming the default), the default data directory, and no `FORNAX_API_KEY` or
+   `FORNAX_KEYS_FILE` in the environment. The unit runs the server as it was installed to, so none of the command's
+   options or environment can reach it; given any, `--detach` passes the unit over for the next route, so a command
+   means the same on a machine with the unit as on one without, and the data directory's lock still allows one server,
+   whichever route started it. `--detach` expects the unit to run `fornax server` for the default data directory, as
+   the installers install it, and takes the server it finds in `server.json` as the unit's when it runs in the unit's
+   cgroup (on macOS, when it is the agent's pid). Its log is the unit's: `journalctl --user -u fornax4j-0.4.service`
+   on Linux, where a failure's last lines come from, and the agent's `StandardOutPath` on macOS.
+   `systemctl --user stop fornax4j-0.4.service` stops it on Linux.
+2. **`systemd-run --user`**, on Linux with systemd 250 or later and the user's systemd running (a desktop session has
+   it): a transient unit, `fornax4j-<line>-<8 hex digits>.service`, the digits from the data directory's path, so the
+   server runs in a cgroup of its own under the user's systemd rather than in its starter's, and closing the desktop
+   app that started it doesn't stop it. The serving line names the unit. Its output is appended to `server.log`, as
+   below. `systemctl --user stop <unit>` stops it, as `kill PID` does, and the unit is gone once the server stops,
+   failed or not. A second `--detach` for the same data directory while the first is still starting waits for the
+   same unit. The server gets this command's whole environment, passed by name alone, so that no value, the API key's
+   included, is on a command line: the values reach the user's systemd over the user's own bus, and stay in the unit's
+   settings, under `$XDG_RUNTIME_DIR`, which only the user can read.
+3. **A session of its own** everywhere else: macOS without the agent, and Linux without the user's systemd (a
+   container, say) or with an older one. The server runs with SIGHUP ignored and stdin from `/dev/null`, so a closed
+   terminal doesn't stop it. On Linux it stays in its starter's cgroup scope, so stopping a desktop app's scope
+   (closing the app, on some desktops) stops the server too. `kill PID` stops it.
+
+On the last two routes its stdout and stderr are appended to `server.log`, readable by its user alone, in this
+machine's folder of the data directory, beside `server.json`. A `server.log` over 10 MiB when a detached server starts
+is renamed to `server.log.1`, in place of the one there, and a new one begun: one old log is kept. It is kept as it is
+while a server still starting for the data directory holds its lock, as that server writes to it. A `server.log` that
+is a link, or isn't a file, is refused, as is this machine's folder of the data directory when others may write it, as
+the server refuses it for `server.json`: the refusal gives the `chmod` that fixes it. The server stops as any does, on
+every route: SIGTERM (`kill PID`) or Fornax4j Studio's Stop server.
+
+On those two routes it is started through the same `fornax` launcher, from the same working directory, with the same
+options, so it picks its java, jars and JVM options (`FORNAX_JAVA`, `FORNAX_CLI_LIB`, `JAVA_OPTS`, `FORNAX_OPTS`) from
+the same environment. But `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` and `JDK_JAVA_OPTIONS` aren't passed on, as their
+options (a debugger's port, say) are for one JVM, nor, through `systemd-run`, the variables systemd sets for each
+service itself (`INVOCATION_ID`, `NOTIFY_SOCKET` and the like). `--api-key` reaches it through its environment rather
+than its command line, which other users may read.
 
 A detached server must be found by its `server.json`, as nobody else is told its URL: it fails rather than serves
 when it can't write it, or when its `--host` is one it writes none for (one but `127.0.0.1`, `::1` or `0.0.0.0`).
 That failure is code 1, with the server's reason from its log. `--detach` is refused with `--no-discovery`, for the
 same reason, and with `--exit-on-stdin-eof`, which stops the server when its starter goes. It is for Linux and macOS:
-Windows refuses it, not yet available there. On Linux, a server started this way from a desktop app stays in that
-app's cgroup scope, so stopping the scope (closing the app, on some desktops) stops the server too; to keep it apart
-from the app, start it as a systemd user service or through `systemd-run --user`.
+Windows refuses it, not yet available there.
 
 ### Show its startup: `--progress-file`
 
