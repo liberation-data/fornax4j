@@ -645,7 +645,8 @@ keep_lines=$(grep -E '^pro_keep\+?=' "$here/central.sh" || true)
 pinned='CENTRAL_BUDGET CENTRAL_BACKOFF CENTRAL_BACKOFF_MAX CENTRAL_POLL CENTRAL_PORTAL_URL REPO1_URL GITHUB_API_URL
   CENTRAL_DRY_RUN GITHUB_ACTIONS GITHUB_EVENT_NAME GITHUB_OUTPUT GITHUB_RUN_ID GITHUB_RUN_ATTEMPT GITHUB_REPOSITORY GH_TOKEN
   CENTRAL_PORTAL_USERNAME CENTRAL_PORTAL_PASSWORD RUNNER_TEMP CENTRAL_TEST_PATH PATH LC_ALL PWD OLDPWD SHLVL'
-kept=$(PINNED=$pinned bash --noprofile --norc -c "$keep_lines"'
+# (run after a value from the caller, which a list that opens with += or reads $pro_keep would keep)
+kept=$(PINNED=$pinned bash --noprofile --norc -c 'pro_keep=" FROM_THE_CALLER "'$'\n'"$keep_lines"'
   for n in $PINNED; do [[ $pro_keep == *" $n "* ]] || echo "missing $n"; done
   all=" ${PINNED//[[:space:]]/ } "; for n in $pro_keep; do [[ $all == *" $n "* ]] || echo "extra $n"; done
   echo end' 2>&1) || kept="the check didn't run: $kept"
@@ -654,6 +655,10 @@ kept=$(PINNED=$pinned bash --noprofile --norc -c "$keep_lines"'
 unseen=$(grep -v '^[[:space:]]*#' "$here/central.sh" | grep -E '(^|[^$A-Za-z0-9_])pro_keep([^A-Za-z0-9_]|$)' \
   | grep -vE '^pro_keep\+?=' || true)
 [ -z "$unseen" ] || kept="a pro_keep line the pin doesn't run: $unseen"
+# and they run as one block before the list is first read: a line after it, or apart from the others, may not run there
+apart=$(awk '!/^[[:space:]]*#/ && /(^|[^A-Za-z0-9_])pro_keep([^A-Za-z0-9_]|$)/ {
+  if (!/^pro_keep\+?=/) { read = 1; next } if (read || (at && NR != at + 1)) print NR ": " $0; at = NR }' "$here/central.sh")
+[ -z "$apart" ] || kept="a pro_keep line after the list's first read or apart from the rest: $apart"
 [ -n "$keep_lines" ] && [ "$kept" = end ] && echo "ok: the kept variables are exactly the pinned list, each matched" \
   || bad "the kept-variable list: ${kept:-no pro_keep lines in central.sh}"
 # and the match itself: a name at a line's end, with no space after it, is what spotless would leave
