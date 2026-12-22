@@ -8,6 +8,8 @@ import java.io.File;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.io.RandomAccessFile;
+import java.net.Inet6Address;
+import java.net.InetAddress;
 import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.ValueLayout;
@@ -114,6 +116,18 @@ final class Detach {
         if (osName != null && osName.toLowerCase(Locale.ROOT).startsWith("windows"))
             throw new Main.Failure("--detach isn't available on Windows yet; run fornax server without it, or start it "
                     + "as a service");
+    }
+
+    /**
+     * Refuses {@code --detach} with a {@code --host} the server writes no discovery file for: one but 127.0.0.1, ::1
+     * or every interface, the hosts a client looks at (as {@code FornaxServer.Builder}'s {@code discovery()} has
+     * them). This command would wait for a file that never comes, then call a server that serves still starting.
+     */
+    static void checkHost(String host, InetAddress address) {
+        if (!(address.isAnyLocalAddress() || address.isLoopbackAddress()
+                && (address instanceof Inet6Address || "127.0.0.1".equals(address.getHostAddress()))))
+            throw new UsageException("--detach needs the discovery file, which a server on --host " + host
+                    + " doesn't write: clients look for the server at 127.0.0.1 or ::1, so listen there or on 0.0.0.0");
     }
 
     /**

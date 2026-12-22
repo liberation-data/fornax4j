@@ -134,7 +134,8 @@ final class Server {
                                    its URL and pid, and exits (0; 3 when one is running already, naming it); the
                                    server goes on after whatever started it ends: in a session of its own, SIGHUP
                                    ignored, stdin /dev/null, its output appended to server.log beside server.json.
-                                   Linux and macOS; not with --exit-on-stdin-eof or --no-discovery
+                                   Linux and macOS; not with --exit-on-stdin-eof, --no-discovery, or a --host
+                                   but 127.0.0.1, ::1 or 0.0.0.0
               --shutdown-seconds N how long stopping (Ctrl-C, a signal, --exit-on-stdin-eof) waits for a model's
                                    load or call under way before it exits anyway, naming the model in the log
                                    (default 10)
@@ -323,9 +324,11 @@ final class Server {
                         + "models run on llama.cpp");
             b.model(spec);
         }
-        boolean loopback;
-        try { loopback = InetAddress.getByName(host).isLoopbackAddress(); }
+        InetAddress address;
+        try { address = InetAddress.getByName(host); }
         catch (java.net.UnknownHostException e) { throw new Main.Failure("--host " + host + ": no such address"); }
+        boolean loopback = address.isLoopbackAddress();
+        if (detach) Detach.checkHost(host, address);
         String open = openWarning(host, loopback, key, keys);
         if (open != null) err.println(open);
         String progressPath = a.option("progress-file", null);

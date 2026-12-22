@@ -204,6 +204,30 @@ class DetachTest {
     }
 
     @Test
+    void aHostTheServerWritesNoDiscoveryFileForIsRefused() throws Exception {
+        // it would serve, but this command would wait for a server.json that never comes
+        assertEquals(2, run("server", "--detach", "--host", "127.0.0.2", "--data-dir", data().toString()));
+        assertTrue(err.toString().contains("--detach needs the discovery file, which a server on --host 127.0.0.2"),
+                err.toString());
+        assertFalse(Files.exists(data()));
+        for (String host : List.of("127.0.0.1", "::1", "0.0.0.0"))
+            Detach.checkHost(host, java.net.InetAddress.getByName(host));
+    }
+
+    @Test
+    void aChildThatFindsTheDataDirectoryLockedSaysSoWithItsCode() throws Exception {
+        // a server holding the lock, still starting so no server.json yet: the child waits for it, then exits 3
+        Path hostDir = Detach.log(ServerDiscovery.hostDir(data().toAbsolutePath())).getParent();
+        try (var ch = java.nio.channels.FileChannel.open(hostDir.toRealPath().resolve("server.lock"),
+                java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.WRITE)) {
+            ch.lock();   // released as the channel closes
+            Run run = fornax("server", "--port", "0", "--detach");
+            assertEquals(Server.ALREADY_RUNNING, run.code(), run.out());
+            assertTrue(run.out().contains("exited with code 3 before serving; the end of its log"), run.out());
+        }
+    }
+
+    @Test
     void windowsRefusesIt() {
         Args a = Args.parse(List.of("--detach"), Server.OPTIONS, Server.FLAGS);
         var e = assertThrows(Main.Failure.class, () -> Detach.check(a, "Windows 11"));

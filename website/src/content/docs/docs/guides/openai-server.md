@@ -1501,7 +1501,8 @@ fornax server [-m MODEL]... [options]
                        its URL and pid, and exits (0; 3 when one is running already, naming it); the
                        server goes on after whatever started it ends: in a session of its own, SIGHUP
                        ignored, stdin /dev/null, its output appended to server.log beside server.json.
-                       Linux and macOS; not with --exit-on-stdin-eof or --no-discovery
+                       Linux and macOS; not with --exit-on-stdin-eof, --no-discovery, or a --host
+                       but 127.0.0.1, ::1 or 0.0.0.0
   --shutdown-seconds N how long stopping (Ctrl-C, a signal, --exit-on-stdin-eof) waits for a model's
                        load or call under way before it exits anyway, naming the model in the log
                        (default 10)
@@ -1575,8 +1576,11 @@ but `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS` and `JDK_JAVA_OPTIONS` aren't passed on
 say) are for one JVM. `--api-key` reaches it through its environment rather than its command line, which other users
 may read.
 
-`--detach` needs the discovery file, so it is refused with `--no-discovery`, and with `--exit-on-stdin-eof`, which
-stops the server when its starter goes. It is for Linux and macOS: Windows refuses it, not yet available there. On
+`--detach` needs the discovery file, so it is refused with `--no-discovery`, and with a `--host` the server writes
+none for: one but `127.0.0.1`, `::1` or `0.0.0.0`. It is refused with `--exit-on-stdin-eof` too, which stops the
+server when its starter goes, and when this machine's folder of the data directory is one others may write, as the
+server refuses it for `server.json`: the refusal gives the `chmod` that fixes it. It is for Linux and macOS: Windows
+refuses it, not yet available there. On
 Linux, a server started this way from a desktop app stays in that app's cgroup scope, so stopping the scope (closing
 the app, on some desktops) stops the server too; to keep it apart from the app, start it as a systemd user service or
 through `systemd-run --user`.
