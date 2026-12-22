@@ -687,7 +687,8 @@ if [ -z "$(prologue_of "$here/central.sh")" ]; then bad "central.sh has no prolo
 elif [ "$got_sha" = "$prologue_sha" ]; then echo "ok: central.sh's prologue is the reviewed one"
 else bad "central.sh's prologue changed (sha256 $got_sha). Before setting prologue_sha in central-test.sh to it, check in the diff:
   the kept names (pro_keep) are what the re-exec must keep, and the pinned list here says the same; the cleanup (no
-  exported function, PATH and LC_ALL fixed, every other variable dropped) is whole; no new way skips the re-exec. Then
+  exported function, PATH and LC_ALL fixed, every other variable dropped) is whole; every builtin it calls is in its
+  unset -f line; no new way skips the re-exec. Then
   this test's run shows what reaches curl: it must pass, with no change to the run itself."
 fi
 # ... and nothing runs before it: the shebang as it is, then only comments and blank lines up to the begin marker.
