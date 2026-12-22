@@ -139,7 +139,7 @@ public final class FineTunes {
     private <T> T locked(Locked<T> work) throws IOException {
         synchronized (NAMING) {   // a file lock is the process's: the JVM's threads are kept apart first
             Files.createDirectories(dir);
-            try (var ch = java.nio.channels.FileChannel.open(dir.resolve(".names.lock"), java.nio.file.StandardOpenOption.CREATE,
+            try (var ch = java.nio.channels.FileChannel.open(dir.resolve(LOCK), java.nio.file.StandardOpenOption.CREATE,
                     java.nio.file.StandardOpenOption.WRITE); var lock = ch.lock()) {
                 return work.run();
             }
@@ -231,6 +231,12 @@ public final class FineTunes {
      * or digit, 64 at most; never a reference ({@code /}, {@code +}, {@code :} or {@code @}).
      */
     static final java.util.regex.Pattern NAME = java.util.regex.Pattern.compile("[a-z0-9][a-z0-9._-]{0,63}");
+
+    /**
+     * The file in the folder whose lock is held while a manifest is written ({@link #locked}): left behind, so that
+     * FornaxHome, asking whether a folder has sets, passes over it.
+     */
+    static final String LOCK = ".names.lock";
 
     /** The names' lock held by one thread of this JVM at a time (a file lock is the process's): {@link #locked}. */
     private static final Object NAMING = new Object();

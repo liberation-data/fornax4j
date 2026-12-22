@@ -388,7 +388,8 @@ The set is put together from the repo's file list and the files' headers, before
 
 A pull pins the set: the revision (default `main`) resolves to its commit, and each part to its sha256. It is kept as
 a small JSON manifest in `sets/` under Fornax4j's own folder, `FORNAX_HOME` (default `$XDG_DATA_HOME/fornax`, else
-`~/.local/share/fornax`, the folder the installer uses). From then on its reference names it offline too:
+`~/.local/share/fornax`: the folder the installer uses, by its rule, so a value that isn't a full path, such as `~/fx`
+or `fx`, is taken as unset). From then on its reference names it offline too:
 `ModelCatalog.byName` and `hub.named` find it, `fornax list`, a server's `GET /v1/models` and `ModelCatalog.withSaved()`
 list it beside the catalogue's sets, titled after its base, repo and variant ("LTX-2.5 22B distilled, some/fine-tune
 Q8_0 (fine-tune)"), and `fornax rm` or `hub.evict` removes its files and its manifest, keeping the base's files while the
@@ -407,6 +408,28 @@ A fine-tune behaves as its base wherever Fornax4j keys behaviour on a set: its s
 its video recipe (the distilled set's two stages), its capabilities and kind. `ModelCatalog.base(set)` gives the
 catalogue set it is a fine-tune of. Its license is the base's, and the fine-tune's own, which its repo's model card
 states, applies to its parts too.
+
+### Moving fine-tune sets from an earlier folder
+
+This is for you if Fornax4j warns about fine-tune sets in the folder where it kept them up to 0.4.7: that it is using
+them from there, or, when its new folder has sets too, that it isn't. That happens when `-Dfornax.home`, `FORNAX_HOME`
+or `XDG_DATA_HOME` is set to a value that isn't a full path, such as `~/fx` or `fx`: Fornax4j now takes such a value
+as unset, as the installer does, so its folder is elsewhere, but the sets you pulled before are still found where they
+are, while the new folder has none. Deleting Fornax4j's folder won't remove them, and a later release stops looking
+there, so move them. The warning names both folders. To move them:
+
+1. Stop Fornax4j: every app, server, Studio and `fornax` command using it. One still running keeps using the old
+   folder until it restarts.
+2. If the new `sets/` holds a `.names.lock` file, delete that file first: it is a lock a pull leaves behind, not a
+   set, and the old `sets/` may have one too.
+3. Check for sets of the same name before moving. A file of the same name in both `sets/` is the same fine-tune
+   reference, pulled at both places, perhaps pinned to another commit or given another short name: compare their
+   `commit` and `name`, keep the one you want, and delete the other.
+4. Move the contents of the old `sets/` into the new `sets/`, making the new folder if it isn't there: on macOS, drag
+   them across in Finder; on Linux, in your file manager; on Windows, in File Explorer.
+
+The next run uses the new folder and logs nothing, and `fornax list` lists the sets. The old folder, once empty, can
+be deleted.
 
 ## Trusting a model file
 
@@ -434,4 +457,4 @@ own (`HF_HUB_CACHE`).
 | `HF_TOKEN`, `HUGGING_FACE_HUB_TOKEN`, `HF_TOKEN_PATH` | the access token for gated repos |
 | `HF_ENDPOINT` | the Hub to download from (default `https://huggingface.co`), for a mirror |
 | `HF_HUB_OFFLINE` | when set to `1`, a pull that needs the network fails at once with reason `OFFLINE` |
-| `-Dfornax.home`, `FORNAX_HOME` | Fornax4j's own folder, whose `sets/` keeps the [fine-tunes](#fine-tunes-of-a-set) pulls assemble: `$XDG_DATA_HOME/fornax`, else `~/.local/share/fornax`, as the installer has it. `FornaxHub.builder().home(path)` overrides them |
+| `-Dfornax.home`, `FORNAX_HOME` | Fornax4j's own folder, whose `sets/` keeps the [fine-tunes](#fine-tunes-of-a-set) pulls assemble: `$XDG_DATA_HOME/fornax`, else `~/.local/share/fornax`, as the installer has it. Each is taken only as a full path, as the installer takes it: no `~`, nothing relative. Sets an earlier Fornax4j kept where such a value pointed are found there while this folder has none, nothing moved: a warning links [moving them](#moving-fine-tune-sets-from-an-earlier-folder). `FornaxHub.builder().home(path)` overrides them |

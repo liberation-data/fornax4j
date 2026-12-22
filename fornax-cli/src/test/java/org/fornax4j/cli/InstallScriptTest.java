@@ -297,13 +297,14 @@ class InstallScriptTest {
     }
 
     /**
-     * install.sh's install_home, where it writes the versions and the record, and InstallRecord.home, where an app
-     * reads the record, give the same folder for every FORNAX_HOME and XDG_DATA_HOME, in every shell: unset or empty,
-     * relative (taken as unset by both, as an app can't know the folder install.sh was run in), with a space before or
-     * after, ~ (which no shell expands in a variable's value), .. or a trailing slash, and both set. Compared as the
-     * folder each would use: made, as install.sh's main makes it, and by its real path, so that a .. one resolves and
-     * the other keeps is the same folder. Run from the script's own functions, without main. {@code @} is the test's
-     * folder; null is unset; HOME is {@code @/home}, and the shell runs in {@code @/cwd}.
+     * install.sh's install_home, where it writes the versions and the record, InstallRecord.home, where an app reads
+     * the record, and FornaxHome.root, where fine-tune sets are kept (#1204), give the same folder for every
+     * FORNAX_HOME and XDG_DATA_HOME, in every shell: unset or empty, relative (taken as unset by all three, as an app
+     * can't know the folder install.sh was run in), with a space before or after, ~ (which no shell expands in a
+     * variable's value), .. or a trailing slash, and both set. Compared as the folder each would use: made, as
+     * install.sh's main makes it, and by its real path, so that a .. one resolves and the other keeps is the same
+     * folder. Run from the script's own functions, without main. {@code @} is the test's folder; null is unset; HOME is
+     * {@code @/home}, and the shell runs in {@code @/cwd}.
      */
     @Test
     void theInstallHomeIsTheOneAppsLookIn() throws Exception {
@@ -352,6 +353,8 @@ class InstallScriptTest {
                         .orElseThrow();
                 Path made = Files.createDirectories(javas).toRealPath();
                 assertEquals(shells, made, what + ": install.sh writes in " + shells + ", apps look in " + javas);
+                Path sets = org.fornax4j.hub.FornaxHome.root(null, vars::get, home.toString());
+                assertEquals(javas, sets, what + ": apps look in " + javas + ", fine-tune sets are kept in " + sets);
             }
         }
     }
