@@ -295,6 +295,41 @@ class DiscoveryTest {
     }
 
     /**
+     * {@code GET /v1/info} (#1187) is behind the keys as every route is: a 401 without one, a 200 with the server's key
+     * or the discovery file's token. It says the version {@code server.json} says, and nothing secret: neither the key
+     * nor the token, nor the data directory or the home folder, which would name the user.
+     */
+    @Test void infoNeedsAKeyAndSaysNothingSecret() throws Exception {
+        var server = start(builder().apiKey("sk-own-key-123"));
+        var doc = ServerDiscovery.read(file()).orElseThrow();
+        String token = doc.token().reveal();
+        java.util.function.Function<String, HttpResponse<String>> info = auth -> {
+            var b = HttpRequest.newBuilder(URI.create(server.url() + "/info"));
+            if (auth != null) b.header("Authorization", auth);
+            try { return http.send(b.build(), HttpResponse.BodyHandlers.ofString()); }
+            catch (Exception e) { throw new AssertionError(e); }
+        };
+        var refused = info.apply(null);
+        assertEquals(401, refused.statusCode(), refused.body());
+        assertTrue(refused.body().contains("\"invalid_api_key\""), refused.body());
+        assertEquals(401, info.apply("Bearer " + token + "x").statusCode());
+        assertEquals(200, info.apply("Bearer sk-own-key-123").statusCode());
+        var r = info.apply("Bearer " + token);
+        assertEquals(200, r.statusCode(), r.body());
+        assertEquals(doc.version(), org.fornax4j.Json.get(org.fornax4j.Json.parse(r.body()), "version"));
+        for (String secret : List.of(token, token.substring(0, 12), "sk-own-key-123", data.toString(),
+                data.toRealPath().toString(), System.getProperty("user.home")))
+            assertFalse(r.body().contains(secret), secret + " in " + r.body());
+        // a web page holding the token is still refused, before the route: the Origin check is every route's
+        var page = http.send(HttpRequest.newBuilder(URI.create(server.url() + "/info"))
+                .header("Authorization", "Bearer " + token).header("Origin", "https://page.example").build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(403, page.statusCode(), page.body());
+        assertFalse(page.body().contains("\"installed\""), "the refusal, not the answer: " + page.body());
+        assertTrue(page.headers().firstValue("Access-Control-Allow-Origin").isEmpty(), page.headers().toString());
+    }
+
+    /**
      * With a keys file, the token stays a key across the file's reloads: a key added is taken beside it, one revoked
      * isn't, and the token is still let in.
      */
