@@ -1,6 +1,7 @@
 package org.fornax4j.cli;
 
 import org.fornax4j.api.ServerDiscovery;
+import org.fornax4j.api.internal.StrictModes;
 import org.fornax4j.cli.Args.UsageException;
 
 import java.io.File;
@@ -16,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
@@ -236,19 +238,28 @@ final class Detach {
      * The log in {@code hostDir}, made if need be, with the folders to it 0700 as the server makes them, and the file
      * 0600 from the moment it exists, as the discovery file is: a server's log names its models and its clients'
      * requests. One there already is kept, appended to, and made 0600 if it wasn't; a link, or anything but a file,
-     * is refused, as a link could point the log anywhere.
+     * is refused, as a link could point the log anywhere. A folder anyone else could change is refused first, as the
+     * server refuses it for its discovery file ({@link StrictModes#ownFolder}): the child opens the log by its name,
+     * so whoever else could write the folder could swap a link in after this check, to have the server's output
+     * appended to any file of this user's.
      */
     static Path log(Path hostDir) throws IOException {
         Files.createDirectories(hostDir,
                 PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")));
+        try {
+            StrictModes.ownFolder(hostDir, StrictModes.processUid(), "a log");
+        } catch (IllegalArgumentException e) {
+            throw new Main.Failure("the server's folder " + hostDir + " " + e.getMessage()
+                    + "; --detach writes the server's log there");
+        }
         Path log = hostDir.resolve(LOG_NAME);
         try {
             Files.createFile(log, PosixFilePermissions.asFileAttribute(OWNER_ONLY));
         } catch (FileAlreadyExistsException e) {
             if (!Files.isRegularFile(log, LinkOption.NOFOLLOW_LINKS))
                 throw new Main.Failure(log + " is there, and isn't a file: move it away to start a detached server");
-            if (!Files.getPosixFilePermissions(log, LinkOption.NOFOLLOW_LINKS).equals(OWNER_ONLY))
-                Files.setPosixFilePermissions(log, OWNER_ONLY);
+            var view = Files.getFileAttributeView(log, PosixFileAttributeView.class, LinkOption.NOFOLLOW_LINKS);
+            if (!view.readAttributes().permissions().equals(OWNER_ONLY)) view.setPermissions(OWNER_ONLY);
         }
         return log;
     }
@@ -273,6 +284,7 @@ final class Detach {
      * log, if it can't, rather than serve tied to its starter.
      */
     static void ownSession() {
+        System.clearProperty(CHILD_PROPERTY);   // the server's worker JVMs are given its fornax.* properties
         int sid;
         try {
             var linker = Linker.nativeLinker();

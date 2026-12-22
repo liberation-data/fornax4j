@@ -62,6 +62,8 @@ class DetachTest {
             ServerDiscovery.read(ServerDiscovery.file(data())).ifPresent(s -> started.add(s.pid()));
             return new Run(p.exitValue(), out.toString());
         } finally {
+            // a command that didn't end (a test that timed out) still has its server as a child, before it is killed
+            p.descendants().forEach(d -> started.add(d.pid()));
             p.destroyForcibly();
         }
     }
@@ -130,6 +132,41 @@ class DetachTest {
     }
 
     @Test
+    @EnabledOnOs(value = OS.LINUX, disabledReason = "read from /proc")
+    void theKeyReachesTheServerThroughItsEnvironmentNotItsCommandLine() throws Exception {
+        String key = "detach-test-key-1188";
+        Run run = fornax("server", "--port", "0", "--detach", "--api-key=" + key, "--data-dir", data().toString());
+        assertEquals(0, run.code(), run.out());
+        long pid = ServerDiscovery.find(data()).orElseThrow().pid();
+        String cmdline = Files.readString(Path.of("/proc", Long.toString(pid), "cmdline")).replace('\0', ' ');
+        assertFalse(cmdline.contains(key), cmdline);
+        assertFalse(cmdline.contains("--data-dir"), cmdline);
+        assertFalse(cmdline.contains("--detach"), cmdline);
+        List<String> env = List.of(Files.readString(Path.of("/proc", Long.toString(pid), "environ")).split("\0"));
+        assertTrue(env.contains("FORNAX_API_KEY=" + key));
+        assertTrue(env.contains(ServerDiscovery.DATA_DIR_ENV + "=" + data().toAbsolutePath()));
+    }
+
+    @Test
+    void aLinkInPlaceOfTheLogIsRefused() throws Exception {
+        Path hostDir = Files.createDirectories(tmp.resolve("hosts").resolve("box"));
+        Path target = Files.writeString(tmp.resolve("elsewhere"), "");
+        Files.createSymbolicLink(hostDir.resolve(Detach.LOG_NAME), target);
+        var e = assertThrows(Main.Failure.class, () -> Detach.log(hostDir));
+        assertTrue(e.getMessage().contains("isn't a file"), e.getMessage());
+    }
+
+    @Test
+    void aHostFolderOthersMayWriteIsRefusedBeforeTheLogIsMade() throws Exception {
+        // others could swap the log for a link between its check and the server's opening it, as the server refuses
+        Path hostDir = Files.createDirectories(tmp.resolve("hosts").resolve("box"));
+        Files.setPosixFilePermissions(hostDir, PosixFilePermissions.fromString("rwxrwxrwx"));
+        var e = assertThrows(Main.Failure.class, () -> Detach.log(hostDir));
+        assertTrue(e.getMessage().contains("chmod 700"), e.getMessage());
+        assertFalse(Files.exists(hostDir.resolve(Detach.LOG_NAME)));
+    }
+
+    @Test
     void aFreshLogIsOwnerOnly() throws Exception {
         Path log = Detach.log(tmp.resolve("hosts").resolve("box"));
         assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(log));
@@ -186,6 +223,7 @@ class DetachTest {
                 "server", "--detach"), main));
         assertEquals(List.of("--enable-native-access=ALL-UNNAMED"),
                 Detach.jvmOptions(List.of("-jar", "fornax.jar"), main));
+        assertEquals(List.of("--enable-native-access=ALL-UNNAMED"), Detach.jvmOptions(List.of(), main));
         Args a = Args.parse(List.of("-m", "qwen3-4b", "--model=bge-m3", "--api-key", "secret", "--data-dir", "/d",
                 "--port", "0", "--detach", "--warm-up"), Server.OPTIONS, Server.FLAGS, Server.SHORT);
         List<String> args = Detach.serverArgs(a);
@@ -196,6 +234,10 @@ class DetachTest {
         assertEquals(List.of("qwen3-4b", "bge-m3"), child.all("model"));
         assertFalse(child.has("detach"));
         assertNull(child.option("api-key", null));
+        // a value that looks like an option is a value, kept, as --name=value; and the key's other form is dropped too
+        Args odd = Args.parse(List.of("--host", "--detach", "--api-key=secret", "--data-dir=/d", "-m", "a b",
+                "--detach"), Server.OPTIONS, Server.FLAGS, Server.SHORT);
+        assertEquals(List.of("server", "--host=--detach", "--model=a b"), Detach.serverArgs(odd));
     }
 
     @Test
