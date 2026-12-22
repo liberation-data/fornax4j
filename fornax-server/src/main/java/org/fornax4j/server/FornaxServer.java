@@ -14,6 +14,7 @@ import org.fornax4j.LocalRuntime;
 import org.fornax4j.ModelPool;
 import org.fornax4j.api.CallTiming;
 import org.fornax4j.api.Capability;
+import org.fornax4j.api.CompatibilityLine;
 import org.fornax4j.api.Decision;
 import org.fornax4j.api.DetectRequest;
 import org.fornax4j.api.Fornax;
@@ -518,9 +519,8 @@ public final class FornaxServer implements AutoCloseable {
      * logged, and the server serves on: its clients are those told its URL, as without one.
      */
     private void publish() {
-        String v = FornaxServer.class.getPackage().getImplementationVersion();
         try {
-            discovery.write(origin(), port(), v == null ? "dev" : v, clock.instant());
+            discovery.write(origin(), port(), version(), clock.instant());
             log.accept("wrote " + discovery.file() + ", where clients on this machine find this server");
         } catch (IOException | RuntimeException e) {
             log.accept("warning: couldn't write " + discovery.file() + " (" + DataFiles.reason(e)
@@ -740,6 +740,7 @@ public final class FornaxServer implements AutoCloseable {
                     "devices", deviceList(engines), "video", engines.makesVideo(), "detection", engines.detects(),
                     "budget", budget.json(),
                     "plugins", plugins.list(), "gpu", gpuGates())) : null;
+        if (path.equals("/v1/info")) return get ? ex -> json(ex, 200, info(version(), plugins.list())) : null;
         if (path.equals("/v1/models")) return get ? this::models : null;
         if (path.startsWith("/v1/models/")) {
             String rest = path.substring("/v1/models/".length());
@@ -962,7 +963,7 @@ public final class FornaxServer implements AutoCloseable {
         }
         if (path.equals("/v1/videos")) return "GET, HEAD, POST";
         if (path.startsWith("/v1/videos/")) return path.endsWith("/content") ? "GET, HEAD" : "GET, HEAD, DELETE";
-        return path.equals("/health") || path.startsWith("/v1/models") ? "GET, HEAD" : "POST";
+        return path.equals("/health") || path.equals("/v1/info") || path.startsWith("/v1/models") ? "GET, HEAD" : "POST";
     }
 
     /** The caller's IP address, without its port. */
@@ -1157,6 +1158,42 @@ public final class FornaxServer implements AutoCloseable {
         if (org.fornax4j.Json.get(u, "prompt_tokens_details", "cached_tokens") instanceof Number cached)
             usage.put("prompt_tokens_details", Json.obj("cached_tokens", cached.longValue()));
         return usage;
+    }
+
+    // ---- /v1/info ----
+
+    /**
+     * This server's version, as its jar's manifest says it ({@code Implementation-Version}), else {@code dev}, a build
+     * from source run without a jar: what {@code server.json} and {@code GET /v1/info} both say, so a client that read
+     * the one finds the other agrees.
+     */
+    static String version() {
+        String v = FornaxServer.class.getPackage().getImplementationVersion();
+        return v == null ? "dev" : v;
+    }
+
+    /**
+     * {@code GET /v1/info}: what a client that found this server ({@code ServerDiscovery}) needs to decide whether to
+     * use it (#1187). The discovery file says a version too, but anyone who can write the file can write that; this is
+     * the server's own answer, over the connection the client attested. So it says:
+     * <ul>
+     *   <li>{@code version}, as {@link #version()} gives it;</li>
+     *   <li>{@code line}, its {@link CompatibilityLine}, by the rule clients check theirs with; null for a version that
+     *       rule can't read ({@code dev}), as a line guessed for it would claim a compatibility nothing checked;</li>
+     *   <li>{@code plugins}, each one's {@code name} and {@code version} (null where its jar doesn't say one), as
+     *       {@code /health} lists them, without the URL of its listener, which a version check has no use for;</li>
+     *   <li>{@code installed}, how it was installed: {@code unknown} until an install records it (#1189), rather than a
+     *       guess from where its jar is, which a client would then trust. Said as {@code unknown}, not left out, so a
+     *       client has one case for a server that can't say, now and once a record exists.</li>
+     * </ul>
+     * Behind the same checks as every route (its keys, the discovery file's token). Nothing in it is secret: no key or
+     * token, and no path, which would name the user's home folder.
+     */
+    static Map<String, Object> info(String version, List<Map<String, Object>> plugins) {
+        List<Map<String, Object>> named = plugins.stream()
+                .map(p -> Json.obj("name", p.get("name"), "version", p.get("version"))).toList();
+        return Json.obj("version", version, "line", CompatibilityLine.of(version).orElse(null), "plugins", named,
+                "installed", "unknown");
     }
 
     // ---- /v1/models ----

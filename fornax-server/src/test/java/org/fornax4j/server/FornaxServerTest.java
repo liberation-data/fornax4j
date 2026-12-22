@@ -151,6 +151,49 @@ class FornaxServerTest {
         assertEquals(7L, ((Number) get(json(getPath("/health")), "devices", 0, "memory_free")).longValue(), "read again");
     }
 
+    /**
+     * {@code GET /v1/info} (#1187): the version as server.json says it, its line by {@code CompatibilityLine} (null for
+     * {@code dev}, a build run outside its jar), the plugins (none here) and {@code installed}, {@code unknown} until an
+     * install records it; those fields alone, in that order. HEAD answers as GET does, without the body; another method
+     * is a 405 saying GET and HEAD.
+     */
+    @Test void infoSaysTheVersionLinePluginsAndHowItWasInstalled() throws Exception {
+        var r = getPath("/v1/info");
+        assertEquals(200, r.statusCode(), r.body());
+        assertTrue(r.headers().firstValue("Content-Type").orElse("").startsWith("application/json"), r.headers().toString());
+        @SuppressWarnings("unchecked")
+        var body = (Map<String, Object>) json(r);
+        assertEquals(List.of("version", "line", "plugins", "installed"), List.copyOf(body.keySet()), r.body());
+        assertEquals(FornaxServer.version(), body.get("version"));
+        assertEquals(org.fornax4j.api.CompatibilityLine.of(FornaxServer.version()).orElse(null), body.get("line"));
+        assertEquals(List.of(), body.get("plugins"));
+        assertEquals("unknown", body.get("installed"));
+
+        var head = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/info"))
+                .method("HEAD", HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, head.statusCode());
+        assertEquals("", head.body());
+        var wrong = post("/v1/info", "{}");
+        assertEquals(405, wrong.statusCode(), wrong.body());
+        assertEquals("GET, HEAD", wrong.headers().firstValue("Allow").orElseThrow());
+        assertEquals("method_not_allowed", get(json(wrong), "error", "code"));
+    }
+
+    /** {@code /v1/info}'s body for a version: a release's line, none for {@code dev}; each plugin's name and version alone. */
+    @Test void infoForAVersionAndPlugins() {
+        var plugins = List.of(Json.obj("name", "echo", "version", "1.2.3", "url", "http://127.0.0.1:5000"),
+                Json.obj("name", "quiet", "version", null, "url", null));
+        var released = FornaxServer.info("0.4.7", plugins);
+        assertEquals("0.4.7", released.get("version"));
+        assertEquals("0.4", released.get("line"));
+        assertEquals(List.of(Json.obj("name", "echo", "version", "1.2.3"), Json.obj("name", "quiet", "version", null)),
+                released.get("plugins"), "without the listener's URL; a version a jar doesn't say is null");
+        assertEquals("0.4", FornaxServer.info("0.4.8-SNAPSHOT", List.of()).get("line"));
+        var dev = FornaxServer.info("dev", List.of());
+        assertTrue(dev.containsKey("line") && dev.get("line") == null, "said absent, not left out: " + dev);
+        assertEquals("unknown", dev.get("installed"));
+    }
+
     /** A server whose engine library can't be loaded still answers /health, with no devices. */
     @Test void healthWithDevicesThatCantBeListedHasNone() throws Exception {
         engines.devices = null;

@@ -53,6 +53,7 @@ its `close()` does nothing, and the server's `close` ends it.
 | Endpoint | What it does |
 |---|---|
 | `POST /v1/chat/completions` | chat with a language or vision model, streamed or not |
+| `GET /v1/info` | the server's version, its compatibility line, its plugins' versions and how it was installed ([below](#its-version-get-v1info)) |
 | `GET /v1/models` | the models it was started with, those loaded, and those downloaded: catalogue models, and every GGUF model in the Hugging Face cache by `org/name:file` reference ([below](#what-get-v1models-lists)) |
 | `POST /v1/models/{id}/load` | loads a model on disk ahead of its first request ([below](#load-unload-and-pin)) |
 | `POST /v1/models/{id}/unload` | unloads it once its requests are done, and unpins it |
@@ -1722,6 +1723,25 @@ ServerDiscovery.find().ifPresentOrElse(
 parses a file without the stale check. A server's token is `server.token().reveal()`, as a `Secret` that prints as
 `[hidden]`. In-process, `FornaxServer.builder().discovery(true)` with a `dataDir` does what `fornax server` does; it
 is off by default there, and a second server's `build()` throws an `AlreadyRunningException` naming the first.
+
+### Its version: `GET /v1/info`
+
+`server.json` says a version, but whoever can write the file can write that. Once the server has proved it holds the
+token, a client asks the server itself, sending the token (or a key) as every route needs, and decides whether to use
+it:
+
+```json
+{"version": "0.4.8", "line": "0.4", "plugins": [{"name": "echo", "version": "1.2.3"}], "installed": "unknown"}
+```
+
+`version` is the server's own, as `server.json` says it (`dev` for a build run from source outside its jar). `line` is
+the versions it can be mixed with: `0.y` before 1.0, as a minor release may break what the one before did (`0.4.7` is
+on `0.4`, `0.10.0` on `0.10`), the major version from 1.0 (`1.2.3` is on `1`); a `-SNAPSHOT` or other suffix doesn't
+change it, and it is `null` for `dev`. In Java, fornax-api's `CompatibilityLine.of(version)` gives it by the same rule.
+`plugins` is each [plugin](/docs/guides/server-plugins/)'s `name` and `version` (`null` where its jar doesn't say), `[]`
+for none. `installed` is how the server was installed; it is `unknown` for now, as no install records it yet, rather
+than a guess. The answer has no key, token or path in it. Like `/health` it takes `GET` and `HEAD`; another method is a
+`405`.
 
 `FornaxServer.builder()` has the same settings (`keysFile(Path)` for `--keys`), plus the hub to download with, a download progress listener, a
 listener told which `-m` model loads next and how far it has got (`preloading`), a log line consumer, whether to warm the models up (`warmUp`), whether to write the discovery file (`discovery`, off by default), the largest request body (`maxBodyBytes`) and the most request body held at once

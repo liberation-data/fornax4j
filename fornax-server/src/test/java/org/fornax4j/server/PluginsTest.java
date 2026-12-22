@@ -129,6 +129,9 @@ class PluginsTest {
         assertEquals(Map.of("greeting", "hello", "events", key), context().config());
         String h = health();
         assertTrue(h.contains("\"plugins\":[{\"name\":\"echo\",\"version\":\"1.2.3\",\"url\":\"http://127.0.0.1:"), h);
+        String info = http.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + "/v1/info")).build(),
+                HttpResponse.BodyHandlers.ofString()).body();
+        assertTrue(info.contains("\"plugins\":[{\"name\":\"echo\",\"version\":\"1.2.3\"}]"), "and /v1/info, without its URL: " + info);
         assertTrue(logged.stream().anyMatch(l -> l.matches("plugin echo 1\\.2\\.3 started at http://127\\.0\\.0\\.1:\\d+/")),
                 logged.toString());
         assertTrue(context().listenAddress().getAddress().isLoopbackAddress());
