@@ -1597,7 +1597,7 @@ these routes, and waits, exits and fails the same way on each:
    cgroup (on macOS, when it is the agent's pid). Its log is the unit's, where a failure's last lines come from:
    `journalctl --user -u fornax4j-0.4.service` on Linux, and on macOS the file of the agent's `StandardErrorPath`,
    where the server writes, else of its `StandardOutPath`. An agent's run that a signal ended, which launchd gives no
-   exit code, fails with 128 and the signal's number as its code, as a shell says it.
+   exit code, fails at once, its message giving 128 and the signal's number as the code, as a shell says it.
    `systemctl --user stop fornax4j-0.4.service` stops it on Linux.
 2. **`systemd-run --user`**, on Linux with systemd 250 or later and the user's systemd running (a desktop session has
    it): a transient unit, `fornax4j-<line>-<8 hex digits>.service`, the digits from the data directory's path, so the

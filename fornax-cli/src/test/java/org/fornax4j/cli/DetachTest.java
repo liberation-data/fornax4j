@@ -470,4 +470,20 @@ class DetachTest {
         Files.writeString(log, "d\n");
         assertEquals("d", Detach.tail(log, from + 100, 20));
     }
+
+    @Test
+    void theTestOnlyPropertiesAreClearedAtInitSoNoWorkerIsGivenThem() {
+        // a worker JVM is given every fornax.* property this JVM still has (Worker)
+        System.setProperty(DetachRoute.ROUTE_PROPERTY, "session");
+        System.setProperty(DetachRoute.LINE_PROPERTY, "0.0");
+        try {
+            Detach.init();
+            assertNull(System.getProperty(DetachRoute.ROUTE_PROPERTY));
+            assertNull(System.getProperty(DetachRoute.LINE_PROPERTY));
+        } finally {
+            System.clearProperty(DetachRoute.ROUTE_PROPERTY);
+            System.clearProperty(DetachRoute.LINE_PROPERTY);
+            Detach.init();   // unset again, as this JVM had them
+        }
+    }
 }

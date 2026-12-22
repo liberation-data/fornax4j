@@ -658,7 +658,10 @@ class DetachRouteTest {
     void anAgentLogThatIsntAFileIsntOpened(@org.junit.jupiter.api.io.TempDir Path tmp) throws Exception {
         // a FIFO, say: opening it to read would wait for a writer, which the ended run no longer is
         Path fifo = tmp.resolve("agent.err");
-        assertEquals(0, new ProcessBuilder("mkfifo", fifo.toString()).start().waitFor());
+        int made;
+        try { made = new ProcessBuilder("mkfifo", fifo.toString()).start().waitFor(); }
+        catch (IOException e) { made = -1; }
+        org.junit.jupiter.api.Assumptions.assumeTrue(made == 0, "no mkfifo to make one with");
         var s = new DetachRoute.AgentStart("org.fornax4j.server-0.0", 0, fifo, 0, new FakeHost());
         String tail = assertTimeoutPreemptively(java.time.Duration.ofSeconds(5), s::tail);
         assertEquals("(it isn't a file)", tail);
