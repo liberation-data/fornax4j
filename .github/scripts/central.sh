@@ -734,10 +734,9 @@ intent_stop() {   # an attempt may have uploaded, and nothing says which deploym
   exit 2
 }
 
-# wait_deployment <until>: until deployment v_deployment is PUBLISHING (validated, being published) or PUBLISHED;
+# wait_deployment: until deployment v_deployment is PUBLISHING (validated, being published), PUBLISHED or FAILED;
 # answers. The Portal must name the deployment fornax4j-<version>, as the upload did.
 wait_deployment() {
-  local until=$1
   v_what="the Central Portal, on deployment $v_deployment"
   while :; do
     ask status "fornax4j-$v_version" 60 POST "$v_portal_url/api/v1/publisher/status?id=$v_deployment" \
@@ -745,7 +744,7 @@ wait_deployment() {
     [[ $v_result == state ]] || cant "The Central Portal gave no state for deployment $v_deployment of fornax4j-$v_version (answered $v_code)"
     case $v_deploy_state in
       PUBLISHED) say "Deployment $v_deployment is PUBLISHED"; answer published ;;
-      PUBLISHING) if [[ $until == PUBLISHING ]]; then say "Deployment $v_deployment is PUBLISHING: validated, and Central is publishing it"; answer publishing; fi ;;
+      PUBLISHING) say "Deployment $v_deployment is PUBLISHING: validated, and Central is publishing it"; answer publishing ;;
       FAILED) say error "The Central Portal failed deployment $v_deployment: its validation errors are on central.sonatype.com, Publish, Deployments"; answer failed ;;
     esac
     say "Deployment $v_deployment is $v_deploy_state: asking again in $v_poll s"
@@ -844,7 +843,7 @@ case $v_cmd in
     if [[ -n $v_sid ]]; then
       say "Waiting on deployment $v_sid, which an earlier attempt uploaded; not uploading again"
       v_deployment=$v_sid
-      wait_deployment PUBLISHING
+      wait_deployment
     fi
     [[ $v_intent_present == yes ]] || cant "publish uploads only after prepare answered absent in this attempt"
     this_attempt
@@ -859,7 +858,7 @@ case $v_cmd in
       printf '%s\n' "$v_upload_id" > "$v_state/id"
       say "Uploaded $v_bundle_name for Fornax4j $v_version: deployment $v_upload_id"
       v_deployment=$v_upload_id
-      wait_deployment PUBLISHING
+      wait_deployment
     fi
     say error "The Central Portal answered $v_code (curl $v_crc) to the upload, so it may or may not have taken the bundle. It is not sent again."
     intent_stop ;;

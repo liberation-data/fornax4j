@@ -65,6 +65,9 @@ expect 1 "reads CENTRAL_PORTAL_USERNAME outside any job"
 wf a.yml $'  probe:\n    steps:\n      - run: echo ${{ secrets.CENTRAL_PORTAL_USERNAME }}'
 printf 'name: y\non: push\njobs:\n  other:\n    runs-on: x\n' > "$d/wf/b.yml"
 expect 1 "file=$d/wf/a.yml::job probe"
+# a .yaml workflow is read too
+wf a.yaml $'  probe:\n    steps:\n      - run: echo ${{ secrets.CENTRAL_PORTAL_USERNAME }}'
+expect 1 "file=$d/wf/a.yaml::job probe"
 # nothing to read
 rm -rf "$d/wf"; mkdir "$d/wf"; expect 2 "no workflows"
 # portal-token-check.yml checks each secret release.yml reads, and each moved into the environment, is set
