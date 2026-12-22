@@ -174,7 +174,10 @@ public final class Fornax implements AutoCloseable {
      * The models that have every one of {@code traits} (all of them with none), from the default server or, with no
      * default server, from the engines here. With a default server, the models a per-model setting runs in-process (or
      * on another server) aren't among them: a setting from the environment names one model, and can't be listed.
+     * In-process, a model whose information the host's gate refuses is left out, as a server's listing leaves it out.
      *
+     * @throws RefusedException in-process, where the host's gate couldn't decide on a model ({@link
+     *         RefusedException#isUndecided}, a 503): rather than leaving it out as refused, as a server's listing fails
      * @throws ServerRefusedException from a default server that refuses the key (a 401 or 403)
      * @throws ServerFailedException from a default server that fails, in its own words
      * @throws UnexpectedReplyException from a default server that answers with something that isn't a list of models,

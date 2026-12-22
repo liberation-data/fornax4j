@@ -384,6 +384,7 @@ class GateTest {
         var e = assertThrows(GateRefusedException.class, () -> chat(local.toString()));
         assertInstanceOf(IllegalArgumentException.class, e.getCause());
         assertEquals(Gate.Kind.RUN, e.kind());
+        assertEquals(403, e.status(), "a refusal, its cause carrying no status");
         assertThrows(GateRefusedException.class, () -> runtime.sizes(local.toString(), Capability.CHAT), "not UNKNOWN");
     }
 
@@ -478,6 +479,34 @@ class GateTest {
                 throw new GateRefusedException(model, kind, "no");
         });
         assertEquals(List.of(other + ":" + FILE), provider.models().stream().map(org.fornax4j.api.ModelInfo::id).toList());
+    }
+
+    /**
+     * A listing fails with a gate that couldn't decide on a model's INFO (a 503), as a server's listing does, rather than
+     * leaving the model out as one refused; a refusal its gate gives as a 403 of fornax-api's type is left out.
+     */
+    @Test void aListingFailsWithAGateThatCouldNotDecide() throws Exception {
+        cachedReference();
+        String other = "Some-Org/Other-GGUF";
+        byte[] content = InProcessDownloadTest.chatGguf(2048);
+        ResolvedTest.cached(dir.resolve("hf"), other, "d".repeat(40), FILE, content, ResolvedTest.sha256(content));
+        provider.close();
+        provider = new GateCoverageTest.Stub(shared) {
+            @Override public boolean readsTemplates() { return true; }
+            @Override public java.util.Set<Capability> templateTraits(Path gguf) { return java.util.Set.of(); }
+        };
+        var status = new java.util.concurrent.atomic.AtomicInteger(403);
+        gate((model, kind) -> {
+            if (model.files().stream().anyMatch(f -> f.repo().filter(REPO::equalsIgnoreCase).isPresent()))
+                throw new org.fornax4j.api.RefusedException(status.get(), "code", "no");
+        });
+        assertEquals(List.of(other + ":" + FILE), provider.models().stream().map(org.fornax4j.api.ModelInfo::id).toList(),
+                "a refusal: left out");
+        status.set(503);
+        var e = assertThrows(GateRefusedException.class, () -> provider.models());
+        assertTrue(e.isUndecided());
+        assertEquals("code", e.code());
+        assertInstanceOf(org.fornax4j.api.RefusedException.class, e.getCause());
     }
 
     /**

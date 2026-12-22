@@ -305,11 +305,21 @@ final class ProviderEngines implements Engines {
 
     /**
      * Sets the runtime's gate ({@link LocalRuntime#gate(Gate)}), and keeps it, to decide on a call the server takes
-     * now and runs later ({@link #checkVideo}) as it is taken.
+     * now and runs later ({@link #checkVideo}) as it is taken. The runtime's refusal of the server's error carries its
+     * status and code ({@link #refusal}), so that an in-process caller seeing fornax-api alone (a plugin) can tell a
+     * refusal from a gate that couldn't decide; the error stays its cause, which the server's answers are made from.
      */
     void gate(Gate gate) {
-        runtime.gate(gate);
+        runtime.gate((model, kind) -> {
+            try { gate.check(model, kind); }
+            catch (ApiError a) { throw refusal(model, kind, a); }
+        });
         this.gate = gate;
+    }
+
+    /** {@code a}, the server's gate's error, as the runtime's refusal it is: a 403's or a 503's status, and its code. */
+    static GateRefusedException refusal(Resolved model, Gate.Kind kind, ApiError a) {
+        return new GateRefusedException(model, kind, a, a.status, a.code != null ? a.code : a.type);
     }
 
     @Override public List<LocalProvider> providers() { return providers; }
@@ -1374,6 +1384,7 @@ final class ProviderEngines implements Engines {
         if (e instanceof ContextLengthException c) return ApiError.contextLength(c);
         if (e instanceof ContextMismatchException c) return ApiError.contextMismatch(c);
         if (e instanceof IllegalArgumentException) return ApiError.badRequest(e.getMessage(), "model");
+        if (e instanceof GateRefusedException) return e;   // a refusal, as it is: an IllegalStateException, but no fault
         if (e instanceof UncheckedIOException || e instanceof IllegalStateException) return ApiError.server(e);
         return e;
     }

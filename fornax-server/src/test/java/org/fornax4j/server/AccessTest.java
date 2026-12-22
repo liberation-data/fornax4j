@@ -1115,6 +1115,103 @@ class AccessTest {
         assertEquals(1, logged.stream().filter(l -> l.contains("no request or server call bound")).count(), e + " " + logged);
     }
 
+    /**
+     * A plugin's in-process call with no request or call of its own bound, which the gate can't decide on, is fornax-api's
+     * refusal, undecided (a 503, the server's code): its load, and its listing, which fails rather than leaving the
+     * models out, as the server's listing fails.
+     */
+    @Test void aPluginsCallTheGateCouldNotDecideOnIsAnUndecidedRefusal() throws Exception {
+        var context = new java.util.concurrent.atomic.AtomicReference<PluginContext>();
+        onStart = context::set;
+        withRules();
+        var load = assertInstanceOf(org.fornax4j.api.RefusedException.class,
+                assertThrows(RuntimeException.class, () -> context.get().fornax().load(CHAT)));
+        assertEquals(503, load.status());
+        assertTrue(load.isUndecided());
+        assertEquals("server_error", load.code());
+        assertEquals("the server couldn't decide on the request just now", load.getMessage());
+        var listing = assertInstanceOf(org.fornax4j.api.RefusedException.class,
+                assertThrows(RuntimeException.class, () -> context.get().fornax().models()));
+        assertTrue(listing.isUndecided(), listing.toString());
+        assertEquals(List.of(), fake.loaded);
+    }
+
+    /**
+     * A plugin's in-process call its rules refuse is fornax-api's refusal, decided (a 403, {@code forbidden}), with the
+     * rules' reason; its listing leaves the model refused out and lists the rest, as the server's does.
+     */
+    @Test void aPluginsCallTheRulesRefuseIsARefusal() throws Exception {
+        List<RuntimeException> refused = new CopyOnWriteArrayList<>();
+        List<List<String>> listed = new CopyOnWriteArrayList<>();
+        onStart = ctx -> {
+            listed.add(ctx.fornax().models().stream().map(org.fornax4j.api.ModelInfo::id).toList());
+            try { ctx.fornax().load(OTHER); }
+            catch (RuntimeException e) { refused.add(e); }
+        };
+        decide = (c, a) -> a.model().equals(OTHER) ? Decision.refuse("not yours") : Decision.allow();
+        withRules();
+        assertEquals(1, refused.size(), refused.toString());
+        var e = assertInstanceOf(org.fornax4j.api.RefusedException.class, refused.getFirst());
+        assertEquals(403, e.status());
+        assertFalse(e.isUndecided());
+        assertEquals("forbidden", e.code());
+        assertEquals("not yours", e.getMessage());
+        assertTrue(listed.getFirst().contains(CHAT), listed.toString());
+        assertFalse(listed.getFirst().contains(OTHER), listed.toString());
+    }
+
+    /**
+     * A plugin loaded apart, which sees fornax-api alone, catches the gate's refusal by fornax-api's type: its listing,
+     * at its start, where the rules fail on what a model's files say (INFO), is an undecided refusal, a 503.
+     */
+    @Test void aPluginLoadedApartCatchesTheRefusalByFornaxApisType() throws Exception {
+        List<String> events = new CopyOnWriteArrayList<>();
+        String key = "fornax.test.plugin." + java.util.UUID.randomUUID();
+        System.getProperties().put(key, events);
+        try {
+            Path jar = PluginJars.jar(dir, "echo");
+            var lines = new java.util.ArrayList<>(PluginJars.entry("echo", jar, key,
+                    "probe = org.fornax4j.api.RefusedException,org.fornax4j.GateRefusedException"));
+            lines.addAll(List.of("caller = rules", "decision = rules", "record = rules"));
+            Path file = PluginJars.file(dir, lines);
+            decide = (c, a) -> {
+                if (c.name().equals("(plugin echo)") && a.kind().equals("info")) throw new IllegalStateException("down");
+                return Decision.allow();
+            };
+            start(b -> rules(b.plugins(file)));
+            assertTrue(events.contains("sees org.fornax4j.api.RefusedException"), events.toString());
+            assertTrue(events.contains("blind org.fornax4j.GateRefusedException"), events.toString());
+            assertTrue(events.contains("models refused 503 server_error"), events.toString());
+        } finally {
+            System.getProperties().remove(key);
+            System.getProperties().remove(key + ".context");
+        }
+    }
+
+    /**
+     * The server's gate's error reaches the runtime as its refusal with the error's status and code, the error its cause:
+     * so the server's own refusal ({@link Access#refusal}) and its answer ({@link ApiError#server(Throwable)}) are the
+     * error's, as they were; and a refusal is no fault of the lookup's ({@link ProviderEngines#apiError}).
+     */
+    @Test void theServersGateErrorIsARefusalWithItsStatusAndCode() {
+        var forbidden = new ApiError(403, "permission_error", "no", null, "forbidden");
+        var refused = ProviderEngines.refusal(null, org.fornax4j.Gate.Kind.RUN, forbidden);
+        assertEquals(403, refused.status());
+        assertEquals("forbidden", refused.code());
+        assertEquals("no", refused.getMessage());
+        assertSame(forbidden, refused.getCause());
+        assertSame(forbidden, Access.refusal(refused));
+        assertSame(forbidden, ApiError.server(refused));
+        assertSame(refused, ProviderEngines.apiError(refused));
+        var down = new ApiError(503, "server_error", "the server couldn't decide on the request just now", null, null);
+        var undecided = ProviderEngines.refusal(null, org.fornax4j.Gate.Kind.INFO, down);
+        assertEquals(503, undecided.status());
+        assertTrue(undecided.isUndecided());
+        assertEquals("server_error", undecided.code(), "its type, where it has no code");
+        assertNull(Access.refusal(undecided));
+        assertSame(down, ApiError.server(undecided));
+    }
+
     /** Records past the queue are dropped and counted, and the count is given to the recorder before its next record. */
     @Test void recordsPastTheQueueAreCounted() throws Exception {
         withRules();

@@ -315,8 +315,9 @@ public abstract class InProcessProvider implements LocalProvider {
      * same traits, a chat model's template's among them ({@link #templateTraits}), and the same sizes
      * ({@link LocalRuntime#sizes}): none for a model being downloaded, as its files aren't all here yet. Also, as a
      * server does, a model being downloaded, and one whose last download failed while it isn't on disk: not loaded,
-     * with why ({@link ModelInfo#downloadError}). A model whose {@code INFO} its runtime's {@link Gate} refuses is left
-     * out, its template unread.
+     * with why ({@link ModelInfo#downloadError}). A model whose {@code INFO} its runtime's {@link Gate} refuses (a 403)
+     * is left out, its template unread; one the gate couldn't decide on (a 503, {@link GateRefusedException#isUndecided})
+     * fails the listing with that, as a server's listing fails: a gate that is down isn't answered as fewer models.
      */
     @Override public List<ModelInfo> models() {
         checkOpen();
@@ -332,7 +333,9 @@ public abstract class InProcessProvider implements LocalProvider {
                 out.put(h.id(), LocalRuntime.info(h.id(), h.use(), traits(h.id(), h.use()), pooled.get(runtime.poolKey(LocalModels.key(h.use(), h.id()))),
                         runtime.sizes(h.id(), h.use()), runtime.contexts(h.id(), h.use()), runtime.facts(h.id(), h.use()).name(),
                         runtime.voices(h.id(), h.use())));
-            } catch (GateRefusedException e) { /* the gate refuses INFO: left out, so the rest are listed */ }
+            } catch (GateRefusedException e) {   // the gate refuses INFO: left out, so the rest are listed
+                if (e.isUndecided()) throw e;   // not decided: no refusal to leave out
+            }
         }
         // a download under way of one of its uses' models: listed as downloading, unless it is loaded or loading; and
         // one that failed, of a model not on disk, as not loaded with why (a server's state.error), until the next starts
@@ -350,7 +353,9 @@ public abstract class InProcessProvider implements LocalProvider {
                     out.put(d.id(), new ModelInfo(d.id(), m != null ? m.capabilities() : traits(d.id(), use),
                             ModelInfo.State.DOWNLOADING, 0, -1, -1, m != null && m.pinned(), null, -1, -1,
                             LocalModels.kind(d.id(), use), m != null ? m.title() : null));   // its title kept, as a server's is
-            } catch (GateRefusedException e) { /* the gate refuses INFO: left out, as above */ }
+            } catch (GateRefusedException e) {   // the gate refuses INFO: left out, as above
+                if (e.isUndecided()) throw e;
+            }
         }
         return List.copyOf(out.values());
     }
