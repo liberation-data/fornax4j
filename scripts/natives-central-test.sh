@@ -395,4 +395,10 @@ out=$(GITHUB_ACTIONS=true /usr/bin/bash "$here/natives-central.sh" nonsense chec
 out=$("$d/otherbash/bash" "$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
 [ "$rc" = 2 ] && [[ $out == *usage* && $out != *"bash alone"* ]] \
   || { echo "FAILED: another bash off Actions: $rc $out"; exit 1; }
+# sh natives-central.sh, where sh is dash (as on the runners), or zsh: no $BASH, and refused before the usage error
+for sh in dash zsh; do
+  command -v "$sh" > /dev/null || continue
+  out=$(GITHUB_ACTIONS=true "$sh" "$here/natives-central.sh" nonsense check 2>&1) && rc=0 || rc=$?
+  [ "$rc" = 2 ] && [[ $out != *usage* ]] || { echo "FAILED: $sh on Actions: $rc $out"; exit 1; }
+done
 echo "natives-central.sh: all pass"
