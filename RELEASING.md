@@ -263,7 +263,7 @@ answer and the stub's requests), not only the verdict. Each must show:
 | `post-5xx` | as `happy`, but the upload: read whole, then 502 | one POST, publish can't tell with the intent-without-id guidance, nothing sent again; the re-run's prepare finds the intent and stops, no POST |
 | `stall` | takes the connection and never answers | as throttle, each step ending by itself within its `timeout-minutes`, and each job's stub holding a request until its client hung up |
 | `garbage` | 200 with a body that isn't JSON or has the wrong types; repo1 answers bytes that aren't HTTP | can't tell, as throttle |
-| `happy` | not published until the upload; then VALIDATING, PUBLISHING, PUBLISHED, and repo1 serves all | prepare absent, one POST, publishing; verify-central published and served |
+| `happy` | not published until the upload; then VALIDATING, PUBLISHING, PUBLISHED, and repo1 serves all | prepare absent, one POST, publishing; verify-central served |
 
 **The latest release only.** In the same commit, every `org.fornax4j` artifact there keeps only the versions the new
 BOM names, and the release's own: a natives jar an earlier release published stays while the BOM names it. Central

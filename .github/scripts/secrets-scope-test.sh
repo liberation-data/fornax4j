@@ -42,6 +42,9 @@ expect 1 "job probe reads CENTRAL_PORTAL_USERNAME"
 # an environment whose name only holds release isn't it
 wf a.yml $'  probe:\n    environment: pre-release\n    steps:\n      - run: echo ${{ secrets.CENTRAL_PORTAL_USERNAME }}'
 expect 1 "job probe reads CENTRAL_PORTAL_USERNAME"
+# release in a comment after the environment isn't its name
+wf a.yml $'  probe:\n    environment: staging # not release\n    steps:\n      - run: echo ${{ secrets.CENTRAL_PORTAL_USERNAME }}'
+expect 1 "job probe reads CENTRAL_PORTAL_USERNAME"
 # a job key with a comment after it is still a job: its reads aren't the environment job's before it
 wf a.yml "$in_env"$'\n  verify: # after publish\n    steps:\n      - run: echo ${{ secrets.CENTRAL_PORTAL_PASSWORD }}'
 expect 1 "job verify reads CENTRAL_PORTAL_PASSWORD"

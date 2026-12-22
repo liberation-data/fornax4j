@@ -30,7 +30,8 @@ awk -v names="$names" '
   /^jobs:[[:space:]]*$/ { in_jobs = 1; next }
   /^[^[:space:]#]/ { done_job(); in_jobs = 0 }
   in_jobs && /^  [A-Za-z0-9_-]+:[[:space:]]*(#.*)?$/ { done_job(); job = $1; sub(/:$/, "", job); next }
-  job != "" && /^    environment:/ && /(^|[^A-Za-z0-9_-])release([^A-Za-z0-9_-]|$)/ { in_env = 1 }
+  # its value without a trailing comment (" # was release" names no environment)
+  job != "" && /^    environment:/ { e = $0; sub(/[[:space:]]+#.*$/, "", e); if (e ~ /(^|[^A-Za-z0-9_-])release([^A-Za-z0-9_-]|$)/) in_env = 1 }
   /^[[:space:]]*secrets:[[:space:]]*inherit/ { printf "::error file=%s::line %d: secrets: inherit\n", FILENAME, FNR; bad = 1 }
   # expressions ignore case (secrets.central_portal_username, toJson(secrets)): the lines are matched upper-cased
   { up = toupper($0) }
