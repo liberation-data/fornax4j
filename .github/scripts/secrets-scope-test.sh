@@ -123,6 +123,15 @@ expect 0 "read only"
 # an if: is an expression without ${{ }}
 wf a.yml $'  probe:\n    steps:\n      - if: toJSON(secrets) != \'\'\n        run: true'
 expect 1 "a form this check can't follow"
+# ... a job's own if: too
+wf a.yml $'  probe:\n    if: toJSON(secrets) != \'\'\n    steps:\n      - run: true'
+expect 1 "job probe reads secrets in a form"
+# a }} in an expression's string literal doesn't end it
+wf a.yml $'  probe:\n    steps:\n      - run: echo ${{ format(\'{{{0}}}\', toJSON(secrets)) }}'
+expect 1 "a form this check can't follow"
+# a job that isn't a mapping is still read
+wf a.yml $'  probe: ${{ secrets.CENTRAL_PORTAL_USERNAME }}'
+expect 1 "job probe reads CENTRAL_PORTAL_USERNAME outside"
 # PyYAML reads `on` as True: a top-level walk that trips on it would miss this
 rm -rf "$d/wf"; mkdir "$d/wf"
 printf 'name: x\non:\n  workflow_dispatch:\n    inputs:\n      u:\n        default: ${{ secrets.CENTRAL_PORTAL_USERNAME }}\njobs:\n  a:\n    runs-on: x\n' > "$d/wf/a.yml"
@@ -130,6 +139,11 @@ expect 1 "reads CENTRAL_PORTAL_USERNAME outside any job"
 # a workflow it can't read as YAML fails, naming it
 rm -rf "$d/wf"; mkdir "$d/wf"; printf 'jobs:\n  a: [\n' > "$d/wf/a.yml"
 expect 1 "file=$d/wf/a.yml::can't read it as YAML"
+printf 'a: 1\n---\nb: 2\n' > "$d/wf/a.yml"; expect 1 "file=$d/wf/a.yml::can't read it as YAML"
+# nor is an empty file, one only of comments, or jobs that aren't a mapping
+: > "$d/wf/a.yml"; expect 1 "file=$d/wf/a.yml::isn't a workflow"
+printf '# release\n' > "$d/wf/a.yml"; expect 1 "file=$d/wf/a.yml::isn't a workflow"
+printf 'on: push\njobs: [a]\n' > "$d/wf/a.yml"; expect 1 "file=$d/wf/a.yml::jobs isn't a mapping"
 # nothing to read
 rm -rf "$d/wf"; mkdir "$d/wf"; expect 2 "no workflows"
 # portal-token-check.yml checks each secret release.yml reads, and each moved into the environment, is set

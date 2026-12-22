@@ -18,7 +18,8 @@ A read is `secrets.<NAME>` in any string of the job, any case. Anywhere in a wor
 any job (a workflow-level env), `secrets: inherit` (every secret the caller can see, handed to a reusable workflow), and
 `secrets` in an expression other than `secrets.<NAME>` (`secrets['...']`, `toJSON(secrets)`): a name this can't see.
 
-Exit 0 all in scope, 1 a read out of scope or a workflow it can't read (each named), 2 no workflows or no PyYAML.
+Exit 0 all in scope, 1 a read out of scope or a workflow it can't read (each named), 2 no workflows, no PyYAML or a
+usage error.
 --list prints ENV_ONLY, one a line.
 """
 import os
@@ -32,7 +33,8 @@ ENV_ONLY = [
 ]
 
 READ = re.compile(r"secrets\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)", re.IGNORECASE)
-EXPR = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
+# an expression's text: a '...' literal may hold }} (format('{{{0}}}', ...)), which doesn't end it
+EXPR = re.compile(r"\$\{\{((?:'[^']*'|[^'}]|\}(?!\}))*)\}\}")
 # `secrets` not followed by .<name>: secrets['x'], toJSON(secrets), secrets alone
 OPAQUE = re.compile(r"(?<![A-Za-z0-9_.])secrets(?!\s*\.\s*[A-Za-z_])", re.IGNORECASE)
 RELEASE = re.compile(r"(?<![a-z0-9_-])release(?![a-z0-9_-])")
