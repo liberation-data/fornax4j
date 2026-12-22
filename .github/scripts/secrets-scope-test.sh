@@ -194,6 +194,10 @@ no $'      - x: &k\n          K: ${{ secrets.SIGNING_KEY }}\n        env:\n     
 no $'      - x: &k ${{ secrets.SIGNING_KEY }}\n        env:\n          K: *k\n        run: true'
 # ... steps that aren't a list are still read
 wf a.yml "${cond%$'\n'}"$'\n      a: ${{ secrets.SIGNING_KEY }}'; expect 1 "job publish reads SIGNING_KEY on a dry run too"
+# ... the conditional form as an environment mapping's name is the same rule
+condmap=$'  publish:\n    environment:\n      name: ${{ '"$C"$' != \'true\' && \'release\' || \'\' }}\n      url: https://example.invalid\n    steps:\n'
+wf a.yml "$condmap"$'      - env:\n          K: ${{ '"$C"$' != \'true\' && secrets.SIGNING_KEY || \'\' }}\n        run: true'; expect 0 "read only"
+wf a.yml "$condmap"$'      - env:\n          K: ${{ secrets.SIGNING_KEY }}\n        run: true'; expect 1 "reads SIGNING_KEY on a dry run too"
 # ... other secrets are no business of this rule
 ok $'      - run: echo ${{ secrets.GITHUB_TOKEN }}'
 # an environment naming release in any other form is one this can't follow, read or not

@@ -76,6 +76,11 @@ DRY_RUN=true expect 1 "is signed by" check "$d/id-other" "$d/repo"
 SIGNING_KEY=$(cat "$d/release.key") SIGNING_PASSWORD=pw-release SIGNING_TEST_RELEASE_KEY_ID=$rel expect 0 "" run "$d/id" -- "$d/build.sh" "$d"
 [ "$(cat "$d/id")" = "$rel" ] || bad "a release's id file: $(cat "$d/id")"
 SIGNING_TEST_RELEASE_KEY_ID=$rel expect 0 "All 2 signatures are by $rel" check "$d/id" "$d/repo"
+# ... a signature by the release key and another beside it in one .asc: refused
+GNUPGHOME=$d/gpg-other gpg --batch --quiet --pinentry-mode loopback --passphrase pw-other --armor --detach-sign \
+    -o "$d/extra.asc" "$d/repo/a/1/a-1.pom"
+cat "$d/extra.asc" >> "$d/repo/a/1/a-1.pom.asc"
+SIGNING_TEST_RELEASE_KEY_ID=$rel expect 1 "a/1/a-1.pom.asc is signed by $rel" check "$d/id" "$d/repo"
 # ... with SIGNING_KEY or SIGNING_PASSWORD missing: fails before the build, never a throwaway key
 for unset_one in SIGNING_KEY SIGNING_PASSWORD; do
   rm -f "$d/built" "$d/id"
