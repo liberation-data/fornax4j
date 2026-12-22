@@ -65,6 +65,16 @@ final class DetachRoute {
      */
     static final String ROUTE_PROPERTY = "fornax.detach.route";
 
+    /**
+     * The system property that gives the build the compatibility line, as a version ({@code 0.0}), whose installed
+     * unit or agent is looked for, in place of its own ({@link #line}): the tests of a real launchd agent
+     * ({@code DetachLaunchdTest}) give the installed build they run one no release has, whose label no installer gives
+     * a real agent. It wins over a release's own version too, as that installed build has one. Internal, for tests,
+     * so not in the guide; read and cleared at {@link Detach#init}, as {@link #ROUTE_PROPERTY} is, and read as
+     * {@link CompatibilityLine#of} reads a version, so one it can't read is no line at all.
+     */
+    static final String LINE_PROPERTY = "fornax.detach.line";
+
     /** The first systemd whose {@code systemd-run --setenv=NAME} takes the value from its own environment. */
     static final int SYSTEMD_MIN = 250;
 
@@ -155,8 +165,12 @@ final class DetachRoute {
     static final Duration COMMAND_TIMEOUT = Duration.ofSeconds(30);
 
     /** This build's compatibility line, or null for one built without a version, whose units nothing installs. */
-    static String line() {
-        return CompatibilityLine.of(DetachRoute.class.getPackage().getImplementationVersion()).orElse(null);
+    static String line() { return line(null); }
+
+    /** The line of the version {@code given} ({@link #LINE_PROPERTY}'s value), else {@link #line()}: null for none. */
+    static String line(String given) {
+        return CompatibilityLine.of(given != null ? given : DetachRoute.class.getPackage().getImplementationVersion())
+                .orElse(null);
     }
 
     /** The installed user unit of {@code line} (#1190). */
@@ -616,18 +630,30 @@ final class DetachRoute {
     }
 
     /**
-     * One started through the installed launchd agent: launchd says its state, pid, runs and last exit code in
+     * One started through the installed launchd agent: launchd says its state, pid, runs and how its last run ended in
      * {@code launchctl print}. A run that has ended counts once the runs have gone past those before the kickstart,
-     * so an earlier run's exit code isn't taken for this one's.
+     * so an earlier run's end isn't taken for this one's: while one runs, {@code last exit code} is still the run
+     * before's. Its log is the file launchd sends its stderr to, where the server says why it failed, else its
+     * stdout's ({@link #agentLog}); null when the agent sets neither, as launchd then sends both to
+     * {@code /dev/null}.
      */
     static final class AgentStart implements Started {
         private final String label;
         private final Host h;
         private final long runsBefore;
+        private final Path log;
+        private final long from;
 
-        AgentStart(String label, long runsBefore, Host h) {
+        /**
+         * @param runsBefore the agent's runs before the kickstart ({@link #runs})
+         * @param log        its log ({@link #agentLog}), null for none
+         * @param from       the log's size before the kickstart, where this start's lines begin
+         */
+        AgentStart(String label, long runsBefore, Path log, long from, Host h) {
             this.label = label;
             this.runsBefore = runsBefore;
+            this.log = log;
+            this.from = from;
             this.h = h;
         }
 
@@ -640,9 +666,7 @@ final class DetachRoute {
             var s = agentState(label, h);
             if (s == null) return OptionalInt.of(-1);   // unloaded meanwhile
             if ("running".equals(s.get("state")) || runs(s) <= runsBefore) return OptionalInt.empty();
-            // "1", or with its meaning, "78: EX_CONFIG"; "(never exited)", or none in words it doesn't know: not yet
-            Matcher m = LEADING_INT.matcher(s.getOrDefault("last exit code", ""));
-            return m.lookingAt() ? OptionalInt.of(Integer.parseInt(m.group())) : OptionalInt.empty();
+            return lastExit(s);
         }
 
         @Override public void pause() throws InterruptedException { Thread.sleep(POLL.toMillis()); }
@@ -653,9 +677,21 @@ final class DetachRoute {
             return pid > 0 ? "kill " + pid : "launchctl kill TERM gui/" + h.uid() + "/" + label;
         }
 
-        @Override public String logName() { return "where the agent's StandardOutPath puts it"; }
+        @Override public String log() {
+            return log != null ? "its log is " + log : "it keeps no log, as the agent sets no StandardErrorPath or "
+                    + "StandardOutPath";
+        }
 
-        @Override public String tail() { return "(see the agent's StandardOutPath, or log show)"; }
+        @Override public String logName() {
+            return log != null ? log.toString()
+                    : "which the agent doesn't keep (it sets no StandardErrorPath or StandardOutPath)";
+        }
+
+        /** Not opened unless a file: a FIFO there would wait for a writer, which the ended run no longer is. */
+        @Override public String tail() {
+            if (log == null) return "(none)";
+            return Files.isRegularFile(log) ? Detach.tail(log, from, Detach.TAIL_LINES) : "(it isn't a file)";
+        }
 
         @Override public String as() { return " as the launchd agent " + label; }
     }
@@ -672,6 +708,37 @@ final class DetachRoute {
 
     /** A number at the start: launchd's codes, with or without their meaning after them. */
     private static final Pattern LEADING_INT = Pattern.compile("-?\\d{1,9}");
+
+    /** The signal's number at the end of {@code last terminating signal}'s {@code Killed: 9}. */
+    private static final Pattern SIGNAL = Pattern.compile(":\\s*(\\d{1,3})$");
+
+    /**
+     * How the agent's last run ended, from {@code state} ({@link #agentState}): its {@code last exit code}, {@code 1}
+     * or, with its meaning, {@code 78: EX_CONFIG}; or for a run a signal ended, which launchd gives a
+     * {@code last terminating signal = Killed: 9} in place of the code, 128 and the signal's number, as a shell gives
+     * it, so a server that crashes before it serves fails the wait at once rather than at its end. Empty for
+     * {@code (never exited)}, or for words it doesn't know: not yet.
+     */
+    static OptionalInt lastExit(Map<String, String> state) {
+        Matcher m = LEADING_INT.matcher(state.getOrDefault("last exit code", ""));
+        if (m.lookingAt()) return OptionalInt.of(Integer.parseInt(m.group()));
+        Matcher sig = SIGNAL.matcher(state.getOrDefault("last terminating signal", ""));
+        return sig.find() ? OptionalInt.of(128 + Integer.parseInt(sig.group(1))) : OptionalInt.empty();
+    }
+
+    /**
+     * The agent's log, from {@code state} ({@link #agentState}): the {@code stderr path} launchd gives, where the
+     * server writes what it says, a failure's reason included; else the {@code stdout path}; null for neither, or
+     * a path that isn't absolute.
+     */
+    static Path agentLog(Map<String, String> state) {
+        if (state == null) return null;
+        for (String key : List.of("stderr path", "stdout path")) {
+            String p = state.get(key);
+            if (p != null && !p.isBlank() && Path.of(p).isAbsolute()) return Path.of(p);
+        }
+        return null;
+    }
 
     /** The agent's {@code runs}, 0 when it doesn't say, or isn't loaded ({@code state} null). */
     static long runs(Map<String, String> state) {
@@ -697,12 +764,18 @@ final class DetachRoute {
                 return new UserUnitStart(r.name(), h);
             }
             case LAUNCHD_AGENT -> {
-                long before = runs(agentState(r.name(), h));
+                var before = agentState(r.name(), h);
+                Path agentLog = agentLog(before);
+                long logFrom = 0;   // a log not there yet is begun by this run
+                if (agentLog != null) {
+                    try { logFrom = Files.size(agentLog); }
+                    catch (IOException e) { logFrom = 0; }
+                }
                 Done d = h.run(kickstart(h.uid(), r.name()));
                 if (d.code() != 0)
                     throw new Main.Failure("couldn't start the launchd agent " + r.name() + " (launchctl exited with "
                             + "code " + d.code() + "): " + d.out().strip());
-                return new AgentStart(r.name(), before, h);
+                return new AgentStart(r.name(), runs(before), agentLog, logFrom, h);
             }
             case SYSTEMD_RUN -> {
                 List<String> names = passedOn(env);

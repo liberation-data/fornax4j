@@ -466,5 +466,24 @@ class DetachTest {
         Files.writeString(log, "a\nb\nc\n", java.nio.file.StandardOpenOption.APPEND);
         assertEquals("b\nc", Detach.tail(log, from, 2));
         assertEquals("a\nb\nc", Detach.tail(log, from, 20));
+        // cut short since, as a log rotated in between is: all it has now is this start's
+        Files.writeString(log, "d\n");
+        assertEquals("d", Detach.tail(log, from + 100, 20));
+    }
+
+    @Test
+    void theTestOnlyPropertiesAreClearedAtInitSoNoWorkerIsGivenThem() {
+        // a worker JVM is given every fornax.* property this JVM still has (Worker)
+        System.setProperty(DetachRoute.ROUTE_PROPERTY, "session");
+        System.setProperty(DetachRoute.LINE_PROPERTY, "0.0");
+        try {
+            Detach.init();
+            assertNull(System.getProperty(DetachRoute.ROUTE_PROPERTY));
+            assertNull(System.getProperty(DetachRoute.LINE_PROPERTY));
+        } finally {
+            System.clearProperty(DetachRoute.ROUTE_PROPERTY);
+            System.clearProperty(DetachRoute.LINE_PROPERTY);
+            Detach.init();   // unset again, as this JVM had them
+        }
     }
 }
