@@ -7,6 +7,7 @@ import org.fornax4j.api.SharedServerException.NotRunning;
 import org.fornax4j.api.SharedServerException.ServerStartFailed;
 import org.fornax4j.api.SharedServerException.StartTimedOut;
 import org.fornax4j.api.internal.Json;
+import org.fornax4j.api.internal.StrictModes;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -17,7 +18,9 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.UserPrincipal;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -44,10 +47,11 @@ import java.util.concurrent.TimeoutException;
  *   <li>The running server for the data directory ({@link ServerDiscovery#find(Path)}: its {@code server.json}, and
  *       its proof that it holds the token), if there is one; its version is then checked
  *       ({@link Options.Builder#versions}).
- *   <li>If there is none, and {@link Options.Builder#start} allows, a launcher: {@link Options.Builder#serverCommand},
- *       else {@value #SERVER_COMMAND_ENV}, else where Fornax4j's installer puts it ({@link #installPaths}). Never one
- *       found on {@code PATH}: a {@code fornax} there may be another program of that name, which would be run with the
- *       user's environment.
+ *   <li>If there is none, and {@link Options.Builder#start} allows, a launcher: {@value #SERVER_COMMAND_ENV} (an
+ *       override, for tests and operators), else the one Fornax4j's installer put in place ({@link #installPaths}),
+ *       else {@link Options.Builder#serverCommand}, an app's own bundled one, for a machine where Fornax4j isn't
+ *       installed. Never one found on {@code PATH}: a {@code fornax} there may be another program of that name, which
+ *       would be run with the user's environment.
  *   <li>{@code <launcher> server --detach --wait <seconds left>}, with {@code --data-dir} when
  *       {@link Options.Builder#dataDir} was given. {@code --detach} chooses how the server leaves this process (a
  *       systemd user unit, {@code systemd-run --user}, a launchd agent, or a session of its own), waits until it
@@ -67,9 +71,9 @@ public final class SharedServer {
     private SharedServer() {}
 
     /**
-     * The environment variable that names the launcher to start the server with, when
-     * {@link Options.Builder#serverCommand} doesn't: a full path to an executable {@code fornax} (or an app's own
-     * launcher of the same command line).
+     * The environment variable that names the launcher to start the server with, in place of an installed one and of
+     * {@link Options.Builder#serverCommand}: an override for tests and operators, a full path to an executable
+     * {@code fornax} (or a launcher of the same command line).
      */
     public static final String SERVER_COMMAND_ENV = "FORNAX_SERVER_COMMAND";
 
@@ -170,41 +174,94 @@ public final class SharedServer {
     // ---- the launcher ----
 
     /**
-     * The launcher to start the server with: {@code named} (the option), else {@value #SERVER_COMMAND_ENV}, else the
-     * install record, else the first of {@link #installPaths} that is an executable file. One named, by the option or
-     * the variable, that isn't an executable file is a mistake, said at once, rather than passed over for another the
-     * app didn't name. {@code PATH} is never searched, and the launcher is run by its full path, so that a program of
-     * the same name elsewhere is never run in its place.
+     * The launcher to start the server with, the first of: {@value #SERVER_COMMAND_ENV}, an override for tests and
+     * operators; the install record; the first of {@link #installPaths} that is an executable file reached by a path
+     * no one else may change ({@link #untrusted}); and last {@code named} ({@link Options.Builder#serverCommand}), the
+     * app's own bundled launcher, for a machine where Fornax4j isn't installed. An installed launcher comes before the
+     * app's, as every app that bundles one would otherwise start the server of its own bundled version, and the user's
+     * install, which they keep up to date, would serve only apps that bundle none. One named, by the variable or the
+     * option, that isn't an executable file is a mistake, said once it is reached, rather than passed over.
+     * {@code PATH} is never searched, and the launcher is run by its full path, so that a program of the same name
+     * elsewhere is never run in its place.
      *
-     * @throws NotInstalled when there is none, listing where it looked
+     * @throws NotInstalled when there is none, listing where it looked and why any installed one was refused
      */
     static Path launcher(Path named, Environment env) {
-        if (named != null) return named(named, "serverCommand");
         String fromEnv = env.get(SERVER_COMMAND_ENV);
         if (fromEnv != null) {
-            try { return named(Path.of(fromEnv), SERVER_COMMAND_ENV); }
+            try { return named(Path.of(fromEnv), SERVER_COMMAND_ENV, List.of()); }
             catch (InvalidPathException e) {
                 throw new NotInstalled(SERVER_COMMAND_ENV + " is no path: " + fromEnv, List.of(fromEnv));
             }
         }
         Optional<Path> recorded = installRecord(env);
         if (recorded.isPresent()) return recorded.get();
-        List<String> searched = new ArrayList<>();
+        List<String> searched = new ArrayList<>(), refused = new ArrayList<>();
         for (Path p : installPaths(env)) {
-            if (launchable(p)) return p;
             searched.add(p.toString());
+            if (!launchable(p)) continue;
+            String why = untrusted(p);
+            if (why == null) return p;
+            refused.add(p + " " + why);
+        }
+        String refusals = refused.isEmpty() ? "" : "; refused " + String.join("; and ", refused);
+        if (named != null) {
+            try { return named(named, "serverCommand", searched); }
+            catch (NotInstalled e) {
+                throw refusals.isEmpty() ? e : new NotInstalled(e.getMessage() + refusals, e.searched());
+            }
         }
         throw new NotInstalled("Fornax4j isn't installed, and no Fornax4j server is running: looked for its launcher "
-                + "at " + String.join(" and ", searched) + " (not on PATH); install it (fornax4j.org), or name an "
-                + "app's own with serverCommand or " + SERVER_COMMAND_ENV, searched);
+                + "at " + String.join(" and ", searched) + " (not on PATH)" + refusals + "; install it (fornax4j.org), "
+                + "or name an app's own with serverCommand or " + SERVER_COMMAND_ENV, searched);
     }
 
-    /** {@code p}, made absolute, if it is an executable file; else the failure that names it as {@code setting}'s. */
-    private static Path named(Path p, String setting) {
+    /**
+     * {@code p}, made absolute, if it is an executable file; else the failure that names it as {@code setting}'s,
+     * {@code before} (the places looked at first) and it as where it looked.
+     */
+    private static Path named(Path p, String setting, List<String> before) {
         Path abs = p.toAbsolutePath();
         if (launchable(abs)) return abs;
-        throw new NotInstalled("the launcher " + setting + " names, " + abs + ", isn't an executable file",
-                List.of(abs.toString()));
+        List<String> searched = new ArrayList<>(before);
+        searched.add(abs.toString());
+        throw new NotInstalled("the launcher " + setting + " names, " + abs + ", isn't an executable file"
+                + (before.isEmpty() ? "" : ", and none is installed at " + String.join(" or ", before)), searched);
+    }
+
+    /** What a refusal of an installed launcher ({@link #untrusted}) calls it. */
+    static final String LAUNCHER_FILE = "the Fornax4j launcher";
+
+    /**
+     * Why the installed launcher at {@code p} isn't run, or null when it is safe to: on POSIX, as sshd's StrictModes
+     * has it ({@link StrictModes#walk}), every directory on its path and every link to it is root's or this user's
+     * and written by no one else, and so is the file it resolves to. The install paths are found, not named, and are
+     * run with this user's environment: whoever else could change one (a shared {@code FORNAX_BIN_DIR}, a link into
+     * a folder others write) could run what they liked as this user, and be given the server's token after. An app's
+     * own {@link Options.Builder#serverCommand} and {@value #SERVER_COMMAND_ENV} are named, so are the app's and the
+     * operator's to keep safe, as the app's own jars are. Off POSIX nothing is checked.
+     */
+    static String untrusted(Path p) {
+        if (!p.getFileSystem().supportedFileAttributeViews().contains("unix")) return null;
+        int me = StrictModes.processUid();
+        try {
+            Path real = StrictModes.walk(p, me, LAUNCHER_FILE);
+            Map<String, Object> a = Files.readAttributes(real, "unix:uid,mode,owner", LinkOption.NOFOLLOW_LINKS);
+            int uid = (Integer) a.get("uid"), mode = (Integer) a.get("mode");
+            String owner = ((UserPrincipal) a.get("owner")).getName();
+            if (!StrictModes.trustedOwner(uid, me))
+                return "as it belongs to " + owner + ", " + StrictModes.notTrusted(me) + ": " + owner + " could change "
+                        + "what it runs";
+            String who = StrictModes.who((mode & 020) != 0, (mode & 02) != 0);
+            if (who != null)
+                return "as " + who + " can write it, and could change what it runs: chmod " + StrictModes.chmodWho(who)
+                        + "-w " + real;
+            return null;
+        } catch (IllegalArgumentException e) {
+            return "as it " + e.getMessage();
+        } catch (IOException | UnsupportedOperationException | SecurityException e) {
+            return "as it couldn't be checked (" + e.getMessage() + ")";
+        }
     }
 
     /** Whether {@code p} is a file this process may run, links followed: {@code ~/.local/bin/fornax} is one. */
@@ -477,7 +534,7 @@ public final class SharedServer {
             this.grace = b.grace;
         }
 
-        /** Every default: this client's versions, 30 s, the default data directory, the installed launcher, start. */
+        /** Every default: this client's versions, 30 s, the default data directory, no launcher of the app's, start. */
         public static Options defaults() { return builder().build(); }
 
         public static Builder builder() { return new Builder(); }
@@ -491,7 +548,7 @@ public final class SharedServer {
         /** The data directory, or null for the default one ({@link ServerDiscovery#dataDir()}). */
         public Path dataDir() { return dataDir; }
 
-        /** The launcher named, or null for the one found ({@link Builder#serverCommand}). */
+        /** The app's own launcher, used when none is installed, or null for none ({@link Builder#serverCommand}). */
         public Path serverCommand() { return serverCommand; }
 
         /** Whether to start a server when none runs. */
@@ -548,7 +605,10 @@ public final class SharedServer {
             /**
              * How long to wait for a server to start, the launcher's run included:
              * {@link SharedServer#DEFAULT_TIMEOUT} unless set. A server still starting then goes on, and is found by a
-             * later connect.
+             * later connect. The launcher is told the seconds left ({@code --wait}, rounded up), and given 10 seconds
+             * past them to say how it went before it is killed, as its own wait starts only once its JVM has; so
+             * connect may take up to this plus those 10 seconds, and a few more for the server it then finds to prove
+             * itself and say its version.
              *
              * @throws IllegalArgumentException for none, or more than a day
              */
@@ -571,11 +631,13 @@ public final class SharedServer {
             }
 
             /**
-             * The launcher to start the server with: an app that bundles Fornax4j names its own bundled
-             * {@code fornax} here, so the server starts on a machine where it isn't installed. Takes the place of
-             * {@value SharedServer#SERVER_COMMAND_ENV} and of an installed launcher. It is run as
-             * {@code <launcher> server --detach --wait N [--data-dir DIR]}, so it must take {@code fornax}'s command
-             * line. Null to find one.
+             * The launcher to start the server with when Fornax4j isn't installed: an app that bundles Fornax4j names
+             * its own bundled {@code fornax} here, so the server starts on a machine without it. The fallback, used
+             * only when neither {@value SharedServer#SERVER_COMMAND_ENV} nor an installed launcher is found: the
+             * user's install, which they keep up to date, serves every app, rather than whichever app's bundled
+             * version started first. It is run as {@code <launcher> server --detach --wait N [--data-dir DIR]}, so it
+             * must take {@code fornax}'s command line. One that isn't an executable file is a {@code NotInstalled}
+             * once it is reached. Null for none.
              */
             public Builder serverCommand(Path launcher) {
                 this.serverCommand = launcher;

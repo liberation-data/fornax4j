@@ -351,40 +351,116 @@ class SharedServerTest {
         assertTrue(e.searched().stream().noneMatch(p -> p.startsWith(onPath.getParent().toString())));
     }
 
-    /** The option, then FORNAX_SERVER_COMMAND, then the installed one, then install.sh's link. */
-    @Test void theLauncherIsTheOptionsThenTheVariablesThenTheInstalledOne() throws Exception {
+    /**
+     * FORNAX_SERVER_COMMAND, then the installed one, then install.sh's link, and the app's own serverCommand last, for
+     * a machine with nothing installed.
+     */
+    @Test void theLauncherIsTheVariablesThenTheInstalledOneThenTheApps() throws Exception {
         Path option = launcher(tmp.resolve("app/fornax"), serves(0));
         Path variable = launcher(tmp.resolve("var/fornax"), serves(0));
         Path current = launcher(home().resolve(".local/share/fornax/current/bin/fornax"), serves(0));
         Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));
         var vars = env(Map.of(SharedServer.SERVER_COMMAND_ENV, variable.toString()));
-        assertEquals(option, SharedServer.launcher(option, vars));
-        assertEquals(variable, SharedServer.launcher(null, vars));
-        assertEquals(current, SharedServer.launcher(null, env()));
+        assertEquals(variable, SharedServer.launcher(option, vars));
+        assertEquals(current, SharedServer.launcher(option, env()));
         Files.delete(current);
-        assertEquals(link, SharedServer.launcher(null, env()));
-
-        // and it is the one run
-        SharedServer.connect(options().serverCommand(option).build(), vars);
-        assertTrue(ran(option));
-        assertFalse(ran(variable), "serverCommand takes the place of " + SharedServer.SERVER_COMMAND_ENV);
-        Files.delete(ServerDiscovery.file(data()));
-        SharedServer.connect(options().build(), vars);
-        assertTrue(ran(variable));
-        assertFalse(ran(link));
+        assertEquals(link, SharedServer.launcher(option, env()));
+        Files.delete(link);
+        assertEquals(option, SharedServer.launcher(option, env()));
     }
 
-    /** One named that can't be run is said at once, never passed over for one the app didn't name. */
+    /** An installed launcher wins over the app's bundled one: it is the one run. */
+    @Test void anInstalledLauncherIsRunInPlaceOfTheApps() throws Exception {
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));
+        SharedServer.connect(options().serverCommand(option).build(), env());
+        assertTrue(ran(link));
+        assertFalse(ran(option), "serverCommand is the fallback");
+    }
+
+    /** With nothing installed, the app's bundled launcher is the one run. */
+    @Test void theAppsLauncherIsRunWhenNoneIsInstalled() throws Exception {
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        SharedServer.connect(options().serverCommand(option).build(), env());
+        assertTrue(ran(option));
+    }
+
+    /** FORNAX_SERVER_COMMAND, an override, comes before an installed launcher and the app's. */
+    @Test void theVariableOverridesEveryOther() throws Exception {
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        Path variable = launcher(tmp.resolve("var/fornax"), serves(0));
+        Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));
+        SharedServer.connect(options().serverCommand(option).build(),
+                env(Map.of(SharedServer.SERVER_COMMAND_ENV, variable.toString())));
+        assertTrue(ran(variable));
+        assertFalse(ran(link));
+        assertFalse(ran(option));
+    }
+
+    /**
+     * FORNAX_SERVER_COMMAND naming one that can't be run is said at once, never passed over for an installed one;
+     * serverCommand naming one is said only once it is reached, with nothing installed.
+     */
     @Test void aNamedLauncherThatIsntExecutableIsNotInstalled() throws Exception {
         Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));
-        Path plain = Files.writeString(tmp.resolve("plain"), "#!/bin/sh\nexit 0\n");
-        var e = assertThrows(NotInstalled.class, () -> SharedServer.connect(options().serverCommand(plain).build(), env()));
-        assertEquals(List.of(plain.toString()), e.searched());
-        assertTrue(e.getMessage().contains("serverCommand") && e.getMessage().contains("isn't an executable file"));
         var v = assertThrows(NotInstalled.class, () -> SharedServer.connect(options().build(),
                 env(Map.of(SharedServer.SERVER_COMMAND_ENV, tmp.resolve("missing").toString()))));
         assertTrue(v.getMessage().contains(SharedServer.SERVER_COMMAND_ENV), v.getMessage());
+        assertEquals(List.of(tmp.resolve("missing").toString()), v.searched());
         assertFalse(ran(link));
+
+        Path plain = Files.writeString(tmp.resolve("plain"), "#!/bin/sh\nexit 0\n");
+        assertEquals(link, SharedServer.launcher(plain, env()), "not reached while one is installed");
+        Files.delete(link);
+        var e = assertThrows(NotInstalled.class,
+                () -> SharedServer.connect(options().serverCommand(plain).build(), env()));
+        assertEquals(List.of(home() + "/.local/share/fornax/current/bin/fornax", link.toString(), plain.toString()),
+                e.searched());
+        assertTrue(e.getMessage().contains("serverCommand") && e.getMessage().contains("isn't an executable file"),
+                e.getMessage());
+    }
+
+    /**
+     * An installed launcher others could change is refused, as sshd's StrictModes would: in a folder others may write
+     * (not sticky), group-writable itself, or a link into such a folder. The app's own is used in its place, and with
+     * none, the refusal is said.
+     */
+    @Test void anInstalledLauncherOthersCouldChangeIsRefused() throws Exception {
+        Path link = launcher(home().resolve(".local/bin/fornax"), serves(0));
+        Path option = launcher(tmp.resolve("app/fornax"), serves(0));
+        Path bin = link.getParent();
+        assertEquals(link, SharedServer.launcher(null, env()));
+
+        Files.setPosixFilePermissions(bin, PosixFilePermissions.fromString("rwxrwxrwx"));
+        var e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env()));
+        assertTrue(e.getMessage().contains("refused " + link + " as it has a directory on its path, "
+                + bin.toRealPath()), e.getMessage());
+        assertEquals(option, SharedServer.launcher(option, env()), "the app's own in its place");
+        Files.setPosixFilePermissions(bin, PosixFilePermissions.fromString("rwxr-xr-x"));
+
+        Files.setPosixFilePermissions(link, PosixFilePermissions.fromString("rwxrwx---"));
+        e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env()));
+        assertTrue(e.getMessage().contains("as group can write it"), e.getMessage());
+        Files.setPosixFilePermissions(link, PosixFilePermissions.fromString("rwx------"));
+
+        Path shared = Files.createDirectories(tmp.resolve("shared"));
+        Path elsewhere = launcher(shared.resolve("fornax"), serves(0));
+        Files.setPosixFilePermissions(shared, PosixFilePermissions.fromString("rwxrwxrwx"));
+        Files.delete(link);
+        Files.createSymbolicLink(link, elsewhere);
+        e = assertThrows(NotInstalled.class, () -> SharedServer.launcher(null, env()));
+        assertTrue(e.getMessage().contains("has a directory on its path, " + shared.toRealPath()), e.getMessage());
+        assertFalse(ran(elsewhere));
+    }
+
+    /** A server of another version that won the race (exit 3) is refused as any running one is. */
+    @Test void aServerOfAnotherVersionThatWonTheRaceIsIncompatible() throws Exception {
+        infoVersion = "0.5.1";
+        Path l = launcher(serves(3));
+        var e = assertThrows(IncompatibleServer.class,
+                () -> SharedServer.connect(options().clientVersion("0.4.7").serverCommand(l).build(), env()));
+        assertEquals("0.5.1", e.found());
+        assertTrue(ran(l));
     }
 
     // ---- elsewhere ----

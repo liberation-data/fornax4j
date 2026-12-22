@@ -52,6 +52,34 @@ class VersionRangeTest {
         assertTrue(in("[0.4,0.5.0-rc1)", "0.5.0-beta"), "a bound with a pre-release of its own compares by it");
     }
 
+    /**
+     * Two pre-releases of one version, as SemVer's rule 11 orders them: part by part, digits by their value and below
+     * other parts, and fewer parts below more. By their text, rc.10 would sort before rc.9.
+     */
+    @Test void preReleasesOfOneVersionSortAsSemVerHasThem() {
+        String[] ordered = {"0.4.7-alpha", "0.4.7-alpha.1", "0.4.7-alpha.beta", "0.4.7-beta", "0.4.7-beta.2",
+                "0.4.7-beta.11", "0.4.7-rc.1", "0.4.7-rc.2", "0.4.7-rc.10", "0.4.7"};
+        for (int i = 0; i < ordered.length; i++)
+            for (int j = 0; j < ordered.length; j++) {
+                var a = VersionRange.Version.of(ordered[i]).orElseThrow();
+                var b = VersionRange.Version.of(ordered[j]).orElseThrow();
+                assertEquals(Integer.signum(Integer.compare(i, j)), Integer.signum(a.compareTo(b)),
+                        ordered[i] + " vs " + ordered[j]);
+            }
+        assertTrue(in("[0.4.7-rc.9,0.5)", "0.4.7-rc.10"));
+        assertFalse(in("[0.4.7-rc.2,0.5)", "0.4.7-rc.1"));
+        assertTrue(in("[0.4.7-rc.2,0.5)", "0.4.7"));
+        assertEquals(0, VersionRange.Version.of("0.4.7-rc.01").orElseThrow()
+                .compareTo(VersionRange.Version.of("0.4.7-rc.1").orElseThrow()), "a leading zero doesn't count");
+    }
+
+    /** [0.4,0.4] is 0.4.0 alone, a missing number being 0. */
+    @Test void aBoundOfALinesNumbersIsItsDotZero() {
+        assertTrue(in("[0.4,0.4]", "0.4.0"));
+        assertFalse(in("[0.4,0.4]", "0.4.1"));
+        assertFalse(in("[0.4,0.4]", "0.4.0-SNAPSHOT"));
+    }
+
     /** The default: the client's own line, at its version or later; nothing checked for a client with no version. */
     @Test void theClientsDefaultIsItsLineAtItsVersionOrLater() {
         assertEquals("[0.4.7,0.5)", VersionRange.forClient("0.4.7").toString());

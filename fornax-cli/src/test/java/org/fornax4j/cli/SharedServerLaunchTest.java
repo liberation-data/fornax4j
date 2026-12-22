@@ -24,9 +24,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 /**
  * {@code SharedServer.connect()} (#939) against the real launcher: the installed distribution's bin/fornax
- * ({@code installDist}, which the test task runs first), named as an app names its bundled one, starting a real
- * {@code fornax server --detach} on the CPU, offline with an empty cache (no model, so no engine loads) and a data
- * directory under tmp. Each app is a JVM of its own ({@link ConnectMain}) that quits once connected. Every launcher
+ * ({@code installDist}, which the test task runs first), named as an app names its bundled one, in an app whose home
+ * has nothing installed so that it is the one used, starting a real {@code fornax server --detach} on the CPU,
+ * offline with an empty cache (no model, so no engine loads) and a data directory under tmp. Each app is a JVM of its own ({@link ConnectMain}) that quits once connected. Every launcher
  * is reached through a wrapper that adds {@code --port=0}, so a server on the default port (a real one, on a
  * developer's machine) is never in the way, and counts its runs. The route is a session of its own
  * ({@code -Dfornax.detach.route=session} in {@code JAVA_OPTS}), so no test touches the user's systemd. Every server a
@@ -72,9 +72,18 @@ class SharedServerLaunchTest {
         return Files.exists(f) ? Files.readAllLines(f).size() : 0;
     }
 
-    /** An app's JVM, connecting with {@code launcher} as its bundled one. */
+    /**
+     * An app's JVM, connecting with {@code launcher} as its bundled one. An installed launcher comes before an app's
+     * own, so the app is given a home of its own under tmp, where nothing is installed ({@code user.home}, which the
+     * JVM reads from the user database rather than {@code HOME}, and {@code HOME} for the launcher), and none of the
+     * variables that move install.sh's paths or name a launcher in place of the app's.
+     */
     ProcessBuilder app(Path launcher) throws IOException {
-        var pb = ChildJvm.builder(tmp, ConnectMain.class.getName(), launcher.toString(), "120");
+        Path home = Files.createDirectories(tmp.resolve("home"));
+        var pb = ChildJvm.builder(tmp, "-Duser.home=" + home, ConnectMain.class.getName(), launcher.toString(), "120");
+        pb.environment().put("HOME", home.toString());
+        pb.environment().keySet().removeAll(List.of("XDG_DATA_HOME", "FORNAX_HOME", "FORNAX_BIN_DIR",
+                "FORNAX_SERVER_COMMAND"));
         pb.environment().put("FORNAX_JAVA", java());
         pb.environment().remove("FORNAX_CLI_LIB");
         pb.environment().put("JAVA_OPTS", DetachTest.SESSION);

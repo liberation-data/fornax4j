@@ -256,7 +256,7 @@ class FornaxApi {
     void shared() {
         // --8<-- [start:shared]
         var options = SharedServer.Options.builder()
-                .serverCommand(Path.of("/opt/my-app/fornax/bin/fornax"))   // the app's bundled launcher, if none runs
+                .serverCommand(Path.of("/opt/my-app/fornax/bin/fornax"))   // the app's bundled one, if none is installed
                 .timeout(Duration.ofSeconds(60))                           // to start one (30 s by default)
                 .build();
         try (Fornax fornax = Fornax.shared(options)) {                     // found, or started and waited for

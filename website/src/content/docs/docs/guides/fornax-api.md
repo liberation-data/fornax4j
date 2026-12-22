@@ -472,7 +472,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 
 var options = SharedServer.Options.builder()
-        .serverCommand(Path.of("/opt/my-app/fornax/bin/fornax"))   // the app's bundled launcher, if none runs
+        .serverCommand(Path.of("/opt/my-app/fornax/bin/fornax"))   // the app's bundled one, if none is installed
         .timeout(Duration.ofSeconds(60))                           // to start one (30 s by default)
         .build();
 try (Fornax fornax = Fornax.shared(options)) {                     // found, or started and waited for
@@ -506,16 +506,19 @@ How it goes:
    holds its token before the token is sent. Its version is then asked of the server itself, `GET /v1/info`, with the
    token; a server from before that route answers 404, and the version in its `server.json` is taken.
 2. **If none runs**, a launcher, the first of:
-   - `serverCommand(path)`: an app that bundles Fornax4j names its own bundled `fornax` here, so the server starts on
-     a machine where Fornax4j isn't installed. It is used in place of an installed one, which matters little: whichever
-     starts the server, every app then joins it;
-   - `FORNAX_SERVER_COMMAND`, a full path, for the same without code;
+   - `FORNAX_SERVER_COMMAND`, a full path: an override, for tests and operators;
    - where the installer puts it: `$FORNAX_HOME/current/bin/fornax` (`FORNAX_HOME` is `$XDG_DATA_HOME/fornax`, or
-     `~/.local/share/fornax`, by default), then `$FORNAX_BIN_DIR/fornax` (`~/.local/bin/fornax`).
+     `~/.local/share/fornax`, by default), then `$FORNAX_BIN_DIR/fornax` (`~/.local/bin/fornax`). One that someone
+     else could change is refused, as sshd's StrictModes would: every folder on its path, every link to it and the
+     file itself must be root's or the user's, and written by no one else;
+   - `serverCommand(path)`, the fallback: an app that bundles Fornax4j names its own bundled `fornax` here, so the
+     server starts on a machine where Fornax4j isn't installed. An installed one comes first, so that the user's
+     install, which they keep up to date, serves every app, rather than whichever app's bundled version started first.
 
    Never one on `PATH`: a `fornax` there may be another program by that name, which would be run with the app's
-   environment. A launcher named by `serverCommand` or `FORNAX_SERVER_COMMAND` that isn't an executable file is a
-   failure, not passed over for another the app didn't name.
+   environment. A launcher named by `FORNAX_SERVER_COMMAND` that isn't an executable file is a failure at once, not
+   passed over for an installed one; one named by `serverCommand` is a failure once it is reached, with nothing
+   installed.
 3. **It starts one:** `<launcher> server --detach --wait <seconds left>`, plus `--data-dir` when `dataDir` was given.
    [`--detach`](/docs/guides/openai-server/#keep-it-running-on-its-own---detach) chooses how the server leaves the app
    (the systemd user unit, `systemd-run --user`, the launchd agent, or a session of its own), the same on Linux and
@@ -545,14 +548,15 @@ takes another:
 A bare version (`0.4.7`) is refused, as it could mean "exactly" or "or later". A server of another version is left
 running, as it is other apps' too.
 
-**Other options:** `timeout(duration)`, how long to wait for one to start (30 seconds by default); `start(false)`, to
-join one only.
+**Other options:** `timeout(duration)`, how long to wait for one to start (30 seconds by default). The launcher is
+given 10 seconds past it to say how it went before it is killed, so `connect` can take that long more, and a few seconds
+for the server it finds to prove itself and say its version. `start(false)`, to join one only.
 
 **When it fails,** each is a `SharedServerException` (an `IllegalStateException`), whose message never has the token:
 
 - `NotRunning`: none runs, and `start(false)` said not to start one; `dataDir()` says where it looked.
-- `NotInstalled`: none runs, and no launcher was found, or the one named isn't an executable file; `searched()` lists
-  where it looked.
+- `NotInstalled`: none runs, and no launcher was found (an installed one others could change is refused, and the
+  message says why), or the one named isn't an executable file; `searched()` lists where it looked.
 - `IncompatibleServer`: the server's version isn't in the range; `found()`, `wanted()`, `url()` and `pid()`.
 - `ServerStartFailed`: the launcher didn't start one. `exitCode()` is 1 for a server that exited before serving, 2
   for a usage mistake (a launcher from before `--detach`, likely), or any other code it exited with (-1 where it

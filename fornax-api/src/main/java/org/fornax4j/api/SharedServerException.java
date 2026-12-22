@@ -40,10 +40,10 @@ public class SharedServerException extends IllegalStateException {
     }
 
     /**
-     * No server is running, and no Fornax4j launcher was found to start one: none named, by
-     * {@link SharedServer.Options.Builder#serverCommand} or {@value SharedServer#SERVER_COMMAND_ENV}, and none where
-     * the installer puts it. Or the one named isn't an executable file, which is said rather than passed over for
-     * another the app didn't name.
+     * No server is running, and no Fornax4j launcher was found to start one: none named by
+     * {@value SharedServer#SERVER_COMMAND_ENV}, none where the installer puts it (or one there that others could
+     * change, which is refused, saying why), and none named by {@link SharedServer.Options.Builder#serverCommand}.
+     * Or one named by either isn't an executable file, which is said rather than passed over.
      */
     public static final class NotInstalled extends SharedServerException {
         private static final long serialVersionUID = 1L;

@@ -19,9 +19,10 @@ import java.util.regex.Pattern;
  * </ul>
  * Versions are compared as SemVer has them: by their numbers, a pre-release just below its release
  * ({@code 0.4.8-SNAPSHOT} is below {@code 0.4.8}), and a build suffix ({@code +g1a2b}) ignored; two pre-releases of one
- * version, by their text, which is all a client needs to tell its own snapshot from a release. An upper bound left out
- * of the interval ({@code )}) with no pre-release of its own leaves out that version's pre-releases too, so
- * {@code [0.4,0.5)} never takes a {@code 0.5.0-SNAPSHOT}, which is on the next line. A version that can't be read
+ * version, as SemVer orders them, so that {@code rc.10} is after {@code rc.9}: their dot-separated parts in turn,
+ * digits alone by their value and below any other part, others in ASCII order, and one that runs out first below. An
+ * upper bound left out of the interval ({@code )}) with no pre-release of its own leaves out that version's
+ * pre-releases too, so {@code [0.4,0.5)} never takes a {@code 0.5.0-SNAPSHOT}, which is on the next line. A version that can't be read
  * ({@code dev}, a server built from source) is in {@code *} alone.
  */
 final class VersionRange {
@@ -154,7 +155,28 @@ final class VersionRange {
             if (c == 0) c = Long.compare(patch, o.patch);
             if (c != 0) return c;
             if (pre == null || o.pre == null) return pre == null ? (o.pre == null ? 0 : 1) : -1;
-            return pre.compareTo(o.pre);
+            return comparePre(pre, o.pre);
+        }
+
+        /** Two pre-releases, as SemVer 2.0.0's rule 11 orders them. */
+        static int comparePre(String a, String b) {
+            String[] x = a.split("\\.", -1), y = b.split("\\.", -1);
+            for (int i = 0; i < Math.min(x.length, y.length); i++) {
+                boolean nx = numeric(x[i]), ny = numeric(y[i]);
+                int c;
+                if (nx && ny) {
+                    String u = x[i].replaceFirst("^0+(?=.)", ""), v = y[i].replaceFirst("^0+(?=.)", "");
+                    c = u.length() != v.length() ? Integer.compare(u.length(), v.length()) : u.compareTo(v);
+                } else {
+                    c = nx ? -1 : ny ? 1 : x[i].compareTo(y[i]);
+                }
+                if (c != 0) return c;
+            }
+            return Integer.compare(x.length, y.length);
+        }
+
+        private static boolean numeric(String part) {
+            return !part.isEmpty() && part.chars().allMatch(ch -> ch >= '0' && ch <= '9');
         }
     }
 }
